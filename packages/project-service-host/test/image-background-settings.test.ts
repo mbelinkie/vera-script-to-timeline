@@ -21,6 +21,7 @@ const rawReceipt = (rev: number, value: ImageBackground | null, clientMutationId
   setting: "imageBackground", value, duplicateDelivery: false,
 });
 const receipt = (rev: number, value: ImageBackground | null, id: string) => Response.json(rawReceipt(rev, value, id));
+const saved = "Saved 10:42 · applies from the next build";
 const conflict = () => Response.json({}, { status: 409 });
 function setup(role = "producer") {
   const request = vi.fn<typeof fetch>();
@@ -28,7 +29,7 @@ function setup(role = "producer") {
   let nextId = 0;
   const mutationId = vi.fn(() => ids[nextId++]!);
   const headers = { "X-VERA-Authoring": "1", "X-VERA-CSRF": "synthetic" };
-  const controller = createImageBackgroundSettings({ projectId, headers, role, request, mutationId });
+  const controller = createImageBackgroundSettings({ projectId, headers, role, request, mutationId, now: () => new Date(2026, 11, 7, 10, 42) });
   return { request, controller, ids, headers, mutationId };
 }
 function body(request: ReturnType<typeof setup>["request"], i: number): unknown {
@@ -84,18 +85,18 @@ describe("project image background controller", () => {
     request.mockResolvedValueOnce(receipt(1, solid, ids[0]!)).mockReturnValueOnce(readback.promise);
     const saving = controller.save();
     expect(controller.state().phase).toBe("saving");
-    expect(controller.state().message).not.toBe("Saved.");
+    expect(controller.state().message).not.toContain("Saved");
     await controller.save(); // no duplicate in flight
     expect(body(request, 1)).toEqual(backgroundPatch(0, solid, ids[0]!));
     expect(request.mock.calls[1]?.[1]).toMatchObject({ method: "PATCH", headers: { ...headers, "Content-Type": "application/json" },
       credentials: "same-origin", cache: "no-store", redirect: "error" });
     readback.resolve(view(2, solid)); // a later unrelated revision is allowed
     await saving;
-    expect(controller.state()).toMatchObject({ phase: "ready", current: { revision: 2, stored: solid }, draft: solid, message: "Saved." });
+    expect(controller.state()).toMatchObject({ phase: "ready", current: { revision: 2, stored: solid }, draft: solid, message: saved });
     request.mockResolvedValueOnce(receipt(3, null, ids[1]!)).mockResolvedValueOnce(view(3));
     await controller.save(true);
     expect(body(request, 3)).toEqual(backgroundPatch(2, null, ids[1]!));
-    expect(controller.state()).toMatchObject({ phase: "ready", draft: black, current: { stored: null }, message: "Defaults restored." });
+    expect(controller.state()).toMatchObject({ phase: "ready", draft: black, current: { stored: null }, message: saved });
     expect(request.mock.calls.map(([path, init]) => [path, init?.method])).toEqual(
       ["GET", "PATCH", "GET", "PATCH", "GET"].map(method => ["/authoring/projects/" + projectId + "/settings", method]));
   });
@@ -114,8 +115,9 @@ describe("project image background controller", () => {
     request.mockResolvedValueOnce(view(1, solid)); await controller.open();
     request.mockResolvedValueOnce(conflict()).mockResolvedValueOnce(view(2, blur));
     await controller.save(true);
-    expect(controller.state()).toMatchObject({ phase: "conflict", current: { stored: blur }, intended: null, draft: black });
-    await controller.save(); await controller.retry();
+    expect(controller.state()).toMatchObject({ phase: "conflict", current: { stored: blur }, intended: null, draft: black,
+      message: "Now in effect: Blurred copy. Your change, Black, wasn’t saved. It’s kept here so you can apply it again." });
+    await controller.retry();
     expect(request).toHaveBeenCalledTimes(3);
     request.mockResolvedValueOnce(receipt(3, null, ids[1]!)).mockResolvedValueOnce(view(3));
     await controller.resolveConflict(true);
@@ -128,7 +130,8 @@ describe("project image background controller", () => {
     controller.edit(solid);
     request.mockResolvedValueOnce(receipt(1, solid, ids[0]!)).mockResolvedValueOnce(view(2, blur));
     await controller.save();
-    expect(controller.state()).toMatchObject({ phase: "conflict", current: { value: blur }, draft: solid, intended: solid });
+    expect(controller.state()).toMatchObject({ phase: "conflict", current: { value: blur }, draft: solid, intended: solid,
+      message: "Now in effect: Blurred copy. Your change, Solid color #123abc, was saved and then replaced. It’s kept here so you can apply it again." });
     await controller.resolveConflict(false);
     expect(controller.state()).toMatchObject({ phase: "ready", draft: blur });
     expect(request).toHaveBeenCalledTimes(3);
@@ -137,16 +140,63 @@ describe("project image background controller", () => {
     const { controller, request, ids, mutationId } = setup();
     request.mockResolvedValueOnce(view()); await controller.open();
     controller.edit(blur);
-    request.mockRejectedValueOnce(new Error("lost response"));
+    request.mockRejectedValueOnce(new Error("lost response")).mockRejectedValueOnce(new Error("offline"));
     await controller.save();
     expect(controller.state().phase).toBe("uncertain");
     controller.close(); await controller.open(); await controller.save();
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
     request.mockResolvedValueOnce(Response.json({ ...rawReceipt(1, blur, ids[0]!), duplicateDelivery: true })).mockResolvedValueOnce(view(1, blur));
     await controller.retry();
-    expect(body(request, 2)).toEqual(body(request, 1));
+    expect(body(request, 3)).toEqual(body(request, 1));
     expect(mutationId).toHaveBeenCalledTimes(1);
-    expect(controller.state().message).toBe("Saved.");
+    expect(controller.state().message).toBe(saved);
+  });
+  it.each([["refused", () => Promise.resolve(Response.json({}, { status: 503 }))],
+    ["lost", () => Promise.reject(new TypeError("offline"))]])("says a %s save failed only after reading the old value back", async (_, answer) => {
+    const { controller, request, ids, mutationId } = setup();
+    request.mockResolvedValueOnce(view(1, blur)); await controller.open(); controller.edit(solid);
+    request.mockImplementationOnce(answer).mockResolvedValueOnce(view(2, blur)); // an unrelated setting moved
+    await controller.save();
+    expect(controller.state()).toMatchObject({ phase: "failed", current: { value: blur }, draft: solid,
+      message: "Didn’t save. VERA couldn’t reach the server. Still in effect: Blurred copy." });
+    expect(displayedBackground(controller.state())).toEqual(solid);
+    request.mockResolvedValueOnce(receipt(3, solid, ids[0]!)).mockResolvedValueOnce(view(3, solid));
+    await controller.retry();
+    expect(body(request, 3)).toEqual(body(request, 1));
+    expect(mutationId).toHaveBeenCalledTimes(1);
+    expect(controller.state()).toMatchObject({ phase: "ready", current: { stored: solid }, message: saved });
+  });
+  it("reports a lost save that landed, was overtaken, or timed out for what it is", async () => {
+    for (const [error, readback, phase, calls] of [
+      [new TypeError("lost"), view(1, solid), "ready", 3],
+      [new TypeError("lost"), view(1, blur), "conflict", 3],
+      [new DOMException("slow", "TimeoutError"), view(), "uncertain", 2],
+    ] as const) {
+      const { controller, request } = setup();
+      request.mockResolvedValueOnce(view()); await controller.open(); controller.edit(solid);
+      request.mockRejectedValueOnce(error).mockResolvedValueOnce(readback);
+      await controller.save();
+      expect(controller.state().phase).toBe(phase);
+      expect(request).toHaveBeenCalledTimes(calls);
+    }
+  });
+  it("lets a new choice replace a failed one, and the value in effect dismiss it", async () => {
+    const { controller, request, ids } = setup();
+    request.mockResolvedValueOnce(view()); await controller.open(); controller.edit(solid);
+    request.mockResolvedValueOnce(Response.json({}, { status: 503 })).mockResolvedValueOnce(view());
+    await controller.save();
+    controller.edit(black); await controller.save();
+    expect(controller.state()).toMatchObject({ phase: "ready", draft: black, message: "" });
+    await controller.retry();
+    expect(request).toHaveBeenCalledTimes(3);
+    controller.edit(solid);
+    request.mockResolvedValueOnce(Response.json({}, { status: 503 })).mockResolvedValueOnce(view());
+    await controller.save();
+    controller.edit(blur);
+    request.mockResolvedValueOnce(receipt(1, blur, ids[2]!)).mockResolvedValueOnce(view(1, blur));
+    await controller.save();
+    expect(body(request, 5)).toEqual(backgroundPatch(0, blur, ids[2]!));
+    expect(controller.state()).toMatchObject({ phase: "ready", current: { stored: blur } });
   });
   it("rejects wrong mutation identity, key, project, value, revision, digest and duplicate flag", async () => {
     for (const override of [{ projectId: randomUUID() }, { setting: "highlightAppearance" }, { clientMutationId: randomUUID() },
@@ -156,7 +206,7 @@ describe("project image background controller", () => {
       request.mockResolvedValueOnce(Response.json({ ...rawReceipt(1, solid, ids[0]!), ...override }));
       await controller.save();
       expect(controller.state()).toMatchObject({ phase: "unavailable", current: { stored: null } });
-      expect(controller.state().message).not.toBe("Saved.");
+      expect(controller.state().message).not.toContain("Saved");
       expect(request).toHaveBeenCalledTimes(2);
     }
   });
@@ -209,25 +259,25 @@ describe("background card projection", () => {
     request.mockReturnValueOnce(delayed.promise);
     const saving = controller.save();
     expect(displayedBackground(controller.state())).toEqual(solid);
-    delayed.resolve(Response.json({}, { status: 500 }));
+    delayed.resolve(Response.json({}, { status: 403 }));
     await saving;
     expect(controller.state().phase).toBe("unavailable");
     expect(displayedBackground(controller.state())).toEqual(blur);
-    expect(backgroundLabel(blur)).toBe("Blurred copy of the image");
+    expect(backgroundLabel(blur)).toBe("Blurred copy");
     expect(backgroundLabel(solid)).toBe("Solid color #123abc");
-    expect(backgroundLabel(null)).toBe("Black (default)");
+    expect(backgroundLabel(null)).toBe("Black");
   });
   it("retains verified value and disables implicit retries across a closed, failed card", async () => {
     const { controller, request } = setup();
     request.mockResolvedValueOnce(view());
     await controller.open();
     controller.edit(solid);
-    request.mockRejectedValueOnce(new Error("offline"));
+    request.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
     await controller.save();
     expect(displayedBackground(controller.state())).toEqual(black);
     controller.close();
     await controller.open();
     expect(controller.state().phase).toBe("uncertain");
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
   });
 });

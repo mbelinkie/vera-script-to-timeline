@@ -109,7 +109,7 @@ it("real project gear saves and reads back only the background key, recovers con
         expect((await patch({ mode: "black" })).ok).toBe(true);
         await blur.click();
         await card.locator('[data-ps-conflict="bg"]').waitFor({ state: "visible" });
-        expect(await card.locator('[data-ps-conflict="bg"]').innerText()).toContain("Current: Black (default)");
+        expect(await card.locator('[data-ps-conflict="bg"]').innerText()).toContain("Now in effect: Black. Your change, Blurred copy, wasn’t saved.");
         expect((await read()).effective.imageBackground).toEqual({ mode: "black" });
         await capture("conflict");
         const conflictRevision = (await read()).settingsRevision;
@@ -130,12 +130,16 @@ it("real project gear saves and reads back only the background key, recovers con
         });
         await solid.click();
         await card.locator('[data-ps-failed="bg"]').waitFor({ state: "visible" });
-        expect(await blur.isChecked()).toBe(true);
+        expect(await solid.isChecked()).toBe(true);
+        expect(await card.locator('[data-ps-failed="bg"]').innerText()).toContain("Still in effect: Blurred copy.");
         expect(await card.locator('[data-ps-saved="bg"]').count()).toBe(0);
         await capture("failed");
         await page.unroute(h.origin + path);
-        await card.locator('[data-bg-read="bg"]').click();
-        await expect.poll(() => card.getAttribute("data-phase")).toBe("ready");
+        await card.locator('[data-ps-retry="bg"]').click(); await saved();
+        expect((await read()).effective.imageBackground).toEqual({ mode: "solid", color: "#2f353e" });
+        // Removing the button in use must leave keyboard focus in the card.
+        expect(await card.evaluate(el => el.contains(el.ownerDocument.activeElement))).toBe(true);
+        await blur.click(); await saved();
 
         for (const role of ["editor", "viewer"]) {
           const other = await browser.newContext({ viewport: size });
@@ -144,7 +148,7 @@ it("real project gear saves and reads back only the background key, recovers con
             const otherCard = await open(await other.newPage());
             expect(await otherCard.getByRole("radio", { name: "Blurred copy of the image" }).isChecked()).toBe(true);
             for (const input of await otherCard.locator("input").all()) expect(await input.isDisabled()).toBe(true);
-            expect(await otherCard.locator('[data-ps-reset="bg"]').isVisible()).toBe(false);
+            expect(await otherCard.locator('[data-ps-reset="bg"]').count()).toBe(0);
             expect((await patch({ mode: "black" }, role)).ok).toBe(false);
             await capture(role, otherCard);
           } finally { await other.close(); }

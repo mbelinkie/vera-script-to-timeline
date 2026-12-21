@@ -1,7 +1,7 @@
 export type ImageBackground = { mode: "black" } | { mode: "blurred_copy" } | { mode: "solid"; color: string };
 type Current = { revision: number; digest: string | null; value: ImageBackground; stored: ImageBackground | null };
 type State = {
-  phase: "idle" | "loading" | "ready" | "saving" | "unavailable" | "uncertain" | "conflict";
+  phase: "idle" | "loading" | "ready" | "saving" | "unavailable" | "uncertain" | "failed" | "conflict";
   current: Current | null;
   draft: ImageBackground | null;
   intended: ImageBackground | null;
@@ -17,7 +17,7 @@ export function backgroundPatch(baseSettingsRevision: number, value: unknown, cl
 };
 export function readBackgroundView(view: unknown, projectId: string): Current;
 export function createImageBackgroundSettings(options: {
-  projectId: string; headers: Record<string, string>; role: string; request?: typeof fetch; mutationId?: () => string;
+  projectId: string; headers: Record<string, string>; role: string; request?: typeof fetch; mutationId?: () => string; now?: () => Date;
 }): {
   state(): State;
   subscribe(listener: (state: State) => void): () => void;

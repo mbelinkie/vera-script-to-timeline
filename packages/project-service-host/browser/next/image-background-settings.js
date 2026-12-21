@@ -45,7 +45,7 @@ function verifyBackgroundMutation(receipt, projectId, patch) {
 }
 
 /** One verified project/session lifetime; independent of the document writer and DOM remounts. */
-export function createImageBackgroundSettings({ projectId, headers, role, request = fetch, mutationId = () => crypto.randomUUID() }) {
+export function createImageBackgroundSettings({ projectId, headers, role, request = fetch, mutationId = () => crypto.randomUUID(), now = () => new Date() }) {
   if (!uuid(projectId)) throw new TypeError("Invalid project.");
   const path = "/authoring/projects/" + projectId + "/settings";
   const writable = role === "producer";
@@ -77,6 +77,25 @@ export function createImageBackgroundSettings({ projectId, headers, role, reques
     }
     return current;
   }
+  const editable = () => ["ready", "failed", "conflict"].includes(data.phase);
+  const confirm = current => emit({ phase: "ready", current, intended: null, draft: { ...current.value },
+    message: "Saved " + savedTime(now()) + " · applies from the next build" });
+  // The write got no usable answer. Only a verified readback may say whether it took effect.
+  async function settle(patch) {
+    const before = data.current;
+    let current;
+    try { current = await read(); } catch { return false; }
+    if (disposed()) return true;
+    if (current.revision > before.revision && sameBackground(current.stored, patch.value)) confirm(current);
+    else if (!sameBackground(current.stored, before.stored)) {
+      emit({ phase: "conflict", current, message: conflictMessage(current.value, patch.value) });
+    } else {
+      pendingPatch = patch; // The same envelope is safe to resend even if the first one lands late.
+      emit({ phase: "failed", current,
+        message: "Didn’t save. VERA couldn’t reach the server. Still in effect: " + backgroundLabel(current.value) + "." });
+    }
+    return true;
+  }
   const busy = () => data.phase === "loading" || data.phase === "saving";
   async function reload() {
     if (disposed() || busy()) return;
@@ -98,7 +117,9 @@ export function createImageBackgroundSettings({ projectId, headers, role, reques
     let response;
     try {
       response = await send("PATCH", patch);
-    } catch {
+    } catch (error) {
+      // A timed-out write may still be running, so its outcome stays unknown.
+      if (disposed() || (error?.name !== "TimeoutError" && await settle(patch))) return;
       if (disposed()) return;
       pendingPatch = patch;
       emit({ phase: "uncertain", message: "Connection lost. Retry the same save, or read current settings." });
@@ -109,9 +130,10 @@ export function createImageBackgroundSettings({ projectId, headers, role, reques
     try {
       if (response.status === 409) {
         const current = await read();
-        emit({ phase: "conflict", current, message: "Settings changed elsewhere. Review the current value before saving again." });
+        emit({ phase: "conflict", current, message: conflictMessage(current.value, value) });
         return;
       }
+      if (response.status >= 500 && await settle(patch)) return;
       if (!response.ok) throw new Error("Write rejected");
       const receipt = await response.json();
       if (disposed()) return;
@@ -120,19 +142,24 @@ export function createImageBackgroundSettings({ projectId, headers, role, reques
       if (current.revision < receipt.settingsRevision ||
           (current.revision === receipt.settingsRevision && current.digest !== receipt.digest)) throw new Error("Unverified readback");
       if (!sameBackground(current.stored, value)) {
-        emit({ phase: "conflict", current, message: "Settings changed after saving. Review the current value." });
+        emit({ phase: "conflict", current, message: "Now in effect: " + backgroundLabel(current.value) +
+          ". Your change, " + backgroundLabel(value) + ", was saved and then replaced. It’s kept here so you can apply it again." });
         return;
       }
-      emit({ phase: "ready", current, intended: null, draft: { ...current.value }, message: value === null ? "Defaults restored." : "Saved." });
+      confirm(current);
     } catch {
       emit({ phase: "unavailable", message: "Save could not be confirmed. Read current settings before trying again." });
     }
   }
   async function save(reset = false) {
-    if (disposed() || !writable || data.phase !== "ready" || !data.current ||
+    if (disposed() || !writable || !editable() || !data.current ||
         (!reset && !validBackground(data.draft))) return;
     const value = reset ? null : data.draft;
-    if (reset ? data.current.stored === null : sameBackground(value, data.current.value)) return;
+    if (reset ? data.current.stored === null : sameBackground(value, data.current.value)) {
+      // Choosing the value already in effect drops a failed or conflicting change.
+      if (data.phase !== "ready") { pendingPatch = null; emit({ phase: "ready", intended: null, message: "" }); }
+      return;
+    }
     await deliver(backgroundPatch(data.current.revision, value, mutationId()));
   }
   return {
@@ -151,13 +178,13 @@ export function createImageBackgroundSettings({ projectId, headers, role, reques
     },
     close() { emit({ open: false }); },
     edit(value) {
-      if (!disposed() && writable && data.phase === "ready" && validBackground(value)) {
-        emit({ draft: { ...value }, message: "" });
+      if (!disposed() && writable && editable() && validBackground(value)) {
+        emit({ draft: { ...value } });
       }
     },
     save, reload,
     async retry() {
-      if (!disposed() && writable && data.phase === "uncertain" && pendingPatch) await deliver(pendingPatch);
+      if (!disposed() && writable && ["uncertain", "failed"].includes(data.phase) && pendingPatch) await deliver(pendingPatch);
     },
     async resolveConflict(applyAgain) {
       if (disposed() || !writable || data.phase !== "conflict" || !data.current) return;
@@ -176,47 +203,49 @@ export function createImageBackgroundSettings({ projectId, headers, role, reques
 }
 
 // The card owns its controls; the project controller survives panel close and header remount.
-const backgroundLabels = { black: "Black (default)", blurred_copy: "Blurred copy of the image", solid: "Solid color" };
+const optionLabels = { black: "Black (default)", blurred_copy: "Blurred copy of the image", solid: "Solid color" };
 const inactiveColor = "#2f353e";
 export function backgroundLabel(value) {
-  if (value === null) return "Black (default)";
-  return value.mode === "solid" ? "Solid color " + value.color : backgroundLabels[value.mode];
+  if (value?.mode === "solid") return "Solid color " + value.color;
+  return value?.mode === "blurred_copy" ? "Blurred copy" : "Black";
 }
+const savedTime = date => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }).format(date);
+// The server does not say who saved the newer value or when, so neither does this.
+const conflictMessage = (current, mine) => "Now in effect: " + backgroundLabel(current) + ". Your change, " +
+  backgroundLabel(mine) + ", wasn’t saved. It’s kept here so you can apply it again.";
 
-/** Display verified previous value after a failed write; never present an unknown read as default. */
+/** A failed save keeps the attempted value on show; an unknown read is never presented as the default. */
 export function displayedBackground(state) {
   return ["unavailable", "uncertain", "loading", "conflict"].includes(state.phase) ? state.current?.value ?? null : state.draft;
 }
 
 export function mountImageBackgroundCard(parent, controller) {
   const doc = parent.ownerDocument;
-  const make = (tag, text) => {
+  const make = (tag, className, text) => {
     const node = doc.createElement(tag);
+    if (className) node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
   };
-  const section = make("section");
-  section.className = "image-background-settings";
-  const heading = make("h3", "Images");
+  const section = make("section", "image-background-settings");
   const row = make("div");
   row.dataset.sub = "bg"; row.tabIndex = -1;
-  const title = make("div"); title.className = "image-background-title";
   const btn = (label, action, attr) => {
-    const node = make("button", label); node.type = "button";
+    const node = make("button", "", label); node.type = "button";
     node.setAttribute(attr, "bg"); node.addEventListener("click", action);
     return node;
   };
+  const title = make("div", "image-background-title");
   const reset = btn("Reset to default", () => void controller.save(true), "data-ps-reset");
   reset.setAttribute("aria-label", "Reset Background behind images to default");
-  title.append(make("strong", "Background behind images"), reset);
-  const description = make("p", "What fills the empty space when an image is shown whole.");
+  title.append(make("span", "", "Background behind images"));
   const group = make("div"); group.setAttribute("role", "radiogroup");
   group.setAttribute("aria-label", "Background behind images");
   const radios = {};
   const color = make("input"); color.type = "color"; color.dataset.psBgcolor = "1"; color.dataset.psEdit = "1";
   color.setAttribute("aria-label", "Solid background color");
-  const hex = make("span"); hex.className = "image-background-hex";
-  for (const [mode, label] of Object.entries(backgroundLabels)) {
+  const hex = make("span", "image-background-hex");
+  for (const [mode, label] of Object.entries(optionLabels)) {
     const input = make("input"); input.type = "radio"; input.name = "ps-bg"; input.value = mode; input.dataset.psEdit = "1";
     radios[mode] = input;
     const item = make("label"); item.append(input, doc.createTextNode(label));
@@ -226,7 +255,7 @@ export function mountImageBackgroundCard(parent, controller) {
       void controller.save();
     });
     if (mode === "solid") {
-      const solid = make("span"); solid.className = "image-background-solid";
+      const solid = make("span", "image-background-solid");
       solid.append(item, color, hex); group.append(solid);
     } else group.append(item);
   }
@@ -234,27 +263,31 @@ export function mountImageBackgroundCard(parent, controller) {
     controller.edit({ mode: "solid", color: color.value });
     void controller.save();
   });
-  const status = make("div"); status.className = "image-background-status";
-  status.setAttribute("role", "status");
-  const check = make("span", "✓"); check.className = "image-background-check"; check.setAttribute("aria-hidden", "true");
-  const statusText = make("span"); status.append(check, statusText);
+  const status = make("span", "image-background-status"); status.setAttribute("role", "status");
+  const check = make("span", "image-background-check", "✓"); check.setAttribute("aria-hidden", "true");
+  const statusText = doc.createTextNode(""); status.append(statusText);
   const failure = make("div"); failure.dataset.psFailed = "bg"; failure.setAttribute("role", "alert");
   const failureText = make("span");
-  const recover = make("div"); recover.className = "image-background-actions";
+  const recover = make("div", "image-background-actions");
   const retry = btn("Try again", () => void controller.retry(), "data-ps-retry");
-  const read = btn("Read current settings", () => void controller.reload(), "data-bg-read");
-  recover.append(retry, read); failure.append(failureText, recover);
+  const reread = btn("Read current settings", () => void controller.reload(), "data-bg-read");
+  failure.append(failureText, recover);
   const conflict = make("div"); conflict.dataset.psConflict = "bg"; conflict.setAttribute("role", "alert");
   const conflictText = make("span");
-  const actions = make("div"); actions.className = "image-background-actions";
-  actions.append(btn("Apply again", () => void controller.resolveConflict(true), "data-ps-reapply"),
-    btn("Keep", () => void controller.resolveConflict(false), "data-ps-keep"));
-  conflict.append(make("strong", "Settings changed elsewhere"), conflictText, actions);
-  row.append(title, description, group, status, failure, conflict);
-  section.append(heading, row); parent.append(section);
+  const actions = make("div", "image-background-actions");
+  const reapply = btn("", () => void controller.resolveConflict(true), "data-ps-reapply");
+  const keep = btn("", () => void controller.resolveConflict(false), "data-ps-keep");
+  actions.append(reapply, keep);
+  conflict.append(make("span", "image-background-conflict-title", "This changed while you had settings open"), conflictText, actions);
+  row.append(title, make("span", "image-background-about", "What fills the empty space when an image is shown whole."), group);
+  section.append(make("h3", "", "Images"), row); parent.append(section);
+  const show = (node, on, into) => { if (!on) node.remove(); else if (node.parentNode !== into) into.append(node); };
+  let focused = null;
   const unsubscribe = controller.subscribe(s => {
+    // Saving disables or removes the control in use; keep keyboard focus in the card.
+    if (row.contains(doc.activeElement)) focused = doc.activeElement;
     row.dataset.phase = s.phase;
-    const enabled = s.writable && s.phase === "ready";
+    const enabled = s.writable && ["ready", "failed", "conflict"].includes(s.phase);
     const value = displayedBackground(s);
     for (const [mode, input] of Object.entries(radios)) {
       input.checked = value?.mode === mode;
@@ -264,19 +297,28 @@ export function mountImageBackgroundCard(parent, controller) {
     const nextColor = value?.mode === "solid" ? value.color : inactiveColor;
     if (color.value !== nextColor) color.value = nextColor;
     hex.textContent = nextColor;
-    reset.hidden = !s.writable || !s.current || s.current.stored === null;
+    show(reset, s.writable && !!s.current && s.current.value.mode !== "black", title);
     reset.disabled = !enabled;
     const saved = s.phase === "ready" && !!s.message;
-    check.hidden = !saved;
-    if (saved) status.dataset.psSaved = "bg"; else delete status.dataset.psSaved;
-    statusText.textContent = saved || s.phase === "saving" ? s.message : s.phase === "loading" ? "Loading settings…" : "";
-    status.hidden = !statusText.textContent;
-    failure.hidden = !["unavailable", "uncertain"].includes(s.phase);
+    if (saved) { status.prepend(check); status.dataset.psSaved = "bg"; } else { check.remove(); delete status.dataset.psSaved; }
+    statusText.data = saved || s.phase === "saving" ? s.message : s.phase === "loading" ? "Loading settings…" : "";
+    show(status, !!statusText.data, row);
+    show(retry, s.writable && ["uncertain", "failed"].includes(s.phase), recover);
+    show(reread, s.phase !== "failed", recover);
     failureText.textContent = s.message;
-    retry.hidden = s.phase !== "uncertain" || !s.writable;
-    conflict.hidden = s.phase !== "conflict";
-    conflictText.textContent = s.current && s.phase === "conflict" ?
-      "You chose " + backgroundLabel(s.intended) + ". Current: " + backgroundLabel(s.current.value) + "." : "";
+    show(failure, ["unavailable", "uncertain", "failed"].includes(s.phase), row);
+    if (s.phase === "conflict") {
+      conflictText.textContent = s.message;
+      reapply.textContent = "Apply " + backgroundLabel(s.intended) + " again";
+      keep.textContent = "Keep " + backgroundLabel(s.current.value);
+    }
+    show(conflict, s.phase === "conflict", row);
+    if (focused && !["loading", "saving"].includes(s.phase)) {
+      if ([null, doc.body].includes(doc.activeElement) || doc.activeElement.disabled) {
+        (row.contains(focused) && !focused.disabled ? focused : row).focus({ preventScroll: true });
+      }
+      focused = null;
+    }
   });
   void controller.open();
   return () => { unsubscribe(); controller.close(); section.remove(); };

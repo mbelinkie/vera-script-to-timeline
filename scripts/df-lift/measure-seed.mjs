@@ -74,7 +74,7 @@ export function recordNextRequests(page, origin, { allowLibraryReads = false } =
 }
 
 // The callback must finish before main() closes the isolated synthetic host.
-export async function withSeed(afterSeed, { variant = "default", audioVisualOnly = false, viewer = false } = {}) {
+export async function withSeed(afterSeed, { variant = "default", audioVisualOnly = false, viewer = false, editor = false } = {}) {
   const { main } = await import("../seed-design-script.mjs");
   const scratch = await mkdtemp(path.join(os.tmpdir(), "vera-next-seed-"));
   try {
@@ -84,7 +84,7 @@ export async function withSeed(afterSeed, { variant = "default", audioVisualOnly
     return await main(["--start-host", "--research-standin", "--timed", "--media", media,
       "--standins", path.join(scratch, "standins"), "--run", "next-" + process.pid + (audioVisualOnly ? "-z23-visual-only" : ""),
       ...(variant === "default" ? [] : ["--quote-variant", variant]),
-      ...(audioVisualOnly ? ["--z23-audio-visual-only"] : [])], { afterSeed, viewer });
+      ...(audioVisualOnly ? ["--z23-audio-visual-only"] : [])], { afterSeed, viewer, ...(editor ? { editor } : {}) });
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
@@ -214,22 +214,31 @@ export function needsViewer(region) {
     (region.state === "s03.role-viewer" &&
       ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer",
         "s03.dfz-z21-prose.role-viewer", "s03.dfz-z11-header-row2.role-viewer"].includes(region.id)) ||
+    (region.id === "tl1106.image-background.role-viewer" && region.state === region.id) ||
     (region.id === "s03.dfz-z51-selection.role-viewer" && region.state === "s03.selected-words-role-viewer") ||
     (region.id === "s03.dfz-z51-selection.invalid.role-viewer" && region.state === "s03.selected-words-invalid")
   );
 }
 
-export async function withViewerSession(browser, { viewer, origin, projectId, saved }, use) {
-  assert.ok(viewer?.storageState && viewer.actorId && viewer.origin !== origin,
-    "a separate seeded Viewer account is required");
-  const context = await browser.newContext({ storageState: viewer.storageState,
+/** The one Editor capture (#1170): the seed's own Editor member, through a real account session. */
+export const needsEditor = region =>
+  region.id === "tl1106.image-background.role-editor" && region.state === region.id;
+
+export const withViewerSession = (browser, seed, use) => withMemberSession(browser, seed, "viewer", "Viewer", use);
+export const withEditorSession = (browser, seed, use) => withMemberSession(browser, seed, "editor", "Editor", use);
+
+async function withMemberSession(browser, seed, wanted, label, use) {
+  const { [wanted]: member, origin, projectId, saved } = seed;
+  assert.ok(member?.storageState && member.actorId && member.origin !== origin,
+    `a separate seeded ${label} account is required`);
+  const context = await browser.newContext({ storageState: member.storageState,
     deviceScaleFactor: 1, locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" });
   try {
-    const receipt = await sessionRole(context, viewer.origin, projectId, saved);
-    assert.equal(receipt.mode, "account", "Viewer must use an account session");
+    const receipt = await sessionRole(context, member.origin, projectId, saved);
+    assert.equal(receipt.mode, "account", `${label} must use an account session`);
     const role = receipt.role;
-    assert.equal(role, "viewer", "seeded account must have actual Viewer membership");
-    return await use({ context, origin: viewer.origin, role });
+    assert.equal(role, wanted, `seeded account must have actual ${label} membership`);
+    return await use({ context, origin: member.origin, role });
   } finally { await context.close(); }
 }
 
@@ -257,7 +266,7 @@ async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOn
   const { chromium } = await import("playwright");
   const { LAUNCH_ARGS, startStaticServer, STAGING_ROOT } = await import("../visual-fidelity-capture.mjs");
   let run;
-  await withSeed(async ({ page, origin, projectId, saved, readSaved, account, report, viewer }) => {
+  await withSeed(async ({ page, origin, projectId, saved, readSaved, account, report, viewer, editor }) => {
     assert.equal(report.quoteVariant ?? "default", variant);
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
@@ -323,8 +332,10 @@ async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOn
           // Preserve order, and contain a failed Viewer probe to its own pair.
           const results = [];
           for (const pair of pairs) {
-            const measured = needsViewer(pair.region) && viewer
-              ? await withViewerSession(browser, { viewer, origin, projectId, saved }, session =>
+            const withSession = needsViewer(pair.region) && viewer ? withViewerSession
+              : needsEditor(pair.region) && editor ? withEditorSession : null;
+            const measured = withSession
+              ? await withSession(browser, { viewer, editor, origin, projectId, saved }, session =>
                 measurePairs([pair], hooks, (p, plan) => capture(p, plan, session), session))
                 .catch(error => ({ results: [{ region: pair.region.id, state: pair.region.state,
                   viewport: pair.viewport, status: "capture failed", error: String(error.message ?? error) }] }))
@@ -336,7 +347,8 @@ async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOn
         } finally { await context.close(); }
       } finally { await browser.close(); }
     } finally { await server.close(); }
-  }, { variant, audioVisualOnly, viewer: pairs.some(({ region }) => needsViewer(region)) });
+  }, { variant, audioVisualOnly, viewer: pairs.some(({ region }) => needsViewer(region)),
+    editor: pairs.some(({ region }) => needsEditor(region)) });
   assert.ok(run, "seed callback did not run");
   return run;
 }
