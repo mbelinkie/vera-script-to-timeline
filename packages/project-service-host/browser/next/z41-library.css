@@ -20,6 +20,29 @@
   outline-offset: 2px;
 }
 
+/* The lifted chips are single-line samples. Keep their normal 22px height,
+   but let an unusually long catalog label wrap within the header column. */
+#next-side-panel [data-z41-card] [data-flabs] {
+  min-width: 0;
+}
+#next-side-panel [data-z41-card] [data-flab] {
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  min-height: 22px;
+}
+#next-side-panel [data-z41-card] [data-flabfilter] {
+  min-width: 0;
+}
+#next-side-panel [data-z41-card] [data-flabfilter],
+#next-side-panel [data-z41-card] [data-flabfilter] span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#next-side-panel [data-z41-card] [data-flabrm] {
+  flex-shrink: 0;
+}
+
 /* r36's trim mark (the lift skips <mark>): inline style of [data-ftrmark]. */
 #next-side-panel [data-z41-card] [data-ftrmark] {
   background: #f1e4c2;

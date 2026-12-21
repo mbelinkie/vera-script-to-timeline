@@ -9,6 +9,7 @@ import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
+import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -29,6 +30,8 @@ let actorId;
 let membershipVersion;
 let commentAccount;
 let sessionGet;
+let badgeGet;
+let activeLoad;
 let openingComment = false;
 let appearanceSettings;
 let countdownSettings;
@@ -37,24 +40,82 @@ let scriptWriter;
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
+// Page-load ownership is separate from the region runtime's temporary receipt
+// and script redraws. Only this load may publish its full-settled signal.
+function endLoad() {
+  const old = activeLoad;
+  activeLoad = undefined;
+  old?.badge?.cancel();
+}
+function beginLoad(project) {
+  endLoad();
+  const badge = startHiddenLibraryBadgeRead(project, params, badgeGet);
+  const load = activeLoad = { badge };
+  frame.dataset.state = "loading";
+  return load;
+}
+function finishLoad(load, mounted) {
+  return settleLibraryLoad(load, mounted, () => activeLoad, () => {
+    if (status.textContent === "Loading project…") status.textContent = "";
+    frame.dataset.state = "ready";
+  });
+}
+
 function regionReceipt(project) {
-  return { ...project, pictures, requestHeaders, actorId, membershipVersion,
-    appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment };
+  const receipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion,
+    appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment,
+    refreshPresenceAccess(fresh) {
+      // Only the guarded, same-actor presence refresh reaches this callback.
+      // Keep later region receipts current without renewing other capabilities.
+      const context = receipt.headerContext;
+      const changed = context.role !== fresh.role;
+      if (changed || membershipVersion !== fresh.membershipVersion ||
+          receipt.requestHeaders?.["X-VERA-CSRF"] !== fresh.csrfToken) {
+        // The initial verified GET closure cannot authorize a new count with
+        // refreshed account credentials. A normal page read will renew it.
+        badgeGet = undefined;
+        activeLoad?.badge?.cancel();
+      }
+      const headers = { ...receipt.requestHeaders, "X-VERA-CSRF": fresh.csrfToken };
+      if ((context.role === "producer") !== (fresh.role === "producer")) {
+        appearanceSettings?.dispose();
+        countdownSettings?.dispose();
+        const options = { projectId: fresh.projectId, headers, role: fresh.role };
+        appearanceSettings = createAppearanceSettings(options);
+        countdownSettings = createCountdownSettings(options);
+      }
+      membershipVersion = fresh.membershipVersion;
+      requestHeaders = headers;
+      Object.assign(receipt, { membershipVersion, requestHeaders, appearanceSettings, countdownSettings });
+      if (changed) {
+        context.role = fresh.role;
+        // This lightweight refresh does not read the producer roster.
+        context.memberCount = null;
+      }
+    } };
+  return receipt;
 }
 
 async function remount(scriptDocument, restore) {
   if (!savedProject) return;
+  const load = activeLoad;
   const scroller = document.getElementById("next-page-scroller");
   const scrollTop = scroller?.scrollTop ?? 0;
   const state = edits.state();
   const project = { ...savedProject, head: { ...savedProject.head, document: scriptDocument,
     revision: state.revision, digest: state.digest } };
   try {
-    await runtime.remount(regionReceipt(project));
+    load?.badge?.checkDocument(scriptDocument);
+    const redraw = runtime.remount(regionReceipt(project));
+    if (load) load.redraw = redraw;
+    await redraw;
+    if (activeLoad !== load) return;
     savedProject = project;
   } catch {
-    failProject();
+    if (activeLoad === load) failProject();
     return;
+  } finally {
+    if (load) load.redraw = undefined;
   }
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
@@ -83,15 +144,22 @@ function openComment(anchor) {
       const next = {project:project.project, head:project.head, headerContext:project.headerContext};
       runtime.dispose();
       params.set("panel", "comments");
+      const load = beginLoad(next);
       try {
         await runtime.readRegions(next, sessionGet);
         if (!next.commentDiscussions) throw Error("Comments unavailable");
         await runtime.loadStateStyles(next);
         if (!commentAccount.active) throw Error("Access changed");
         savedProject = next;
-        await runtime.mount(regionReceipt(next));
+        const mounted = runtime.mount(regionReceipt(next));
+        await mounted;
+        if (activeLoad !== load) return;
+        void finishLoad(load, mounted).catch(() => {
+          if (activeLoad === load) failProject();
+        });
       } catch (error) {
         // Restore an ordinary authorized read rather than leaving a half-mounted page.
+        if (activeLoad === load) endLoad();
         location.reload();
         return;
       }
@@ -125,7 +193,8 @@ async function start() {
     sessionRead.catch(() => {});
     await styles;
     const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess } = await sessionRead;
-    sessionGet = get;
+    sessionGet = badgeGet = get;
+    const load = beginLoad(project);
     await runtime.readRegions(project, get);
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
@@ -145,13 +214,14 @@ async function start() {
       const writer = scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
         libraryCatalog: () => (savedProject ?? project).libraryFootage,
         onChange: state => {
+          activeLoad?.badge?.checkDocument(state.document);
           frame.dataset.revision = String(state.revision);
           frame.dataset.save = state.save;
           edits.changed();
         } });
       if (params.get("z56-state") === "sorting") {
         sortTrial = createSortingTrial({ projectId, head: project.head, context, headers: pictureHeaders, writer,
-          onAccepted: head => { savedProject = { ...savedProject, head }; } });
+          onAccepted: head => { activeLoad?.badge?.checkDocument(head.document); savedProject = { ...savedProject, head }; } });
         if (sortTrial) edits.attach(writer);
       } else edits.attach(writer);
       addEventListener("pagehide", event => { if (!event.persisted) writer.dispose(); });
@@ -170,9 +240,12 @@ async function start() {
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
-    await settled;
-    status.textContent = "";
-    frame.dataset.state = "ready";
+    // The writer is already attached and mounted. Only the full-data signal
+    // waits for the optional hidden count; never reset a newer writer message.
+    if (load.badge && status.textContent === "Loading project…") status.textContent = "";
+    void finishLoad(load, settled).catch(() => {
+      if (activeLoad === load) failProject();
+    });
     // Keep unsaved typing from being lost to a reload or a closed tab.
     addEventListener("beforeunload", event => {
       const state = edits.state();
@@ -183,7 +256,11 @@ async function start() {
   }
 }
 
+addEventListener("pagehide", event => { if (!event.persisted) endLoad(); });
+
 function failProject() {
+  try { endLoad(); } catch { /* Continue teardown if a badge subscriber failed. */ }
+  badgeGet = undefined;
   // A real teardown, not a remount: regions also release what outlives remounts.
   scriptWriter?.dispose();
   try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }

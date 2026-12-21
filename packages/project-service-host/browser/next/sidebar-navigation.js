@@ -37,3 +37,8 @@ export function tabAddress(href, tab) {
   else throw new RangeError("Unknown sidebar tab: " + tab);
   return url.href;
 }
+
+export function shouldMountLibrary(ctx) {
+  const selected = row2Tab(row2Selected(ctx.savedProject?.headerContext?.role, sidebarPanel(ctx.params)));
+  return Boolean(ctx.savedProject) && selected !== "stash" && selected !== "comments";
+}

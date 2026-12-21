@@ -6,7 +6,7 @@ import type {
   UnattachedVisualV2,
   WordInpointAnchor,
 } from "./generated/contracts-v2.js";
-import { wordCoverageOffsetV2 } from "./authoring-v2-validation.js";
+import { wordCoverageOffsetV2, wordIndexV2 } from "./authoring-v2-validation.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 
@@ -459,7 +459,20 @@ export function redistributeCoverageV2(
       const placed = place(visual.start, visual.end);
       if (!placed) return lost();
       rowOf.set(visual.slot.id, placed.target);
-      moved.push({ target: placed.target, visual: { ...visual, start: placed.start, end: placed.start + placed.count } });
+      const destination = targets[placed.target]!;
+      let slot = visual.slot;
+      const payload = slot.payload;
+      if (destination.id !== source.id && payload.kind === "visual" && payload.pageCues?.length) {
+        // The picture follows its first word; retarget a cue only if its exact
+        // spoken word follows it. Leave any separated cue for canonical refusal.
+        const pageCues = payload.pageCues.map(cue => {
+          const anchor = { ...cue.anchor, blockId: destination.id };
+          return wordIndexV2(cue.anchor, source) !== null && wordIndexV2(anchor, destination) !== null
+            ? { ...cue, anchor } : cue;
+        });
+        slot = { ...slot, payload: { ...payload, pageCues } };
+      }
+      moved.push({ target: placed.target, visual: { ...visual, slot, start: placed.start, end: placed.start + placed.count } });
     }
     for (const { visual, target } of moved) {
       // A cutaway whose parent went to the other row stands on its own.
