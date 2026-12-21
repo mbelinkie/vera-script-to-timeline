@@ -160,6 +160,24 @@ function matchesGapReceipt(prior, next, command) {
   return same(expected, next);
 }
 
+// How long the host may take to answer. A redraw can hold the page past that
+// time with the answer already delivered but unread, and AbortSignal.timeout
+// would then discard a completed save (#1876). So at the deadline, first run
+// what is already queued: reading an answer takes a few turns of the event loop,
+// not time. A host that has not answered is still aborted at the deadline.
+const unreadTurns = 8;
+function answerDeadline(timeout) {
+  const controller = new AbortController();
+  let turns = 0;
+  const expire = () => {
+    if (turns++ < unreadTurns) setTimeout(expire);
+    else controller.abort(new DOMException("The host did not answer in time.", "TimeoutError"));
+  };
+  // As with AbortSignal.timeout, a pending deadline never keeps a test process alive.
+  setTimeout(expire, timeout).unref?.();
+  return controller.signal;
+}
+
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
   now = () => Date.now(), newId = () => crypto.randomUUID(), libraryCatalog = () => null,
   scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id) }) {
@@ -175,7 +193,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const send = (path, method, body, signal, timeout = 12_000) => request(path, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
     headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
+    signal: signal ? AbortSignal.any([signal, answerDeadline(timeout)]) : answerDeadline(timeout),
   });
   const blocked = () => disposed || failure === "conflict" || failure === "uncertain";
   const blockedMessage = () => failure === "uncertain" ? uncertainPlacement
