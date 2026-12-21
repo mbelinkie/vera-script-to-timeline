@@ -178,6 +178,18 @@ def test_attested_synthetic_build_compares_without_resolve(
     assert first["observationCoverage"]["cannotRead"][:2] == ["grades", "effects"]
 
 
+def test_build_into_an_existing_project_can_be_compared(case: dict[str, Any]) -> None:
+    # --existing-project keeps the attested timeline name in the user's project.
+    path = case["output"] / "row-timeline-map.json"
+    saved = json.loads(path.read_bytes())
+    saved["projectName"] = "My documentary"
+    path.write_text(json.dumps(saved))
+
+    result = _run(case)
+
+    assert {row["state"] for row in result["rows"]} == {"unchanged"}
+
+
 @pytest.mark.slow
 def test_real_pinned_node_compile_is_offline_and_matches_attested_input(
     case: dict[str, Any],

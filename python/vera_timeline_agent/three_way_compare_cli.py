@@ -146,9 +146,8 @@ def compare_offline(
         saved = loaded
         package = _load_readback_package(root)
         validate_saved_row_map(package.manifest, package.view, saved)
-        if saved.get("timelineName") != package.attestation.get(
-            "timelineName"
-        ) or saved.get("projectName") != package.attestation.get("projectName"):
+        # --existing-project saves the user's project name, not the attested one.
+        if saved.get("timelineName") != package.attestation.get("timelineName"):
             raise ValueError("baseline target differs from attested delivery")
         baseline_manifest = package.manifest
         baseline_document = _json_file(
