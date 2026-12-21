@@ -637,13 +637,15 @@ def inbound_review(
         decisions.append(card["decision"])
     if pending:
         raise ValueError(f"No decidable card for {sorted(pending)}")
+    unplaced = resolve_changes(case, history or {})["unplaced"]
     return {
         "cards": cards,
         "offline": offline,
-        # Added clips whose timing Resolve could not report. They have no card.
-        "cannotTell": resolve_changes(case, history or {})["unplaced"],
+        # Added clips whose timing Resolve could not report. They have no card,
+        # so reconciling now would silently leave them out of the script.
+        "cannotTell": unplaced,
         # Blocked cards never hold Reconcile back (I01 has only those).
-        "canReconcile": bool(cards) and "Undecided" not in decisions,
+        "canReconcile": bool(cards) and "Undecided" not in decisions and not unplaced,
     }
 
 

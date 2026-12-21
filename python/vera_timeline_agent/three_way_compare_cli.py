@@ -232,7 +232,12 @@ def compare_offline(
             with reconciled_script.open("xb") as target:
                 target.write(replacement)
             remember_review(memory, inbound_result)
-    if outbound:
+    if inbound and outbound and comparison["inboundReview"]["cannotTell"]:
+        # Keep the inbound cards, but never offer an update over an unplaced clip.
+        comparison["outboundReviewBlocked"] = (
+            "Resolve could not read the timing of an added clip"
+        )
+    elif outbound:
         comparison["outboundReviewInput"] = outbound_review_input(
             review, offline_sources
         )

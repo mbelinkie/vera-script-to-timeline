@@ -428,6 +428,41 @@ def test_reconcile_to_new_script(case: dict[str, Any], tmp_path: Path) -> None:
         cli.compare_offline(**kwargs)
 
 
+def test_unplaced_clip_blocks_writes_but_keeps_the_inbound_cards(
+    case: dict[str, Any], tmp_path: Path
+) -> None:
+    observation = copy.deepcopy(case["observation"])
+    row = observation["rows"][0]
+    row["items"][0].update(
+        status=["trimmed"], changes={"durationFrames": {"before": 100, "after": 90}}
+    )
+    clip = dict(row["items"][0], resolveItemId="unreadable")
+    del clip["eventId"]
+    clip.update(status=["added"], startFrame=None, durationFrames=None, changes={})
+    observation["rows"].append({"rowId": None, "items": [clip]})
+    observation["differenceCount"] = 2
+    case["observation_path"].write_text(json.dumps(observation))
+    target = tmp_path / "next.json"
+    kwargs = dict(
+        baseline_output=case["output"],
+        observation=case["observation_path"],
+        script=case["script"],
+        dependencies=case["dependencies"],
+        bridge=_bridge(case),
+        inbound=True,
+        outbound=True,
+        answers={row["rowId"]: "Accept Resolve"},
+    )
+    result = cli.compare_offline(**kwargs)
+    assert result["inboundReview"]["cannotTell"] == ["unreadable"]
+    assert [c["rows"] for c in result["inboundReview"]["cards"]] == [[row["rowId"]]]
+    assert "outboundReviewInput" not in result
+    assert "timing" in result["outboundReviewBlocked"]
+    with pytest.raises(ValueError, match="timing Resolve could not read"):
+        cli.compare_offline(**kwargs, reconciled_script=target)
+    assert not target.exists()
+
+
 def test_only_a_saved_reconciliation_replaces_previous_defers(
     case: dict[str, Any], tmp_path: Path
 ) -> None:

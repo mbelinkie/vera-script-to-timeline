@@ -21,7 +21,8 @@ to establish a framing baseline if the original map lacks one.
 A clip whose zoom, crop, scaling or Dynamic Zoom changed has the status
 `reframed`. Older row maps lack scaling and Dynamic Zoom, so changes to
 those cannot be reported for them. `inboundReview.cannotTell` lists added
-clips whose timing Resolve would not give; they make no card. Prepared files
+clips whose timing Resolve would not give; they make no card,
+and they block reconciling and outbound review input. Prepared files
 missing from the package's `Media` folder no longer stop the review. Changed
 or extra package files still do.
 

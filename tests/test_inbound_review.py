@@ -5,6 +5,7 @@ from itertools import combinations, permutations
 from typing import Any
 
 import pytest
+from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.observe_timeline_cli import _item_change
 from vera_timeline_agent.review_target_cli import DEFAULT_ROOT
 from vera_timeline_agent.review_target_rules import (
@@ -149,6 +150,13 @@ def test_unreadable_added_clip_keeps_the_other_cards(field: str) -> None:
     result = inbound_review(data)
     assert result["cards"] == clean["cards"]
     assert result["cannotTell"] == ["unreadable"]
+    # Reconciling now would leave the editor's clip out of the script.
+    answers = {c["rows"][0]: c["choices"][0] for c in result["cards"]}
+    assert inbound_review(case("C04"), {}, answers)["canReconcile"]
+    assert not inbound_review(data, {}, answers)["canReconcile"]
+    script = json.dumps(data["currentDocument"]).encode()
+    with pytest.raises(ValueError, match="timing Resolve could not read"):
+        reconcile_script(script, data, answers)
     # An outbound update could still land on a clip nobody can place.
     with pytest.raises(ValueError, match="readable timing"):
         outbound_resolve_rows(data)
