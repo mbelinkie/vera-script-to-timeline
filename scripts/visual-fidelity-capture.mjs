@@ -383,11 +383,12 @@ function cropFromScreen(screenPng, screenClip, clip) {
 /**
  * The page clock is paused (plan 5.2: a fixed clock). Run it forward so
  * timed toasts, measuring passes and transitions finish the same way every
- * time, then wait until the region paints the same twice running.
+ * time, then wait until the region paints the same twice running. A page that
+ * keeps reading from its host supplies its own `advance`.
  */
-export async function settle(page, selector, options) {
+export async function settle(page, selector, { advance = (ms) => page.clock.runFor(ms), ...options } = {}) {
   await page.evaluate(() => document.fonts.ready);
-  if (!frozenDesigns.has(page)) await page.clock.runFor(SETTLE_CLOCK_MS);
+  if (!frozenDesigns.has(page)) await advance(SETTLE_CLOCK_MS);
   let previous = await screenshotRegion(page, selector, options);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
@@ -463,10 +464,10 @@ async function ariaSnapshot(page, selector) {
 }
 
 /** One side (design or app) in the requested state: base capture, then each interaction route. */
-async function captureSide(page, region, side, viewport) {
+async function captureSide(page, region, side, viewport, advance) {
   const selector = side === "design" ? region.design.selector ?? null : region.app.selector ?? null;
   await pauseClock(page);
-  const options = { alignPageY: region.alignPageY === true };
+  const options = { alignPageY: region.alignPageY === true, ...(advance ? { advance } : {}) };
   const settled = await settle(page, selector, options);
   const base = {
     stable: settled.stable,
@@ -1269,7 +1270,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           opened = await openApp(browser, regionStorage, regionApp, region, viewportName, plan);
           const { needsViewer, assertReceipt } = await import("./df-lift/measure-seed.mjs");
           if (needsViewer(region)) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
-          appCapture = await captureSide(opened.page, region, "app", viewportName);
+          appCapture = await captureSide(opened.page, region, "app", viewportName, opened.clipBreaker?.advance);
           await opened.clipBreaker?.verify();
           if (opened.selected) {
             await assertReceipt(opened.page, opened.selected.projectId, opened.selected.saved);

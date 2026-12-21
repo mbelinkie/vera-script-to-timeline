@@ -107,6 +107,28 @@ export async function readSavedClipBreakerDocument(projectId, request = fetch, s
   return response.json();
 }
 
+// The page clock also runs AbortSignal.timeout. One 20 s jump expires the app's 12 s request
+// limit on a build read that has really been in flight for milliseconds; the app then withdraws
+// the offer and closes the game, as it must for a failed read. Advance less than one request
+// limit at a time and let the reads each step started finish before the next.
+const CLOCK_STEP_MS = 1_000;
+function createClockAdvance(page, url) {
+  const reads = new Set();
+  page.on("request", request => {
+    if (request.url() !== url) return;
+    const read = request.response().then(response => response?.finished()).catch(() => undefined)
+      .finally(() => reads.delete(read));
+    reads.add(read);
+  });
+  return async ms => {
+    for (let left = ms; left > 0; left -= CLOCK_STEP_MS) {
+      await Promise.all(reads);
+      await page.clock.runFor(Math.min(left, CLOCK_STEP_MS));
+    }
+    await Promise.all(reads);
+  };
+}
+
 export async function openClipBreakerState(page, app, state) {
   requireState(isClipBreakerState(state), "unknown recipe " + state);
   const recipe = recipes[state];
@@ -120,6 +142,7 @@ export async function openClipBreakerState(page, app, state) {
   const verified = makeSyntheticDisplay(expected, saved, true);
   let ready = false, reads = 0, readyReads = 0;
   const url = app.origin + "/authoring/projects/" + expected.projectId + "/builds/latest-display";
+  const advance = createClockAdvance(page, url);
   await page.route(url, async route => {
     if (!isFixtureBuildRead(route.request(), app.origin, expected.projectId)) return route.fallback();
     reads++;
@@ -144,5 +167,5 @@ export async function openClipBreakerState(page, app, state) {
     }
   }
   await verifyClipBreakerState(page, state, expected.projectId);
-  return { verify: () => verifyClipBreakerState(page, state, expected.projectId) };
+  return { advance, verify: () => verifyClipBreakerState(page, state, expected.projectId) };
 }
