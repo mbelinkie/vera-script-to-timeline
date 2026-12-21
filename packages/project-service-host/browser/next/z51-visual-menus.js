@@ -265,9 +265,15 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     node.style.visibility = "hidden";
     frame.append(node);
     const scroller = document.getElementById("next-page-scroller")?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
-    const place = placeMenu({ trigger: (trigger.rect ?? trigger.button.getBoundingClientRect()), height: node.scrollHeight, scroller,
-      viewport: { width: window.innerWidth, height: window.innerHeight }, align: trigger.visual ? "right" : "left" });
-    node.style.left = place.left + "px";
+    const anchor = { trigger: trigger.rect ?? trigger.button.getBoundingClientRect(), scroller,
+      viewport: { width: window.innerWidth, height: window.innerHeight }, align: trigger.visual ? "right" : "left" };
+    // A lifted fixed-position menu has an intrinsic width constrained by its
+    // left edge. Measure at the actual anchor, not the captured reference's
+    // left edge (which can wrap hints differently at 1024px). Measure the
+    // border box at the approved height cap so flipping uses rendered height.
+    node.style.left = placeMenu({ ...anchor, height: 0 }).left + "px";
+    node.style.maxHeight = "460px";
+    const place = placeMenu({ ...anchor, height: node.getBoundingClientRect().height });
     node.style.top = place.top + "px";
     node.style.maxHeight = place.maxHeight + "px";
     node.style.visibility = "visible";
