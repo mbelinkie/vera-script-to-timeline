@@ -30,8 +30,18 @@ real Authoring host on in-memory PGlite (`packages/project-service-host/test/fid
   design, or a feature's region against S03.
 - An `overview` region shows a whole window for the contact sheet. It spans
   several authorities, so it can never be locked. DF-02 splits it into regions.
-- A design is only measured at the sizes it was designed at. Table and Clip
-  Breaker exist only at 1280×800 (plan C10, Q7), so their regions are 1280 only.
+- A design is only measured at the sizes it was designed at. The original Table
+  (#1041) and Clip Breaker (#1000) references and their 1280×800 overviews remain
+  historical, unchanged. The Producer approved Table r3 and Clip Breaker r2
+  at **1280×800 and 1024×768** on 2026-12-09 (#1108); the revised references
+  govern their respective features at both sizes, including the approved
+  changes to the 1280 screens. Neither revision carries S03 authority.
+  Their state IDs are `table-card.r3.*` (nine) and `clip-breaker.r2.*` (five).
+  The review harness and before/compare frames are excluded: capture the
+  primary app frame, using the harness's own viewport control.
+  Table r3 stays design-only until #1177; its overviews are pending with
+  no app side. Clip Breaker overviews also stay pending; measurable live
+  feature regions are separate (#1830).
 
 `validateRegionMap` enforces all of this, and `scripts/visual-fidelity.test.mjs`
 proves it.
@@ -45,7 +55,10 @@ A locked file is never edited. A revision is a new entry with a new id.
 The sources are kept in three ways:
 
 - **`repo-files`**: committed in this repository. Table (`docs/prototypes/issue-1041/export`),
-  Clip Breaker (`docs/prototypes/issue-1000/export`), S04-S05 prompter
+  Clip Breaker (`docs/prototypes/issue-1000/export`), their #1108 revisions
+  (`docs/prototypes/issue-1108/table-1024-r3/export` and
+  `docs/prototypes/issue-1108/clipbreaker-1024-r2/export`; every exported
+  file is locked against its package's `SOURCE.md`), S04-S05 prompter
   (`docs/prototypes/issue-58`), inbound clips (`docs/prototypes/issue-123`) and the
   inherited S01-S03 v3 (`docs/prototypes/issue-122/source`).
 - **`repo-zip`**: zips already committed (S03 r29, r30 and r36, F19, S15-S18,
