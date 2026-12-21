@@ -1,0 +1,18 @@
+{
+  "authoring": [
+    { "id": "script", "state": "s03.default", "steps": [] },
+    { "id": "library-footage", "state": "s03.library-footage", "steps": [{ "action": "click", "target": { "selector": "[data-q30kind=footage]" } }] },
+    { "id": "library-quotes", "state": "s03.library-quotes", "steps": [{ "action": "click", "target": { "selector": "[data-q30kind=quotes]" } }] },
+    { "id": "stash", "state": "s03.stash", "steps": [{ "action": "click", "target": { "selector": "[data-stash-btn]" } }] },
+    { "id": "comments", "state": "s03.comments", "steps": [{ "action": "click", "target": { "selector": "[data-cmt-view-btn]" } }] },
+    { "id": "history", "state": "s03.history", "steps": [{ "action": "click", "target": { "selector": "[data-r32hist-btn]" } }] },
+    { "id": "sorting", "state": "s03.sorting", "steps": "design" },
+    { "id": "view-settings", "state": "s03.view-settings", "steps": "design" },
+    { "id": "header", "state": "tl1104.authoring-producer", "steps": [] }
+  ],
+  "research": [
+    { "id": "sources", "state": "research-r14.desktop.sources", "steps": [{ "action": "open-project" }] },
+    { "id": "library", "state": "research-r14.desktop.library", "steps": [{ "action": "open-project" }, { "action": "click", "target": { "selector": "[data-restab=library]" } }] },
+    { "id": "home", "state": "tl1104.home-few", "steps": [] }
+  ]
+}
