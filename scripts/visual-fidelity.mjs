@@ -562,6 +562,12 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     ids.add(region.id);
     invariant(["region", "overview"].includes(region.kind), `${label}: kind must be region or overview`);
     invariant(["pending", "locked"].includes(region.status), `${label}: status must be pending or locked`);
+    invariant(region.alignPageY === undefined || typeof region.alignPageY === "boolean",
+      `${label}: alignPageY must be a boolean`);
+    if (region.alignPageY === true) {
+      invariant(typeof region.design?.selector === "string" && typeof region.app?.selector === "string",
+        `${label}: alignPageY needs design and app selectors`);
+    }
     const authority = designs.get(region.authority);
     invariant(authority && authority.role !== "inherited", `${label}: authority ${region.authority} is not an accepted design`);
     const reference = designs.get(region.reference?.design);

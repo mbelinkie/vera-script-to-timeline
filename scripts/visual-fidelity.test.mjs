@@ -323,6 +323,18 @@ test("approved #1108 revisions register every state and preserve legacy overview
   }
 });
 
+test("page-Y alignment is opt-in and requires paired selectors", async () => {
+  const inputs = await loadFidelityInputs();
+  const optedIn = inputs.regions.regions.filter((region) => region.alignPageY === true).map((region) => region.id).sort();
+  assert.deepEqual(optedIn, ["s03.dfz-z31-k1.default", "s03.dfz-z31-k2.default", "s03.dfz-z35-return.default"]);
+  const invalid = JSON.parse(JSON.stringify(inputs.regions));
+  invalid.regions.find((region) => region.id === optedIn[0]).app.selector = undefined;
+  assert.throws(() => validateRegionMap(invalid, inputs.references, inputs.states), /alignPageY needs design and app selectors/);
+  const invalidValue = JSON.parse(JSON.stringify(inputs.regions));
+  invalidValue.regions.find((region) => region.id === optedIn[0]).alignPageY = "true";
+  assert.throws(() => validateRegionMap(invalidValue, inputs.references, inputs.states), /alignPageY must be a boolean/);
+});
+
 test("the hash check fails on a tampered design file", async (t) => {
   const { references } = await loadFidelityInputs();
   const root = await mkdtemp(path.join(os.tmpdir(), "vera-fidelity-tamper-"));

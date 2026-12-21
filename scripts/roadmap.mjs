@@ -220,28 +220,49 @@ function sectionLines(body, headingPattern, missingMessage) {
   return section.map((line) => line.trim()).filter(Boolean);
 }
 
-function dependencyTarget(value, currentRepository) {
-  const sameRepository = value.match(/^#(\d+)$/);
-  if (sameRepository) return { repository: currentRepository, number: Number(sameRepository[1]) };
-  const qualified = value.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/);
-  if (qualified) return { repository: qualified[1], number: Number(qualified[2]) };
-  const url = value.match(/^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)\/?$/);
-  if (url) return { repository: url[1], number: Number(url[2]) };
-  throw new Error(`Invalid dependency target \`${value}\``);
+const DEPENDENCY_KEYWORD = /^(?:[-*+]\s+)?(?:\[[ xX]\]\s+)?(?:blocked by|depends on|requires|needs|after)\b\s*:?\s*/i;
+const DEPENDENCY_REF = /^(?:https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)\/?|(?:([A-Za-z0-9_.-]+\/)?([A-Za-z0-9_.-]+))?#(\d+))(?![\w/])/;
+
+// One reference at the start of `value`: #123, repo#123, owner/repo#123 or an issue URL.
+function leadingDependency(value, currentRepository) {
+  const match = value.match(DEPENDENCY_REF);
+  if (!match) return null;
+  if (match[1]) return { dependency: { repository: match[1], number: Number(match[2]) }, length: match[0].length };
+  const owner = match[3] ? match[3].slice(0, -1) : currentRepository.split("/")[0];
+  const repository = match[4] ? `${owner}/${match[4]}` : currentRepository;
+  return { dependency: { repository, number: Number(match[5]) }, length: match[0].length };
 }
 
+// Lenient on purpose (Producer, 2026-12-21: "not so strict about paperwork"). A dependency line is
+// any line starting (after an optional bullet or checkbox) with Blocked by / Depends on / Requires /
+// Needs / After, followed by one or more references separated by commas, "and" or "&". Text after
+// the references is a note and is ignored, so is any other prose line in the section. Still refused:
+// a keyword line with no reference (a typo would otherwise silently drop a blocker) and a section
+// with text but no dependency at all and no "None".
 export function parseDependencies(body, currentRepository) {
   const lines = sectionLines(body, /^#{2,3}\s+Dependencies\s*$/i, "Issue body needs a heading named 'Dependencies'");
   if (lines.length === 0) throw new Error("Dependencies must be 'None' or one 'Blocked by' entry per line");
-  if (lines.length === 1 && /^-?\s*None\.?$/i.test(lines[0])) return [];
   const dependencies = [];
+  let none = false;
   for (const line of lines) {
-    const match = line.match(/^[-*]\s+Blocked by\s+(.+?)\.?$/i);
-    if (!match) throw new Error("Dependencies must use `- Blocked by #123`, `- Blocked by owner/repo#123`, or `None`");
-    dependencies.push(dependencyTarget(match[1], currentRepository));
+    if (/^(?:[-*+]\s+)?(?:none|n\/a)\b/i.test(line)) { none = true; continue; }
+    const keyword = line.match(DEPENDENCY_KEYWORD);
+    if (!keyword) continue;
+    let rest = line.slice(keyword[0].length);
+    const before = dependencies.length;
+    for (;;) {
+      const found = leadingDependency(rest, currentRepository);
+      if (!found) break;
+      dependencies.push(found.dependency);
+      rest = rest.slice(found.length);
+      const separator = rest.match(/^\s*(?:,|&|\band\b)\s*/i);
+      if (!separator) break;
+      rest = rest.slice(separator[0].length);
+    }
+    if (dependencies.length === before) throw new Error(`Invalid dependency target \`${line}\`: use #123, owner/repo#123 or an issue link`);
   }
+  if (dependencies.length === 0 && !none) throw new Error("Dependencies must use `- Blocked by #123`, `- Blocked by owner/repo#123`, or `None`");
   const unique = new Map(dependencies.map((dependency) => [`${dependency.repository}#${dependency.number}`, dependency]));
-  if (unique.size !== dependencies.length) throw new Error("Dependencies must not contain duplicates");
   return [...unique.values()];
 }
 
