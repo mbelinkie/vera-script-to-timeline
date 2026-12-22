@@ -294,6 +294,62 @@ def test_quiet_inside_one_script_word_is_not_a_place_to_cut() -> None:
         assert gap["endMs"] <= 2600 or gap["startMs"] >= 3450
 
 
+def test_an_unplaced_part_of_a_number_still_gives_no_cut_inside_it() -> None:
+    script = _script(["It cost 3.5 million."])
+    spoken = _said("It cost three point five million", 2.0)
+    ((take,), _) = _find(script, spoken, untimed=(2,))
+    reading = take["readings"][0]
+    assert reading["words"][2]["timing"] == "missing"
+    assert not any(2900 <= gap["startMs"] < 3400 for gap in reading["quietGaps"])
+
+
+def test_a_skipped_word_never_takes_the_time_of_a_word_heard_as_another() -> None:
+    script = _script(["There were roughly twenty-five people at the harbor."])
+    ((take,), _) = _find(
+        script, _said("There were twenty six people at the harbor", 2.0)
+    )
+    roughly, number = take["readings"][0]["words"][2:4]
+    assert (roughly["heard"], roughly["timing"]) == (None, "missing")
+    assert (number["heard"], number["timing"]) == (None, "missing")
+
+
+def test_one_chance_word_is_not_a_reading_but_an_abandoned_start_is() -> None:
+    script = _script([FIRST, "Nobody could explain the old harbor bell."])
+    ((take,), notes) = _find(script, _said(f"{FIRST} we went to the beach", 2.0))
+    assert [r["sentenceIndex"] for r in take["readings"]] == [0]
+    assert notes["sentencesNotRead"] == [1]
+    ((take,), _) = _find(script, _said(f"{FIRST} Nobody could sorry let me", 2.0))
+    assert take["readings"][1]["said"]["words"] == ["nobody", "could"]
+
+
+def test_a_cut_that_might_hold_an_unplaced_neighbour_is_not_clean() -> None:
+    spoken = [*_said("okay", 1.65), *_said("so", 3.6), *_said(SECOND, 3.8)]
+    quiet = [[2.0, 3.55], [5.3, 9.0]]
+    ((take,), _) = _find(SCRIPT, spoken, quiet=quiet, untimed=(1,))
+    reading = take["readings"][0]
+    assert (reading["cut"], reading["noCutReason"]) == (None, "word_not_placed")
+    # Quiet right up to the speech leaves no room for it.
+    quiet[0][1] = 3.79
+    ((take,), _) = _find(SCRIPT, spoken, quiet=quiet, untimed=(1,))
+    assert take["readings"][0]["cut"] is not None
+
+
+def test_a_span_never_runs_one_frame_past_a_rounded_duration() -> None:
+    spoken = _said(FIRST, 1249.0)
+    timed = _timed(spoken)
+    timed[-1].update(start=None, end=None, precision="missing")
+    takes, _ = pr.build_readings(
+        pr.parse_vera_script(SCRIPT),
+        timed,
+        *_artifacts(spoken),
+        [],
+        1251.458542,  # 30005 frames, as ffprobe rounds it
+        [24000, 1001],
+        "sha256:" + "b" * 64,
+    )
+    assert takes[0]["span"]["endFrame"] == 30005
+
+
 def test_a_take_that_fits_two_rows_equally_says_so() -> None:
     script = _script(["The ferry left empty."], ["The ferry left empty."])
     takes, notes = _find(script, _said("The ferry left empty", 2.0))
@@ -512,6 +568,8 @@ def test_a_sound_only_recording_is_read_on_the_given_frame_grid(
     media, out = _media(tmp_path / "pickups.wav"), tmp_path / "out"
     code, _, error = _run(media, out, capsys)
     assert code == 1 and "--frame-rate" in error
+    code, _, error = _run(media, out, capsys, "--frame-rate", "23.976")
+    assert code == 1 and "24000/1001" in error
     code, events, _ = _run(media, out, capsys, "--frame-rate", "24000/1001")
     assert code == 0
     assert [e.get("stage", e["event"]) for e in events] == [
@@ -586,6 +644,8 @@ def test_separate_sound_is_reported_with_its_measured_offset(
         check=True,
     )
     out = tmp_path / "out"
+    code, _, error = _run(media, out, capsys, "--audio", str(tmp_path / "typo.wav"))
+    assert code == 1 and error == "Stopped: The file could not be read: typo.wav\n"
     code, events, _ = _run(media, out, capsys, "--audio", str(sound))
     assert code == 0 and "lining_up_sound" in [e.get("stage") for e in events]
     (recording,) = json.loads((out / "presenter-analysis.json").read_text())[

@@ -22,7 +22,7 @@ import json
 import math
 import re
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import cache
@@ -68,6 +68,8 @@ Progress = Callable[[Json], None]
 SCRIPT_SCHEMA = "presenter-script/v1"
 CAMERA_STATES = ("on", "off", "unknown")
 CUT_MARGIN_S = 0.02  # a cut sits this far inside measured quiet (the #53 rule)
+ROUNDING_MS = Fraction(1, 1000)
+SHORTEST_WORD_S = 0.05  # less sound than this cannot hold a word
 NO_CUT = {
     "the first word could not be placed in time": "word_not_placed",
     "the last word could not be placed in time": "word_not_placed",
@@ -247,14 +249,19 @@ class Heard:
             "endMs": _ms(end),
         }
 
-    def gaps(self, start: int, end: int) -> Iterator[Json]:
+    def gaps(
+        self, start: int, end: int, tied: Iterable[tuple[int, int]]
+    ) -> Iterator[Json]:
         """Measured quiet between neighbouring words that both have times.
 
         Beside a word with no time, quiet might be that word, so none is given.
+        Nor is quiet inside one script word ("three ... point five").
         """
         fps = Fraction(*self.fps)
-        for a, b in itertools.pairwise(self.words[start:end]):
-            if a["end"] is None or b["start"] is None:
+        joined = {k for first, last in tied for k in range(first, last)}
+        for k in range(start, end - 1):
+            a, b = self.words[k], self.words[k + 1]
+            if k in joined or a["end"] is None or b["start"] is None:
                 continue
             for quiet_start, quiet_end in self.quiet:
                 lo, hi = max(a["end"], quiet_start), min(b["start"], quiet_end)
@@ -262,6 +269,27 @@ class Heard:
                 last = math.floor(Fraction(str(hi - CUT_MARGIN_S)) * fps)
                 if lo < hi and first <= last:
                     yield {"startMs": _ms(lo), "endMs": _ms(hi)}
+
+
+def _could_hold_unplaced(h: Heard, start: int, end: int, cut: Json) -> bool:
+    """Whether a cut may take in a neighbouring word that has no time.
+
+    The word is somewhere just outside the reading. Only sound between the cut
+    and the speech could be it, so a cut made wholly through quiet is safe.
+    """
+    sides = []
+    if start and h.words[start - 1]["start"] is None:
+        sides.append((cut["startS"], h.words[start]["start"]))
+    if end < len(h.words) and h.words[end]["start"] is None:
+        sides.append((h.words[end - 1]["end"], cut["endS"]))
+    for at, stop in sides:
+        for quiet_start, quiet_end in [*h.quiet, [stop, stop]]:
+            if quiet_end <= at:
+                continue
+            if min(quiet_start, stop) - at >= SHORTEST_WORD_S:
+                return True
+            at = quiet_end
+    return False
 
 
 def _as_written(
@@ -287,20 +315,26 @@ def _as_written(
 
 
 def _changed(
-    words: tuple[Word, ...], script: range, said: range
+    words: tuple[Word, ...],
+    heard_of: list[list[int | None]],
+    script: range,
+    said: range,
 ) -> tuple[list[tuple[str, int, int, int, int]], dict[int, tuple[int, int]]]:
     """Differences between two neighbouring words said as written.
 
     Returns them with the heard words each changed script word can be tied to:
-    all of them for a single word, one each when the counts agree. Otherwise
-    which is which is unknown, and no word is tied to anything.
+    all of them for a single word, one each when the counts agree and no part of
+    a word was heard elsewhere. Otherwise which is which is unknown, and no word
+    is tied to anything.
     """
     out: list[tuple[str, int, int, int, int]] = []
     tied: dict[int, tuple[int, int]] = {}
     sayable = [i for i in script if words[i].spoken]
     if said and len(sayable) == 1:
         tied[sayable[0]] = said.start, said.stop - 1
-    elif len(sayable) == len(said):
+    elif len(sayable) == len(said) and all(
+        x in (None, h) for i, h in zip(sayable, said, strict=True) for x in heard_of[i]
+    ):
         tied = {i: (h, h) for i, h in zip(sayable, said, strict=True)}
     elif sayable and said:
         return [("changed", script.start, script.stop, said.start, said.stop)], {}
@@ -338,7 +372,9 @@ def _reading(
     for i, place in enumerate([*places, (end, end)]):
         if place is None:
             continue
-        found, more = _changed(words, range(script_at, i), range(said_at, place[0]))
+        found, more = _changed(
+            words, heard_of, range(script_at, i), range(said_at, place[0])
+        )
         differences += found
         tied |= more
         script_at, said_at = i + 1, place[1] + 1
@@ -360,10 +396,13 @@ def _reading(
     timed = [w for w in out_words if w["startMs"] is not None]
     located = quiet_cut(h.words, [start, end], h.quiet, h.duration_s, h.fps)
     cut = located["cut"]
+    problem = None if cut else NO_CUT[located["cutProblem"]]
+    if cut and _could_hold_unplaced(h, start, end, cut):
+        cut, problem = None, "word_not_placed"
     return {
         "sentenceIndex": sentence.index,
         "cut": cut and {"startFrame": cut["startFrame"], "endFrame": cut["endFrame"]},
-        "noCutReason": None if cut else NO_CUT[located["cutProblem"]],
+        "noCutReason": problem,
         "said": {
             "firstHeard": start,
             "words": [w["said"] for w in h.words[start:end]],
@@ -383,15 +422,10 @@ def _reading(
         "reachesEnd": places[-1] is not None,
         "quietGaps": [
             gap
-            for gap in h.gaps(start, end)
+            for gap in h.gaps(start, end, tied.values())
             if timed
             and gap["startMs"] >= timed[0]["startMs"]
             and gap["endMs"] <= timed[-1]["endMs"]
-            # Quiet inside one script word ("three ... point five") is no place to cut.
-            and not any(
-                gap["startMs"] < w["endMs"] and gap["endMs"] > w["startMs"]
-                for w in timed
-            )
         ],
     }
 
@@ -437,11 +471,20 @@ def _readings(
         a_end, b_start = min(a[1], first), max(b[0], last)
         a[1], b[0] = (b_start, a_end) if a_end > b_start else (a_end, b_start)
     readings, rejected = [], []
-    for sentence, heard_of, (start, end) in found:
+    starts = [delivery["range"][0], *(b[1] for _, _, b in found[:-1])]
+    ends = [*(b[0] for _, _, b in found[1:]), delivery["range"][1]]
+    for (sentence, heard_of, (start, end)), low, high in zip(
+        found, starts, ends, strict=True
+    ):
         # The same guard as a whole take: more words as written than replaced.
+        # Two words or more from the sentence's very start or end are a read that
+        # was abandoned or picked up; what was said beyond them does not count.
         flat = [x for word in heard_of for x in word]
         placed = [(i, x) for i, x in enumerate(flat) if x is not None]
-        bounds = [(-1, start - 1), *placed, (len(flat), end)]
+        reaches = flat[0] is not None or flat[-1] is not None
+        if len(placed) >= 2 and reaches:
+            low, high = start, end
+        bounds = [(-1, low - 1), *placed, (len(flat), high)]
         replaced = sum(
             min(e2 - e1, s2 - s1) - 1
             for (e1, s1), (e2, s2) in itertools.pairwise(bounds)
@@ -467,7 +510,8 @@ def _span(delivery: Json, readings: list[Json], h: Heard) -> Json:
     hi = h.words[end - 1]["end"]
     lo = before[-1] if lo is None else lo
     hi = [*after, h.duration_s][0] if hi is None else hi
-    limit = math.ceil((Fraction(str(_ms(h.duration_s))) / 1000) * fps)
+    # The service allows for the same rounding when it checks the last frame.
+    limit = math.ceil((Fraction(str(_ms(h.duration_s))) - ROUNDING_MS) / 1000 * fps)
     cuts = [r["cut"] for r in readings if r["cut"]]
     first = min(
         math.floor(Fraction(str(lo)) * fps), limit - 1, *(c["startFrame"] for c in cuts)
@@ -633,12 +677,10 @@ def probe_media(path: Path, frame_rate: str | None) -> Media:
             f"{path.name} has no picture. Give --frame-rate, such as 24000/1001: "
             "its cuts are counted on that frame grid."
         )
-    try:
-        rate = Fraction(frame_rate)
-    except (ValueError, ZeroDivisionError) as error:
-        raise TakesError("--frame-rate must look like 24000/1001.") from error
-    if rate <= 0:
+    # Exact, because the recording keeps this grid for good: 23.976 is not 24000/1001.
+    if not re.fullmatch(r"[1-9]\d{0,8}/[1-9]\d{0,8}", frame_rate, re.ASCII):
         raise TakesError("--frame-rate must look like 24000/1001.")
+    rate = Fraction(frame_rate)
     return Media(None, [rate.numerator, rate.denominator], None)
 
 
@@ -730,7 +772,11 @@ def find_readings(
         raise TakesError(
             "Separate sound can only be added to a recording with a picture."
         )
-    hashes = {path: file_hash(path) for path in (media, separate_audio) if path}
+    try:
+        hashes = {path: file_hash(path) for path in (media, separate_audio) if path}
+    except OSError as error:
+        name = Path(str(error.filename)).name
+        raise TakesError(f"The file could not be read: {name}") from error
     if separate_audio and hashes[media] == hashes[separate_audio]:
         raise TakesError("The separate sound is the same file as the recording.")
     sound = decode_audio(media)

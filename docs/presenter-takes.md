@@ -443,7 +443,8 @@ It prints one JSON object a line: `progress` (`stage`, `step`, `steps`), then
 How to read the result:
 
 - A **take** is one attempt at a row. It has a reading for each sentence it said
-  any of, as long as more words were the script's than were replaced.
+  any of, as long as more words were the script's than were replaced. An
+  abandoned start or a late pickup counts from two words, whatever came next.
 - **Times** come only from the engines: `measured` from the aligner, `estimated`
   where only the recogniser placed the word, `missing` otherwise. When several
   changed words cannot be told apart ("kinda" for "kind of"), none gets a time.
@@ -451,6 +452,8 @@ How to read the result:
   differ, the reading stops at the last word said as written.
 - A take's `span` holds the whole take. If its first or last word has no time,
   the span runs to the nearest timed word outside the take.
+- **No clean cut** always has a reason. `word_not_placed` also covers a cut that
+  might take in a neighbouring word with no time.
 - **Quiet gaps** lie between two timed words. None is given beside a word with
   no time, because the quiet might be that word.
 - A dash standing on its own is a word in VERA's script. Nobody can say it, so
