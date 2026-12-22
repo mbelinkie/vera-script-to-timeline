@@ -4,6 +4,7 @@
 // touched while a row has focus. When focus leaves the script's text, or on
 // Undo outside the mounted text snapshot, redraw from the writer’s document.
 import { matchesPresentationProjection } from "./youtube-presentation-model.js";
+import { row2Markers } from "./sidebar-navigation.js";
 import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
@@ -16,6 +17,22 @@ const editableProse = (target) => {
   const prose = target?.closest?.("[data-prose]");
   return prose?.isContentEditable ? prose : null;
 };
+
+// The control the writer is on, found again after a redraw: in the script by its place among
+// its row's controls and its name, in the toolbar (History, once closed) by its marker.
+function sameControl(document) {
+  const active = document.activeElement;
+  const marker = active?.closest?.("#next-z11-row2") && row2Markers.find(name => active.hasAttribute(name));
+  if (marker) return { ifActive: active, find: () => document.querySelector(`#next-z11-row2 [${marker}]`) };
+  const id = active?.closest?.("[data-z20-block]")?.getAttribute("data-z20-block");
+  if (!id) return null;
+  const controls = () => [...document.querySelectorAll(`[data-z20-block="${CSS.escape(id)}"] :is(button, [tabindex="0"])`)];
+  const index = controls().indexOf(active), name = active.getAttribute("aria-label");
+  return { ifActive: active, find: () => {
+    const next = controls()[index];
+    return next?.getAttribute("aria-label") === name ? next : null;
+  } };
+}
 
 /** The caret's offset in the row's saved text. Caps and other non-text marks have no text. */
 export function caretOffset(prose, selection) {
@@ -250,6 +267,8 @@ export function createEdits({ document, status, remount }) {
       }
       if (handoff && !handoff.sink && document.activeElement !== handoff.source &&
           document.activeElement !== handoff.target) handoff.cancelled = true;
+      // A redraw with no target of its own keeps the script control that has focus now.
+      const target = focus ?? sameControl(document);
       await remount(owner.read().document, async () => {
         await handoff?.composition?.promise;
         if (writer !== owner) return;
@@ -267,8 +286,12 @@ export function createEdits({ document, status, remount }) {
             prose.focus(focusOptions); placeCaret(prose, focus.offset); return;
           }
         }
+        // A control taking focus back never takes it from where the writer has gone since.
+        const active = document.activeElement;
+        if (target?.ifActive && active && active !== target.ifActive && active !== document.body) return;
+        if (target?.find) { target.find()?.focus?.({ preventScroll: true }); return; }
         if (focus?.selector) (document.querySelector(focus.selector) ??
-          (focus.fallbackSelector && document.querySelector(focus.fallbackSelector)))?.focus?.(focusOptions);
+          (focus.fallbackSelector && document.querySelector(focus.fallbackSelector)))?.focus?.(focus.options ?? focusOptions);
       });
       handoff?.sink?.remove();
       if (handoff) handoff.sink = null;
@@ -638,6 +661,20 @@ export function decorateUndo(root, edits) {
   button.setAttribute("aria-label", title);
 }
 
+// r36 r11ProseKey (decision 140): Escape leaves the narration for the row's first
+// visual, or its ⋯, so Tab continues through that row. The page may redraw once
+// the typing settles; the same control in the new page then takes focus.
+function leaveForVisual(prose, edits) {
+  const row = `[data-z20-block="${CSS.escape(prose.getAttribute("data-prose"))}"]`;
+  const selector = row + " [data-slot]", fallbackSelector = row + " [data-rowmenu]";
+  const document = prose.ownerDocument;
+  const release = edits.holdBlurRefresh();
+  prose.blur();
+  const target = document.querySelector(selector) ?? document.querySelector(fallbackSelector);
+  target?.focus({ preventScroll: true });
+  void release(target && { selector, fallbackSelector, ifActive: target, options: { preventScroll: true } });
+}
+
 /** Native typing in the script's narration rows. */
 export function mountTyping(root, edits, footer) {
   const document = root.ownerDocument;
@@ -744,7 +781,7 @@ export function mountTyping(root, edits, footer) {
   const keydown = (event) => {
     const prose = editableProse(event.target);
     if (event.defaultPrevented || event.isComposing || composing) return;
-    if (prose && event.key === "Escape") { event.preventDefault(); prose.blur(); return; }
+    if (prose && event.key === "Escape") { event.preventDefault(); leaveForVisual(prose, edits); return; }
     if (prose && !edits.writable && ["Tab", "Backspace", "Delete", "Enter"].includes(event.key)) { event.preventDefault(); return; }
     const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.isComposing && !composing;
     const range = prose && plain && (event.key === "Tab" || event.key === "Backspace") ? selectionOffsets(prose, document.getSelection()) : null;
