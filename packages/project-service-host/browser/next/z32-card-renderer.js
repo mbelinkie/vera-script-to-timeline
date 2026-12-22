@@ -154,6 +154,7 @@ export function createZ32Card(document, card, viewport, role) {
   root.setAttribute("data-z32-payload", card.payloadId);
   root.setAttribute("data-z32-kind", card.kind);
   root.setAttribute("data-z32-placement", card.placement);
+  if (card.cutaway) root.setAttribute("data-z32-cutaway", "true");
   root.setAttribute("data-z32-order", String(card.ordinal));
   root.setAttribute("data-z32-pending", String(card.pending));
   root.setAttribute("data-z32-selected", String(card.selected));

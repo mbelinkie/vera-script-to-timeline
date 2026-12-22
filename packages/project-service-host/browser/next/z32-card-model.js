@@ -62,13 +62,13 @@ export function z32Rows(document) {
       if (!validId(id) || seen.has(id)) throw Error("Invalid or duplicate Z32 occurrence identity");
       seen.add(id);
     }
-    function add(id, payload, ordinal, placement, displayOrdinal, timing, pin) {
+    function add(id, payload, ordinal, placement, displayOrdinal, timing, pin, cutaway = false) {
       reserve(id);
       const model = z32CardData(payload, pin);
       if (!model) return;
       if (!validId(model.payloadId)) throw Error("Missing Z32 payload identity");
       cards.push({
-        ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal,
+        ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal, cutaway,
         holdSeconds: placement === "standalone" ? savedHold(timing) : null, rowWords,
       });
     }
@@ -85,7 +85,9 @@ export function z32Rows(document) {
       // The shared r36 numbering: the card's bracket and lane carry the same number.
       const ordinals = visualOrdinals(block, document);
       slots.forEach((slot, i) => {
-        if (slot.kind === "content") add(slot.id, slot.payload, i, "content", ordinals.get(slot.id) ?? null); else if (slot.kind === "return") reserve(slot.id);
+        if (slot.kind === "content") {
+          add(slot.id, slot.payload, i, "content", ordinals.get(slot.id) ?? null, undefined, undefined, slot.relation?.kind === "cutaway");
+        } else if (slot.kind === "return") reserve(slot.id);
       });
       (block.unattachedVisuals ?? []).forEach((item, i) =>
         add(item.slotId, item.payload, slots.length + i, "waiting", null));
