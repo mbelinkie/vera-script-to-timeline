@@ -27,6 +27,7 @@ const fakeDocument = {
     getAttribute(name) { return this.attrs[name] ?? null; },
     append(child) { child.parent = this; this.children.push(child); },
     remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); },
+    focus() { fakeDocument.focusedNode = this; },
     querySelectorAll(selector) {
       const attribute = /^\[([a-z0-9-]+)\]$/u.exec(selector)?.[1];
       return walk(this).filter((node) => attribute ? node.attrs?.[attribute] !== undefined : node.tag === selector);
@@ -432,6 +433,8 @@ test("Z11 hidden mount and remount do not await counts; only the live badge chan
   frame.dispatchEvent(new Event("vera-comments-changed"));
   assert.match(marker(host.children[0], "data-cmt-view-btn").attrs["aria-label"], /1 active/);
   assert.equal(content(marker(host.children[0], "data-fpcount")), "0");
+  assert.equal(fakeDocument.focusedNode, marker(host.children[0], "data-foot-btn"),
+    "a late Comments count redraws the row and returns focus to the same control");
   compact.matches = true;
   compact.dispatchEvent(new Event("change"));
   assert.equal(content(marker(host.children[0], "data-fpcount")), "0", "resize retains settled count");

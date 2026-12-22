@@ -25,6 +25,11 @@ export function row2Selected(role, requested) {
   return role === "producer" ? "role-producer" : "default";
 }
 
+// Row 2's controls, by the marker each keeps when a redraw replaces the row.
+export const row2TabMarkers = Object.freeze({ library: "data-foot-btn", stash: "data-stash-btn", comments: "data-cmt-view-btn" });
+export const row2Markers = Object.freeze(["data-otosort", "data-oback", "data-undo", "data-undomenu", "data-r32hist-btn",
+  "data-cxbtn", ...Object.values(row2TabMarkers), "data-r32build-btn"]);
+
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
   return state === "viewer-comments" ? "comments" : state === "stash" || state === "comments" ? state : "library";
@@ -42,4 +47,23 @@ export function tabAddress(href, tab) {
 export function shouldMountLibrary(ctx) {
   const selected = row2Tab(row2Selected(ctx.savedProject?.headerContext?.role, sidebarPanel(ctx.params)));
   return Boolean(ctx.savedProject) && selected !== "stash" && selected !== "comments";
+}
+
+// Opening a tab or History from the keyboard loads a new address. The arriving
+// page puts focus back where the design's single page would have left it, once,
+// and only at the exact address that was opened.
+// A keyboard or screen-reader press reports no pointer. A real pointer press keeps
+// the plain page load, as the design draws no ring for it.
+export const pressedWithoutPointer = (event) => !event?.pointerType;
+const arrivalKey = (target) => "vera.next.arrival-focus." + target;
+export function rememberArrival(view, target, destination) {
+  try { view.sessionStorage.setItem(arrivalKey(target), destination); } catch { /* Navigation still works. */ }
+}
+export function takeArrival(view, target) {
+  try {
+    const destination = view.sessionStorage.getItem(arrivalKey(target));
+    if (destination === null || destination === undefined) return false;
+    view.sessionStorage.removeItem(arrivalKey(target));
+    return destination === view.location.href;
+  } catch { return false; }
 }

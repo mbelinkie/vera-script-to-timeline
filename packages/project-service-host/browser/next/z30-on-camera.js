@@ -37,7 +37,7 @@ export function renderCamera(document, viewport, card, viewer, rowId, rowName) {
   } else {
     Object.assign(values, {
       "0.0.2:data-vmore": card.slotId, "0.0.2:aria-haspopup": "menu",
-      "0.0.2:aria-label": "Visual actions: Trim, Change type, Stash, Comment, Delete", "0.0.2.0:text": "⋯",
+      "0.0.2:aria-label": "Visual actions: Change type, Comment, Delete", "0.0.2.0:text": "⋯",
       "0.1.1.0:aria-label": "Camera framing for “" + rowName +
         "” On Camera — picture only, the presenter recording and dialogue continue",
       "0.1.1.0.0:data-frame": rowId + ":" + card.slotId + ":frame:wide", "0.1.1.0.0:aria-label": "Wide",
