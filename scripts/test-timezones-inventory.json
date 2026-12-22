@@ -330,6 +330,7 @@
     "scripts/design-seed-app.test.mjs",
     "scripts/design-seed.test.mjs",
     "scripts/df-draft-guard.test.mjs",
+    "scripts/df-lift/1880-coverage-observation.test.mjs",
     "scripts/df-lift/authoring-constructs.test.mjs",
     "scripts/df-lift/card-pictures.test.mjs",
     "scripts/df-lift/drift-detail.test.mjs",
