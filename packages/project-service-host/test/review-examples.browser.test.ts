@@ -171,6 +171,18 @@ describe("the remaining r14 review examples on the live script rows", () => {
     await page.close();
   }, 60_000);
 
+  it.concurrent("updates a row once however often the button is pressed", async () => {
+    const page = await open("O03", "outbound");
+    await page.getByRole("button", { name: "Update row" }).evaluate((button: HTMLElement) => { button.click(); button.click(); });
+    await expect.poll(() => drawn(page)).toEqual(["words plain words that are"]);
+    await page.waitForTimeout(500);
+    await settled(page);
+    // The footer must still speak for the row on screen.
+    await page.getByRole("checkbox").uncheck();
+    expect(await page.locator("#review-totals").innerText()).toContain("0 selected · 1 skipped");
+    await page.close();
+  }, 60_000);
+
   it.concurrent("shows every state r14 names, and never sends anything", async () => {
     const wanted = KEYS.filter(key => states(key).length > 1).flatMap(key => directionsOf(key).flatMap(direction => states(key).map(state => [key, direction, state] as const)));
     expect(wanted.length).toBeGreaterThan(30);
@@ -294,6 +306,35 @@ describe("what the review refuses, and how it words an answer", () => {
     const request = (n: number, description: string) => ({ kind: "visual", payloadId: id(n * 10), pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", description }, sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" });
     const row = (first: object, second?: object) => bank({ change: { 17: () => narration(17, TEXT[17], at => [base(174, first), ...(second ? [follow(175, at("That footage"), second)] : []), follow(172, at("For now"), camera("wide"))]) } });
     expect(reviewChange(row(request(174, "One"), request(175, "Two")), row(clip(176, "found.mov"))).marks).toContainEqual({ kind: "removed-cards", rowId: id(17), fromRowId: id(17), slotIds: [id(175)] });
+  });
+  it("refuses a hidden change to words that stayed, and to headings", () => {
+    type Token = { value: string; startOffset: number; endOffset: number; spoken?: boolean };
+    type Block = { id: string; type: string; text: string; tokens: Token[]; version?: number };
+    type Loose = { activeDraft: { blocks: Block[] } };
+    const older = bank(), edited = (edit: (blocks: Block[]) => void, from = older) => { const next = structuredClone(from) as unknown as Loose; edit(next.activeDraft.blocks); return next as unknown as ScriptDocumentV2; };
+    const row = (blocks: Block[]) => blocks.find(block => block.id === id(18))!;
+    const write = (target: Block) => { let at = 0; target.text = target.tokens.map(token => { token.startOffset = at; token.endOffset = at + token.value.length; at = token.endOffset + 1; return token.value; }).join(" "); };
+    // Two words trade places while a third is edited: the edit alone must not stand for both.
+    expect(() => reviewChange(older, edited(blocks => { const { tokens } = row(blocks); [tokens[1], tokens[2]] = [tokens[2]!, tokens[1]!]; tokens[5]!.value = "changed"; write(row(blocks)); }))).toThrow("not built yet");
+    // The same word, now a direction that isn't spoken.
+    expect(() => reviewChange(older, edited(blocks => { row(blocks).tokens[2]!.spoken = false; }))).toThrow("not built yet");
+    // Two headings with no row between them trade places.
+    const heading = (blocks: Block[]) => blocks.findIndex(block => block.id === id(3002));
+    const two = (offset: number) => edited(blocks => { const at = heading(blocks); blocks.splice(at + offset, 0, { ...blocks[at]!, id: id(3099) }); });
+    expect(() => reviewChange(two(0), two(1))).toThrow("not built yet");
+    expect(reviewChange(two(0), two(0)).marks).toEqual([]);
+    // A heading saved again without a change is still the same heading.
+    expect(reviewChange(older, edited(blocks => { blocks[heading(blocks)]!.version = 7; })).marks).toEqual([]);
+  });
+  it("names the timeline version that was really updated", () => {
+    const result = (status: string) => reviewStatus("outbound", null, { result: status });
+    const done = result("Verified in v5");
+    expect(done).toMatchObject({ kind: "result", status: "Verified in v5" });
+    expect(reviewTotals("outbound", [done], { version: 4 })).toEqual({ count: "v5 verified · 1 update", sub: "v5 is now current · baseline advanced to v5", primary: "Timeline v5 verified", ready: false });
+    expect(reviewTotals("outbound", [done, result("Attempted — not verified"), result("Not attempted")], { version: 4 }))
+      .toMatchObject({ count: "v5 incomplete · 1 not verified · 1 not attempted", sub: "v4 is still current · baseline not advanced" });
+    expect(reviewStatus("outbound", null, { result: "Attempted — not verified", version: 4 })).toMatchObject({ after: ["VERA applied this update to v5 but could not verify the result. Retry resumes here."] });
+    expect(() => result("Verified")).toThrow("Unknown update result");
   });
   it("counts only what can be decided", () => {
     const blocked = reviewStatus("inbound", null, { blocked: { reason: "Why", after: "" } }), undecided = reviewStatus("inbound", null, {});

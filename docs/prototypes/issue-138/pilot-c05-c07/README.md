@@ -31,7 +31,7 @@ the script page draws those rows.
 ## Differences that come from the script page
 
 **Cards**
-- Every Footage card is indented like a cutaway (#1926).
+- Every Footage card is indented like a cutaway. This was fixed after the pictures were taken (#1926).
 - Cards start lower and sit further apart, so rows are taller and connectors have an extra bend.
 - Number badges on Footage are smaller. Cards next to music are full width; r14 narrows them.
 - Footage 2 in the moved row shows the time its words need (~10.4s, then ~13.1s). r14 shows

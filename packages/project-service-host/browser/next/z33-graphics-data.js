@@ -70,8 +70,9 @@ export function graphicTitle(payload, { lowerThird, quoteBox, table } = {}) {
   if (table) return named("Table", saved(table.values?.title));
   return "Graphic";
 }
-// The small picture has room for the text only, not its type.
-const pictureText = title => shorten(title.replace(/^(?:Lower third|Quote|Table) · /u, ""));
+// The small picture has room for the text only, not its type. A quote is already short.
+const pictureText = title => title.startsWith("Quote · “") ? title.slice("Quote · ".length)
+  : shorten(title.replace(/^(?:Lower third|Quote|Table) · /u, ""));
 
 export function savedGraphics(document) {
   const rows = new Set(), identities = new Set(), result = [];

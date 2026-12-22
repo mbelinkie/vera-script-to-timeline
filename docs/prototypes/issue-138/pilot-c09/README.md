@@ -11,7 +11,8 @@ The pictures here put r14 above the pilot. **Differences that come from the scri
 
 - **Every Footage card is indented as if it were a cutaway.** The design indents only
   cutaways (30 px, or 22 px at 1024 × 768). The live style was taken from a cutaway card.
-  Because of this, connector 3 also runs across the "resumes" strip.
+  Because of this, connector 3 also runs across the "resumes" strip. This was fixed after the
+  pictures were taken (#1926).
 - At 1024 × 768 the live cards put a small picture above the title.
 - Number badges are smaller, and the first card starts lower.
 - The return strip has no picture, and its label is in capitals.

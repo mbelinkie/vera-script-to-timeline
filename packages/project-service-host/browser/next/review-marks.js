@@ -292,8 +292,13 @@ function spans(row, blocks) {
 // Changed words, by saved word identity. Words replaced by others are only boxed; words that
 // were simply taken out are listed so they can be shown struck out.
 function wordChanges(old, row) {
+  const refuse = () => { throw new Error("A change in this row is not built yet: " + row.id); };
   const had = new Map(old.tokens.map(token => [token.id, token.value])), has = new Map(row.tokens.map(token => [token.id, token.value]));
   const kept = token => had.get(token.id) === token.value && has.get(token.id) === token.value;
+  // Words that stayed must keep their order and everything else saved about them (spoken or not):
+  // only new, changed and cut words are marked.
+  const same = tokens => JSON.stringify(tokens.filter(kept).map(token => ({ ...token, startOffset: 0, endOffset: 0 })));
+  if (same(old.tokens) !== same(row.tokens)) refuse();
   const runs = tokens => {
     const found = [];
     let after = null, run = null;
@@ -320,7 +325,7 @@ function wordChanges(old, row) {
   });
   for (const run of runs(old.tokens)) {
     if (replaced.has(run.after)) continue;
-    if (run.after === null) throw new Error("A change in this row is not built yet: " + row.id);
+    if (run.after === null) refuse();
     cut.push({ afterTokenId: run.after, text: old.text.slice(run.tokens[0].startOffset, run.tokens.at(-1).endOffset) });
   }
   if (!added.length && !cut.length) return null;
@@ -413,6 +418,10 @@ function sectionMarks(older, newer, structure) {
   };
   const before = list(older), after = list(newer);
   if ([...after.keys()].some(id => !before.has(id))) throw new Error("A new section heading is not built yet");
+  // Headings above the same row must keep their order: nothing marks which came first.
+  const together = (own, other) => JSON.stringify([...own].filter(([id, { rowId }]) => other.get(id)?.rowId === rowId)
+    .map(([id, { rowId }]) => [rowId, id]));
+  if (together(before, after) !== together(after, before)) throw new Error("A change in the order of headings is not built yet");
   return [...before].flatMap(([id, was]) => {
     const is = after.get(id);
     if (!is) return [{ kind: "section", id, change: "removed", oldRowId: was.rowId, rowIds: [was.rowId] }];

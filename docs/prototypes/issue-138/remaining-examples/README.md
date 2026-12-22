@@ -86,7 +86,8 @@ Marks on a transparent Graphic's brackets sit closer to the words, because they 
 
 These appear in many pictures and aren't part of the review.
 
-- Every Footage card is indented like a cutaway. PR #1953 fixes this.
+- Every Footage card is indented like a cutaway. #1926 has since fixed this on the script page, so a run today
+  indents only cutaways. The pictures were taken before that.
 - Cards start lower and sit further apart. Number badges on Footage are smaller.
 - On Camera shows "Framing:Wide" in a wide box. The strip says "OC RESUMES" with a solid outline.
 - "Footage may be too short", "Slow push", "M1" and the "50,000" and "west" highlight markers aren't shown.

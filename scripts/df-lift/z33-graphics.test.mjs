@@ -336,3 +336,13 @@ test("a graphic is named by its saved text, or stays generic", () => {
   assert.equal(graphicTitle(plain), "Graphic");
   assert.equal(graphicTitle(graphic("p", "Named"), { table: { values: { title: "Other" } } }), "Named");
 });
+
+test("a long quote's small picture keeps its closing mark", () => {
+  const row = narration(), event = row.overlayEvents[0];
+  delete event.lowerThird;
+  delete event.payload.displayName;
+  event.quoteBox = { displayText: "word ".repeat(40), speakerName: "Keeper" };
+  const [card] = savedGraphics(doc(row));
+  assert.match(card.title, /^Quote · “word .*…”$/u);
+  assert.equal(card.pictureText, card.title.slice("Quote · ".length));
+});

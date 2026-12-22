@@ -302,7 +302,14 @@ export async function mountReview({ document, host, direction, change, changes =
   const open = (one, index) => createChange({ document, host, direction, change: one, index, count: changes.length, el, afterRows, onAnswer: () => paint(),
     onAction: action => one.update?.action === action ? replace(index, { ...one, ...one.update.change, update: null }) : announce("vera-review-action", { action, change: one.id }) });
   // The row shown was changed again in the script: draw the change afresh from the newer script.
+  // A second press while that is under way does nothing, or two drawings would claim one place.
+  const replacing = new Set();
   async function replace(index, next) {
+    if (replacing.has(index)) return;
+    replacing.add(index);
+    try { await swap(index, next); } finally { replacing.delete(index); }
+  }
+  async function swap(index, next) {
     const item = await open(next, index), old = items[index];
     await old.settled();
     old.close();
