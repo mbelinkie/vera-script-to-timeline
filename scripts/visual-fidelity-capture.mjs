@@ -170,17 +170,17 @@ async function startAppHost({ clipBreaker = false } = {}) {
  * callback hands the gate the origin, the project and the enrolled browser storage, then holds the
  * host open until stop().
  */
-export async function startSeededApp(seedRun, { viewer: wantViewer = false, roleAccounts = [] } = {}) {
+export async function startSeededApp(seedRun, { viewer: wantViewer = false, editor: wantEditor = false, researcher: wantResearcher = false } = {}) {
   const run = seedRun ?? (await import("./df-lift/measure-seed.mjs")).withSeed;
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   let opened;
   const ready = new Promise((resolve, reject) => { opened = { resolve, reject }; });
-  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer, roles, readSaved }) => {
+  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer, editor, researcher, readSaved }) => {
     const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
-    opened.resolve({ origin, projectId, account, viewer, roles, saved, revision: saved.revision, selectFixture, storageState: await page.context().storageState() });
+    opened.resolve({ origin, projectId, account, viewer, editor, researcher, saved, revision: saved.revision, selectFixture, storageState: await page.context().storageState() });
     await held;
-  }, { viewer: wantViewer, ...(roleAccounts.length ? { roleAccounts } : {}) })).then(() => opened.reject(new Error("the seed finished without opening the project")),
+  }, { viewer: wantViewer, ...(wantEditor ? { editor: true } : {}), ...(wantResearcher ? { researcher: true } : {}) })).then(() => opened.reject(new Error("the seed finished without opening the project")),
     (error) => opened.reject(error));
   const app = await ready;
   return { ...app, stop: async () => { release(); await finished; } };
@@ -628,21 +628,23 @@ export async function selectNextCaptureApp(app, plan) {
 // Probe the real account before resolving a Viewer state. The actual capture
 // opens a fresh isolated context with that same storage and verifies again.
 export async function viewerCaptureSession(browser, app, region) {
-  const { requiredRoleAccount, withViewerSession, withRoleAccountSession } = await import("./df-lift/measure-seed.mjs");
-  const required = requiredRoleAccount(region);
-  if (!required) return undefined;
+  const { requiredRoleAccount, withRequiredSession } = await import("./df-lift/measure-seed.mjs");
   const { headerRoleAccount } = await import("./df-lift/z10-header.measure-state.mjs");
-  return required === "viewer" && !headerRoleAccount(region) ? (app.viewer ? withViewerSession(browser, app, ({ role }) => ({ role })) : undefined)
-    : withRoleAccountSession(browser, app, required, ({ role }) => ({ role }));
+  const required = requiredRoleAccount(region);
+  if (!required || !app[required] && !headerRoleAccount(region)) return undefined;
+  return withRequiredSession(browser, app, region, ({ role }) => ({ role }));
 }
 
 export async function captureAccount(app, region, plan) {
   const { requiredRoleAccount } = await import("./df-lift/measure-seed.mjs");
+  const { headerRoleAccount } = await import("./df-lift/z10-header.measure-state.mjs");
   const required = requiredRoleAccount(region);
   if (required && required !== "viewer") {
-    const account = app.roles?.[required];
-    if (!account?.storageState || !account.actorId || account.origin === app.origin) throw Error("role capture needs a separate seeded account");
-    if (plan?.signedIn || plan?.provisionFixture !== undefined) throw Error("role capture cannot use the Producer account or enrolled fixture");
+    const label = required === "editor" ? "Editor" : "Researcher", account = app[required];
+    if (!account?.storageState || !account.actorId || account.origin === app.origin)
+      throw new Error(label + " capture needs a separate seeded account");
+    if (headerRoleAccount(region) && (plan?.signedIn || plan?.provisionFixture !== undefined))
+      throw new Error("Role capture cannot use the Producer account or enrolled fixture");
     return account;
   }
   if (required === "viewer") {
@@ -1102,9 +1104,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       appStorage = await enrollAppStorage(browser, app);
     }
     if (verification.pass && hosts.next) {
-      const { needsViewer, requestedRoleAccounts } = await import("./df-lift/measure-seed.mjs");
-      const regions = work.flatMap(({ groups }) => groups.flatMap(group => group.regions));
-      nextApp = await startSeededApp(undefined, { viewer: regions.some(needsViewer), roleAccounts: requestedRoleAccounts(regions) });
+      const { requestedRoleAccounts } = await import("./df-lift/measure-seed.mjs");
+      nextApp = await startSeededApp(undefined, requestedRoleAccounts(work.flatMap(({ groups }) => groups.flatMap(group => group.regions))));
       nextStorage = await enrollAppStorage(browser, nextApp);
       // Z23's audio over a visuals-only row needs the separate two-bed project.
       const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
@@ -1282,7 +1283,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         try {
           opened = await openApp(browser, regionStorage, regionApp, region, viewportName, plan);
           const { requiredRoleAccount, assertReceipt } = await import("./df-lift/measure-seed.mjs");
-          if (requiredRoleAccount(region)) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
+          const member = requiredRoleAccount(region) !== null;
+          if (member) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
           appCapture = await captureSide(opened.page, region, "app", viewportName, opened.clipBreaker?.advance);
           await opened.clipBreaker?.verify();
           if (opened.selected) {
@@ -1291,7 +1293,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
               "selected capture loads only same-origin GETs");
             await opened.selected.verifySaved();
           }
-          if (requiredRoleAccount(region)) {
+          if (member) {
             await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
             await plan.verify({ page: opened.page, viewport: viewportName });
           }

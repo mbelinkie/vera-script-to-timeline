@@ -778,7 +778,8 @@ test("basic role header fixtures route exact states and reject foreign or stale 
   const selected = ["default", "role-researcher", "role-viewer"].map(suffix =>
     regions.find(r => r.id === "s03.dfz-z10.header-row1." + suffix));
   assert.deepEqual(selected.map(requiredRoleAccount), roles);
-  assert.deepEqual(requestedRoleAccounts([...selected, ...selected]), ["editor", "researcher"]);
+  assert.deepEqual(requestedRoleAccounts([...selected, ...selected]), { viewer: true, editor: true, researcher: true });
+  assert.deepEqual(requestedRoleAccounts([selected[1]]), { viewer: false, editor: false, researcher: true });
   for (const r of selected) {
     assert.equal(requiredRoleAccount({ ...r, state: "tl1104.invalid" }), null);
     assert.equal(requiredRoleAccount({ ...r, app: { ...r.app, selector: "#foreign" } }), null);
@@ -787,7 +788,7 @@ test("basic role header fixtures route exact states and reject foreign or stale 
   const saved = { revision: 5, document: { title: "fixture" } };
   for (const role of roles) {
     const account = { actorId: "synthetic-" + role, origin: "http://127.0.0.1:1235", storageState: { cookies: [] } };
-    const fixture = { origin, projectId, saved, roles: { [role]: account }, viewer: account };
+    const fixture = { origin, projectId, saved, [role]: account };
     let receipt = { project: { projectId }, head: saved, headerContext: { role, mode: "account" } };
     let access = { actorId: account.actorId, role, membershipVersion: 1 };
     const events = [];
