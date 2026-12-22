@@ -1,3 +1,4 @@
+import { isAuthoringReadOnly } from "./authoring-role.js";
 import { insertCard } from "./z20-card-order.js";
 import * as wide from "./z30-oc-wide.generated.js";
 import * as tight from "./z30-oc-tight.generated.js";
@@ -6,7 +7,7 @@ import * as viewerTight from "./z30-oc-viewer-tight.generated.js";
 import { fullCameraCards } from "./z30-on-camera-data.js";
 import { z20Blocks } from "./z20-model.js";
 
-export const cameraViewer = savedProject => savedProject.headerContext?.role === "viewer";
+export const cameraViewer = savedProject => isAuthoringReadOnly(savedProject?.headerContext?.role);
 export const cameraTemplates = viewer => viewer ? [viewerWide, viewerTight] : [wide, tight];
 
 // r36's presenter picture for each framing (SIL_WIDE, SIL_TIGHT and svgUri in S03
@@ -36,7 +37,7 @@ export function renderCamera(document, viewport, card, viewer, rowId, rowName) {
   } else {
     Object.assign(values, {
       "0.0.2:data-vmore": card.slotId, "0.0.2:aria-haspopup": "menu",
-      "0.0.2:aria-label": "Visual actions: Trim, Change type, Stash, Comment, Delete", "0.0.2.0:text": "⋯",
+      "0.0.2:aria-label": "Visual actions: Change type, Comment, Delete", "0.0.2.0:text": "⋯",
       "0.1.1.0:aria-label": "Camera framing for “" + rowName +
         "” On Camera — picture only, the presenter recording and dialogue continue",
       "0.1.1.0.0:data-frame": rowId + ":" + card.slotId + ":frame:wide", "0.1.1.0.0:aria-label": "Wide",

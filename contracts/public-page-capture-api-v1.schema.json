@@ -97,7 +97,7 @@
         "projectId": { "$ref": "#/$defs/EntityId" },
         "role": {
           "type": "string",
-          "enum": ["producer", "editor", "viewer", "service"]
+          "enum": ["producer", "editor", "researcher", "viewer", "service"]
         },
         "membershipVersion": {
           "type": "integer",

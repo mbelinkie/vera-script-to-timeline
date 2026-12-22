@@ -20,13 +20,17 @@ const reasons = {
   no_transparency: "The frames have no transparency, so the countdown would cover the whole picture. Export the PNGs with an alpha channel.",
   two_sequences: "The folder holds more than one sequence. Put one sequence in its own folder and choose that.",
   different_shape: "The frames are a different shape from this project. Scaling would move the countdown out of place. Export at 1920 × 1080 or 3840 × 2160.",
+  too_large: "The frames add up to more than 1 GB, which is the limit for a project’s countdown. Export a shorter countdown or smaller files, then choose the folder again.",
   invalid_png: "A PNG frame is malformed, empty, or unreadable.",
 };
 const chunkBytes = 256 * 1024;
+// Same limit as countdown-store.ts, which enforces it. Checking here refuses
+// an oversized folder before any of it is copied.
+export const MAX_COUNTDOWN_CLIP_BYTES = 1_000_000_000;
 class Refusal extends Error {
   constructor(code, message) { super(message || reasons[code]); this.code = code; }
 }
-function selection(files) {
+function selection(files, maxClipBytes) {
   const all = Array.from(files);
   const folder = all[0]?.webkitRelativePath?.split("/")[0];
   if (!folder) throw new Refusal("no_pngs");
@@ -36,6 +40,7 @@ function selection(files) {
   }
   if (!frames.length) throw new Refusal("no_pngs");
   if (frames.some(f => !positive(f.size))) throw new Refusal("invalid_png");
+  if (frames.reduce((total, f) => total + f.size, 0) > maxClipBytes) throw new Refusal("too_large");
   return { folder, frames };
 }
 
@@ -50,7 +55,8 @@ export function countdownFacts(value, format) {
         `Builds scale it up to fit, so it will look softer than the rest of the picture. For a sharp countdown, replace it with a ${size} version.`),
   };
 }
-export function createCountdownSettings({ projectId, headers, role, request = fetch, mutationId = () => crypto.randomUUID() }) {
+export function createCountdownSettings({ projectId, headers, role, request = fetch, mutationId = () => crypto.randomUUID(),
+  maxClipBytes = MAX_COUNTDOWN_CLIP_BYTES }) {
   if (!uuid(projectId)) throw new TypeError("Invalid project.");
   const writable = role === "producer";
   const root = "/authoring/projects/" + projectId;
@@ -141,7 +147,7 @@ export function createCountdownSettings({ projectId, headers, role, request = fe
     let folder = Array.from(files)[0]?.webkitRelativePath?.split("/")[0] || "Selected folder";
     emit({ phase: "checking", refusal: null, message: "Checking " + folder + "…" });
     try {
-      const selected = selection(files);
+      const selected = selection(files, maxClipBytes);
       folder = selected.folder;
       const { frames } = selected;
       const { assetId } = await checked(await json("/countdown/uploads", "POST", { folderName: folder, frameCount: frames.length }));
