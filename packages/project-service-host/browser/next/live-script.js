@@ -21,6 +21,8 @@ const acknowledgeMs = 12_000;
 const quietMs = 400;
 const longestQuietMs = 1_500;
 const retryMs = 150;
+// Room to type between the redraws of someone else's row edits.
+const betweenRedrawsMs = 700;
 
 const unsent = "Couldn’t save the script. Your unsaved changes are still here.";
 const unstorable = "Live changes cannot be saved yet";
@@ -173,7 +175,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // `behind`: someone else's change still needs a redraw. `drawnWritable`: a page
   // drawn before the shared script arrived has no editable rows yet.
   let behind = false, restoring = false, drawnWritable = false;
-  let pointer = false, composing = false, timer, quietSince = 0, waitingSince = 0;
+  let pointer = false, composing = false, timer, dueAt = 0, quietSince = 0, waitingSince = 0, redrawn = 0;
   const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Map();
   let lastCommit = null;
 
@@ -321,8 +323,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       const rowId = typing.rowId;
       if (rowId !== undefined) {
         typedRows.set(rowId, rowOf(lastCommit, rowId)?.text ?? "");
-        if (typing.shown) { shown = lastCommit; followPlace(); }
-        else paint({ rowId, offset: typing.caret });
+        // A page still missing someone else's row must not count as shown because of this key.
+        if (typing.shown && shown === basis) { shown = lastCommit; followPlace(); }
+        else paint(typing.shown ? undefined : { rowId, offset: typing.caret });
       }
       return true;
     },
@@ -468,7 +471,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const control = holdControl(document), restoreScroll = holdScroll(document);
     if (place?.focused) keepRemovedWords();
     try {
-      await edits.refresh(() => {
+      await edits.refresh(taking => {
         drawing = false;
         restoring = true;
         try { paint(); } finally { restoring = false; }
@@ -482,9 +485,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         }
         const low = Math.min(place.anchor, place.focus), high = Math.max(place.anchor, place.focus);
         const at = watch?.map(low, high, false) ?? { start: Math.min(low, row.text.length), end: Math.min(high, row.text.length) };
-        if (place.focused && prose.isContentEditable) prose.focus({ preventScroll: true });
+        const writing = place.focused && prose.isContentEditable;
+        if (writing) { taking(prose); prose.focus({ preventScroll: true }); }
         select(prose, ...(place.anchor <= place.focus ? [at.start, at.end] : [at.end, at.start]));
-        return place.focused && prose.isContentEditable ? { prose, rowId: row.id, offset: at.end } : null;
+        return writing ? { rowId: row.id, offset: at.end } : null;
       });
     } finally {
       drawing = false;
@@ -496,9 +500,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     paint();
   }
   const upToDate = () => mounted()?.head.document === binding.readDocument() && drawnWritable === writable();
+  // The earliest request stands: steady typing must not keep putting a redraw off.
   function later(ms) {
+    const at = view.performance.now() + ms;
+    if (timer !== undefined && dueAt <= at) return;
     view.clearTimeout(timer);
-    timer = view.setTimeout(() => { void settle(); }, ms);
+    dueAt = at;
+    timer = view.setTimeout(() => { timer = undefined; void settle(); }, ms);
   }
   async function settle() {
     if (signal.aborted || !connected || !ready() || !behind) return;
@@ -508,6 +516,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const now = view.performance.now();
     const wordsOnly = drawnWritable === writable() && changedTextRows(shown, binding.readDocument()) !== null;
     waitingSince ||= now;
+    if (selectionIn(document)?.focused && now - redrawn < betweenRedrawsMs) { later(betweenRedrawsMs - (now - redrawn)); return; }
     if (wordsOnly) {
       // The words are already on screen. Someone writing or selecting here is left alone;
       // leaving the script's text redraws, as after their own typing.
@@ -518,6 +527,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     }
     waitingSince = 0;
     await redraw();
+    redrawn = view.performance.now();
     if (signal.aborted) return;
     behind = !upToDate();
     if (behind) later(retryMs);
@@ -582,12 +592,18 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     writer, reading, withComments,
     /** The page as saved, drawn and with its comments: what a new comment is captured against. */
     async current() {
-      const exact = () => {
+      const saved = () => {
         const { status, acknowledged } = binding.readState();
-        return acknowledged && status?.materialization === "current" && !taking &&
-          status.documentRevision === head.revision && status.documentDigest === head.digest;
+        return acknowledged && status?.materialization === "current" && status;
       };
-      if (!ready() || !await until(exact, savedHeadMs)) throw new Error("The script is not saved yet.");
+      // Someone else can go on typing meanwhile: take whichever saved revision holds still.
+      for (let attempt = 0; ; attempt++) {
+        if (attempt === 3 || !ready() || !await until(saved, savedHeadMs)) throw new Error("The script is not saved yet.");
+        takeSavedHead();
+        await taking;
+        const status = saved();
+        if (status && status.documentRevision === head.revision && status.documentDigest === head.digest) break;
+      }
       const drawn = mounted();
       if (drawn.head.revision === head.revision && drawn.head.document === binding.readDocument()) return;
       if (document.querySelector("[data-z58-discussion]")) throw new Error("Finish the open discussion first.");

@@ -198,9 +198,12 @@ export function createEdits({ document, status, remount }) {
         } else {
           const applied = replayText(row.text, focus.offset, input);
           if (applied.text === row.text) { consumed += 1; continue; }
-          next = await owner.edit(row.id, row.text, applied.text, { typing: true });
+          // A live script paints each kept key into the row. A redraw per key would
+          // never catch up with someone who goes on typing.
+          next = await owner.edit(row.id, row.text, applied.text, { typing: true, paint: !!owner.live, caret: applied.offset });
           if (!next.ok) break;
           focus = { rowId: row.id, offset: next.caret };
+          if (owner.live && writing === handoff && writer === owner) { consumed += 1; continue; }
         }
         consumed += 1;
         if (writing !== handoff || writer !== owner) break;
@@ -245,8 +248,8 @@ export function createEdits({ document, status, remount }) {
         if (handoff && (handoff.cancelled || handoff.owner !== writer || !writer.read().writable ||
             handoff.sink && document.activeElement !== handoff.sink)) return;
         if (typeof focus === "function") {
-          const place = focus();
-          if (handoff && place) handoff.target = place.prose;
+          // Name the row before focusing it: any other focus cancels the handoff.
+          focus(prose => { if (handoff) handoff.target = prose; });
           return;
         }
         if (focus?.rowId !== undefined) {
@@ -306,7 +309,7 @@ export function createEdits({ document, status, remount }) {
       const rowId = activeRow();
       await runWriting(rowId ?? null, async () => {
         let place = null;
-        await redraw(() => (place = restore()));
+        await redraw(taking => { place = restore(taking); });
         return { ok: true, focus: place };
       });
     },
@@ -431,11 +434,11 @@ export function createEdits({ document, status, remount }) {
       return edits.undoAction(receipt.undoToken);
     },
     /** Run one typed change of a row's text through the queue. */
-    async type(rowId, before, after) {
+    async type(rowId, before, after, caret) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       typedSinceMount = true;
       const owner = writer;
-      const result = await owner.edit(rowId, before, after, { typing: true });
+      const result = await owner.edit(rowId, before, after, { typing: true, caret });
       if (writer !== owner) {
         if (!result.ok) preserve([{ kind: "text", text: after }]);
         return result;
@@ -663,7 +666,7 @@ export function mountTyping(root, edits, footer) {
     const after = prose.textContent;
     if (before === after) return;
     typed.set(rowId, after);
-    void edits.type(rowId, before, after);
+    void edits.type(rowId, before, after, edits.live ? caretOffset(prose, document.getSelection()) ?? undefined : undefined);
   };
   // Insert plain text at the selection ourselves: Chromium ignores execCommand inside beforeinput.
   const insertPlain = (prose, text, range) => {

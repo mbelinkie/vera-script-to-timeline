@@ -87,6 +87,17 @@ export function textEdit(before, after) {
   return { startOffset: start, endOffset: oldEnd, insertedText: after.slice(start, newEnd) };
 }
 
+/** The same edit, ending where the caret is: "a  b" does not say which space was typed. */
+export function textEditAt(before, after, caret) {
+  const edit = textEdit(before, after);
+  if (!edit || !Number.isInteger(caret)) return edit;
+  const startOffset = caret - edit.insertedText.length;
+  if (startOffset < 0 || startOffset === edit.startOffset) return edit;
+  const endOffset = startOffset + edit.endOffset - edit.startOffset, insertedText = after.slice(startOffset, caret);
+  return before.slice(0, startOffset) + insertedText + before.slice(endOffset) === after
+    ? { startOffset, endOffset, insertedText } : edit;
+}
+
 // r36's Undo title (undoTitle in S03 Integrated Authoring r36).
 export function undoTitle(state) {
   const top = state.undo.at(-1);
@@ -509,7 +520,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // Typing is applied during its own input event, so the next key always starts
   // from this one. A collaborator's change this row has not painted yet moves the
   // edit to the same words; if those words are gone, nothing is guessed.
-  function liveEdit(rowId, before, after, typing, at) {
+  function liveEdit(rowId, before, after, typing, at, paint, endsAt) {
     refusal = "";
     const refused = message => {
       group = null;
@@ -522,7 +533,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const typable = block?.type === "narration" && block.state === "active" && block.plainDirection !== true;
     const cleared = block?.type === "visual_only" && !!block.clearedNarration;
     const text = cleared ? "" : block?.text;
-    const typed = textEdit(before, after);
+    const typed = textEditAt(before, after, endsAt);
     const edit = typed && (typable || cleared) ? text === before ? typed : live.rebase(rowId, before, typed) : null;
     if (!edit) return refused("This text changed before the edit was saved.");
     const result = live.applyRow(basis, { kind: "edit_narration_text", rowId, ...edit, editId: newId() });
@@ -534,7 +545,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!live.commit(basis, result.document, { label, focus: { rowId, offset: edit.startOffset } }, {
       rowId, caret: edit.startOffset + edit.insertedText.length,
       ...(exact && !cleared ? { draftEdit: { rowId, ...edit } } : {}), continueUndo: merge, groupTyping: !!kind,
-      shown: text === before && row?.text === after })) return refused("This text changed before the edit was saved.");
+      shown: !paint && text === before && row?.text === after })) return refused("This text changed before the edit was saved.");
     historyChanged();
     if (!queued) document = live.document();
     group = kind && !cleared && row.type === "narration"
@@ -741,9 +752,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       });
     },
     /** Typed text replaces `before` with `after` in one narration row. */
-    edit(rowId, before, after, { typing = false } = {}) {
+    edit(rowId, before, after, { typing = false, paint = false, caret } = {}) {
       const at = now();
-      if (live) return Promise.resolve(liveEdit(rowId, before, after, typing, at));
+      if (live) return Promise.resolve(liveEdit(rowId, before, after, typing, at, paint, caret));
       const result = run(async () => {
         refusal = "";
         const block = blockOf(rowId);
