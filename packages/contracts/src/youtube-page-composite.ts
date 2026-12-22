@@ -108,7 +108,7 @@ export function youTubePageComposite(state: YouTubePresentationV2,
   }
   if (!samePageShape(page.raster)) return "The YouTube page picture has the wrong shape. Capture the page again.";
   const { framing } = page;
-  if (!framing) return "This YouTube page has camera moves or highlights, which can't be built yet.";
+  if (!framing) return "This YouTube page has camera moves or highlights that can't be built yet, or its words need review.";
   const saved = state.frames.map(frame => frame.crop);
   if (![{ x: 0, y: 0, width: PAGE_WIDTH }, ...saved].some(crop => sameCrop(crop, framing))) {
     return "The prepared YouTube framing is not one saved with this clip. Prepare the page again.";

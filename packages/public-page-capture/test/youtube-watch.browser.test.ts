@@ -104,6 +104,8 @@ it("pictures the closed description and first comment at 300% zoom, without sugg
     viewCount: { x: 48, y: 1080, width: 360, height: 48 },
     description: { x: 48, y: 1128, width: 1800, height: 180 },
     topComment: { x: 48, y: 3600, width: 1800, height: 144 },
+    // The controlled page has no player, which never costs the page picture.
+    playerRect: null,
   });
   expect(receipt.viewport).toEqual({ width: 640, height: 1440, deviceScaleFactor: 3 });
   expect(receipt.output).toMatchObject({ width: 1920, height: 4320, digest: sha256(raster) });
@@ -238,6 +240,15 @@ async function withOutputDirectory(run: (directory: string) => Promise<void>) {
     await rm(root, { recursive: true, force: true });
   }
 }
+
+it("measures the drawn player in logical pixels without hiding it", async () => {
+  const { bounds } = await captureFixture((html) => `${html}<div id="movie_player"
+    style="position:absolute;left:0;top:56px;width:640px;height:300px"></div>`);
+  expect(bounds?.playerRect).toEqual({ x: 0, y: 56, width: 640, height: 300 });
+  const hidden = await captureFixture((html) => `${html}<div id="movie_player"
+    style="visibility:hidden;position:absolute;left:0;top:56px;width:640px;height:300px"></div>`);
+  expect(hidden.bounds?.playerRect).toBeNull();
+}, 60_000);
 
 it("the check records the capture and every request, once, without query strings", async () => {
   await withOutputDirectory(async (outputDirectory) => {

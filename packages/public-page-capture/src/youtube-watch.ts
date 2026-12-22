@@ -127,6 +127,7 @@ export const YOUTUBE_WATCH_SELECTORS = {
   commentThread: "ytd-comments#comments ytd-comment-thread-renderer",
   commentText: "#content-text",
   suggestions: "#related, ytd-watch-next-secondary-results-renderer",
+  player: "#movie_player, #player",
 };
 const selectors = YOUTUBE_WATCH_SELECTORS;
 
@@ -141,6 +142,9 @@ export interface YouTubeWatchBounds {
   readonly viewCount: OutputRect;
   readonly description: OutputRect;
   readonly topComment: OutputRect;
+  /** Unlike the bounds above, logical CSS pixels, unrounded. Null when no player
+   * is drawn in the picture; the page is still usable with a chosen rectangle. */
+  readonly playerRect: OutputRect | null;
 }
 
 function refusal(code: string, message: string): CaptureDenied {
@@ -224,7 +228,7 @@ export async function prepareYouTubeWatchPage(
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   });
   await assertPublicWatchPage(page, videoId);
-  const { scale, ...bounds } = await page.evaluate(({ viewCount, description, commentThread, commentText }) => {
+  const { scale, playerRect, ...bounds } = await page.evaluate(({ viewCount, description, commentThread, commentText, player }) => {
     // Output pixels: CSS pixels times the browser zoom.
     const scale = window.devicePixelRatio;
     function textBounds(element: Element | null) {
@@ -242,8 +246,14 @@ export async function prepareYouTubeWatchPage(
       /^\d[\d,.]*\s*(?:[KMB])?\s+views?$/iu.test(element.textContent?.trim() ?? "") &&
       textBounds(element) !== null);
     const firstThread = document.querySelector(commentThread);
+    const playerElement = document.querySelector(player);
+    const drawn = playerElement?.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      ? playerElement.getBoundingClientRect() : null;
     return {
       scale,
+      playerRect: drawn && drawn.x >= 0 && drawn.y >= 0 && drawn.width > 0 && drawn.height > 0 &&
+        drawn.right <= window.innerWidth && drawn.bottom <= window.innerHeight
+        ? { x: drawn.x, y: drawn.y, width: drawn.width, height: drawn.height } : null,
       viewCount: textBounds(count ?? null),
       description: textBounds(document.querySelector(description)),
       topComment: firstThread?.querySelector(commentText) ? textBounds(firstThread) : null,
@@ -260,5 +270,5 @@ export async function prepareYouTubeWatchPage(
       rect.y + rect.height > viewport.height * scale))) {
     throw refusal("youtube_profile_violation", "Required content extends outside the approved raster.");
   }
-  return { viewCount: bounds.viewCount, description: bounds.description, topComment: bounds.topComment };
+  return { viewCount: bounds.viewCount, description: bounds.description, topComment: bounds.topComment, playerRect };
 }
