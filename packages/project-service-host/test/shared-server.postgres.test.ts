@@ -454,7 +454,7 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect((await consume(await offer())).status).toBe(201);
   });
 
-  it("lets a catalog Researcher change only their own comment, under the restricted login", async () => {
+  it("lets a catalog Researcher change and delete only their own comment, under the restricted login", async () => {
     const comments = new ProjectCommentService(runtime, new ProjectAuthorizationService(runtime, undefined, "shared-catalog"));
     const by = (who: Person) => ({ principalKind: "user" as const, principalId: ids[who] });
     const { rows: [head] } = await admin.query<{ json: string }>("SELECT document_json AS json FROM stt_authoring.stt_document_heads WHERE project_id=$1", [projectId]);
@@ -468,6 +468,20 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     await apply("researcher", edit);
     expect((await comments.getComments(projectId, by("viewer"))).threads.find(thread => thread.id === threadId)!.messages)
       .toMatchObject([{ body: "Better words", versions: [{ body: "First words" }] }]);
+    const remove = { kind: "delete", threadId, messageId };
+    await expect(apply("owner", remove)).rejects.toMatchObject({ status: 403 });
+    await apply("researcher", remove);
+    expect((await comments.getComments(projectId, by("viewer"))).threads.some(thread => thread.id === threadId)).toBe(false);
+    const { rows: kept } = await admin.query<{ text: string }>("SELECT operation_json AS text FROM stt_authoring.stt_comment_events WHERE project_id=$1 " +
+      "UNION ALL SELECT state_json FROM stt_authoring.stt_comment_heads WHERE project_id=$1", [projectId]);
+    expect(kept.length).toBeGreaterThan(3);
+    expect(JSON.stringify(kept)).not.toMatch(/First words|Better words/u);
+    // The login can take words out of the log, and nothing else.
+    const db = await runtime.connect();
+    try {
+      await expect(db.query("UPDATE stt_comment_events SET actor_id=$1", [ids.owner])).rejects.toThrow(/permission denied/u);
+      await expect(db.query("UPDATE stt_comment_events SET operation_json='{}' WHERE project_id=$1", [projectId])).rejects.toThrow(/append-only/u);
+    } finally { db.release?.(); }
   });
 
   it("offers only current, enabled members as mentions", async () => {
@@ -517,6 +531,7 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     await check();
     for (const [grant, undo] of [
       ["GRANT UPDATE ON stt_authoring.stt_document_revisions TO vera_authoring_runtime", "REVOKE UPDATE ON stt_authoring.stt_document_revisions FROM vera_authoring_runtime"],
+      ["GRANT UPDATE(created_at) ON stt_authoring.stt_comment_events TO vera_authoring_runtime", "REVOKE UPDATE(created_at) ON stt_authoring.stt_comment_events FROM vera_authoring_runtime"],
       ["REVOKE INSERT ON stt_authoring.stt_live_updates FROM vera_authoring_runtime", "GRANT INSERT ON stt_authoring.stt_live_updates TO vera_authoring_runtime"],
       ["GRANT SELECT ON public.verified_member_emails TO vera_authoring_runtime", "REVOKE SELECT ON public.verified_member_emails FROM vera_authoring_runtime"],
       ["GRANT DELETE ON public.project_members TO vera_authoring_runtime", "REVOKE DELETE ON public.project_members FROM vera_authoring_runtime"],
