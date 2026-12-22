@@ -174,7 +174,7 @@ def _clips(package: workflow_v2.VerifiedPackageV2) -> list[Any]:
 
 def _import(
     package: workflow_v2.VerifiedPackageV2, media_path: Path, *, zoom: bool
-) -> workflow_v2.PublicResolveAdapter:
+) -> Any:
     """Drive the real adapter against fake public Resolve objects."""
     event = package.view["events"][0]
     record = event["recordRange"]
