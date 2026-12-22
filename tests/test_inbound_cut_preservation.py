@@ -12,9 +12,10 @@ from typing import Any
 
 import pytest
 from test_inbound_decisions import example
-from test_inbound_write import ROOT, bind, expand, uid
+from test_inbound_write import ROOT, bind, digest, expand, uid
 from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.review_target_rules import inbound_review
+from vera_timeline_agent.v2_package import _compiler_hash
 
 Json = dict[str, Any]
 COMPILER = ROOT / "tests/data/authoring_v2/issue_173/compiler"
@@ -559,3 +560,169 @@ def test_combine_refuses_a_merge_when_an_earlier_row_changed_length() -> None:
     original = json.dumps(case["currentDocument"]).encode()
     with pytest.raises(ValueError, match="joined row changed length"):
         reconcile_script(original, case, {"r8": COMBINE}, history)
+
+
+def rebound(script: bytes, sources: Json) -> Json:
+    """Compiler inputs for a saved script whose clips are all native."""
+    document = json.loads(script)
+    dependencies = deepcopy(sources)
+    dependencies["document"].update(
+        contentHash=document["liveContentHash"],
+        textHash=digest(document["activeDraft"]["blocks"][0]["text"]),
+    )
+    dependencies["occurrenceResolutions"] = dependencies["preparedMedia"] = []
+    return {"document": document, "dependencies": dependencies}
+
+
+def recorded_again(inputs: Json, text: str, audio: str, frames: int) -> Json:
+    """The next saved script: these words, spoken in this recording."""
+    after = deepcopy(inputs)
+    document, dependencies = after["document"], after["dependencies"]
+    block = document["activeDraft"]["blocks"][0]
+    (timing,) = dependencies["narrationTimingMaps"]
+    if text != block["text"]:
+        # Words are added at the end, so the visuals keep the words they hang on.
+        assert text.startswith(block["text"] + " ")
+        for word in text[len(block["text"]) :].split():
+            token = {
+                "value": word,
+                "startOffset": text.index(word),
+                "endOffset": text.index(word) + len(word),
+            }
+            block["tokens"].append({"id": uid(word), **token})
+            timing["tokens"].append(
+                {
+                    "tokenId": uid(word),
+                    "quotedText": word,
+                    "startOffset": token["startOffset"],
+                    "endOffset": token["endOffset"],
+                    "startTime": {"numerator": len(timing["tokens"]), "denominator": 1},
+                    "endBasis": "unknown",
+                }
+            )
+        block["text"] = text
+        timing["textHash"] = digest(text)
+    # Narration makes a new asset for every row revision, even for the same audio.
+    block["version"] += 1
+    timing["blockRevision"] = block["version"]
+    asset = uid(f"{audio}-{block['version']}")
+    sound = {"narrationAssetId": asset, "audioHash": "sha256:" + audio * 64}
+    timing.update(sound)
+    timing["audio"].update(sound, durationSamples=frames * 2000)
+    del document["liveContentHash"]
+    document["liveContentHash"] = _compiler_hash(document)
+    dependencies["document"].update(
+        contentHash=document["liveContentHash"], textHash=digest(block["text"])
+    )
+    return after
+
+
+def review_of(baseline: Json, built: Json, current: Json, after: Json) -> Json:
+    """A finished build of ``baseline``, untouched in Resolve so far."""
+    row = baseline["document"]["activeDraft"]["blocks"][0]["id"]
+    items = native_items(built)
+    return {
+        "baselineDocument": baseline["document"],
+        "currentDocument": current["document"],
+        "baselineManifest": built,
+        "currentManifest": after,
+        "baselineMap": {"rows": [{"rowId": row, "startFrame": 0, "items": items}]},
+        "observation": {"rows": [{"rowId": row, "items": unchanged(items)}]},
+    }
+
+
+def spoken(manifest: Json) -> tuple[int, int]:
+    """First source frame and length of the row's narration."""
+    (narration,) = [e for e in manifest["events"] if e["kind"] == "narration"]
+    span = narration["recordRange"]
+    first = (narration["sourceRange"] or {"startFrame": 0})["startFrame"]
+    return first, span["endFrame"] - span["startFrame"]
+
+
+def narration_trim_built(folder: Path) -> tuple[Json, Json]:
+    """Accept a 12 frame head trim of a 96 frame narration, then build it."""
+    frozen = json.loads(
+        (COMPILER / "root-child-overlay-return.input.golden.json").read_text()
+    )
+    built = compile_inputs(frozen)
+    case = review_of(frozen, built, frozen, built)
+    narration = next(e for e in built["events"] if e["kind"] == "narration")
+    seen_item(case, narration["eventId"]).update(
+        status=["trimmed"],
+        changes={
+            "durationFrames": {"before": 96, "after": 80},
+            "sourceStartFrame": {"before": 0, "after": 12},
+            "sourceEndFrame": {"before": 96, "after": 92},
+        },
+    )
+    row = frozen["document"]["activeDraft"]["blocks"][0]["id"]
+    script = save_and_reload(
+        reconcile_script(
+            json.dumps(frozen["document"]).encode(), case, {row: "Accept Resolve"}
+        ),
+        folder,
+    )
+    accepted = rebound(script, frozen["dependencies"])
+    manifest = compile_inputs(accepted)
+    assert spoken(manifest) == (12, 80)
+    return accepted, manifest
+
+
+SAME_WORDS = "alpha beta gamma"
+NEW_WORDS = SAME_WORDS + " delta"
+
+
+@pytest.mark.parametrize(
+    ("answer", "text", "audio", "frames", "expected"),
+    [
+        # The rewritten row has a new recording, so none of it is cut.
+        pytest.param(COMBINE, NEW_WORDS, "d", 144, (0, 144), id="rewritten"),
+        pytest.param(COMBINE, NEW_WORDS, "d", 76, (0, 76), id="rewritten shorter"),
+        pytest.param(COMBINE, SAME_WORDS, "d", 100, (0, 100), id="new voice"),
+        # The script changed something else; the audio is the same bytes.
+        pytest.param(COMBINE, SAME_WORDS, "f", 96, (12, 80), id="same audio"),
+        # Resolve's version brings back the old words, which the cut was made for.
+        pytest.param("Accept Resolve", NEW_WORDS, "d", 144, (12, 80), id="old words"),
+        # The old words come back, but in the new voice.
+        pytest.param("Accept Resolve", SAME_WORDS, "d", 100, (0, 100), id="old voice"),
+    ],
+)
+def test_an_earlier_narration_cut_applies_only_to_its_own_recording(
+    answer: str,
+    text: str,
+    audio: str,
+    frames: int,
+    expected: tuple[int, int],
+    tmp_path: Path,
+) -> None:
+    """Accept a narration trim, build, change the row, then trim its overlay."""
+    accepted, built = narration_trim_built(tmp_path)
+    current = recorded_again(accepted, text, audio, frames)
+    case = review_of(accepted, built, current, compile_inputs(current))
+    overlay = next(i for i in native_items(built) if i["name"] == "overlay_visual")
+    length = overlay["durationFrames"]
+    seen_item(case, overlay["eventId"]).update(
+        status=["trimmed"],
+        changes={
+            "durationFrames": {"before": length, "after": length - 10},
+            "sourceEndFrame": {
+                "before": overlay["sourceEndFrame"],
+                "after": overlay["sourceEndFrame"] - 10,
+            },
+        },
+    )
+    row = current["document"]["activeDraft"]["blocks"][0]["id"]
+    (card,) = inbound_review(case, {})["cards"]
+    assert card["state"] == "both_compatible"
+    script = save_and_reload(
+        reconcile_script(json.dumps(current["document"]).encode(), case, {row: answer}),
+        tmp_path,
+    )
+    saved = json.loads(script)["activeDraft"]["blocks"][0]
+    # The next build speaks the saved words: the old ones are still cached.
+    sources = current if saved["text"] == text else accepted
+    (timing,) = sources["dependencies"]["narrationTimingMaps"]
+    timing["blockRevision"] = saved["version"]
+    manifest = compile_inputs(rebound(script, sources["dependencies"]))
+    assert spoken(manifest) == expected
+    assert lengths(manifest, row)["overlay_visual"][1] == length - 10
