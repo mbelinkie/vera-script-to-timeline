@@ -35,21 +35,23 @@ export function adoptComments(saved, fresh) {
 
 /** Poll while the page is visible, one read at a time. Returns its stop function. */
 export function refreshComments({document, frame, savedProject: saved}, request = fetch) {
-  const client = commentsClient(saved.requestHeaders ?? {}, request);
   const stopped = new AbortController();
-  let timer, composing = false;
+  // The headers of a refused read. A changed membership brings new ones; until then, asking again is no use.
+  let timer, composing = false, refused;
   const compose = event => { composing = event.type === "compositionstart"; };
   // Never replace what someone is in the middle of: an unsettled save, or text being composed.
   const occupied = () => document.hidden || composing || saved.commentsBusy?.();
   const next = () => { if (!stopped.signal.aborted) timer = setTimeout(tick, REFRESH_MS); };
   async function tick() {
-    if (occupied()) return next();
+    const headers = saved.requestHeaders ?? {};
+    if (occupied() || headers === refused) return next();
     try {
-      const fresh = await client.read(saved.head.projectId, AbortSignal.any([stopped.signal, AbortSignal.timeout(12_000)]));
+      const fresh = await commentsClient(headers, request).read(saved.head.projectId, AbortSignal.any([stopped.signal, AbortSignal.timeout(12_000)]));
       if (stopped.signal.aborted) return;
       if (!occupied() && adoptComments(saved, fresh)) frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
     } catch (error) {
-      if (stopped.signal.aborted || error?.status === 401 || error?.status === 403) return;
+      if (stopped.signal.aborted) return;
+      if (error?.status === 401 || error?.status === 403) refused = headers;
     }
     next();
   }

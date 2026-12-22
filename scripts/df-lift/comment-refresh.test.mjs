@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { adoptComments } from "../../packages/project-service-host/browser/next/comment-refresh.js";
-import { projectComments, saveEdit } from "../../packages/project-service-host/browser/next/z58-discussion-state.js";
+import { adoptComments, REFRESH_MS, refreshComments } from "../../packages/project-service-host/browser/next/comment-refresh.js";
+import { discussionWork, projectComments, saveEdit } from "../../packages/project-service-host/browser/next/z58-discussion-state.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111", me = "me";
 const head = {projectId, revision: 4, document: {projectId, schemaVersion: "script-document/v2",
@@ -77,4 +77,36 @@ test("with another tab showing, only the count and the marked words follow, neve
   assert.doesNotMatch(JSON.stringify(saved), /Private words|Settled/u);
   // The page's saved project stays plain data.
   assert.deepEqual(JSON.parse(JSON.stringify(saved.commentPanelView)), saved.commentPanelView);
+});
+
+test("what someone has written belongs to the signed-in page, not to one drawing of it", () => {
+  const account = {}, first = discussionWork(account);
+  first.drafts.set("a", {text: "Half a reply"});
+  first.editing = {threadId: "a", messageId: "a-m", text: "Half an edit", status: "failed"};
+  assert.equal(discussionWork(account), first);
+  assert.equal(discussionWork({}).drafts.size, 0);
+  assert.notEqual(discussionWork(null), discussionWork(null));
+});
+
+test("a refused read is not repeated until the page has new access headers", async context => {
+  context.mock.timers.enable({apis: ["setTimeout"]});
+  const saved = savedAt(view(5, [thread("a", "One")])), sent = [];
+  saved.requestHeaders = {"X-VERA-CSRF": "old"};
+  const events = [], target = {addEventListener() {}, removeEventListener() {}, dispatchEvent: event => events.push(event.type)};
+  let answer = () => new Response("{}", {status: 403});
+  const stop = refreshComments({document: {hidden: false}, frame: target, savedProject: saved}, async (_path, options) => {
+    sent.push(new Headers(options.headers).get("X-VERA-CSRF"));
+    return answer();
+  });
+  const tick = async () => { context.mock.timers.tick(REFRESH_MS); for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
+  await tick(); await tick(); await tick();
+  assert.deepEqual(sent, ["old"]);
+  saved.requestHeaders = {"X-VERA-CSRF": "new"};
+  answer = () => Response.json(view(6, [thread("a", "Two")]));
+  await tick();
+  assert.deepEqual(sent, ["old", "new"]);
+  assert.deepEqual([bodies(saved), events], [["Two"], ["vera-comments-changed"]]);
+  stop();
+  await tick();
+  assert.equal(sent.length, 2);
 });
