@@ -274,6 +274,7 @@
       "test/research-stash-audio.test.ts",
       "test/research-still-panel.browser.test.ts",
       "test/role-write-denial.test.ts",
+      "test/script-preview-media.test.ts",
       "test/serve.test.ts",
       "test/shared-admission-fence.test.ts",
       "test/shared-catalog.test.ts",
