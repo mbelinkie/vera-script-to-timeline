@@ -190,7 +190,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           const actorId = requireUuid(members[2]);
           const body = fields(await jsonBody(request), ["role"], ["role"]);
           const role = body.role;
-          if (role !== null && role !== "producer" && role !== "editor" && role !== "viewer") {
+          if (role !== null && role !== "producer" && role !== "editor" && role !== "researcher" && role !== "viewer") {
             throw new ProjectDocumentInputError("Invalid project role.");
           }
           const membershipVersion = await deps.authorization.changeMembership(
