@@ -755,6 +755,19 @@ export default {
       const before = requests.length, frameCount = frames.length, panelURL = next.url();
       const input = next.locator(selector + " input");
       if (expected.status === "available") {
+        const close = next.locator(selector + " [data-r32hist-close]");
+        const save = next.locator(selector + " [data-r32cp-save]");
+        await close.focus();
+        await next.keyboard.press("Tab");
+        assert.equal(await input.and(next.getByRole("textbox", { name: /Name a checkpoint of revision/u })).count(), 1);
+        assert.equal(await input.evaluate(el => el === document.activeElement), true);
+        await next.keyboard.press("Tab");
+        assert.equal(await save.and(next.getByRole("button", { name: "Save", exact: true })).count(), 1);
+        assert.equal(await save.evaluate(el => el === document.activeElement), true);
+        await next.keyboard.press("Shift+Tab");
+        assert.equal(await input.evaluate(el => el === document.activeElement), true);
+        await next.keyboard.press("Shift+Tab");
+        assert.equal(await close.evaluate(el => el === document.activeElement), true);
         await input.fill("Resize focus proof");
         await input.focus();
       }
@@ -780,9 +793,21 @@ export default {
           page: next, region, viewport, fixture: "live seeded saved revision and checkpoint history" }),
         [region], viewport, evidence, "Z62 whole-dialog baseline:");
       }
-      await next.locator(selector + " [data-r32hist-close]").click();
+      await next.locator(selector + " [data-r32hist-close]").focus();
+      await next.keyboard.press("Escape");
+      await next.locator(selector).waitFor({ state: "detached" });
       await noHistory(next, requests.slice(before));
       assert.equal(new URL(next.url()).searchParams.has("float"), false);
+      // r36: closing returns to the History button; opening it moves into the dialog.
+      const button = next.locator("#next-z11-row2 [data-r32hist-btn]");
+      assert.equal(await button.evaluate(el => el === document.activeElement), true);
+      await next.keyboard.press("Enter");
+      await next.waitForURL(address => address.searchParams.get("float") === "history");
+      await ready(next, frame, saved, 90_000);
+      assert.equal(await next.locator(selector).evaluate(el => el === document.activeElement), true);
+      await next.keyboard.press("Escape");
+      await next.locator(selector).waitFor({ state: "detached" });
+      assert.equal(await button.evaluate(el => el === document.activeElement), true);
       if (expected.status === "unavailable") {
         assert.ok(region.app.unreachable?.includes(expected.reason),
           "Declare populated History unreachable using real evidence: " + expected.reason);

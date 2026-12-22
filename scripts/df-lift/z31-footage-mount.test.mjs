@@ -80,9 +80,9 @@ function assertChrome(node, placement, kind, count, role) {
     "0.0.0", ...(!standalone ? ["0.0.1"] : []),
     ...(hasMarker ? ["marker"] : []),
     standalone && !hasMarker ? "0.0.1" : "0.0.2",
-    ...(role === "viewer" ? [] : [standalone && !hasMarker ? "0.0.2" : "0.0.3"]),
+    ...(!["producer", "editor"].includes(role) ? [] : [standalone && !hasMarker ? "0.0.2" : "0.0.3"]),
   ]);
-  if (role === "viewer") assert.equal(more, null);
+  if (!["producer", "editor"].includes(role)) assert.equal(more, null);
   else {
     assert.equal(header.children.at(-1), more);
     assert.equal(more.getAttribute("data-vmore"), placement);
@@ -91,7 +91,7 @@ function assertChrome(node, placement, kind, count, role) {
     assert.equal(more.textContent, "⋯");
   }
   const buttons = node.querySelectorAll("button");
-  assert.equal(buttons.length, Number(role !== "viewer") + Number(hasMarker));
+  assert.equal(buttons.length, Number(["producer", "editor"].includes(role)) + Number(hasMarker));
   assert.ok(buttons.every(b => b.hasAttribute("data-z31-unwired") &&
     !b.hasAttribute("aria-disabled") && b.getAttribute("type") === "button"));
 }
@@ -100,7 +100,7 @@ test("all six lifted templates bind real text and inert chrome at both sizes", (
   const cards = footageOccurrences(fixture(true).saved);
   assert.deepEqual(cards.map(card => card.kind), ["primary", "overlay", "unattached", "visual_only"]);
   for (const size of ["1280x800", "1024x768"]) {
-    for (const role of ["producer", "viewer"]) {
+    for (const role of ["producer", "editor", "viewer", "researcher", "unknown", undefined]) {
       for (const original of cards) {
         for (const commentCount of [0, 1, 2, 3]) {
           const card = { ...original, commentCount };
@@ -216,7 +216,7 @@ test("region reads only authorized exact-head card thread counts and loads the m
 test("authorized receipt mounts exact primary, waiting and standalone markers at both sizes", async () => {
   Object.assign(dom, { addEventListener() {}, removeEventListener() {} });
   for (const count of [0, 1, 2, 3]) {
-    for (const role of ["producer", "viewer"]) {
+    for (const role of ["producer", "editor", "viewer", "researcher", "unknown", undefined]) {
       for (const size of ["1280x800", "1024x768"]) {
         const { root, saved, mounts } = fixture(true);
         const head = { projectId: "project", revision: 4, document: saved };
@@ -240,7 +240,7 @@ test("authorized receipt mounts exact primary, waiting and standalone markers at
           assert.equal(path, "/authoring/projects/project/comments");
           return { ok: true, json: async () => reply };
         }, new Map());
-        const prefix = role === "viewer" ? "z31-footage-viewer-" : "z31-footage-";
+        const prefix = !["producer", "editor"].includes(role) ? "z31-footage-viewer-" : "z31-footage-";
         const mountAndCheck = (primary, waiting, standalone) => {
           assert.deepEqual(region.styleStates(ctx).map(t => t.name), [
             prefix + "narrated", prefix + (standalone ? "wordless-comment" : "wordless"),

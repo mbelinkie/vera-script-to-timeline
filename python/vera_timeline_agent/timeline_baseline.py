@@ -117,7 +117,9 @@ def read_record(root: Path) -> dict[str, Any] | None:
     return record
 
 
-def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
+def load_baseline(
+    output: Path, *, allow_missing_media: bool = False, _depth: int = 0
+) -> Baseline:
     """Verify and load a build or update folder as a comparison baseline."""
     if _depth > _MAX_CHAIN:
         raise ValueError("the chain of timeline updates is too long or loops")
@@ -129,7 +131,7 @@ def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
         raise ValueError("this build has a version 1 row map; it needs a new baseline")
     if saved.get("schemaVersion") != SCHEMA_VERSION_V2:
         raise ValueError("unrecognized Resolve baseline format")
-    package = _load_readback_package(root)
+    package = _load_readback_package(root, allow_missing_media=allow_missing_media)
     record = read_record(root)
     if record is not None and record.get("buildId") != package.manifest["buildId"]:
         raise ValueError("timeline update record is for a different build")
@@ -157,7 +159,11 @@ def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
             root, package.manifest, package.view, saved, document, record is not None
         )
     try:
-        earlier = load_baseline(Path(record["previousBaseline"]), _depth=_depth + 1)
+        earlier = load_baseline(
+            Path(record["previousBaseline"]),
+            allow_missing_media=allow_missing_media,
+            _depth=_depth + 1,
+        )
     except (OSError, ValueError) as error:
         raise ValueError(
             f"the earlier baseline this update builds on is unusable ({error})"

@@ -393,3 +393,24 @@ export VERA_MFA_HOME="$HOME/.local/share/vera/word-timing-v2"
 
 `ffmpeg` and `ffprobe` must be on the path. A missing engine stops the
 command with the reason; nothing falls back to another engine.
+
+## The project catalogue (#1956)
+
+VERA keeps its own record of recordings, takes and readings, separate from the
+files above. The format is `contracts/presenter-recordings-v1.schema.json`, and
+`tests/data/presenter_recordings/example.v1.json` is the shared example to test
+against. The take finder hands over a `presenter-analysis-submission/v1`; VERA
+checks it against the saved script and gives out every permanent ID.
+
+- Nothing published is ever edited. Publishing the same content again returns
+  the first result.
+- A reading keeps its ID when a later analysis finds the same source, within two
+  frames, with the same words said for the same script words. It is always
+  compared with its first record, so small moves cannot add up. If its own
+  sentence was reworded it is a new reading, and the old one stays. A reading
+  with no cut and no timed words must start at the same heard word instead.
+- So one ID always means the same `words` at the same positions. Look for a saved
+  reading in its recording's latest analysis first; if it is not there, ask for
+  it by ID.
+- Take numbers belong to a row and are never reused.
+- File names only. The Mac keeps where each file is.
