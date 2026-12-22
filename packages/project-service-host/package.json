@@ -15,7 +15,8 @@
     "serve:qa": "tsx src/serve.ts",
     "export:script": "tsx src/export-authoring.ts",
     "smoke:qa": "tsx src/qa-smoke.ts",
-    "smoke:research-range": "tsx test/research-range-runtime-check.ts"
+    "smoke:research-range": "tsx test/research-range-runtime-check.ts",
+    "smoke:research-range:live": "tsx test/research-range-live-check.ts"
   },
   "dependencies": {
     "@vera/contracts": "0.0.0",

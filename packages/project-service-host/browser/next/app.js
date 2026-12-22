@@ -1,5 +1,6 @@
 import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
+import { createImageBackgroundSettings } from "./image-background-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCardPictures } from "./card-pictures.js";
@@ -7,7 +8,7 @@ import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
 import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
-import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
+import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 
@@ -21,6 +22,7 @@ const edits = createEdits({ document, status, remount });
 mountWritingInput(document, edits);
 // Page-owned so a region remount between two presses cannot swallow the second Undo.
 mountUndoKeys(document, edits);
+mountHistoryBlur(document, edits);
 const runtime = createRegionRuntime({ document, frame, status, compact, params, edits }, regions);
 let savedProject;
 let pictures;
@@ -35,6 +37,7 @@ let activeLoad;
 let openingComment = false;
 let appearanceSettings;
 let countdownSettings;
+let backgroundSettings;
 let sortTrial;
 let scriptWriter;
 export function currentProject() { return savedProject; }
@@ -63,7 +66,7 @@ function finishLoad(load, mounted) {
 
 function regionReceipt(project) {
   const receipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion,
-    appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment,
+    appearanceSettings, countdownSettings, backgroundSettings, sortTrial, commentAccount, openComment,
     refreshPresenceAccess(fresh) {
       // Only the guarded, same-actor presence refresh reaches this callback.
       // Keep later region receipts current without renewing other capabilities.
@@ -80,13 +83,15 @@ function regionReceipt(project) {
       if ((context.role === "producer") !== (fresh.role === "producer")) {
         appearanceSettings?.dispose();
         countdownSettings?.dispose();
+        backgroundSettings?.dispose();
         const options = { projectId: fresh.projectId, headers, role: fresh.role };
         appearanceSettings = createAppearanceSettings(options);
         countdownSettings = createCountdownSettings(options);
+        backgroundSettings = createImageBackgroundSettings(options);
       }
       membershipVersion = fresh.membershipVersion;
       requestHeaders = headers;
-      Object.assign(receipt, { membershipVersion, requestHeaders, appearanceSettings, countdownSettings });
+      Object.assign(receipt, { membershipVersion, requestHeaders, appearanceSettings, countdownSettings, backgroundSettings });
       if (changed) {
         context.role = fresh.role;
         // This lightweight refresh does not read the producer roster.
@@ -209,6 +214,8 @@ async function start() {
       const options = { projectId, headers: requestHeaders, role: context.role };
       appearanceSettings = createAppearanceSettings(options);
       countdownSettings = createCountdownSettings(options);
+      backgroundSettings = createImageBackgroundSettings(options);
+      addEventListener("pagehide", event => { if (!event.persisted) backgroundSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
       const writer = scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
@@ -270,6 +277,8 @@ function failProject() {
   appearanceSettings = undefined;
   countdownSettings?.dispose();
   countdownSettings = undefined;
+  backgroundSettings?.dispose();
+  backgroundSettings = undefined;
   pictures?.dispose();
   pictures = undefined;
   requestHeaders = undefined;

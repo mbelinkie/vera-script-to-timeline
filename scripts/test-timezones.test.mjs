@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { URL, fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { buildTimezonePlan } from "./test-timezones-plan.mjs";
 import { parseTap, parseVitest, runTimezones, TIMEZONES } from "./test-timezones.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -182,9 +183,12 @@ test("real subprocesses: one Eastern named failure exits nonzero, all later suit
   assert.equal(env.TZ, "Pacific/Honolulu");
 });
 
-test("the fail-closed inventory gate stays in the advisory timezone run, out of required test:ci", () => {
+test("required test:ci checks the audited inventory; only the advisory workflow runs the three-zone matrix", () => {
   const scripts = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts;
   assert.equal(scripts["test:timezones"], "node scripts/test-timezones.mjs");
   assert.match(scripts["test:ci"], /scripts\/test-timezones\.test\.mjs/u);
-  assert.doesNotMatch(scripts["test:ci"], /test-timezones-plan|npm run test:timezones/u);
+  assert.doesNotMatch(scripts["test:ci"], /npm run test:timezones/u);
+  // Planning launches nothing. A new test file fails here, in the PR that adds it, until it is
+  // listed in test-timezones-inventory.json (and in test-timezones-plan.mjs if it needs a browser).
+  assert.ok(buildTimezonePlan(root).suites.length > 0);
 });

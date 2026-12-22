@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { seedId } from "../seed-design-script.mjs";
-import { measureReference } from "./measure-seed.mjs";
-import { formatMeasurement } from "./measure-region.mjs";
+import { URL } from "node:url";
+import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
+import { formatMeasurement, withMeasurementState } from "./measure-region.mjs";
+import { isZ33GraphicViewer, stateHook } from "./z33-graphics.measure-state.mjs";
 
 const selector = "[data-z33-card]";
 const prefix = "s03.dfz-z33-graphic.";
@@ -58,6 +60,10 @@ async function assertGraphic(next, expected, viewport, state) {
       template: el.getAttribute("data-df-lift"), variant: el.getAttribute("data-df-variant"),
       title: el.querySelector('[role="img"]')?.getAttribute("aria-label"),
       text: el.textContent, label: el.getAttribute("aria-label"),
+      role: el.getAttribute("role"), tabIndex: el.tabIndex,
+      editDescendants: [...el.querySelectorAll("*")].filter(node =>
+        node.matches("button,input,select,textarea,a[href],area[href],summary,[tabindex],[role=button],[role=link],[role=menuitem],[data-vmore],[data-reselect]") ||
+        node.isContentEditable || node.tabIndex >= 0).length,
       menu: [...el.querySelectorAll("[data-vmore]")].map(button => button.getAttribute("data-vmore")),
       editable: el.isContentEditable || !!el.querySelector("input, textarea, select, [contenteditable]"),
       displayed: getComputedStyle(el).display !== "none" && getComputedStyle(el).visibility === "visible",
@@ -81,19 +87,137 @@ async function assertGraphic(next, expected, viewport, state) {
   assert.ok(card.text.includes(expected.title) && card.text.includes("Graphic"));
   assert.deepEqual(card.menu, state.name === "default" ? [expected.id] : []);
   assert.equal(card.editable, false);
+  assert.equal(card.role, "button");
+  assert.equal(card.tabIndex, 0);
+  if (state.name === "role-viewer") assert.equal(card.editDescendants, 0);
   assert.ok(card.displayed && card.width > 0 && card.height > 0);
   assert.ok(await cards.isVisible());
   assert.equal(await next.locator('[data-z20-mount="left"] ' + selector).count(), 0);
 }
 
-// Viewer graphics follow only the real role; the seeded session is a producer.
-const graphicStates = [{ name: "default", query: {}, template: "z33-graphic-default" }];
-const defaultState = graphicStates[0];
+// The default is the local producer seed; Viewer uses a separate real account.
+const defaultState = { name: "default", template: "z33-graphic-default" };
+const viewerState = { name: "role-viewer", template: "z33-graphic-viewer" };
+const note = locator => locator.evaluate(el => {
+  const after = getComputedStyle(el, "::after");
+  return after.display === "none" ? null : after.content;
+});
+
+// The manifest's own app setup must reach the design's state on the real page: the whole
+// card on screen, and no unavailable note (which would be drawn over the capture).
+async function assertCaptureState(page, region, viewport) {
+  const { runStep } = await import("../visual-fidelity-capture.mjs");
+  for (const step of region.app.setup) assert.equal(await runStep(page, step, "app", viewport), "done");
+  const state = await page.locator(region.app.selector).evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const pane = document.querySelector("#next-page-scroller").getBoundingClientRect();
+    return {
+      whole: box.top >= pane.top && box.bottom <= pane.bottom,
+      notes: [...document.querySelectorAll("#z20-script *")].filter(node => {
+        const after = getComputedStyle(node, "::after");
+        return after.content === '"Not available yet"' && after.display !== "none";
+      }).length,
+    };
+  });
+  assert.deepEqual(state, { whole: true, notes: 0 }, region.id + " capture state");
+}
+
+async function writeMeasurement(evidence, region, viewport, measurement) {
+  await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(measurement, null, 2) + "\n");
+  console.log(formatMeasurement(measurement));
+}
+
+async function viewerEvidence({ browser, viewer, origin, projectId, saved, readSaved,
+  viewport, size, server, inputs, staged, evidence }, { expected, regions }) {
+  const region = regions.find(isZ33GraphicViewer);
+  assert.ok(region, "exact standalone Z33 Viewer region");
+  await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
+    const plan = stateHook.plan(region, { role: session.role });
+    assert.ok(plan, "actual Viewer session has an enrolled measurement plan");
+    const page = await session.context.newPage();
+    const traffic = recordNextRequests(page, session.origin);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    let navigations = 0;
+    page.on("framenavigated", frame => { if (frame === page.mainFrame()) navigations++; });
+    const card = page.locator(region.app.selector);
+    const verify = async (vp = viewport) => {
+      const receipt = await assertReceipt(page, projectId, saved);
+      assert.equal(receipt.headerContext?.mode, "account");
+      assert.equal(receipt.headerContext?.role, "viewer");
+      await page.evaluate(() => document.fonts.ready);
+      await traffic.settled();
+      await assertGraphic(page, expected, vp, viewerState);
+      await plan.verify({ page, viewport: vp });
+      assert.ok(traffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === session.origin),
+        "Viewer loads only same-origin GETs and classified read-only frames");
+      assert.deepEqual(errors, []);
+      assert.deepEqual(await readSaved(), saved, "Viewer preserves the producer's full saved receipt");
+    };
+    const snapshot = async () => ({
+      url: page.url(), navigations, requests: traffic.requests.length, frames: traffic.frames.length,
+      menus: await page.locator("[data-menu-pop], [data-addmenu]").count(),
+    });
+    try {
+      await page.setViewportSize(size);
+      await page.goto(session.origin + "/next/?project=" + projectId);
+      await verify();
+      await page.reload();
+      await verify();
+      const handle = await card.elementHandle();
+      const beforeResize = await snapshot();
+      try {
+        const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+        for (const vp of [alternate, viewport]) {
+          const [width, height] = vp.split("x").map(Number);
+          await page.setViewportSize({ width, height });
+          await page.locator(region.app.selector + '[data-df-variant="' + vp + '"]').waitFor();
+          assert.ok(await handle.evaluate(el => el.isConnected));
+          await verify(vp);
+          assert.deepEqual(await snapshot(), beforeResize, "Viewer resize retains the node and makes no requests");
+        }
+      } finally { await handle.dispose(); }
+      await card.scrollIntoViewIfNeeded();
+      await traffic.settled();
+      const before = await snapshot();
+      assert.equal(before.menus, 0);
+      assert.equal(await note(card), null);
+      await card.hover();
+      assert.equal(await note(card), '"Not available yet"');
+      await verify();
+      assert.deepEqual(await snapshot(), before, "Viewer hover is inert");
+      await card.click();
+      await verify();
+      assert.deepEqual(await snapshot(), before, "Viewer pointer activation is inert");
+      await card.focus();
+      assert.equal(await card.evaluate(el => el === document.activeElement), true);
+      for (const key of ["Enter", "Space"]) {
+        await page.keyboard.press(key);
+        await verify();
+        assert.deepEqual(await snapshot(), before, "Viewer keyboard activation is inert");
+      }
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.mouse.move(0, 0);
+      await verify();
+      assert.equal(await note(card), null);
+      assert.deepEqual(await snapshot(), before, "Viewer interactions leave traffic and menus unchanged");
+      await page.reload();
+      await verify();
+      await assertCaptureState(page, region, viewport);
+      const measurement = await withMeasurementState(plan, { page, viewport }, () =>
+        measureReference({ browser, server, inputs, staged, page, region, viewport, fixture: plan.label }));
+      await verify();
+      await writeMeasurement(evidence, region, viewport, measurement);
+    } finally { await page.close(); }
+  });
+  assert.deepEqual(await readSaved(), saved, "Viewer evidence leaves the base seed unchanged");
+}
+
 export default {
   id: "z33-graphics",
   setup({ saved, report, inputs }) {
     const expected = expectedGraphic(saved, report);
-    const regions = graphicStates.map(state => {
+    const regions = [defaultState, viewerState].map(state => {
       const region = inputs.regions.regions.find(item => item.id === prefix + state.name);
       assert.ok(region && region.status === "pending");
       assert.ok(region.app.selector.includes(expected.row) && region.app.selector.includes(expected.id));
@@ -104,11 +228,7 @@ export default {
   },
   async afterLoad({ next, viewport, saved }, { expected }) {
     await assertGraphic(next, expected, viewport, defaultState);
-    // "Not available yet" shows only on hover or keyboard focus, and the controls do nothing.
-    const note = locator => locator.evaluate(el => {
-      const after = getComputedStyle(el, "::after");
-      return after.display === "none" ? null : after.content;
-    });
+    // This pinned overlay event is inert even for writers: DF-51 does not resolve overlay events.
     const shown = locator => locator.evaluate(el => getComputedStyle(el).opacity);
     const card = next.locator(selector);
     const menu = card.locator("[data-vmore]");
@@ -127,6 +247,8 @@ export default {
     // r36's hoverRow: focusing another card in the row shows this card's ⋯ (the capture state).
     await card.evaluate(el => el.parentElement.querySelector('[data-next-card-order="0"]').focus());
     assert.equal(await shown(menu), "1");
+    assert.equal(await note(next.locator('[data-z20-block="' + expected.row + '"] [data-next-card-order="0"]')), '"Not available yet"',
+      "the still keeps its own explanation while focused without a mouse");
     assert.equal(await note(card), null);
     // Real Tabs from the still, past any control of its own, reach this card.
     for (let step = 0; step < 6 && !await card.evaluate(el => el === document.activeElement); step++) {
@@ -138,7 +260,10 @@ export default {
     await next.keyboard.press("Tab");
     assert.equal(await menu.evaluate(el => el === document.activeElement), true);
     assert.equal(await note(menu), '"Not available yet"');
-    for (const key of ["Enter", " "]) await next.keyboard.press(key);
+    for (const key of ["Enter", " "]) {
+      await next.keyboard.press(key);
+      assert.equal(await next.locator("[data-menu-pop]").count(), 0);
+    }
     await next.evaluate(() => document.activeElement?.blur());
     await assertGraphic(next, expected, viewport, defaultState);
     assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
@@ -154,52 +279,55 @@ export default {
   async afterResize(_context, _state, handle) {
     await handle.dispose();
   },
-  async perViewportStates({ next, saved, requests, url, frame, viewport, origin, browser, server, inputs, staged, evidence }, { expected, regions }) {
-    for (const [index, state] of graphicStates.entries()) {
-      const target = new URL(url);
-      for (const [key, value] of Object.entries(state.query)) target.searchParams.set(key, value);
-      requests.length = 0;
-      for (const reload of [false, true]) {
-        if (reload) await next.reload();
-        else await next.goto(target.href);
-        await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
-        await next.evaluate(() => document.fonts.ready);
-        await assertGraphic(next, expected, viewport, state);
-        const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
-        assert.deepEqual(receipt.head, saved);
-      }
-      // Both templates retain the same owned node during a responsive round trip.
-      const handle = await next.locator(selector).elementHandle();
-      const beforeResize = requests.length;
-      try {
-        const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
-        for (const size of [alternate, viewport]) {
-          const [width, height] = size.split("x").map(Number);
-          await next.setViewportSize({ width, height });
-          await next.locator(selector + '[data-df-variant="' + size + '"]').waitFor();
-          assert.ok(await handle.evaluate(el => el.isConnected));
-          await assertGraphic(next, expected, size, state);
-        }
-        assert.equal(requests.length, beforeResize);
-      } finally { await handle.dispose(); }
-      const beforeClick = requests.length;
-      // Real inert control click, never a forced click or a synthetic write.
-      if (state.name === "default") await next.locator(selector + " [data-vmore]").click();
-      else await next.locator(selector).click();
-      assert.equal(next.url(), target.href);
-      assert.equal(requests.length, beforeClick);
-      await assertGraphic(next, expected, viewport, state);
-      assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
-      // Fresh reload prevents focus/hover from the inert click affecting capture.
-      await next.reload();
-      await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
-      const measurement = await measureReference({ browser, server, inputs, staged,
-        page: next, region: regions[index], viewport, fixture: "s03." + state.name });
-      const result = { ...measurement, structure: { ...measurement.structure,
-        differences: measurement.structure.differences.slice(0, 10) } };
-      await writeFile(path.join(evidence, regions[index].id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
-      console.log(formatMeasurement(result));
+  async perViewportStates(ctx, state) {
+    const { next, saved, requests, url, frame, viewport, origin, browser, server,
+      inputs, staged, evidence, projectId, readSaved } = ctx;
+    const { expected, regions } = state;
+    const region = regions.find(item => item.id === prefix + "default");
+    const plan = stateHook.plan(region);
+    assert.ok(plan, "default has an enrolled measurement plan");
+    requests.length = 0;
+    for (const reload of [false, true]) {
+      if (reload) await next.reload();
+      else await next.goto(url);
+      await assertReceipt(next, projectId, saved);
+      await next.evaluate(() => document.fonts.ready);
+      await assertGraphic(next, expected, viewport, defaultState);
     }
+    const handle = await next.locator(selector).elementHandle();
+    const beforeResize = requests.length;
+    try {
+      const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+      for (const vp of [alternate, viewport]) {
+        const [width, height] = vp.split("x").map(Number);
+        await next.setViewportSize({ width, height });
+        await next.locator(selector + '[data-df-variant="' + vp + '"]').waitFor();
+        assert.ok(await handle.evaluate(el => el.isConnected));
+        await assertGraphic(next, expected, vp, defaultState);
+      }
+      assert.equal(requests.length, beforeResize);
+    } finally { await handle.dispose(); }
+    const beforeClick = requests.length;
+    const menu = next.locator(selector + " [data-vmore]");
+    // Overlay events have no DF-51 menu target, including in a writable session.
+    await menu.click();
+    assert.equal(await next.locator("[data-menu-pop]").count(), 0);
+    assert.equal(requests.length, beforeClick);
+    assert.equal(next.url(), url);
+    await assertGraphic(next, expected, viewport, defaultState);
+    await assertReceipt(next, projectId, saved);
+    assert.deepEqual(await readSaved(), saved);
+    assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
+    // Fresh reload and the shared Z33 plan replay the manifest focus before capture.
+    await next.reload();
+    await assertReceipt(next, projectId, saved);
+    await assertCaptureState(next, region, viewport);
+    const measurement = await withMeasurementState(plan, { page: next, viewport }, () =>
+      measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
+    await assertReceipt(next, projectId, saved);
+    assert.deepEqual(await readSaved(), saved);
+    await writeMeasurement(evidence, region, viewport, measurement);
+    await viewerEvidence(ctx, state);
     await next.goto(url);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
   },

@@ -75,6 +75,14 @@ it("real settings gear copies PNGs, preserves a refused replacement, reloads the
         expect(await row.locator("[data-wot-cap]").textContent()).toBe("Frame 2 of 2");
         await capture(page, `refusal-${index + 1}`);
       }
+      // The host's size refusal, without sending it a real 1 GB folder.
+      const uploads = "**/countdown/uploads";
+      await page.route(uploads, route => route.fulfill({ status: 422, json: { error: "too_large", message: "too_large" } }));
+      await picker.setInputFiles(replacement);
+      await expect.poll(() => row.locator("[data-wot-ref]").innerText()).toContain("more than 1 GB, which is the limit");
+      expect(await row.locator("[data-wot-keep]").textContent()).toBe("Still using countdown.");
+      await capture(page, "refusal-too-large");
+      await page.unroute(uploads);
       await page.reload();
       await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       await page.locator("[data-gear]").click();

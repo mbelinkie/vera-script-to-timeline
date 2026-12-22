@@ -231,7 +231,7 @@ function domFixture() {
   }
   const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
   const click = async node => { fire(node,"click"); await tick(); };
-  return { doc, root, prose, band, scroller, cardRoot, button, controller, fire, choose, click, tick, captured, writes,
+  return { doc, root, prose, band, scroller, cardRoot, button, card, controller, fire, choose, click, tick, captured, writes,
     moveBand(top) { Object.assign(rect, { top, bottom: top + rect.height }); },
     caretAt(offset) {
       doc.elementFromPoint = () => prose;
@@ -272,6 +272,46 @@ test("a queued side-panel scroll closes the dialog only if its card moved", asyn
   f.controller.dispose();
 });
 
+test("dialog uses the design heading and destination IDREFs in every target state", async () => {
+  for (const [selection, action, destination, description] of [
+    [[12], "Insert quote", "Insert quote", /Adds the quote before/u],
+    [[1, 10], "Attach quote", "Attach quote · narration unchanged", /Adds a Need to Find background and a quote box on/u],
+    [[2], null, "No place chosen in the script", /caret is inside a sentence/u],
+    [null, null, "No place chosen in the script", /Click a sentence boundary/u],
+  ]) {
+    const f = domFixture();
+    if (selection) f.choose(...selection);
+    await f.click(f.button);
+    const dialog = f.doc.body.querySelector("[data-q30dlg]");
+    assert.equal(dialog.getAttribute("role"), "dialog");
+    assert.equal(dialog.getAttribute("aria-modal"), "false");
+    assert.equal(dialog.getAttribute("aria-label"), null);
+    const heading = dialog.querySelector("[data-z54-header]").children[0];
+    const desc = dialog.querySelector("[data-z54-destination]");
+    assert.equal(heading.tag, "span");
+    assert.equal(heading.textContent, "Place in script");
+    assert.equal(heading.getAttribute("id"), "q30dlg-h");
+    assert.equal(dialog.getAttribute("aria-labelledby"), heading.getAttribute("id"));
+    assert.equal(desc.getAttribute("id"), "q30dlg-d");
+    assert.equal(dialog.getAttribute("aria-describedby"), desc.getAttribute("id"));
+    assert.equal(desc.children[0].tag, "span");
+    assert.equal(desc.children[0].textContent, destination);
+    assert.match(desc.children[1].textContent, description);
+    assert.equal(dialog.querySelector("[data-z54-header]").children[1].textContent, "“Preview” · Speaker");
+    const go = dialog.querySelector("[data-q30go]"), cancel = dialog.querySelector("[data-q30cancel]");
+    assert.equal(go?.textContent ?? null, action);
+    assert.equal(f.doc.activeElement, go ?? cancel);
+    assert.deepEqual(f.doc.activeElement.focusOptions, { preventScroll: true });
+    assert.equal(f.writes.length, 0);
+    await f.click(cancel);
+    assert.equal(f.doc.body.querySelector("[data-q30dlg]"), undefined);
+    assert.equal(f.doc.activeElement, f.button);
+    assert.equal(f.writes.length, 0);
+    assert.equal(f.holds, 0);
+    f.controller.dispose();
+  }
+});
+
 test("native caret confirms once, holds blur, then releases the overlay and focus", async () => {
   const f=domFixture(); f.choose(12);
   await f.click(f.button);
@@ -280,9 +320,24 @@ test("native caret confirms once, holds blur, then releases the overlay and focu
   assert.equal(f.doc.activeElement,go); assert.equal(f.holds,1); assert.equal(f.closed,1);
   assert.ok(f.doc.body.querySelector("[data-z54-caret]"));
   f.fire(go,"click"); f.fire(go,"click"); await f.tick();
-  assert.equal(f.writes.length,1); assert.equal(f.writes[0].snapshot.beforeTokenId,id(12)); assert.equal(f.writes[0].current,true);
+  assert.equal(f.writes.length,1); assert.equal(f.writes[0].card,f.card); assert.equal(f.writes[0].snapshot.beforeTokenId,id(12)); assert.equal(f.writes[0].current,true);
   assert.equal(f.holds,0); assert.equal(f.doc.activeElement,f.button); assert.equal(f.controller.owns(),false);
   f.controller.dispose(); assert.equal(f.listeners,0);
+});
+
+test("native range confirmation writes the original card once and restores focus", async () => {
+  const f = domFixture(); f.choose(1, 10); await f.click(f.button);
+  const go = f.doc.body.querySelector("[data-q30go]");
+  assert.equal(go.textContent, "Attach quote");
+  f.fire(go, "click"); f.fire(go, "click"); await f.tick();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0].card, f.card);
+  assert.equal(f.writes[0].snapshot.kind, "selected_words");
+  assert.equal(f.writes[0].current, true);
+  assert.equal(f.doc.activeElement, f.button);
+  assert.equal(f.doc.body.querySelector("[data-q30dlg]"), undefined);
+  assert.equal(f.holds, 0);
+  f.controller.dispose();
 });
 
 test("primary pointer press inside dialog retains focus and native action clicks", async () => {

@@ -8,7 +8,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
+import { ProjectAuthError, ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
@@ -18,14 +18,15 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
 import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
-  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, SubtitleCopyService,
+  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, PresenterRecordingsService, SubtitleCopyService,
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
-import { listenQaHttp } from "./http.js";
+import { listenQaHttp, presenterAnalysisProject } from "./http.js";
 import { loadQaIdentity } from "./qa-identity.js";
 import { parseQaConfig, type QaConfig } from "./qa-config.js";
 import { applyQaMigrations } from "./migrate.js";
@@ -70,6 +71,8 @@ export interface QaHostInfrastructure {
   researchCatalog?: AuthoringResearchCatalog;
   /** Independent per-principal Research read boundary, not the host catalog bearer. */
   researchChoiceReadPort?: ResearchAuthorizedReadPort;
+  /** Each person's own Research credential; used only when no port is supplied. */
+  researchReaders?: ResearchReaders;
   /** Exact capture and per-principal Research verification; absent fails closed. */
   pageAuthoringPort?: PageAuthoringPort;
   pageAuthoring?: PageAuthoringInfrastructure;
@@ -222,14 +225,17 @@ export async function startQaServer(
     });
     const live = hub = new CollaborationHub(collaboration);
     await collaboration.recover();
-    const researchChoices = infrastructure.researchChoiceReadPort
-      ? new ResearchChoiceReadService(documents, infrastructure.researchChoiceReadPort) : undefined;
+    const researchChoicePort = infrastructure.researchChoiceReadPort ??
+      (infrastructure.researchReaders && createResearchReaderPort(infrastructure.researchReaders, pool));
+    const researchChoices = researchChoicePort
+      ? new ResearchChoiceReadService(documents, researchChoicePort) : undefined;
     const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(researchChoices && { researchChoices }),
       ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
+      presenterRecordings: new PresenterRecordingsService(auth),
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
@@ -280,11 +286,26 @@ export async function startQaServer(
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
     );
+    const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
+    // Presenter analyses come from the Mac with a bearer, not from the page. The
+    // publish itself checks the same permission again in its own transaction.
+    const canReadLargeBody = async (request: Request): Promise<boolean> => {
+      const projectId = presenterAnalysisProject(request.method, new URL(request.url).pathname);
+      if (projectId === undefined) return await browserCanReadLargeBody?.(request) ?? false;
+      try {
+        await auth.authorizeRequest(projectId, await auth.authenticateRequest(request, identity), "edit_document");
+        return true;
+      } catch (error) {
+        // A refusal is a no; a database failure must not read as "too large".
+        if (error instanceof ProjectAuthError && error.status < 500) return false;
+        throw error;
+      }
+    };
     server = await listenQaHttp(config.bindHost, config.port,
       async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),
       createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
         ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }),
-      accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody);
+      canReadLargeBody);
     if (idleFailed) throw new QaStartupRefusal();
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
@@ -327,7 +348,15 @@ export async function serveQaFromEnvironment(
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     });
     if (dirty.trim() !== "") throw new QaStartupRefusal();
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports, ...(countdownRoot !== undefined ? { countdownRoot } : {}) });
+    // Without this file Compare, Keep and Update stay unavailable. A shared
+    // bearer such as VERA_RESEARCH_BEARER is never used for them instead.
+    const readersFile = env.VERA_RESEARCH_READERS_FILE;
+    const researchReaders: ResearchReaders | undefined = readersFile === undefined ? undefined : {
+      readers: await loadResearchReaders(readersFile, protectedCheckoutRoots()),
+      ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }),
+    };
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports,
+      ...(countdownRoot !== undefined ? { countdownRoot } : {}), ...(researchReaders ? { researchReaders } : {}) });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
     const config = parseQaConfig({
@@ -381,6 +410,7 @@ export async function serveQaFromEnvironment(
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),
+      ...(researchReaders ? { researchReaders } : {}),
       ...(researchMedia ? { researchMedia } : {}),
     });
   } catch {

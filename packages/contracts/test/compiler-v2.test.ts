@@ -1768,6 +1768,48 @@ describe("#100 verified A5 music compilation", () => {
     expect(music.sourceRange).toEqual({ startFrame: 48, endFrame: 192 });
   });
 
+  it.each([
+    { label: "23.976", rate: { numerator: 24000, denominator: 1001 } },
+    { label: "24", rate: { numerator: 24, denominator: 1 } },
+    { label: "25", rate: { numerator: 25, denominator: 1 } },
+    { label: "30", rate: { numerator: 30, denominator: 1 } },
+  ])("shares one exact still and trimmed music range at $label fps", ({ rate }) => {
+    const { doc, deps } = threeRowMusicFixture();
+    deps.timeline.frameRate = rate;
+    const row = doc.activeDraft.blocks[1] as VisualOnlyBlockV2;
+    const span = doc.rowAudioSpans![0]!;
+    span.timing = {
+      sourceInFrame: 24,
+      sourceOutFrame: 120,
+      timelineIn: { kind: "frame", frame: 12 },
+    };
+    row.visualOnlyTiming.matchAudioDuration = { cueId: span.id };
+    const { manifest } = compile(doc, deps);
+    const first = manifest.events.find((event) => event.provenance.blockId === doc.activeDraft.blocks[0]!.id)!;
+    const still = manifest.events.find((event) => event.kind === "placeholder" && event.provenance.blockId === row.id)!;
+    const music = manifest.events.find((event) => event.kind === "music")!;
+    expect(still.recordRange).toEqual({ startFrame: first.recordRange.endFrame, endFrame: first.recordRange.endFrame + 96 });
+    expect(music.recordRange).toEqual(still.recordRange);
+    expect(music.sourceRange).toEqual({ startFrame: 24, endFrame: 120 });
+    expect(manifest.timeline.frameRate).toEqual(rate);
+  });
+
+  it("refuses a matched still whose trimmed source passes the exact available frames at 23.976", () => {
+    // 5 s of 48 kHz audio is 119 whole 23.976 fps frames (2002 samples each).
+    const { doc, deps } = threeRowMusicFixture(48000 * 5);
+    deps.timeline.frameRate = { numerator: 24000, denominator: 1001 };
+    const row = doc.activeDraft.blocks[1] as VisualOnlyBlockV2;
+    const span = doc.rowAudioSpans![0]!;
+    row.visualOnlyTiming.matchAudioDuration = { cueId: span.id };
+    span.timing = { sourceInFrame: 24, sourceOutFrame: 119, timelineIn: { kind: "frame", frame: 0 } };
+    const exact = compile(doc, deps).manifest.events.find((event) => event.kind === "music")!;
+    expect(exact.sourceRange).toEqual({ startFrame: 24, endFrame: 119 });
+    span.timing = { sourceInFrame: 24, sourceOutFrame: 120, timelineIn: { kind: "frame", frame: 0 } };
+    const result = compile(doc, deps);
+    expect(result.report.status).toBe("blocked");
+    expect(result.report.diagnostics.map((item) => item.code)).toContain("MUSIC_SPAN_INVALID");
+  });
+
   it("attaches the cue to the specific visual, then restores its saved placement when cleared", () => {
     const { doc, deps } = threeRowMusicFixture();
     const row = doc.activeDraft.blocks[1] as VisualOnlyBlockV2;
@@ -4423,6 +4465,29 @@ describe("pure v2 compiler", () => {
         "DEPENDENCIES_SCHEMA_INVALID",
       );
     }
+  });
+
+  it("trims sound that starts up to one source frame before the picture (#1962)", () => {
+    const frozen = JSON.parse(readFileSync(new URL("../../../tests/data/authoring_v2/issue_173/compiler/selected-clip-ntsc.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
+    const compileWithLead = (numerator: number, denominator: number) => {
+      const { document, dependencies: deps } = structuredClone(frozen);
+      const map = deps.occurrenceResolutions[0]!.sourceFrameMap;
+      map.packageVideoPtsOrigin = { numerator, denominator };
+      map.sourceAudioStreamMappings[0]!.loggedTimeAtPackageOrigin = { numerator: -numerator, denominator };
+      deps.preparedMedia[0]!.timeMapping.sourceFrameMap = structuredClone(map);
+      return compileTimelineV2(document, deps);
+    };
+    // 1/25 s is one frame at this clip's 25 fps, and 1920 samples at 48 kHz.
+    const early = compileWithLead(1, 25);
+    expect(early.ok).toBe(true);
+    if (early.ok) {
+      const event = (kind: string) => early.manifest.events.find((item) => item.kind === kind)!;
+      expect(event("source_audio").audio?.sampleRange).toEqual({ startFrame: 1920, endFrame: 481920 });
+      expect(event("source_audio").recordRange).toEqual(event("primary_visual").recordRange);
+    }
+    const tooEarly = compileWithLead(1921, 48000);
+    expect(tooEarly.ok).toBe(false);
+    if (!tooEarly.ok) expect(JSON.stringify(tooEarly)).toContain("sound starts more than one source frame before the first picture");
   });
 
   it("refuses a visual-only selected range that disagrees with its bound descriptor", () => {

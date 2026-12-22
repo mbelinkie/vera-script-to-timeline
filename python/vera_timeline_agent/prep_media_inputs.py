@@ -289,7 +289,14 @@ def _reuse_cut(
             continue
         if path.parent.name != identity_hash(inputs).removeprefix("sha256:"):
             raise ValueError("Prepared Research media has a different cache key")
-        _qualified_tools(tool_hash)
+        try:
+            _qualified_tools(tool_hash)
+        except MediaPreparationError as error:
+            # A newer qualification retires the one this clip was made under.
+            # Prepare it again; prepare_media still refuses unqualified tools.
+            if error.code != "unqualified_tools":
+                raise
+            continue
         authorization = PreparationAuthorization(
             "prep-media-project-local", (root.parent,), root, tool_hash
         )

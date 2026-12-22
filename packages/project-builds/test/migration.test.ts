@@ -105,7 +105,7 @@ describe("forward-only checksum-pinned build schema", () => {
         "WHERE migration_name=$1", [BUILD_BAR_RESULTS_MIGRATION],
     );
     expect(barsReceipt.rows[0]?.checksum).toBe(BUILD_BAR_RESULTS_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(6);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(7);
   });
 
   it("rejects tampered checksum/version and leaves the original tables/data untouched", async () => {
