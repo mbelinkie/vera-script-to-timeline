@@ -351,6 +351,11 @@ export function createEdits({ document, status, remount }) {
       return owner.retry();
     },
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
+    captureReselect: (rowId, slotId) => writer?.captureReselect(rowId, slotId) ?? null,
+    previewReselect: (basis, snapshot, signal) => writer?.previewReselect(basis, snapshot, signal) ??
+      Promise.resolve({ ok: false, reason: "The script editor has closed." }),
+    cancelReselect: basis => writer?.cancelReselect(basis),
+
     captureQuoteTarget: target => writer?.captureQuoteTarget(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
