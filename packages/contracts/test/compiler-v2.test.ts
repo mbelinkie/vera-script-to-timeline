@@ -4463,6 +4463,29 @@ describe("pure v2 compiler", () => {
     }
   });
 
+  it("trims sound that starts up to one source frame before the picture (#1962)", () => {
+    const frozen = JSON.parse(readFileSync(new URL("../../../tests/data/authoring_v2/issue_173/compiler/selected-clip-ntsc.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
+    const compileWithLead = (numerator: number, denominator: number) => {
+      const { document, dependencies: deps } = structuredClone(frozen);
+      const map = deps.occurrenceResolutions[0]!.sourceFrameMap;
+      map.packageVideoPtsOrigin = { numerator, denominator };
+      map.sourceAudioStreamMappings[0]!.loggedTimeAtPackageOrigin = { numerator: -numerator, denominator };
+      deps.preparedMedia[0]!.timeMapping.sourceFrameMap = structuredClone(map);
+      return compileTimelineV2(document, deps);
+    };
+    // 1/25 s is one frame at this clip's 25 fps, and 1920 samples at 48 kHz.
+    const early = compileWithLead(1, 25);
+    expect(early.ok).toBe(true);
+    if (early.ok) {
+      const event = (kind: string) => early.manifest.events.find((item) => item.kind === kind)!;
+      expect(event("source_audio").audio?.sampleRange).toEqual({ startFrame: 1920, endFrame: 481920 });
+      expect(event("source_audio").recordRange).toEqual(event("primary_visual").recordRange);
+    }
+    const tooEarly = compileWithLead(1921, 48000);
+    expect(tooEarly.ok).toBe(false);
+    if (!tooEarly.ok) expect(JSON.stringify(tooEarly)).toContain("sound starts more than one source frame before the first picture");
+  });
+
   it("refuses a visual-only selected range that disagrees with its bound descriptor", () => {
     const block: VisualOnlyBlockV2 = {
       type: "visual_only", id: id(30), orderKey: "a0", version: 1,

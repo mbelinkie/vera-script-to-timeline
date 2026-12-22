@@ -44,7 +44,11 @@ from vera_timeline_agent.build_timeline_once import (  # noqa: E402
     exclusive_resolve_build,
     package_compiled,
 )
-from vera_timeline_agent.music_input import music_event_id  # noqa: E402
+from vera_timeline_agent.music_input import (  # noqa: E402
+    DEFAULT_ROW_AUDIO_TREATMENT,
+    freeze_row_audio_treatment,
+    music_event_id,
+)
 from vera_timeline_agent.prep_media_research import (  # noqa: E402
     prepare_logged_clip_audio,
 )
@@ -251,6 +255,8 @@ def prepare(root: Path) -> None:
         document["rowAudioSpans"].append(span)
         event = music_event_id(document["id"], span["id"], source["artifactId"])
         paths[f"event:{event}"] = str(wav)
+    # These inputs skip Prep Media, so freeze the sound rules it would freeze.
+    freeze_row_audio_treatment(deps, DEFAULT_ROW_AUDIO_TREATMENT)
     _refresh_bindings(document, deps)
     _write(script, document)
     _write(dependencies, deps)

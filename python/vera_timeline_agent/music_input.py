@@ -72,16 +72,17 @@ def highest_sound_lane(view: Mapping[str, Any]) -> int:
 def freeze_row_audio_treatment(
     dependencies: dict[str, Any], treatment: Mapping[str, Any] | None
 ) -> None:
-    """Freeze the sound defaults into effective inputs that carry none.
-
-    Only exact 24 fps Builds take them, because #646 measures the long default
-    fades at that rate alone. Other rates keep their earlier short fades.
-    """
-    if treatment is not None and dependencies["timeline"]["frameRate"] == {
-        "numerator": 24,
-        "denominator": 1,
-    }:
+    """Freeze the sound defaults into compiler inputs that carry none."""
+    if treatment is not None:
         dependencies.setdefault("rowAudioTreatment", copy.deepcopy(dict(treatment)))
+
+
+def match_row_audio_treatment(
+    dependencies: dict[str, Any], treatment: Mapping[str, Any] | None
+) -> None:
+    """Compile with a finished build's sound defaults, or none if it had none."""
+    dependencies.pop("rowAudioTreatment", None)
+    freeze_row_audio_treatment(dependencies, treatment)
 
 
 def music_event_id(document_id: str, span_id: str, artifact_id: str) -> str:
