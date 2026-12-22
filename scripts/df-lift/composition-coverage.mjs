@@ -39,6 +39,16 @@ export function validateCoverage(manifest, regions) {
     assert.equal(area.visualAcceptance, "outstanding", area.id + ": no automatic visual approval");
   }
   for (const id of REQUIRED_AREAS) assert.ok(seen.has(id), "composition coverage removed: " + id);
+  assert.ok(Array.isArray(manifest.findings), "findings required");
+  const findings = new Set();
+  for (const finding of manifest.findings) {
+    assert.ok(typeof finding.id === "string" && !findings.has(finding.id), "duplicate or missing finding");
+    findings.add(finding.id);
+    assert.ok(seen.has(finding.area), finding.id + ": unknown area");
+    assert.ok(issuePattern.test(finding.owner), finding.id + ": owner issue required");
+    assert.ok(["fail", "fixed", "deferred", "not-reproduced"].includes(finding.status), finding.id + ": invalid status");
+    for (const key of ["expected", "observed", "note"]) assert.ok(finding[key]?.trim(), finding.id + ": " + key + " required");
+  }
   for (const id of ["header-navigation", "script-toolbar", "script-body", "footer-build", "sorting"]) {
     assert.equal(manifest.areas.find(area => area.id === id).coverage, "geometry", id + ": geometry coverage removed");
   }
@@ -48,6 +58,7 @@ export function validateCoverage(manifest, regions) {
 // Compare against the trusted base on PRs: a manifest edit cannot silently
 // drop an existing region reference or downgrade an already enforced area.
 export function assertCoverageRetained(before, after) {
+  assertFindingsRetained(before, after);
   for (const old of before.areas) {
     const area = after.areas.find(candidate => candidate.id === old.id);
     assert.ok(area, "composition area removed: " + old.id);
@@ -58,6 +69,13 @@ export function assertCoverageRetained(before, after) {
       assert.equal(next.authority, ref.authority, ref.id + ": authority changed");
       if (ref.status === "locked") assert.equal(next.status, "locked", ref.id + ": lock downgraded");
     }
+  }
+}
+
+// A finding is closed by its status, never by dropping its line.
+function assertFindingsRetained(before, after) {
+  for (const { id } of before.findings ?? []) {
+    assert.ok(after.findings.some(finding => finding.id === id), "finding removed: " + id);
   }
 }
 

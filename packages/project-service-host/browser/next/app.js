@@ -14,7 +14,10 @@ import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
-const compact = matchMedia("(max-width: 1024px)");
+// The approved screens are 1280 and 1024 wide. Below 1152 the wide layout's cards lose their
+// padding, then clip Wide/Tight, so in-between windows that narrow use the 1024 layout,
+// stretched to the window by frame.css (#1879).
+const compact = matchMedia("(max-width: 1151px)");
 const params = new URLSearchParams(location.search);
 // DF-50: a writable local session types and undoes through one edit controller;
 // every region still renders from the saved project, redrawn after edits.

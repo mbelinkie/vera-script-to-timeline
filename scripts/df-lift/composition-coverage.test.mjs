@@ -19,6 +19,10 @@ test("coverage cannot disappear, change authority, lose a lock, or silently appr
     [m => m.areas[0].regions[0].id = "no-region", /missing region/],
     [m => m.areas[0].regions.push(m.areas[0].regions[0]), /duplicate region/],
     [m => m.areas[0].visualAcceptance = "passed", /no automatic visual approval/],
+    [m => delete m.findings, /findings required/],
+    [m => m.findings[0].owner = "", /owner issue required/],
+    [m => m.findings[0].area = "nowhere", /unknown area/],
+    [m => m.findings[0].status = "passed", /invalid status/],
   ];
   for (const [mutate, error] of checks) {
     const changed = structuredClone(manifest);
@@ -80,5 +84,8 @@ test("a candidate cannot delete previously mapped coverage or downgrade a lock",
   const downgrade = structuredClone(manifest);
   downgrade.areas.find(area => area.id === "footer-build").regions[0].status = "pending";
   assert.throws(() => assertCoverageRetained(manifest, downgrade), /lock downgraded/);
+  const dropped = structuredClone(manifest);
+  dropped.findings.pop();
+  assert.throws(() => assertCoverageRetained(manifest, dropped), /finding removed/);
   assert.doesNotThrow(() => assertCoverageRetained(manifest, structuredClone(manifest)));
 });

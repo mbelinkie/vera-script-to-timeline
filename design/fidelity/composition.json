@@ -284,5 +284,97 @@
       "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
       "visualAcceptance": "outstanding"
     }
+  ],
+  "findings": [
+    {
+      "id": "panel-switch-reload",
+      "area": "script-toolbar",
+      "expected": "r36 changes the side panel and the Sorting list in place.",
+      "observed": "Library, Stash, Comments and Sort rows each load the page again, and the script returns to the top (3000 px to 0).",
+      "status": "fail",
+      "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1982",
+      "note": "Reproduced on 297945e5 at both sizes. A bigger change: recorded, not built here."
+    },
+    {
+      "id": "sorting-late-list",
+      "area": "sorting",
+      "expected": "The Sorting list appears with its screen.",
+      "observed": "The header and Library panel showed for 8 to 9 s with no rows and no message, because the list waited for the Library's reads.",
+      "status": "fixed",
+      "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
+      "note": "Sorting now opens with Stash, so it no longer waits for the Library. The rest of the loading time belongs to #1982."
+    },
+    {
+      "id": "sorting-opens-library",
+      "area": "sorting",
+      "expected": "r36's srtStart shows Stash in place of an open Library.",
+      "observed": "Sorting showed the Library, with neither Stash nor Comments selected.",
+      "status": "fixed",
+      "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
+      "note": "Checked by z11-row2.test.mjs and the Sorting seed check."
+    },
+    {
+      "id": "stash-opens-scrolled",
+      "area": "library",
+      "expected": "Stash opens at its title and close button.",
+      "observed": "Not reproduced on 297945e5: panel scroll 0 by mouse and keyboard at 1280x800 and 1024x768, and at 1280x700.",
+      "status": "not-reproduced",
+      "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1877",
+      "note": "#1877 owns the Stash panel checks and can keep watch for it."
+    },
+    {
+      "id": "stash-author-date",
+      "area": "library",
+      "expected": "r36 shows \"@name date\" under a Stash note.",
+      "observed": "No line is shown: the saved script holds no author or date for a Stash item, so z44-stash.js leaves it out.",
+      "status": "deferred",
+      "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1593",
+      "note": "Needs saved data before it can be drawn."
+    },
+    {
+      "id": "connector-freeze",
+      "area": "script-body",
+      "expected": "The script stays usable while connectors draw.",
+      "observed": "A possible freeze was reported on its own ticket.",
+      "status": "fail",
+      "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149",
+      "note": "Already owned; not rechecked here."
+    },
+    {
+      "id": "library-no-results",
+      "area": "library",
+      "expected": "An empty search says so.",
+      "observed": "The no-results message is missing.",
+      "status": "fail",
+      "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151",
+      "note": "Already owned; not rechecked here."
+    },
+    {
+      "id": "header-blank-band",
+      "area": "script-toolbar",
+      "expected": "The strip below the header matches r36.",
+      "observed": "A blank band shows between the header and the script.",
+      "status": "fail",
+      "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1768",
+      "note": "Already owned; still visible on 297945e5."
+    },
+    {
+      "id": "sorting-long-heading",
+      "area": "sorting",
+      "expected": "A long section title stays readable beside its row count.",
+      "observed": "A title longer than the list is cut at the edge with no ellipsis, and its row count is pushed out of view.",
+      "status": "deferred",
+      "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1595",
+      "note": "r36 draws the title on one line with no rule for long ones, so this needs a design answer."
+    },
+    {
+      "id": "between-sizes-frame",
+      "area": "responsive-and-role",
+      "expected": "The page fits a window between 1024 and 1280 wide.",
+      "observed": "The page stayed 1280 wide, cutting off the side panel, Build and the account menu.",
+      "status": "fixed",
+      "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1879",
+      "note": "The stress check covers 1152 and 1025, plus both approved sizes."
+    }
   ]
 }

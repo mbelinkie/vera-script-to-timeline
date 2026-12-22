@@ -715,6 +715,20 @@ describe("live collaboration", () => {
     expect(runs.find((run) => run.text.includes("hello"))?.actorId).toBe(h.owner.principalId);
   });
 
+  it("lists live history in the order it happened past the ninth entry", async () => {
+    const h = await harness(["hello world"]);
+    const [row] = h.rowIds as [string];
+    const writer = client();
+    const connection = await link(h.hub, h.projectId, h.owner, writer);
+    await settle(connection);
+    for (let edit = 0; edit < 11; edit++) {
+      editRow(writer, row, (text) => text + "!");
+      await settle(connection);
+    }
+    const order = (await h.collaboration.history(h.projectId, h.owner)).map(({ liveSequence }) => liveSequence);
+    expect(order).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  });
+
   it("keeps a merge that fails validation, reports it as not buildable, and loses no text", async () => {
     const h = await harness(["hello world", "second row"]);
     const [row, other] = h.rowIds as [string, string];

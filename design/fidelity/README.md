@@ -371,6 +371,11 @@ workflow evidence is not PASS; give the exact prerequisite and owning issue.
 A reproducible FAIL needs a deduplicated remediation owner and regression.
 Do not use unrelated UI gaps to hold non-UI PRs.
 
+`findings` in the same file lists each whole-screen defect the audit found: what
+the design asks for, what the app did, its status and the issue that owns it.
+Close one by changing its status. CI refuses a finding without an owner, and
+refuses one that disappears.
+
 The inventory is the starting queue, not a completed audit. In particular,
 #1857 owns Harbor Lights ranges and #1858 owns Build; do not duplicate their
 changes. Settings, other menu/dialog entries, Library/Viewer, card/clip

@@ -16,9 +16,19 @@ const bySuffix = Object.freeze({
   "researcher-long-sync": "authoring-researcher",
   "authoring-gated": "authoring-not-available",
 });
+// Exact basic role states must be captured from genuine account membership, never a synthetic role override.
+const accountRoles = Object.freeze({ default: "editor", "role-viewer": "viewer", "role-researcher": "researcher" });
+export function headerRoleAccount(region) {
+  const entry = headerFixtureFor(region);
+  if (!entry || !Object.hasOwn(accountRoles, entry.fixture) ||
+      region.authority !== "tl1104-shell-r3" || region.reference?.design !== "tl1104-shell-r3" ||
+      region.reference?.entry !== "default" || region.design?.selector !== "[data-topline1]" ||
+      region.app?.state !== "next-project" || region.app?.selector !== "#next-z10-header [data-topline1]") return null;
+  return accountRoles[entry.fixture];
+}
 export const headerFixtureKeys = Object.freeze(Object.keys(bySuffix));
 export function headerFixtureFor(region) {
-  if (!region.id.startsWith(prefix)) return null;
+  if (!region?.id?.startsWith(prefix)) return null;
   const fixture = region.id.slice(prefix.length);
   if (!Object.hasOwn(bySuffix, fixture)) return null;
   const template = bySuffix[fixture];
@@ -212,7 +222,7 @@ export async function restoreHeader({ page, viewport }) {
 export const stateHook = {
   matches: region => (region.design.selector === "[data-topline1]"
     && region.app.selector === "#next-z10-header [data-topline1]") || region.id.startsWith(syncPrefix),
-  plan(region) {
+  plan(region, { role } = {}) {
     const sync = syncFixtureFor(region);
     if (sync) return {
       query: {},
@@ -222,7 +232,20 @@ export const stateHook = {
       verify: args => verifySyncFixture({ ...args, entry: sync }),
     };
     const entry = headerFixtureFor(region);
-    if (!entry) return null;
+    if (!entry || entry.fixture === "made-viewer") return null;
+    if (Object.hasOwn(accountRoles, entry.fixture)) {
+      const accountRole = headerRoleAccount(region);
+      if (!accountRole || role !== accountRole) return null;
+      return {
+        query: {},
+        label: "live seeded " + accountRole + " account",
+        async verify({ page, viewport }) {
+          const context = await page.evaluate(async () => (await import("/next/app.js")).currentProject()?.headerContext);
+          if (context?.mode !== "account" || context.role !== accountRole) throw Error("wrong seeded state: actual " + accountRole + " account required");
+          await verifyTemplate({ page, viewport, selector: region.app.selector, template: "z10-header-" + entry.template });
+        },
+      };
+    }
     return {
       query: {},
       label: entry.live ? "live seeded producer" : "synthetic state on saved seed",
