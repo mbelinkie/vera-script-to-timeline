@@ -1,0 +1,79 @@
+// Opens the review pilot in a browser. Test-only: the app does not serve this page.
+//   npm run review:pilot --workspace @vera/project-service-host
+// Then open the printed address. Add ?direction=outbound for the other review.
+import { readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { fileURLToPath } from "node:url";
+import { serveNextAsset } from "../../src/next-assets.js";
+import { c09, SLOTS } from "./c09.js";
+
+const r14 = new URL("../../../../docs/prototypes/issue-137/Shared S03 Review Foundation - issue 137 r14.dc.html", import.meta.url);
+const browser = new URL("../../browser/", import.meta.url);
+const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review pilot · C09</title>
+<link rel="stylesheet" href="/next/foundation-frame.generated.css"><link rel="stylesheet" href="/next/font.css">
+<link rel="stylesheet" href="/pilot.css"><script type="module" src="/pilot.js"></script></head><body>
+<div id="next-frame"><div class="pilot-bar">vera.suite / script-to-timeline / harbor-lights-explainer</div>
+<div class="pilot-title"><strong>Harbor Lights Explainer</strong><span>Project · Harbor Lights</span></div></div></body></html>`;
+// The window strip and title are r14's sample frame, not part of the review.
+const css = `body{margin:0}.pilot-bar{box-sizing:border-box;flex:none;height:30px;padding:0 12px 0 28px;font:500 11.5px/29px Inter,sans-serif;color:#7b828c;background:#171a20;border-bottom:1px solid #262b33}
+.pilot-title{box-sizing:border-box;flex:none;display:grid;height:54px;padding:8px 14px;background:#161920;border-bottom:1px solid #262b33}
+.pilot-title strong{font:600 17px/22px Inter,sans-serif;color:#f2efe8}.pilot-title span{font:500 11.5px/1.3 Inter,sans-serif;color:#7b828c}
+@media (max-width:1024px){.pilot-title{height:52px;padding:7px 10px}}`;
+const script = `import { cutawayMarks, mountMarks } from "/next/review-marks.js";
+import { mountReview } from "/next/review-surface.js";
+import { paintFootageFrame } from "/next/z31-footage.js";
+const change = await (await fetch("/c09.json")).json(), pictures = await (await fetch("/pictures.json")).json();
+change.marks = cutawayMarks(change.older, change.newer);
+const direction = new URLSearchParams(location.search).get("direction") === "outbound" ? "outbound" : "inbound";
+const paint = stage => { for (const card of stage.querySelectorAll("[data-z31-placement]")) {
+  const picture = pictures[card.getAttribute("data-z31-placement")]; if (picture) paintFootageFrame(card, { transcript: card.getAttribute("aria-label") }, picture); } };
+try { window.review = await mountReview({ document, host: document.getElementById("next-frame"), direction, change, afterRows: paint });
+  window.review.marks = { found: change.marks, mountMarks }; }
+catch (error) { document.body.dataset.failed = String(error?.stack ?? error); throw error; }`;
+
+function pictures() {
+  const source = readFileSync(r14, "utf8");
+  const picture = (name: string) => {
+    const found = new RegExp(`^\\s+${name}: "(data:image/png;base64,[^"]+)"`, "mu").exec(source);
+    if (!found) throw new Error("r14 has no picture named " + name);
+    return found[1];
+  };
+  return { [SLOTS.housing]: picture("sensor"), [SLOTS.ferry]: picture("ferry"), [SLOTS.buoy]: picture("horizon"), [SLOTS.band]: picture("sensor") };
+}
+
+export async function startReviewPilot(port = 0): Promise<{ origin: string; server: Server }> {
+  const files = new Map<string, [string, string]>([
+    ["/next/pilot", ["text/html", page]], ["/pilot.css", ["text/css", css]], ["/pilot.js", ["text/javascript", script]],
+    // Imported by the lower-third region, which this page never mounts.
+    ["/ev24-lower-third-schema.js", ["text/javascript", "export default {};"]],
+    ["/c09.json", ["application/json", JSON.stringify(c09())]], ["/pictures.json", ["application/json", JSON.stringify(pictures())]],
+  ]);
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/") { response.writeHead(302, { location: "/next/pilot" + url.search }).end(); return; }
+      const file = files.get(url.pathname);
+      if (file) { response.writeHead(200, { "content-type": file[0] + "; charset=utf-8" }).end(file[1]); return; }
+      // Row modules also import a few files from the folder above, as the app serves them.
+      const shared = /^\/((?:contracts\/browser\/)?[a-z][a-z0-9-]*\.js)$/u.exec(url.pathname);
+      if (shared) {
+        const source = readFileSync(new URL(shared[1]!.replace(/^contracts/u, "../../contracts"), browser));
+        response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(source);
+        return;
+      }
+      const asset = await serveNextAsset(new Request(url));
+      if (!asset) { response.writeHead(404).end(); return; }
+      response.writeHead(asset.status, Object.fromEntries(asset.headers)).end(Buffer.from(await asset.arrayBuffer()));
+    })().catch(() => response.writeHead(404).end());
+  });
+  await new Promise<void>(resolve => server.listen(port, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("The pilot did not start");
+  return { origin: `http://127.0.0.1:${address.port}`, server };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { origin } = await startReviewPilot(8138);
+  console.log(`Resolve to script: ${origin}/\nScript to Resolve: ${origin}/?direction=outbound`);
+}
