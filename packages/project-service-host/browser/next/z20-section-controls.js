@@ -39,8 +39,8 @@ function focusNow(document) {
   return own ? { selector: (scope && scope !== active ? named(scope) + " " : "") + own } : null;
 }
 
-// A title being typed outlives a redraw that an earlier edit asked for.
-const carriedTitles = new WeakMap();
+// An open menu or a title being typed outlives a redraw that an earlier edit asked for.
+const carried = new WeakMap();
 
 export function mountSectionControls(root, savedDocument, edits, role, newId = () => crypto.randomUUID()) {
   if (!edits?.writable) return () => {};
@@ -72,8 +72,9 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
   };
   // An earlier edit's redraw restores its own focus last. Someone already naming a section, or in
   // a menu, keeps their place: only their own press or key takes them out of it.
+  // The press that opened it is no such press, though its pointerup may still be on the way.
   const keepFocus = element => {
-    if (!edits.redrawing || pressed || !element.isConnected) return false;
+    if (!edits.redrawing || (pressed && !pressed.opened) || !element.isConnected) return false;
     view.queueMicrotask(() => { if (!disposed && element.isConnected) element.focus({ preventScroll: true }); });
     return true;
   };
@@ -91,8 +92,9 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
       letGo(trigger.hasAttribute("data-secmore") ? { ...headingFocus(trigger.getAttribute("data-secmore")), ifActive: trigger } : undefined);
     } else if (!pressed) letGo();
   }
-  function openMenu(trigger, host, label, items, pick) {
+  function openMenu(target, trigger, host, label, items, pick) {
     keep();
+    if (pressed) pressed.opened = true;
     claimOverlay(document, closeMenu);
     const element = document.createElement("div");
     element.className = "z20-section-menu";
@@ -113,7 +115,7 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
     }
     host.append(element);
     trigger.setAttribute("aria-expanded", "true");
-    menu = { element, trigger };
+    menu = { target, element, trigger };
     element.children[0].focus();
     return element;
   }
@@ -132,6 +134,7 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
     }
     if (!heading) return;
     keep();
+    if (pressed) pressed.opened = true;
     const input = document.createElement("input");
     input.type = "text";
     input.maxLength = 300;
@@ -139,7 +142,7 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
     input.placeholder = "Section title";
     input.setAttribute("aria-label", "Section title. Enter saves, Escape cancels.");
     input.setAttribute("data-secedit", sectionId ?? "new");
-    input.value = draft ?? saved;
+    input.value = draft?.value ?? saved;
     heading.children[0].after(input);
     const mine = editor = { target, input, saving: false, close() {
       if (editor !== mine) return;
@@ -209,7 +212,9 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
       if (!keepFocus(input)) void save(false);
     });
     input.focus();
-    if (sectionId) input.select();
+    // A name in progress keeps its caret, or the next key would replace all of it.
+    if (draft) input.setSelectionRange(draft.start, draft.end, draft.direction);
+    else if (sectionId) input.select();
   }
 
   // The ⋯ on each heading.
@@ -219,7 +224,7 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
     listen(trigger, "click", () => {
       if (menu?.trigger === trigger) { closeMenu(true); return; }
       if (!edits.writable || editor) return;
-      openMenu(trigger, trigger.parentElement, trigger.getAttribute("aria-label"), sectionMenuItems(blocks(), id), key => {
+      openMenu({ sectionId: id }, trigger, trigger.parentElement, trigger.getAttribute("aria-label"), sectionMenuItems(blocks(), id), key => {
         if (key === "rename") { menuToEditor({ sectionId: id }); return; }
         void edits.action({ kind: "delete_section_break", sectionId: id }, "Delete section break", {
           undoFocus: headingFocus(id), after: { selector: "#next-z11-row2 [data-undo]" },
@@ -260,7 +265,7 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
       if (menu?.trigger === trigger) { closeMenu(true); return; }
       if (!edits.writable || editor) return;
       const band = surface.parentElement;
-      const element = openMenu(trigger, band, "More ways to add here", [{ key: "add", label: "Add section",
+      const element = openMenu({ capture }, trigger, band, "More ways to add here", [{ key: "add", label: "Add section",
         sub: "Starts a new section at the next row. Sections become markers in Resolve." }], () => menuToEditor({ capture }));
       element.setAttribute("data-addsecmenu", "");
       element.style.left = Math.max(8, Math.round(trigger.getBoundingClientRect().right -
@@ -283,7 +288,7 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
   listen(document, "pointercancel", event => { if (pressed?.id === event.pointerId) endPress(); }, true);
   listen(document, "focusin", event => {
     if (menu && event.target !== menu.trigger && !menu.element.contains(event.target) &&
-      !keepFocus(menu.element.children[0])) closeMenu(false);
+      !keepFocus(menu.element.contains(event.relatedTarget) ? event.relatedTarget : menu.element.children[0])) closeMenu(false);
   }, true);
   listen(document, "keydown", event => {
     if (!menu || event.isComposing || !(menu.element.contains(event.target) || event.target === menu.trigger)) return;
@@ -298,13 +303,23 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
   listen(view, "resize", () => closeMenu(false));
   cleanups.push(edits.subscribe(() => { if (!edits.writable) closeMenu(false); }));
 
-  const carried = carriedTitles.get(edits);
-  carriedTitles.delete(edits);
-  if (carried?.documentId === savedDocument.id && (carried.target.sectionId
-    ? headingOf(carried.target.sectionId) : resolveGap(savedDocument, carried.target.capture))) openEditor(carried.target, carried.draft);
+  const last = carried.get(edits);
+  carried.delete(edits);
+  const { sectionId, capture } = last?.documentId === savedDocument.id ? last.target : {};
+  if (sectionId ? headingOf(sectionId) : capture && resolveGap(savedDocument, capture)) {
+    if (last.draft) openEditor(last.target, last.draft);
+    else {
+      document.querySelector(sectionId ? headingFocus(sectionId).selector : gapFocus(capture).selector)?.click();
+      menu?.element.children[last.item]?.focus();
+    }
+  }
 
   return () => {
-    if (editor && !editor.saving) carriedTitles.set(edits, { documentId: savedDocument.id, target: editor.target, draft: editor.input.value });
+    const kept = editor && !editor.saving
+      ? { target: editor.target, draft: { value: editor.input.value, start: editor.input.selectionStart,
+        end: editor.input.selectionEnd, direction: editor.input.selectionDirection } }
+      : menu && { target: menu.target, item: Math.max(0, [...menu.element.children].indexOf(document.activeElement)) };
+    if (kept) carried.set(edits, { documentId: savedDocument.id, ...kept });
     disposed = true;
     closeMenu(false);
     editor?.close();

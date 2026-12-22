@@ -376,6 +376,101 @@ it("renames and deletes a break that was just added by clicking into a row", asy
   } finally { await stop(); }
 }, 120_000);
 
+// An earlier edit's redraw rebuilds these controls and moves focus last, at whatever moment its save
+// returns. The writer may already be in another heading by then, and keeps their place and their words.
+it("keeps a heading's menu and a typed name through an earlier edit's redraw", async () => {
+  const { h, page, errors, rowIds, stop } = await open(sizes[0]);
+  try {
+    const [a, b, c, d] = rowIds as [string, string, string, string];
+    await settled(h, page, 1);
+    const add = async (name: string) => {
+      await caret(page, b, c).click();
+      await page.getByRole("menuitem", { name: /^Add section/u }).click();
+      await focused(field(page));
+      await page.keyboard.type(name);
+      await page.keyboard.press("Enter");
+    };
+    /** Deletes the break, and returns what lets that save finish and waits out its redraw. */
+    const deleteHeld = async (name: string) => {
+      let release!: () => void;
+      const held = new Promise<void>(done => { release = done; });
+      await page.route("**/authoring/command", async route => { await held; await route.continue(); }, { times: 1 });
+      await page.locator("[data-sechead]").nth(1).hover();
+      await more(page, name).click();
+      await page.getByRole("menuitem", { name: /^Delete break/u }).click();
+      await page.evaluate(() => {
+        const seen = window as unknown as { undoFocused: boolean };
+        seen.undoFocused = false;
+        document.addEventListener("focusin", event => {
+          if ((event.target as Element).closest("#next-z11-row2 [data-undo]")) seen.undoFocused = true;
+        });
+      });
+      return async () => {
+        release();
+        // Focus on Undo is the last thing the redraw does.
+        await expect.poll(() => page.evaluate(() => (window as unknown as { undoFocused: boolean }).undoFocused)).toBe(true);
+        expect(await page.locator("[data-sechead]").count()).toBe(1);
+      };
+    };
+    const openMenu = async (name = "Opening") => {
+      await page.locator("[data-sechead]").first().hover();
+      await more(page, name).click();
+    };
+
+    // The menu stays open on the item in use.
+    await add("Crossing");
+    await settled(h, page, 2);
+    let finish = await deleteHeld("Crossing");
+    await openMenu();
+    await focused(page.getByRole("menuitem", { name: /^Rename/u }));
+    await finish();
+    await focused(page.getByRole("menuitem", { name: /^Rename/u }));
+    expect(await more(page, "Opening").getAttribute("aria-expanded")).toBe("true");
+    await page.keyboard.press("Escape");
+    await focused(more(page, "Opening"));
+    await settled(h, page, 3);
+
+    // A half-typed name keeps its caret, so the next key adds to it.
+    await add("Return");
+    await settled(h, page, 4);
+    finish = await deleteHeld("Return");
+    await openMenu();
+    await page.getByRole("menuitem", { name: /^Rename/u }).click();
+    await page.keyboard.type("Kpt");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowLeft");
+    await finish();
+    await focused(field(page));
+    await page.keyboard.type("e");
+    expect(await field(page).inputValue()).toBe("Kept");
+    await page.keyboard.press("Enter");
+    expect(shape((await settled(h, page, 6)).document)).toEqual(["# Kept", a, b, c, d]);
+
+    // The press that opens the title field may not have ended when the redraw moves focus.
+    await add("Fog");
+    await settled(h, page, 7);
+    let release!: () => void;
+    const reads = new Promise<void>(done => { release = done; });
+    await page.route("**/authoring/research/*/projects", async route => { await reads; await route.continue(); });
+    finish = await deleteHeld("Fog");
+    const finished = finish();
+    await expect.poll(() => page.locator("[data-sechead]").count()).toBe(1);
+    await openMenu("Kept");
+    await page.getByRole("menuitem", { name: /^Rename/u }).evaluate(node => {
+      node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, isPrimary: true, pointerId: 1 }));
+      (node as HTMLElement).click();
+    });
+    await focused(field(page));
+    release();
+    await finished;
+    await focused(field(page));
+    expect(await field(page).inputValue()).toBe("Kept");
+    await page.keyboard.press("Escape");
+    await settled(h, page, 8);
+    expect(errors).toEqual([]);
+  } finally { await stop(); }
+}, 120_000);
+
 it("shows a second writer and a Viewer the saved headings, and gives the Viewer no edit control", async () => {
   const { h, browser, page, rowIds, address, stop } = await open(sizes[0]);
   const cookie = randomBytes(32).toString("hex"), port = await unusedLoopbackPort();
