@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from vera_timeline_agent import presenter_pairing
 from vera_timeline_agent.presenter_pairing import (
     ClipPairing,
     describe,
@@ -17,7 +18,7 @@ from vera_timeline_agent.presenter_pairing import (
     use_camera_sound,
 )
 from vera_timeline_agent.presenter_sync import Samples
-from vera_timeline_agent.presenter_takes import RATE, write_wav
+from vera_timeline_agent.presenter_takes import RATE, TakesError, write_wav
 
 FPS = (30000, 1001)
 
@@ -152,6 +153,73 @@ def test_camera_sound_can_be_chosen_and_undone() -> None:
 def test_there_must_be_a_separate_sound_to_nudge() -> None:
     with pytest.raises(ValueError, match="no separate sound"):
         nudge(pair_clip("clip", FPS, [], {}), 1)
+
+
+def _fake_files(
+    monkeypatch: pytest.MonkeyPatch, tracks: list[Samples | None], sound: Samples
+) -> None:
+    """One clip with these audio tracks (None cannot be decoded) and one sound."""
+
+    def decode(path: Path, track: int = 0) -> Samples:
+        samples = sound if path.suffix == ".wav" else tracks[track]
+        if samples is None:
+            raise TakesError(f"track {track} could not be decoded.")
+        return samples
+
+    def streams(path: Path) -> tuple[bool, int]:
+        return (False, 1) if path.suffix == ".wav" else (True, len(tracks))
+
+    monkeypatch.setattr(presenter_pairing, "_streams", streams)
+    monkeypatch.setattr(presenter_pairing, "decode_audio", decode)
+    monkeypatch.setattr(presenter_pairing, "probe_video", lambda path: (20.0, [*FPS]))
+
+
+@pytest.mark.parametrize("broken_first", [False, True])
+def test_a_camera_track_that_cannot_be_decoded_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, broken_first: bool
+) -> None:
+    performance = _performance(20)
+    tracks = [_heard(performance, 2), None]
+    _fake_files(
+        monkeypatch, tracks[::-1] if broken_first else tracks, _heard(performance, 3)
+    )
+    result = pair_files([Path("phone.mov"), Path("sound.wav")])
+    assert [clip.state for clip in result.clips] == ["paired"]
+    assert result.unreadable == ()
+
+
+def test_a_clip_is_unreadable_when_none_of_its_sound_can_be_decoded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = [Path("phone.mov"), Path("sound.wav")]
+    _fake_files(monkeypatch, [None, None], _performance(20))
+    result = pair_files(files)
+    assert result.clips == ()
+    assert [(f.path, f.detail) for f in result.unreadable] == [
+        (files[0], "track 0 could not be decoded.")
+    ]
+    # A clip that simply has no sound is still a clip.
+    _fake_files(monkeypatch, [], _performance(20))
+    assert [clip.state for clip in pair_files(files).clips] == ["unsure"]
+
+
+def test_sound_that_covers_only_part_of_the_clip_says_so() -> None:
+    performance = _performance(60)
+    camera = _heard(performance, 2)
+    late = describe(_pair(camera, late=_part(performance, 20, 40)))
+    assert late.endswith("It covers only 20.0 to 60.0 seconds of the 60.0-second clip.")
+    early = describe(_pair(camera, early=_part(performance, 0, 25)))
+    assert early.endswith("It covers only 0.0 to 25.0 seconds of the 60.0-second clip.")
+    whole = _pair(_heard(_part(performance, 5, 40), 2), whole=performance)
+    assert "covers" not in describe(whole)
+    # Sound nudged right past the end is still described.
+    gone = describe(nudge(_pair(camera, late=_part(performance, 20, 40)), 1300))
+    assert gone.endswith("It covers none of the clip.")
+    # A nudge moves which part is covered.
+    moved = describe(nudge(_pair(camera, late=_part(performance, 20, 40)), 30))
+    assert moved.endswith(
+        "It covers only 21.0 to 60.0 seconds of the 60.0-second clip."
+    )
 
 
 def _clip(path: Path, tracks: list[Samples]) -> None:

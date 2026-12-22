@@ -13,8 +13,10 @@ clip comes back as:
 - `unpaired`: there was no separate sound to compare.
 
 One sound file may serve several clips. A file that cannot be read is listed
-and does not stop the others. A person's nudge or choice of the camera's own
-sound is kept beside what was measured and never replaces it.
+and does not stop the others. A camera track that cannot be decoded is skipped;
+the clip counts as unreadable only when none of its sound decodes. A person's
+nudge or choice of the camera's own sound is kept beside what was measured and
+never replaces it.
 """
 
 from __future__ import annotations
@@ -42,6 +44,17 @@ _CLOSEST_FIRST: tuple[RefusalReason, ...] = (
     "other",
 )
 
+# Recorders are never started and stopped together, so a hair is not a gap.
+_GAP_S = 0.1
+
+
+def _covers(
+    offset_s: float, clip_s: float, sound_s: float
+) -> tuple[float, float] | None:
+    """The part of the clip, in clip seconds, that the sound file reaches."""
+    start, end = max(0.0, -offset_s), min(clip_s, sound_s - offset_s)
+    return (start, end) if end > start else None
+
 
 @dataclass(frozen=True)
 class SoundCheck:
@@ -59,6 +72,8 @@ class SoundCheck:
     match: float
     problem: RefusalReason | None
     detail: str
+    clip_s: float = 0.0  # length of the camera track it was compared with
+    sound_s: float = 0.0  # length of the sound file
 
 
 @dataclass(frozen=True)
@@ -81,6 +96,13 @@ class ClipPairing:
         if self.camera_sound or self.chosen is None or self.chosen.offset_s is None:
             return None
         return self.chosen.offset_s - self.nudge_frames * self.fps[1] / self.fps[0]
+
+    @property
+    def covers(self) -> tuple[float, float] | None:
+        """The part of the clip the chosen sound reaches, with any nudge."""
+        if self.chosen is None or self.offset_s is None:
+            return None
+        return _covers(self.offset_s, self.chosen.clip_s, self.chosen.sound_s)
 
 
 @dataclass(frozen=True)
@@ -113,11 +135,7 @@ def use_camera_sound(pairing: ClipPairing, use: bool = True) -> ClipPairing:
 
 
 def _compare(track: Samples, name: str, sound: Samples, rate: int) -> SoundCheck:
-    def covers(offset_s: float) -> tuple[float, float] | None:
-        start = max(0.0, -offset_s)
-        end = min(len(track) / rate, len(sound) / rate - offset_s)
-        return (start, end) if end > start else None
-
+    clip_s, sound_s = len(track) / rate, len(sound) / rate
     try:
         found = find_offset(track, sound, rate)
     except SyncRefused as refused:
@@ -125,21 +143,25 @@ def _compare(track: Samples, name: str, sound: Samples, rate: int) -> SoundCheck
         return SoundCheck(
             name,
             at,
-            None if at is None else covers(at),
+            None if at is None else _covers(at, clip_s, sound_s),
             refused.peak_ratio,
             0.0,
             refused.reason,
             str(refused),
+            clip_s,
+            sound_s,
         )
     matches = sorted(window.match for window in found.windows)
     return SoundCheck(
         name,
         found.offset_s,
-        covers(found.offset_s),
+        _covers(found.offset_s, clip_s, sound_s),
         found.peak_ratio,
         matches[len(matches) // 2],
         None,
         "",
+        clip_s,
+        sound_s,
     )
 
 
@@ -205,6 +227,23 @@ def _streams(path: Path) -> tuple[bool, int]:
     return picture, sum(s.get("codec_type") == "audio" for s in streams)
 
 
+def _camera_tracks(path: Path, count: int) -> list[Samples]:
+    """Every audio track that decodes. Raises only when there are some and none do.
+
+    A phone can add a spatial track that ffmpeg cannot decode beside an ordinary one.
+    """
+    tracks: list[Samples] = []
+    first_error: TakesError | None = None
+    for n in range(count):
+        try:
+            tracks.append(decode_audio(path, n))
+        except TakesError as error:
+            first_error = first_error or error
+    if first_error is not None and not tracks:
+        raise first_error
+    return tracks
+
+
 def pair_files(paths: Iterable[Path]) -> PairingResult:
     """Sort the files into clips and sounds, and pair them. Reads only.
 
@@ -228,7 +267,7 @@ def pair_files(paths: Iterable[Path]) -> PairingResult:
         try:
             fps = probe_video(path)[1]
             # With nothing to compare there is no need to decode the clip.
-            tracks = [decode_audio(path, n) for n in range(audio if sounds else 0)]
+            tracks = _camera_tracks(path, audio if sounds else 0)
         except TakesError as error:
             unreadable.append(UnreadableFile(path, str(error)))
             continue
@@ -252,10 +291,19 @@ def describe(pairing: ClipPairing) -> str:
         return f"{pairing.clip}: check sync. {chosen.detail}"
     offset = pairing.offset_s or 0.0
     order = "before" if offset >= 0 else "after"
-    return (
+    line = (
         f"{pairing.clip}: paired with {chosen.sound}, which starts "
         f"{abs(offset):.3f} seconds {order} the clip."
     )
+    if pairing.covers is None:
+        return f"{line} It covers none of the clip."
+    start, end = pairing.covers
+    if start > _GAP_S or chosen.clip_s - end > _GAP_S:
+        line += (
+            f" It covers only {start:.1f} to {end:.1f} seconds"
+            f" of the {chosen.clip_s:.1f}-second clip."
+        )
+    return line
 
 
 def main(argv: list[str] | None = None) -> int:
