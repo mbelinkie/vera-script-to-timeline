@@ -12,6 +12,7 @@ import pytest
 from vera_timeline_agent.build_jobs import BuildJobError
 from vera_timeline_agent.music_input import (
     DEFAULT_ROW_AUDIO_TREATMENT,
+    assign_sound_lanes,
     freeze_row_audio_treatment,
     music_event_id,
     resolve_music_bindings,
@@ -300,3 +301,18 @@ def test_sound_defaults_are_frozen_only_at_24_fps(
         freeze_row_audio_treatment(dependencies, DEFAULT_ROW_AUDIO_TREATMENT)
         assert dependencies["rowAudioTreatment"]["defaultFadeMs"]["music"] == 250
         assert DEFAULT_ROW_AUDIO_TREATMENT["defaultFadeMs"]["music"] == 1000
+
+
+def test_sound_lanes_match_the_compiler() -> None:
+    """The same cases as `assignSoundLanes` in row-audio-music.test.ts (#1194)."""
+    lanes = [5, 6, 7, 8]
+    assert assign_sound_lanes(
+        [(8, 0, 10), (5, 0, 10), (7, 5, 9), (5, 10, 20), (8, 10, 12)], lanes
+    ) == [8, 5, 7, 5, 8]
+    assert assign_sound_lanes([(5, 0, 10), (5, 2, 4), (6, 3, 8), (5, 4, 6)], lanes) == [
+        5,
+        6,
+        7,
+        6,
+    ]
+    assert assign_sound_lanes([(7, 0, 10)] * 5, lanes) == [7, 5, 6, 8, None]

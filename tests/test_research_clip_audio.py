@@ -383,7 +383,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         wrong_provenance_delivery["v2Event"] = copy.deepcopy(wrong_provenance_event)
         with pytest.raises(
             workflow_v2.WorkflowV2Error,
-            match="row audio must be bound exclusively to its signed role lane",
+            match="a sound must be bound exclusively to signed audio A5-A8",
         ):
             workflow_v2._validate_view(
                 wrong_provenance_view,
@@ -440,7 +440,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
             event["trackId"] = track_id
             with pytest.raises(
                 workflow_v2.WorkflowV2Error,
-                match="row audio must be bound exclusively to its signed role lane",
+                match="a sound must be bound exclusively to signed audio A5-A8",
             ):
                 workflow_v2._validate_view(
                     changed, package.manifest, package.root, inventory

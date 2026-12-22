@@ -26,6 +26,7 @@ from time import perf_counter
 from typing import Any, TypeGuard, cast
 
 from . import lower_third_native, native_image_motion, quote_box_native
+from .music_input import SOUND_LANES, highest_sound_lane
 from .presenter_still_crop import crop_transform, valid_crop
 from .quote_template_registry import (
     QuoteRegistryError,
@@ -124,19 +125,19 @@ _SUPPORTED_PACKAGE_RATES = {*_SUPPORTED_INTEGER_RATES, _QUALIFIED_FRACTIONAL_RAT
 _NATIVE_STILL_MUSIC_RATES = frozenset({(24000, 1001), (25, 1), (30, 1)})
 _NATIVE_MUSIC_RATES = frozenset({(24, 1), *_NATIVE_STILL_MUSIC_RATES})
 _NATIVE_STILL_MUSIC_BUILD = ("21.2.0", "6")
-# Placed sound uses one dedicated lane per role. #646 admits A6-A8 only at exact
-# 24 fps, in a new project, on Studio 21.2.0 build 6; A5 keeps its own profiles.
+# A sound plays on its role's lane, or on another free one when it overlaps (#1194).
+# #646 admits A6-A8 and every non-music sound only at exact 24 fps, in a new
+# project, on Studio 21.2.0 build 6; music on A5 keeps its own profiles.
 _SOUND_KINDS = frozenset({"music", "row_audio"})
-_SOUND_LANES = {"music": 5, "ambience": 6, "effects": 7, "dialogue": 8}
 _ROW_AUDIO_BUILD = ("21.2.0", "6")
 _ROW_AUDIO_RATE_REFUSAL = (
-    "sound effects, ambience and speech can be built only at 24 fps"
+    "sounds that need audio tracks A6 to A8 can be built only at 24 fps"
 )
 _ROW_AUDIO_PROJECT_REFUSAL = (
-    "sound effects, ambience and speech can be built only into a new project"
+    "sounds that need audio tracks A6 to A8 can be built only into a new project"
 )
 _ROW_AUDIO_BUILD_REFUSAL = (
-    "sound effects, ambience and speech need Resolve Studio 21.2.0 build 6"
+    "sounds that need audio tracks A6 to A8 need Resolve Studio 21.2.0 build 6"
 )
 # Reopened timeline rate is read back for every music-qualified non-24 rate (#658).
 _REOPENED_RATE_CHECKED = frozenset({"23.976", "25", "30", "25.000", "30.000"})
@@ -1068,15 +1069,12 @@ def _validate_view(
             )
             pinned = frozen.get("source") if isinstance(frozen, Mapping) else None
             role = original.get("trackRole")
-            admitted = {
-                name: index
-                for name, index in _SOUND_LANES.items()
-                if (name == "music") is (event_kind == "music")
-            }
             if (
                 track_kind != "audio"
-                or role not in admitted
-                or track.get("index") != admitted[role]
+                or role not in SOUND_LANES
+                or (role == "music") is not (event_kind == "music")
+                or track.get("index") not in SOUND_LANES.values()
+                or track_id != original.get("trackId")
                 or delivery_source.get("kind") != "audio"
                 or picture is not None
                 or not isinstance(music, Mapping)
@@ -1090,9 +1088,7 @@ def _validate_view(
                 or original["provenance"].get("sourceId") != source_id
             ):
                 raise WorkflowV2Error(
-                    "music must be bound exclusively to signed audio A5"
-                    if event_kind == "music"
-                    else "row audio must be bound exclusively to its signed role lane"
+                    "a sound must be bound exclusively to signed audio A5-A8"
                 )
         elif event_kind == "source_audio":
             if "musicTreatment" in event:
@@ -1477,20 +1473,10 @@ def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any
     tracks = [dict(track) for track in view["tracks"]]
     ids = {track["id"] for track in tracks}
     kinds = {event.get("kind") for event in view["events"]}
+    highest_sound = highest_sound_lane(view)
     for event_kind, kind, prefix, target in (
-        ("music", "audio", "A", 5),
-        (
-            "row_audio",
-            "audio",
-            "A",
-            8
-            if any(
-                event.get("kind") == "row_audio"
-                and event.get("v2Event", {}).get("trackRole") == "dialogue"
-                for event in view["events"]
-            )
-            else 7,
-        ),
+        ("music", "audio", "A", max(5, highest_sound)),
+        ("row_audio", "audio", "A", max(7, highest_sound)),
         ("quote_box", "video", "V", 4),
         ("lower_third", "video", "V", 4),
         (
@@ -2952,20 +2938,20 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         source = self._v2_sources.get(source_id)
         record, source_range = event["recordRange"], event["sourceRange"]
         treatment = event.get("musicTreatment")
-        # The role, not the track name, fixes the only lane this cue may touch.
+        # The signed track's index, never its name, is the only lane this may touch.
         role = (
             "music"
             if event["kind"] == "music"
             else event.get("v2Event", {}).get("trackRole")
         )
-        lane = _SOUND_LANES.get(cast(str, role))
+        lane = 0 if track is None else cast(int, track["index"])
         if (
             event["kind"] not in _SOUND_KINDS
             or (event["kind"] == "row_audio" and role == "music")
-            or lane is None
+            or role not in SOUND_LANES
             or track is None
             or track["kind"] != "audio"
-            or track["index"] != lane
+            or lane not in SOUND_LANES.values()
             or source is None
             or source["kind"] != "audio"
             or not isinstance(treatment, Mapping)
@@ -4557,8 +4543,9 @@ def run_workflow_delivery_v2(
             package.view,
             package.attestation,
         )
-        has_row_audio = any(
-            event.get("kind") == "row_audio" for event in view["events"]
+        has_row_audio = (
+            any(event.get("kind") == "row_audio" for event in view["events"])
+            or highest_sound_lane(view) > SOUND_LANES["music"]
         )
         if has_row_audio:
             if _frame_rate(cast(Mapping[str, Any], manifest["timeline"])) != (24, 1):

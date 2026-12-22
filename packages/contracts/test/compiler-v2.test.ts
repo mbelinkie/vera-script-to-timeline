@@ -1837,7 +1837,7 @@ describe("#100 verified A5 music compilation", () => {
       .toEqual({ startFrame: 144, endFrame: 240 });
   });
 
-  it("blocks an A5 collision after matching and allows different cues on adjacent visuals", () => {
+  it("moves an overlapping cue off a matched cue's track and allows different cues on adjacent visuals", () => {
     const { doc, deps } = threeRowMusicFixture();
     const firstRow = doc.activeDraft.blocks[0] as VisualOnlyBlockV2;
     const secondRow = doc.activeDraft.blocks[1] as VisualOnlyBlockV2;
@@ -1848,9 +1848,10 @@ describe("#100 verified A5 music compilation", () => {
     deps.musicBindings!.push({ ...deps.musicBindings![0]!, spanId: secondCue.id });
 
     secondRow.visualOnlyTiming.matchAudioDuration = { cueId: secondCue.id };
-    const blocked = compile(doc, deps);
-    expect(blocked.report.status).toBe("blocked");
-    expect(JSON.stringify(blocked.report.diagnostics)).toContain("overlaps another cue on the music track");
+    const overlapping = compile(doc, deps);
+    expect(overlapping.report.status).toBe("ready");
+    expect(new Set(overlapping.manifest.events.filter((event) => event.kind === "music").map((event) => event.trackId)))
+      .toEqual(new Set(["music-a5", "sound-a6"]));
 
     firstRow.visualOnlyTiming.matchAudioDuration = { cueId: firstCue.id };
     const { manifest, report } = compile(doc, deps);
@@ -5127,7 +5128,7 @@ describe("#799 measured Speech placement", () => {
     expect(built.manifest.events.filter((event) => event.kind !== "row_audio")).toEqual(baseline.manifest.events);
   });
 
-  it("#800 uses logged clip audio without picture and shares the named Speech collision lane", () => {
+  it("#800 uses logged clip audio without picture and moves a second overlapping use to a free track", () => {
     const { doc, deps, source, command, bind, compile } = speechFixture();
     const baseline = compile(doc);
     bind(command.cueId);
@@ -5172,10 +5173,10 @@ describe("#799 measured Speech placement", () => {
     const collision = applyRowEditV2(result.document, 1, second, undefined, source);
     expect(collision.ok).toBe(true);
     bind(second.cueId);
-    const blocked = compile(collision.document);
-    expect(blocked.report.status).toBe("blocked");
-    expect(blocked.report.diagnostics.some(item => item.code === "MUSIC_SPAN_INVALID" &&
-      /Dialogue cue .* overlaps Dialogue cue .* on track dialogue-a8/.test(item.message))).toBe(true);
+    const both = compile(collision.document);
+    expect(both.report.status).toBe("ready");
+    expect(both.manifest.events.filter(event => event.kind === "row_audio").map(event => event.trackId).sort())
+      .toEqual(["dialogue-a8", "music-a5"]);
   });
 
   it("#802 trims both Speech source bounds and retains acknowledgement, safety fades and Undo", () => {
@@ -5204,7 +5205,7 @@ describe("#799 measured Speech placement", () => {
     expect(session.undo().document.rowAudioSpans).toEqual(placed.document.rowAudioSpans);
   });
 
-  it("warns for short Speech, refuses an overlong window and blocks colliding Dialogue", () => {
+  it("warns for short Speech, refuses an overlong window and builds overlapping Speech", () => {
     const { doc, source, command, bind, compile } = speechFixture();
     const short = applyRowEditV2(doc, 0, { ...command, sourceOutFrame: 42 }, undefined, source);
     expect(short.ok).toBe(true);
@@ -5225,7 +5226,7 @@ describe("#799 measured Speech placement", () => {
     const collision = applyRowEditV2(short.document, 1, second, undefined, source);
     expect(collision.ok).toBe(true);
     bind(second.cueId);
-    expect(compile(collision.document).report.status).toBe("blocked");
+    expect(compile(collision.document).report.status).toBe("ready");
   });
 });
 
@@ -5316,7 +5317,7 @@ describe("#798 trusted Ambience word spans", () => {
     expect(exact.manifest.events.some((item) => item.trackRole === "ambience")).toBe(false);
     expect(exact.report.diagnostics.some((item) => item.message.includes("exact Ambience end pin"))).toBe(true);
   });
-  it("rejects untrusted and stale selections, and blocks a saved stale end or overlapping A6 cue", () => {
+  it("rejects untrusted and stale selections, and blocks a saved stale end but builds an overlapping cue", () => {
     const { doc, source, command, add, compile } = fixture();
     expect(applyRowEditV2(doc, 0, command()).ok).toBe(false);
     const stale = command();
@@ -5329,8 +5330,7 @@ describe("#798 trusted Ambience word spans", () => {
     expect(compile(changed).report.status).toBe("blocked");
     end.anchor.quotedWord = "hello";
     const overlap = add(changed, command(104, 1));
-    expect(compile(overlap).report.diagnostics.some((item) => item.message.includes("Ambience cue") && item.message.includes("overlaps"))).toBe(true);
-    expect(compile(overlap).report.status).toBe("blocked");
+    expect(compile(overlap).report.status).toBe("ready");
   });
 });
 

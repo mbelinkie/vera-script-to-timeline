@@ -1599,5 +1599,5 @@ def test_update_refuses_to_move_a_placed_effect() -> None:
         observed={"native-effect": {"status": ["unchanged"]}},
         takes={},
     )
-    assert refusal is not None and "sound effect, ambience or speech" in refusal
+    assert refusal is not None and "Build the timeline afresh" in refusal
     assert edits == []

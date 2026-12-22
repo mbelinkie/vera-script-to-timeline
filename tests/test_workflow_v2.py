@@ -17,7 +17,7 @@ from typing import Any, cast
 import pytest
 from issue177_package_fixture import _refresh_document_closure, make_package_case
 from test_prep_media_research import _generated_audio_cut, _snapshot
-from test_v2_package import _music_package_case
+from test_v2_package import _music_package_case, _overlapping_music_case
 from vera_timeline_agent import (
     build_timeline_cli,
     build_timeline_once,
@@ -6084,6 +6084,46 @@ def test_row_audio_at_any_other_rate_refuses_before_resolve(
     assert adapter.calls == []
 
 
+def test_overlapping_music_needs_the_same_admission_as_other_sounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1194 puts the second bed on A6, which only #646's profile admits."""
+    case, _ = _overlapping_music_case(tmp_path)
+    case.build()
+    attestation = attest_package_v2(case.project_root, tmp_path / "overlap-att.json")
+    package = workflow_v2.load_verified_package_v2(attestation, sha256(attestation))
+    assert workflow_v2._verify_native_otio_plan(package).is_file()
+    audio = {
+        track["index"]
+        for track in workflow_v2._native_otio_transport_tracks(package.view)
+        if track["kind"] == "audio"
+    }
+    assert audio == set(range(1, 7))
+
+    def run(**extra: Any) -> dict[str, Any]:
+        class Adapter(_FakeAdapter):
+            def connected_facts(self) -> Any:
+                return _Connected(version="21.2.0", build="6")
+
+        return workflow_v2.run_workflow_delivery_v2(
+            object(),
+            attestation,
+            sha256(attestation),
+            action="build",
+            authorize_new_nonproduction=True,
+            external_scripting="None",
+            adapter_factory=lambda _resolve: Adapter(),
+            **extra,
+        )
+
+    built = run()
+    assert built["status"] == "verified", built["refusal"]
+    refused = run(existing_project="Existing")
+    assert refused["refusal"] == workflow_v2._ROW_AUDIO_PROJECT_REFUSAL
+    monkeypatch.setattr(workflow_v2, "_frame_rate", lambda _timeline: (25, 1))
+    assert run()["refusal"] == workflow_v2._ROW_AUDIO_RATE_REFUSAL
+
+
 def test_row_audio_cannot_carry_a_picture(tmp_path: Path) -> None:
     _, package = _row_audio_package(tmp_path, "dialogue", 8)
     view, manifest = deepcopy(package.view), deepcopy(package.manifest)
@@ -6098,5 +6138,5 @@ def test_row_audio_cannot_carry_a_picture(tmp_path: Path) -> None:
     signed = next(e for e in manifest["events"] if e["eventId"] == cue["id"])
     signed["pictureTreatment"] = picture
     inventory = {item["path"]: item for item in package.attestation["packageFiles"]}
-    with pytest.raises(workflow_v2.WorkflowV2Error, match="signed role lane"):
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="signed audio A5-A8"):
         workflow_v2._validate_view(view, manifest, package.root, inventory)

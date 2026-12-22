@@ -205,8 +205,8 @@ def _retime_row(
             kind = new["v2Event"]["kind"]
             if kind == "row_audio":
                 return (
-                    "This row changes a sound effect, ambience or speech clip. "
-                    "Moving or resizing those in place has not been measured.",
+                    "This row changes a sound that VERA cannot yet move or "
+                    "resize in place. Build the timeline afresh.",
                     [],
                     [],
                 )
