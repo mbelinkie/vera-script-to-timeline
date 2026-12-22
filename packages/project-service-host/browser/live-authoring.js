@@ -24,6 +24,23 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const recentEdits = new Map();
   let lastAcceptedEdit;
   const actionKey = Symbol("authoring action");
+  // The document projection, kept until the shared document changes.
+  let projected, projectedFrom, watched;
+  const forget = () => { projected = undefined; };
+  function readDocument() {
+    if (watched !== client.doc) {
+      watched?.off("update", forget);
+      watched = client.doc;
+      watched.on("update", forget);
+      forget();
+    }
+    if (!client.isDocumentReady) return null;
+    if (projected === undefined || projectedFrom !== client.doc) {
+      projected = client.read().document;
+      projectedFrom = client.doc;
+    }
+    return projected;
+  }
 
   const clearRecentEdits = () => {
     for (const edit of recentEdits.values()) clearTimeout(edit.timer);
@@ -196,7 +213,15 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   signal.addEventListener("abort", close, { once: true });
   void connect();
   return {
-    projectId: access.projectId, generation, read,
+    projectId: access.projectId, generation, read, readDocument,
+    // The save state alone, without projecting the document.
+    readState: () => ({
+      ready: client.isDocumentReady, held, status: client.status, failure: client.failure,
+      state: connectionRefused && client.state === "offline" ? "sync failed" : client.state,
+      hasUnsyncedChanges: client.hasUnsyncedChanges, acknowledged: client.hasAcknowledgedDocument,
+      keptOfflineRestoreDraft: client.hasKeptOfflineRestoreDraft,
+    }),
+    rowHasPeerContent: rowId => module.draftRowHasPeerContent(client, rowId),
     // Presence-only consumers need neither a document projection nor undo history.
     readPresence: () => ({ actorId: access.actorId, roster: held ? [] : client.roster, presence: presence() }),
     editRow: module.applyRowEditV2,

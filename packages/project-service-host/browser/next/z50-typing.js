@@ -131,7 +131,7 @@ export function createEdits({ document, status, remount }) {
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
-  let restoreTyping;
+  let restoreTyping, paintTyping;
   // Session-only selection survives the writer’s region remount.
   let footage = null;
   const matchesTrimReceipt = (state, receipt) => !!state && state.undoEpoch === receipt.undoToken &&
@@ -244,6 +244,11 @@ export function createEdits({ document, status, remount }) {
         if (writer !== owner) return;
         if (handoff && (handoff.cancelled || handoff.owner !== writer || !writer.read().writable ||
             handoff.sink && document.activeElement !== handoff.sink)) return;
+        if (typeof focus === "function") {
+          const place = focus();
+          if (handoff && place) handoff.target = place.prose;
+          return;
+        }
         if (focus?.rowId !== undefined) {
           const prose = document.querySelector(`[data-prose="${CSS.escape(focus.rowId)}"]`);
           if (prose?.isContentEditable) {
@@ -288,6 +293,23 @@ export function createEdits({ document, status, remount }) {
   };
   const edits = {
     onTypingUndo(restore) { restoreTyping = restore; },
+    // #1979: a collaborator's change (live-script.js). The words are painted into
+    // the mounted row, so the row's next edit starts from them; other regions
+    // catch up on the redraw that follows, as they do after typing here.
+    get live() { return !!writer?.live; },
+    onPaintedText(paint) { paintTyping = paint; },
+    paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
+    retain(text) { preserve([{ kind: "text", text }]); },
+    /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
+    async refresh(restore) {
+      if (!writer || writing || composing || redraws) return;
+      const rowId = activeRow();
+      await runWriting(rowId ?? null, async () => {
+        let place = null;
+        await redraw(() => (place = restore()));
+        return { ok: true, focus: place };
+      });
+    },
     attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; writer = next; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
     writingTarget(target) {
@@ -625,6 +647,10 @@ export function mountTyping(root, edits, footer) {
     return true;
   });
   let composing = false;
+  edits.onPaintedText((rowId, text) => {
+    typed.set(rowId, text);
+    snapshot = undefined;
+  });
   const note = document.createElement("span");
   note.className = "z50-foot-note";
   // r36 draws each foot note as a styled span around its text's own span.
@@ -745,6 +771,7 @@ export function mountTyping(root, edits, footer) {
   for (const [name, listener] of Object.entries(listeners)) root.addEventListener(name, listener);
   return () => {
     edits.onTypingUndo(undefined);
+    edits.onPaintedText(undefined);
     edits.composition(false);
     for (const [name, listener] of Object.entries(listeners)) root.removeEventListener(name, listener);
     note.remove();

@@ -1,0 +1,597 @@
+// #1979: the shared script behind a signed-in session on /next/.
+//
+// One live connection (browser/live-authoring.js, the old editor's client) owns
+// the document, the merge, the saves and this person's Undo. The existing writer
+// (z50-script-writer.js) still prepares every command; `port` is where it hands
+// over the result. This module's own job is the screen: showing a collaborator's
+// change without disturbing what the person here is in the middle of doing.
+import { textEdit } from "./z50-script-writer.js";
+import { readScriptPresenceAccess } from "./read-project.js";
+import { overlayOpen } from "./z64-overlays.js";
+import narrationNotes from "./65-z22-annotations.region.js";
+import footageNotes from "./81-z31-footage.region.js";
+import commentsPanel from "./96-z45-comments.region.js";
+import discussionPanel from "./98-z58-discussion.region.js";
+
+const firstHeadMs = 2_500;
+const savedHeadMs = 6_000;
+const acknowledgeMs = 12_000;
+// Text is painted at once. A full redraw also moves brackets, cards and counts;
+// it waits for a short pause in someone's typing, but not for long.
+const quietMs = 400;
+const longestQuietMs = 1_500;
+const retryMs = 150;
+
+const unsent = "Couldn’t save the script. Your unsaved changes are still here.";
+const unstorable = "Live changes cannot be saved yet";
+const accessEnded = "Your access to this script changed. Copy anything you want to keep, then reload the page.";
+const keptDraft = "A checkpoint was restored while you were offline. Your edits were kept as a draft.";
+const editors = new Set(["editor", "producer"]);
+
+// ---- what changed between two documents ---------------------------------------
+
+const bookkeeping = new Set(["rowEditRevision", "liveHeadSequence", "liveStateVector", "liveContentHash"]);
+// An anchor's own copy of its word follows the text; nothing is drawn from it.
+const followsText = (key, value) => key === "version" || key === "quotedWord" ? undefined : value;
+function withoutText(document) {
+  const { activeDraft, ...rest } = document;
+  for (const key of bookkeeping) delete rest[key];
+  return JSON.stringify([rest, { ...activeDraft, blocks: activeDraft.blocks.map(row => {
+    if (row.type !== "narration") return row;
+    const { text: _text, tokens: _tokens, ...shape } = row;
+    return shape;
+  }) }], followsText);
+}
+/** The narration rows whose words differ, or null when anything else differs too. */
+export function changedTextRows(before, after) {
+  if (before === after) return [];
+  if (withoutText(before) !== withoutText(after)) return null;
+  return after.activeDraft.blocks.filter((row, i) => row.text !== before.activeDraft.blocks[i].text).map(row => row.id);
+}
+
+// ---- text in the page ------------------------------------------------------------
+
+const proseOf = (document, rowId) => document.querySelector(`[data-prose="${CSS.escape(rowId)}"]`);
+const proseAt = node => (node?.nodeType === 1 ? node : node?.parentElement)?.closest?.("[data-prose]") ?? null;
+
+function textOffset(prose, node, at) {
+  const range = prose.ownerDocument.createRange();
+  range.selectNodeContents(prose);
+  range.setEnd(node, at);
+  return range.toString().length;
+}
+function textPoint(prose, offset) {
+  const walker = prose.ownerDocument.createTreeWalker(prose, 4 /* SHOW_TEXT */);
+  let last = null;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (offset <= node.data.length) return [node, offset];
+    offset -= node.data.length;
+    last = node;
+  }
+  return last ? [last, last.data.length] : [prose, 0];
+}
+/** A caret or a selection inside one row, by saved-text offsets in the direction it was made. */
+function selectionIn(document) {
+  const selection = document.getSelection();
+  if (!selection?.rangeCount) return null;
+  const prose = proseAt(selection.anchorNode);
+  if (!prose || proseAt(selection.focusNode) !== prose) return null;
+  return { rowId: prose.getAttribute("data-prose"), focused: document.activeElement === prose,
+    anchor: textOffset(prose, selection.anchorNode, selection.anchorOffset),
+    focus: textOffset(prose, selection.focusNode, selection.focusOffset) };
+}
+function select(prose, anchor, focus) {
+  const from = textPoint(prose, anchor), to = anchor === focus ? from : textPoint(prose, focus);
+  const selection = prose.ownerDocument.getSelection();
+  if (selection.anchorNode === from[0] && selection.anchorOffset === from[1] &&
+      selection.focusNode === to[0] && selection.focusOffset === to[1]) return;
+  selection.setBaseAndExtent(...from, ...to);
+}
+/** Make a row read `text`, editing its text nodes in place as typing does. */
+export function paintText(prose, text) {
+  const document = prose.ownerDocument;
+  const edit = textEdit(prose.textContent, text);
+  if (!edit) return;
+  const nodes = [];
+  const walker = document.createTreeWalker(prose, 4 /* SHOW_TEXT */);
+  for (let node = walker.nextNode(), start = 0; node; node = walker.nextNode()) {
+    nodes.push([node, start]);
+    start += node.data.length;
+  }
+  const host = nodes.find(([node, start]) => edit.startOffset <= start + node.data.length);
+  for (const [node, start] of nodes) {
+    const from = Math.max(edit.startOffset, start), to = Math.min(edit.endOffset, start + node.data.length);
+    if (from < to) node.deleteData(from - start, to - from);
+  }
+  if (edit.insertedText) {
+    if (host) host[0].insertData(edit.startOffset - host[1], edit.insertedText);
+    else prose.prepend(document.createTextNode(edit.insertedText));
+  }
+  // As in z50-typing: a break at the very end has no line box of its own.
+  if (text.endsWith("\n") && prose.lastChild?.nodeName !== "BR") prose.append(document.createElement("br"));
+}
+
+// ---- the person's place in the page ------------------------------------------------
+
+/** Keep what is being read where it is while content above it changes height. */
+function holdScroll(document) {
+  const scroller = () => document.getElementById("next-page-scroller");
+  const now = scroller();
+  if (!now) return () => {};
+  const { top, bottom } = now.getBoundingClientRect();
+  const seen = [...now.querySelectorAll("[data-z20-block]")]
+    .map(block => ({ id: block.getAttribute("data-z20-block"), box: block.getBoundingClientRect() }))
+    .filter(({ box }) => box.bottom > top && box.top < bottom);
+  const caretRow = proseAt(document.activeElement)?.getAttribute("data-prose");
+  seen.sort((a, b) => (b.id === caretRow) - (a.id === caretRow));
+  return () => {
+    const next = scroller();
+    if (!next) return;
+    for (const { id, box } of seen) {
+      const block = next.querySelector(`[data-z20-block="${CSS.escape(id)}"]`);
+      if (!block) continue;
+      const moved = block.getBoundingClientRect().top - box.top;
+      if (Math.abs(moved) >= 1) next.scrollTop += moved;
+      return;
+    }
+  };
+}
+/** The same control after a redraw: its place among the controls of the same row or panel. */
+function holdControl(document) {
+  const active = document.activeElement;
+  if (!active || active === document.body || proseAt(active)) return null;
+  const control = "button, a, input, select, textarea, [tabindex]";
+  const block = active.closest("[data-z20-block]");
+  const owner = block ? `[data-z20-block="${CSS.escape(block.getAttribute("data-z20-block"))}"]`
+    : active.closest("[id]") ? "#" + CSS.escape(active.closest("[id]").id) : null;
+  const at = owner ? [...document.querySelector(owner).querySelectorAll(control)].indexOf(active) : -1;
+  const own = active.id && !block ? "#" + CSS.escape(active.id) : null;
+  return () => {
+    if (active.isConnected) return active;
+    const next = own ? document.querySelector(own) : at < 0 ? null
+      : document.querySelector(owner)?.querySelectorAll(control)[at];
+    next?.focus({ preventScroll: true });
+    return next;
+  };
+}
+
+/**
+ * Connect a signed-in session to its shared script. `mounted()` is the saved
+ * project the regions were last drawn from; `opening()` is true while the page
+ * replaces its regions for another reason.
+ */
+export async function openLiveScript({ document, frame, edits, access, project, headers, get, params,
+  mounted, opening = () => false, createWriter, request = fetch }) {
+  const { openLiveAuthoring } = await import("/live-authoring.js");
+  const view = document.defaultView;
+  const lifetime = new AbortController(), { signal } = lifetime;
+  let binding, writer, ended = false, lease = null;
+  let head = { revision: project.head.revision, digest: project.head.digest };
+  let applying = false, connected = false;
+  // What the page shows, which can be ahead of the document it was drawn from.
+  let shown = project.head.document, drawnFrom = shown, drawing = false;
+  // `behind`: someone else's change still needs a redraw. `drawnWritable`: a page
+  // drawn before the shared script arrived has no editable rows yet.
+  let behind = false, restoring = false, drawnWritable = false;
+  let pointer = false, composing = false, timer, quietSince = 0, waitingSince = 0;
+  const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Map();
+  let lastCommit = null;
+
+  // ---- connection ------------------------------------------------------------
+
+  async function connect() {
+    binding = await openLiveAuthoring(access, 0, { signal, onAccessEnded: terminal => { void accessChanged(terminal); } });
+    binding.subscribe(changed);
+  }
+  async function accessChanged(terminal) {
+    const previous = binding, unsentEdits = previous.readState().hasUnsyncedChanges;
+    const fresh = terminal || unsentEdits ? null :
+      await readScriptPresenceAccess(access.projectId, access.actorId, request, signal).catch(() => null);
+    if (signal.aborted || previous !== binding) return;
+    if (!fresh || editors.has(fresh.role) !== editors.has(access.role)) {
+      // Keep what is on screen, unsent words included, but accept nothing more.
+      ended = true;
+      writer?.refresh();
+      return;
+    }
+    access = { ...access, ...fresh };
+    headers = { ...headers, "X-VERA-CSRF": fresh.csrfToken };
+    lease = null;
+    releaseFollows();
+    previous.close();
+    await connect();
+    changed();
+  }
+
+  // A command is prepared by the host under this person's own write session.
+  async function openLease() {
+    const response = await request(`/authoring/projects/${access.projectId}/write-session`, { method: "POST",
+      credentials: "same-origin", cache: "no-store", redirect: "error", body: "{}",
+      headers: { ...headers, "Content-Type": "application/json" }, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
+    if (!response.ok) throw new Error("Edit could not be applied.");
+    return (await response.json()).writeSessionId;
+  }
+  async function send(path, options) {
+    const attempt = async () => {
+      lease ??= openLease();
+      const own = lease;
+      try {
+        return await request(path, { ...options, headers: { ...options.headers, "X-VERA-CSRF": headers["X-VERA-CSRF"],
+          "X-VERA-Write-Session": await own } });
+      } catch (error) { if (lease === own) lease = null; throw error; }
+    };
+    const response = await attempt();
+    // Preparing a command changes nothing, so an ended write session may be renewed once.
+    if (response.status !== 403 || path !== "/authoring/command") return response;
+    lease = null;
+    return attempt();
+  }
+
+  // ---- the writer's side ---------------------------------------------------------
+
+  const ready = () => !!binding?.readState().ready;
+  const writable = () => ready() && !ended && !binding.readState().held && editors.has(access.role);
+  function state() {
+    const live = binding.readState();
+    const status = { ...head, writable: writable(), save: "saved", message: "" };
+    if (live.keptOfflineRestoreDraft) status.message = keptDraft;
+    if (ended || live.held) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
+    if (live.failure !== undefined || live.hasUnsyncedChanges && ["offline", "sync failed"].includes(live.state))
+      return { ...status, save: "failed", message: unsent };
+    if (live.status?.materialization === "unstorable") return { ...status, save: "failed", message: unstorable };
+    if (live.hasUnsyncedChanges) status.save = "saving";
+    return status;
+  }
+  const until = (done, ms) => new Promise(resolve => {
+    let stop = () => {};
+    const finish = value => { stop(); view.clearTimeout(limit); signal.removeEventListener("abort", aborted); resolve(value); };
+    const aborted = () => finish(false);
+    const limit = view.setTimeout(() => finish(false), ms);
+    signal.addEventListener("abort", aborted, { once: true });
+    const check = () => { if (done()) finish(true); };
+    stop = binding.subscribe(check);
+    check();
+  });
+  const rowOf = (doc, id) => doc?.activeDraft.blocks.find(row => row.id === id);
+
+  // Follow the exact words of a row from what it reads now.
+  function follow(rowId, basis) {
+    const watch = basis === undefined ? null : binding.watchRowText(rowId, basis);
+    if (watch) follows.set(rowId, watch);
+    return watch;
+  }
+  function releaseFollows(rowId) {
+    for (const [id, watch] of follows) if (rowId === undefined || id === rowId) { watch.close(); follows.delete(id); }
+  }
+  // The rows holding the caret or selection, whenever the page and script agree on them.
+  function followPlace() {
+    const place = selectionIn(document);
+    for (const id of follows.keys()) if (id !== place?.rowId) releaseFollows(id);
+    if (!place || !ready()) return;
+    const text = rowOf(binding.readDocument(), place.rowId)?.text;
+    const watch = follows.get(place.rowId);
+    if (watch && watch.basis === text && !watch.changed) return;
+    if (proseOf(document, place.rowId)?.textContent !== text) return;
+    releaseFollows(place.rowId);
+    follow(place.rowId, text);
+  }
+
+  function labelled(direction) {
+    return binding ? binding.history(direction).map(({ label }) => ({ label })) : [];
+  }
+  const port = {
+    document: () => binding.readDocument(),
+    state,
+    labels: labelled,
+    last() { const action = binding.history("undo").at(-1); return action && entries.get(action); },
+    unchangedSinceLast: () => lastCommit !== null && binding.readDocument() === lastCommit,
+    applyRow: (document, command) => binding.editRow(document, document.rowEditRevision ?? 0, command),
+    rebase(rowId, before, edit) {
+      const watch = follows.get(rowId);
+      const range = watch?.basis === before ? watch.map(edit.startOffset, edit.endOffset, true) : null;
+      return range && { ...edit, startOffset: range.start, endOffset: range.end };
+    },
+    /** Map a chosen caret or range to the same words when its command finally runs. */
+    follow(rowId) {
+      const watch = binding.watchRowText(rowId, rowOf(binding.readDocument(), rowId)?.text);
+      const words = chosen => {
+        if (!watch?.changed || chosen.kind === "join") return chosen;
+        const range = chosen.kind === "split" ? watch.map(chosen.offset, chosen.offset, false)
+          : watch.map(chosen.startOffset, chosen.endOffset, true);
+        return range && (chosen.kind === "split" ? { ...chosen, offset: range.start }
+          : { ...chosen, startOffset: range.start, endOffset: range.end });
+      };
+      words.close = () => watch?.close();
+      return words;
+    },
+    commit(basis, next, entry, typing = {}) {
+      const previous = binding.history("undo").at(-1);
+      applying = true;
+      try {
+        if (!binding.change(basis, next, { label: entry.label, draftEdit: typing.draftEdit,
+          continueUndo: typing.continueUndo, groupTyping: typing.groupTyping })) return false;
+      } finally { applying = false; }
+      lastCommit = binding.readDocument();
+      const action = binding.history("undo").at(-1);
+      if (action && action !== previous) {
+        const had = new Set(basis.activeDraft.blocks.map(row => row.id));
+        entries.set(action, { focus: entry.focus, reverseFocus: entry.reverseFocus, split: entry.split,
+          created: next.activeDraft.blocks.filter(row => !had.has(row.id)).map(row => row.id) });
+      }
+      const rowId = typing.rowId;
+      if (rowId !== undefined) {
+        typedRows.set(rowId, rowOf(lastCommit, rowId)?.text ?? "");
+        if (typing.shown) { shown = lastCommit; followPlace(); }
+        else paint({ rowId, offset: typing.caret });
+      }
+      return true;
+    },
+    /** This person's own last steps. Yjs keeps everyone else's words out of them. */
+    step(direction, steps = 1) {
+      const undoing = direction === "undo", name = undoing ? "Undo" : "Redo";
+      const first = binding.history(direction).at(-1);
+      if (!first || !writable()) return { ok: false };
+      const count = undoing ? steps : batches.get(first) ?? 1;
+      const start = binding.readDocument();
+      let focus = null, done = 0, message;
+      while (done < count) {
+        const action = binding.history(direction).at(-1);
+        if (!action) break;
+        const entry = entries.get(action), before = binding.readDocument();
+        // Undoing "Add row" or a split removes the row. Someone else's words in it are not ours to remove.
+        const theirs = undoing && entry?.created.some(id => binding.rowHasPeerContent(id));
+        applying = true;
+        try {
+          if (theirs || !binding[direction]()) {
+            message = `${name} ${action.label} could not be applied because the affected edit changed.`;
+            break;
+          }
+        } finally { applying = false; }
+        done++;
+        const after = binding.readDocument();
+        focus = (undoing ? entry?.focus : entry?.reverseFocus ?? entry?.focus) ?? null;
+        if (focus?.rowId !== undefined) {
+          const row = rowOf(after, focus.rowId);
+          const edit = row && textEdit(rowOf(before, focus.rowId)?.text ?? row.text ?? "", row.text ?? "");
+          focus = row ? { rowId: row.id, offset: edit ? edit.startOffset + edit.insertedText.length
+            : Math.min(focus.offset ?? 0, row.text?.length ?? 0) } : null;
+        }
+      }
+      if (undoing && done > 1) batches.set(binding.history("redo").at(-1), done);
+      lastCommit = null;
+      return { ok: done > 0 && message === undefined, partial: done > 0 && message !== undefined, message,
+        document: start && binding.readDocument(), focus };
+    },
+    async acknowledged() {
+      const settledState = () => { const live = binding.readState(); return !live.hasUnsyncedChanges || live.failure !== undefined; };
+      return await until(settledState, acknowledgeMs) && state().save !== "failed";
+    },
+    retry: () => binding.retry(),
+    close,
+  };
+
+  // ---- comments drawn on the script -----------------------------------------------
+
+  // Comment evidence counts only for the exact saved revision it was read at, so a
+  // newer revision and its comments are taken together.
+  let comments = null, taking = null;
+  const commentsPath = `/authoring/projects/${access.projectId}/comments`;
+  const reading = async (path, options) => {
+    const response = await get(path, options);
+    if (path === commentsPath) comments = response.ok ? await response.clone().json().catch(() => null) : null;
+    return response;
+  };
+  function takeSavedHead() {
+    const { status } = binding.readState();
+    if (taking || !connected || status?.materialization !== "current" || typeof status.documentDigest !== "string" ||
+        status.documentRevision === head.revision && status.documentDigest === head.digest) return;
+    taking = (async () => {
+      await reading(commentsPath).catch(() => null);
+      head = { revision: status.documentRevision, digest: status.documentDigest };
+    })().finally(() => {
+      taking = null;
+      if (signal.aborted) return;
+      writer?.refresh();
+      changed();
+    });
+  }
+  const commentRegions = [narrationNotes, footageNotes, commentsPanel, discussionPanel];
+  /** Fill a project about to be drawn with the comments read at its revision. */
+  async function withComments(next) {
+    const ctx = { savedProject: next, params }, scope = new Map();
+    const kept = async () => ({ ok: comments !== null, json: async () => comments });
+    for (const region of commentRegions) await region.read(ctx, kept, scope);
+    return next;
+  }
+  async function refreshComments() {
+    await reading(commentsPath).catch(() => null);
+  }
+
+  // ---- showing a collaborator's change ------------------------------------------------
+
+  /** Put the words on screen now, in place, with this person's caret on the same words. */
+  function paint(ownCaret) {
+    const next = binding.readDocument();
+    if (!next || composing || drawing || edits.redrawing && !restoring) return;
+    const drawn = mounted()?.head.document;
+    if (drawn && drawn !== drawnFrom) { drawnFrom = drawn; shown = drawn; }
+    const rows = changedTextRows(shown, next);
+    // Rows whose words changed can be painted even when the rest needs a redraw.
+    const known = new Set(shown.activeDraft.blocks.map(row => row.id));
+    const ids = rows ?? next.activeDraft.blocks.filter(row => row.type === "narration" && known.has(row.id) &&
+      rowOf(shown, row.id).type === "narration" && rowOf(shown, row.id).text !== row.text).map(row => row.id);
+    if (ownCaret && !ids.includes(ownCaret.rowId)) ids.push(ownCaret.rowId);
+    const place = selectionIn(document);
+    let restoreScroll;
+    for (const id of ids) {
+      const prose = proseOf(document, id), text = rowOf(next, id).text ?? "";
+      if (!prose || prose.textContent === text) continue;
+      restoreScroll ??= holdScroll(document);
+      const mine = place?.rowId === id ? place : null;
+      const watch = follows.get(id);
+      const at = !mine ? null : ownCaret?.rowId === id ? { start: ownCaret.offset, end: ownCaret.offset }
+        : watch?.basis === prose.textContent ? watch.map(Math.min(mine.anchor, mine.focus), Math.max(mine.anchor, mine.focus), false) : null;
+      paintText(prose, text);
+      edits.paintedText(id, text);
+      if (at) select(prose, ...(mine.anchor <= mine.focus ? [at.start, at.end] : [at.end, at.start]));
+    }
+    restoreScroll?.();
+    if (rows) shown = next;
+    followPlace();
+  }
+
+  // Never redraw under a gesture, an open menu or dialog, or a field being filled in.
+  function inTheMiddle() {
+    if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage ||
+        frame.dataset.state !== "ready" || overlayOpen(document)) return true;
+    const active = document.activeElement;
+    if (active?.matches?.("input, textarea, select") && frame.contains(active)) return true;
+    if (document.querySelector("[data-z58-discussion], [data-cmt-selbar], [data-z54-dragging]")) return true;
+    return [...frame.querySelectorAll('[role="dialog"], [role="menu"], dialog[open]')]
+      .some(node => !node.closest("#next-z10-header") && node.getClientRects().length > 0);
+  }
+  // A row someone else removed while words were being typed into it here.
+  function keepRemovedWords() {
+    const active = proseAt(document.activeElement), id = active?.getAttribute("data-prose");
+    if (id === undefined || !typedRows.has(id)) return;
+    const next = binding.readDocument(), words = active.textContent;
+    const elsewhere = [...next.activeDraft.blocks, ...(next.stash ?? []).flatMap(bundle => bundle.rows)]
+      .some(row => (row.text ?? "").includes(words));
+    if (!elsewhere) edits.retain(words);
+  }
+  async function redraw() {
+    drawing = true;
+    const place = selectionIn(document), holdPlace = place && follows.get(place.rowId);
+    const basis = place && proseOf(document, place.rowId)?.textContent;
+    // Followed separately: painting moves on from the current one.
+    const watch = holdPlace?.basis === basis && !holdPlace.changed ? binding.watchRowText(place.rowId, basis) : null;
+    const control = holdControl(document), restoreScroll = holdScroll(document);
+    if (place?.focused) keepRemovedWords();
+    try {
+      await edits.refresh(() => {
+        drawing = false;
+        restoring = true;
+        try { paint(); } finally { restoring = false; }
+        const row = place && rowOf(binding.readDocument(), place.rowId);
+        const prose = row && proseOf(document, row.id);
+        if (!prose) {
+          if (!control && proseAt(document.activeElement) === null && document.activeElement !== document.body &&
+              !document.activeElement?.closest?.("textarea")) document.activeElement.blur?.();
+          control?.();
+          return null;
+        }
+        const low = Math.min(place.anchor, place.focus), high = Math.max(place.anchor, place.focus);
+        const at = watch?.map(low, high, false) ?? { start: Math.min(low, row.text.length), end: Math.min(high, row.text.length) };
+        if (place.focused && prose.isContentEditable) prose.focus({ preventScroll: true });
+        select(prose, ...(place.anchor <= place.focus ? [at.start, at.end] : [at.end, at.start]));
+        return place.focused && prose.isContentEditable ? { prose, rowId: row.id, offset: at.end } : null;
+      });
+    } finally {
+      drawing = false;
+      watch?.close();
+    }
+    if (signal.aborted) return;
+    drawnWritable = writable();
+    restoreScroll();
+    paint();
+  }
+  const upToDate = () => mounted()?.head.document === binding.readDocument() && drawnWritable === writable();
+  function later(ms) {
+    view.clearTimeout(timer);
+    timer = view.setTimeout(() => { void settle(); }, ms);
+  }
+  async function settle() {
+    if (signal.aborted || !connected || !ready() || !behind) return;
+    if (!mounted() || writer.busy() || inTheMiddle()) { later(retryMs); return; }
+    paint();
+    if (upToDate()) { behind = false; waitingSince = 0; return; }
+    const now = view.performance.now();
+    const wordsOnly = drawnWritable === writable() && changedTextRows(shown, binding.readDocument()) !== null;
+    waitingSince ||= now;
+    if (wordsOnly) {
+      // The words are already on screen. Someone writing or selecting here is left alone;
+      // leaving the script's text redraws, as after their own typing.
+      const place = selectionIn(document);
+      if (place?.focused || place && place.anchor !== place.focus) return;
+      const quiet = now - quietSince;
+      if (quiet < quietMs && now - waitingSince < longestQuietMs) { later(quietMs - quiet); return; }
+    }
+    waitingSince = 0;
+    await redraw();
+    if (signal.aborted) return;
+    behind = !upToDate();
+    if (behind) later(retryMs);
+  }
+  function changed() {
+    if (signal.aborted || applying) return;
+    if (!connected) return;
+    writer?.refresh();
+    if (!ready()) return;
+    takeSavedHead();
+    if (binding.readDocument() === shown && drawnWritable === writable()) return;
+    behind = true;
+    quietSince = view.performance.now();
+    paint();
+    later(0);
+  }
+
+  // ---- lifetime ------------------------------------------------------------------------
+
+  function close() {
+    if (signal.aborted) return;
+    view.clearTimeout(timer);
+    unsubscribe();
+    releaseFollows();
+    lifetime.abort();
+    binding?.close();
+  }
+  const listen = (target, type, listener) => target.addEventListener(type, listener, { signal, capture: true });
+  listen(document, "pointerdown", () => { pointer = true; });
+  for (const type of ["pointerup", "pointercancel", "dragend"]) listen(document, type, () => { pointer = false; });
+  listen(view, "blur", () => { pointer = false; });
+  listen(document, "compositionstart", () => { followPlace(); composing = true; });
+  listen(document, "compositionend", () => { composing = false; if (connected) later(0); });
+  listen(document, "selectionchange", () => {
+    if (composing || drawing || !connected) return;
+    followPlace();
+    if (behind) later(retryMs);
+  });
+  listen(document, "focusout", event => {
+    const id = proseAt(event.target)?.getAttribute("data-prose");
+    if (id && !drawing) typedRows.delete(id);
+    if (behind) later(retryMs);
+  });
+  // A redraw for this person's own command can finish after someone else's change arrived.
+  const unsubscribe = edits.subscribe(() => { if (behind && !edits.redrawing) later(0); });
+  frame.addEventListener("vera-comments-changed", () => { void refreshComments(); }, { signal });
+
+  await connect();
+  writer = createWriter({ live: port, request: send });
+  await until(() => ready() && binding.readState().status, firstHeadMs);
+  connected = true;
+  // The page has not been drawn yet: draw it from the shared script, at its saved revision.
+  const first = binding.readState();
+  if (first.ready) {
+    shown = drawnFrom = binding.readDocument();
+    if (first.status?.materialization === "current" && typeof first.status.documentDigest === "string")
+      head = { revision: first.status.documentRevision, digest: first.status.documentDigest };
+    project.head = { ...project.head, document: shown, ...head };
+  }
+  drawnWritable = writable();
+  return {
+    writer, reading, withComments,
+    /** The page as saved, drawn and with its comments: what a new comment is captured against. */
+    async current() {
+      const exact = () => {
+        const { status, acknowledged } = binding.readState();
+        return acknowledged && status?.materialization === "current" && !taking &&
+          status.documentRevision === head.revision && status.documentDigest === head.digest;
+      };
+      if (!ready() || !await until(exact, savedHeadMs)) throw new Error("The script is not saved yet.");
+      const drawn = mounted();
+      if (drawn.head.revision === head.revision && drawn.head.document === binding.readDocument()) return;
+      if (document.querySelector("[data-z58-discussion]")) throw new Error("Finish the open discussion first.");
+      await redraw();
+    },
+  };
+}

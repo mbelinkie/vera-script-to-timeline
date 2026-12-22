@@ -182,7 +182,7 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
   }
   entry.receipt = receipt;
   entry.saveStatus?.dispose();
-  const saveStatus = receipt.headerContext?.mode === "local" &&
+  const saveStatus = (receipt.headerContext?.mode === "local" || edits?.live) &&
     (model.role === "producer" || model.role === "editor") && edits
     ? createSaveStatus(edits, model.saveStatus) : undefined;
   entry.saveStatus = saveStatus;
