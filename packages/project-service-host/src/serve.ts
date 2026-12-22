@@ -22,6 +22,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, 
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
@@ -70,6 +71,8 @@ export interface QaHostInfrastructure {
   researchCatalog?: AuthoringResearchCatalog;
   /** Independent per-principal Research read boundary, not the host catalog bearer. */
   researchChoiceReadPort?: ResearchAuthorizedReadPort;
+  /** Each person's own Research credential; used only when no port is supplied. */
+  researchReaders?: ResearchReaders;
   /** Exact capture and per-principal Research verification; absent fails closed. */
   pageAuthoringPort?: PageAuthoringPort;
   pageAuthoring?: PageAuthoringInfrastructure;
@@ -222,8 +225,10 @@ export async function startQaServer(
     });
     const live = hub = new CollaborationHub(collaboration);
     await collaboration.recover();
-    const researchChoices = infrastructure.researchChoiceReadPort
-      ? new ResearchChoiceReadService(documents, infrastructure.researchChoiceReadPort) : undefined;
+    const researchChoicePort = infrastructure.researchChoiceReadPort ??
+      (infrastructure.researchReaders && createResearchReaderPort(infrastructure.researchReaders, pool));
+    const researchChoices = researchChoicePort
+      ? new ResearchChoiceReadService(documents, researchChoicePort) : undefined;
     const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(researchChoices && { researchChoices }),
@@ -327,7 +332,15 @@ export async function serveQaFromEnvironment(
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     });
     if (dirty.trim() !== "") throw new QaStartupRefusal();
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports, ...(countdownRoot !== undefined ? { countdownRoot } : {}) });
+    // Without this file Compare, Keep and Update stay unavailable. A shared
+    // bearer such as VERA_RESEARCH_BEARER is never used for them instead.
+    const readersFile = env.VERA_RESEARCH_READERS_FILE;
+    const researchReaders: ResearchReaders | undefined = readersFile === undefined ? undefined : {
+      readers: await loadResearchReaders(readersFile, protectedCheckoutRoots()),
+      ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }),
+    };
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports,
+      ...(countdownRoot !== undefined ? { countdownRoot } : {}), ...(researchReaders ? { researchReaders } : {}) });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
     const config = parseQaConfig({
@@ -381,6 +394,7 @@ export async function serveQaFromEnvironment(
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),
+      ...(researchReaders ? { researchReaders } : {}),
       ...(researchMedia ? { researchMedia } : {}),
     });
   } catch {
