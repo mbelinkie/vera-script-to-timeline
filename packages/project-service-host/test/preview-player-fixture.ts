@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdir, open, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { access, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -39,7 +40,7 @@ export function generateScript(seconds: number): GeneratedScript {
         packageVideoTimeBase: { numerator: RATE.denominator, denominator: RATE.numerator }, sourceAudioStreamMappings: [], descriptorHash: none, probeHash: none },
       occurrenceSourceInFrame: inFrame, selectedSourceRange: { startFrame: inFrame, endFrame: CLIP_FRAMES }, preparedMediaRequirementKey: null } as unknown as typeof descriptors[number]);
   };
-  const clip = (inFrame: number, audioPolicy: "mute" | "quiet" | "full" = "mute"): NarratedVisualPayloadV2 => {
+  const clip = (inFrame: number, audioPolicy: "mute" | "quiet" = "mute"): NarratedVisualPayloadV2 => {
     const file = { id: id(), number: clips.length, sound: audioPolicy !== "mute" };
     clips.push(file);
     const payloadId = id();
@@ -59,7 +60,7 @@ export function generateScript(seconds: number): GeneratedScript {
   for (let index = 0, planned = 0; planned < seconds; index += 1) {
     const key = `row-${String(index).padStart(4, "0")}`, shape = index % 8;
     if (shape === 4) {
-      const { payloadId, source } = clip(48, "full");
+      const { payloadId, source } = clip(48, "quiet");
       blocks.push({ type: "visual_only", id: id(), orderKey: key, version: 1, payload: { kind: "visual", payloadId, pictureKind: "clip", source, audioPolicy: "full", framingPolicy: "contain" },
         visualOnlyTiming: { kind: "visual_only", selectedSourceRange: { startFrame: 48, durationFrames: 144 } } } satisfies VisualOnlyBlockV2);
       planned += 6;
@@ -186,9 +187,8 @@ export async function servePreview(script: GeneratedScript, directory: string): 
       const from = range ? Number(range[1]) : 0, to = range?.[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
       const headers = { "Content-Type": mime[path.extname(file)]!, "Accept-Ranges": "bytes", "Content-Length": Math.max(0, to - from + 1), "Cache-Control": "no-store",
         ...(range ? { "Content-Range": `bytes ${from}-${to}/${size}` } : {}) };
-      const handle = await open(file);
       response.writeHead(range ? 206 : 200, headers);
-      const stream = handle.createReadStream({ start: from, end: to });
+      const stream = createReadStream(file, { start: from, end: to });
       stream.on("error", () => response.destroy());
       response.on("close", () => stream.destroy());
       stream.pipe(response);

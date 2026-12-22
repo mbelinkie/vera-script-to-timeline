@@ -38,7 +38,7 @@ let zero = null, anchors = [];
 let lastPicture = null, lastFrameAt = null, lastAnimation = null, wrongSince = null, nextCut = null;
 
 tap.port.onmessage = ({ data }) => {
-  if (data.type === "peak") { result.peak = Math.max(result.peak, data.peak); return; }
+  if (data.type === "peak") { result.peak = Math.max(result.peak, data.peak); loudest = Math.max(loudest, data.peak); return; }
   log.sound.push(data);
   if (log.sound.length > 5000) log.sound.shift();
   if (data.type !== "word" || !measuring) return;
@@ -117,7 +117,17 @@ async function timedStart(rowId, file) {
   throw new Error(`Did not start: ${JSON.stringify(player.state())}`);
 }
 
+/** The frame and clip numbers painted into the generated pictures, read from the pixels on screen. */
+const canvas = Object.assign(document.createElement("canvas"), { width: 960, height: 540 }), pixels = canvas.getContext("2d", { willReadFrequently: true });
+function barcode() {
+  pixels.drawImage(visible(), 0, 0, 960, 540);
+  const read = (y, bits) => Array.from({ length: bits }, (_, bit) => pixels.getImageData(bit * 40 + 20, y + 20, 1, 1).data[1] > 127 ? 2 ** bit : 0).reduce((sum, value) => sum + value);
+  return { frame: read(0, 9), clip: read(500, 8) };
+}
+
+let loudest = 0;
 window.preview = {
+  barcode, peak: () => loudest,
   player, plan, expected, log, context, media, createPreviewPlayer,
   visibleName: () => nameOf(visible()),
   heardAt,
@@ -126,5 +136,6 @@ window.preview = {
   peek: () => ({ state: player.state(), frames: result.frames, words: result.words }),
   timedStart,
 };
-document.querySelector("#play").addEventListener("click", () => { window.preview.pressed = window.preview.onPress?.(); });
+document.querySelector("#play").addEventListener("click", () => { window.preview.pressed = (window.preview.onPress ?? (() => player.play()))(); });
+if (new URL(location).searchParams.has("autoplay")) void player.play().then(result => { console.log(`autoplay: ${result} ${player.state().status}`); });
 document.body.dataset.ready = "true";
