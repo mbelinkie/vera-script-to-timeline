@@ -13,6 +13,7 @@ Both inputs are mono float arrays at the same sample rate.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -30,8 +31,29 @@ MAX_SPREAD_S = 0.015  # under half a frame at 30 fps
 MIN_OVERLAP_S = 10.0
 
 
+RefusalReason = Literal[
+    "other", "too-short", "silent", "no-clear-match", "short-overlap", "weak", "drift"
+]
+
+
 class SyncRefused(Exception):
-    """The separate audio could not be confidently lined up with the video."""
+    """The separate audio could not be confidently lined up with the video.
+
+    `offset_s` is the closest guess, when there was one. It is only a place for
+    a person to start from, never an answer.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        reason: RefusalReason = "other",
+        offset_s: float | None = None,
+        peak_ratio: float = 0.0,
+    ) -> None:
+        super().__init__(message)
+        self.reason: RefusalReason = reason
+        self.offset_s = offset_s
+        self.peak_ratio = peak_ratio
 
 
 @dataclass(frozen=True)
@@ -75,12 +97,13 @@ def _decimate(x: Samples, factor: int) -> NDArray[np.float64]:
 def find_offset(camera: Samples, separate: Samples, rate: int) -> SyncResult:
     if rate < COARSE_RATE_HZ or min(len(camera), len(separate)) < MIN_OVERLAP_S * rate:
         raise SyncRefused(
-            f"Both recordings must be at least {MIN_OVERLAP_S:.0f} seconds long."
+            f"Both recordings must be at least {MIN_OVERLAP_S:.0f} seconds long.",
+            "too-short",
         )
     factor = max(1, rate // COARSE_RATE_HZ)
     cam, sep = _decimate(camera, factor), _decimate(separate, factor)
     if not cam.any() or not sep.any():
-        raise SyncRefused("One of the recordings is silent.")
+        raise SyncRefused("One of the recordings is silent.", "silent")
     # A microphone wired the other way round gives a mirror-image waveform,
     # so the match is judged on its size and its sign is carried along.
     signed = _correlate(sep, cam)
@@ -97,7 +120,10 @@ def find_offset(camera: Samples, separate: Samples, rate: int) -> SyncResult:
         raise SyncRefused(
             "The separate audio does not clearly match the camera sound "
             f"(best match is only {ratio:.1f} times the next best; "
-            f"{MIN_PEAK_RATIO:.0f} times is required)."
+            f"{MIN_PEAK_RATIO:.0f} times is required).",
+            "no-clear-match",
+            coarse / rate,
+            ratio,
         )
 
     # Fine pass: independent windows across the part both recordings cover.
@@ -107,7 +133,10 @@ def find_offset(camera: Samples, separate: Samples, rate: int) -> SyncResult:
     if last - first < MIN_OVERLAP_S * rate:
         raise SyncRefused(
             "The two recordings overlap for less than "
-            f"{MIN_OVERLAP_S:.0f} seconds at the best match."
+            f"{MIN_OVERLAP_S:.0f} seconds at the best match.",
+            "short-overlap",
+            coarse / rate,
+            ratio,
         )
     length = min(round(WINDOW_S * rate), (last - first) // WINDOWS)  # no overlap
     windows: list[SyncWindow] = []
@@ -131,7 +160,10 @@ def find_offset(camera: Samples, separate: Samples, rate: int) -> SyncResult:
     if len(windows) < MIN_WINDOWS:
         raise SyncRefused(
             f"Only {len(windows)} of {WINDOWS} check points matched; "
-            f"{MIN_WINDOWS} are required."
+            f"{MIN_WINDOWS} are required.",
+            "weak",
+            coarse / rate,
+            ratio,
         )
     offsets = [w.offset_s for w in windows]
     offset = float(np.median(offsets))
@@ -139,6 +171,9 @@ def find_offset(camera: Samples, separate: Samples, rate: int) -> SyncResult:
     if spread > MAX_SPREAD_S:
         raise SyncRefused(
             "The two recordings do not stay lined up: the offset changes by "
-            f"{spread * 1000:.0f} ms across the recording."
+            f"{spread * 1000:.0f} ms across the recording.",
+            "drift",
+            offset,
+            ratio,
         )
     return SyncResult(offset, spread, ratio, tuple(windows))
