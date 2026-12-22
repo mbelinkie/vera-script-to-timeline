@@ -1,12 +1,27 @@
-import { row2Selected } from "./z11-row2-data.js";
-import { discussionTemplates, renderDiscussion } from "./z58-discussion.js";
-import { discussionView } from "./z58-discussion-model.js";
-import { postReply, readDiscussions } from "./z58-discussion-state.js";
+import { sameCommentAnchor } from "../comments-composer.js";
+import { matchingCommentView } from "./z22-data.js";
+import { commentTargets } from "./z45-comments-model.js";
+import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
+import { discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
+import { discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus } from "./z58-discussion-model.js";
+import { postReply, postStatus, postCreate, readDiscussions } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
 // r36's discussion view, with a real reply. It shares Z45's side panel.
-const showing = ctx => row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state")) === "comments";
+const showing = ctx => row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "comments";
 const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve"];
+
+export function canFocusReopen(status) {
+  return !!status && !status.disabled && status.getAttribute("aria-disabled") !== "true" &&
+    !status.hasAttribute("data-z58-unwired");
+}
+
+// Earlier regions can remove the focused discussion during a resize; an
+// unrelated, still-connected active element must never lose focus to Z58.
+export function restoredDiscussionFocus(active, body, node, place) {
+  const lost = !active || active === body || !active.isConnected || node?.contains(active);
+  return lost && place ? place : null;
+}
 
 export default {
   id: "z58-discussion",
@@ -29,7 +44,14 @@ function mountDiscussion(ctx) {
   const saved = ctx.savedProject;
   const drafts = new Map();
   const failedReplies = new Map();
-  let openId = null, node = null, place = null, sending = false;
+  let openId = null, node = null, place = null, sending = false, alive = true;
+  let statusRetry = null, statusNotice = "", refreshRequired = false;
+  let createCapture = null, createRetry = null, createNotice = "", createStale = false;
+  const newId = "new";
+  ctx.defer(() => { alive = false; });
+  const statusAvailable = () => saved.commentAccount?.canStatus === true;
+  const statusBlocked = () => sending || !!createRetry || refreshRequired || !!saved.commentDiscussions.confirmed?.length ||
+    (!!statusRetry && statusRetry.operation.threadId !== openId);
   const panel = () => ctx.requireSlot("sidePanel");
   const list = () => panel().querySelector(':scope > [data-df-lift="z45-comments-list"]');
   const control = target => CONTROLS.find(name => target?.closest?.(`[${name}]`)?.closest("[data-z58-discussion]") === node && node);
@@ -43,12 +65,16 @@ function mountDiscussion(ctx) {
   };
   const render = () => {
     clear();
-    const view = openId && discussionView(saved.commentDiscussions.view, saved.head, openId);
-    if (!view) { openId = null; return; }
+    const view = openId === newId && createCapture ? newDiscussionView(createCapture, saved.head) : openId && discussionView(saved.commentDiscussions.view, saved.head, openId);
+    if (!view) { openId = null; place = null; return; }
     const confirmed = saved.commentDiscussions.confirmed?.filter(reply => reply.threadId === openId) ?? [];
     for (const reply of confirmed) view.entries.push({ system: false, body: reply.body });
     const draft = drafts.get(openId);
-    node = renderDiscussion(document, ctx.viewport(), view, draft?.text ?? "");
+    node = renderDiscussion(document, ctx.viewport(), view, draft?.text ?? "", {
+      status: statusAvailable(), statusBlocked: statusBlocked(),
+      postBlocked: sending || refreshRequired || !!statusRetry || (openId === newId ? createStale : !!createRetry),
+      lockDraft: openId === newId && (sending || !!createRetry || refreshRequired),
+    });
     const notify = text => {
       const alert = document.createElement("div");
       alert.setAttribute("role", "alert");
@@ -56,7 +82,9 @@ function mountDiscussion(ctx) {
       node.querySelector("[data-cmt-composer]").before(alert);
       return alert;
     };
-    if (confirmed.length) notify("Reply saved. Couldn’t refresh the discussion. Reload to see the latest comments.");
+    if (statusNotice) notify(statusNotice);
+    if (openId === newId && createNotice) notify(createNotice);
+    if (saved.commentDiscussions.confirmed?.length) notify("Reply saved. Couldn’t refresh the discussion. Reload to see the latest comments.");
     const failed = failedReplies.get(openId);
     if (failed) {
       // Keep an intervening edit in the composer and the failed text available to copy.
@@ -67,29 +95,110 @@ function mountDiscussion(ctx) {
     // The discussion takes the list's place under the title row (r36 `cmVDisc`).
     list()?.setAttribute("data-z58-hidden", "");
     panel().querySelector(':scope > [data-df-lift="z45-comments-header"]').after(node);
+    // Never paint an asynchronously loaded frame into a different discussion.
+    const drawn = node;
+    const body = saved.pictures && discussionPictureRequest(view, saved.head);
+    if (body) void saved.pictures.load("/authoring/research-media", body).then(url => {
+      if (node === drawn && drawn.isConnected) paintDiscussionPicture(document, drawn, url);
+    });
+    return view;
   };
-  // r36 cmOpenD: the composer takes focus. cmClose: back on the thread's row in the list.
-  const open = id => { openId = id; render(); focus("data-cmt-composer"); place = "data-cmt-composer"; };
+  // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
+  // Ordinary redraws instead retain the active control and caret.
+  const open = id => {
+    openId = id;
+    place = null;
+    const view = render();
+    const status = node?.querySelector("[data-cmt-resolve]");
+    const name = initialDiscussionFocus(view, drafts.get(id)?.text ?? "", canFocusReopen(status));
+    if (name) focus(name);
+    place = control(document.activeElement) || null;
+  };
   const back = () => {
     const id = openId;
+    if (id === newId && (sending || createRetry || refreshRequired)) return;
     openId = null;
+    place = null;
     clear();
     panel().querySelector(`[data-cmt-item="${CSS.escape(id)}"]`)?.focus();
   };
   const redraw = name => {
     const composer = node?.querySelector("[data-cmt-composer]");
-    const caret = composer ? [composer.selectionStart, composer.selectionEnd] : null;
+    const caret = composer ? [composer.selectionStart, composer.selectionEnd, composer.selectionDirection] : null;
     render();
     focus(name);
     if (name === "data-cmt-composer" && caret) node?.querySelector("[data-cmt-composer]")?.setSelectionRange(...caret);
   };
+  const openCapture = event => {
+    const capture = event.detail;
+    if (!alive || sending || refreshRequired || statusRetry || !saved.commentAccount?.active ||
+        capture?.projectId !== saved.head.projectId || capture.documentRevision !== saved.head.revision ||
+        capture.anchor?.kind !== "text" || !capture.liveText) return;
+    if (createCapture && (createRetry || drafts.get(newId)?.text.trim()) &&
+        !sameCommentAnchor(createCapture.anchor,capture.anchor)) {
+      createNotice = "Finish or discard this draft before starting another discussion.";
+      open(newId);
+      return;
+    }
+    const existing = commentTargets(saved.commentDiscussions.view,saved.head)?.find(({thread,attached}) =>
+      attached && !thread.resolved && sameCommentAnchor(thread.attachment.anchor,capture.anchor));
+    if (existing && !createRetry && !drafts.get(newId)?.text.trim()) {
+      open(existing.thread.id);
+      return;
+    }
+    if (!createRetry) { createCapture = capture; createStale = false; createNotice = ""; }
+    open(newId);
+  };
+  ctx.frame.addEventListener("vera-open-comment",openCapture);
+  ctx.defer(() => ctx.frame.removeEventListener("vera-open-comment",openCapture));
+
+  const create = async () => {
+    const draft = drafts.get(newId);
+    if (!createCapture || createStale || sending || refreshRequired || statusRetry || !draft?.text.trim()) return;
+    sending = true;
+    createNotice = "";
+    redraw("data-cmt-composer");
+    try {
+      const result = await postCreate(saved,createCapture,draft.text,{retry:createRetry});
+      if (!alive) return;
+      createRetry = result.retry ?? null;
+      refreshRequired = !!result.refreshRequired || !!result.denied;
+      createStale = !!result.stale;
+      createNotice = result.denied ? "Comment access changed. Reload before trying again." :
+        result.stale && result.refreshRequired ? "The script changed. Copy your draft, reload and select the words again." :
+        result.refreshRequired ? (result.posted ? "Comment saved. Reload to see it." : "Couldn’t refresh comments. Reload before trying again.") :
+        result.stale ? "These words changed. Copy your draft and select the words again." :
+        createRetry ? "Couldn’t confirm your comment. Try the same Post again." :
+        result.posted ? "" : "Comments changed. Review the latest discussion before trying again.";
+      if (result.discussions) saved.commentDiscussions = result.discussions;
+      if (result.view) {
+        saved.commentPanelView = result.panelView;
+        saved.commentView = matchingCommentView(result.view, saved.head);
+        ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+      }
+      if (result.threadId) {
+        drafts.delete(newId); createCapture = null; createRetry = null;
+        if (openId === newId) openId = result.threadId;
+      } else if (result.duplicateThreadId) {
+        // Never silently send this text as a reply. Keep it in the new draft.
+        createStale = true;
+        createNotice = "A discussion already exists on these words. Copy your draft and open that discussion.";
+      }
+    } finally {
+      sending = false;
+      if (alive && openId) redraw("data-cmt-composer");
+    }
+  };
+
   const post = async () => {
+    if (openId === newId) return create();
     const id = openId;
     const draft = drafts.get(id);
-    if (sending || !id || !draft?.text.trim()) return;
+    if (sending || refreshRequired || statusRetry || createRetry || !id || !draft?.text.trim()) return;
     sending = true;
     try {
       const result = await postReply(saved, id, draft.text, { retry: draft.retry });
+      if (!alive) return;
       // An input event creates a new draft, even if the author retypes the same text.
       if (result.posted) {
         if (failedReplies.get(id) === draft) failedReplies.delete(id);
@@ -101,11 +210,49 @@ function mountDiscussion(ctx) {
       if (result.discussions) saved.commentDiscussions = result.discussions;
       if (result.view) {
         saved.commentPanelView = result.panelView;
+        saved.commentView = matchingCommentView(result.view, saved.head);
         // Z45 lists the saved threads again; the discussion keeps the list's place.
         ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
       }
-      if (openId === id) redraw("data-cmt-composer");
-    } finally { sending = false; }
+    } finally {
+      sending = false;
+      if (alive && openId === id) redraw("data-cmt-composer");
+      else if (alive && openId) render();
+    }
+  };
+
+  const changeStatus = async () => {
+    const id = openId;
+    if (!id || id === newId || !statusAvailable() || statusBlocked() || createRetry) return;
+    const view = discussionView(saved.commentDiscussions.view, saved.head, id);
+    if (!view) return;
+    const kind = statusRetry?.operation.kind ?? (view.resolved ? "reopen" : "resolve");
+    sending = true;
+    statusNotice = "";
+    redraw("data-cmt-resolve");
+    try {
+      const result = await postStatus(saved, id, kind, {retry: statusRetry});
+      if (!alive) return;
+      statusRetry = result.retry ?? null;
+      refreshRequired = !!result.refreshRequired || !!result.denied;
+      statusNotice = result.denied ? "Comment editing access changed. Reload before trying again." :
+        result.refreshRequired ? (result.changed ? "Status saved. Reload to refresh the discussion." : "Couldn’t refresh the discussion. Reload before trying again.") :
+        result.retry ? "Couldn’t confirm the status change. Try the same action again." :
+        result.changed ? "" : "The discussion changed. Review its latest status before trying again.";
+      if (result.discussions) saved.commentDiscussions = result.discussions;
+      if (result.view) {
+        saved.commentPanelView = result.panelView;
+        saved.commentView = matchingCommentView(result.view, saved.head);
+        ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+      }
+    } finally {
+      sending = false;
+      if (alive && openId) {
+        const focused = document.activeElement;
+        if (node?.contains(focused) || focused === document.body) redraw(place ?? "data-cmt-resolve");
+        else render();
+      }
+    }
   };
 
   const click = event => {
@@ -117,14 +264,20 @@ function mountDiscussion(ctx) {
     const name = control(event.target);
     if (name === "data-cmt-close") back();
     else if (name === "data-cmt-post") void post();
+    else if (name === "data-cmt-resolve") void changeStatus();
     else if (name === "data-cmt-discard") {
+      if (openId === newId && (sending || createRetry || refreshRequired)) return;
+      if (openId === newId) {
+        drafts.delete(newId); createCapture = null; createStale = false; createNotice = "";
+        back(); return;
+      }
       if (failedReplies.get(openId) === drafts.get(openId)) failedReplies.delete(openId);
       drafts.delete(openId);
       redraw("data-cmt-composer");
     }
   };
   const input = event => {
-    if (control(event.target) !== "data-cmt-composer") return;
+    if (control(event.target) !== "data-cmt-composer" || (openId === newId && (sending || createRetry || refreshRequired))) return;
     const previous = drafts.get(openId);
     const had = !!previous?.text.trim();
     if (previous && failedReplies.get(openId) === previous) {
@@ -140,8 +293,23 @@ function mountDiscussion(ctx) {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); back(); }
     else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void post(); }
   };
-  const focusin = event => { place = control(event.target) ?? place; };
-  const focusout = event => { if (event.relatedTarget && !node?.contains(event.relatedTarget)) place = null; };
+  const focusin = event => {
+    const action = event.target.closest?.("[data-cmt-act]");
+    place = action && action.closest("[data-z58-discussion]") === node
+      ? 'data-cmt-act="' + CSS.escape(action.getAttribute("data-cmt-act")) + '"'
+      : control(event.target) ?? null;
+  };
+  const focusout = event => {
+    if (event.relatedTarget) {
+      if (!node?.contains(event.relatedTarget)) place = null;
+    } else {
+      const left = event.target;
+      // A blank click/blur is different from an old node being removed during a redraw.
+      queueMicrotask(() => {
+        if (left.isConnected && !node?.contains(document.activeElement)) place = null;
+      });
+    }
+  };
   for (const [type, handler] of [["click", click], ["input", input], ["keydown", keydown], ["focusin", focusin], ["focusout", focusout]]) {
     ctx.frame.addEventListener(type, handler);
     ctx.defer(() => ctx.frame.removeEventListener(type, handler));
@@ -149,10 +317,9 @@ function mountDiscussion(ctx) {
   // Z45 and Z12 rebuild the side panel first; the open discussion keeps its place and focus.
   const again = () => {
     if (!openId) return;
-    const active = document.activeElement;
-    const lost = !active || active === document.body || !active.isConnected;
-    render();
-    if (lost && place) focus(place);
+    const name = restoredDiscussionFocus(document.activeElement, document.body, node, place);
+    if (name) redraw(name);
+    else render();
   };
   ctx.onResize(again);
   ctx.frame.addEventListener("vera-comments-changed", again);

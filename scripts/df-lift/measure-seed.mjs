@@ -6,7 +6,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { URL } from "node:url";
 import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, stageDesign } from "../visual-fidelity.mjs";
-import { isViewerState, measureCapturedRegion, measurePairs, revealWhole, withMeasurementState } from "./measure-region.mjs";
+import { isViewerState, measureCapturedRegion, measurePairs, revealWhole, resolveState, withMeasurementState } from "./measure-region.mjs";
 import { isZ23AudioVisualOnly } from "./z23-music-brackets.measure-state.mjs";
 import { viewerFraming } from "./z30-on-camera.measure-state.mjs";
 import { isZ32StillViewer } from "./z32-cards.measure-state.mjs";
@@ -33,9 +33,13 @@ export function isNextLibraryRead(request, origin) {
     if (value.action === "frame") {
       if (!frame(value.frame)) return false;
       keys.push("frame");
-    } else if (value.action === "preview") {
+    } else if (value.action === "preview" || value.action === "segment") {
       if (!frame(value.startFrame) || !frame(value.endFrame) || value.endFrame <= value.startFrame) return false;
       keys.push("startFrame", "endFrame");
+      if (value.action === "segment") {
+        if (typeof value.mediaReferenceId !== "string" || !uuid.test(value.mediaReferenceId)) return false;
+        keys.push("mediaReferenceId");
+      }
     } else if (value.action !== "describe") return false;
     return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
   } catch { return false; }
@@ -74,7 +78,7 @@ export function recordNextRequests(page, origin, { allowLibraryReads = false } =
 }
 
 // The callback must finish before main() closes the isolated synthetic host.
-export async function withSeed(afterSeed, { audioVisualOnly = false, viewer = false } = {}) {
+export async function withSeed(afterSeed, { variant = "default", audioVisualOnly = false, viewer = false } = {}) {
   const { main } = await import("../seed-design-script.mjs");
   const scratch = await mkdtemp(path.join(os.tmpdir(), "vera-next-seed-"));
   try {
@@ -83,6 +87,7 @@ export async function withSeed(afterSeed, { audioVisualOnly = false, viewer = fa
       { cwd: REPOSITORY_ROOT, stdio: "inherit" });
     return await main(["--start-host", "--research-standin", "--timed", "--media", media,
       "--standins", path.join(scratch, "standins"), "--run", "next-" + process.pid + (audioVisualOnly ? "-z23-visual-only" : ""),
+      ...(variant === "default" ? [] : ["--quote-variant", variant]),
       ...(audioVisualOnly ? ["--z23-audio-visual-only"] : [])], { afterSeed, viewer });
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
@@ -190,13 +195,29 @@ async function sessionRole(context, origin, projectId, saved) {
   } finally { await page.close(); }
 }
 
+// Group by real fixture, not URL flags. Keep original result ordering and
+// run each isolated host serially, including when only a variant is selected.
+export function groupSeedPairs(pairs, hooks) {
+  const groups = new Map();
+  for (const [index, pair] of pairs.entries()) {
+    // Viewer-only plans still resolve in the actual session below.
+    // Let measurePairs report an invalid hook as a pair-level failure rather
+    // than aborting unrelated pairs during grouping.
+    let variant = "default";
+    try { variant = resolveState(pair.region, hooks)?.seedVariant ?? "default"; } catch { /* Report in measurePairs. */ }
+    if (!groups.has(variant)) groups.set(variant, []);
+    groups.get(variant).push({ index, pair });
+  }
+  return groups;
+}
+
 // Only explicitly enrolled region/state pairs (#1555, #1561 and #1585 selection) use the separate Viewer session.
 export function needsViewer(region) {
   return isViewerState(region) && (
     viewerFraming(region) !== null || isZ32StillViewer(region) ||
     (region.state === "s03.role-viewer" &&
       ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer",
-        "s03.dfz-z21-prose.role-viewer"].includes(region.id)) ||
+        "s03.dfz-z21-prose.role-viewer", "s03.dfz-z11-header-row2.role-viewer"].includes(region.id)) ||
     (region.id === "s03.dfz-z51-selection.role-viewer" && region.state === "s03.selected-words-role-viewer") ||
     (region.id === "s03.dfz-z51-selection.invalid.role-viewer" && region.state === "s03.selected-words-invalid")
   );
@@ -217,21 +238,31 @@ export async function withViewerSession(browser, { viewer, origin, projectId, sa
 }
 
 export async function measureSeededPairs(inputs, pairs, hooks) {
-  const defaults = pairs.filter(pair => !isZ23AudioVisualOnly(pair.region));
-  const distinct = pairs.filter(pair => isZ23AudioVisualOnly(pair.region));
-  if (!distinct.length) return measureSeededFixture(inputs, defaults, hooks, false);
-  const original = defaults.length ? await measureSeededFixture(inputs, defaults, hooks, false) : { results: [], failed: false };
-  const variant = await measureSeededFixture(inputs, distinct, hooks, true);
-  const results = [...original.results, ...variant.results];
-  return { results: pairs.map(pair => results.find(result => result.region === pair.region.id && result.viewport === pair.viewport)),
-    failed: original.failed || variant.failed };
+  const results = [];
+  for (const [variant, entries] of groupSeedPairs(pairs, hooks)) {
+    const run = await measureSeedGroup(inputs, entries.map(entry => entry.pair), hooks, variant);
+    entries.forEach(({ index }, i) => { results[index] = run.results[i]; });
+  }
+  return { results, failed: results.some(result => result.status === "capture failed") };
 }
 
-async function measureSeededFixture(inputs, pairs, hooks, audioVisualOnly) {
+async function measureSeedGroup(inputs, pairs, hooks, variant) {
+  const defaults = pairs.filter(pair => !isZ23AudioVisualOnly(pair.region));
+  const distinct = pairs.filter(pair => isZ23AudioVisualOnly(pair.region));
+  if (!distinct.length) return measureSeededFixture(inputs, defaults, hooks, variant, false);
+  const original = defaults.length ? await measureSeededFixture(inputs, defaults, hooks, variant, false) : { results: [], failed: false };
+  const visualOnly = await measureSeededFixture(inputs, distinct, hooks, variant, true);
+  const results = [...original.results, ...visualOnly.results];
+  return { results: pairs.map(pair => results.find(result => result.region === pair.region.id && result.viewport === pair.viewport)),
+    failed: original.failed || visualOnly.failed };
+}
+
+async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOnly) {
   const { chromium } = await import("playwright");
   const { LAUNCH_ARGS, startStaticServer, STAGING_ROOT } = await import("../visual-fidelity-capture.mjs");
   let run;
-  await withSeed(async ({ page, origin, projectId, saved, readSaved, account, viewer }) => {
+  await withSeed(async ({ page, origin, projectId, saved, readSaved, account, report, viewer }) => {
+    assert.equal(report.quoteVariant ?? "default", variant);
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
     const staged = new Map();
@@ -250,6 +281,7 @@ async function measureSeededFixture(inputs, pairs, hooks, audioVisualOnly) {
         try {
           const { role } = await sessionRole(context, origin, projectId, saved);
           const capture = async ({ region, viewport }, plan, viewerSession) => {
+            assert.equal(plan.seedVariant ?? "default", variant, "measurement fixture mismatch");
             assert.ok(!viewerSession || !plan.signedIn, "Viewer cannot use the Producer account");
             // Fixture preparation is outside the measured page and its GET-only recorder.
             // Shared seed is never the target of fixture writes.
@@ -277,7 +309,7 @@ async function measureSeededFixture(inputs, pairs, hooks, audioVisualOnly) {
               for (const [key, value] of Object.entries(plan.query ?? {})) url.searchParams.set(key, value);
               await next.goto(url.href);
               await assertReceipt(next, prepared.projectId, prepared.saved);
-              const result = await withMeasurementState(plan, { page: next, viewport }, () =>
+              const result = await withMeasurementState(plan, { page: next, viewport, saved: prepared.saved, report }, () =>
                 measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
               await assertReceipt(next, prepared.projectId, prepared.saved);
               assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === captureOrigin),
@@ -308,7 +340,7 @@ async function measureSeededFixture(inputs, pairs, hooks, audioVisualOnly) {
         } finally { await context.close(); }
       } finally { await browser.close(); }
     } finally { await server.close(); }
-  }, { audioVisualOnly, viewer: pairs.some(({ region }) => needsViewer(region)) });
+  }, { variant, audioVisualOnly, viewer: pairs.some(({ region }) => needsViewer(region)) });
   assert.ok(run, "seed callback did not run");
   return run;
 }

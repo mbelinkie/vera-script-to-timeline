@@ -157,9 +157,26 @@ export function renderPlacementDialog(document, viewport, chooser) {
 // Keep the pending guard across a successful writer remount. The edit writer
 // also guards uncertain outcomes and stale captured snapshots independently.
 let pending = false;
+// Only logical identity may survive a redraw, scoped to the current edit owner.
+const carriedMenus = new WeakMap();
+const fresh = press => press && performance.now() - press.at < 1000;
 export function mountStashPlacement({ host, frame, edits, viewport, onResize }) {
   const document = host.ownerDocument;
-  let open = null, modal = null, disposed = false;
+  let open = null, modal = null, disposed = false, pressed = null, consumed = null;
+  const project = edits.state()?.document?.id;
+  let release = null, clickTimer = null;
+  const clearPress = () => {
+    globalThis.clearTimeout(clickTimer);
+    clickTimer = null;
+    pressed = consumed = null;
+    const done = release;
+    release = null;
+    void done?.();
+  };
+  const liveTrigger = target => {
+    const trigger = target.closest?.(selector);
+    return trigger && host.contains(trigger) ? trigger : null;
+  };
   const closeMenu = (focus = false) => {
     if (!open) return;
     const { menu, trigger, row } = open;
@@ -219,13 +236,21 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     ui.focus();
   }
   const click = event => {
-    const trigger = event.target.closest?.(selector);
-    if (trigger && host.contains(trigger)) {
-      const same = open?.trigger === trigger;
-      closeMenu(same);
-      if (!same) showMenu(trigger);
+    const trigger = liveTrigger(event.target);
+    if (trigger) {
+      const trailing = fresh(consumed) && consumed.id === trigger.getAttribute("data-more") &&
+        event.detail > 0 && (event.pointerId == null || event.pointerId === consumed.pointerId);
+      if (!(trailing && open?.trigger === trigger)) {
+        const same = open?.trigger === trigger;
+        closeMenu(same);
+        if (!same) showMenu(trigger);
+      }
+      // Release only after the menu is open, so the blur refresh carries an
+      // actual menu rather than replacing the trigger mid-gesture.
+      clearPress();
       return;
     }
+    clearPress();
     const button = event.target.closest?.("[data-sact]");
     if (!open || !button || !open.menu.contains(button)) return;
     const action = open.items.find(item => item.key === button.getAttribute("data-sact"));
@@ -235,13 +260,39 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     showModal(id, action.key === "copy");
   };
   const pointerdown = event => {
+    clearPress();
+    const trigger = liveTrigger(event.target);
+    if (trigger && event.button === 0 && event.isPrimary !== false && edits.writable && !pending && !modal) {
+      // Typing blur can redraw the entire Stash between pointerdown and click.
+      // Use the writer's existing gesture hold instead of depending on the
+      // renderer finishing that redraw before the physical click arrives.
+      release = edits.holdBlurRefresh?.();
+      pressed = { id: trigger.getAttribute("data-more"), at: performance.now(), pointerId: event.pointerId };
+    }
     if (open && !open.menu.contains(event.target) && !open.trigger.contains(event.target)) closeMenu();
   };
+  const cancelPress = event => {
+    const press = pressed ?? consumed;
+    if (!press || (event.pointerId != null && event.pointerId !== press.pointerId)) return;
+    if (event.type === "pointerup" && liveTrigger(event.target)?.getAttribute("data-more") === press.id) {
+      // A native click normally follows pointerup. Do not hold the writer
+      // indefinitely if the browser suppresses that click.
+      clickTimer = globalThis.setTimeout(clearPress, 0);
+      return;
+    }
+    if (consumed && open?.id === consumed.id) closeMenu();
+    clearPress();
+  };
   const focusin = event => {
-    if (open && event.target !== open.trigger && !open.menu.contains(event.target)) closeMenu();
+    if (open && event.target !== open.trigger && !open.menu.contains(event.target)) {
+      closeMenu(); clearPress();
+    } else if (pressed && !open && liveTrigger(event.target)?.getAttribute("data-more") !== pressed.id) {
+      clearPress();
+    }
     if (modal && !modal.ui.dialog.contains(event.target)) modal.ui.focus();
   };
   const keydown = event => {
+    clearPress();
     if (modal) {
       if (event.key === "Escape") {
         event.preventDefault(); event.stopImmediatePropagation();
@@ -269,11 +320,16 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     event.preventDefault();
     entries[at < 0 ? (step === 1 ? 0 : entries.length - 1) : (at + step + entries.length) % entries.length].focus();
   };
+  const windowBlur = () => { clearPress(); closeMenu(); };
   host.addEventListener("click", click);
   document.addEventListener("pointerdown", pointerdown, true);
+  document.addEventListener("pointerup", cancelPress, true);
+  document.addEventListener("pointercancel", cancelPress, true);
   document.addEventListener("focusin", focusin, true);
   document.defaultView.addEventListener("keydown", keydown, true);
+  document.defaultView.addEventListener("blur", windowBlur);
   onResize(() => {
+    clearPress();
     closeMenu();
     if (!pending) { closeModal(); return; }
     if (!modal) return;
@@ -284,13 +340,30 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       node.inert = true;
     }
   });
+  const carried = carriedMenus.get(edits);
+  carriedMenus.delete(edits);
+  if (carried && carried.project === project && edits.writable && !pending) {
+    const trigger = findTrigger(host, carried.id);
+    if (trigger && (!carried.press || fresh(carried.press))) {
+      showMenu(trigger);
+      if (open && carried.press) consumed = carried.press;
+    }
+  }
   return () => {
     disposed = true;
+    if (edits.writable && !pending && !modal) {
+      const press = fresh(consumed) ? consumed : !open && fresh(pressed) ? pressed : null;
+      if (open || press) carriedMenus.set(edits, { id: open?.id ?? press.id, press, project });
+    }
+    clearPress();
     closeMenu();
     closeModal(false);
     host.removeEventListener("click", click);
     document.removeEventListener("pointerdown", pointerdown, true);
+    document.removeEventListener("pointerup", cancelPress, true);
+    document.removeEventListener("pointercancel", cancelPress, true);
     document.removeEventListener("focusin", focusin, true);
     document.defaultView.removeEventListener("keydown", keydown, true);
+    document.defaultView.removeEventListener("blur", windowBlur);
   };
 }

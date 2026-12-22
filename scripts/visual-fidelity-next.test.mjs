@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
-import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/z11-library-counts.js";
+import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/library-badge-read.js";
 import { LAUNCH_ARGS, compareCaptures, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
 
@@ -62,11 +62,11 @@ test("the next-project state opens /next/ on the seeded project", () => {
 test("a /next/ state comes from the df-lift state hooks, and an unreachable one says why", async () => {
   const base = { id: "s03.dfz-frame.default", state: "s03.default", app: { state: "next-project" } };
   assert.deepEqual((await nextStatePlan(base, [])).plan.query, {});
-  const hook = { matches: (region) => region.id === "s03.dfz-z45.comments", plan: () => ({ query: { "z11-state": "comments" } }) };
+  const hook = { matches: (region) => region.id === "s03.dfz-z45.comments", plan: () => ({ query: { "panel": "comments" } }) };
   const comments = { ...base, id: "s03.dfz-z45.comments", state: "s03.comments" };
-  assert.deepEqual((await nextStatePlan(comments, [hook])).plan.query, { "z11-state": "comments" });
-  assert.equal(nextProjectUrl(seeded, { "z11-state": "comments" }),
-    "http://127.0.0.1:41234/next/?project=c7120289-0914-5a17-a07c-00c5e7ce3dff&z11-state=comments");
+  assert.deepEqual((await nextStatePlan(comments, [hook])).plan.query, { "panel": "comments" });
+  assert.equal(nextProjectUrl(seeded, { "panel": "comments" }),
+    "http://127.0.0.1:41234/next/?project=c7120289-0914-5a17-a07c-00c5e7ce3dff&panel=comments");
   const stash = await nextStatePlan({ ...base, id: "s03.dfz-z44.stash", state: "s03.stash" }, [hook]);
   assert.equal(stash.plan, null);
   assert.match(stash.reason, /cannot reach state s03.stash/u);
@@ -258,6 +258,13 @@ test("shard planning preserves empty and routed groups and selects hosts from ac
   assert.deepEqual(appHostsForWork(all), { classic: true, next: true });
   assert.deepEqual(appHostsForWork(all, true), { classic: false, next: false });
   assert.deepEqual(appHostsForWork(plan({ shard: { index: 6, count: 6 } })), { classic: false, next: false });
+
+  const aligned = { id: "aligned", state: "classic", alignPageY: true, design: { selector: "#card" },
+    app: { state: "home", selector: "#card" }, viewports: [wide] };
+  const [withAlignment] = planRenderWork(states, [aligned, ...regions], book, { onlyViewports: [wide] });
+  assert.deepEqual(withAlignment.groups.slice(0, -1), all[0].groups);
+  assert.deepEqual(withAlignment.groups.at(-1).regions, [aligned]);
+  assert.equal(withAlignment.groups.at(-1).routed, true);
 });
 
 test("the actual Z10, Z20 and Z21 gate fixtures resolve under the producer seed", async () => {

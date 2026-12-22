@@ -1,3 +1,4 @@
+/* global URL, URLSearchParams, Response */
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -114,7 +115,7 @@ test("ordered Library region reads share one catalog and respect actual sidebar 
       return catalog(path) ?? Response.json({ error: "not_found" }, { status: 404 });
     }, { includeHeaderContext: true });
     assert.ok(!calls.some(([path]) => path.includes("/research/")), "core never reads Library");
-    const params = new URLSearchParams(selected === null ? {} : { "z11-state": selected });
+    const params = new URLSearchParams(selected === null ? {} : { "panel": selected });
     await createRegionRuntime({ params }, regions).readRegions(result, get);
     return { result, calls };
   };
@@ -138,8 +139,8 @@ test("ordered Library region reads share one catalog and respect actual sidebar 
   assert.equal(Object.hasOwn(result, "libraryStatus"), false);
   assert.ok(!calls.some(([path]) => path.includes("/quotes")), "no status read without its owner");
   // Hidden tabs (#1394): an editor on Stash or Comments does not request the full catalog;
-  // Z11's count-only read supplies the badge. A viewer has no such tabs, so the Library is
-  // what is showing and it reads the catalog once, in order.
+  // Z11's count-only read supplies the badge. Viewer ignores Stash but can open Comments,
+  // so only the actual visible Library reads the full catalog.
   for (const selected of ["stash", "comments"]) {
     ({ result, calls } = await read(empty, { selected, role: "editor" }));
     assert.deepEqual(calls.map(([path]) => path).filter(path => path.includes("/research/")), [],
@@ -148,8 +149,12 @@ test("ordered Library region reads share one catalog and respect actual sidebar 
     assert.equal(Object.hasOwn(result, "libraryStatus"), false);
     ({ result, calls } = await read(empty, { selected, role: "viewer" }));
     assert.deepEqual(calls.map(([path]) => path).filter(path => path.includes("/research/")),
-      [research, research + "/" + r + "/clips", research + "/" + r + "/quotes"]);
-    assert.equal(result.libraryStatus, "empty");
+      selected === "stash" ? [research, research + "/" + r + "/clips", research + "/" + r + "/quotes"] : []);
+    if (selected === "stash") assert.equal(result.libraryStatus, "empty");
+    else {
+      assert.equal(Object.hasOwn(result, "libraryFootage"), false);
+      assert.equal(Object.hasOwn(result, "libraryStatus"), false);
+    }
   }
   // A visible Library (default tab) still reads the full catalog once, in order.
   ({ result, calls } = await read(empty, { selected: null }));
@@ -301,6 +306,25 @@ test("Z43 fixture variants intercept only exact authorized seed reads and both q
     assert.equal(responses[0].status, status);
   }
   assert.throws(() => fixtureRoutes(origin, t, r, "fabricated"), /Unknown Z43 fixture/);
+});
+
+test("Z43 noClips answers only the exact enrolled clip route and leaves all quote reads intact", async () => {
+  const origin = "https://vera.test", base = "/authoring/research/" + t + "/projects/" + r;
+  const routes = fixtureRoutes(origin, t.toUpperCase(), r.toUpperCase(), "noClips");
+  assert.equal(routes.length, 1);
+  const [[match, handler]] = routes;
+  assert.equal(match(new URL(base + "/clips", origin)), true);
+  for (const url of [
+    origin + base + "/clips?offset=0", origin + base + "/clips/extra", origin + base + "/quotes",
+    origin + base + "/quotes?offset=0", origin + base + "/quotes?offset=50",
+    origin + base + "/quotes/" + q + "/thumbnail?version=1",
+    origin + base.replace(t, s) + "/clips", origin + base.replace(r, s) + "/clips",
+    "https://other.test" + base + "/clips",
+  ]) assert.equal(match(new URL(url)), false, url);
+  let response;
+  await handler({ fulfill: async reply => { response = reply; } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(response.body), { clips: [] });
 });
 
 test("measurement setup installs isolated routes and restores the default on capture or setup failure", async () => {

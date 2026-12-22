@@ -23,7 +23,7 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { checkedDocument, createProjectApiHandler, type DocumentView } from "@vera/project-documents";
 import { harness } from "../../project-documents/test/helpers.js";
-import { boundPrimaryFixture, researchCandidate, researchId, researchNote, researchStashFixture, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
+import { boundPrimaryFixture, noSpeechResearchCandidate, playerResearchCandidate, researchCandidate, researchId, researchNote, researchStashFixture, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
@@ -34,6 +34,7 @@ import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
 
@@ -1271,13 +1272,14 @@ function fakeResearchCatalog() {
   const state = { visible: true, failStatus: 0, offline: false, stillVersion: 3, quoteVersion: 7,
     extraVisibleProjects: [] as Array<{ id: string; name: string }>,
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
+    quoteLogger: undefined as string | undefined, quoteSourceSubtype: undefined as string | undefined,
     quoteAttachmentStatus: 0, quoteThumbnailStatus: 0, quoteThumbnailStalled: false, quoteProject: RESEARCH_PROJECT,
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
     transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
     selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
     transcriptOverride: undefined as unknown, extraClips: [] as unknown[], members: [] as unknown, membersStatus: 0, membersOffline: false, membersMalformedJson: false,
-    clipStatus: 0, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, quoteTotal: 1 };
+    clipStatus: 0, lateClipStatus: 0, olderResearch: false, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1 };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -1299,11 +1301,11 @@ function fakeResearchCatalog() {
       if (state.membersMalformedJson) return Promise.resolve(new Response("not JSON"));
       return Promise.resolve(Response.json(state.members));
     }
-    if (state.clipStatus && (pathname === `${project}/clips` || pathname === `${project}/clips/${RESEARCH_CLIP}`)) {
+    if (state.clipStatus && (pathname === `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog` || pathname === `${project}/clips/${RESEARCH_CLIP}`)) {
       return Promise.resolve(new Response(null, { status: state.clipStatus }));
     }
     const quote = { kind: "quote", id: RESEARCH_QUOTE, projectId: state.quoteProject,
-      sourceId: RESEARCH_QUOTE_SOURCE, version: state.quoteVersion, content: {
+      sourceId: RESEARCH_QUOTE_SOURCE, version: state.quoteVersion, createdBy: state.quoteLogger, content: {
         text: "This is the longer original quotation.", latestDisplayText: state.quoteDisplayText,
         speaker: "Sam Producer", hidden: RESEARCH_SECRET,
       } };
@@ -1348,7 +1350,7 @@ function fakeResearchCatalog() {
       return Promise.resolve(Response.json(quote));
     }
     if (pathname === `${project}/sources/${RESEARCH_QUOTE_SOURCE}`) return Promise.resolve(Response.json({
-      id: RESEARCH_QUOTE_SOURCE, projectId: RESEARCH_PROJECT, kind: "offline", details: {},
+      id: RESEARCH_QUOTE_SOURCE, projectId: RESEARCH_PROJECT, kind: "offline", details: { subtype: state.quoteSourceSubtype },
       bibliography: { title: { value: "A synthetic source" } }, hidden: RESEARCH_SECRET,
     }));
     if (pathname.includes("/library-reference-pictures/")) {
@@ -1416,10 +1418,30 @@ function fakeResearchCatalog() {
     const clip = { ...candidate, ...state.clipExtras, createdByName: RESEARCH_SECRET, hiddenBearer: RESEARCH_SECRET,
       video: { ...candidate.video, hiddenBearer: RESEARCH_SECRET },
       selection: { ...candidate.selection, hiddenBearer: RESEARCH_SECRET } };
-    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([
-      ...(state.clipIncluded ? [clip] : []), ...state.extraClips,
-    ]));
+    // Research before the compact catalog: no such route, and a list silently capped at 500.
+    if (state.olderResearch && pathname.endsWith("/clip-catalog")) {
+      return Promise.resolve(Response.json({ message: "Route not found" }, { status: 404 }));
+    }
+    if (state.olderResearch && pathname === `${project}/clips`) {
+      return Promise.resolve(Response.json([clip, ...state.extraClips].slice(0, 500)));
+    }
+    if (pathname === `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog`) {
+      const rows = [
+        ...(state.extraClipsFirst ? state.extraClips : []),
+        ...(state.clipIncluded ? [clip] : []),
+        ...(!state.extraClipsFirst ? state.extraClips : []),
+      ];
+      const cursor = searchParams.get("cursor");
+      const offset = cursor ? Number(cursor.slice("pageoffset".length)) : 0;
+      if (cursor && state.lateClipStatus) return Promise.resolve(new Response(null, { status: state.lateClipStatus }));
+      if (searchParams.get("limit") !== "50") return Promise.resolve(new Response(null, { status: 400 }));
+      return Promise.resolve(Response.json({ projectId: RESEARCH_PROJECT, clips: rows.slice(offset, offset + 50),
+        nextCursor: offset + 50 < rows.length ? "pageoffset" + (offset + 50) : null, syncCursor: "123" }));
+    }
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) return Promise.resolve(Response.json(clip));
+    if (state.playerDetail && pathname === `${project}/clips/${state.playerDetail.id}`) {
+      return Promise.resolve(Response.json(state.playerDetail));
+    }
     if (pathname.startsWith(`${project}/clips/`)) return Promise.resolve(new Response(null, { status: 404 }));
     return Promise.resolve(Response.json({ error: "unexpected_research_path" }, { status: 500 }));
   };
@@ -1515,6 +1537,135 @@ describe("Library badge counts", () => {
     expect(head).toEqual(before);
     expect(h.projects).not.toHaveBeenCalled();
     expect(h.fake.calls.every(call => call.method === "GET")).toBe(true);
+  });
+
+  it("keeps the supported Footage catalog and badge available beside a player-marked row", async () => {
+    const { h, head } = await setupCounts();
+    h.fake.state.extraClips = [playerResearchCandidate()];
+    const before = structuredClone(head);
+    for (const [include, playerFirst] of [[true, false], [true, true], [false, true]] as const) {
+      h.fake.state.clipIncluded = include;
+      h.fake.state.extraClipsFirst = playerFirst;
+      const list = await h.read(`${catalog}/clips`);
+      expect(list.status).toBe(200);
+      expect(await list.json()).toEqual({ clips: include ? [researchCandidate()] : [] });
+      const badge = await h.read(path);
+      expect(badge.status).toBe(200);
+      expect(await badge.json()).toEqual({ quotes: 1, clips: include ? 1 : 0 });
+    }
+    expect(head).toEqual(before);
+    expect(h.projects).not.toHaveBeenCalled();
+  });
+
+  it("returns exact badge and oldest identity after 500 supported clips, refusing late pages atomically", async () => {
+    const { h } = await setupCounts();
+    const oldest = { ...researchCandidate(), id: researchId(990001), version: 9,
+      englishText: "Unique oldest testimony" };
+    h.fake.state.extraClips = [
+      ...Array.from({ length: 500 }, (_, i) => ({ ...researchCandidate(), id: researchId(991000 + i) })),
+      playerResearchCandidate(), oldest,
+    ];
+    const list = await h.read(`${catalog}/clips`);
+    expect(list.status).toBe(200);
+    const { clips } = await list.json() as { clips: unknown[] };
+    expect(clips).toHaveLength(502);
+    expect(clips.at(-1)).toEqual(oldest);
+    expect(await (await h.read(path)).json()).toEqual({ quotes: 1, clips: 502 });
+    expect(h.fake.calls.filter(call => call.pathname.endsWith("/clip-catalog"))).toHaveLength(22);
+    h.fake.state.lateClipStatus = 403;
+    expect((await h.read(`${catalog}/clips`)).status).toBe(503);
+    expect(await (await h.read(path)).json()).toEqual({ error: "library_counts_unavailable" });
+  });
+
+  it("reports footage unavailable, never a capped list or count, while Research is older than the compact catalog", async () => {
+    const { h } = await setupCounts();
+    h.fake.state.extraClips = Array.from({ length: 501 }, (_, i) => ({ ...researchCandidate(), id: researchId(991000 + i) }));
+    h.fake.state.olderResearch = true;
+    const list = await h.read(`${catalog}/clips`);
+    expect(list.status).toBe(503);
+    expect(await list.json()).toEqual({ error: "research_unavailable" });
+    const count = await h.read(path);
+    expect(count.status).toBe(503);
+    expect(await count.json()).toEqual({ error: "library_counts_unavailable" });
+    expect(h.fake.calls.map(call => call.pathname)).not.toContain(`/api/projects/${RESEARCH_PROJECT}/clips`);
+    // Already placed footage reads one exact clip, which older Research still serves.
+    expect((await h.read(`${catalog}/clips/${RESEARCH_CLIP}`)).status).toBe(200);
+    // Once Research is updated, the next read is complete without restarting Authoring.
+    h.fake.state.olderResearch = false;
+    expect(await (await h.read(path)).json()).toEqual({ quotes: 1, clips: 502 });
+  });
+
+  it("rechecks Research and Timeline access after complete catalog pagination", async () => {
+    const { h } = await setupCounts();
+    const read = h.fake.catalog.clips.bind(h.fake.catalog);
+    h.fake.catalog.clips = async (...args) => {
+      const clips = await read(...args);
+      h.fake.state.visible = false;
+      return clips;
+    };
+    expect((await h.read(`${catalog}/clips`)).status).toBe(403);
+    h.fake.state.visible = true;
+    h.fake.catalog.clips = async (...args) => {
+      const clips = await read(...args);
+      h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+      return clips;
+    };
+    const denied = await h.read(`${catalog}/clips`);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "action_not_allowed" });
+  });
+
+  it("refuses malformed or foreign player-marked rows in both catalog and badge", async () => {
+    const { h } = await setupCounts();
+    const player = playerResearchCandidate();
+    for (const bad of [
+      { ...player, projectId: OTHER_RESEARCH_PROJECT },
+      { ...player, selection: { ...player.selection, sourceEndMs: 1 } },
+      { ...player, selection: { ...player.selection, speechStatus: "no_speech" } },
+      { ...player, id: RESEARCH_CLIP.toUpperCase() },
+      { ...player, version: 0 },
+      { ...researchCandidate(), projectId: OTHER_RESEARCH_PROJECT },
+      { ...researchCandidate(), selection: null },
+    ]) {
+      h.fake.state.extraClips = [bad];
+      expect((await h.read(`${catalog}/clips`)).ok).toBe(false);
+      const badge = await h.read(path);
+      expect(badge.ok).toBe(false);
+      expect(await badge.json()).toEqual({ error: "library_counts_unavailable" });
+    }
+  });
+
+  it("refuses duplicate unsupported identities and denied mixed catalog reads without partial counts", async () => {
+    const { h } = await setupCounts();
+    const player = playerResearchCandidate();
+    h.fake.state.extraClips = [player, { ...player, id: player.id.toUpperCase() }];
+    for (const include of [true, false]) {
+      h.fake.state.clipIncluded = include;
+      expect((await h.read(`${catalog}/clips`)).status).toBe(503);
+      const badge = await h.read(path);
+      expect(badge.status).toBe(503);
+      expect(await badge.json()).toEqual({ error: "library_counts_unavailable" });
+    }
+    h.fake.state.clipIncluded = true;
+    h.fake.state.extraClips = [player];
+    for (const status of [401, 403, 404]) {
+      h.fake.state.clipStatus = status;
+      expect((await h.read(`${catalog}/clips`)).status).toBe(503);
+      const badge = await h.read(path);
+      expect(badge.status).toBe(503);
+      expect(await badge.json()).toEqual({ error: "library_counts_unavailable" });
+    }
+    h.fake.state.clipStatus = 0;
+    h.fake.state.visible = false;
+    expect((await h.read(`${catalog}/clips`)).status).toBe(403);
+    expect((await h.read(path)).ok).toBe(false);
+    h.fake.state.visible = true;
+    h.fake.calls.length = 0;
+    for (const route of [`${catalog}/clips`, path]) {
+      h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+      expect((await h.read(route)).status).toBe(403);
+    }
+    expect(h.fake.calls).toHaveLength(0);
   });
 
   it("distinguishes a known empty catalog from an unavailable catalog", async () => {
@@ -1715,7 +1866,7 @@ describe("same-origin, independently authorized Research catalog", () => {
       former, invalid, missing,
     ] });
     expect(h.fake.calls.map(call => call.pathname)).toEqual([
-      "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips`, memberPath,
+      "/api/projects", `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog`, memberPath, "/api/projects",
     ]);
     // Current membership is fetched afresh rather than cached from the list.
     h.fake.state.members = [member(creator, "Renamed logger")];
@@ -1727,6 +1878,29 @@ describe("same-origin, independently authorized Research catalog", () => {
     expect(removed.status).toBe(200);
     expect(await removed.json()).toEqual({ clip: candidate });
     expect(h.fake.calls.filter(call => call.pathname === memberPath)).toHaveLength(3);
+  });
+
+  it("enriches authorized quote presentation using the current project roster only", async () => {
+    const h = await researchBrowserRequests();
+    const logger = researchId(710081);
+    h.fake.state.quoteLogger = logger;
+    h.fake.state.quoteSourceSubtype = "book";
+    h.fake.state.members = [member(logger, " Dana Pell "), member(researchId(710082), RESEARCH_SECRET)];
+    const path = `${base}/${RESEARCH_PROJECT}/quotes?offset=0`;
+    const first = await h.read(path);
+    expect(first.status).toBe(200);
+    const body = await first.json() as { quotes: unknown[] };
+    expect(body).toMatchObject({ quotes: [{ loggerName: "Dana Pell", logger, sourceKind: "offline", sourceSubtype: "book", italicSpan: { start: 0, end: "A synthetic source".length } }] });
+    expect(JSON.stringify(body)).not.toContain(RESEARCH_SECRET);
+    expect(h.fake.calls.filter(call => call.pathname === memberPath)).toHaveLength(1);
+    h.fake.state.membersStatus = 403;
+    const second = await h.read(path);
+    expect(second.status).toBe(200);
+    expect((await second.json() as { quotes: unknown[] }).quotes[0]).not.toHaveProperty("loggerName");
+    h.fake.state.visible = false;
+    const denied = await h.read(path);
+    expect(denied.status).toBe(403);
+    expect(h.fake.calls.filter(call => call.pathname === memberPath)).toHaveLength(2);
   });
 
   it("keeps every authorized clip unchanged when optional roster reads fail or are malformed", async () => {
@@ -1801,10 +1975,10 @@ describe("same-origin, independently authorized Research catalog", () => {
     const one = await h.read(detail);
     expect(one.status).toBe(200);
     expect(await one.json()).toEqual({ clip: researchCandidate() });
-    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(3);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(4);
     expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT);
     expect(h.fake.calls.map((call) => call.pathname)).toEqual([
-      "/api/projects", "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips`, memberPath,
+      "/api/projects", "/api/projects", `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog`, memberPath, "/api/projects",
       "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`, memberPath,
     ]);
     expect(h.fake.calls.every((call) => call.method === "GET" && call.redirect === "manual" &&
@@ -1885,7 +2059,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     expect((await h.read(detail)).status).toBe(403);
     expect((await h.read(`research/${TIMELINE_PROJECT}/projects/${researchId(900082)}/clips`)).status)
       .toBe(403);
-    expect(h.fake.calls.filter((call) => call.pathname.endsWith("/clips"))).toHaveLength(1);
+    expect(h.fake.calls.filter((call) => call.pathname.endsWith("/clip-catalog"))).toHaveLength(1);
     expect(h.fake.calls.filter((call) => call.pathname.endsWith(`/${RESEARCH_CLIP}`))).toHaveLength(0);
     expect(h.fake.calls.filter((call) => call.pathname === memberPath)).toHaveLength(1);
   });
@@ -2509,7 +2683,9 @@ describe("protected Research quote placement", () => {
       speakerName: "Sam Producer", sourceTitle: "A synthetic source",
     }] });
     expect(JSON.stringify(page)).not.toContain(RESEARCH_SECRET);
-    expect(JSON.stringify(page)).not.toContain("sourceKind");
+    // DF-42 explicitly exposes just the safe presentation metadata.
+    expect(page).toMatchObject({ quotes: [{ sourceKind: "offline", italicSpan: null }] });
+    expect(JSON.stringify(page)).not.toContain("citationOverridden");
     const body = quoteRequest();
     const placed = await h.read("research-quote-insert", { method: "POST", body });
     expect(placed.status).toBe(200);
@@ -2926,6 +3102,83 @@ process.stdin.on("end", () => {
       "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`,
       "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`,
     ]);
+    expect(h.projects).not.toHaveBeenCalled();
+  });
+
+  it("inserts exact supported catalog evidence from a mixed list but refuses direct player detail and insertion", async () => {
+    const h = await researchBrowserRequests();
+    const f = insertionFixture();
+    const player = playerResearchCandidate();
+    h.fake.state.extraClips = [player];
+    h.fake.state.extraClipsFirst = true;
+    h.fake.state.playerDetail = player;
+    const catalog = `research/${TIMELINE_PROJECT}/projects/${RESEARCH_PROJECT}/clips`;
+    const response = await h.read(catalog);
+    expect(response.status).toBe(200);
+    const { clips } = await response.json() as { clips: ReturnType<typeof researchCandidate>[] };
+    expect(clips).toEqual([researchCandidate()]);
+    const listed = clips[0]!;
+    const original = structuredClone(f.document);
+    const post = (body: unknown) => h.read("research-insert", { method: "POST", body });
+    const request = { ...f.common, clipId: listed.id, clipVersion: listed.version, placement: f.gap };
+    const inserted = await post(request);
+    expect(inserted.status).toBe(200);
+    const result = await inserted.json() as CommandResult;
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.document.activeDraft.blocks[1]).toMatchObject({
+      type: "visual_only", researchClip: snapshotResearchCandidateV2(listed),
+    });
+    expect(validateScriptDocumentV2(result.document).valid).toBe(true);
+    const stale = await post({ ...request, clipVersion: listed.version + 1 });
+    expect(stale.status).toBe(200);
+    expect(await stale.json()).toMatchObject({ ok: false, document: original,
+      diagnostics: [{ code: "RESEARCH_CLIP_STALE" }] });
+    const unsupportedDetail = await h.read(`${catalog}/${player.id}`);
+    expect(unsupportedDetail.status).toBe(503);
+    const unsupported = await post({ ...request, clipId: player.id, clipVersion: player.version });
+    expect(unsupported.status).toBe(503);
+    expect(await unsupported.json()).toEqual({ error: "research_unavailable" });
+    expect(h.fake.calls.filter(call => call.pathname.endsWith(`/clips/${player.id}`))).toHaveLength(2);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "edit_document");
+    expect(f.document).toEqual(original);
+    expect(h.projects).not.toHaveBeenCalled();
+  });
+
+  it("reauthorizes each DF-53 waiting drop and refuses stale row or revoked catalog without a document write", async () => {
+    const h = await researchBrowserRequests();
+    const f = insertionFixture();
+    const placement = { kind: "unattached", rowId: f.first.id, expectedRowVersion: f.first.version,
+      expectedSequenceVersion: f.first.primaryVisualSequence!.version };
+    const post = (body: unknown) => h.read("research-insert", { method: "POST", body });
+    const original = structuredClone(f.document);
+    const response = await post({ ...f.common, placement });
+    expect(response.status).toBe(200);
+    const first = await response.json() as CommandResult;
+    expect(first.ok, JSON.stringify(first.diagnostics)).toBe(true);
+    const row = first.document.activeDraft.blocks[0] as NarrationBlockV2;
+    expect(row.tokens).toEqual(f.first.tokens);
+    expect(row.primaryVisualSequence!.slots).toEqual(f.first.primaryVisualSequence!.slots);
+    expect(row.unattachedVisuals).toHaveLength(1);
+    expect(row.unattachedVisuals![0]!.payload).toMatchObject({ researchClip: {
+      researchProjectId: RESEARCH_PROJECT, clipId: RESEARCH_CLIP, clipVersion: f.common.clipVersion,
+    } });
+    const next = { ...f.common, document: first.document, expectedDocumentRevision: first.document.rowEditRevision };
+    const stale = await (await post({ ...next, placement })).json() as CommandResult;
+    expect(stale.ok).toBe(false);
+    expect(stale.document).toEqual(first.document);
+    const current = { ...placement, expectedRowVersion: row.version,
+      expectedSequenceVersion: row.primaryVisualSequence!.version };
+    h.fake.state.visible = false;
+    expect((await post({ ...next, placement: current })).status).toBe(403);
+    h.fake.state.visible = true;
+    const repeated = await (await post({ ...next, placement: current })).json() as CommandResult;
+    expect(repeated.ok, JSON.stringify(repeated.diagnostics)).toBe(true);
+    const uses = (repeated.document.activeDraft.blocks[0] as NarrationBlockV2).unattachedVisuals!;
+    expect(uses).toHaveLength(2);
+    expect(uses[0]).toEqual(row.unattachedVisuals![0]);
+    expect(uses[1]!.slotId).not.toBe(uses[0]!.slotId);
+    expect(f.document).toEqual(original);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(4);
     expect(h.projects).not.toHaveBeenCalled();
   });
 
@@ -3913,7 +4166,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     return { root, manifest, config, proof, snapshot };
   }
 
-  function confirmTranscript(h: Awaited<ReturnType<typeof overlapSetup>>["h"]) {
+  function confirmTranscript(h: { fake: ReturnType<typeof fakeResearchCatalog> }) {
     const candidate = researchCandidate();
     h.fake.state.transcriptOverride = {
       schemaVersion: 1, catalogState: "active_verified", transcriptVersionId: clock.transcriptVersionId,
@@ -3932,6 +4185,92 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     // trim 2 = [1708.541...,1833.666...) ms. Neither uses package-local PTS.
     h.fake.state.selectionOverride = range(1550, 1600);
   }
+
+  it.each([false, true])("real QA host presentation ports: injected=%s", async injected => {
+    const cut = await pinnedCut();
+    const f = fixture({ trims: 1 }, cut.proof.binding);
+    const row = f.trimmed[0]!;
+    row.payload.audioPolicy = "full";
+    const initial = checkedDocument(f.doc, TIMELINE_PROJECT);
+    f.head.document = initial.document;
+    f.head.digest = initial.digest;
+    const hash = "sha256:" + "a".repeat(64);
+    const raster = captureFixture({ captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash });
+    const pins = { capture: raster.pin, template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
+    const selectedPins = vi.fn<NonNullable<YouTubePresentationHostPort["selectedPins"]>>().mockResolvedValue(pins);
+    const readCapture = vi.fn<NonNullable<YouTubePresentationHostPort["readCapture"]>>().mockResolvedValue(raster);
+    const fake = fakeResearchCatalog();
+    fake.state.clipExtras = { version: OLD_VERSION };
+    confirmTranscript({ fake });
+    fake.state.selectionOverride = undefined;
+    const tokenId = researchId(919905);
+    (fake.state.transcriptOverride as { english: { tokens: unknown[] } }).english.tokens = [
+      { id: tokenId, segmentId: researchCandidate().selection.lastSegmentId,
+        startMs: 2010, endMs: 2040, text: "Again", alignmentStatus: "acoustic" },
+    ];
+    const config = await setup();
+    const h = infra();
+    const member = h.query.getMockImplementation()!;
+    let active = false;
+    h.query.mockImplementation((sql: string) => sql.includes("SELECT m.role") ? Promise.resolve({
+      rows: active ? [{ id: randomUUID(), role: "editor", active: true, version: 1, disabled_at: null }] : [],
+    }) : sql.includes("FROM stt_document_heads") ? Promise.resolve({ rows: [{
+      document_id: f.head.document.id, revision: String(f.head.revision),
+      document_json: JSON.stringify(f.head.document), content_digest: f.head.digest,
+    }] as never[] }) : member(sql));
+    const server = await startQaServer({ ...config, authoringToken: privateToken }, {
+      ...h, researchCatalog: fake.catalog, researchMedia: cut.config,
+      ...(injected ? { youtubePresentationSelection: selectedPins, youtubePresentationCapture: readCapture } : {}),
+    });
+    running.push(server);
+    const origin = `http://127.0.0.1:${config.port}`;
+    const headers = { "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin };
+    const enrollment = await fetch(`${origin}/authoring/session`, { method: "POST",
+      headers: { ...headers, "X-VERA-Launch": server.authoringLaunchCode! } });
+    expect(enrollment.status).toBe(200);
+    const { sessionProof } = await enrollment.json() as { sessionProof: string };
+    const read = () => fetch(`${origin}/authoring/research-media`, { method: "POST",
+      headers: { ...headers, "X-VERA-Session": sessionProof }, body: JSON.stringify({
+        timelineProjectId: TIMELINE_PROJECT, expectedRevision: f.head.revision,
+        expectedDigest: f.head.digest, expectedRowEditRevision: f.head.document.rowEditRevision ?? 0,
+        rowId: row.id, payloadId: row.payload.payloadId, action: "presentation",
+      }) });
+    expect((await read()).status).toBe(403);
+    expect(selectedPins).not.toHaveBeenCalled();
+    expect(readCapture).not.toHaveBeenCalled();
+    active = true;
+    const before = await read();
+    expect(before.status).toBe(200);
+    expect(await before.json()).toMatchObject({
+      identity: { rowId: row.id, payloadId: row.payload.payloadId, revision: f.head.revision, digest: f.head.digest },
+      timing: { status: "word" }, saved: null, canEnable: injected, canDisable: false, capture: null,
+      captureStatus: injected ? "unavailable" : "selection_unavailable",
+      ...(injected ? { timeline: { words: [{ id: tokenId, text: "Again" }] } } : { timeline: null }),
+    });
+    if (injected) expect(selectedPins).toHaveBeenCalledExactlyOnceWith(f.head.document, row.id, row.payload.payloadId);
+    else expect(selectedPins).not.toHaveBeenCalled();
+    expect(readCapture).not.toHaveBeenCalled();
+    // An already enabled occurrence in the synthetic database head; this is
+    // read forwarding, not a simulated production save authority.
+    const enabled = structuredClone(f.head.document);
+    const savedRow = enabled.activeDraft.blocks[0]!;
+    if (savedRow.type !== "visual_only") throw new Error("expected visual-only fixture");
+    savedRow.payload.youtubePresentation = { ...pins, enabled: true, frames: [], groups: [] };
+    const checked = checkedDocument(enabled, TIMELINE_PROJECT);
+    f.head.document = checked.document;
+    f.head.digest = checked.digest;
+    f.head.revision++;
+    const after = await read();
+    expect(after.status).toBe(200);
+    expect(await after.json()).toMatchObject({ saved: { ...pins, enabled: true }, canEnable: false, canDisable: true,
+      captureStatus: injected ? "ready" : "unavailable",
+      capture: injected ? { pin: raster.pin, width: 1280, height: 2880, base64: raster.png.toString("base64") } : null,
+    });
+    if (injected) {
+      expect(selectedPins).toHaveBeenCalledTimes(1);
+      expect(readCapture).toHaveBeenCalledExactlyOnceWith(f.head.document, row.id, row.payload.payloadId, raster.pin, expect.any(AbortSignal));
+    } else expect(readCapture).not.toHaveBeenCalled();
+  }, 120_000);
 
   it("accepts a saved YouTube gesture only with the verified cut and trusted selected pins", async () => {
     const cut = await pinnedCut();
@@ -4004,7 +4343,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     });
     expect(await cut.snapshot()).toEqual(bytes);
     expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
-  });
+  }, 120_000); // Real pinned-cut generation and repeated media verification, as in the adjacent tests.
 
   it.each([false, true])("describes exact saved presentation timing with legacy offset=%s", async legacy => {
     const cut = await pinnedCut(legacy);
@@ -4290,9 +4629,7 @@ exec ${quote(cut.config.python)} "$@"
   it("keeps a player-marked catalog clip from suppressing the supported counts and gives it an unknown result alone", async () => {
     const { h, f, candidateOf } = await overlapSetup({ full: 1 });
     h.fake.state.selectionOverride = range(600, 700);
-    const playerClip = { ...researchCandidate(), id: researchId(919500), version: 2,
-      selection: { selectionType: "player_time_range", sourceStartMs: 1200, sourceEndMs: 1800, exportStartMs: 1000,
-        exportEndMs: 2000, origin: "manual_player", speechStatus: "no_speech" } };
+    const playerClip = { ...noSpeechResearchCandidate(), id: researchId(919500), version: 2 };
     h.fake.state.extraClips = [playerClip];
     const { result } = await candidateOf();
     expect(result.candidates).toHaveLength(2);

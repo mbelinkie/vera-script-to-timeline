@@ -3,6 +3,7 @@
 // `edit_narration_text` through the writer's queue. The other regions are not
 // touched while a row has focus. When focus leaves the script's text, or on
 // Undo outside the mounted text snapshot, redraw from the writer’s document.
+import { matchesPresentationProjection } from "./youtube-presentation-model.js";
 import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
@@ -107,7 +108,7 @@ export function placeCaret(prose, offset) {
  * region from a document; `restore()` then returns focus where it belongs.
  */
 export function createEdits({ document, status, remount }) {
-  let writer = null, typedSinceMount = false, remounting = Promise.resolve();
+  let writer = null, typedSinceMount = false, remounting = Promise.resolve(), composing = false, redraws = 0;
   const listeners = new Set(), receiptListeners = new Set();
   let retainedInput = "";
   let receiptSequence = 0;
@@ -124,13 +125,17 @@ export function createEdits({ document, status, remount }) {
   }
   const notify = () => {
     const state = writer?.read();
-    // The failed-save look belongs to DF-61; until then the page's live status says it.
+    // Preserve pending input and the writer's explanation; invalidate an obsolete trim receipt.
     if (state) status.textContent = [state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
+    if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
   let restoreTyping;
   // Session-only selection survives the writer’s region remount.
   let footage = null;
+  const matchesTrimReceipt = (state, receipt) => !!state && state.undoEpoch === receipt.undoToken &&
+    state.document === receipt.head.document && state.revision === receipt.head.revision &&
+    state.digest === receipt.head.digest && state.undo.at(-1)?.label === "Trim footage";
   let pendingBlur = null;
   const blurHolds = new Set();
   // One writing handoff belongs to one source row, writer and operation.
@@ -211,13 +216,16 @@ export function createEdits({ document, status, remount }) {
     }
   };
   const activeRow = () => editableProse(document.activeElement)?.getAttribute("data-prose");
-  const redraw = (focus) => {
+  const redraw = (focus, focusOptions, owner = writer) => {
     pendingBlur = null;
     blurHolds.clear();
     restoreTyping = undefined;
+    redraws++;
     remounting = remounting.catch(() => undefined).then(async () => {
+      if (writer !== owner) return;
       const handoff = writing;
       await handoff?.composition?.promise;
+      if (writer !== owner) return;
       // Keep a real input target alive while the script DOM is absent.
       if (handoff && !handoff.cancelled && handoff.owner === writer && document.createElement &&
           (document.activeElement === handoff.source || document.activeElement === handoff.target)) {
@@ -230,22 +238,24 @@ export function createEdits({ document, status, remount }) {
       }
       if (handoff && !handoff.sink && document.activeElement !== handoff.source &&
           document.activeElement !== handoff.target) handoff.cancelled = true;
-      await remount(writer.read().document, async () => {
+      await remount(owner.read().document, async () => {
         await handoff?.composition?.promise;
+        if (writer !== owner) return;
         if (handoff && (handoff.cancelled || handoff.owner !== writer || !writer.read().writable ||
             handoff.sink && document.activeElement !== handoff.sink)) return;
         if (focus?.rowId !== undefined) {
           const prose = document.querySelector(`[data-prose="${CSS.escape(focus.rowId)}"]`);
           if (prose?.isContentEditable) {
             if (handoff) handoff.target = prose;
-            prose.focus(); placeCaret(prose, focus.offset); return;
+            prose.focus(focusOptions); placeCaret(prose, focus.offset); return;
           }
         }
-        if (focus?.selector) document.querySelector(focus.selector)?.focus();
+        if (focus?.selector) (document.querySelector(focus.selector) ??
+          (focus.fallbackSelector && document.querySelector(focus.fallbackSelector)))?.focus?.(focusOptions);
       });
       handoff?.sink?.remove();
       if (handoff) handoff.sink = null;
-    });
+    }).finally(() => { redraws--; });
     typedSinceMount = false;
     return remounting;
   };
@@ -256,7 +266,7 @@ export function createEdits({ document, status, remount }) {
     if (!pending) return;
     await writer.settled();
     if (pending !== pendingBlur || writing || blurHolds.size || footage || editableProse(document.activeElement) ||
-        selectionControl(document.activeElement)) return;
+        selectionControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
     if (typedSinceMount) {
       const focus = pending.focus;
@@ -274,7 +284,7 @@ export function createEdits({ document, status, remount }) {
   };
   const edits = {
     onTypingUndo(restore) { restoreTyping = restore; },
-    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; receiptSequence += 1; writer = next; notify(); },
+    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; writer = next; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
     writingTarget(target) {
       return writing && (target === writing.sink ||
@@ -313,9 +323,16 @@ export function createEdits({ document, status, remount }) {
       return owner.retry();
     },
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
+    captureQuoteTarget: target => writer?.captureQuoteTarget(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
     changed: notify,
+    composition(active) { composing = active; },
+    beginRestore(basis, token) {
+      return !composing && !redraws && !!writer?.beginRestore(basis, token);
+    },
+    releaseRestore(token) { return writer?.releaseRestore(token) ?? false; },
+    completeRestore(token) { return writer?.completeRestore(token) ?? false; },
     get footage() { return footage; },
     closeFootage() { footage = null; },
     async openFootage(card, trim = false) {
@@ -326,22 +343,69 @@ export function createEdits({ document, status, remount }) {
     },
     presentation: (card, signal) => writer?.presentation(card, signal),
     async togglePresentation(card, projection, enabled, focus) {
-      const result = await writer.togglePresentation(card, projection, enabled, focus);
-      if (result.ok) await redraw();
+      const owner = writer, selection = footage;
+      const result = await owner.togglePresentation(card, projection, enabled, focus);
+      if (result.ok && owner === writer) {
+        if (footage === selection && selection) selection.trimReceipt = null;
+        await redraw();
+      }
       return result;
+    },
+    async setAuthoredPresentation(card, projection, frames, groups, label, focus) {
+      const owner = writer;
+      if (!owner) return { ok: false };
+      const result = await owner.setAuthoredPresentation(card, projection, frames, groups, label, focus);
+      // The mounted editor owns the refresh and must not be remounted during
+      // its transaction. A replacement writer cannot adopt this response.
+      return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
+    },
+    presentationHistoryAvailable(card, direction) {
+      return !!writer?.presentationHistoryAvailable(card, direction);
+    },
+    async presentationHistory(card, projection, direction) {
+      const owner = writer;
+      if (!owner || (direction !== "undo" && direction !== "redo")) return { ok: false };
+      receiptSequence += 1;
+      const result = await owner.presentationHistory(card, projection, direction, owner.read().undoEpoch);
+      return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
     },
     async bindFootage(basis, owner, focus) {
       const result = await writer.bindFootage(basis, owner, focus);
       if (result.ok) await redraw();
       return result.ok;
     },
-    async trimFootage(basis, command, focus) {
-      const result = await writer.trim(basis, command, focus);
-      if (result.ok) await redraw();
+    async trimFootage(basis, command, focus, before) {
+      const owner = writer, selection = footage;
+      const card = selection?.card;
+      const ownsCommand = card && (card.kind === "visual_only"
+        ? command.clipRowId === card.rowId && command.payloadId === undefined
+        : command.payloadId === card.payloadId && command.clipRowId === undefined);
+      const exactBefore = ownsCommand && matchesPresentationProjection(basis, card, before) ? before : null;
+      const result = await owner.trim(basis, command, focus);
+      if (owner !== writer) return false;
+      if (result.ok) {
+        // Keep the acknowledged basis across the redraw. The new panel reads
+        // the actual saved projection instead of trusting the predicted one.
+        if (selection && footage === selection) {
+          selection.trimReceipt = exactBefore?.saved?.enabled && result.head &&
+            matchesTrimReceipt(owner.read(), result)
+            ? { before: exactBefore, head: result.head, undoToken: result.undoToken, command } : null;
+        }
+        await redraw();
+      }
       return result.ok;
+    },
+    dismissTrimReceipt(receipt) {
+      if (footage?.trimReceipt === receipt) { footage.trimReceipt = null; notify(); }
+    },
+    async undoTrim(receipt) {
+      if (!receipt || footage?.trimReceipt !== receipt || !matchesTrimReceipt(writer?.read(), receipt) ||
+          (!writer.read().writable || writer.read().save !== "saved")) return { ok: false };
+      return edits.undoAction(receipt.undoToken);
     },
     /** Run one typed change of a row's text through the queue. */
     async type(rowId, before, after) {
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       typedSinceMount = true;
       const owner = writer;
       const result = await owner.edit(rowId, before, after, { typing: true });
@@ -386,7 +450,7 @@ export function createEdits({ document, status, remount }) {
     },
     /** Tab, Backspace at a row's start, or a paste of several rows: redraw and put the caret where r36 does. */
     structural(rowId, intent) {
-      if (!writer) return Promise.resolve({ ok: false });
+      if (!writer || writer.read().restoreLocked) return Promise.resolve({ ok: false });
       return runWriting(rowId, async owner => {
         typedSinceMount = true;
         const result = await owner.structural(rowId, intent);
@@ -395,10 +459,10 @@ export function createEdits({ document, status, remount }) {
       });
     },
     /** A whole-row action (DF-57): redraw every region, then focus `after`. */
-    async action(command, label, { undoFocus = null, after = null } = {}) {
-      if (!writer) return { ok: false };
+    async action(command, label, { undoFocus = null, after = null, rowIntent } = {}) {
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.action(command, label, undoFocus, after);
+      const result = await owner.action(command, label, undoFocus, after, rowIntent);
       if (owner !== writer) return result;
       if (result.ok) await redraw(after);
       const message = command.kind === "stash_rows" && label.startsWith("Stash ")
@@ -407,6 +471,39 @@ export function createEdits({ document, status, remount }) {
         : label + " completed.";
       await actionReceipt(owner, sequence, result, message);
       return result;
+    },
+    /** The quote controller supplies a mount-owned authorization/lifetime guard. */
+    async placeQuote(card, target, options = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.placeQuote(card, target, { ...options,
+        current: () => writer === owner && (options.current?.() ?? true) });
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(result.focus);
+      await actionReceipt(owner, sequence, result, target?.kind === "selected_words" ? "Quote attached." : "Quote inserted.");
+      return result;
+    },
+    /** #1853: mount-owned exact divider actions; blur must not remount the
+     * old rows before the queued command has a chance to resolve. */
+    async gapAction(capture, kind, options = {}) {
+      const owner = writer, sequence = ++receiptSequence;
+      const current = () => writer === owner && (options.current?.() ?? true);
+      if (!edits.writable || composing || writing || !current()) {
+        const message = "Finish editing the current script before using this divider.";
+        publish({ kind: "refusal", message });
+        return { ok: false, message };
+      }
+      const release = edits.holdBlurRefresh();
+      try {
+        const result = await owner.gapAction(capture, kind, { current });
+        if (writer !== owner) return result;
+        if ((result.ok || result.committed) && current()) await redraw(result.focus, undefined, owner);
+        if (writer === owner) await actionReceipt(owner, sequence, result,
+          kind === "create_row" ? "Row added." : kind === "add_row_transition" ? "Transition added." : "Transition removed.");
+        return result;
+      } finally {
+        if (writer === owner) await release();
+      }
     },
     /** DF-57: one verified saved placement, with separate Undo and Redo focus. */
     async placement(intent, label, { undoFocus = null, after = null } = {}) {
@@ -421,7 +518,7 @@ export function createEdits({ document, status, remount }) {
      * puts the bracket back where it was saved.
      */
     async visual(rowId, command, label, focus) {
-      if (!writer) return { ok: false };
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       // A menu pick is already queued for its own authoritative redraw.
       pendingBlur = null;
       const owner = writer, sequence = ++receiptSequence;
@@ -429,6 +526,13 @@ export function createEdits({ document, status, remount }) {
       if (owner !== writer) return result;
       await redraw(focus);
       await actionReceipt(owner, sequence, result, label + " completed.");
+      return result;
+    },
+    /** DF-53: one released gesture, then restore the saved view on success or refusal. */
+    async drag(intent, { undoFocus = null, after = null } = {}) {
+      if (!writer) return { ok: false };
+      const result = await writer.drag(intent, undoFocus);
+      await redraw(result.ok ? after : null);
       return result;
     },
     /** `steps` from the recent-actions menu undoes every action through that one. */
@@ -455,7 +559,8 @@ export function createEdits({ document, status, remount }) {
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.undoAction(token);
       if (owner !== writer) return result;
-      if (result.ok) await redraw(result.focus);
+      // Toast Undo restores the action target without pulling the page back to it.
+      if (result.ok) await redraw(result.focus, { preventScroll: true });
       await owner.settled();
       if (owner === writer && sequence === receiptSequence) {
         const state = owner.read();
@@ -582,9 +687,10 @@ export function mountTyping(root, edits, footer) {
     const prose = editableProse(event.target);
     if (prose && !composing && !event.isComposing && edits.writable) flush(prose);
   };
-  const compositionstart = () => { composing = true; };
+  const compositionstart = () => { composing = true; edits.composition(true); };
   const compositionend = (event) => {
     composing = false;
+    edits.composition(false);
     const prose = editableProse(event.target);
     if (prose && edits.writable) flush(prose);
   };
@@ -592,6 +698,7 @@ export function mountTyping(root, edits, footer) {
     const prose = editableProse(event.target);
     if (event.defaultPrevented || event.isComposing || composing) return;
     if (prose && event.key === "Escape") { event.preventDefault(); prose.blur(); return; }
+    if (prose && !edits.writable && ["Tab", "Backspace", "Delete", "Enter"].includes(event.key)) { event.preventDefault(); return; }
     const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.isComposing && !composing;
     const range = prose && plain && (event.key === "Tab" || event.key === "Backspace") ? selectionOffsets(prose, document.getSelection()) : null;
     if (range && event.key === "Tab") {
@@ -631,6 +738,7 @@ export function mountTyping(root, edits, footer) {
   for (const [name, listener] of Object.entries(listeners)) root.addEventListener(name, listener);
   return () => {
     edits.onTypingUndo(undefined);
+    edits.composition(false);
     for (const [name, listener] of Object.entries(listeners)) root.removeEventListener(name, listener);
     note.remove();
   };
@@ -641,6 +749,7 @@ export function mountUndoKeys(document, edits) {
   const keydown = (event) => {
     if (!edits.writable || !(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
     const target = event.target;
+    if (target?.closest?.(".yt-editor")) return;
     const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
     // The hidden input that holds typing during a remount is the controller's own, not another field.
     if (field && !edits.writingTarget(target)) return;

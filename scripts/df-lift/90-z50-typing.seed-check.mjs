@@ -29,7 +29,10 @@ const undoState = next => next.locator("#next-z11-row2 [data-undo]").evaluate(bu
 const footNote = next => next.locator('#next-footer [data-zone="2"] [role="status"] .z50-foot-note').count();
 // Settled: the writer is idle and its saved row holds the expected text.
 const settledAs = async (next, rowId, text) => {
-  await next.evaluate(async () => { globalThis.z50Edits = (await import("/next/app.js")).currentEdits; });
+  await next.evaluate(async () => {
+    globalThis.z50App = await import("/next/app.js");
+    globalThis.z50Edits = globalThis.z50App.currentEdits;
+  });
   await next.waitForFunction(({ rowId, text }) => {
     const state = globalThis.z50Edits();
     return state?.save === "saved" && state.document.activeDraft.blocks.find(block => block.id === rowId)?.text === text;
@@ -63,7 +66,28 @@ const caretAt = (next, rowId, offset) => next.evaluate(async ([rowId, offset]) =
 const focusedRow = next => next.evaluate(() => document.activeElement?.getAttribute("data-prose"));
 const rowIds = head => head.document.activeDraft.blocks.map(block => block.id);
 
-export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
+// A saved writer receipt and newly rendered text can precede completion of the
+// asynchronous region remount (including restoration of the Undo caret).
+// Starting the next independent gesture before that point lets the remount
+// steal the focus/caret we just set up for Tab.
+export function restoredProseReady({ rowId, text }, app = globalThis.z50App, root = document) {
+  const state = app.currentEdits();
+  const prose = root.querySelector(`[data-prose="${rowId}"]`);
+  return state?.save === "saved" && app.currentProject()?.head.document === state.document &&
+    prose?.isContentEditable === true && prose.textContent === text && root.activeElement === prose;
+}
+async function waitForRestoredProse(next, rowId, text) {
+  await next.waitForFunction(restoredProseReady, { rowId, text }, { timeout: 15_000 });
+}
+
+async function drainHeldRoutes(next, pattern, handler, handlers) {
+  const results = await Promise.allSettled(handlers);
+  await next.unroute(pattern, handler);
+  const failed = results.find(result => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
+export async function typeDuringHeldSplit(next, { caret, timeoutMs = 30_000 } = {}) {
   let release, observe, timeout;
   const held = new Promise(resolve => { release = resolve; });
   const observed = new Promise(resolve => { observe = resolve; });
@@ -88,10 +112,47 @@ export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
   };
   await next.route(pattern, delaySplit);
   try {
+    // Undo can mount its document before the PUT returns a new revision.
+    // Wait for the saved writer and the same mounted document, not equal
+    // revisions. Resolve the live row after installing the route. In particular,
+    // waitForFunction treats an async predicate's Promise as a truthy result.
+    if (caret) await waitForAsync(next, async ({ rowId, offset, text }) => {
+      const { currentEdits, currentProject } = await import("/next/app.js");
+      const { caretOffset, placeCaret } = await import("/next/z50-typing.js");
+      const state = currentEdits();
+      if (state?.save !== "saved" || !state.writable || currentProject()?.head.document !== state.document) return false;
+      const row = state.document.activeDraft.blocks.find(block => block.id === rowId);
+      const prose = document.querySelector(`[data-prose="${rowId}"]`);
+      if (row?.text !== text || !prose?.isConnected || !prose.isContentEditable || prose.textContent !== text) return false;
+      prose.focus();
+      placeCaret(prose, offset);
+      const selection = document.getSelection();
+      return prose.isConnected && document.activeElement === prose && selection?.isCollapsed && caretOffset(prose, selection) === offset;
+    }, caret, { timeout: timeoutMs }).catch(async error => {
+      const actual = await next.evaluate(async ({ rowId }) => {
+        const { currentEdits, currentProject } = await import("/next/app.js");
+        const { caretOffset } = await import("/next/z50-typing.js");
+        const state = currentEdits(), project = currentProject();
+        const prose = document.querySelector(`[data-prose="${rowId}"]`);
+        const selection = document.getSelection();
+        return { save: state?.save, message: state?.message, revision: state?.revision,
+          mountedRevision: project?.head.revision, mounted: !!state && project?.head.document === state.document,
+          modelText: state?.document.activeDraft.blocks.find(block => block.id === rowId)?.text,
+          connected: !!prose?.isConnected, editable: !!prose?.isContentEditable, text: prose?.textContent,
+          focusedRow: document.activeElement?.getAttribute("data-prose"), collapsed: selection?.isCollapsed,
+          offset: prose ? caretOffset(prose, selection) : null };
+      }, caret).catch(diagnostic => ({ diagnostic: String(diagnostic) }));
+      throw new Error("Z50 split caret not ready: expected " + JSON.stringify(caret) + "; actual " + JSON.stringify(actual), { cause: error });
+    });
     await next.keyboard.press("Tab");
     await Promise.race([observed, new Promise((_, reject) => {
       timeout = setTimeout(() => reject(new Error("Z50 split_row POST was not intercepted after Tab")), timeoutMs);
     })]);
+    // #1775 guard mutation: in a disposable synthetic checkout, change only
+    // this native q to w; run DF_NEXT_ACCEPTANCE_ONLY=z50 node --test
+    // --test-concurrency=1 scripts/df-lift/next-seed.test.mjs. The exact saved
+    // text check must fail with w + suffix (still expecting q + suffix).
+    // Restore this line before running the clean seed and shard.
     await next.keyboard.type("q");
     return true;
   } finally {
@@ -100,11 +161,34 @@ export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
     release();
     // Do not let unroute take over a route whose continuation is still pending.
     // Drain even if a handler fails, and never suppress its error.
-    const results = await Promise.allSettled(handlers);
-    await next.unroute(pattern, delaySplit);
-    const failed = results.find(result => result.status === "rejected");
-    if (failed) throw failed.reason;
+    await drainHeldRoutes(next, pattern, delaySplit, handlers);
   }
+}
+
+// A saved writer alone is not enough: it must contain exactly the split row
+// count and the exact text from the native key, not just the expected suffix.
+export function rapidSplitSaved({ index, suffix, length }) {
+  const state = globalThis.z50Edits?.();
+  const rows = state?.document?.activeDraft?.blocks;
+  return state?.save === "saved" && rows?.length === length + 1 && rows[index + 1]?.text === "q" + suffix;
+}
+
+export async function waitForRapidSplitSaved(next, expected, { timeout = 15_000 } = {}) {
+  // CI #1778 observed the exact saved row and count in the timeout diagnostic.
+  // Poll via host-driven evaluate, not waitForFunction's default rAF polling:
+  // the seed also owns other pages and the writer is not an animation signal.
+  await waitForAsync(next, rapidSplitSaved, expected, { timeout }).catch(async error => {
+    const actual = await next.evaluate(({ index }) => {
+      const state = globalThis.z50Edits?.();
+      const rows = state?.document?.activeDraft?.blocks;
+      return { save: state?.save, message: state?.message, revision: state?.revision,
+        rowCount: rows?.length, source: rows?.[index] && { id: rows[index].id, text: rows[index].text },
+        split: rows?.[index + 1] && { id: rows[index + 1].id, text: rows[index + 1].text },
+        focusedRow: document.activeElement?.getAttribute("data-prose"), visibility: document.visibilityState };
+    }, expected).catch(diagnostic => ({ diagnostic: String(diagnostic) }));
+    throw new Error("Z50 rapid split not settled: expected " + JSON.stringify({ rowCount: expected.length + 1, text: "q" + expected.suffix }) +
+      "; actual " + JSON.stringify(actual), { cause: error });
+  });
 }
 
 // Hold the actual structural POST until the following native key has arrived.
@@ -113,13 +197,9 @@ async function rapidWriting(next, page, copyId, row, original) {
   const at = row.tokens[2].startOffset;
   const index = rowIds(original).indexOf(row.id);
   const suffix = row.text.slice(at);
-  await caretAt(next, row.id, at);
-  const intercepted = await typeDuringHeldSplit(next);
-  await next.waitForFunction(({ index, suffix, length }) => {
-    const state = globalThis.z50Edits();
-    const rows = state.document.activeDraft.blocks;
-    return state.save === "saved" && rows.length === length + 1 && rows[index + 1]?.text === "q" + suffix;
-  }, { index, suffix, length: rowIds(original).length }, { timeout: 15_000 });
+  const intercepted = await typeDuringHeldSplit(next, { caret: { rowId: row.id, offset: at, text: row.text } });
+  const expected = { index, suffix, length: rowIds(original).length };
+  await waitForRapidSplitSaved(next, expected);
   assert.equal(intercepted, true);
   let head = await headOf(page, copyId);
   const created = head.document.activeDraft.blocks[index + 1];
@@ -127,7 +207,7 @@ async function rapidWriting(next, page, copyId, row, original) {
   assert.notEqual(created.id, row.id);
   assert.deepEqual(head.document.activeDraft.blocks.slice(0, index), original.document.activeDraft.blocks.slice(0, index));
   assert.deepEqual(head.document.activeDraft.blocks.slice(index + 2), original.document.activeDraft.blocks.slice(index + 1));
-  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, created.id);
+  await waitForAsync(next, id => document.activeElement?.getAttribute("data-prose") === id, created.id, { timeout: 30_000 });
 
   // Undo the typed q and immediately replace it at the restored caret.
   // No wait for revision, mount, or selection between the two keyboard actions.
@@ -144,7 +224,7 @@ async function rapidWriting(next, page, copyId, row, original) {
   await settledAs(next, row.id, row.text);
   head = await headOf(page, copyId);
   assert.deepEqual(head.document, original.document);
-  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, row.id);
+  await waitForAsync(next, id => document.activeElement?.getAttribute("data-prose") === id, row.id, { timeout: 30_000 });
 }
 
 // A replacement's explicit target wins over the live caret. A target outside
@@ -217,10 +297,7 @@ async function rapidComposition(next, page, copyId, row, original) {
   } finally {
     release();
     // Let every held continuation finish before the route is removed.
-    const results = await Promise.allSettled(handlers);
-    await next.unroute(pattern, delaySplit);
-    const failed = results.find(result => result.status === "rejected");
-    if (failed) throw failed.reason;
+    await drainHeldRoutes(next, pattern, delaySplit, handlers);
   }
   const suffix = row.text.slice(at);
   await next.waitForFunction(({ index, suffix }) => {
@@ -271,18 +348,50 @@ async function structural(next, page, copyId, row, original) {
   const joined = head.document.activeDraft.blocks.find(block => block.id === row.id).text;
   assert.equal(joined.replace(/\s+/gu, " "), (row.text.slice(0, at) + "q" + row.text.slice(at)).replace(/\s+/gu, " "));
   assert.equal((await undoState(next)).title, "Undo Join to previous row (Cmd/Ctrl+Z)");
-  const afterJoin = head.document;
+
+  // Three more genuine saved actions on the disposable copy give the menu
+  // six real snapshots, without importing earlier-session prototype labels.
+  await caretAt(next, row.id, joined.length);
+  await act(next, () => next.keyboard.press("Enter"));
+  await settledAs(next, row.id, joined + "\n");
+  await act(next, () => next.keyboard.type("x"));
+  await settledAs(next, row.id, joined + "\nx");
+  await caretAt(next, row.id, joined.length + 1);
+  await act(next, () => next.keyboard.press("Backspace"));
+  await settledAs(next, row.id, joined + "x");
+  head = await headOf(page, copyId);
+  const afterSix = head.document;
+  assert.deepEqual(await next.evaluate(() => globalThis.z50Edits().undo.map(entry => entry.label)),
+    ["Split into new row", "Edit narration", "Join to previous row", "Paragraph break", "Edit narration", "Remove paragraph break"]);
 
   // The ▾ menu lists this session's actions, newest first; a pick undoes through it.
   const caret = next.locator("#next-z11-row2 [data-undomenu]");
   assert.equal(await caret.getAttribute("data-z11-unwired"), null);
+  const priorCaret = await caret.elementHandle();
+  assert.equal(await focusedRow(next), row.id);
   await caret.click();
   assert.equal(await caret.getAttribute("aria-expanded"), "true");
+  assert.equal(await caret.evaluate(el => el.ownerDocument.activeElement === el), true);
   const menu = next.locator("#next-z11-row2 [data-undolist][role=menu]");
   assert.equal(await menu.getAttribute("aria-label"), "Recent actions, newest first");
-  assert.deepEqual(await menu.evaluate(list => [...list.children].map(item => item.textContent)),
-    ["Undo through — newest first", "1Join to previous row", "2Edit narration", "3Split into new row"]);
-  await act(next, () => menu.locator("[role=menuitem]").nth(2).click());
+  const entries = ["Undo through — newest first", "1Remove paragraph break", "2Edit narration",
+    "3Paragraph break", "4Join to previous row", "5Edit narration", "6Split into new row"];
+  assert.deepEqual(await menu.evaluate(list => [...list.children].map(item => item.textContent)), entries);
+  assert.deepEqual(await menu.locator("[role=menuitem]").evaluateAll(items => items.map(item => item.getAttribute("data-z50-steps"))),
+    ["1", "2", "3", "4", "5", "6"]);
+  assert.equal(await priorCaret.evaluate(el => el.isConnected), true);
+  await next.keyboard.press("ArrowDown");
+  assert.equal(await menu.locator("[role=menuitem]").first().evaluate(el => el.ownerDocument.activeElement === el), true);
+  await next.keyboard.press("Escape");
+  // Closing releases the dirty-narration blur refresh. Verify focus on the
+  // replacement trigger, not just the briefly focused old DOM node.
+  await next.waitForFunction(el => !el.isConnected && document.activeElement?.hasAttribute("data-undomenu"), priorCaret);
+  await priorCaret.dispose();
+  assert.equal(await menu.count(), 0);
+  assert.equal(await caret.evaluate(el => el.ownerDocument.activeElement === el), true);
+  await caret.click();
+  assert.deepEqual(await menu.evaluate(list => [...list.children].map(item => item.textContent)), entries);
+  await act(next, () => menu.locator("[role=menuitem]").nth(5).click());
   head = await headOf(page, copyId);
   assert.deepEqual(head.document, original.document);
   assert.equal(await next.locator("#next-z11-row2 [data-undolist]").count(), 0);
@@ -291,7 +400,7 @@ async function structural(next, page, copyId, row, original) {
   // Cmd/Ctrl+Shift+Z: Redo returns to before the pick in one step.
   await act(next, () => next.keyboard.press("ControlOrMeta+Shift+z"));
   head = await headOf(page, copyId);
-  assert.deepEqual(head.document, afterJoin);
+  assert.deepEqual(head.document, afterSix);
   assert.equal((await undoState(next)).title, "Undo Split into new row (Cmd/Ctrl+Z)");
 
   // A pasted blank line starts a new row; one line break stays a paragraph break.
@@ -305,7 +414,7 @@ async function structural(next, page, copyId, row, original) {
   head = await headOf(page, copyId);
   const pasted = head.document.activeDraft.blocks;
   const first = pasted.findIndex(block => block.id === row.id);
-  assert.equal(pasted.length, afterJoin.activeDraft.blocks.length + 1);
+  assert.equal(pasted.length, afterSix.activeDraft.blocks.length + 1);
   assert.equal(pasted[first].text, "Fog first.");
   assert.ok(pasted[first + 1].text.startsWith("Then light\nagain."));
   assert.equal((await undoState(next)).title, "Undo Paste as 2 rows (Cmd/Ctrl+Z)");
@@ -368,7 +477,7 @@ async function saveIntegrity(next, page, origin, copyId) {
     await probe.keyboard.insertText(" stale");
     await probe.waitForFunction(() => globalThis.z50Edits()?.save === "conflict");
     assert.equal(await probe.evaluate(() => globalThis.z50Edits().writable), false);
-    assert.equal(await probe.evaluate(() => !globalThis.dispatchEvent(new Event("beforeunload", { cancelable: true }))), true);
+    assert.equal(await probe.evaluate(() => !globalThis.dispatchEvent(new globalThis.Event("beforeunload", { cancelable: true }))), true);
     await probe.keyboard.insertText(" refused");
     await probe.keyboard.press("ControlOrMeta+z");
     await probe.keyboard.press("ControlOrMeta+Shift+z");
@@ -463,7 +572,7 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
   const row = original.document.activeDraft.blocks.find(block => block.type === "narration" &&
     !block.plainDirection && block.text.length > 20);
   assert.ok(row);
-  const text = row.text + " syncprobe";
+  let text = row.text + " syncprobe";
   await next.setViewportSize(size);
   await next.goto(origin + "/next/?project=" + copyId);
   await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
@@ -472,21 +581,15 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
   const prose = next.locator(`[data-prose="${row.id}"]`);
   const target = origin + "/authoring/projects/" + copyId + "/document";
   const attempts = [];
-  const first = Promise.withResolvers(), second = Promise.withResolvers();
-  const entered = [Promise.withResolvers(), Promise.withResolvers()];
+  const gates = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const entered = Array.from({ length: 4 }, () => Promise.withResolvers());
   const handler = async route => {
     if (route.request().method() !== "PUT") return route.continue();
     const index = attempts.push(route.request().postDataJSON()) - 1;
-    if (index === 0) {
-      entered[0].resolve();
-      await first.promise;
-      return route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
-    }
-    if (index === 1) {
-      entered[1].resolve();
-      await second.promise;
-    }
-    if (index > 1) return route.abort();
+    if (index < entered.length) entered[index].resolve();
+    if (index < gates.length) await gates[index].promise;
+    if (index < 2) return route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
+    if (index > 3) return route.abort();
     return route.continue();
   };
   const snapshot = async (save, label, retryCount) => {
@@ -498,11 +601,15 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     assert.equal(await header.getAttribute("data-df-variant"), viewport);
     assert.equal(await retry.count(), retryCount);
     assert.equal(await header.locator("[data-sync]").getAttribute("role"), "status");
+    const dotColor = await header.locator("[data-sync]").evaluate(status =>
+      getComputedStyle(status.parentElement.querySelector(':scope > [aria-hidden="true"]')).backgroundColor);
+    assert.equal(dotColor, { saved: "rgb(111, 191, 138)", saving: "rgb(58, 65, 75)", failed: "rgb(224, 122, 122)" }[save],
+      "DF-61 " + save + " dot at " + viewport);
     assert.equal(await prose.textContent(), save === "saved" && attempts.length === 0 ? row.text : text);
-    return next.evaluate(async () => {
+    return { ...await next.evaluate(async () => {
       const state = (await import("/next/app.js")).currentEdits();
       return { save: state.save, revision: state.revision, digest: state.digest, message: state.message };
-    });
+    }), dotColor };
   };
   const capture = name => header.screenshot({ path: path.join(evidence, "df61-" + viewport + "-" + name + ".png"), timeout: 3000 });
   // Bound a route-entry wait independently of the writer's timeout.
@@ -532,33 +639,107 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     await capture("held");
     // A screenshot alone cannot prove the request was still held.
     await snapshot("saving", "Saving…", 0);
-    first.resolve();
+    gates[0].resolve();
     records.failed = await snapshot("failed", "Sync failed", 1);
     assert.match(records.failed.message, /unsaved changes are still here/i);
     assert.equal(records.failed.revision, original.revision);
     assert.deepEqual(await headOf(page, copyId), original, "failed PUT has not committed");
     assert.equal(await retry.textContent(), "Try again");
     assert.equal(await retry.getAttribute("aria-disabled"), null);
+    // Observe actual DOM transitions, including transient changes between polls.
+    await header.evaluate(el => {
+      const label = el.querySelector("[data-sync] span");
+      const button = el.querySelector("[data-sync-retry]");
+      const status = document.querySelector("#next-status");
+      const changes = [];
+      const observer = new globalThis.MutationObserver(records => changes.push(...records));
+      observer.observe(el, { childList: true, subtree: true });
+      observer.observe(status, { childList: true });
+      globalThis.df61Sticky = { label, button, status, changes, observer };
+    });
     await capture("failed");
-    await retry.focus();
-    await retry.press("Enter");
+    // Wait for the scheduled retry before typing, proving it works without
+    // another edit. Both edits during the held replay must retain failure.
     await enteredPut(1);
+    await snapshot("failed", "Sync failed", 1);
+    text += " more";
+    await next.keyboard.insertText(" more");
+    await waitForAsync(next, async ({ rowId, text }) =>
+      (await import("/next/app.js")).currentEdits().document.activeDraft.blocks.find(b => b.id === rowId)?.text === text,
+    { rowId: row.id, text }, { timeout: 8000 });
+    records.automaticHeld = await snapshot("failed", "Sync failed", 1);
+    assert.deepEqual(attempts[1], attempts[0]);
+    text += " again";
+    await next.keyboard.insertText(" again");
+    await waitForAsync(next, async ({ rowId, text }) =>
+      (await import("/next/app.js")).currentEdits().document.activeDraft.blocks.find(b => b.id === rowId)?.text === text,
+    { rowId: row.id, text }, { timeout: 8000 });
+    await snapshot("failed", "Sync failed", 1);
+    const messagesBeforeFailure = await next.evaluate(() => {
+      const { status, observer, changes } = globalThis.df61Sticky;
+      changes.push(...observer.takeRecords());
+      return changes.filter(r => r.target === status).length;
+    });
+    const failedResponse = next.waitForResponse(response => response.url() === target &&
+      response.request().method() === "PUT" && response.status() === 503);
+    gates[1].resolve();
+    await (await failedResponse).finished();
+    // Wait for the failed replay's notification, not just a still-failed label.
+    await next.waitForFunction(before => {
+      const { status, changes } = globalThis.df61Sticky;
+      return changes.filter(r => r.target === status).length > before;
+    }, messagesBeforeFailure);
+    await snapshot("failed", "Sync failed", 1);
+    const sticky = await header.evaluate(el => {
+      const { label, button, status, changes, observer } = globalThis.df61Sticky;
+      changes.push(...observer.takeRecords());
+      observer.disconnect();
+      return { same: el.querySelector("[data-sync-retry]") === button,
+        labels: changes.filter(r => r.target === label).flatMap(r => Array.from(r.addedNodes, n => n.textContent)),
+        messages: changes.filter(r => r.target === status).map(r => Array.from(r.addedNodes, n => n.textContent).join("")),
+        removed: changes.some(r => Array.from(r.removedNodes).some(n => n === button || n.contains?.(button))) };
+    });
+    assert.equal(sticky.same, true);
+    assert.equal(sticky.removed, false);
+    assert.ok(sticky.labels.every(label => label === "Sync failed"), JSON.stringify(sticky));
+    assert.ok(sticky.messages.length && sticky.messages.every(message => message === records.failed.message), JSON.stringify(sticky));
+    records.sticky = sticky;
+    assert.equal(await next.locator("#next-status").innerText(), records.failed.message);
+    assert.deepEqual(await headOf(page, copyId), original);
+    // Native keyboard navigation establishes focus-visible, not merely focus().
+    await retry.focus();
+    await next.keyboard.press("Shift+Tab");
+    await next.keyboard.press("Tab");
+    const ring = await retry.evaluate(button => {
+      const css = getComputedStyle(button);
+      return { focused: button === document.activeElement && button.matches(":focus-visible"),
+        style: css.outlineStyle, width: css.outlineWidth, offset: css.outlineOffset, color: css.outlineColor };
+    });
+    assert.deepEqual(ring, { focused: true, style: "solid", width: "2px", offset: "2px", color: "rgb(196, 155, 80)" });
+    records.ring = ring;
+    await capture("retry-focus");
+    await next.keyboard.press("Enter");
+    await enteredPut(2);
     records.retrying = await snapshot("saving", "Saving…", 0);
     assert.equal(await header.locator("[data-sync]").evaluate(status => document.activeElement === status), true,
       "keyboard focus remains at the status during retry");
-    assert.deepEqual(attempts[1], attempts[0], "retry reuses exact mutation ID, expected revision and body");
+    assert.deepEqual(attempts[2], attempts[0], "retry reuses exact mutation ID, expected revision and body");
     assert.deepEqual(await headOf(page, copyId), original, "retry still held");
-    second.resolve();
+    gates[2].resolve();
+    await enteredPut(3);
     await settledAs(next, row.id, text);
     records.recovered = await snapshot("saved", "Saved", 0);
     assert.equal(records.recovered.message, "");
     assert.equal(await next.locator("#next-status").innerText(), "");
-    assert.equal(attempts.length, 2);
+    assert.equal(attempts.length, 4);
+    assert.equal(attempts[3].expectedRevision, original.revision + 1);
+    assert.notEqual(attempts[3].clientMutationId, attempts[0].clientMutationId);
+    assert.equal(attempts[3].document.activeDraft.blocks.find(b => b.id === row.id).text, text);
     const head = await headOf(page, copyId);
-    assert.equal(head.revision, original.revision + 1);
+    assert.equal(head.revision, original.revision + 2);
     assert.equal(head.revision, records.recovered.revision);
     assert.equal(head.digest, records.recovered.digest);
-    assert.deepEqual(head.document, attempts[0].document);
+    assert.deepEqual(head.document, attempts[3].document);
     await capture("recovered");
     await next.reload();
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
@@ -572,8 +753,7 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
       JSON.stringify(receipt, null, 2) + "\n");
     console.log("DF-61 verified live recovery:", JSON.stringify(receipt));
   } finally {
-    first.resolve();
-    second.resolve();
+    for (const gate of gates) gate.resolve();
     await next.unroute(target, handler);
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
@@ -615,6 +795,17 @@ export default {
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
     const prose = next.locator(`[data-prose="${row.id}"]`);
     assert.match(await prose.getAttribute("aria-label"), /^Narration, editable: ./u);
+
+    // A newly opened session on the copy has no actionable earlier history.
+    assert.equal((await undoState(next)).disabled, "true");
+    const undoCaret = next.locator("#next-z11-row2 [data-undomenu]");
+    await undoCaret.click();
+    const emptyMenu = next.locator("#next-z11-row2 [data-undolist]");
+    assert.deepEqual(await emptyMenu.evaluate(list => [...list.children].map(item => item.textContent)),
+      ["Undo through — newest first"]);
+    assert.equal(await emptyMenu.locator("[role=menuitem]").count(), 0);
+    await next.keyboard.press("Escape");
+    assert.equal(await emptyMenu.count(), 0);
 
     // Focus: r36's ring and the footer's keyboard note.
     await prose.focus();
@@ -676,10 +867,10 @@ export default {
     // Undo from the keyboard: the break, then the word, back to the exact original.
     await next.keyboard.press("ControlOrMeta+z");
     await settledAs(next, row.id, row.text + " ahoy");
-    await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [row.id, row.text + " ahoy"]);
+    await waitForRestoredProse(next, row.id, row.text + " ahoy");
     await next.keyboard.press("ControlOrMeta+z");
     await settledAs(next, row.id, row.text);
-    await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [row.id, row.text]);
+    await waitForRestoredProse(next, row.id, row.text);
     head = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.deepEqual(head.document, original.document);
     assert.equal(await next.locator(`[data-prose="${row.id}"]`).textContent(), row.text);

@@ -12,7 +12,7 @@ test("only saved editor and producer sessions can sort", () => {
   assert.equal(canSort(undefined), false);
 });
 test("Back removes only the sorting address, idempotently", () => {
-  const url = "https://local.example/next/?project=p&z11-state=stash&other=1#row";
+  const url = "https://local.example/next/?project=p&panel=stash&other=1#row";
   assert.equal(scriptAddress(sortingAddress(url)), url);
   assert.equal(scriptAddress(scriptAddress(sortingAddress(url))), url);
 });
@@ -166,7 +166,7 @@ test("row2 decorates only authorized sorting, removes normal-only controls and p
 });
 
 test("Back uses exact inverse destination, ignores double activation and consumes focus once", () => {
-  const href = "https://example.test/next/?project=p&z11-state=stash#row";
+  const href = "https://example.test/next/?project=p&panel=stash#row";
   const store = new Map(), navigated = [];
   const view = {
     location: { href: sortingAddress(href), replace: url => navigated.push(url), assign: url => navigated.push(url) },
@@ -316,7 +316,7 @@ test("row2 region carries exact Back focus across resize without stealing other 
     for (const child of [...host.children]) child.remove();
     for (const node of nodes) host.append(node);
   };
-  const href = "https://example.test/next/?project=p&z11-state=stash";
+  const href = "https://example.test/next/?project=p&panel=stash";
   const store = new Map();
   document.defaultView = {
     location: { href: sortingAddress(href), replace() {} },
@@ -330,7 +330,7 @@ test("row2 region carries exact Back focus across resize without stealing other 
     matches: false, addEventListener: (_name, fn) => callbacks.add(fn),
     removeEventListener: (_name, fn) => callbacks.delete(fn),
   };
-  row2Region.mount({ savedProject, document, compact, params: new globalThis.URL(href).searchParams,
+  row2Region.mount({ savedProject, document, compact, frame: new EventTarget(), params: new globalThis.URL(href).searchParams,
     requireSlot: () => host, defer: fn => dispose.push(fn) });
   const sort = () => host.querySelectorAll("[data-otosort]")[0];
   assert.equal(document.activeElement, sort());
@@ -417,6 +417,73 @@ test("pending fixture uses authorized note delta, restores the same mounted chro
   }
 });
 
+test("seven Sorting polish targets retain their exact crops and authorized rest-state route at both sizes", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { stateHook } = await import("./z56-sorting.measure-state.mjs");
+  const { withMeasurementState } = await import("./measure-region.mjs");
+  const { regions } = JSON.parse(await readFile(new globalThis.URL("../../design/fidelity/regions/z56.json", import.meta.url)));
+  const row = (sample, section, index) => [
+    `[data-scroller] [data-orow="${sample}"]`,
+    `#next-sort-body [data-orow][data-z56-section-index="${section}"][data-z56-row-index="${index}"]`,
+  ];
+  const targets = {
+    head: ['[data-scroller] [data-ohead="n1"]', '#next-sort-body [data-ohead][data-z56-section-index="0"]'],
+    "row-camera": row("s03", 0, 4),
+    "row-camera-short": row("s09", 1, 4),
+    "row-cutaway": row("nrq30", 0, 0),
+    "row-later": row("s01", 0, 1),
+    "row-footage": row("k1", 0, 3),
+    toolbar: ["[data-otoolbar]", "#next-sort-toolbar"],
+  };
+  const targetIds = Object.keys(targets).map(part => "s03.dfz-z56-" + part + ".sorting");
+  assert.deepEqual(regions.map(r => r.id).sort(), [...targetIds,
+    "s03.dfz-z56-toolbar.sorting-pending", "s03.dfz-z56-status.sorting",
+    "s03.dfz-z56-status.sorting-pending"].sort());
+  for (const [part, [designSelector, appSelector]] of Object.entries(targets)) {
+    const id = "s03.dfz-z56-" + part + ".sorting";
+    const region = regions.find(r => r.id === id);
+    assert.equal(region.status, part === "head" ? "locked" : "pending", id);
+    assert.equal(region.kind, "region", id);
+    assert.equal(region.authority, "s03-r29", id);
+    assert.deepEqual(region.reference, { design: "s03-r36", entry: "default" }, id);
+    assert.equal(region.state, "s03.sorting", id);
+    assert.deepEqual(region.design, { selector: designSelector }, id);
+    assert.deepEqual(region.app, { state: "next-project", title: "Harbor Lights Explainer", selector: appSelector }, id);
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"], id);
+    assert.equal(stateHook.matches(region), true);
+    const plan = stateHook.plan(region);
+    assert.deepEqual(plan.query, { "z56-state": "sorting" });
+    assert.equal(plan.setup, undefined);
+    assert.equal(plan.restore, undefined);
+    for (const viewport of region.viewports) {
+      let authorized = true, count = 1, state = "sorting", variant = viewport, captures = 0;
+      const page = {
+        evaluate: async () => authorized,
+        locator: selector => ({
+          count: async () => selector === appSelector ? count : 1,
+          getAttribute: async attr => attr === "data-z56-state" ? state : attr === "data-df-variant" ? variant :
+            "z56-sort-" + selector.slice("#next-sort-".length) + "-sorting",
+        }),
+      };
+      const args = { page, viewport };
+      const capture = () => ++captures;
+      assert.equal(await withMeasurementState(plan, args, capture), 1);
+      authorized = false;
+      await assert.rejects(withMeasurementState(plan, args, capture), /authorized receipt/);
+      authorized = true;
+      count = 2;
+      await assert.rejects(withMeasurementState(plan, args, capture), /matched 2 elements/);
+      count = 1;
+      state = "other";
+      await assert.rejects(withMeasurementState(plan, args, capture), /wrong seeded state/);
+      state = "sorting";
+      variant = viewport === "1280x800" ? "1024x768" : "1280x800";
+      await assert.rejects(withMeasurementState(plan, args, capture), /wrong seeded state\/template or viewport/);
+      assert.equal(captures, 1, id + " " + viewport);
+    }
+  }
+});
+
 test("four pending fidelity regions use the live address and only pending variants install projection", async () => {
   const { readFile } = await import("node:fs/promises");
   const { stateHook } = await import("./z56-sorting.measure-state.mjs");
@@ -477,6 +544,19 @@ test("live toolbar dispatches only enabled actions and leaves unsupported Stash 
   const calls = [];
   const actions = Object.fromEntries(["data-omoveto", "data-oundo", "data-odiscard", "data-ostatusundo"]
     .map(marker => [marker, () => calls.push(marker)]));
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const rest = mountSortChrome(document, viewport, trialBarDelta({
+      writable: true, pending: false, undoDepth: 0, movedRowIds: [],
+    }, []), actions);
+    for (const marker of ["data-omoveto", "data-oundo", "data-odiscard", "data-ostashsel"]) {
+      const node = rest.toolbar.querySelector("[" + marker + "]");
+      assert.equal(node.getAttribute("aria-disabled"), "true", marker);
+      assert.equal(node.hasAttribute("data-z56-unwired"), marker === "data-ostashsel");
+      rest.toolbar.listeners.get("click")({ type: "click", target: node, preventDefault() {}, stopPropagation() {} });
+    }
+    assert.deepEqual(calls, [], viewport + " rest chrome must not dispatch");
+    rest.dispose();
+  }
   const state = { writable: true, pending: true, undoDepth: 1, movedRowIds: ["a"] };
   for (const busy of [false, true]) {
     const chrome = mountSortChrome(document, "1280x800", trialBarDelta({ ...state, busy }, ["a"]), actions);
@@ -520,7 +600,102 @@ test("interaction dispatches exact current gaps through the controller and never
   assert.deepEqual(document, original);
 });
 
-test("pending exit offers explicit accept/discard, never discards uncertain writes, and blocks busy navigation", async () => {
+test("plain arrows reset the range anchor without changing the selected run or writing", async () => {
+  const { createSortInteraction } = await import("../../packages/project-service-host/browser/next/z56-sorting.js");
+  const row = id => ({ id, type: "narration", text: id, tokens: [], primaryVisualSequence: { slots: [] } });
+  const heading = id => ({ id, type: "section", title: id });
+  const blocks = [heading("S"), ...["r1", "r2", "r3", "r4", "r5", "r6"].map(row), heading("T"), row("t1"), row("t2")];
+  const document = { activeDraft: { blocks }, stash: [] };
+  let state = { document, writable: true, busy: false };
+  const moves = [];
+  let redraws = 0;
+  const interaction = createSortInteraction({ head: { document }, sortTrial: {
+    read: () => state, move: command => moves.push(command),
+  } }, {}, () => redraws++);
+  interaction.toggle("r2");
+  const before = redraws;
+  for (const id of ["r3", "r4", "r5"]) interaction.navigate?.(id);
+  assert.deepEqual(interaction.selected(), ["r2"], "plain movement retains selection");
+  assert.equal(redraws, before, "plain movement does not rebuild the list");
+  interaction.extend("r5", "r6");
+  assert.deepEqual(interaction.selected(), ["r5", "r6"], "range begins at last plain-arrow destination");
+  interaction.extend("r6", "r5");
+  assert.deepEqual(interaction.selected(), ["r5"]);
+  interaction.extend("r5", "r4");
+  assert.deepEqual(interaction.selected(), ["r4", "r5"]);
+  interaction.navigate("r6");
+  interaction.navigate("t1");
+  assert.deepEqual(interaction.selected(), ["r4", "r5"]);
+  interaction.extend("t1", "t2");
+  assert.deepEqual(interaction.selected(), ["t1", "t2"]);
+  assert.equal(interaction.extend("t2", "r6").boundaryReached, true);
+  assert.deepEqual(interaction.selected(), ["t1"]);
+
+  interaction.navigate("r3");
+  interaction.clear();
+  interaction.extend("r5", "r6");
+  assert.deepEqual(interaction.selected(), ["r5", "r6"]);
+  interaction.navigate("r3");
+  interaction.toggle("r2");
+  interaction.extend("r2", "r1");
+  assert.deepEqual(interaction.selected(), ["r1", "r2"], "toggle replaces the navigation anchor");
+
+  interaction.navigate("r5");
+  state = { ...state, document: { ...document, activeDraft: { blocks: blocks.filter(block => block.id !== "r5") } } };
+  interaction.reconcile();
+  interaction.extend("r3", "r4");
+  assert.deepEqual(interaction.selected(), ["r2", "r3", "r4"]);
+  interaction.clear();
+  interaction.navigate("r2");
+  state.busy = true;
+  interaction.navigate("r4");
+  assert.equal(interaction.extend("r4", "r6"), null);
+  state.busy = false;
+  state.writable = false;
+  interaction.navigate("r4");
+  assert.equal(interaction.extend("r4", "r6"), null);
+  state.writable = true;
+  // Disabled navigation never moves DOM focus away from r2.
+  interaction.extend("r2", "r6");
+  assert.deepEqual(interaction.selected(), ["r2", "r3", "r4", "r6"]);
+  // With no pending plain navigation, disabled navigation cannot replace
+  // the selected range's stable anchor even if focus changes independently.
+  interaction.clear();
+  interaction.toggle("r2");
+  state.busy = true;
+  interaction.navigate("r4");
+  state.busy = false;
+  state.writable = false;
+  interaction.navigate("r4");
+  state.writable = true;
+  interaction.extend("r4", "r6");
+  assert.deepEqual(interaction.selected(), ["r2", "r3", "r4", "r6"]);
+  assert.deepEqual(moves, []);
+});
+
+test("a focus jump after plain arrows starts Shift selection at the newly focused row", async () => {
+  const { createSortInteraction } = await import("../../packages/project-service-host/browser/next/z56-sorting.js");
+  const ids = Array.from({ length: 8 }, (_, i) => "r" + (i + 1));
+  const blocks = [{ id: "S", type: "section", title: "S" }, ...ids.map(id => ({
+    id, type: "narration", text: id, tokens: [], primaryVisualSequence: { slots: [] },
+  }))];
+  const document = { activeDraft: { blocks }, stash: [] };
+  const interaction = createSortInteraction({ head: { document }, sortTrial: {
+    read: () => ({ document, writable: true, busy: false }),
+  } }, {}, () => {});
+  for (const selected of [false, true]) {
+    interaction.clear();
+    if (selected) interaction.toggle("r2");
+    interaction.navigate("r3");
+    // A mouse click focuses r7 without using the plain-arrow handler.
+    interaction.extend("r7", "r8");
+    assert.deepEqual(interaction.selected(), ["r7", "r8"], "do not select intervening rows");
+    interaction.extend("r8", "r7");
+    assert.deepEqual(interaction.selected(), ["r7"], "subsequent Shift reverses the new range");
+  }
+});
+
+async function exitDialogFixture() {
   const { requestSortExit } = await import("../../packages/project-service-host/browser/next/z56-sorting.js");
   const { document, frame } = fakeDom();
   document.body = frame;
@@ -536,9 +711,10 @@ test("pending exit offers explicit accept/discard, never discards uncertain writ
   };
   let state = { pending: true, writable: true };
   const calls = [];
+  let accept = async () => ({ ok: true });
   const trial = {
     read: () => state,
-    accept: async () => { calls.push("accept"); return { ok: true }; },
+    accept: async () => { calls.push("accept"); return accept(); },
     discard: async () => { calls.push("discard"); return { ok: true }; },
     abandon: () => { calls.push("abandon"); return true; },
   };
@@ -546,8 +722,17 @@ test("pending exit offers explicit accept/discard, never discards uncertain writ
   const view = { document, confirm: () => true };
   const go = () => calls.push("go");
   const open = () => requestSortExit(view, saved, go);
-  const click = marker => document.querySelector("[" + marker + "]").listeners.get("click")();
+  const get = marker => document.querySelector("[" + marker + "]");
+  const click = marker => get(marker).listeners.get("click")();
   const settled = () => new Promise(resolve => globalThis.setImmediate(resolve));
+  return { document, calls, open, get, click, settled,
+    setState: next => { state = next; }, state: () => state,
+    setAccept: next => { accept = next; } };
+}
+
+test("pending exit offers explicit accept/discard, never discards uncertain writes, and blocks busy navigation", async () => {
+  const { document, calls, open, click, settled, setState, state: readState } = await exitDialogFixture();
+  const state = readState();
   state.busy = true; open();
   assert.equal(document.querySelector("[data-z56-dialog]"), null);
   state.busy = false; open();
@@ -555,18 +740,98 @@ test("pending exit offers explicit accept/discard, never discards uncertain writ
   assert.ok(document.querySelector("[data-odiscardall]"));
   click("data-oreturn");
   assert.deepEqual(calls, []);
-  state = { pending: true, uncertain: true };
+  setState({ pending: true, uncertain: true });
   open();
   assert.equal(document.querySelector("[data-odiscardall]"), null);
   assert.ok(document.querySelector("[data-oaccept]"));
   click("data-oaccept"); await settled();
   assert.deepEqual(calls, ["accept", "go"]);
-  state = { pending: true, stale: true };
+  setState({ pending: true, stale: true });
   open();
   assert.equal(document.querySelector("[data-oaccept]"), null);
   click("data-odiscardall"); await settled();
   assert.deepEqual(calls, ["accept", "go", "abandon", "go"]);
-  state = { pending: true, writable: true };
+  setState({ pending: true, writable: true });
   open(); click("data-odiscardall"); await settled();
   assert.deepEqual(calls, ["accept", "go", "abandon", "go", "discard", "go"]);
+});
+
+for (const outcome of ["refused", "uncertain", "stale"]) {
+  test("failed Accept keeps the same dialog and current safe choices: " + outcome, async () => {
+    const { document, calls, open, get, click, settled, setState, setAccept } = await exitDialogFixture();
+    const reason = "Synthetic " + outcome + " reason";
+    setAccept(async () => {
+      setState({ pending: true, writable: outcome === "refused", message: reason,
+        uncertain: outcome === "uncertain", stale: outcome === "stale" });
+      return { ok: false, message: reason };
+    });
+    open();
+    const modal = get("data-z56-dialog");
+    const oldAccept = get("data-oaccept");
+    const oldDiscard = get("data-odiscardall");
+    click("data-oaccept");
+    await settled();
+    assert.equal(get("data-z56-dialog"), modal, "refusal must not close or replace the dialog");
+    assert.equal(modal.querySelector("p").getAttribute("role"), "status");
+    assert.equal(modal.querySelector("p").textContent, reason);
+    assert.deepEqual(calls, ["accept"]);
+    assert.equal(document.activeElement, get("data-oreturn"));
+    assert.ok(modal.querySelectorAll("button").every(button => !button.disabled));
+    assert.equal(get("data-oaccept")?.textContent ?? null,
+      outcome === "stale" ? null : outcome === "uncertain" ? "Retry acceptance" : "Accept");
+    assert.equal(get("data-odiscardall")?.textContent ?? null,
+      outcome === "uncertain" ? null : outcome === "stale" ? "Abandon and reload" : "Discard");
+    // A detached control must not be able to initiate a different or unsafe choice.
+    oldDiscard.listeners.get("click")();
+    oldAccept.listeners.get("click")();
+    await settled();
+    assert.deepEqual(calls, ["accept"]);
+    if (outcome === "stale") click("data-odiscardall");
+    else {
+      setAccept(async () => ({ ok: true }));
+      click("data-oaccept");
+    }
+    await settled();
+    assert.deepEqual(calls, ["accept", outcome === "stale" ? "abandon" : "accept", "go"]);
+    assert.equal(get("data-z56-dialog"), null);
+  });
+}
+
+test("busy and newly uncertain exit choices cannot discard or close an unresolved save", async () => {
+  const { calls, open, get, click, settled, setState, setAccept } = await exitDialogFixture();
+  let release;
+  setAccept(() => new Promise(resolve => { release = resolve; }));
+  open();
+  const modal = get("data-z56-dialog");
+  click("data-oaccept");
+  assert.ok(modal.querySelectorAll("button").every(button => button.disabled));
+  click("data-oaccept");
+  click("data-odiscardall");
+  click("data-oreturn");
+  let prevented = false;
+  modal.listeners.get("cancel")({ preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(get("data-z56-dialog"), modal);
+  assert.deepEqual(calls, ["accept"]);
+  setState({ pending: true, uncertain: true, stale: true });
+  release({ ok: false, message: "Unknown receipt" });
+  await settled();
+  assert.equal(get("data-oaccept").textContent, "Retry acceptance");
+  assert.equal(get("data-odiscardall"), null);
+  click("data-oreturn");
+  assert.deepEqual(calls, ["accept"]);
+  assert.equal(get("data-z56-dialog"), null);
+});
+
+test("exit choice is revalidated when the trial state changes before the click", async () => {
+  const { calls, open, get, click, setState } = await exitDialogFixture();
+  open();
+  const modal = get("data-z56-dialog");
+  setState({ pending: true, uncertain: true, message: "Unknown receipt" });
+  click("data-odiscardall");
+  assert.deepEqual(calls, []);
+  assert.equal(get("data-z56-dialog"), modal);
+  assert.equal(get("data-odiscardall"), null);
+  assert.equal(get("data-oaccept").textContent, "Retry acceptance");
+  assert.equal(modal.querySelector("p").textContent, "Unknown receipt");
 });

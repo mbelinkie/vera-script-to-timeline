@@ -33,7 +33,8 @@ const inside = (r, box) => r.x >= box.x && r.y >= box.y && r.x + r.width <= box.
 
 const inputs = await loadFidelityInputs();
 const all = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z31-"));
-const z31 = all.filter((entry) => !entry.id.startsWith("z31-size-"));
+const z31 = all.filter((entry) => !entry.id.startsWith("z31-size-") && !/^z31-k[12]-/u.test(entry.id));
+const polish = all.filter(entry => /^z31-k[12]-/u.test(entry.id));
 
 test("every z31 region stays pending: no card is fully explained at both sizes", () => {
   const regions = inputs.regions.regions.filter((region) => region.id.startsWith("s03.dfz-z31-"));
@@ -75,7 +76,7 @@ const pairs = [
 ];
 
 test("approved card heights are directional and scoped to the measured viewport", () => {
-  assert.equal(all.length, z31.length + pairs.length);
+  assert.equal(all.length, z31.length + polish.length + pairs.length);
   for (const [card, viewport, width, design, app] of pairs) {
     const id = "z31-size-" + card + "-" + viewport;
     const entry = all.find((item) => item.id === id);
@@ -125,3 +126,327 @@ for (const [card, viewport, width, designHeight, appHeight] of pairs) {
     assert.equal(compareRgba(design, app, other).geometryMatch, false);
   });
 }
+
+// Linux CI 49732931329; pin every named exception to the measured crop and scope.
+const POLISH = {
+  "z31-k1-saved-marker-1280x800": {
+    "region": "s03.dfz-z31-k1.default",
+    "viewport": "1280x800",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+    },
+    "pixels": {
+      "rectangles": [
+        {
+          "x": 101,
+          "y": 10,
+          "width": 14,
+          "height": 18
+        }
+      ]
+    },
+    "structure": {
+      "ignoreProperties": [
+        "div>div:0>button:1 aria.aria-label",
+        "div>div:0>button:1 box.width",
+        "div>div:0>button:1>span:0 text",
+        "div>div:0>button:1>span:0 box.width",
+        "div>div:0>span:2 box.width",
+        "div>div:0>span:2 box.x"
+      ]
+    }
+  },
+  "z31-k1-verified-thumbnail-1280x800": {
+    "region": "s03.dfz-z31-k1.default",
+    "viewport": "1280x800",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+    },
+    "pixels": {
+      "rectangles": [
+        {
+          "x": 11,
+          "y": 36,
+          "width": 109,
+          "height": 61
+        }
+      ]
+    }
+  },
+  "z31-k1-saved-excerpt-aria-1280x800": {
+    "region": "s03.dfz-z31-k1.default",
+    "viewport": "1280x800",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+    },
+    "structure": {
+      "ignoreProperties": [
+        "div aria.aria-label",
+        "div>div:1>span:0 aria.aria-label"
+      ]
+    }
+  },
+  "z31-k2-verified-thumbnail-1280x800": {
+    "region": "s03.dfz-z31-k2.default",
+    "viewport": "1280x800",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+    },
+    "pixels": {
+      "rectangles": [
+        {
+          "x": 13,
+          "y": 36,
+          "width": 106,
+          "height": 1
+        },
+        {
+          "x": 13,
+          "y": 94,
+          "width": 1,
+          "height": 1
+        }
+      ],
+      "limit": {
+        "changedPixels": 107,
+        "maxChannelDelta": 3
+      }
+    }
+  },
+  "z31-k2-saved-excerpt-aria-1280x800": {
+    "region": "s03.dfz-z31-k2.default",
+    "viewport": "1280x800",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+    },
+    "structure": {
+      "ignoreProperties": [
+        "div aria.aria-label",
+        "div>div:1>span:0 aria.aria-label"
+      ]
+    }
+  },
+  "z31-k1-saved-marker-1024x768": {
+    "region": "s03.dfz-z31-k1.default",
+    "viewport": "1024x768",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+    },
+    "pixels": {
+      "rectangles": [
+        {
+          "x": 93,
+          "y": 10,
+          "width": 22,
+          "height": 18
+        }
+      ]
+    },
+    "structure": {
+      "ignoreProperties": [
+        "div>div:0>button:1 aria.aria-label",
+        "div>div:0>button:1 box.width",
+        "div>div:0>button:1>span:0 text",
+        "div>div:0>button:1>span:0 box.width",
+        "div>div:0>span:2 box.width",
+        "div>div:0>span:2 box.x"
+      ]
+    }
+  },
+  "z31-k1-verified-thumbnail-1024x768": {
+    "region": "s03.dfz-z31-k1.default",
+    "viewport": "1024x768",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+    },
+    "pixels": {
+      "rectangles": [
+        {
+          "x": 11,
+          "y": 36,
+          "width": 45,
+          "height": 25
+        }
+      ]
+    }
+  },
+  "z31-k1-saved-excerpt-aria-1024x768": {
+    "region": "s03.dfz-z31-k1.default",
+    "viewport": "1024x768",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+    },
+    "structure": {
+      "ignoreProperties": [
+        "div aria.aria-label",
+        "div>div:1>span:0 aria.aria-label"
+      ]
+    }
+  },
+  "z31-k2-verified-thumbnail-1024x768": {
+    "region": "s03.dfz-z31-k2.default",
+    "viewport": "1024x768",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+    },
+    "pixels": {
+      "rectangles": [
+        {
+          "x": 13,
+          "y": 36,
+          "width": 42,
+          "height": 23
+        }
+      ],
+      "limit": {
+        "changedPixels": 61,
+        "maxChannelDelta": 3
+      }
+    }
+  },
+  "z31-k2-saved-excerpt-aria-1024x768": {
+    "region": "s03.dfz-z31-k2.default",
+    "viewport": "1024x768",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+    },
+    "structure": {
+      "ignoreProperties": [
+        "div aria.aria-label",
+        "div>div:1>span:0 aria.aria-label"
+      ]
+    }
+  },
+  "z31-k1-page-phase-text-1280x800": {
+    "region": "s03.dfz-z31-k1.default",
+    "viewport": "1280x800",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7725850848"
+    },
+    "pixels": {
+      "rectangles": [
+        {
+          "x": 129,
+          "y": 203,
+          "width": 140,
+          "height": 13
+        }
+      ]
+    }
+  },
+  "z31-k1-page-phase-text-1024x768": {
+    "region": "s03.dfz-z31-k1.default",
+    "viewport": "1024x768",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7725850848"
+    },
+    "pixels": {
+      "rectangles": [
+        {
+          "x": 12,
+          "y": 72,
+          "width": 181,
+          "height": 16
+        },
+        {
+          "x": 11,
+          "y": 95,
+          "width": 170,
+          "height": 15
+        },
+        {
+          "x": 12,
+          "y": 118,
+          "width": 180,
+          "height": 16
+        },
+        {
+          "x": 12,
+          "y": 141,
+          "width": 178,
+          "height": 16
+        },
+        {
+          "x": 12,
+          "y": 188,
+          "width": 187,
+          "height": 13
+        },
+        {
+          "x": 11,
+          "y": 211,
+          "width": 154,
+          "height": 13
+        },
+        {
+          "x": 11,
+          "y": 234,
+          "width": 155,
+          "height": 15
+        },
+        {
+          "x": 12,
+          "y": 257,
+          "width": 169,
+          "height": 16
+        }
+      ]
+    }
+  },
+  "z31-k2-page-phase-text-1024x768": {
+    "region": "s03.dfz-z31-k2.default",
+    "viewport": "1024x768",
+    "approval": {
+      "by": "Producer",
+      "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7725850848"
+    },
+    "pixels": {
+      "rectangles": [
+        {
+          "x": 11,
+          "y": 95,
+          "width": 182,
+          "height": 13
+        },
+        {
+          "x": 12,
+          "y": 211,
+          "width": 143,
+          "height": 16
+        }
+      ]
+    }
+  }
+};
+test("K1/K2 polish exceptions are exact and never cover card corners or duration labels", () => {
+  const removedPagePhaseMasks = Object.keys(POLISH).filter((id) => id.includes("page-phase-text"));
+  assert.deepEqual(removedPagePhaseMasks, [
+    "z31-k1-page-phase-text-1280x800", "z31-k1-page-phase-text-1024x768", "z31-k2-page-phase-text-1024x768",
+  ]);
+  assert.deepEqual(polish.map(e => e.id), Object.keys(POLISH).filter((id) => !removedPagePhaseMasks.includes(id)));
+  assert.deepEqual(inputs.regions.regions.filter((region) => ["s03.dfz-z31-k1.default", "s03.dfz-z31-k2.default"].includes(region.id))
+    .map((region) => [region.id, region.alignPageY]), [["s03.dfz-z31-k1.default", true], ["s03.dfz-z31-k2.default", true]]);
+  for (const e of polish) {
+    const { id, difference, reason, ...pin } = e;
+    assert.ok(difference && reason, id);
+    assert.deepEqual(pin, POLISH[id], id);
+    const width = e.viewport === "1280x800" ? 297 : 226;
+    const height = e.region.includes("-k1.") ? (width === 297 ? 341 : 326) : (width === 297 ? 271 : 256);
+    for (const r of e.pixels?.rectangles ?? []) {
+      assert.ok(r.x > 8 && r.x + r.width < width - 8 && r.y > 8 && r.y + r.height < height - 20, id);
+    }
+    assert.ok(!e.structure?.ignoreProperties?.some(p => p.includes("span:1>span:0 box.") && p.includes("div>div:1")), id);
+  }
+});

@@ -1,4 +1,4 @@
-/* global Response */
+/* global Response, structuredClone */
 import { URL, URLSearchParams } from "node:url";
 import { setImmediate } from "node:timers";
 import assert from "node:assert/strict";
@@ -61,6 +61,20 @@ test("catalog identity, unplaced clips, cross-project and saved version usage", 
   assert.deepEqual(footageCatalogCards(a,[{...clip,tags:["ok",4]}])[0].labels,[]);
 });
 
+test("complete catalog retains the oldest exact clip identity and version after 500 clips", async () => {
+  const oldest = { ...clip, id: c, version: 9, createdAt: "2025-01-01T00:00:00Z", englishText: "Unique oldest testimony" };
+  const newer = Array.from({length: 501}, (_, i) => ({ ...clip,
+    id: "00000000-0000-4000-8000-" + (1000 + i).toString(16).padStart(12, "0"),
+    createdAt: "2026-01-01T00:00:00Z" }));
+  const result = await readFootageCatalog(async path => path.endsWith("/projects")
+    ? response({ projects: [{ id: a }] }) : response({ clips: [...newer, oldest] }), t, doc);
+  assert.equal(result.status, "available");
+  assert.equal(result.cards.length, 502);
+  assert.deepEqual(result.cards.at(-1), { ...footageCatalogCards(a, [oldest], savedLibraryUses(doc))[0] });
+  assert.equal(result.cards.at(-1).clipId, c);
+  assert.equal(result.cards.at(-1).clipVersion, 9);
+});
+
 test("r36's label colours: R13_HUES in the order labels were first logged; r12 dates", () => {
   const at = day => "2026-08-"+day+"T10:00:00Z";
   const cards = footageCatalogCards(a,[{...clip,id:d,createdAt:at(12),tags:["Ferry","Tide change"]},
@@ -112,9 +126,86 @@ test("catalog reader denies stale/ambiguous/malformed access without fallback", 
   assert.equal((await readFootageCatalog(async () => response({projects:[{id:b}]}),t,doc)).cards,null);
 });
 
+const catalogBase = `/authoring/research/${t}/projects`;
+const clipsPath = `${catalogBase}/${a}/clips`;
+
+test("footage transient projects or clips failure restarts complete authorized read", async () => {
+  for (const faultPath of [catalogBase, clipsPath]) {
+    for (const fault of [() => Response.json({}, { status: 503 }), () => { throw new TypeError("network"); },
+      () => { throw new DOMException("timeout", "TimeoutError"); }]) {
+      const paths = [];
+      let failed = false;
+      const result = await readFootageCatalog(async path => {
+        paths.push(path);
+        if (path === faultPath && !failed) { failed = true; return fault(); }
+        return path === catalogBase ? response({ projects: [{ id: a }] }) : response({ clips: [clip] });
+      }, t, doc);
+      assert.deepEqual(paths, faultPath === catalogBase ? [catalogBase, catalogBase, clipsPath] :
+        [catalogBase, clipsPath, catalogBase, clipsPath]);
+      assert.deepEqual(result, { status: "available", projectId: a, cards: footageCatalogCards(a, [clip], savedLibraryUses(doc)) });
+    }
+  }
+});
+
+test("footage body interruption restarts the catalog, invalid JSON remains terminal", async () => {
+  for (const error of [new TypeError("body interrupted"), new DOMException("body timed out", "TimeoutError"), new SyntaxError("bad JSON")]) {
+    const paths = [];
+    const result = await readFootageCatalog(async path => {
+      paths.push(path);
+      if (path === catalogBase) return response({ projects: [{ id: a }] });
+      if (paths.length === 2) return { ok: true, json: async () => { throw error; } };
+      return response({ clips: [clip] });
+    }, t, doc);
+    if (error instanceof SyntaxError) {
+      assert.deepEqual(paths, [catalogBase, clipsPath]);
+      assert.deepEqual(result, { status: "unavailable", projectId: null, cards: null });
+    } else {
+      assert.deepEqual(paths, [catalogBase, clipsPath, catalogBase, clipsPath]);
+      assert.equal(result.status, "available");
+    }
+  }
+});
+
+test("footage retries cap and refusal/malformed/foreign data never produce a partial catalog", async () => {
+  for (const [fault, expected] of [
+    [() => Response.json({}, { status: 503 }), [catalogBase, clipsPath, catalogBase, clipsPath]],
+    [() => Response.json({}, { status: 401 }), [catalogBase, clipsPath]],
+    [() => Response.json({}, { status: 403 }), [catalogBase, clipsPath]],
+    [() => new Response("bad JSON"), [catalogBase, clipsPath]],
+    [() => response({ clips: [clip, { ...clip, id: d, projectId: b }] }), [catalogBase, clipsPath]],
+    [() => response({ clips: [clip, clip] }), [catalogBase, clipsPath]],
+  ]) {
+    const paths = [];
+    const result = await readFootageCatalog(async path => {
+      paths.push(path);
+      if (paths.length > 4) return Response.json({}, { status: 403 });
+      return path === catalogBase ? response({ projects: [{ id: a }] }) : fault();
+    }, t, doc);
+    assert.deepEqual(paths, expected);
+    assert.deepEqual(result, { status: "unavailable", projectId: null, cards: null });
+  }
+});
+
+test("footage stale ownership during backoff or in flight prevents retry or publication", async () => {
+  for (const inFlight of [false, true]) {
+    const paths = [];
+    let live = true;
+    const result = await readFootageCatalog(async path => {
+      paths.push(path);
+      if (path === catalogBase) return response({ projects: [{ id: a }] });
+      if (inFlight) { live = false; return response({ clips: [clip] }); }
+      setImmediate(() => { live = false; });
+      return Response.json({}, { status: 503 });
+    }, t, doc, () => live);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(paths, [catalogBase, clipsPath]);
+    assert.deepEqual(result, { status: "unavailable", projectId: null, cards: null });
+  }
+});
+
 test("core reader and app expose only core options, not region imports or projections", async () => {
   const base = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
-  for (const file of ["read-project.js", "read-project.d.ts", "app.js"]) {
+  for (const file of ["read-project.js", "read-project.d.ts", "app.js", "library-badge-read.js", "saved-research-uses.js", "sidebar-navigation.js"]) {
     const source = await readFile(new URL(file, base), "utf8");
     if (file === "read-project.js") {
       assert.match(source, /request = fetch, \{ includeHeaderContext = false, includePictureHeaders = false \} = \{\}/);
@@ -127,7 +218,11 @@ test("core reader and app expose only core options, not region imports or projec
     const readSource = file === "app.js" ? source
       .replace('import { createScriptWriter } from "./z50-script-writer.js";', "")
       .replace('import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
-    assert.doesNotMatch(source, /include(?!HeaderContext\b|PictureHeaders\b)[A-Z]\w*|libraryFootage|libraryStatus|commentView|commentPanelView/);
+    // The DF-53 writer receives a read-only catalog callback; it neither owns
+    // the region nor performs any catalog read or projection in app.js.
+    const projectionSource = file === "app.js" ? source.replace(
+      'libraryCatalog: () => (savedProject ?? project).libraryFootage,', "") : source;
+    assert.doesNotMatch(projectionSource, /include(?!HeaderContext\b|PictureHeaders\b)[A-Z]\w*|libraryFootage|libraryStatus|commentView|commentPanelView/);
     assert.doesNotMatch(readSource, /(?:import|from)\s*\(?\s*["']\.\/z\d/);
   }
 });
@@ -172,7 +267,7 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
   for (const state of ["stash", "comments"]) {
     const savedProject = { project: { projectId: t }, head: { document: doc }, headerContext: { role: "producer" } };
     const paths = [];
-    await descriptor.read({ savedProject, params: new URLSearchParams(`z11-state=${state}`) }, async path => {
+    await descriptor.read({ savedProject, params: new URLSearchParams(`panel=${state}`) }, async path => {
       paths.push(path);
       throw new Error("hidden Library must not request the clip catalog");
     });
@@ -184,7 +279,7 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
   const paths = [];
   let release;
   const held = new Promise(resolve => { release = resolve; });
-  const reading = descriptor.read({ savedProject, params: new URLSearchParams("z11-state=stash") }, async path => {
+  const reading = descriptor.read({ savedProject, params: new URLSearchParams("panel=stash") }, async path => {
     paths.push(path);
     if (path.endsWith("/projects")) return response({ projects: [{ id: a }] });
     return await held;
@@ -253,6 +348,49 @@ test("r36 card text, labels, usage and no-picture thumbnail from the catalog; no
     }
   }
 });
+test("full authorized summary, date and labels survive every usage template and viewport", async () => {
+  // The Sensor card's source contains all three sentences, not just the
+  // shorter Library excerpt. A different selection must not replace English.
+  const full = "The housing is fouled to about here, that is the waterline. " +
+    "Salt and weed on the rope as well. When the tide drops you can see the opening is half blocked.";
+  const labels = ["Tide change", "A long descriptive label with several words", "LongUnbrokenLabel".repeat(4)];
+  const cases = [
+    { englishText: " " + full + " ", selectionText: "Short fallback", expected: full, tags: labels },
+    { englishText: "  ", selectionText: " " + full + " ", expected: full, tags: labels },
+    { englishText: undefined, selectionText: "<literal fallback>", expected: "<literal fallback>", tags: ["Tide change"] },
+    { englishText: "", selectionText: " ", expected: "No saved transcript", tags: [] },
+  ];
+  for (const { englishText, selectionText, expected, tags } of cases) {
+    for (const count of [0, 1, 3]) {
+      const saved = { ...doc, activeDraft: { ...doc.activeDraft,
+        blocks: Array.from({ length: count }, (_, i) => row(pin(a), "r" + i)) } };
+      const candidate = { ...clip, englishText, selection: { ...clip.selection, text: selectionText },
+        tags, createdAt: "2026-08-13T01:59:00+02:00" };
+      const catalog = await readFootageCatalog(async path => path.endsWith("/projects") ?
+        response({ projects: [{ id: a }] }) : response({ clips: [candidate] }), t, saved);
+      assert.equal(catalog.status, "available");
+      const [card] = catalog.cards;
+      assert.equal(card.transcript, expected);
+      assert.equal(card.scriptCount, count);
+      assert.deepEqual(card.labels, tags);
+      for (const viewport of ["1280x800", "1024x768"]) {
+        const root = renderFootageCard(document, viewport, card);
+        assert.equal(root.attrs["data-z41-card"], c);
+        assert.equal(root.attrs["data-df-variant"], viewport);
+        assert.equal(root.attrs["data-df-lift"], "z41-footage-" +
+          (count === 0 ? "unused" : count === 1 ? "used-single" : "used-multiple") + "-default");
+        assert.equal(content(root.querySelector("[data-ftr]")), expected);
+        assert.equal(content(root.querySelector("[data-ftrmark]")), "");
+        assert.deepEqual(byAttr(root, "data-flabfilter").map(content), tags);
+        assert.deepEqual(byAttr(root, "data-flabrm").map(content), tags.map(() => "×"));
+        assert.equal(content(root.querySelector("[data-flabadd]")), "+ Label");
+        assert.equal(content(walk(root).find(n => n.attrs?.["data-df-node"] === "0.0.1.1")),
+          "2.2s · logged 12 Aug 2026");
+      }
+    }
+  }
+});
+
 test("only Z40 slot, no duplicate owner, resize replaces owned cards and cleanup preserves siblings",()=>{
   const list=new Node("div"), sentinel=new Node("span");list.append(sentinel);
   const cleanup=[],resizes=[];let viewport="1280x800";
@@ -273,6 +411,23 @@ test("only Z40 slot, no duplicate owner, resize replaces owned cards and cleanup
   assert.equal(list.children[1].attrs["data-df-variant"],viewport);
   cleanup[0]();
   assert.deepEqual(list.children,[sentinel]);
+});
+
+test("Library label layout permits long text without shrinking the dot or remove control", async () => {
+  const css = await readFile(new URL("../../packages/project-service-host/browser/next/z41-library.css", import.meta.url), "utf8");
+  const prefix = "#next-side-panel [data-z41-card] ";
+  const rules = new Map([...css.replace(/\/\*[\s\S]*?\*\//gu, "").matchAll(/([^{}]+)\{([^{}]+)\}/gu)]
+    .map(([, selector, declarations]) => [selector.trim(), declarations.trim()]));
+  assert.match(rules.get(prefix + "[data-flabs]") ?? "", /min-width: 0;/u);
+  const chip = rules.get(prefix + "[data-flab]") ?? "";
+  for (const declaration of ["min-width: 0;", "max-width: 100%;", "height: auto;", "min-height: 22px;"]) {
+    assert.ok(chip.includes(declaration), declaration);
+  }
+  assert.match(rules.get(prefix + "[data-flabfilter]") ?? "", /min-width: 0;/u);
+  const text = rules.get(prefix + "[data-flabfilter],\n" + prefix + "[data-flabfilter] span") ?? "";
+  assert.match(text, /white-space: normal;/u);
+  assert.match(text, /overflow-wrap: anywhere;/u);
+  assert.match(rules.get(prefix + "[data-flabrm]") ?? "", /flex-shrink: 0;/u);
 });
 
 test("the thumbnail's focus ring shows only on :focus-visible, not baked into the card at rest", async () => {
@@ -306,19 +461,43 @@ test("Z41 resize assertion waits for the real asynchronous viewport transition, 
   let settled = false;
   const expected = [{ id: c, title: "Harbor" }];
   let actualVariant = "1280x800";
+  let layoutChecks = 0;
+  let layoutErrors = [];
+  let reads = 0;
   const next = { locator(selector) {
     if (selector === '[data-z41-card][data-df-variant="1280x800"]') return {
-      first: () => ({ waitFor: async options => { assert.deepEqual(options, { state: "attached" }); settled = true; } }),
+      first: () => ({ waitFor: async options => { assert.deepEqual(options, { state: "attached" }); settled = true; reads = 0; } }),
     };
     assert.equal(selector, "[data-z41-card]");
     return { evaluateAll: async () => {
       assert.ok(settled, "media-query change has not settled yet");
+      if (++reads === 2) {
+        layoutChecks++;
+        return layoutErrors;
+      }
       return expected.map(card => ({ ...card, variant: actualVariant, media: "unavailable", owner: "Project footage", inert: true, unsafe: false }));
     } };
   } };
   await seedCheck.resized({ next, viewport: "1280x800" }, { expected });
+  assert.equal(layoutChecks, 1);
+  layoutErrors = ["Harbor: summary overlaps footer"];
+  await assert.rejects(seedCheck.resized({ next, viewport: "1280x800" }, { expected }), /Z41 date, summary and chip geometry/);
+  assert.equal(layoutChecks, 2);
   actualVariant = "1024x768";
   await assert.rejects(seedCheck.resized({ next, viewport: "1280x800" }, { expected }), /deep-equal/);
+  assert.equal(layoutChecks, 2, "stale card variant fails before geometry");
+});
+
+test("refresh only usage counts from saved document, never expand authorized catalog", async () => {
+  const { refreshLibraryUses } = await import("../../packages/project-service-host/browser/next/z41-library-data.js");
+  const catalog = { status: "available", projectId: a, cards: footageCatalogCards(a, [clip], savedLibraryUses(doc)) };
+  const next = structuredClone(doc);
+  next.activeDraft.blocks.push(row(pin(a), "new"), row(pin(b, d), "other"));
+  const refreshed = refreshLibraryUses(catalog, next);
+  assert.deepEqual(refreshed.cards, [{ ...catalog.cards[0], scriptCount: 3 }]);
+  assert.equal(catalog.cards[0].scriptCount, 2);
+  assert.deepEqual(refreshLibraryUses(refreshed, doc), catalog);
+  assert.equal(refreshLibraryUses(undefined, next), undefined);
 });
 
 test("preview wiring binds only actual card and leaves nested actions unwired", () => {

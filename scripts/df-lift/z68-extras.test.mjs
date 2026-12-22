@@ -6,7 +6,7 @@ import { test } from "node:test";
 import * as few from "../../packages/project-service-host/browser/next/z68-extras-few.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z68-extras-empty.generated.js";
 import { projectZ68, extrasBreakdown, extrasCountLine, OPEN } from "../../packages/project-service-host/browser/next/z68-extras-model.js";
-import { renderZ68, z68Template, z68View } from "../../packages/project-service-host/browser/next/z68-extras.js";
+import { renderZ68, viewAddress, z68Template, z68View } from "../../packages/project-service-host/browser/next/z68-extras.js";
 
 class Element {
   constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.listeners = {}; }
@@ -183,13 +183,32 @@ test("nothing from the script: TL1107's empty view", () => {
 
 test("only Producers and Editors on the Stash tab with the From the script view get it", () => {
   const params = query => new URLSearchParams(query);
-  assert.equal(z68View(params("z11-state=stash&stash-view=script")), "script");
-  assert.equal(z68View(params("z11-state=stash")), null);
-  assert.equal(z68Template(sample(), params("z11-state=stash&stash-view=script")), few);
-  assert.equal(z68Template(blank("producer"), params("z11-state=stash&stash-view=script")), empty);
-  assert.equal(z68Template(blank("viewer"), params("z11-state=stash&stash-view=script")), null);
+  assert.equal(z68View(params("panel=stash&stash-view=script")), "script");
+  assert.equal(z68View(params("panel=stash")), null);
+  assert.equal(z68Template(sample(), params("panel=stash&stash-view=script")), few);
+  assert.equal(z68Template(blank("producer"), params("panel=stash&stash-view=script")), empty);
+  assert.equal(z68Template(blank("viewer"), params("panel=stash&stash-view=script")), null);
   assert.equal(z68Template(sample(), params("stash-view=script")), null);
-  assert.equal(z68Template(sample(), params("z11-state=stash")), null);
+  assert.equal(z68Template(sample(), params("panel=stash")), null);
+});
+
+test("Extras uses the real Stash address and preserves project, sorting and fragment", () => {
+  const original = "https://local.example/next/?project=p&panel=comments&z56-state=sorting#row";
+  const stash = original.replace("panel=comments", "panel=stash");
+  const script = stash.replace("#row", "&stash-view=script#row");
+  assert.equal(viewAddress(original, "script"), script);
+  assert.equal(viewAddress(script, "notes"), stash);
+  assert.equal(viewAddress(script, "all"), stash);
+  for (const panel of ["library", "comments", "role-producer", "role-viewer", "administrator"]) {
+    const query = new URLSearchParams("panel=" + panel + "&stash-view=script&role=producer");
+    assert.equal(z68View(query), null, panel);
+    assert.equal(z68Template(sample(), query), null, panel);
+  }
+  const scriptParams = new URL(script).searchParams;
+  assert.equal(z68View(scriptParams), "script");
+  assert.equal(z68Template(sample(), scriptParams), few);
+  scriptParams.set("role", "producer");
+  assert.equal(z68Template(blank("viewer"), scriptParams), null, "address cannot grant editing authority");
 });
 
 test("Restore, ⋯ and text size are not wired yet; the picker and the filter are", () => {
@@ -262,7 +281,7 @@ test("isolated TL1107 few fixture projects real saved rows, group and nested not
   assert.match(model.blocks[1].items[0].where, /Under note/);
   assert.equal(model.blocks[0].items[0].text, "Ferry wake · wide · 0:06");
   assert.equal(model.blocks[3].items[0].restore, "Restore in Sorting…");
-  const params = new URLSearchParams("z11-state=stash&stash-view=script");
+  const params = new URLSearchParams("panel=stash&stash-view=script");
   for (const role of ["producer", "editor", "viewer", "researcher", undefined]) {
     const saved = { headerContext: { role }, head: { document } };
     assert.equal(z68Template(saved, params), ["producer", "editor"].includes(role) ? few : null);
@@ -310,4 +329,13 @@ test("isolated fixture provisioning requires a matching creation and saved head 
   await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, status: 403 })), { baseProjectId }));
   await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, body: { ...response.body, digest: "wrong" } })), { baseProjectId }));
   await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, body: { ...response.body, document: { ...response.body.document, stash: [] } } })), { baseProjectId }));
+});
+
+test("Extras visual-only summaries prefer a saved placement label over the source filename", () => {
+  const saved = sample();
+  saved.head.document.stash.find(bundle => bundle.id === "b-vo").rows[0].payload = { displayName: "Wake close-up" };
+  const visual = projectZ68(saved.head.document).blocks.flatMap(block => block.items).find(item => item.id === "v1");
+  assert.equal(visual.text, "Wake close-up · 0:06");
+  assert.equal(visual.sum, "Visual-only row “Wake close-up”");
+  assert.equal(visual.aria, "From Arrival. Visual-only row “Wake close-up”. After “The ferry comes round the…”");
 });

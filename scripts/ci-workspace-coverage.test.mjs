@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { URL, fileURLToPath } from "node:url";
 
@@ -34,14 +35,27 @@ test("every workspace with a test script is covered by exactly one CI job group"
   assert.doesNotMatch(others, /project-service-host/);
 });
 
+test("the service-host shards together run every test file exactly once", async () => {
+  const { BalancedSequencer } = await import("../packages/project-service-host/vitest.config.ts");
+  const host = fileURLToPath(new URL("../packages/project-service-host", import.meta.url));
+  const files = readdirSync(`${host}/test`, { recursive: true }).filter((name) => name.endsWith(".test.ts"))
+    .map((name) => ({ moduleId: `${host}/test/${name}` }));
+  assert.ok(files.length > 50);
+  const shards = await Promise.all([1, 2].map((index) =>
+    new BalancedSequencer({ config: { root: host, shard: { index, count: 2 } } }).shard(files)));
+  assert.ok(shards.every((shard) => shard.length));
+  assert.deepEqual(shards.flat().map((file) => file.moduleId).sort(), files.map((file) => file.moduleId).sort());
+});
+
 test("the required result job needs every test job", () => {
   assert.match(job("result"), /name: TypeScript and Python/);
   assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed\]/);
   assert.match(job("result"), /full\) \[ "\$CHECKS" = success \] &&/);
   for (const [flag, result] of [["SERVICE_HOST", "SERVICE_HOST"], ["PYTHON", "PYTHON"], ["DESIGN", "FIDELITY"],
-    ["DESIGN", "REVISIONS"], ["DESIGN", "C0"], ["DESIGN", "LIFT"], ["DESIGN", "SEED"]]) {
+    ["LIFT", "LIFT"], ["DESIGN", "SEED"]]) {
     assert.match(job("result"), new RegExp(`expect "\\$RUN_${flag}" "\\$${result}"`), `${result} is checked against ${flag}`);
   }
+  for (const result of ["REVISIONS", "C0"]) assert.match(job("result"), new RegExp(`report "\\$${result}"`), `${result} is checked`);
   // Selected means success; deselected means skipped, and only a pull request may deselect.
   assert.match(job("result"), /if \[ "\$1" = true \]; then \[ "\$2" = success \]\n\s+elif \[ "\$1" = false \] && \[ "\$GITHUB_EVENT_NAME" = pull_request \]; then \[ "\$2" = skipped \]\n\s+else false; fi/);
 });
@@ -50,16 +64,20 @@ test("each gated job runs exactly when its area is selected (scripts/ci-areas.mj
   const full = "needs.classify.outputs.route == 'full'";
   assert.match(job("checks"), new RegExp(`if: \\$\\{\\{ ${full} \\}\\}`), "lint, types and other tests always run");
   for (const [id, area] of [["service-host", "service_host"], ["python", "python"], ["fidelity", "design"],
-    ["df-lift-drift", "design"], ["fidelity-r30-r36", "design"], ["seed", "design"]]) {
+    ["seed", "design"]]) {
     assert.ok(job(id).includes(`if: \${{ ${full} && needs.classify.outputs.${area} == 'true' }}`), `${id} is gated on ${area}`);
   }
-  assert.ok(job("c0").includes(`if: \${{ always() && ${full} && needs.classify.outputs.design == 'true' }}`));
+  const reports = `github.event_name != 'pull_request' && ${full} && needs.classify.outputs.design == 'true' }}`;
+  assert.ok(job("fidelity-r30-r36").includes(`if: \${{ ${reports}`), "the design-only report is skipped on pull requests");
+  assert.ok(job("c0").includes(`if: \${{ always() && ${reports}`));
   // Areas come from the base branch's classifier; without it, everything runs.
   assert.match(job("classify"), /\[ -f trusted\/scripts\/ci-areas\.mjs \]; then\n\s+cd candidate && node \.\.\/trusted\/scripts\/ci-areas\.mjs/);
-  assert.match(job("classify"), /printf 'python=true\\nservice_host=true\\ndesign=true\\n'/);
+  assert.match(job("classify"), /printf 'python=true\\nservice_host=true\\ndesign=true\\nlift=true\\n'/);
 });
 
 test("the lift drift check regenerates every recipe with the bundled Inter (DF-05)", () => {
+  assert.ok(job("df-lift-drift").includes("needs.classify.outputs.design == 'true' && needs.classify.outputs.lift != 'false' }}"));
+  assert.match(job("result"), /expect "\$RUN_LIFT" "\$LIFT"/);
   assert.match(job("df-lift-drift"), /chromium: "true"/);
   assert.match(job("df-lift-drift"), /cp design\/fidelity\/fonts\/Inter\.ttc/);
   assert.match(job("df-lift-drift"), /node scripts\/df-lift\/regenerate\.mjs --check --ci/);
@@ -75,12 +93,78 @@ test("main runs coalesce by ref and only PR runs cancel in progress (#1420)", ()
   assert.match(workflow, /^concurrency:\n {2}group: validate-\$\{\{ github\.event\.pull_request\.number \|\| github\.ref \}\}\n {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
 });
 
-test("timezones is an independent PR job, without Chromium or suppressed failures", () => {
-  const timezones = job("timezones");
-  assert.match(timezones, /^ {4}if: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
-  assert.match(timezones, /^ {4}runs-on: ubuntu-24\.04$/m);
-  assert.match(timezones, /^ {6}- uses: \.\/\.github\/actions\/setup$/m);
-  assert.match(timezones, /^ {8}run: npm run test:timezones$/m);
-  assert.doesNotMatch(timezones, /\bneeds:|chromium:\s*["']?true|continue-on-error|\|\|\s*true/);
+test("timezone checkpoint is independent of Validate and runs only by schedule or manual dispatch", () => {
+  assert.match(workflow, /^on:\n {2}pull_request:\n {2}push:\n {4}branches:\n {6}- main\n {2}workflow_dispatch:\n/m);
+  assert.match(workflow, /^permissions:\n {2}contents: read\n/m);
+  assert.doesNotMatch(workflow, /^ {2}timezones:|npm run test:timezones/m);
   assert.doesNotMatch(job("result"), /\btimezones\b/);
+  const checkpoint = readFileSync(new URL("../.github/workflows/timezones.yml", import.meta.url), "utf8");
+  assert.match(checkpoint, /^name: Timezone checkpoint$/m);
+  const triggers = checkpoint.match(/^on:\n([\s\S]*?)(?=^\S)/m);
+  assert.ok(triggers);
+  assert.equal(triggers[1].trimEnd(), [
+    "  workflow_dispatch:",
+    "    inputs:",
+    "      expected_sha:",
+    "        description: Full commit SHA that the selected ref must resolve to",
+    "        required: true",
+    "        type: string",
+    "  schedule:",
+    "    - cron: '17 8 * * *'",
+  ].join("\n"));
+  assert.match(checkpoint, /^permissions:\n {2}contents: read\n\njobs:\n {2}timezones:\n/m);
+  const jobs = checkpoint.split("\njobs:\n")[1];
+  assert.deepEqual([...jobs.matchAll(/^ {2}([\w-]+):/gm)].map(m => m[1]), ["timezones"]);
+  assert.match(jobs, /^ {4}name: Browser-free TypeScript tests \(three time zones\)$/m);
+  assert.match(jobs, /^ {4}runs-on: ubuntu-24\.04$/m);
+  assert.match(jobs, /^ {4}timeout-minutes: 90$/m);
+  assert.match(jobs, /^ {6}- uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1\n {8}with:\n {10}ref: \$\{\{ github\.sha \}\}\n {10}persist-credentials: false$/m);
+  assert.match(jobs, /^ {6}- name: Verify checkpoint revision\n {8}shell: bash\n {8}env:$/m);
+  assert.match(jobs, /^ {10}EVENT_NAME: \$\{\{ github\.event_name \}\}\n {10}EVENT_REF: \$\{\{ github\.ref \}\}\n {10}EVENT_SHA: \$\{\{ github\.sha \}\}\n {10}EXPECTED_SHA: \$\{\{ inputs\.expected_sha \}\}$/m);
+  assert.match(jobs, /^ {6}- uses: \.\/\.github\/actions\/setup\n {6}- name: Run browser-free suites in three time zones\n {8}env:\n {10}VITEST_MAX_WORKERS: 1\n {8}run: npm run test:timezones\s*$/m);
+  assert.equal([...jobs.matchAll(/^ {6}- /gm)].length, 4);
+  assert.ok(jobs.indexOf("- name: Verify checkpoint revision") > jobs.indexOf("actions/checkout@"));
+  assert.ok(jobs.indexOf("- name: Verify checkpoint revision") < jobs.indexOf("./.github/actions/setup"));
+  assert.doesNotMatch(checkpoint, /^concurrency:|\bneeds:|^\s+if:|chromium:\s*["']?true|continue-on-error|\|\|\s*true|(?:issues|statuses|contents):\s*write/m);
+});
+
+test("checkpoint revision guard rejects stale manual refs, wrong checkout and non-main schedule", () => {
+  const checkpoint = readFileSync(new URL("../.github/workflows/timezones.yml", import.meta.url), "utf8");
+  const block = checkpoint.match(/^ {6}- name: Verify checkpoint revision\n[\s\S]*?^ {8}run: \|\n((?:^ {10}.*\n)+)/m);
+  assert.ok(block);
+  const shell = block[1].replace(/^ {10}/gm, "");
+  const rev = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" });
+  assert.equal(rev.status, 0, rev.stderr);
+  const sha = rev.stdout.trim();
+  assert.match(sha, /^[0-9a-f]{40}$/);
+  const other = (sha[0] === "0" ? "1" : "0") + sha.slice(1);
+  const manual = { EVENT_NAME: "workflow_dispatch", EVENT_REF: "refs/heads/topic",
+    EVENT_SHA: sha, EXPECTED_SHA: sha };
+  const schedule = { EVENT_NAME: "schedule", EVENT_REF: "refs/heads/main",
+    EVENT_SHA: sha, EXPECTED_SHA: "" };
+  for (const [fixture, status] of [
+    [manual, 0], [schedule, 0],
+    [{ ...manual, EVENT_REF: "refs/tags/checkpoint" }, 0],
+    [{ ...manual, EXPECTED_SHA: other }, 1],
+    [{ ...manual, EXPECTED_SHA: "" }, 1],
+    [{ ...manual, EXPECTED_SHA: "not-a-sha" }, 1],
+    [{ ...manual, EVENT_SHA: other, EXPECTED_SHA: other }, 1],
+    [{ ...schedule, EVENT_SHA: other }, 1],
+    [{ ...schedule, EVENT_SHA: "not-a-sha" }, 1],
+    [{ ...schedule, EVENT_REF: "refs/heads/topic" }, 1],
+    [{ ...manual, EVENT_NAME: "push" }, 1],
+  ]) {
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", shell], {
+      cwd: root, env: { ...process.env, ...fixture }, encoding: "utf8",
+    });
+    assert.equal(result.status, status, JSON.stringify(fixture) + "\n" + result.stderr);
+    if (status === 0) assert.ok(result.stdout.includes(sha));
+    else assert.ok(!result.stdout.includes("Timezone checkpoint:"));
+  }
+  const failedCheckout = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c",
+    "git() { return 1; }\n" + shell], {
+    cwd: root, env: { ...process.env, ...manual }, encoding: "utf8",
+  });
+  assert.equal(failedCheckout.status, 1);
+  assert.ok(!failedCheckout.stdout.includes("Timezone checkpoint:"));
 });

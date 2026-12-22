@@ -78,9 +78,7 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     focusTarget(anchor, id) { focusTarget(anchor, id); paint(); },
     renderComposer(parent, intent) {
       const draft = getDraft(intent);
-      if (!draft.controller.snapshot().draft && draft.controller.snapshot().status === "idle" && intent.kind === "reply") {
-        draft.controller.begin(intent);
-      }
+      beginIdleReply(draft);
       parent.append(draft.root);
     },
     renderActions(parent, threadId) {
@@ -181,6 +179,10 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     pendingRefresh = true;
     queueMicrotask(() => { pendingRefresh = false; publish(); });
   }
+  function beginIdleReply(entry) {
+    const { draft, status } = entry.controller.snapshot();
+    if (entry.intent.kind === "reply" && !draft && status === "idle") entry.controller.begin(entry.intent);
+  }
   function syncComposers(preserveRevision = false) {
     const next = composerContext();
     for (const entry of drafts.values()) {
@@ -190,6 +192,10 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
           (same(entry.basis.view, next.view) || (preserveRevision && sameDiscussionView(entry.basis.view, next.view)));
         entry.basis = next; entry.directory = directory; entry.controller.setContext(next, { quiet: !!quiet });
       }
+      // The panel deliberately retains the mounted composer on refresh.
+      // After a successful reply and its CAS refresh, start the next draft
+      // here too, without moving the root or replacing an active textarea.
+      if (root.contains(entry.root)) beginIdleReply(entry);
     }
   }
   function publish() {

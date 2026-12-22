@@ -48,7 +48,7 @@ function fixture() {
 
 test("saved card identities, cue ordering, ordinal, trim and repeat grouping are occurrence-local", () => {
   const document = fixture();
-  const snapshot = structuredClone(document);
+  const snapshot = globalThis.structuredClone(document);
   const cards = footageOccurrences(document);
   assert.deepEqual(cards.map(c => [c.rowId, c.placementId, c.payloadId, c.kind, c.ordinal, c.selected?.startFrame, c.selected?.endFrame]), [
     ["n", "overlay", "p-overlay", "overlay", 1, 8, 20],
@@ -80,6 +80,20 @@ test("invalid range and binding evidence never presents a selected trim or remot
     p => { p.source = { kind: "url", url: "https://example.invalid/video" }; }]) {
     const p = payload("p"); mutation(p);
     assert.equal(footageOccurrences(saved(wordless("w", p)))[0].selected, null);
+  }
+});
+
+test("only supported saved card occurrences can carry a comment thread count", () => {
+  const document = fixture();
+  const cards = footageOccurrences(document);
+  const counts = new Map(cards.map((card, index) => [card.key, index + 1]));
+  const counted = footageOccurrences(document, counts);
+  // The two cards in row "w" share a Research clip but remain separate saved
+  // occurrences; a count keyed to one must not leak to the other.
+  assert.deepEqual(counted.map(card => card.commentCount), [0, 2, 3, 4, 5, 6, 7]);
+  for (const invalid of [-1, 0, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "2"]) {
+    assert.ok(footageOccurrences(document, new Map(cards.map(c => [c.key, invalid])))
+      .every(c => c.commentCount === 0));
   }
 });
 

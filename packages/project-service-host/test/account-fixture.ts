@@ -30,7 +30,8 @@ interface QaAuthoringFixture {
 /** Synthetic credentials never accepted outside this disposable harness. */
 export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number,
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
-  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure) {
+  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false) {
+  const localMode = qaAuthoring !== undefined || localIdentity;
   const db = new PGlite(); await db.waitReady;
   let previous = Promise.resolve();
   const pool: QaPgPool = { connect: async () => {
@@ -55,14 +56,14 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       sessions.set(cookies[who], { sessionId: cookie, authorization: `Bearer ${bearer}`,
         csrfToken: randomBytes(32).toString("hex") });
     }
-    const qaToken = qaAuthoring ? bearers.editor!.slice("Bearer ".length) : randomBytes(32).toString("hex");
+    const qaToken = localMode ? bearers.editor!.slice("Bearer ".length) : randomBytes(32).toString("hex");
     const qaIssuer = "urn:vera:stt:development-qa";
     const identityFile = join(directory, "identity.json");
     const credential = (subject: string, token: string) => ({
       tokenSha256: createHash("sha256").update(token).digest("hex"),
-      issuer: qaIssuer, subject,
+      issuer: qaIssuer, subject, ...(displayNames?.[subject] !== undefined ? { displayName: displayNames[subject] } : {}),
     });
-    await writeFile(identityFile, JSON.stringify({ version: 1, credentials: qaAuthoring
+    await writeFile(identityFile, JSON.stringify({ version: 1, credentials: localMode
       ? Object.entries(bearers).map(([subject, bearer]) => credential(subject, bearer.slice("Bearer ".length)))
       : [credential("local-qa-only", qaToken)],
     }), { mode: 0o600 });
@@ -71,7 +72,11 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
         const subject = tokens.get(request.headers.get("authorization") ?? "");
         if (!subject) return Promise.reject(new Error("unverified"));
         return Promise.resolve({ issuer: "https://account.synthetic.test", subject });
-      } },
+      }, ...(displayNames && {
+        displayNameFor(issuer: string, subject: string) {
+          return issuer === "https://account.synthetic.test" ? displayNames[subject] : undefined;
+        },
+      }) },
       ...(!unconfigured && { sessions: {
         session: (request: Request) => Promise.resolve(sessions.get(request.headers.get("cookie") ?? "") ?? null),
         signIn: () => Promise.resolve(Response.json({ url: "/synthetic-login" })),
@@ -87,12 +92,13 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     const startHost = (migrate: boolean) => startQaServer({ deploymentMode: "development-qa", bindHost: "127.0.0.1", port,
       sourceSha: "a".repeat(40), databaseUrl: "postgresql://qa:synthetic@127.0.0.1:5432/vera_stt_qa_account",
       databaseName: "vera_stt_qa_account", databaseUser: "qa", identityFile, authoringToken: qaToken,
-    }, { ...(qaAuthoring ? { researchCatalog: qaAuthoring.catalog } : { accountMode: mode }),
+    }, { ...(localMode ? (qaAuthoring ? { researchCatalog: qaAuthoring.catalog } : {}) : { accountMode: mode }),
       ...(researchMedia && { researchMedia }),
       ...(collaborationMaterializeDelayMs !== undefined && { collaborationMaterializeDelayMs }),
       ...(researchChoiceReadPort && { researchChoiceReadPort }),
       ...(problemReports && { problemReports }),
       ...(pageAuthoring && { pageAuthoring }),
+      ...(countdownRoot && { countdownRoot }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
       if (!migrate) return [];
@@ -107,7 +113,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     const auth = new ProjectAuthorizationService(pool);
     const documents = new ProjectDocumentService(pool, auth);
     const actors: Record<string, PrincipalRef> = Object.fromEntries(await Promise.all(Object.keys(cookies).map(async (who) => [who,
-      await auth.resolveActor({ issuer: qaAuthoring ? qaIssuer : "https://account.synthetic.test", subject: who })] as const)));
+      await auth.resolveActor({ issuer: localMode ? qaIssuer : "https://account.synthetic.test", subject: who })] as const)));
     const document = (JSON.parse(readFileSync(new URL(
       "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 }).document;
     document.projectId = projectId; document.id = randomUUID(); document.title = "Synthetic account script";
@@ -132,4 +138,15 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     finally { try { await pool.close(); } finally { await rm(directory, { recursive: true, force: true }); } }
     throw error;
   }
+}
+
+// A presence handshake issues an ephemeral ticket without changing the saved script.
+export function isPresenceTicket(request: import("playwright").Request,
+  h: Awaited<ReturnType<typeof accountFixture>>, actor: "owner" | "viewer") {
+  if (request.method() !== "POST" ||
+      request.url() !== h.origin + "/authoring/projects/" + h.projectId + "/collaboration-ticket") return false;
+  const body: unknown = request.postDataJSON();
+  return !!body && typeof body === "object" && "actorId" in body && "membershipVersion" in body &&
+    body.actorId === h.actors[actor]!.principalId && body.membershipVersion === 1 &&
+    Object.keys(body).length === 2;
 }

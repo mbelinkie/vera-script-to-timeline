@@ -14,7 +14,8 @@ import settingsSchema from "../../../contracts/authoring-project-settings-v1.sch
 import settingsV2Schema from "../../../contracts/authoring-project-settings-v2.schema.json" with { type: "json" };
 
 export type ErrorCode = "invalid_request" | "not_found" | "version_conflict" |
-  "setting_conflict" | "idempotency_conflict" | "already_exists" | "service_unavailable";
+  "setting_conflict" | "idempotency_conflict" | "already_exists" | "service_unavailable" |
+  "content_mismatch";
 
 export class ProjectDocumentError extends Error {
   override readonly name = "ProjectDocumentError";
@@ -122,7 +123,7 @@ const validSettingsV2 = ajv.compile<AuthoringProjectSettingsV2>(settingsV2Schema
 export type ProjectSettings = AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2;
 export const PROJECT_SETTING_KEYS = [
   "narrationPace", "narratorVoice", "videoFormat", "imageBackground", "presenterImage",
-  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance",
+  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance", "wallOfTextCountdown",
 ] as const;
 export type ProjectSettingKey = typeof PROJECT_SETTING_KEYS[number];
 type V2 = AuthoringProjectSettingsV2;
@@ -167,6 +168,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
   videoFormat: DEFAULT_VIDEO_FORMAT,
   imageBackground: Object.freeze({ mode: "black" } as const),
   highlightAppearance: DEFAULT_HIGHLIGHT_APPEARANCE,
+  wallOfTextCountdown: null,
   framingProfile: Object.freeze({
     wide: Object.freeze({ zoomPercent: 100, centerX: 0.5, centerY: 0.5 }),
     tight: Object.freeze({ zoomPercent: 240, centerX: 0.48, centerY: 0.27 }),
@@ -175,6 +177,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
 
 export type EffectiveProjectSettings = Required<Pick<V2,
   "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance">> & {
+  wallOfTextCountdown: NonNullable<V2["wallOfTextCountdown"]> | null;
   framingProfile: Omit<NonNullable<V2["framingProfile"]>, "stillContentHash"> & { stillContentHash?: string };
 };
 
@@ -199,6 +202,7 @@ export function effectiveSettings(doc: ProjectSettings | null): EffectiveProject
     videoFormat: v2?.videoFormat ?? PROJECT_SETTINGS_DEFAULTS.videoFormat,
     imageBackground: v2?.imageBackground ?? PROJECT_SETTINGS_DEFAULTS.imageBackground,
     highlightAppearance: resolveHighlightAppearance(v2?.highlightAppearance),
+    wallOfTextCountdown: v2?.wallOfTextCountdown ?? null,
     framingProfile: v2?.framingProfile ?? {
       ...PROJECT_SETTINGS_DEFAULTS.framingProfile,
       ...(v2?.presenterStill ? { stillContentHash: v2.presenterStill.contentHash } : {}),
@@ -259,6 +263,16 @@ function checkSettingsSemantics(settings: V2, qualify: boolean): void {
   }
   if (settings.framingProfile && settings.framingProfile.stillContentHash !== settings.presenterStill?.contentHash) {
     throw new ProjectDocumentInputError("Framing profile does not match the presenter image.");
+  }
+  const countdown = settings.wallOfTextCountdown;
+  if (countdown) {
+    if (countdown.thumbnailFrame !== undefined && countdown.thumbnailFrame > countdown.frameCount) {
+      throw new ProjectDocumentInputError("Countdown thumbnail is outside the sequence.");
+    }
+    const format = videoFormatTimeline(settings.videoFormat ?? DEFAULT_VIDEO_FORMAT);
+    if (BigInt(countdown.width) * BigInt(format.height) !== BigInt(countdown.height) * BigInt(format.width)) {
+      throw new ProjectDocumentInputError("Countdown has a different shape from the project format.");
+    }
   }
   if (qualify && settings.narratorVoice && !HOST_VOICE_PROFILE_IDS.includes(settings.narratorVoice.profileId)) {
     throw new ProjectDocumentInputError("Voice is not configured.");

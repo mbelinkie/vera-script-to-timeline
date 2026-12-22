@@ -52,6 +52,78 @@ function validId(value: unknown): value is string {
   return typeof value === "string" && UUID.test(value);
 }
 
+const nonnegativeMs = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const positiveInt = (value: unknown): value is number => nonnegativeMs(value) && value > 0;
+const nonblank = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+const timingPrecisions = ["word", "cue", "estimated"];
+
+function validResearchTimestamp(value: unknown): boolean {
+  return typeof value === "string" &&
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(value) &&
+    Number.isFinite(Date.parse(value));
+}
+
+function validNoSpeechAttestation(value: unknown): boolean {
+  if (!record(value) || value.schemaVersion !== 1 ||
+      Object.keys(value).some(key => !["schemaVersion", "actor", "attestedAt"].includes(key)) ||
+      !record(value.actor) ||
+      Object.keys(value.actor).some(key => !["id", "handle", "displayName"].includes(key)) ||
+      !validId(value.actor.id) || typeof value.actor.handle !== "string" ||
+      !nonblank(value.actor.displayName) || value.actor.displayName.trim().length > 160 ||
+      !validResearchTimestamp(value.attestedAt)) return false;
+  // Research normalizes handles before applying its ASCII identifier rule.
+  const handle = value.actor.handle.trim();
+  return handle.length >= 3 && handle.length <= 33 &&
+    /^[a-z][a-z0-9_]{2,31}$/.test(handle.replace(/^@/u, "").normalize("NFKC").toLocaleLowerCase("en-US"));
+}
+
+function validPlayerSelection(selection: Record<string, unknown>): boolean {
+  const { sourceStartMs, sourceEndMs, exportStartMs, exportEndMs, speechStatus } = selection;
+  if (!nonnegativeMs(sourceStartMs) || !positiveInt(sourceEndMs) ||
+      !nonnegativeMs(exportStartMs) || !positiveInt(exportEndMs) ||
+      sourceEndMs <= sourceStartMs || exportStartMs > sourceStartMs || exportEndMs < sourceEndMs ||
+      selection.origin !== "manual_player" ||
+      !["speech", "no_speech", "transcript_unavailable"].some(status => status === speechStatus)) return false;
+  // Research's player selection is strict: transcript-only fields are never valid here.
+  const keys = ["selectionType", "sourceStartMs", "sourceEndMs", "exportStartMs", "exportEndMs",
+    "origin", "speechStatus", "transcriptAttachment", "noSpeechAttestation"];
+  if (Object.keys(selection).some(key => !keys.includes(key))) return false;
+  if (speechStatus === "no_speech" ? !validNoSpeechAttestation(selection.noSpeechAttestation) :
+      selection.noSpeechAttestation !== undefined) return false;
+  const t = selection.transcriptAttachment;
+  if (t !== undefined && (speechStatus !== "speech" || !record(t) ||
+      (t.selectionType !== undefined && t.selectionType !== "transcript_range") ||
+      !validId(t.trackId) || !positiveInt(t.transcriptVersion) ||
+      !validId(t.firstSegmentId) || !validId(t.lastSegmentId) ||
+      (t.firstTokenId !== undefined && !validId(t.firstTokenId)) ||
+      (t.lastTokenId !== undefined && !validId(t.lastTokenId)) ||
+      !nonnegativeMs(t.transcriptStartMs) || !positiveInt(t.transcriptEndMs) ||
+      t.transcriptStartMs < sourceStartMs || t.transcriptEndMs > sourceEndMs ||
+      t.transcriptEndMs <= t.transcriptStartMs ||
+      t.exportStartMs !== exportStartMs || t.exportEndMs !== exportEndMs ||
+      !nonblank(t.text) || !timingPrecisions.some(precision => precision === t.timingPrecision) ||
+      (t.endTiming !== undefined && (t.endTiming !== "derived" ||
+        t.timingPrecision !== "estimated" || !validId(t.firstTokenId) || !validId(t.lastTokenId))))) return false;
+  return true;
+}
+
+function validPlayerEnvelope(item: Record<string, unknown>): boolean {
+  const video = item.video;
+  return validId(item.catalogVideoId) && record(video) &&
+    nonblank(video.youtubeVideoId) && video.youtubeVideoId.length <= 64 &&
+    typeof video.canonicalUrl === "string" && URL.canParse(video.canonicalUrl) &&
+    nonblank(video.title) && video.title.trim().length <= 500 &&
+    (video.channel === undefined || (nonblank(video.channel) && video.channel.trim().length <= 300)) &&
+    (video.sourceLanguage === undefined || nonblank(video.sourceLanguage)) &&
+    (item.createdBy === undefined || validId(item.createdBy)) &&
+    (item.createdAt === undefined || validResearchTimestamp(item.createdAt)) &&
+    (item.updatedAt === undefined || validResearchTimestamp(item.updatedAt)) &&
+    (item.rangeRevision === undefined || positiveInt(item.rangeRevision)) &&
+    (item.englishText === undefined || (typeof item.englishText === "string" && item.englishText.length > 0)) &&
+    (item.originalText === undefined || (typeof item.originalText === "string" && item.originalText.length > 0));
+}
+
 export interface ResearchMemberName {
   userId: string;
   displayName: string;
@@ -235,7 +307,7 @@ export function createResearchClient(options: {
       throw new ResearchReadError(response.status, "Research refused the credential or project access.");
     }
     if (response.status === 404) {
-      throw new ResearchReadError(404, path.includes("/clips") ? "Research project or clip was not found."
+      throw new ResearchReadError(404, (path.includes("/clips") || path.includes("/clip-catalog")) ? "Research project or clip was not found."
         : "Research project or record was not found.");
     }
     if (update && response.status === 409) {
@@ -248,17 +320,20 @@ export function createResearchClient(options: {
     return response;
   }
 
-  async function requestJson(path: string, update?: LibraryUpdate, signal?: AbortSignal): Promise<unknown> {
+  async function requestJson(path: string, update?: LibraryUpdate, signal?: AbortSignal, maxBytes?: number): Promise<unknown> {
     const response = await send(path, "application/json", update, 10_000, signal);
     try {
       if (!signal) return await response.json() as unknown;
       const reader = response.body?.getReader();
       if (!reader) throw new Error("Missing Research JSON.");
       const chunks: Uint8Array[] = [];
+      let size = 0;
       try {
         for (;;) {
           const part = await abortable(reader.read(), signal);
           if (part.done) break;
+          size += part.value.byteLength;
+          if (maxBytes !== undefined && size > maxBytes) throw new Error("Research JSON exceeds its read limit.");
           chunks.push(part.value);
         }
         signal.throwIfAborted();
@@ -405,12 +480,86 @@ export function createResearchClient(options: {
 
   function validatedCandidate(input: unknown): ResearchLoggedCandidateInputV2 {
     try {
-      snapshotResearchCandidateV2(input as ResearchLoggedCandidateInputV2);
-      return input as ResearchLoggedCandidateInputV2;
+      // Snapshot validation is shape-based; an explicit incompatible discriminator
+      // must never masquerade as a transcript candidate, including on detail reads.
+      if (!record(input) || !record(input.selection) ||
+          (input.selection.selectionType !== undefined && input.selection.selectionType !== "transcript_range")) {
+        throw new Error("Invalid transcript selection");
+      }
+      snapshotResearchCandidateV2(input as unknown as ResearchLoggedCandidateInputV2);
+      return input as unknown as ResearchLoggedCandidateInputV2;
     } catch {
       // Never forward upstream data or validation errors to CLI stderr.
       throw new Error("Research returned an invalid logged clip.");
     }
+  }
+
+  // Preserve the #1832 classifier for both complete catalog projections.
+  function classifyClipCandidate(item: unknown, projectId: string): ResearchCountCandidate {
+    let entry: ResearchCountCandidate;
+    if (record(item) && record(item.selection) && item.selection.selectionType === "player_time_range") {
+      if (!validId(item.id) || !validId(item.projectId) ||
+          item.projectId.toLowerCase() !== projectId.toLowerCase() || !positiveInt(item.version) ||
+          !validPlayerEnvelope(item) || !validPlayerSelection(item.selection)) {
+        throw new Error("Research returned an invalid player-marked clip.");
+      }
+      entry = { kind: "unsupported", clipId: item.id, clipVersion: item.version };
+    } else {
+      const clip = validatedCandidate(item);
+      if (clip.projectId.toLowerCase() !== projectId.toLowerCase()) {
+        throw new Error("Research returned a clip from another project.");
+      }
+      entry = { kind: "transcript", candidate: clip };
+    }
+    return entry;
+  }
+
+  async function readClipCandidates(projectId: string, signal?: AbortSignal): Promise<ResearchCountCandidate[]> {
+    if (!UUID.test(projectId)) throw new Error("Research project ID must be a UUID.");
+    const expected = projectId.toLowerCase();
+    const limit = 50;
+    const out: ResearchCountCandidate[] = [];
+    const seen = new Set<string>();
+    const cursors = new Set<string>();
+    let cursor: string | null = null;
+    let basis: string | undefined;
+    const deadline = AbortSignal.timeout(60_000);
+    const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    for (let page = 0; page < 2000; page++) {
+      stop.throwIfAborted();
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (cursor !== null) params.set("cursor", cursor);
+      const pageStop = AbortSignal.any([stop, AbortSignal.timeout(10_000)]);
+      const result = await requestJson(`/api/authoring/projects/${expected}/clip-catalog?${params}`,
+        undefined, pageStop, 32 * 1024 * 1024);
+      pageStop.throwIfAborted();
+      if (!record(result) || Object.keys(result).some(key => !["projectId", "clips", "nextCursor", "syncCursor"].includes(key)) ||
+          !validId(result.projectId) || result.projectId.toLowerCase() !== expected ||
+          !Array.isArray(result.clips) || result.clips.length > limit ||
+          (cursor !== null && result.clips.length === 0) ||
+          typeof result.syncCursor !== "string" || !/^(0|[1-9][0-9]*)$/u.test(result.syncCursor) ||
+          (basis !== undefined && basis !== result.syncCursor) ||
+          !(result.nextCursor === null ||
+            (typeof result.nextCursor === "string" && /^[A-Za-z0-9_-]{10,1024}$/u.test(result.nextCursor) &&
+              result.clips.length === limit && !cursors.has(result.nextCursor)))) {
+        throw new Error("Research returned an invalid clip list.");
+      }
+      basis = result.syncCursor;
+      for (const row of result.clips as unknown[]) {
+        const entry = classifyClipCandidate(row, expected);
+        const id = (entry.kind === "transcript" ? entry.candidate.id : entry.clipId).toLowerCase();
+        if (seen.has(id)) throw new Error("Research returned a duplicate clip identity.");
+        seen.add(id);
+        out.push(entry);
+      }
+      stop.throwIfAborted();
+      // Exact sub-millisecond keyset ordering is enforced by Research; its
+      // wire timestamps are rounded, so do not infer UUID tie order here.
+      if (result.nextCursor === null) return out;
+      cursors.add(result.nextCursor);
+      cursor = result.nextCursor;
+    }
+    throw new Error("Research clip catalog exceeded the read limit.");
   }
 
   async function item(projectId: string, itemId: string, kind: ResearchLibraryItemKind) {
@@ -659,44 +808,13 @@ export function createResearchClient(options: {
       return readResearchMemberNames(body, projectId);
     },
 
-    async clips(projectId: string): Promise<ResearchLoggedCandidateInputV2[]> {
-      if (!UUID.test(projectId)) throw new Error("Research project ID must be a UUID.");
-      const result = await get(`/api/projects/${projectId}/clips`);
-      if (!Array.isArray(result)) throw new Error("Research returned an invalid clip list.");
-      return result.map((item: unknown) => {
-        const clip = validatedCandidate(item);
-        if (clip.projectId.toLowerCase() !== projectId.toLowerCase()) {
-          throw new Error("Research returned a clip from another project.");
-        }
-        return clip;
-      });
+    async clips(projectId: string, signal?: AbortSignal): Promise<ResearchLoggedCandidateInputV2[]> {
+      const entries = await readClipCandidates(projectId, signal);
+      return entries.flatMap(entry => entry.kind === "transcript" ? [entry.candidate] : []);
     },
 
-    /**
-     * Read-only catalog read for usage counts. Research also serves player-marked clips, which carry
-     * no transcript fields and can never be a saved Timeline pin. They are reported as unsupported
-     * for that one clip, so they cannot suppress the counts of every other clip in the project.
-     */
-    async countCandidates(projectId: string): Promise<ResearchCountCandidate[]> {
-      if (!UUID.test(projectId)) throw new Error("Research project ID must be a UUID.");
-      const result = await get(`/api/projects/${projectId}/clips`);
-      if (!Array.isArray(result)) throw new Error("Research returned an invalid clip list.");
-      return result.map((item: unknown): ResearchCountCandidate => {
-        if (object(item) && object(item.selection) && item.selection.selectionType === "player_time_range") {
-          if (typeof item.id !== "string" || !UUID.test(item.id) || typeof item.projectId !== "string" ||
-              item.projectId.toLowerCase() !== projectId.toLowerCase() ||
-              !Number.isSafeInteger(item.version) || (item.version as number) < 1) {
-            throw new Error("Research returned an invalid player-marked clip.");
-          }
-          return { kind: "unsupported", clipId: item.id, clipVersion: item.version as number };
-        }
-        const clip = validatedCandidate(item);
-        if (clip.projectId.toLowerCase() !== projectId.toLowerCase()) {
-          throw new Error("Research returned a clip from another project.");
-        }
-        return { kind: "transcript", candidate: clip };
-      });
-    },
+    /** Preserve explicit unsupported identities for read-only overlap counts. */
+    countCandidates: readClipCandidates,
 
     async clip(projectId: string, clipId: string): Promise<ResearchLoggedCandidateInputV2> {
       if (!UUID.test(projectId) || !UUID.test(clipId)) {

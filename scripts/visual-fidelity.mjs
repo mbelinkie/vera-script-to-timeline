@@ -562,6 +562,12 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     ids.add(region.id);
     invariant(["region", "overview"].includes(region.kind), `${label}: kind must be region or overview`);
     invariant(["pending", "locked"].includes(region.status), `${label}: status must be pending or locked`);
+    invariant(region.alignPageY === undefined || typeof region.alignPageY === "boolean",
+      `${label}: alignPageY must be a boolean`);
+    if (region.alignPageY === true) {
+      invariant(typeof region.design?.selector === "string" && typeof region.app?.selector === "string",
+        `${label}: alignPageY needs design and app selectors`);
+    }
     const authority = designs.get(region.authority);
     invariant(authority && authority.role !== "inherited", `${label}: authority ${region.authority} is not an accepted design`);
     const reference = designs.get(region.reference?.design);
@@ -609,10 +615,29 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     for (const route of region.routes ?? []) {
       invariant(typeof route.name === "string" && Array.isArray(route.steps) && route.steps.length > 0,
         `${label}: a route needs a name and steps`);
-      for (const step of route.steps) validateStep(`${label} route ${route.name}`, step);
+      for (const step of route.steps) {
+        if (!validateRegionPointerStep(`${label} route ${route.name}`, step)) validateStep(`${label} route ${route.name}`, step);
+      }
     }
   }
   return map;
+}
+
+// A real held pointer is a region interaction, not a state-book fixture or
+// an arbitrary DOM script. It is also usable by the lift's transient recipe.
+export function validateRegionPointerStep(label, step) {
+  if (!["pointer-preview", "pointer-cancel"].includes(step?.action)) return false;
+  if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport`);
+  if (step.action === "pointer-preview") {
+    invariant(step.target || step.design && step.app, `${label}: pointer preview needs real source targets`);
+    for (const target of [step.target, step.design, step.app].filter(Boolean)) validateTarget(label, target);
+    invariant([step.x, step.y].every(value => Number.isFinite(value) && value > 0 && value < 1), `${label}: pointer fractions must be inside the source`);
+    invariant([step.dx, step.dy].every(value => Number.isFinite(value) && Math.abs(value) <= 100) &&
+      Math.hypot(step.dx, step.dy) >= 6, `${label}: pointer preview needs a bounded drag delta`);
+  } else {
+    invariant(!step.target && !step.design && !step.app, `${label}: pointer cancel has no target`);
+  }
+  return true;
 }
 
 function validateStep(label, step, revealSelector) {
@@ -836,7 +861,13 @@ export function validateStateBook(book, references) {
       for (const step of steps) validateStep(`${label} viewportSetup`, step);
     }
     invariant(Array.isArray(state.setup ?? []), `${label}: setup must be a list of steps`);
-    for (const step of state.setup ?? []) validateStep(`${label} setup`, step);
+    for (const step of state.setup ?? []) {
+      validateStep(`${label} setup`, step);
+      if (step.freezeAfterMs !== undefined) {
+        invariant(step === state.setup.at(-1) && Number.isSafeInteger(step.freezeAfterMs) &&
+          step.freezeAfterMs > 0 && step.freezeAfterMs < 2000, `${label}: freezeAfterMs needs a final step before 2 s`);
+      }
+    }
   }
   return book;
 }

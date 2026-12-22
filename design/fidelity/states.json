@@ -223,6 +223,88 @@
       ]
     },
     {
+      "id": "s03.presence-live",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Presence during the row 1 edit",
+      "governing": "s03-r36",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Jonah edits row 1"
+          },
+          "freezeAfterMs": 100
+        }
+      ]
+    },
+    {
+      "id": "s03.presence-reveal",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Full recent edit on keyboard focus",
+      "governing": "s03-r36",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Jonah edits row 1"
+          }
+        },
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-r32pres]"
+          }
+        }
+      ]
+    },
+    {
       "id": "s03.long-title",
       "design": "s03-r36",
       "entry": "default",
@@ -7214,6 +7296,426 @@
           }
         }
       ]
+    },
+    {
+      "id": "clip-breaker.r2.main",
+      "design": "clip-breaker-r2",
+      "entry": "default",
+      "query": "?screen=main&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-cb-frame=\"main\"] [data-cb-app=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Clip Breaker (approved r2)",
+      "name": "1. A long build offers the game",
+      "governing": "clip-breaker-r2",
+      "setup": []
+    },
+    {
+      "id": "clip-breaker.r2.play-long-script",
+      "design": "clip-breaker-r2",
+      "entry": "default",
+      "query": "?screen=play-long&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-cb-frame=\"main\"] [data-cb-app=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Clip Breaker (approved r2)",
+      "name": "2. Playing: long script, phrase bricks",
+      "governing": "clip-breaker-r2",
+      "setup": []
+    },
+    {
+      "id": "clip-breaker.r2.play-short-script",
+      "design": "clip-breaker-r2",
+      "entry": "default",
+      "query": "?screen=play-short&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-cb-frame=\"main\"] [data-cb-app=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Clip Breaker (approved r2)",
+      "name": "3. Playing: short script, word bricks, repeated",
+      "governing": "clip-breaker-r2",
+      "setup": []
+    },
+    {
+      "id": "clip-breaker.r2.play-empty-script",
+      "design": "clip-breaker-r2",
+      "entry": "default",
+      "query": "?screen=play-empty&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-cb-frame=\"main\"] [data-cb-app=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Clip Breaker (approved r2)",
+      "name": "4. Playing: empty script, VERA wall",
+      "governing": "clip-breaker-r2",
+      "setup": []
+    },
+    {
+      "id": "clip-breaker.r2.timeline-ready",
+      "design": "clip-breaker-r2",
+      "entry": "default",
+      "query": "?screen=timeline-ready&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-cb-frame=\"main\"] [data-cb-app=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Clip Breaker (approved r2)",
+      "name": "5. Build finished: timeline ready",
+      "governing": "clip-breaker-r2",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.main",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=main&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "1 · Add a Table on selected words",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.paste",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=paste&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "2 · Paste from Google Sheets, set title and highlights",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.saved",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=saved&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "3 · Saved Table card in the script",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.edit",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=edit&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "4 · Edit an existing Table, with Undo",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.groups",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=groups&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "5 · Long list: Two Groups and a fit warning",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.refuse",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=refuse&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "6 · Too big: refused before saving",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.expanded",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=expanded&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "7 · Expand the preview to read the table",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.pick",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=pick&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "8 · Set highlight word: pick a word in the range",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.unticked",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=unticked&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "9 · All rows unticked: button off, word kept, marker gone",
+      "governing": "table-card-r3",
+      "setup": []
     }
   ]
 }

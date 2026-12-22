@@ -33,9 +33,9 @@ function fixture(): TimelineState {
   };
 }
 
-async function mount(page: Page, state: TimelineState) {
+async function mount(page: Page, state: TimelineState, cameraEdges = false) {
   const assets = new Map<string, string>();
-  for (const name of ["youtube-timeline.js", "youtube-timeline-model.js", "youtube-timeline.css"]) {
+  for (const name of ["youtube-timeline.js", "youtube-timeline-model.js", "youtube-timeline.css", "youtube-trim-projection.js", "youtube-trim-impact.js"]) {
     assets.set(name, await readFile(new URL(`../browser/next/${name}`, import.meta.url), "utf8"));
   }
   await page.route("https://timeline.test/**", async route => {
@@ -51,7 +51,7 @@ async function mount(page: Page, state: TimelineState) {
   });
   await page.goto("https://timeline.test/");
   await page.waitForFunction(() => typeof window.mountYoutubeTimeline === "function");
-  await page.evaluate(initial => {
+  await page.evaluate(({ initial, cameraEdges }) => {
     window.timelineState = initial;
     window.timelineEvents = [];
     window.setTimeline = patch => {
@@ -64,8 +64,9 @@ async function mount(page: Page, state: TimelineState) {
       onPause: () => { window.timelineEvents.push(["pause"]); },
       onAdd: intent => { window.timelineEvents.push(["add", intent]); },
       onSelect: selection => { window.timelineEvents.push(["select", selection]); window.setTimeline({ selected: selection }); },
+      ...(cameraEdges ? { onHoldEdge: () => {} } : {}),
     });
-  }, state);
+  }, { initial: state, cameraEdges });
 }
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
@@ -218,6 +219,18 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
 
       const single = { startSeconds: w[3]!.startSeconds + 0.01, endSeconds: w[3]!.endSeconds - 0.01 };
       await update({ use: single, sourceTimeSeconds: single.endSeconds });
+      const retained = section.locator('[data-item-id="hold"]');
+      const clipped = section.locator('[data-item-id="h1"]');
+      expect(await retained.getAttribute("data-trim-status")).toBe("inactive");
+      expect(await retained.evaluate(node => getComputedStyle(node).borderTopStyle)).toBe("dotted");
+      expect(await clipped.getAttribute("data-trim-status")).toBe("clipped");
+      await retained.click();
+      expect(await retained.getAttribute("aria-pressed")).toBe("true");
+      expect(await events()).toContainEqual(["select", { kind: "camera", id: "hold" }]);
+      await update({ use: state.use, sourceTimeSeconds: w[2]!.startSeconds });
+      expect(await retained.getAttribute("data-trim-status")).toBe("active");
+      expect(await retained.getAttribute("aria-pressed")).toBe("true");
+      await update({ use: single, sourceTimeSeconds: single.endSeconds });
       expect(await word(2).isDisabled()).toBe(true);
       expect(await word(4).isDisabled()).toBe(true);
       expect(await add("highlight").isDisabled()).toBe(true);
@@ -244,3 +257,51 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
     }
   }, 30_000);
 }
+
+it("keeps an intersecting eased transition inactive until both authored holds overlap the trim", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+    const words = Array.from({ length: 5 }, (_, i) => ({
+      id: `w${i}`, text: `Word ${i}`, startSeconds: i, endSeconds: i + 1,
+    }));
+    const a = { id: "a", label: "A", startSeconds: 1, endSeconds: 2 };
+    const b = { id: "b", label: "B", startSeconds: 4, endSeconds: 5 };
+    const pair = { from: a.id, to: b.id, gap: 2, canMove: true, effective: "ease" as const };
+    const use = { startSeconds: 2.5, endSeconds: 4.5 };
+    await mount(page, { footage: { startSeconds: 0, endSeconds: 5 }, use, words,
+      holds: [a, b], pairs: [pair], sourceTimeSeconds: null, playing: false, clockAvailable: false, editable: true }, true);
+    const connector = page.locator('[data-from="a"][data-to="b"]');
+    const update = (patch: Partial<TimelineState>) => page.evaluate(p => window.setTimeline(p), patch);
+    const inactiveLabel = "Transition A to B: Eased · Inactive";
+    expect(await connector.count()).toBe(1);
+    expect(await connector.getAttribute("data-type")).toBe("ease");
+    expect(await connector.getAttribute("data-trim-status")).toBe("inactive");
+    expect(await connector.getAttribute("aria-label")).toBe(inactiveLabel);
+    expect(await connector.evaluate(n => getComputedStyle(n).borderTopStyle)).toBe("dotted");
+    await page.getByRole("button", { name: inactiveLabel, exact: true }).click();
+    expect(await connector.getAttribute("aria-pressed")).toBe("true");
+    expect(await page.evaluate(() => window.timelineEvents)).toEqual([["select", { kind: "transition", from: "a", to: "b" }]]);
+
+    // Both partly intersecting holds are enough; keep the authored ease.
+    await update({ use: { startSeconds: 1.5, endSeconds: 4.5 } });
+    expect(await connector.getAttribute("data-trim-status")).toBe("active");
+    expect(await connector.getAttribute("data-type")).toBe("ease");
+    expect(await connector.getAttribute("aria-label")).toBe("Transition A to B: Eased");
+    expect(await connector.evaluate(n => getComputedStyle(n).borderTopStyle)).not.toBe("dotted");
+    expect(await connector.getAttribute("aria-pressed")).toBe("true");
+
+    // Half-open boundary: A ending exactly at In is not active.
+    await update({ use: { startSeconds: 2, endSeconds: 4.5 } });
+    expect(await connector.getAttribute("data-trim-status")).toBe("inactive");
+    // A touching cut strictly inside use is active; exactly at In or Out it is hidden.
+    await update({ holds: [{ ...a, endSeconds: 4 }, b], pairs: [{ ...pair, gap: 0, canMove: false, effective: "cut" }],
+      use: { startSeconds: 3, endSeconds: 5 } });
+    expect(await connector.getAttribute("data-type")).toBe("touching");
+    expect(await connector.getAttribute("data-trim-status")).toBe("active");
+    await update({ use: { startSeconds: 4, endSeconds: 5 } });
+    expect(await connector.count()).toBe(0);
+    await update({ use: { startSeconds: 1, endSeconds: 4 } });
+    expect(await connector.count()).toBe(0);
+  } finally { await browser.close(); }
+});

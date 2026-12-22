@@ -399,3 +399,58 @@ export function compareDocumentsStructured(before: ScriptDocumentV2, after: Scri
   return changes.sort((a, b) => surfaces.indexOf(a.surface) - surfaces.indexOf(b.surface) ||
     (a.after ?? a.before)!.index - (b.after ?? b.before)!.index || byCodeUnit(a.entityId, b.entityId));
 }
+
+/** A bounded, factual description of two adjacent saved snapshots, not an operation log. */
+export function summarizeRevisionChange(before: ScriptDocumentV2, after: ScriptDocumentV2): string {
+  const changes = compareDocumentsStructured(before, after);
+  if (!changes.length) return "Saved revision";
+  const rows = changes.filter(change => change.surface === "row");
+  const excerpt = (value: unknown): string => {
+    if (typeof value !== "string") return "";
+    const text = value.replace(/\s+/gu, " ").trim();
+    if (Array.from(text).length <= 60) return text;
+    // Keep the existing code-point budget, but never split a joined grapheme.
+    let prefix = "", remaining = 59;
+    for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
+      const size = Array.from(segment).length;
+      if (size > remaining) break;
+      prefix += segment;
+      remaining -= size;
+    }
+    return prefix + "…";
+  };
+  if (rows.length === changes.length && rows.every(change =>
+    change.kinds.length === 1 && change.kinds[0] === "moved")) {
+    const parent = rows[0]?.after?.parentId;
+    if (parent && rows.every(change => change.before?.area === "draft" &&
+        change.after?.area === "draft" && change.before.parentId === parent &&
+        change.after.parentId === parent)) {
+      const heading = after.activeDraft.blocks.find(block => block.type === "section" && block.id === parent);
+      if (heading?.type === "section" && excerpt(heading.title)) return "Sorted rows in " + excerpt(heading.title);
+    }
+    return "Reordered rows";
+  }
+  if (changes.length === 1) {
+    const change = changes[0]!;
+    if (change.surface === "row" && change.kinds.length === 1 && change.kinds[0] === "edited" &&
+        change.fields.includes("text")) {
+      const content = change.before?.content as { text?: unknown } | undefined;
+      const text = excerpt(content?.text);
+      if (text) return "Edited “" + text + "”";
+    }
+    if (change.surface === "document") {
+      if (change.fields.length === 1 && change.fields[0] === "title") return "Updated script title";
+      if (change.fields.length === 1 && change.fields[0] === "scriptSettings") return "Updated script settings";
+      return "Updated script details";
+    }
+  }
+  if (rows.length === changes.length) {
+    if (rows.every(change => change.kinds.length === 1 && change.kinds[0] === "edited"))
+      return "Edited " + (rows.length === 1 ? "1 row" : rows.length + " rows");
+    if (rows.every(change => change.kinds.length === 1 && change.kinds[0] === "added"))
+      return "Added " + (rows.length === 1 ? "1 row" : rows.length + " rows");
+    if (rows.every(change => change.kinds.length === 1 && change.kinds[0] === "removed"))
+      return "Removed " + (rows.length === 1 ? "1 row" : rows.length + " rows");
+  }
+  return "Updated script (" + changes.length + (changes.length === 1 ? " change)" : " changes)");
+}

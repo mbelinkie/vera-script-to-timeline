@@ -1,4 +1,4 @@
-import { mountVerifiedFootagePlayer } from "../footage-player.js";
+import { mountLibraryPlayback } from "./z55-library-playback.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
 import { createLibraryMediaRead } from "./z55-library-media.js";
 import { commitVerifiedTrim, createTrimModel, trimKey, verifiedDescription } from "./z55-library-trim-model.js";
@@ -130,7 +130,17 @@ export function mountLibraryPlayer(ctx) {
     const buttons = [play, trim, setIn, setOut, clearOut, inHandle, outHandle];
     trim.hidden = !canTrim; controls.hidden = !canTrim;
     trim.setAttribute("aria-expanded", String(expanded));
-    function available(on) { for (const b of buttons) b.disabled = !on || (b !== play && !canTrim); }
+    function available(on) {
+      for (const b of buttons) {
+        // Native disabled blurs a focused trim handle. Only a valid editor's
+        // verification window uses aria-disabled; change/drag still guard pending.
+        const verifyingHandle = !on && pending && state.model && canTrim &&
+          (b === inHandle || b === outHandle);
+        b.disabled = !verifyingHandle && (!on || (b !== play && !canTrim));
+        if (verifyingHandle) b.setAttribute("aria-disabled", "true");
+        else b.removeAttribute("aria-disabled");
+      }
+    }
     available(false);
     function fail() {
       if (!alive()) return;
@@ -174,13 +184,14 @@ export function mountLibraryPlayer(ctx) {
         word.classList.toggle("z55-in-range", entry.startFrame < r.end && entry.endFrame > r.start);
       }
     }
-    let playbackBounds;
-    state.transport = mountVerifiedFootagePlayer(media, (action, options) =>
-      read(action === "frame" ? "frame" : "preview", action === "frame" ? options : playbackBounds,
-        AbortSignal.any([options.signal, state.abort.signal])),
+    state.transport = mountLibraryPlayback(media, (action, fields, signal) =>
+      read(action, fields, AbortSignal.any([signal, state.abort.signal])),
       frame => { if (!alive()) return; presented = frame; if (frame !== null) position = frame; draw(); },
       message => { if (alive()) status.textContent = message; },
-      playing => { if (alive()) { play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } });
+      playing => { if (alive()) { play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } },
+      // Playback keeps reading while a finished trim is verified. That check
+      // reads fresh authority and media itself, then loads a frame or fails.
+      () => { if (!pending) fail(); });
     function seek(frame) {
       if (!alive() || !state.model || pending || gesture) return;
       const range = expanded ? { start: 0, end: description.totalFrames } : state.model.committed();
@@ -191,8 +202,8 @@ export function mountLibraryPlayer(ctx) {
     function togglePlayback() {
       if (!state.model || pending || gesture || state.transport.toggle()) return;
       const range = expanded ? { start: 0, end: description.totalFrames } : state.model.committed();
-      playbackBounds = { start: position >= range.start && position < range.end - 1 ? position : range.start, end: range.end };
-      void state.transport.load("preview", playbackBounds, description.frameRate).catch(fail);
+      const playbackBounds = { start: position >= range.start && position < range.end - 1 ? position : range.start, end: range.end };
+      void state.transport.load("segment", playbackBounds, description.frameRate).catch(fail);
     }
     async function commit() {
       if (!canTrim || !state.model || pending || !alive()) return;
@@ -276,7 +287,12 @@ export function mountLibraryPlayer(ctx) {
       const footer = doc.getElementById("next-footer")?.getBoundingClientRect();
       const bottom = Math.min(view.innerHeight, frame.bottom, footer?.top ?? view.innerHeight) - 8;
       const width = Math.min(Math.max(280, geometry.width), right - left);
-      panel.style.maxHeight = Math.max(120, bottom - top) + "px";
+      const frameHeight = Math.max(120, bottom - top);
+      // Match the locked expanded crop at the default sizes without forcing
+      // short content taller or constraining a wider/custom or taller panel.
+      const trimHeight = 543 + Math.max(0, view.innerHeight - 800);
+      panel.style.maxHeight = Math.min(frameHeight,
+        expanded && state.model && !customWidth ? trimHeight : frameHeight) + "px";
       panel.style.width = width + "px";
       panel.style.left = Math.max(left, Math.min(geometry.left, right - width)) + "px";
       panel.style.top = Math.max(top, Math.min(geometry.top, bottom - panel.offsetHeight)) + "px";

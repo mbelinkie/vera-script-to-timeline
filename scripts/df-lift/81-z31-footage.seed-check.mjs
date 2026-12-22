@@ -1,6 +1,7 @@
-/* global document, URLSearchParams */
+/* global document */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { URL, URLSearchParams } from "node:url";
 import { measureRegions } from "./seed-measure.mjs";
 import { assertUnique, unreachableReason, withMeasurementState } from "./measure-region.mjs";
 import { measureReference, recordNextRequests } from "./measure-seed.mjs";
@@ -93,9 +94,12 @@ async function assertCards(next, saved, viewport, expected) {
     remote: !!el.querySelector("img[src], video, audio, a[href], iframe"),
     strip: el.parentElement.querySelector(":scope > [data-rowstrip]")?.getAttribute("data-rowstrip"),
   })));
-  assert.deepEqual(actual.map(({ slot, right, mount, variant, media, inert, chromeIntact, remote, strip, more,
-    body, rangeLabel, sound, thumbnail, template, label, buttons, box, paint, ...fields }) => fields),
-  expected.map(({ title, transcript, duration, audio, ...fields }) => fields));
+  const without = (record, fields) => Object.fromEntries(
+    Object.entries(record).filter(([key]) => !fields.includes(key)));
+  assert.deepEqual(actual.map(card => without(card, ["slot", "right", "mount", "variant", "media", "inert",
+    "chromeIntact", "remote", "strip", "more", "body", "rangeLabel", "sound", "thumbnail", "template", "label",
+    "buttons", "box", "paint"])),
+  expected.map(card => without(card, ["title", "transcript", "duration", "audio"])));
   for (const [index, card] of actual.entries()) {
     const oracle = expected[index];
     const standalone = oracle.kind === "visual_only";
@@ -125,6 +129,26 @@ async function assertCards(next, saved, viewport, expected) {
   assert.equal(receipt.headerContext.role, "producer", "actual enrolled role, not a query override");
 }
 
+function cardAppearance(card) {
+  return card.evaluate(el => {
+    const row = el.closest("[data-rowband]");
+    const cell = el.parentElement;
+    const style = globalThis.getComputedStyle(el);
+    const cellStyle = globalThis.getComputedStyle(cell);
+    const box = el.getBoundingClientRect(), backing = row.getBoundingClientRect();
+    return {
+      tint: globalThis.getComputedStyle(row).backgroundColor,
+      cellBackground: cellStyle.backgroundColor,
+      cellBottomBorder: cellStyle.borderBottomWidth,
+      cardBackground: style.backgroundColor,
+      radius: style.borderRadius,
+      borderColor: style.borderTopColor,
+      borderBottomWidth: style.borderBottomWidth,
+      geometry: [box.width, box.height, box.bottom - backing.bottom],
+    };
+  });
+}
+
 export default {
   id: "z31-footage",
   async setup({ saved, report, inputs }) {
@@ -138,7 +162,7 @@ export default {
     console.log("Z31 canonical live seed oracle:", JSON.stringify(expected));
     return { expected, regions, allRows: report.allRows };
   },
-  async afterLoad({ next, saved, viewport, requests, frames }, { expected }) {
+  async afterLoad({ next, saved, viewport, requests }, { expected, allRows }) {
     await assertCards(next, saved, viewport, expected);
     const cards = next.locator("[data-z31-footage]");
     const before = requests.length;
@@ -171,14 +195,28 @@ export default {
     await next.evaluate(() => document.activeElement?.blur());
     for (const [index, oracle] of expected.entries()) {
       const card = cards.nth(index);
+      const isK2 = oracle.rowId === allRows.k2;
+      let resting;
+      if (isK2) {
+        await next.mouse.move(0, 0);
+        await next.evaluate(() => document.activeElement?.blur());
+        resting = await cardAppearance(card);
+      }
       await card.click({ force: true });
       if (hasFrame(oracle)) {
         const panel = next.locator("[data-next-occurrence-footage]");
         await panel.waitFor({ state: "visible" });
         assert.equal(await card.getAttribute("aria-expanded"), "true");
         assert.equal(await panel.locator("[data-occurrence-toggle]").count(), 1);
-        await panel.locator("[data-occurrence-preview-close]").click();
-        await panel.waitFor({ state: "hidden" });
+        const close = panel.locator("[data-occurrence-preview-close]");
+        if (isK2) {
+          await close.hover();
+          assert.equal(await card.evaluate(el => el.matches(":hover, :focus")), false);
+          assert.equal(await card.getAttribute("aria-expanded"), "true");
+          assert.deepEqual(await cardAppearance(card), resting, "open K2 keeps its resting paint and geometry when the pointer is in the panel");
+        }
+        await close.click();
+        await panel.waitFor({ state: "detached" });
       } else {
         assert.equal(await next.locator("[data-next-occurrence-footage]:visible").count(), 0);
       }
@@ -189,7 +227,7 @@ export default {
     await scroller.evaluate((el, top) => { el.scrollTop = top; }, originalScroll);
     await next.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
     assert.equal(next.url(), url);
-    assert.ok(requests.slice(before).every(r => r.method === "GET" || (r.method === "POST" && new URL(r.url).pathname === "/authoring/research-media")), "opening and closing Footage only reads");
+    assert.ok(requests.slice(before).every(r => r.method === "GET" || (r.method === "POST" && new globalThis.URL(r.url).pathname === "/authoring/research-media")), "opening and closing Footage only reads");
     // Those reads are this check's own; the page-load GET-only assertion runs after it.
     requests.splice(before);
     await assertCards(next, saved, viewport, expected);
@@ -266,13 +304,64 @@ export default {
           const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
           assert.deepEqual(receipt.head, saved);
           assert.equal(receipt.headerContext.mode, "account");
+          // Compare the actual saved clip's marker to the legacy authoring
+          // paint path, which calls cardCommentCount without an assumed
+          // Research discussion. A Research pin alone is not thread evidence.
+          const legacyCount = await page.evaluate(async ({ projectId, rowId, payloadId, clipId }) => {
+            const { cardCommentCount } = await import("/comments-panel.js");
+            // Account GETs require the authoring header and the session's CSRF
+            // proof. Reuse the real read transport rather than an unauthenticated
+            // fetch (the account gateway correctly rejects it).
+            const { readProjectSession } = await import("/next/read-project.js");
+            const { get } = await readProjectSession(projectId);
+            const response = await get("/authoring/projects/" + projectId + "/comments");
+            if (!response.ok) throw Error("Missing legacy comment receipt: HTTP " + response.status);
+            const view = await response.json();
+            const card = [...document.querySelectorAll("[data-z31-footage]")].find(el =>
+              el.getAttribute("data-z31-row") === rowId &&
+              el.getAttribute("data-z31-payload") === payloadId &&
+              el.getAttribute("data-z31-clip") === clipId);
+            if (!card) throw Error("Missing exact seeded clip");
+            return { count: cardCommentCount(view, rowId, payloadId), revision: view.documentRevision,
+              marker: card.querySelector("[data-cmt-marker]")?.textContent };
+          }, { projectId: saved.projectId, rowId: oracle.rowId, payloadId: oracle.payloadId, clipId: oracle.clipId });
+          assert.equal(legacyCount.revision, saved.revision);
+          assert.equal(legacyCount.count, 1, "one real script thread for this seeded Research clip");
+          assert.equal(legacyCount.marker, "❝ " + legacyCount.count);
+          // The classic app must actually paint the same saved occurrence's count.
+          const classic = await browser.newPage({ storageState: account.storageState, viewport: size });
+          try {
+            await classic.goto(account.origin + "/?project=" + saved.projectId);
+            const sameClip = classic.locator('[data-row-id="' + oracle.rowId + '"] .visual-card[data-payload-id="' +
+              oracle.payloadId + '"][data-footage-placement="' + oracle.placementId + '"]');
+            const classicMarker = sameClip.locator("[data-comment-marker]");
+            await classicMarker.waitFor({ state: "attached", timeout: 60_000 });
+            assert.equal(await sameClip.count(), 1);
+            assert.equal(await classicMarker.innerText(), legacyCount.count + " comment");
+          } finally { await classic.close(); }
+          // The row, not the card box or a screenshot mask, supplies the corner tint.
+          const card = page.locator(region.app.selector);
+          await page.mouse.move(0, 0);
+          const rest = await cardAppearance(card);
+          assert.equal(rest.tint, "rgba(0, 0, 0, 0)", "resting row has no hover tint");
+          assert.equal(rest.cellBackground, "rgba(0, 0, 0, 0)", "right cell exposes the row tint at corners and bottom");
+          assert.equal(rest.cellBottomBorder, "0px", "right cell adds no contrasting bottom border");
+          assert.equal(rest.radius, "8px", "card keeps its rounded corners");
+          const tinted = { ...rest, tint: "rgb(253, 253, 252)", borderColor: "rgb(107, 152, 181)" };
+          await card.hover();
+          assert.deepEqual(await cardAppearance(card), tinted, "hover tints the backing without changing card geometry or fill");
+          await page.mouse.move(0, 0);
+          await card.focus();
+          assert.deepEqual(await cardAppearance(card), tinted, "focus uses the same backing without changing geometry or fill");
+          await card.evaluate(el => el.blur());
+          assert.deepEqual(await cardAppearance(card), rest, "leaving hover and focus restores the resting appearance");
           const result = await compare(page);
-          assert.ok(recorded.requests.every(req => req.method === "GET" && req.url.startsWith(account.origin + "/")));
+          assert.ok(recorded.requests.every(req => req.method === "GET" && new URL(req.url).origin === account.origin));
           return result;
         } finally { await page.close(); }
       };
       await measureRegions(capture, selected, viewport, evidence, "Z31 whole-card baseline:");
-      assert.ok(requests.every(req => req.method === "GET" && req.url.startsWith(origin + "/")));
+      assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
     }
     await next.goto(url);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });

@@ -1,3 +1,4 @@
+/* global URL, structuredClone, URLSearchParams */
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -204,25 +205,64 @@ test("region mounts only an owned floating panel, resizes and disposes without d
   assert.deepEqual(frame.children, [row]);
 });
 
-test("only the two explicit float values are recognized", () => {
+test("only the three explicit float values are recognized", () => {
   for (const [query, expected] of [["", null], ["float=", null], ["float=music", "music"],
-    ["float=lower-third", "lower-third"], ["float=unknown", null], ["z11-state=stash", null]]) {
+    ["float=lower-third", "lower-third"], ["float=history", "history"], ["float=unknown", null], ["panel=stash", null]]) {
     assert.equal(requestedFloat(new URLSearchParams(query)), expected);
   }
 });
 
-test("Z70 measure hook explicitly selects saved music on the shared shell", async () => {
+async function fieldsCapture() {
   const { stateHook, floatingRegionId } = await import("./z70-dark-panel.measure-state.mjs");
-  const selector = "[data-z70-dark-panel]";
-  const plan = stateHook.plan({ id: floatingRegionId, app: { selector } });
-  assert.deepEqual(plan.query, { float: "music" });
+  const manifest = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z70.json", import.meta.url), "utf8"));
+  const owned = manifest.regions.filter(stateHook.matches);
+  assert.deepEqual(owned.map(region => region.id), [floatingRegionId]);
   assert.equal(stateHook.plan({ id: "s17.dfz-z70-unreachable" }), null);
-  const attrs = { "data-df-lift": "z70-floating-shell", "data-df-variant": viewports[0], "data-z70-dark-panel": "saved-music" };
-  const page = { locator(key) {
-    assert.equal(key, selector);
-    return { count: async () => 1, getAttribute: async attr => attrs[attr] };
-  } };
-  await plan.verify({ page, viewport: viewports[0] });
-  delete attrs["data-z70-dark-panel"];
-  await assert.rejects(plan.verify({ page, viewport: viewports[0] }), /real saved music cue/);
+  return { region: owned[0], plan: stateHook.plan(owned[0]) };
+}
+
+test("Z70 fields manifest selects the real lower-third root", async () => {
+  const { region } = await fieldsCapture();
+  assert.equal(region.app.selector, "[data-z72-panel]");
+  assert.equal(region.status, "pending");
+  assert.deepEqual(region.viewports, viewports);
+});
+
+test("Z70 fields capture requests lower-third rather than music", async () => {
+  const { plan } = await fieldsCapture();
+  assert.deepEqual(plan.query, { float: "lower-third" });
+});
+
+test("Z70 fields capture requires a saved occurrence and default fields body at both sizes", async () => {
+  const { plan } = await fieldsCapture();
+  const selector = "[data-z72-panel]";
+  const body = selector + ' > [data-df-family="z72-fields"]';
+  for (const viewport of viewports) {
+    const root = { "data-df-lift": "z70-floating-shell", "data-df-variant": viewport, "data-z72-panel": "saved-overlay" };
+    const fields = { "data-df-lift": "z72-fields-default", "data-df-variant": viewport };
+    const nodes = new Map([[selector, root], [body, fields]]);
+    const page = { locator: key => ({
+      count: async () => Number(nodes.has(key)),
+      getAttribute: async attr => nodes.get(key)?.[attr],
+    }) };
+    const verify = () => plan.verify({ page, viewport });
+    await verify();
+    nodes.delete(body);
+    await assert.rejects(verify, /matched 0 elements/);
+    nodes.set(body, fields);
+    fields["data-df-lift"] = "z72-fields-lookup-unavailable";
+    await assert.rejects(verify, /wrong seeded state/);
+    fields["data-df-lift"] = "z72-fields-default";
+    fields["data-df-variant"] = viewports.find(size => size !== viewport);
+    await assert.rejects(verify, /wrong seeded state/);
+    fields["data-df-variant"] = viewport;
+    delete root["data-z72-panel"];
+    await assert.rejects(verify, /real saved lower-third occurrence/);
+    root["data-z72-panel"] = "saved-overlay";
+    nodes.set("[data-z70-dark-panel]", { "data-z70-dark-panel": "saved-music" });
+    await assert.rejects(verify, /only floating panel/);
+    nodes.delete("[data-z70-dark-panel]");
+    nodes.delete(selector);
+    await assert.rejects(verify, /matched 0 elements/);
+  }
 });

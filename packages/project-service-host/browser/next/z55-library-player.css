@@ -10,7 +10,7 @@
 .z55-player button { height: 28px; padding: 0 11px; border: 1px solid #4b515b; border-radius: 6px;
   background: #222630; color: #e7e4dd; font: 600 12px/1 Inter, sans-serif; cursor: pointer; }
 .z55-player button:focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
-.z55-player button:disabled { opacity: .5; cursor: default; }
+.z55-player button:disabled, .z55-player button[aria-disabled="true"] { opacity: .5; cursor: default; }
 .z55-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: grab; touch-action: none; font-size: 14px; font-weight: 600; }
 .z55-muted { color: #8b929e; font-size: 11px; overflow-wrap: anywhere; }
 .z55-stage { position: relative; aspect-ratio: 16/9; background: #101318; overflow: hidden; border-radius: 6px; }

@@ -55,3 +55,12 @@
 #next-z11-row2 [data-z11-unwired]:focus-visible::after {
   display: block;
 }
+
+#next-z11-row2 [data-z11-viewer-comments] [data-foot-btn] {
+  background: transparent;
+  border-top-color: transparent;
+}
+#next-z11-row2 [data-z11-viewer-comments] [data-cmt-view-btn] {
+  background: #2e2717;
+  border-top-color: #f4e1b9;
+}

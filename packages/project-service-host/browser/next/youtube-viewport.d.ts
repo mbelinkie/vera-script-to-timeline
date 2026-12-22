@@ -1,3 +1,4 @@
+import type { TimelineTrimStatus } from "./youtube-timeline-model.js";
 import type { Point, Rect, Transform } from "./youtube-viewport-model.js";
 
 export interface YouTubeViewportOverlay {
@@ -6,6 +7,8 @@ export interface YouTubeViewportOverlay {
   readonly label?: string;
   /** Defaults to inactive when not selected. */
   readonly inactive?: boolean;
+  /** Resolver status is independent of selection; omitted for unresolved timing. */
+  readonly trimStatus?: TimelineTrimStatus;
 }
 export interface YouTubeViewportProps {
   readonly pageWidth: number;
@@ -18,6 +21,7 @@ export interface YouTubeViewportProps {
   readonly selectedFrameId?: string | null;
   readonly selectedHighlightId?: string | null;
   readonly liveRect?: Rect | null;
+  readonly draftRect?: Rect | null;
   readonly editable?: boolean;
   /** Draw uses page interiors; explicit badge and corner hits still work. */
   readonly mode?: "select" | "draw";

@@ -6,7 +6,7 @@ import type { TimelineSelection } from "./youtube-timeline-model.js";
 
 type Head = { document: ScriptDocumentV2; revision: number; digest: string };
 type Card = { rowId: string; payloadId: string; placementId: string; kind: string };
-export type EditorSelection = { kind: "camera"; id: string } | { kind: "highlight"; id: string; boxId: string };
+export type EditorSelection = { kind: "camera"; id: string } | { kind: "highlight"; id: string; boxId: string } | { kind: "transition"; from: string; to: string };
 type ReadBody = { timelineProjectId: string; expectedRevision: number; expectedDigest: string;
   expectedRowEditRevision: number; rowId: string; payloadId: string; action: "presentation" };
 export const DEFAULT_INSPECTOR_WIDTH: number;
@@ -28,3 +28,7 @@ export function matchesPresentationProjection(head: Head, card: Card, projection
 export function toggleBody(projectId: string, head: Head, card: Card, projection: YouTubePresentationProjection | null,
   enabled: boolean, clientMutationId: string): Omit<ReadBody, "rowId" | "payloadId" | "action"> &
   { clientMutationId: string; command: YouTubePresentationCommandV2 } | null;
+
+export function setAuthoredBody(projectId: string, head: Head, card: Card, projection: YouTubePresentationProjection | null,
+  frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"], clientMutationId: string):
+  Omit<ReadBody, "rowId" | "payloadId" | "action"> & { clientMutationId: string; command: YouTubePresentationCommandV2 } | null;

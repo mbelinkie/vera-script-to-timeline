@@ -32,6 +32,7 @@ import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type S
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import {
+  ProjectDocumentService,
   applyProjectCommentsMigration,
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
@@ -47,6 +48,8 @@ import type { QaConfig } from "../src/qa-config.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { startQaServer, type QaHostInfrastructure } from "../src/serve.js";
+import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
+import { seedClipBreakerFixtures } from "./clip-breaker-fidelity-fixture.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
 /* The host speaks PostgreSQL through this pool port; serialize PGlite's single session. */
@@ -183,13 +186,37 @@ async function main(): Promise<void> {
     return applied;
   } : migratePGlite;
   const researchMedia = researchMediaFromEnvironment(process.env);
-  const host = await startQaServer(config, { createPool: () => pool, migrate, ...(researchCatalog ? { researchCatalog } : {}),
-    ...(researchMedia ? { researchMedia } : {}) });
+  // The YouTube seed runs a separate host, not the shared Harbor Lights project.
+  const presentationSeed = process.env.VERA_FIDELITY_YOUTUBE_PRESENTATION === "1"
+    ? await createPresentationSeed(directory) : undefined;
+  // Only the canonical synthetic seed project gets its verified fixture identities.
+  const historyProject = process.env.VERA_FIDELITY_HISTORY_PROJECT;
+  if (presentationSeed && (researchMedia || researchCatalog || people.length || viewer || fixtureClock || historyProject)) {
+    throw new Error("YouTube presentation seed requires an isolated host");
+  }
+  const historyNames = new Map<string, string>();
+  const historyAuthorNames: NonNullable<QaHostInfrastructure["historyAuthorNames"]> = (projectId, actorIds) =>
+    new Map(projectId === historyProject ? actorIds.flatMap(id => {
+      const name = historyNames.get(id);
+      return name ? [[id, name] as const] : [];
+    }) : []);
+  const host = await startQaServer(config, { createPool: () => pool, migrate, historyAuthorNames, ...(researchCatalog ? { researchCatalog } : {}),
+    ...(researchMedia ? { researchMedia } : {}), ...presentationSeed?.infrastructure });
   if (!host.authoringLaunchCode) throw new Error("the host did not issue an authoring launch code");
   const auth = new ProjectAuthorizationService(pool);
+  const clipBreakerFixtures = process.env.VERA_FIDELITY_CLIP_BREAKER === "1"
+    ? await seedClipBreakerFixtures(new ProjectDocumentService(pool, auth),
+      await auth.resolveActor({ issuer, subject: "fidelity-gate-owner" })) : undefined;
+  const fixtureNames: Record<string, string> = historyProject ?
+    JSON.parse(process.env.VERA_FIDELITY_HISTORY_NAMES ?? "{}") as Record<string, string> : {};
+  if (historyProject && fixtureNames.owner) {
+    const owner = await auth.resolveActor({ issuer, subject: "fidelity-gate-owner" });
+    historyNames.set(owner.principalId, fixtureNames.owner);
+  }
   const peopleOut: Record<string, { bearer: string; actorId: string }> = {};
   for (const person of people) {
     const actor = await auth.resolveActor({ issuer, subject: person.subject });
+    if (fixtureNames[person.key]) historyNames.set(actor.principalId, fixtureNames[person.key]!);
     peopleOut[person.key] = { bearer: `Bearer ${person.token}`, actorId: actor.principalId };
   }
   if (people.length) {
@@ -211,9 +238,11 @@ async function main(): Promise<void> {
     let active = true;
     const accountHost = await startQaServer({ ...config, port }, {
       createPool: () => ({ ...pool, close: async () => {} }),
-      migrate: () => Promise.resolve([]),
+      migrate: () => Promise.resolve([]), historyAuthorNames,
       ...(researchMedia ? { researchMedia } : {}),
       accountMode: {
+        // Each screenshot gateway is its own server. Keep its snapshot GET-only.
+        scriptPresence: false,
         identity: { authenticate: request => {
           if (request.headers.get("authorization") !== authorization) return Promise.reject(new Error("unverified"));
           return Promise.resolve({ issuer, subject });
@@ -269,6 +298,8 @@ async function main(): Promise<void> {
   process.stdout.write(`FIDELITY_APP_READY ${JSON.stringify({
     origin: `http://127.0.0.1:${config.port}`,
     launchCode: host.authoringLaunchCode,
+    ...(clipBreakerFixtures ? { clipBreakerFixtures } : {}),
+    ...(presentationSeed ? { presentationDocument: presentationSeed.document } : {}),
   })}\n`);
 }
 
