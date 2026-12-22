@@ -337,7 +337,12 @@ async function assertInertClicks(next, requests) {
   // Exercise actual keyboard events on one of each rendered control type.
   for (const selector of ["[data-z35-return] button"]) {
     const button = next.locator(selector).first();
-    if (await button.count()) await button.press("Enter");
+    if (await button.count()) {
+      await button.press("Enter");
+      await button.press("Space");
+      assert.equal(await button.evaluate(node => node === document.activeElement && node.matches(":focus-visible")), true);
+      assert.equal(await button.getAttribute("data-z35-unwired"), "");
+    }
   }
   assert.equal(next.url(), url);
   assert.equal(requests.length, before, "inert controls perform no request");
