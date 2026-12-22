@@ -127,6 +127,35 @@ export class ResearchStandin {
       this.users.set(userId, user);
       return { status: 200, body: user };
     }
+    if (request.method === "GET" && parts.length === 5 && parts[0] === "api" &&
+        parts[1] === "authoring" && parts[2] === "projects" && parts[4] === "clip-catalog") {
+      const project = this.project(parts[3], userId);
+      const limit = Number(url.searchParams.get("limit") ?? 50);
+      const cursor = url.searchParams.get("cursor");
+      if (!Number.isInteger(limit) || limit < 1 || limit > 50 ||
+          [...url.searchParams.keys()].some(key => key !== "limit" && key !== "cursor")) {
+        throw Object.assign(new Error("Invalid catalog query"), { status: 400 });
+      }
+      const rows = [...project.clips.values()].sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+      // The stand-in only creates clips; its count is a stable revision until
+      // another clip is created. The real service uses database sync events.
+      const syncCursor = String(rows.length);
+      const token = clip => sha256(`${project.id}:${syncCursor}:${clip.id}`);
+      const boundary = cursor === null ? -1 : rows.findIndex(clip => token(clip) === cursor);
+      if (cursor !== null && boundary < 0) {
+        throw Object.assign(new Error("Invalid catalog cursor"), { status: 400 });
+      }
+      const page = rows.slice(boundary + 1, boundary + 1 + limit);
+      return { status: 200, body: { projectId: project.id,
+        clips: page.map(row => {
+          const clip = { ...row };
+          delete clip.languageEvidence;
+          return clip;
+        }),
+        nextCursor: boundary + 1 + page.length < rows.length ? token(page.at(-1)) : null,
+        syncCursor } };
+    }
     if (parts[0] !== "api" || parts[1] !== "projects") return notFound("Route not found.");
     if (parts.length === 2 && request.method === "GET") {
       return { status: 200, body: [...this.projects.values()].filter((project) => project.members.has(userId))
