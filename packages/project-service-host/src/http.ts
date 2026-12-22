@@ -6,7 +6,7 @@ import { HttpMaintenanceDrain } from "./http-maintenance-drain.js";
 export { HttpMaintenanceDrain } from "./http-maintenance-drain.js";
 
 import { agentResponseDelivery, AgentAuthenticationError } from "@vera/project-builds";
-import { MAX_PROJECT_API_BODY_BYTES, MAX_SCRIPT_SAVE_BODY_BYTES } from "@vera/project-documents";
+import { MAX_PRESENTER_ANALYSIS_BODY_BYTES, MAX_PROJECT_API_BODY_BYTES, MAX_SCRIPT_SAVE_BODY_BYTES } from "@vera/project-documents";
 
 const SAFE_HEADERS = {
   "Cache-Control": "no-store",
@@ -39,12 +39,20 @@ function validRequestTarget(target: string | undefined): target is string {
   return true;
 }
 
-/** Only the two exact raw authoring save targets carry full documents. */
+/** The project a presenter analysis is being published to, for that exact target only. */
+export function presenterAnalysisProject(method: string | undefined, target: string): string | undefined {
+  return method === "POST" ?
+    /^\/v1\/projects\/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\/presenter-recordings\/analyses$/u.exec(target)?.[1] :
+    undefined;
+}
+
+/** Only the two exact raw authoring save targets and a presenter analysis exceed the default. */
 function requestBodyLimit(method: string | undefined, target: string): number {
   if ((method === "POST" && target === "/authoring/command") ||
       (method === "PUT" && /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document$/u.test(target))) {
     return MAX_SCRIPT_SAVE_BODY_BYTES;
   }
+  if (presenterAnalysisProject(method, target)) return MAX_PRESENTER_ANALYSIS_BODY_BYTES;
   return MAX_PROJECT_API_BODY_BYTES;
 }
 
@@ -174,9 +182,9 @@ export function createQaHttpListener(
         }
         const url = `http://127.0.0.1:${expectedPort}${incoming.url}`;
         // A large upload must not allocate the enlarged body buffer before
-        // the existing browser/session boundary has been checked. Ordinary
+        // the caller's browser session or bearer has been checked. Ordinary
         // small requests retain their original handler and error ordering.
-        if (maxBytes === MAX_SCRIPT_SAVE_BODY_BYTES &&
+        if (maxBytes > MAX_PROJECT_API_BODY_BYTES &&
             (length === undefined || Number(length) <= maxBytes)) {
           if (length !== undefined && Number(length) <= MAX_PROJECT_API_BODY_BYTES) {
             maxBytes = MAX_PROJECT_API_BODY_BYTES;
