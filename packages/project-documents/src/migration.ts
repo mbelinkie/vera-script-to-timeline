@@ -25,6 +25,11 @@ const SUBTITLE_COPIES_SQL = readFileSync(new URL("../migrations/005_stt_subtitle
 export const PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST = createHash("sha256")
   .update(SUBTITLE_COPIES_SQL).digest("hex");
 
+export const PROJECT_DICTIONARY_MIGRATION = "stt_project_dictionary_008";
+const DICTIONARY_SQL = readFileSync(new URL("../migrations/008_stt_project_dictionary.sql", import.meta.url), "utf8");
+export const PROJECT_DICTIONARY_MIGRATION_DIGEST = createHash("sha256")
+  .update(DICTIONARY_SQL).digest("hex");
+
 /** Run after applyProjectAuthorizationMigration, using the same PostgreSQL database. */
 export async function applyProjectDocumentsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
@@ -161,6 +166,35 @@ export async function applyProjectSubtitleCopiesMigration(db: SqlClient): Promis
       await db.query(
         "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,5,decode($2,'hex'))",
         [PROJECT_SUBTITLE_COPIES_MIGRATION, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST],
+      );
+    }
+    await db.query("COMMIT");
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Additive project-scoped dictionary; run after the project documents migration. */
+export async function applyProjectDictionaryMigration(db: SqlClient): Promise<void> {
+  await db.query("BEGIN");
+  try {
+    await db.query("SELECT pg_advisory_xact_lock($1)", [38_000_008]);
+    const old = await db.query<{ checksum: string; schema_version: number }>(
+      "SELECT encode(checksum,'hex') AS checksum,schema_version FROM vera_schema_migrations WHERE migration_name=$1",
+      [PROJECT_DICTIONARY_MIGRATION],
+    );
+    if (old.rows.length) {
+      if (old.rows[0]?.checksum !== PROJECT_DICTIONARY_MIGRATION_DIGEST ||
+          Number(old.rows[0]?.schema_version) !== 8) {
+        throw new Error("project dictionary migration checksum mismatch");
+      }
+    } else {
+      if (db.exec) await db.exec(DICTIONARY_SQL);
+      else await db.query(DICTIONARY_SQL);
+      await db.query(
+        "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,8,decode($2,'hex'))",
+        [PROJECT_DICTIONARY_MIGRATION, PROJECT_DICTIONARY_MIGRATION_DIGEST],
       );
     }
     await db.query("COMMIT");

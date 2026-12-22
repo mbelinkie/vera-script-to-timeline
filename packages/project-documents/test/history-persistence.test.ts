@@ -13,10 +13,10 @@ import { createProjectApiHandler } from "../src/api.js";
 import { ProjectCommentService } from "../src/comments.js";
 import {
   applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
-  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration,
+  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration,
   PROJECT_COMMENTS_MIGRATION_DIGEST, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
   PROJECT_HISTORY_MIGRATION, PROJECT_HISTORY_MIGRATION_DIGEST,
-  PROJECT_IDEAS_MIGRATION_DIGEST, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
+  PROJECT_IDEAS_MIGRATION_DIGEST, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST, PROJECT_DICTIONARY_MIGRATION_DIGEST,
 } from "../src/migration.js";
 import {
   ProjectDocumentService, type CheckpointApprovalReceipt, type CheckpointCreateReceipt,
@@ -37,6 +37,7 @@ async function migrate(db: PGlite) {
   await applyProjectHistoryMigration(db);
   await applyProjectIdeasMigration(db);
   await applyProjectSubtitleCopiesMigration(db);
+  await applyProjectDictionaryMigration(db);
 }
 
 const migrationScriptDigests = [
@@ -47,6 +48,7 @@ const migrationScriptDigests = [
   PROJECT_HISTORY_MIGRATION_DIGEST,
   PROJECT_IDEAS_MIGRATION_DIGEST,
   PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
+  PROJECT_DICTIONARY_MIGRATION_DIGEST,
 ];
 
 function scriptDigest(sql: string): string {
