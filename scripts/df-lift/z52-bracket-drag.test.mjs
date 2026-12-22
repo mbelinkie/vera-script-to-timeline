@@ -262,12 +262,12 @@ test("Escape and pointercancel restore original caps, runs, typed text and focus
       f.move(1); f.move(2); f.move(4); // a one-word range is legal
       assert.equal(f.caps.start.nextElementSibling, f.last);
       f[cancel]();
+      assert.equal(f.calls.length, 0, "cancelling a changed visible range never writes");
       assert.equal(f.caps.start.nextElementSibling, f.start);
       assert.equal(f.last.nextElementSibling, f.caps.end);
       assert.equal(f.count(), 2);
       assert.equal(f.prose.textContent, text);
       assert.equal(f.doc.activeElement, f.prose);
-      assert.equal(f.calls.length, 0);
     } finally { f.dispose(); }
   }
 });
