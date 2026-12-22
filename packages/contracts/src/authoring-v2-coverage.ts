@@ -1025,6 +1025,8 @@ function buildSlots(row: NarrationBlockV2, layout: RowLayout, visuals: PlacedVis
       // One slot has one author: a framing set by hand on one side must not be lost, or claimed for the other.
       (resumed.chosen === "hand") === (segment.chosen === "hand");
     const chosen = segment.chosen ?? (returns ? resumed.chosen : null);
+    // Words a visual left behind show Wide without saying so, as they always have.
+    const explicit = segment.framing !== "wide" || segment.identity !== null || (returns && resumed.identity !== null);
     const identityId = segment.identity?.slot.id;
     const id = identityId && !used.has(identityId)
       ? identityId
@@ -1033,9 +1035,8 @@ function buildSlots(row: NarrationBlockV2, layout: RowLayout, visuals: PlacedVis
     const payload: OnCameraPayload = {
       kind: "on_camera",
       presenterChoiceId: segment.presenterChoiceId,
-      // Words a visual left behind show Wide without saying so, as they always have.
-      ...(chosen && (segment.identity || segment.framing !== "wide") ? { framing: segment.framing } : {}),
-      ...(chosen === "vera" && (segment.identity || segment.framing !== "wide") ? { framingBy: chosen } : {}),
+      ...(chosen && explicit ? { framing: segment.framing } : {}),
+      ...(chosen === "vera" && explicit ? { framingBy: chosen } : {}),
     };
     emitContent(id, segment.start, rootRelation(), payload);
     if (!returns) {

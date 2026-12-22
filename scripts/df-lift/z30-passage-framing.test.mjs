@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { savedCardSlots } from "../../packages/project-service-host/browser/next/z20-card-order.js";
 import { fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
 import { projectReturnCards } from "../../packages/project-service-host/browser/next/z35-data.js";
+import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
 // TL#1963. One letter per word: W/T set by hand, w/t written by VERA, "." On
 // Camera with no framing, a digit a picture.
@@ -75,4 +76,34 @@ test("Wide, Tight, Wide draws three full cards; a framing change is never a retu
   const cards = projectReturnCards(rowOf(documentOf("WW1TTWW"))).cards;
   assert.deepEqual(shape(cards).map(([, ...rest]) => rest),
     [["wide", false, 0, 2], [null, false, 2, 3], ["tight", false, 3, 5], ["wide", false, 5, 7]]);
+});
+
+test("the page's writer sends one framing command and undoes and redoes it as one step", async () => {
+  const before = documentOf("......."), after = documentOf("wwTTTww"), sent = [];
+  let revision = 1;
+  const request = async (path, options) => {
+    if (options.method === "PUT") {
+      revision += 1;
+      return { ok: true, status: 200, json: async () => ({ revision, digest: "sha256:" + String(revision).repeat(64) }) };
+    }
+    sent.push(JSON.parse(options.body));
+    return { ok: true, status: 200, json: async () => ({ ok: true, document: after }) };
+  };
+  let n = 0;
+  const writer = createScriptWriter({ projectId: id(2), head: { document: before, revision, digest: "sha256:" + "1".repeat(64) },
+    headers: {}, request, now: () => 1000, newId: () => id(9000 + ++n) });
+  const { tokens } = rowOf(before);
+  const command = { kind: "set_on_camera_framing_range", blockId: id(6), startTokenId: tokens[2].id, endTokenId: tokens[4].id, framing: "tight" };
+  assert.equal((await writer.visual(id(6), command, "Set words Tight")).ok, true);
+  await writer.settled();
+  assert.deepEqual(sent.map(body => [body.command, body.expectedSequenceVersion]), [[command, 1]]);
+  assert.equal(writer.read().undo.length, 1);
+  await writer.undo();
+  await writer.settled();
+  assert.deepEqual(writer.read().document, before);
+  assert.equal(writer.read().undo.length, 0);
+  await writer.redo();
+  await writer.settled();
+  assert.deepEqual(writer.read().document, after);
+  assert.equal(writer.read().save, "saved");
 });
