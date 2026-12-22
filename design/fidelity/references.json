@@ -1263,6 +1263,63 @@
       "entries": {
         "default": "source/TL1106 Project settings r7.dc.html"
       }
+    },
+    {
+      "id": "s03-r36-1934-row-menu",
+      "title": "S03 r36 with the #1934 row menu improvement",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-22",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1933",
+        "note": "Standing go-ahead in #1933 for improvements that follow the rules (here: alignment). Matthew has not looked at this one separately."
+      },
+      "authority": [
+        "A script row's ⋯ menu and its items"
+      ],
+      "background": [
+        "Everything else in this file is r36, unchanged, and has no authority here"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1934/s03-r36-row-menu.zip",
+        "size": 3220949,
+        "sha256": "02d9415ce987561eb411e691f5963fd1d852c16a0e9603c32e07c1c1e255fd42",
+        "members": {
+          "source/S03 Integrated Authoring r36 - 1934 row menu.dc.html": {
+            "size": 5018642,
+            "sha256": "cff8e7f7c2bb71e1693e08d150414aa780a4cc1acc680e39f5631ebffa52b190"
+          },
+          "source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "source/r30-checks.js": {
+            "size": 37554,
+            "sha256": "33d6a1e2d90f086fc56cbfd6390327fdb384f3b4d3b86f3803ef783c71b76bc6"
+          },
+          "source/assets/scratch_article_capture.png": {
+            "size": 92241,
+            "sha256": "3a0560b46cfb242a61c22cefa2cc540f68138a641b7930e15be44c132d54636f"
+          }
+        }
+      },
+      "entries": {
+        "default": "source/S03 Integrated Authoring r36 - 1934 row menu.dc.html"
+      },
+      "supplements": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-59/r36/supplement",
+        "note": "r36 imports S03 Comment Discussion r32; the handoff zip left it out. Same file, unchanged, from the design archive (claude-design-export-2026-12-03.zip member S03 Comment Discussion r32.dc.html). #1165",
+        "files": {
+          "S03 Comment Discussion r32.dc.html": {
+            "size": 10464,
+            "sha256": "d1c0ccc1faa8da805ecae3ef331cbb34e88d5b61d34c0faf3896468ed31ed45c",
+            "stageAs": "source/S03 Comment Discussion r32.dc.html"
+          }
+        }
+      }
     }
   ]
 }

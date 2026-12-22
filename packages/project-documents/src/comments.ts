@@ -388,12 +388,7 @@ export class ProjectCommentService {
     const after = input.afterActorId === undefined ? null : requireUuid(input.afterActorId);
     return await retry(async () => await this.auth.withAuthorizedMutation(
       projectId, principal, "view_comments", async (db) => {
-        const { rows } = await db.query<{ actor_id: string }>(
-          "SELECT m.actor_id FROM vera_project_members m JOIN vera_identity_actors a ON a.id=m.actor_id " +
-            "WHERE m.project_id=$1 AND m.active=true AND a.disabled_at IS NULL " +
-            "AND ($2::uuid IS NULL OR m.actor_id>$2) ORDER BY m.actor_id LIMIT $3",
-          [projectId, after, limit + 1],
-        );
+        const rows = await this.auth.mentionTargetRows(db, projectId, after, limit + 1);
         const targets = rows.slice(0, limit).map(({ actor_id }) => ({ actorId: actor_id }));
         return { targets, nextAfterActorId: rows.length > limit ? targets.at(-1)!.actorId : null };
       },
@@ -478,7 +473,7 @@ export class ProjectCommentService {
               throw new ProjectDocumentInputError("Only stale threads can be reattached.");
             }
           }
-          if (operation.kind === "create" || operation.kind === "reply") {
+          if (!this.auth.sharedCatalog && (operation.kind === "create" || operation.kind === "reply")) {
             await verifyMentions(db, projectId, operation.mentionActorIds);
           }
           if (operation.kind === "edit") {
@@ -517,7 +512,7 @@ export class ProjectCommentService {
               pgCode(error) === "40001" || pgCode(error) === "40P01") throw error;
           throw unavailable();
         }
-      }, sessionId,
+      }, sessionId, discussion ? parsed.mentionActorIds : [],
     ));
   }
 }
