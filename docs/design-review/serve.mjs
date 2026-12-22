@@ -90,17 +90,21 @@ async function serveAuthoring() {
   const { startSeededApp } = await import(pathToFileURL(path.join(authoring, "scripts/visual-fidelity-capture.mjs")).href);
   const app = await startSeededApp(undefined, { viewer: true });
   stops.push(() => app.stop());
-  await front(app.origin, "Authoring", (person) => {
-    const stored = person === "viewer" ? app.viewer.storageState : app.storageState;
-    const items = stored.origins.find((item) => item.origin === app.origin)?.localStorage ?? [];
+  const signInAs = (origin, stored) => () => {
+    const items = stored.origins.find((item) => item.origin === origin)?.localStorage ?? [];
     const cookies = stored.cookies.map((item) => `${item.name}=${item.value}; Path=/; HttpOnly; SameSite=Strict`);
     const next = `/next/?project=${app.projectId}`;
     return { cookies, page: `<!doctype html><script>localStorage.clear();for(const i of ${JSON.stringify(items).replace(/</gu, "\\u003c")})localStorage.setItem(i.name,i.value);location.replace(${JSON.stringify(next)})</script>` };
-  });
+  };
+  // The seeded Viewer has its own host. Cookies ignore ports, so its address is 127.0.0.1, not localhost.
+  const viewer = await front(app.viewer.origin, "Authoring Viewer", signInAs(app.viewer.origin, app.viewer.storageState),
+    { hostname: "127.0.0.1", port: option("--viewer-port"), signInPath: "/sign-in/viewer" });
+  const producer = signInAs(app.origin, app.storageState);
+  await front(app.origin, "Authoring", (person) => (person === "viewer" ? { redirect: viewer } : producer()));
 }
 
 /** A plain loopback address in front of a test host, with /sign-in or /sign-in/<person>. */
-async function front(target, name, signInAs) {
+async function front(target, name, signInAs, { hostname = "localhost", port = option("--port"), signInPath = "/sign-in" } = {}) {
   const send = target.startsWith("https:") ? httpsRequest : httpRequest;
   let origin;
   const server = createServer((request, response) => {
@@ -110,6 +114,10 @@ async function front(target, name, signInAs) {
     if (headers.referer) headers.referer = headers.referer.replace(origin, target);
     const match = /^\/sign-in(?:\/([a-z0-9-]+))?$/u.exec(request.url);
     const signIn = match && signInAs(match[1]);
+    if (signIn?.redirect) {
+      response.writeHead(302, { Location: signIn.redirect, "Cache-Control": "no-store" }).end();
+      return;
+    }
     if (signIn?.page) {
       response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": signIn.cookies });
       response.end(signIn.page);
@@ -125,8 +133,9 @@ async function front(target, name, signInAs) {
     upstream.on("error", () => { response.writeHead(502).end("Unavailable"); });
     request.pipe(upstream);
   });
-  origin = `http://localhost:${await listen(server, option("--port"))}`;
-  console.log(`${name} app: ${origin}/sign-in`);
+  origin = `http://${hostname}:${await listen(server, port)}`;
+  console.log(`${name} app: ${origin}${signInPath}`);
+  return origin + signInPath;
 }
 
 const stops = [];

@@ -20,7 +20,10 @@ All screens are designed at 1280×800 and 1024×768. State ids are in each repos
 
 ## Authoring
 
-Open the project from `/sign-in`. The rebuilt app is at `/next/`; the old one stays at `/` until TL#1174.
+Open the project from `/sign-in` as the Producer, or from `http://127.0.0.1:4705/sign-in/viewer` as
+the Viewer. The seeded Viewer has no Research connection, so its Library is empty and says "Library
+count unavailable"; that is the seed, not a defect. The rebuilt app is at `/next/`; the old one stays
+at `/` until TL#1174.
 
 | Screen | States | Approved design | Reach it | Built |
 | --- | --- | --- | --- | --- |

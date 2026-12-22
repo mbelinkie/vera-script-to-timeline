@@ -32,13 +32,15 @@ Synthetic data only. Use the Node version in `.nvmrc`; the Authoring seed hangs 
 run `npm ci` and `npm run build:web` there. Never switch branches in a main checkout.
 
 ```bash
-node docs/design-review/serve.mjs --designs --design-port 4701 --port 4704 --authoring
+node docs/design-review/serve.mjs --designs --design-port 4701 --port 4704 --viewer-port 4705 --authoring
 node docs/design-review/serve.mjs --designs --design-port 4702 --port 4703 --research <Research worktree>
 ```
 
 Run one app and one browser at a time, and stop both when done. Leave test and fidelity suites to
 CI. Authoring takes about 5 minutes to seed. Each command prints a designs address (every locked design,
-hash-checked) and an app address that signs in by itself. `/sign-in/viewer` signs in as the Viewer.
+hash-checked) and an app address that signs in by itself. Authoring also prints the Viewer's own
+address, `http://127.0.0.1:4705/sign-in/viewer`. Both can be open in one browser: keep `localhost`
+for the Producer and `127.0.0.1` for the Viewer, because cookies ignore ports.
 `--mode` picks a Research fixture, such as `home-many` or `library-export`.
 
 ## Review one screen
