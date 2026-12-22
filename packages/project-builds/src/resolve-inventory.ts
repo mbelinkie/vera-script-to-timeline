@@ -166,7 +166,7 @@ const REASONS: Readonly<Record<string, string>> = {
   build_not_cleared: "It works in Resolve here, but Build isn't cleared for this Resolve version yet.",
   name_not_unique: "Another installed effect has the same name, so VERA can't tell Resolve which one to use.",
   no_field_map: "VERA doesn't know which of this template's fields to fill.",
-  quote_not_installed: "It has the fields a quote needs, but it hasn't been installed as a quote template in VERA.",
+  quote_not_installed: "It has the fields a quote needs, but it hasn't been installed as a quote template for this project.",
   file_unreadable: "VERA couldn't read this template's file.",
   preset_unreadable: "VERA couldn't read this preset's settings, so it couldn't tell if they change later.",
   may_upload: "This preset can send the render to an online account, so VERA doesn't test it.",

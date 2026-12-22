@@ -14,6 +14,7 @@ import re
 import tempfile
 import unicodedata
 import zipfile
+import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
@@ -44,11 +45,17 @@ BUILTIN_TRANSITIONS: tuple[tuple[str, str], ...] = (
 )
 # A preset for one of these can send its render to an online account.
 _SHARING = re.compile(
-    r"\b(?:youtube|vimeo|tiktok|twitter|facebook|dropbox|frame\.io|presentations?)\b",
+    r"(?<![a-z])(?:youtube|vimeo|tiktok|twitter|facebook|dropbox|frame\.?io"
+    r"|presentations?)(?![a-z])",
     re.IGNORECASE,
 )
 _MAX_SETTING_BYTES = 32 * 1024 * 1024
+# The server refuses a report over 2,000 items or 512 KiB.
 _MAX_ITEMS = 2_000
+_MAX_ITEM_BYTES = 480 * 1024
+# What reading a missing, damaged or locked template or pack can raise.
+_UNREADABLE = (OSError, RuntimeError, ValueError, EOFError, zlib.error)
+_UNREADABLE_PACK = (*_UNREADABLE, zipfile.BadZipFile)
 
 # The transition test joins two 72-frame clips at frame 72 with a centered
 # 24-frame transition, the geometry RK-40 and RK-41 measured.
@@ -80,8 +87,8 @@ class ItemRefused(RuntimeError):
 @dataclass(frozen=True)
 class TemplateRoot:
     path: Path
-    # A root that always exists on a working install: without it the list is short.
-    required: bool = False
+    # Resolve's own folder: unless its template pack is read, the list is short.
+    bundled: bool = False
 
 
 @dataclass(frozen=True)
@@ -243,7 +250,7 @@ def _template(
     )
     try:
         data = read()
-    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile):
+    except _UNREADABLE_PACK:
         return replace(item, unsupported="file_unreadable")
     why, missing = (
         _why_title_unusable(data, profiles) if kind == "title_template" else (None, ())
@@ -274,7 +281,7 @@ def read_setting(item: Item) -> bytes:
     path, member = item.setting
     try:
         data = _read_file(path) if member is None else _read_member(path, member)
-    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as error:
+    except _UNREADABLE_PACK as error:
         raise TestNotRun("the template file can't be read") from error
     if _sha(data) != item.fingerprint:
         raise TestNotRun("the template file changed during the test")
@@ -293,20 +300,37 @@ def scan_templates(
         complete = False
 
     for root in roots:
+        pack_read = False
         if not root.path.is_dir():
-            complete = complete and not (root.required or os.path.lexists(root.path))
+            complete = complete and not (root.bundled or os.path.lexists(root.path))
             continue
-        for directory, folders, names in os.walk(root.path, onerror=failed):
-            folders.sort()
+        # People keep template packs on other drives behind links, so follow
+        # them, but enter each real folder once.
+        visited = {os.path.realpath(root.path)}
+        for directory, folders, names in os.walk(
+            root.path, onerror=failed, followlinks=True
+        ):
+            entered = []
+            for folder in sorted(folders):
+                real = os.path.realpath(Path(directory, folder))
+                if real not in visited:
+                    visited.add(real)
+                    entered.append(folder)
+            folders[:] = entered
             for name in sorted(names):
                 path = Path(directory, name)
+                if path.is_symlink() and not path.exists():
+                    # Its drive may only be unplugged.
+                    complete = False
+                    continue
                 if path.suffix.lower() == ".drfx":
                     try:
                         with zipfile.ZipFile(path) as archive:
                             members = sorted(archive.namelist())
-                    except (OSError, ValueError, zipfile.BadZipFile):
+                    except _UNREADABLE_PACK:
                         complete = False
                         continue
+                    pack_read = True
                     for member in members:
                         item = _template(
                             member,
@@ -325,6 +349,7 @@ def scan_templates(
                 )
                 if item:
                     found.append(item)
+        complete = complete and (pack_read or not root.bundled)
     return _without_duplicates(found), complete
 
 
@@ -431,13 +456,6 @@ def check(port: ResolvePort, profiles: Mapping[str, Mapping[str, Any]]) -> Inven
         Item(item_id, "builtin_transition", name, native_name=name)
         for item_id, name in BUILTIN_TRANSITIONS
     ]
-    items = (*builtins, *templates, *presets)
-    if len(items) > _MAX_ITEMS:
-        # The server refuses more. Keep what is known and prove nothing gone.
-        items = items[:_MAX_ITEMS]
-        template_state = ListState("partial", "too_many_items")
-        if preset_state.status == "complete":
-            preset_state = ListState("partial", "too_many_items")
     return Inventory(
         "checked",
         "studio" if "studio" in product.casefold() else "free",
@@ -448,7 +466,7 @@ def check(port: ResolvePort, profiles: Mapping[str, Mapping[str, Any]]) -> Inven
             "title_template": template_state,
             "render_preset": preset_state,
         },
-        items,
+        (*builtins, *templates, *presets),
     )
 
 
@@ -473,6 +491,8 @@ def judge_transition(kind: Kind, name: str, reading: TransitionReading) -> None:
 def judge_preset(reading: PresetReading) -> None:
     if not reading.loaded:
         raise ItemRefused("preset_not_loaded")
+    if reading.job_status == "Cancelled":
+        raise TestNotRun("the test render was cancelled")
     if reading.job_status != "Complete":
         raise ItemRefused("render_failed")
     # MOV shares MP4's container layout; only its brand tells them apart.
@@ -602,13 +622,8 @@ def build_report(
     }
     if inventory.outcome != "checked" or inventory.lists is None:
         return report
-    report["resolve"] = {"edition": inventory.edition, "version": inventory.version}
-    report["lists"] = {
-        kind: {"status": state.status, "reason": state.reason}
-        for kind, state in inventory.lists.items()
-    }
-    report["items"] = [
-        {
+    entries = {
+        item.id: {
             "id": item.id,
             "kind": item.kind,
             "name": item.name,
@@ -621,5 +636,29 @@ def build_report(
             "test": dict(tests[item.id]) if item.id in tests else None,
         }
         for item in inventory.items
-    ]
+    }
+    # If they don't all fit, keep the usable ones and prove nothing gone.
+    kept: set[str] = set()
+    cut: set[Kind] = set()
+    size = 0
+    for item in sorted(
+        inventory.items,
+        # Titles are the bulk of a large library, so unusable ones go first.
+        key=lambda item: (item.unsupported is not None, item.kind == "title_template"),
+    ):
+        size += len(json.dumps(entries[item.id])) + 1
+        if len(kept) < _MAX_ITEMS and size <= _MAX_ITEM_BYTES:
+            kept.add(item.id)
+        else:
+            cut.add(item.kind)
+    report["resolve"] = {"edition": inventory.edition, "version": inventory.version}
+    report["lists"] = {
+        kind: (
+            {"status": "partial", "reason": "too_many_items"}
+            if kind in cut
+            else {"status": state.status, "reason": state.reason}
+        )
+        for kind, state in inventory.lists.items()
+    }
+    report["items"] = [entry for key, entry in entries.items() if key in kept]
     return report

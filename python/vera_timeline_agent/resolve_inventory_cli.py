@@ -23,6 +23,7 @@ from .build_agent_service import (
     LoopbackBuildTransport,
 )
 from .quote_template_registry import (
+    QuoteRegistryError,
     ev24_profile,
     local_quote_template_registry,
 )
@@ -40,12 +41,15 @@ TOKEN_ENV = "VERA_AGENT_TOKEN"
 _TESTS_FILE = Path(".local/state/vera/resolve-inventory/tests.json")
 
 
-def known_profiles() -> dict[str, dict[str, Any]]:
+def known_profiles(project_id: str | None = None) -> dict[str, dict[str, Any]]:
+    """A quote title belongs to the project it was installed for (#647)."""
     built_in = ev24_profile()
-    return {
-        built_in["settingSha256"]: built_in,
-        **local_quote_template_registry().installed_profiles(),
-    }
+    try:
+        installed = local_quote_template_registry().installed_profiles(project_id)
+    except (OSError, QuoteRegistryError) as error:
+        print(f"Installed quote templates were left out: {error}", file=sys.stderr)
+        installed = {}
+    return {built_in["settingSha256"]: built_in, **installed}
 
 
 def record_answers(port: ResolvePort) -> dict[str, Any]:
@@ -120,7 +124,8 @@ def main(
             text = json.dumps(record_answers(port), indent=2, ensure_ascii=False)
             args.file.write_text(text + "\n", encoding="utf-8")
             return 0
-        profiles = known_profiles() if profiles is None else profiles
+        if profiles is None:
+            profiles = known_profiles(getattr(args, "project", None))
         checked_at = now()
         inventory = check(port, profiles)
         if args.command == "check":

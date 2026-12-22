@@ -510,8 +510,10 @@ class LocalQuoteTemplateRegistry(QuoteTemplateRegistry):
             revision_label=revision_label,
         )
 
-    def installed_profiles(self) -> dict[str, dict[str, Any]]:
-        """Profiles of every validated title on this Mac, by exact setting SHA."""
+    def installed_profiles(
+        self, project_id: str | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """Validated titles on this Mac by exact setting SHA, for one project or all."""
         if not self._root.exists() and not self._root.is_symlink():
             return {}
         self._check_root()
@@ -519,7 +521,9 @@ class LocalQuoteTemplateRegistry(QuoteTemplateRegistry):
         for path in sorted(self._root.glob("revision_*.json")):
             try:
                 record = self._read_record(path)
-                if path != self._record_path(record.identity):
+                if path != self._record_path(record.identity) or (
+                    project_id is not None and record.identity.project_id != project_id
+                ):
                     continue
                 self._setting(record.identity)
             except QuoteRegistryError:

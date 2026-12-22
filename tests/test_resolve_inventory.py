@@ -6,17 +6,24 @@ handling of such answers, not that Resolve gives them.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import zipfile
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
 import pytest
 from vera_timeline_agent import resolve_inventory_cli as cli
-from vera_timeline_agent.quote_template_registry import ev24_profile
+from vera_timeline_agent.quote_template_registry import (
+    QuoteProbeEvidence,
+    ev24_profile,
+    local_quote_template_registry,
+    profile_digest,
+)
 from vera_timeline_agent.resolve_inventory import (
     BUILTIN_TRANSITIONS,
     Inventory,
@@ -131,7 +138,7 @@ def templates(tmp_path: Path) -> list[TemplateRoot]:
         pack.writestr("Edit/Transitions/Cross Dissolve.setting", "bundled")
         pack.writestr("Edit/Generators/Ignored.setting", "generator")
         pack.writestr("__MACOSX/Edit/Transitions/._Cross Dissolve.setting", "junk")
-    return [TemplateRoot(user), TemplateRoot(app, required=True)]
+    return [TemplateRoot(user), TemplateRoot(app, bundled=True)]
 
 
 def named(inventory: Inventory, name: str, kind: str) -> Item:
@@ -251,8 +258,68 @@ def test_templates_vera_cannot_fill_say_which_quote_fields_are_missing(
 def test_folders_that_cannot_be_read_leave_the_list_partial(tmp_path: Path) -> None:
     assert scan_templates([TemplateRoot(tmp_path / "absent")], {}) == ([], True)
     assert scan_templates([TemplateRoot(tmp_path / "absent", True)], {}) == ([], False)
+    # Resolve's folder is there, but its own template pack has moved.
+    assert scan_templates([TemplateRoot(tmp_path)], {}) == ([], True)
+    assert scan_templates([TemplateRoot(tmp_path, True)], {}) == ([], False)
     (tmp_path / "Broken.drfx").write_bytes(b"not a zip")
     assert scan_templates([TemplateRoot(tmp_path)], {}) == ([], False)
+
+
+def test_templates_behind_a_link_are_still_found(tmp_path: Path) -> None:
+    elsewhere, root = tmp_path / "other drive", tmp_path / "Templates"
+    elsewhere.mkdir()
+    (elsewhere / "Whip.setting").write_bytes(b"whip")
+    (elsewhere / "loop").symlink_to(elsewhere)
+    (root / "Edit/Transitions").mkdir(parents=True)
+    (root / "Edit/Transitions/Pack").symlink_to(elsewhere)
+    items, complete = scan_templates([TemplateRoot(root)], {})
+    assert ([item.name for item in items], complete) == (["Whip"], True)
+    # With the drive unplugged the list is short, not evidence of removal.
+    elsewhere.rename(tmp_path / "unplugged")
+    assert scan_templates([TemplateRoot(root)], {}) == ([], False)
+
+
+def test_one_damaged_template_does_not_stop_the_check(tmp_path: Path) -> None:
+    pack = tmp_path / "Templates.drfx"
+    with zipfile.ZipFile(pack, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("Edit/Transitions/Bad.setting", b"abc" * 500)
+        archive.writestr("Edit/Transitions/Good.setting", b"good")
+    data = bytearray(pack.read_bytes())
+    start = 30 + len("Edit/Transitions/Bad.setting")
+    data[start : start + 6] = b"\xff" * 6
+    pack.write_bytes(data)
+    items, complete = scan_templates([TemplateRoot(tmp_path)], {})
+    assert complete
+    assert {item.name: item.unsupported for item in items} == {
+        "Bad": "file_unreadable",
+        "Good": None,
+    }
+
+
+def test_a_huge_library_still_fits_and_proves_nothing_gone() -> None:
+    titles = [
+        Item(
+            f"resolve/fusion/title/{n:012x}",
+            "title_template",
+            f"渦巻き {n}" * 4,
+            "sha256:" + "a" * 64,
+            "no_field_map",
+        )
+        for n in range(2_500)
+    ]
+    port = ExampleResolve()
+    inventory = check(port, PROFILES)
+    full = replace(inventory, items=(*titles, *inventory.items))
+    report = build_report(full, {}, check_id=CHECK_ID, checked_at=NOW)
+    assert len(json.dumps(report)) < 512 * 1024
+    assert report["lists"]["title_template"] == {
+        "status": "partial",
+        "reason": "too_many_items",
+    }
+    # Only titles were dropped, so the other lists still count as complete.
+    sent = {item["id"] for item in report["items"]}
+    assert {item.id for item in inventory.items} <= sent
+    assert report["lists"]["render_preset"]["status"] == "complete"
 
 
 def test_two_different_effects_with_one_name_are_refused(tmp_path: Path) -> None:
@@ -318,6 +385,51 @@ def test_only_a_real_mp4_passes_a_preset(reading: PresetReading, reason: str) ->
     with pytest.raises(ItemRefused) as refused:
         judge_preset(reading)
     assert refused.value.reason == reason
+
+
+def test_a_cancelled_render_proves_nothing() -> None:
+    with pytest.raises(TestNotRun):
+        judge_preset(PresetReading(True, "Cancelled"))
+
+
+@pytest.mark.parametrize(
+    "name", ["YouTube_1080p", "YouTube1080p", "my_vimeo", "Frame.io", "TikTok"]
+)
+def test_presets_that_may_upload_are_never_rendered(name: str) -> None:
+    port = ExampleResolve()
+    port.answers["renderPresets"] = [name]
+    port.answers["presetExports"] = {name: "x"}
+    (item,) = [i for i in check(port, {}).items if i.kind == "render_preset"]
+    assert item.unsupported == "may_upload"
+
+
+def test_quote_titles_count_only_for_the_project_they_belong_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mine, other = (
+        "aaaaaaaa-0000-4000-8000-000000000001",
+        "bbbbbbbb-0000-4000-8000-000000000002",
+    )
+    root = tmp_path / "quotes"
+    monkeypatch.setenv("VERA_QUOTE_TEMPLATE_ROOT", str(root))
+    setting = tmp_path / "Archive.setting"
+    setting.write_bytes(title("Quote"))
+    profile = ev24_profile()
+    revision = "sha256:" + hashlib.sha256(setting.read_bytes()).hexdigest()
+    profile["settingSha256"] = revision
+    names = (*profile["fields"].values(), "QuoteSize", "BoxWidth", "PanelOpacity")
+    evidence = QuoteProbeEvidence(
+        revision, profile_digest(profile), names, profile["graph"], "21.2", 200.0, 1080
+    )
+    local_quote_template_registry().install_local(
+        mine, "Archive", "1", profile, setting, lambda _data, _profile: evidence
+    )
+    assert revision in cli.known_profiles(mine) and revision in cli.known_profiles()
+    assert set(cli.known_profiles(other)) == set(PROFILES)
+    # A registry VERA won't trust must not stop the rest of the check.
+    root.chmod(0o755)
+    assert set(cli.known_profiles(mine)) == set(PROFILES)
+    assert "left out" in capsys.readouterr().err
 
 
 def test_a_test_that_could_not_finish_is_not_a_failed_item(

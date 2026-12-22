@@ -92,7 +92,7 @@ class NativeResolve:
             # ASSUMED: the bundled Templates.drfx is under this folder. If it
             # isn't, the template lists stay partial and nothing goes missing.
             TemplateRoot(
-                self._app / "Contents/Resources/Fusion/Templates", required=True
+                self._app / "Contents/Resources/Fusion/Templates", bundled=True
             ),
         )
 
