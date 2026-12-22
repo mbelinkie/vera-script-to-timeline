@@ -164,11 +164,11 @@ test("a design is not told about the capture's 1x1 window, only about its real s
     await hideCaptureWindow(page);
     await page.goto("data:text/html,<script>window.seen=[];window.onresize=()=>seen.push(innerWidth+'x'+innerHeight)</script>");
     await page.setViewportSize({ width: 1, height: 1 });
-    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    assert.deepEqual(await page.evaluate(() => [window.innerWidth, window.innerHeight]), [1, 1]);
-    assert.deepEqual(await page.evaluate(() => window.seen), []);
+    await page.evaluate(() => new Promise((resolve) => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
+    assert.deepEqual(await page.evaluate(() => [globalThis.innerWidth, globalThis.innerHeight]), [1, 1]);
+    assert.deepEqual(await page.evaluate(() => globalThis.seen), []);
     await page.setViewportSize({ width: 800, height: 600 });
-    await page.waitForFunction(() => window.seen.includes("800x600"));
+    await page.waitForFunction(() => globalThis.seen.includes("800x600"));
   } finally {
     await browser.close();
   }
