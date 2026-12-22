@@ -4,7 +4,7 @@ import { captureSavedCommentAnchor } from "../live-authoring.js";
 // no local session proof, no document writer and no lease stored in the saved receipt.
 const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
 const editor = role => role === "producer" || role === "editor";
-const OWN = ["edit"];
+const OWN = ["edit", "delete"];
 const denied = () => Object.assign(new Error("Comment editing access changed."), {status: 403});
 
 export function createCommentAccountCapability({mode, projectId, access, headers, request = fetch, capture = captureSavedCommentAnchor}) {

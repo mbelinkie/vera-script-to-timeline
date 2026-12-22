@@ -9,6 +9,8 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectSubtitleCopiesMigration,
+  PROJECT_COMMENT_DELETION_MIGRATION,
+  PROJECT_COMMENT_DELETION_MIGRATION_DIGEST,
   PROJECT_COMMENTS_MIGRATION,
   PROJECT_COMMENTS_MIGRATION_DIGEST,
   PROJECT_DOCUMENTS_MIGRATION,
@@ -314,7 +316,7 @@ describe("additive STT project schema", () => {
   });
 });
 
-describe("forward-only STT comment schema 002", () => {
+describe("forward-only STT comment schema 002 and 007", () => {
   it("runs after 001, records exact SHA/version, and is repeatable without touching 001", async () => {
     const db = await database();
     await expect(applyProjectCommentsMigration(db)).rejects.toThrow();
@@ -331,6 +333,9 @@ describe("forward-only STT comment schema 002", () => {
       schema_version: 2, checksum: PROJECT_COMMENTS_MIGRATION_DIGEST,
     });
     expect(rows.rows.some((row) => row.migration_name === PROJECT_DOCUMENTS_MIGRATION)).toBe(true);
+    const deletion = await db.query("SELECT schema_version,encode(checksum,'hex') AS checksum FROM vera_schema_migrations WHERE migration_name=$1",
+      [PROJECT_COMMENT_DELETION_MIGRATION]);
+    expect(deletion.rows).toEqual([{ schema_version: 7, checksum: PROJECT_COMMENT_DELETION_MIGRATION_DIGEST }]);
     const tables = await db.query<{ name: string }>(
       "SELECT tablename AS name FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'stt_comment_%'",
     );

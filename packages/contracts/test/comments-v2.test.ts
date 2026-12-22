@@ -378,3 +378,27 @@ it("replays an edit with its earlier versions, and only the author's (#1075)", (
     expect(applyCommentOperationV2(state, state.revision, refused)).toMatchObject({ ok: false, state });
   }
 });
+
+it("replays a deletion without the deleted words, and refuses a history that kept or lost them (#1351)", () => {
+  const { document, anchors } = fixture();
+  const ops: CommentOperationV2[] = [
+    { id: "d1", actorId, kind: "create", threadId: "t", messageId: "m1", body: "SECRET one", mentionActorIds: ["a"], anchor: anchors[0]! },
+    { id: "d2", actorId, kind: "edit", threadId: "t", messageId: "m1", body: "SECRET two", mentionActorIds: [] },
+    { id: "d3", actorId: "other", kind: "reply", threadId: "t", messageId: "m2", body: "Kept", mentionActorIds: [] },
+  ];
+  const before = ops.reduce(apply, createCommentStateV2(document));
+  const deletion: CommentOperationV2 = { id: "d4", actorId, kind: "delete", threadId: "t", messageId: "m1" };
+  expect(applyCommentOperationV2(before, 3, { ...deletion, actorId: "other" })).toMatchObject({ ok: false, state: before });
+  const state = apply(before, deletion);
+  expect(state.threads[0]!.messages).toEqual([{ id: "m1", actorId, body: "", mentionActorIds: [], deleted: true },
+    { id: "m2", actorId: "other", body: "Kept", mentionActorIds: [] }]);
+  const json = serializeCommentStateV2(state);
+  expect(json).not.toContain("SECRET");
+  expect(deserializeCommentStateV2(json)).toEqual(state);
+  const saved = JSON.parse(json) as { operations: Record<string, unknown>[] };
+  const withOperations = (operations: Record<string, unknown>[]) => JSON.stringify({ ...saved, operations });
+  expect(() => deserializeCommentStateV2(withOperations([...ops, deletion]))).toThrow("still saved");
+  expect(() => deserializeCommentStateV2(withOperations(saved.operations.slice(0, 3)))).toThrow("no deletion");
+  expect(applyCommentOperationV2(createCommentStateV2(document), 0, saved.operations[0] as unknown as CommentOperationV2)).toMatchObject({ ok: false });
+  expect(apply(state, { ...deletion, id: "d5", actorId: "other", messageId: "m2" }).threads).toEqual([]);
+});

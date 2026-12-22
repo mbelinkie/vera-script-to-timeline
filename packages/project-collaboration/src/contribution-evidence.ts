@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import type { PrincipalRef } from "@vera/contracts";
-import { deserializeAuthoringDocumentV2, type CommentOperationV2 } from "@vera/contracts/authoring-v2";
+import { deserializeAuthoringDocumentV2, isRedactedCommentOperationV2, type CommentOperationV2, type CommentRecordV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectSerializationConflictError, type ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import { fingerprint, MAX_COMMENT_OPERATIONS, ProjectDocumentError, requireUuid, sha256 } from "@vera/project-documents";
@@ -334,6 +334,14 @@ async function liveRows(db: SqlClient, projectId: string, lower: number, upper: 
     " bytes>$5 AS limited FROM bounded ORDER BY live_sequence",
     [projectId, lower, upper, limit, maxRowBytes, budget],
   )).rows;
+}
+
+/** A deleted comment leaves no contribution: neither its words, now gone from the event, nor the deletion. */
+function commentErased(row: CommentRow): boolean {
+  if (row.payload === null) return false;
+  const operation = JSON.parse(row.payload) as CommentRecordV2 | null;
+  return operation?.actorId === row.actor_id && operation.id === row.client_mutation_id &&
+    (operation.kind === "delete" || isRedactedCommentOperationV2(operation));
 }
 
 function commentFact(row: CommentRow): ContributionFact | null {
@@ -691,6 +699,7 @@ export class ContributionEvidenceReader {
         continue;
       }
       try {
+        if (row.expected === String(position - 1) && commentErased(row)) continue;
         const fact = commentFact(row);
         if (!fact || row.expected !== String(position - 1)) throw unavailable();
         appendFacts(page, records, "comment", position, row, "user", [fact]);

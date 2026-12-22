@@ -2,17 +2,18 @@ import { sameCommentAnchor } from "../comments-composer.js";
 import { matchingCommentView } from "./z22-data.js";
 import { commentTargets } from "./z45-comments-model.js";
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
-import { canSaveEdit, discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
+import { canSaveEdit, commentToast, discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
 import { TYPE_ORDER } from "./comment-types.js";
 import { discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus, takenTypes } from "./z58-discussion-model.js";
-import { postReply, postStatus, postCreate, readDiscussions, saveEdit } from "./z58-discussion-state.js";
+import { postReply, postStatus, postCreate, readDiscussions, saveEdit, deleteOwn } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
 // r36's discussion view, with a real reply. It shares Z45's side panel.
 const showing = ctx => row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "comments";
 const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve", "data-cmt-typeopt"];
 // Controls that repeat, so a redraw returns to the same message or thread.
-const KEYED = ["data-cmt-also-go", "data-cmt-edited", "data-cmt-editbtn", "data-cmt-edit", "data-cmt-editsave", "data-cmt-editcancel"];
+const KEYED = ["data-cmt-also-go", "data-cmt-edited", "data-cmt-editbtn", "data-cmt-edit", "data-cmt-editsave", "data-cmt-editcancel",
+  "data-cmt-delbtn", "data-cmt-delok", "data-cmt-delcancel", "data-cmt-deleted"];
 
 export function canFocusReopen(status) {
   return !!status && !status.disabled && status.getAttribute("aria-disabled") !== "true" &&
@@ -51,7 +52,12 @@ function mountDiscussion(ctx) {
   let statusRetry = null, statusNotice = "", refreshRequired = false;
   let createCapture = null, createRetry = null, createNotice = "", createStale = false, createType = "ordinary";
   // Your own message being changed, and the messages whose earlier versions are open.
-  let editing = null;
+  let editing = null, deleting = null, dropToast = () => {};
+  const toast = text => {
+    dropToast();
+    dropToast = commentToast(document, document.getElementById("next-page-scroller") ?? ctx.frame, text);
+  };
+  ctx.defer(() => dropToast());
   const versions = new Set();
   const newId = "new";
   ctx.defer(() => { alive = false; });
@@ -93,6 +99,7 @@ function mountDiscussion(ctx) {
     clear();
     const view = openId === newId && createCapture ? newDiscussionView(createCapture, saved.head, createType, saved.commentDiscussions.view) : openId && discussionView(saved.commentDiscussions.view, saved.head, openId, saved.commentAccount?.actorId);
     if (editing && !view?.entries.some(entry => entry.message?.id === editing.messageId)) editing = null;
+    if (deleting && !view?.entries.some(entry => entry.message?.id === deleting.messageId && !entry.deleted)) deleting = null;
     if (!view) { openId = null; place = null; showOpen(); return; }
     showOpen();
     const confirmed = saved.commentDiscussions.confirmed?.filter(reply => reply.threadId === openId) ?? [];
@@ -103,7 +110,7 @@ function mountDiscussion(ctx) {
       hideStatus: !!saved.commentAccount?.active && !saved.commentAccount.canStatus,
       postBlocked: sending || refreshRequired || !!statusRetry || (openId === newId ? createStale || !createRetry && taken().includes(createType) : !!createRetry),
       lockDraft: openId === newId && (sending || !!createRetry || refreshRequired),
-      own: {editing, versions, canChange: !!saved.commentAccount?.active && !refreshRequired},
+      own: {editing, deleting, versions, canChange: !!saved.commentAccount?.active && !refreshRequired},
     });
     const notify = text => {
       const alert = document.createElement("div");
@@ -136,7 +143,7 @@ function mountDiscussion(ctx) {
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
   // Ordinary redraws instead retain the active control and caret.
   const open = id => {
-    if (openId !== id) editing = null;
+    if (openId !== id) editing = deleting = null;
     openId = id;
     place = null;
     const view = render();
@@ -149,7 +156,7 @@ function mountDiscussion(ctx) {
     const id = openId;
     if (id === newId && (sending || createRetry || refreshRequired)) return;
     openId = null;
-    editing = null;
+    editing = deleting = null;
     place = null;
     clear();
     showOpen();
@@ -310,6 +317,7 @@ function mountDiscussion(ctx) {
   const startEdit = messageId => {
     const message = saved.commentDiscussions.view.threads.find(thread => thread.id === openId)?.messages.find(item => item.id === messageId);
     if (!message || editing?.status === "saving") return;
+    deleting = null;
     editing = {threadId: openId, messageId, text: message.body, status: "editing"};
     redraw(at("data-cmt-edit", messageId));
   };
@@ -339,6 +347,52 @@ function mountDiscussion(ctx) {
       if (alive && openId === edit.threadId) {
         if (edit.status === "saving" && editing === edit) edit.status = "failed";
         redraw(at(editing === edit ? "data-cmt-editsave" : "data-cmt-editbtn", edit.messageId));
+      }
+    }
+  };
+  const startDelete = messageId => {
+    if (sending || editing?.status === "saving") return;
+    editing = null;
+    deleting = {threadId: openId, messageId, status: "asking"};
+    redraw(at("data-cmt-delcancel", messageId));
+  };
+  const cancelDelete = () => {
+    if (!deleting || deleting.status === "deleting") return;
+    const {messageId} = deleting;
+    deleting = null;
+    redraw(at("data-cmt-delbtn", messageId));
+  };
+  const confirmDeletion = async () => {
+    const target = deleting;
+    if (!target || target.denied || sending || refreshRequired) return;
+    target.status = "deleting";
+    sending = true;
+    redraw(at("data-cmt-delok", target.messageId));
+    try {
+      const result = await deleteOwn(saved, target);
+      if (!alive) return;
+      if (result.saved) {
+        versions.delete(target.messageId);
+        if (deleting === target) deleting = null;
+        if (result.refreshRequired) { refreshRequired = true; statusNotice = "Comment deleted. Reload to refresh the discussion."; }
+      } else Object.assign(target, {status: "failed", denied: !!result.denied, retry: result.retry});
+      const wasOpen = openId === target.threadId;
+      if (wasOpen && result.saved && result.view && !result.discussions.openable.has(target.threadId)) {
+        // The whole thread went with its last message.
+        drafts.delete(target.threadId); failedReplies.delete(target.threadId);
+        openId = null; place = null;
+        clear(); showOpen();
+        showComments(result);
+        toast("Comment deleted.");
+        panel().querySelector("[data-cmt-item], [data-cmt-side-close]")?.focus();
+      } else showComments(result);
+    } finally {
+      sending = false;
+      if (alive && openId === target.threadId) {
+        if (target.status === "deleting" && deleting === target) target.status = "failed";
+        const message = at("data-cmt-deleted", target.messageId);
+        if (deleting === target) redraw(at("data-cmt-delok", target.messageId));
+        else { render(); focus(node?.querySelector(`[${message}]`) ? message : "data-cmt-composer"); }
       }
     }
   };
@@ -374,6 +428,9 @@ function mountDiscussion(ctx) {
       } else if (own.name === "data-cmt-editbtn") startEdit(own.id);
       else if (own.name === "data-cmt-editcancel") cancelEdit();
       else if (own.name === "data-cmt-editsave") void saveOwnEdit();
+      else if (own.name === "data-cmt-delbtn") startDelete(own.id);
+      else if (own.name === "data-cmt-delcancel") cancelDelete();
+      else if (own.name === "data-cmt-delok") void confirmDeletion();
       return;
     }
     const name = control(event.target);
@@ -411,6 +468,10 @@ function mountDiscussion(ctx) {
     if (had !== !!event.target.value.trim()) redraw("data-cmt-composer");
   };
   const keydown = event => {
+    if (deleting && event.key === "Escape" && node?.contains(event.target) && event.target.closest("[data-cmt-delconfirm]")) {
+      event.preventDefault(); event.stopPropagation(); cancelDelete();
+      return;
+    }
     if (editing && event.target.closest?.("[data-cmt-editbox]") && node?.contains(event.target)) {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelEdit(); }
       else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void saveOwnEdit(); }
@@ -454,8 +515,13 @@ function mountDiscussion(ctx) {
   const again = () => {
     if (!openId) return;
     const name = restoredDiscussionFocus(document.activeElement, document.body, node, place);
+    const id = openId, replying = !!drafts.get(id)?.text.trim();
     if (name) redraw(name);
     else render();
+    if (openId || id === newId) return;
+    // Someone deleted the thread this reader had open.
+    if (name) panel().querySelector("[data-cmt-item], [data-cmt-side-close]")?.focus();
+    if (replying) toast("This comment was deleted, so your reply can’t be posted.");
   };
   ctx.onResize(again);
   ctx.frame.addEventListener("vera-comments-changed", again);

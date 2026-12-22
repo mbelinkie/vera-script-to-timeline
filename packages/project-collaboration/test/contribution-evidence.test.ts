@@ -711,4 +711,23 @@ describe("authorized contribution evidence", () => {
     expect(records.at(-1)).toMatchObject({ actorId: h.viewer.principalId, semanticId: threadId, changeKind: "edit",
       evidence: { kind: "comment", message: { id: messageId, body: "Better" } } });
   });
+
+  it("reads nothing of a deleted comment, even from a position captured before it was deleted (#1351)", async () => {
+    const h = await project();
+    const threadId = randomUUID(), messageId = randomUUID(), kept = randomUUID();
+    const apply = async (expectedCommentRevision: number, principal: PrincipalRef, operation: unknown) => await h.comments.applyOperation(
+      h.projectId, principal, { expectedCommentRevision, clientMutationId: randomUUID(), operation });
+    await apply(0, h.viewer, { kind: "create", threadId, messageId, body: "SECRET one", mentionActorIds: [], anchor: { kind: "block", blockId: h.rowIds[0] } });
+    await apply(1, h.viewer, { kind: "edit", threadId, messageId, body: "SECRET two", mentionActorIds: [] });
+    await apply(2, h.owner, { kind: "reply", threadId, messageId: kept, body: "Kept", mentionActorIds: [] });
+    const earlier = await h.reader.capture(h.projectId, h.viewer);
+    expect(JSON.stringify((await allPages(h, earlier)).records)).toContain("SECRET");
+    await apply(3, h.viewer, { kind: "delete", threadId, messageId });
+    for (const boundary of [earlier, await h.reader.capture(h.projectId, h.viewer)]) {
+      const { records, pages, final } = await allPages(h, boundary);
+      expect(JSON.stringify(pages)).not.toContain("SECRET");
+      expect(final).toMatchObject({ coverage: "complete", gaps: [] });
+      expect(records.filter(({ targetKind }) => targetKind === "comment").map(({ changeKind }) => changeKind)).toEqual(["reply"]);
+    }
+  });
 });

@@ -5,7 +5,7 @@ import { createCommentsClient } from "../comments-client.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { commentPanelView, commentTargets } from "./z45-comments-model.js";
 import { typeOf } from "./comment-types.js";
-import { editRequest, replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
+import { deleteRequest, editRequest, replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
 
 function discussions(view, head) {
   const targets = commentTargets(view, head);
@@ -237,4 +237,9 @@ export async function postOwn(saved, build, {retry} = {}) {
 export const saveEdit = (saved, {threadId, messageId, text, retry}) => {
   const id = crypto.randomUUID();
   return postOwn(saved, view => editRequest(view, threadId, messageId, text, () => id), {retry});
+};
+
+export const deleteOwn = (saved, {threadId, messageId, retry}) => {
+  const id = crypto.randomUUID();
+  return postOwn(saved, view => deleteRequest(view, threadId, messageId, () => id), {retry});
 };

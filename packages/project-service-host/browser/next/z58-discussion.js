@@ -28,6 +28,11 @@ const HINT = "⌘↵ posts · Esc closes and keeps your draft";
 function message(document, viewport, entry, own = {}) {
   const template = entry.system ? system : person;
   const root = template.instantiate(document, viewport, {}, {shallow: true});
+  if (entry.deleted) {
+    if (entry.message) root.setAttribute("data-cmt-msg", entry.message.id);
+    root.append(element(document, "p", {"data-cmt-deleted": entry.message?.id ?? "", tabindex: "-1"}, "Comment deleted"));
+    return root;
+  }
   if (!entry.system && (entry.authorLabel || entry.timeLabel)) {
     const meta = template.instantiate(document, viewport, {}, {path: "0.0", shallow: true});
     if (entry.authorLabel) meta.append(template.instantiate(document, viewport,
@@ -41,12 +46,13 @@ function message(document, viewport, entry, own = {}) {
   if (!editing) root.append(template.instantiate(document, viewport, {"0.1.0.0.0:text": entry.body}, {path: "0.1"}));
   if (!entry.message) return root;
   root.setAttribute("data-cmt-msg", entry.message.id);
+  if (own.deleting?.messageId === entry.message.id) root.append(confirmDelete(document, entry.message, own.deleting));
   if (editing) root.append(editBox(document, entry, editing));
   if (entry.message.versions && own.versions?.has(entry.message.id)) root.append(earlierVersions(document, entry.message));
   return root;
 }
 
-// r2: "· edited" for everyone, and Edit on your own messages only.
+// r2: "· edited" for everyone, and Edit and Delete on your own messages only.
 function messageLinks(document, meta, facts, own) {
   const {id, noun, time, versions} = facts;
   const link = (attribute, label, aria, extra) => element(document, "button", {type: "button", [attribute]: id, "aria-label": aria, ...extra}, label);
@@ -57,9 +63,38 @@ function messageLinks(document, meta, facts, own) {
       {"aria-expanded": String(open)}));
   }
   meta.append(element(document, "span", {"data-cmt-gap": ""}));
-  if (facts.mine && own.canChange && own.editing?.messageId !== id) {
-    meta.append(link("data-cmt-editbtn", "Edit", `Edit your ${noun} from ${time}`));
+  if (facts.mine && own.canChange && own.editing?.messageId !== id && own.deleting?.messageId !== id) {
+    meta.append(link("data-cmt-editbtn", "Edit", `Edit your ${noun} from ${time}`),
+      link("data-cmt-delbtn", "Delete", `Delete your ${noun} from ${time}`));
   }
+}
+
+const LEAVES = {thread: "", replies: " The replies stay.", nothing: " The thread has no replies, so it goes too."};
+
+// r2: asked in place, with Cancel first in line for the keyboard.
+function confirmDelete(document, {id, leaves}, deleting) {
+  const root = element(document, "div", {role: "alertdialog", "data-cmt-delconfirm": id, "aria-label": "Delete this comment?", "aria-describedby": "cmt-delete-text"});
+  root.append(element(document, "span", {}, "Delete this comment?"),
+    element(document, "span", {id: "cmt-delete-text"}, "This can’t be undone. Earlier versions are deleted too." + LEAVES[leaves]));
+  if (deleting.status === "failed") root.append(element(document, "span", {role: "alert", "data-cmt-delerr": id},
+    deleting.denied ? "Comment access changed. Reload before trying again." : "Couldn’t delete this comment. Try again."));
+  const actions = element(document, "div", {"data-cmt-editactions": ""}), busy = String(deleting.status === "deleting");
+  actions.append(element(document, "button", {type: "button", "data-cmt-delok": id, "aria-disabled": busy}, "Delete"),
+    element(document, "button", {type: "button", "data-cmt-delcancel": id, "aria-disabled": busy}, "Cancel"));
+  root.append(actions);
+  return root;
+}
+
+/** r2's toast, over the script. Returns the function that takes it away. */
+export function commentToast(document, scroller, text, holdMs = 3_200) {
+  const root = element(document, "div", {role: "status", "aria-live": "polite", "data-cmt-toast": "1", "data-z58-toast": ""});
+  const close = element(document, "button", {type: "button", "aria-label": "Dismiss"}, "✕");
+  root.append(element(document, "span", {}, text), close);
+  const timer = setTimeout(dismiss, holdMs);
+  function dismiss() { clearTimeout(timer); root.remove(); }
+  close.addEventListener("click", dismiss);
+  scroller.append(root);
+  return dismiss;
 }
 
 /** Save is there once the text differs from what is saved. */
