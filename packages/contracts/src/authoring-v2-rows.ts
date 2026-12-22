@@ -26,6 +26,10 @@ import {
 import { TABLE_FATAL_CODES } from "./ev24-table-codes.js";
 import { pageCueRowPayloads, prunePageCues } from "./authoring-v2-page.js";
 import { spliceNarrationTextV2 } from "./authoring-v2-narration-text.js";
+import {
+  applyPresenterChoicesV2, hasPresenterChoicesV2, isPresenterChoicesCommandV2, lostPresenterChoicesV2,
+  reattachPresenterChoicesV2, settlePresenterChoicesV2, type PresenterChoicesCommandV2,
+} from "./presenter-choices.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { attachVisualV2, emptyRowCoverageV2, isCoverageRefusalV2, reconcileNarrationTextCoverageV2 } from "./authoring-v2-coverage.js";
 import {
@@ -66,7 +70,7 @@ function clearToVisualOnlyRow(row: NarrationBlockV2): VisualOnlyBlockV2 | Author
     return diagnostic("RANGE_SEQUENCE_UNRESOLVED", "A clip that plays to its own end cannot be moved to wordless playout without losing its timing.");
   }
   if (row.attachedFootage || row.notes.length || row.overlayEvents.length ||
-      row.annotations?.length || row.performanceBeats?.length ||
+      row.annotations?.length || row.performanceBeats?.length || hasPresenterChoicesV2(row) ||
       slots.some((slot) => slot.kind === "content" &&
         (slot.payload.kind === "undefined" || slot.payload.kind === "on_camera" && slot.payload.presenterChoiceId !== null))) {
     return diagnostic("RANGE_SEQUENCE_UNRESOLVED", "Review the row's additional picture or narration settings before clearing all its words.");
@@ -284,6 +288,7 @@ export type RowEditCommandV2 =
   | EditSavedRowAudioV2
   | PlaceDirectClipAudioV2
   | ResearchStashCommandV2
+  | PresenterChoicesCommandV2
   | { kind: "move_rows"; rowIds: string[]; destination: RowGapV2 }
   | { kind: "move_section"; sectionId: string; destination: { afterSectionId: string | null; beforeSectionId: string | null } }
   | { kind: "create_section"; sectionId: string; title: string; destination: RowGapV2 }
@@ -538,7 +543,7 @@ function validAuthoredRowCommand(value: unknown): boolean {
     }
     if (value.kind === "create_row") {
       return exactKeys(value, ["kind", "row", "destination"]) && rowPayload(value.row) &&
-        !Object.hasOwn(value.row, "stashOrigin") && !Object.hasOwn(value.row, "stashChecklist") &&
+        !hasPresenterChoicesV2(value.row) && !Object.hasOwn(value.row, "stashOrigin") && !Object.hasOwn(value.row, "stashChecklist") &&
         !Object.hasOwn(value.row, "clearedNarration") && rowGapPayload(value.destination);
     }
     if (value.kind === "delete_rows") {
@@ -2314,6 +2319,9 @@ export function applyRowEditV2(
     if (command.kind === "edit_table_highlights" && !validTableHighlightCommandV2(command)) {
       return refused(document, "ROW_COMMAND_INVALID", "Provide one exact Table highlight change and current occurrence versions.");
     }
+    if (command.kind === "edit_presenter_choices" && (!isJsonValue(command) || !isPresenterChoicesCommandV2(command))) {
+      return refused(document, "ROW_COMMAND_INVALID", "Provide an exact list of take choice changes.");
+    }
     if (command.kind === "rename_visual_placement" && !validRenameVisualPlacementCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide one visual placement and a text name, with no extra fields.");
     if (draftSectionKind(command.kind) && !validDraftSectionCommand(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact script section command with a valid ID, nonblank title, and current row gap.");
     if ((command.kind === "rename_stash_section" || command.kind === "delete_stash_section") && !validStashSectionChangeCommand(command)) {
@@ -2444,7 +2452,7 @@ export function applyRowEditV2(
   // A concurrently removed cue leaves an explicit stale match. Keep the
   // document editable so the author can clear it; the compiler remains
   // fail-closed while the link is present.
-  if (before.diagnostics.some((item) => ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE"].includes(item.code))) return { ok: false, document, diagnostics: before.diagnostics };
+  if (before.diagnostics.some((item) => ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE"].includes(item.code))) return { ok: false, document, diagnostics: before.diagnostics };
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== (document.rowEditRevision ?? 0) || expectedRevision === Number.MAX_SAFE_INTEGER) return refused(document, "ROW_REVISION_STALE", "The row document changed before this edit, or its revision cannot advance.");
   if (isDraftSupportingCommand(command)) return editDraftSupportingItem(document, expectedRevision, command);
   if (command.kind === "save_stash_group" && command.expectedRevision !== expectedRevision) {
@@ -2547,6 +2555,9 @@ export function applyRowEditV2(
     if (sequence && slot) { sequence.version++; slot.version++; }
     else row.version++;
     markStashOriginEditedV2(row);
+  } else if (command.kind === "edit_presenter_choices") {
+    const problem = applyPresenterChoicesV2(working, command, documentUuids(document));
+    if (problem) return { ok: false, document, diagnostics: [problem] };
   } else if (command.kind === "move_stash_research_item" || command.kind === "delete_stash_research_item") {
     const error = editResearchStashItemsV2(working, command);
     if (error) return refused(document, "RESEARCH_STASH_INVALID", error);
@@ -2691,7 +2702,7 @@ export function applyRowEditV2(
       return refused(document, "STASH_NOTE_CONTENT_INVALID", "Choose a nonblank Stash note with literal words.");
     }
     if (source.overlayEvents.length || source.annotations?.length || source.performanceBeats?.length ||
-      source.unattachedVisuals?.length) {
+      source.unattachedVisuals?.length || hasPresenterChoicesV2(source)) {
       return refused(document, "STASH_NOTE_CONTENT_INVALID", "A note with additional word-owned objects needs an explicit placement review.");
     }
     if (target?.type !== "narration" || target.state !== "active" || target.plainDirection === true ||
@@ -2855,7 +2866,7 @@ export function applyRowEditV2(
         rows[0]?.type === "narration" && rows[0].stashOrigin?.sourceNoteRowId ? rows[0] : null;
       const source = onlyCopy ? stashRowById(working, onlyCopy.stashOrigin!.sourceNoteRowId!) : undefined;
       const reversible = onlyCopy && source?.type === "narration" && onlyCopy.stashOrigin?.returnEligible &&
-        onlyCopy.stashOrigin.sourceContentStamp === stashNoteContentStampV2(source);
+        !hasPresenterChoicesV2(onlyCopy) && onlyCopy.stashOrigin.sourceContentStamp === stashNoteContentStampV2(source);
       if (reversible && onlyCopy && source?.type === "narration") {
         if (audioSpanTouchesRows(working, new Set([onlyCopy.id]))) {
           return refused(document, "AUDIO_REVIEW_REQUIRED", "Review the audio crossing the copied note before returning it.");
@@ -3643,7 +3654,7 @@ export function applyRowEditV2(
       const clearingText = attachmentCommand.clearText === true;
       if (!note.attachedFootage || note.plainDirection !== true ||
         (!clearingText && (note.text.trim() !== "" || note.tokens.length !== 0)) || note.overlayEvents.length !== 0 ||
-        note.annotations?.length || note.performanceBeats?.length || note.notes.length !== 0 ||
+        note.annotations?.length || note.performanceBeats?.length || note.notes.length !== 0 || hasPresenterChoicesV2(note) ||
         noteSlot?.kind !== "content" || noteSlot.relation.kind !== "base" ||
         noteSlot.boundaryBefore.kind !== "row_start" || noteSlot.payload.kind !== "on_camera" ||
         noteSlot.payload.presenterChoiceId !== null) {
@@ -3734,7 +3745,7 @@ export function applyRowEditV2(
     let row: Row;
     let kind: StashOutlineEntryV2["kind"];
     if (command.kind === "create_stash_note") {
-      if (command.row.type !== "narration" || command.mode !== undefined && command.mode !== "default_direction" && command.mode !== "authored") {
+      if (command.row.type !== "narration" || hasPresenterChoicesV2(command.row) || command.mode !== undefined && command.mode !== "default_direction" && command.mode !== "authored") {
         return refused(document, "STASH_NOTE_CONTENT_INVALID", "A Stash note needs a narration row and a supported authored-content mode.");
       }
       let note: NarrationBlockV2 | null;
@@ -3965,6 +3976,12 @@ export function applyRowEditV2(
     if (working.stashOutline?.length === 0 && !working.stashSections?.length) delete working.stashOutline;
     if (working.stash?.length === 0 && document.stash === undefined) delete working.stash;
   }
+  if (command.kind !== "edit_presenter_choices" && !transitionOnly) {
+    settlePresenterChoicesV2(document, working);
+    const lost = lostPresenterChoicesV2(document, working);
+    if (lost) return { ok: false, document, diagnostics: [lost] };
+    if (command.kind === "edit_narration_text" || command.kind === "edit_row") reattachPresenterChoicesV2(document, working);
+  }
   const researchLocationProblem = transitionOnly ? null : reconcileResearchStashLocationsV2(working);
   if (researchLocationProblem) return refused(document, "RESEARCH_STASH_INVALID", researchLocationProblem);
   if (JSON.stringify(working) === JSON.stringify(document)) return refused(document, "ROW_EDIT_NO_CHANGE", "The edit would leave Stash and Draft unchanged.");
@@ -3995,7 +4012,7 @@ export function applyRowEditV2(
     return false;
   });
   if (errors.length) return { ok: false, document, diagnostics: errors };
-  if (transitionOnly || command.kind === "edit_youtube_presentation" || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
+  if (transitionOnly || command.kind === "edit_presenter_choices" || command.kind === "edit_youtube_presentation" || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);
@@ -4039,7 +4056,7 @@ export function deserializeAuthoringDocumentV2(json: string): { ok: true; docume
   const validation = validateScriptDocumentV2(document);
   // A stale match is recoverable authoring state after concurrent cue removal;
   // retain it for an explicit clear and let the compiler refuse to guess.
-  const fatal = validation.diagnostics.filter((item) => ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "QUOTE_BOX_TEXT_INVALID", "QUOTE_BOX_ITALIC_SPAN_INVALID", ...TABLE_FATAL_CODES].includes(item.code));
+  const fatal = validation.diagnostics.filter((item) => ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "QUOTE_BOX_TEXT_INVALID", "QUOTE_BOX_ITALIC_SPAN_INVALID", ...TABLE_FATAL_CODES].includes(item.code));
   return fatal.length ? { ok: false, diagnostics: fatal } : { ok: true, document: document as ScriptDocumentV2 };
 }
 

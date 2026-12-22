@@ -164,6 +164,71 @@ def _spoken_token(row: Json) -> Json | None:
     )
 
 
+# What the editor chose about presenter takes, saved on narration rows. A
+# Resolve edit says nothing about these, so accepting one never changes them.
+_PRESENTER_FIELDS = (
+    "presenterReadings",
+    "presenterPickups",
+    "presenterCuts",
+    "presenterShortlist",
+    "presenterRemoved",
+)
+
+
+def _append_presenter_choices(owner: Json, source: Json) -> None:
+    """Add the choices ``owner`` does not hold yet; an empty list is never written."""
+    for field in _PRESENTER_FIELDS:
+        held = {item["id"] for item in owner.get(field, [])}
+        added = [item for item in source.get(field, []) if item["id"] not in held]
+        if added:
+            owner.setdefault(field, []).extend(deepcopy(added))
+
+
+def _baseline_row(baseline: Json, current: Json | None) -> Json:
+    """The frozen row Resolve was built from, with the take choices of today."""
+    row: Json = deepcopy(baseline)
+    if current is not None:
+        for field in _PRESENTER_FIELDS:
+            row.pop(field, None)
+        _append_presenter_choices(row, current)
+    return row
+
+
+def _keep_removed_choices(blocks: list[Json], removed: set[str]) -> None:
+    """Hand the choices of rows deleted in Resolve to the nearest row that stays."""
+    for index, row in enumerate(blocks):
+        if row["id"] not in removed or not any(row.get(f) for f in _PRESENTER_FIELDS):
+            continue
+
+        def stays(block: Json) -> bool:
+            return block.get("type") == "narration" and block["id"] not in removed
+
+        above = next((b for b in reversed(blocks[:index]) if stays(b)), None)
+        holder = above or next((b for b in blocks[index + 1 :] if stays(b)), None)
+        if holder is None:
+            continue
+        tokens = holder.get("tokens", [])
+        entry: Json = {
+            "id": str(uuid5(NAMESPACE_URL, f"{row['id']}:presenter-removed")),
+            "text": row.get("text", ""),
+            # A row deleted in Resolve is not retyped word by word, so its
+            # sentences are kept together and matched by their readings.
+            "wordMarks": "----",
+            "place": {
+                "afterTokenId": tokens[-1]["id"] if above and tokens else None,
+                "beforeTokenId": tokens[0]["id"] if not above and tokens else None,
+            },
+            "readings": deepcopy(row.get("presenterReadings", [])),
+        }
+        for field, name in (("presenterPickups", "pickups"), ("presenterCuts", "cuts")):
+            if row.get(field):
+                entry[name] = deepcopy(row[field])
+        kept: Json = {"presenterRemoved": list(row.get("presenterRemoved", []))}
+        if len(entry) > 5 or entry["readings"]:
+            kept["presenterRemoved"].append(entry)
+        _append_presenter_choices(holder, kept)
+
+
 def _append_merged_row(
     owner: Json, source: Json, replacements: Mapping[str, str]
 ) -> None:
@@ -198,6 +263,7 @@ def _append_merged_row(
     ):
         if field in source:
             owner.setdefault(field, []).extend(deepcopy(source[field]))
+    _append_presenter_choices(owner, source)
 
     source_sequence = source.get("primaryVisualSequence")
     if source_sequence:
@@ -341,9 +407,9 @@ def reconcile_script(
                 "state"
             ].startswith("both_")
             source_blocks = [
-                deepcopy(
-                    (baseline if use_baseline else current).get(row) or baseline[row]
-                )
+                _baseline_row(baseline[row], current.get(row))
+                if use_baseline or row not in current
+                else deepcopy(current[row])
                 for row in covered
             ]
             if any(row not in saved or row not in changes["starts"] for row in covered):
@@ -404,6 +470,7 @@ def reconcile_script(
             structural = True
             continue
         if "rows-removed" in card_kinds:
+            _keep_removed_choices(blocks, set(keys))
             blocks[:] = [b for b in blocks if b["id"] not in keys]
             structural = True
             # A bed the editor deleted with its row goes with the row.
@@ -431,7 +498,7 @@ def reconcile_script(
             elif card["decision"] == "Accept Resolve" and card["state"].startswith(
                 "both_"
             ):
-                blocks[index] = deepcopy(baseline[key])
+                blocks[index] = _baseline_row(baseline[key], blocks[index])
             block = blocks[index]
             # A native bed supersedes its old authored span. Remove that
             # binding too, otherwise the compiler would play both.

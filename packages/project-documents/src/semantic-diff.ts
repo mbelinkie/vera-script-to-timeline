@@ -400,6 +400,36 @@ export function compareDocumentsStructured(before: ScriptDocumentV2, after: Scri
     (a.after ?? a.before)!.index - (b.after ?? b.before)!.index || byCodeUnit(a.entityId, b.entityId));
 }
 
+type PresenterRow = Extract<ScriptDocumentV2["activeDraft"]["blocks"][number], { type: "narration" }>;
+const presenterSummaries = [
+  ["presenterReadings", "Chose takes", "Cleared take choices", "Changed take choices"],
+  ["presenterPickups", "Marked for pickup", "Cleared a pickup mark", "Changed a pickup"],
+  ["presenterCuts", "Flagged or settled a cut", "Cleared a cut's flag or setting", "Changed a cut's flag or setting"],
+  ["presenterShortlist", "Shortlisted a take", "Removed a take from the shortlist", "Changed the shortlist"],
+] as const satisfies readonly (readonly [keyof PresenterRow, string, string, string])[];
+
+/** What changed about takes, when nothing else in the script did. */
+function summarizePresenterChoices(rows: readonly StructuredChange[], excerpt: (value: unknown) => string): string | null {
+  const known = new Set<string>(presenterSummaries.map(([field]) => field));
+  if (!rows.every(change => change.kinds.length === 1 && change.kinds[0] === "edited" &&
+    change.fields.length > 0 && change.fields.every(field => known.has(field)))) return null;
+  const content = (side: StructuredSide | null) => (side?.content ?? {}) as Partial<PresenterRow>;
+  const said = presenterSummaries.flatMap(([field, added, removed, changed]) => {
+    const touched = rows.filter(change => change.fields.includes(field));
+    if (!touched.length) return [];
+    const ids = (side: StructuredSide | null) => (content(side)[field] ?? []).map(item => item.id);
+    const onlyIn = (one: StructuredSide | null, other: StructuredSide | null) =>
+      ids(one).some(id => !ids(other).includes(id));
+    const gained = touched.some(change => onlyIn(change.after, change.before));
+    const lost = touched.some(change => onlyIn(change.before, change.after));
+    // Choosing a take usually replaces another, so gaining one is choosing.
+    return [gained && (!lost || field === "presenterReadings") ? added : lost && !gained ? removed : changed];
+  });
+  const text = rows.length === 1 ? excerpt(content(rows[0]!.after).text) : "";
+  const where = rows.length > 1 ? " in " + rows.length + " rows" : text ? " in “" + text + "”" : "";
+  return said.map((part, index) => index ? part[0]!.toLowerCase() + part.slice(1) : part).join(", ") + where;
+}
+
 /** A bounded, factual description of two adjacent saved snapshots, not an operation log. */
 export function summarizeRevisionChange(before: ScriptDocumentV2, after: ScriptDocumentV2): string {
   const changes = compareDocumentsStructured(before, after);
@@ -445,6 +475,8 @@ export function summarizeRevisionChange(before: ScriptDocumentV2, after: ScriptD
     }
   }
   if (rows.length === changes.length) {
+    const choices = summarizePresenterChoices(rows, excerpt);
+    if (choices) return choices;
     if (rows.every(change => change.kinds.length === 1 && change.kinds[0] === "edited"))
       return "Edited " + (rows.length === 1 ? "1 row" : rows.length + " rows");
     if (rows.every(change => change.kinds.length === 1 && change.kinds[0] === "added"))

@@ -287,6 +287,7 @@ function validateDocumentV2(
         }
       });
     }
+    validatePresenterChoices(block, path, diagnostics);
     (block.unattachedVisuals ?? []).forEach((item, itemIndex) => {
       addId(item.slotId, `${path}/unattachedVisuals/${itemIndex}/slotId`, block.id);
       addId(item.payload.payloadId, `${path}/unattachedVisuals/${itemIndex}/payload/payloadId`, block.id);
@@ -777,6 +778,30 @@ function schemaDiagnostic(error: ErrorObject): AuthoringDiagnosticV2 {
     message: `${error.instancePath || "/"} ${error.message ?? "does not match the v2 schema"}.`,
     jsonPath: error.instancePath || "/",
   };
+}
+
+/**
+ * Only what a merge can never cause. A choice whose words are gone is not
+ * reported: those words changed since, and the script stays usable.
+ */
+function validatePresenterChoices(row: NarrationBlockV2, path: string, diagnostics: AuthoringDiagnosticV2[]): void {
+  const readings = [...row.presenterReadings ?? [], ...(row.presenterRemoved ?? []).flatMap((entry) => entry.readings)];
+  for (const { id, words } of readings) {
+    if (words.to - words.from + 1 !== words.wordMarks.length / 4) diagnostics.push({
+      code: "PRESENTER_CHOICES_INVALID", message: "A take choice must mark every word of the reading it uses.",
+      jsonPath: `${path}/presenterReadings`, blockId: row.id, entityId: id,
+    });
+  }
+  for (const field of ["presenterReadings", "presenterPickups", "presenterCuts", "presenterShortlist", "presenterRemoved"] as const) {
+    const seen = new Set<string>();
+    row[field]?.forEach(({ id }, index) => {
+      if (seen.has(id)) diagnostics.push({
+        code: "PRESENTER_CHOICES_INVALID", message: "Two take choices in one row share an ID.",
+        jsonPath: `${path}/${field}/${index}/id`, blockId: row.id, entityId: id,
+      });
+      seen.add(id);
+    });
+  }
 }
 
 function hasUnpairedSurrogate(text: string): boolean {
