@@ -7,6 +7,7 @@ import { accountFixture } from "./account-fixture.js";
 let h: Awaited<ReturnType<typeof accountFixture>>, browser: Browser;
 beforeAll(async () => {
   h = await accountFixture();
+  await h.addResearcher();
   browser = await chromium.launch({ headless: true, ...(process.platform === "darwin" ? { channel: "chrome" } : {}) });
 }, 60_000);
 afterAll(async () => { await browser?.close(); await h?.stop(); });
@@ -143,7 +144,7 @@ it.each(sizes)("controls without data say so on hover or focus only, and do noth
     const tip = page.getByRole("tooltip", { name: "Not available yet" });
     for (const id of ["members", "general", "paid", "script", "video", "delivery"]) {
       await section(page, id);
-      if (id === "members") await expect.poll(() => page.locator(".ps-person").count()).toBe(3);
+      if (id === "members") await expect.poll(() => page.locator(".ps-person").count()).toBe(4);
       await page.mouse.move(1, 1);
       expect(await page.locator("[data-set-body]").innerText()).not.toContain("Not available yet");
       expect(await tip.count()).toBe(0);
@@ -172,11 +173,12 @@ it.each(sizes)("controls without data say so on hover or focus only, and do noth
   } finally { await context.close(); }
 }, 90_000);
 
-it.each(["editor", "viewer"])("shows %s the real values read-only and the server refuses a rename", async role => {
+it.each(["editor", "researcher", "viewer"])("shows %s the real values read-only and the server refuses a rename", async role => {
   for (const size of sizes) {
     const { context, page, writes, errors } = await open(role, size);
     try {
       await page.locator("[data-gear]").click();
+      expect(await page.locator(".ps-role").innerText()).toBe("You: " + role[0]!.toUpperCase() + role.slice(1));
       expect(await page.locator(".ps-dialog").innerText()).toContain("Only a Producer can change project settings.");
       await expect.poll(() => card(page, "name").locator("input").inputValue()).toBe(await title());
       for (const id of ["members", "general", "paid", "script", "video", "delivery"]) {

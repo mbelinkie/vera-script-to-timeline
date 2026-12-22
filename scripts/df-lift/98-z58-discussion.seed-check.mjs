@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { URL } from "node:url";
 import { seedId } from "../seed-design-script.mjs";
 import { selectText } from "./select-text.mjs";
+import { assertNamedFocus } from "./z81-focus-order.mjs";
 
 export function unusedWord(saved, threads) {
   for (const row of saved.document.activeDraft.blocks) {
@@ -42,7 +43,8 @@ async function openSavedDiscussion(page, thread, context, group) {
   if (group) await page.locator(`[data-cmt-grp="${group}"]`).click();
   const item = page.locator(`[data-cmt-item="${thread.id}"]`);
   assert.equal(await item.getAttribute("data-z45-unwired"), null);
-  await item.click();
+  await item.focus();
+  await page.keyboard.press("Enter");
   const panel = page.locator(`[data-cmt-panel="${thread.id}"]`);
   await panel.locator("[data-cmt-echo]").getByText(context).waitFor();
   for (const message of thread.messages) {
@@ -108,9 +110,21 @@ export async function accountDiscussionSeed({browser,account,projectId,viewports
       assert.equal(writes.at(-1).body.operation.anchorCapture.liveText.quote,token.value);
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor();
-      await page.locator(`[data-cmt-item="${thread.id}"]`).click();
+      const savedItem = page.locator(`[data-cmt-item="${thread.id}"]`);
+      await savedItem.focus();
+      await page.keyboard.press("Enter");
+      const composer = page.locator("[data-cmt-composer]");
+      await composer.waitFor();
+      await assertNamedFocus(page, { locator: composer, role: "textbox", name: "Reply…" }, "Comments reply");
       assert.equal(await page.locator("[data-cmt-msgs]").innerText(),note);
-      await page.locator("[data-cmt-close]").click();
+      const beforeBlank = await read();
+      await page.keyboard.press("ControlOrMeta+Enter");
+      assert.deepEqual(await read(), beforeBlank, "blank keyboard reply makes no comment mutation");
+      assert.equal(writes.length,count+1);
+      await page.keyboard.press("Escape");
+      await composer.waitFor({ state: "detached" });
+      assert.equal(await savedItem.evaluate(el => el === el.ownerDocument.activeElement), true);
+      assert.deepEqual(await read(), beforeBlank, "Escape does not write");
       const same = await selectWord(page,row,token);
       await same.click();
       await page.locator(`[data-cmt-panel="${thread.id}"]`).waitFor();
@@ -134,7 +148,12 @@ export async function accountDiscussionSeed({browser,account,projectId,viewports
       assert.deepEqual(await page.evaluate(async()=> (await import("/next/app.js")).currentProject().head),saved);
       await page.locator("[data-cmt-close]").click();
       const card = await openSavedDiscussion(page, before.threads.find(t => t.id === seedId("comment-thread", "d2")), "Harbor caretaker");
-      await card.locator("[data-cmt-close]").click();
+      const close = card.locator("[data-cmt-close]");
+      await close.focus();
+      await page.keyboard.press("Enter");
+      await card.waitFor({ state: "detached" });
+      assert.equal(await page.locator(`[data-cmt-item="${seedId("comment-thread", "d2")}"]`).evaluate(el =>
+        el === el.ownerDocument.activeElement), true);
       const gap = await openSavedDiscussion(page, before.threads.find(t => t.id === seedId("comment-thread", "d3")), "Start of");
       await gap.locator("[data-cmt-close]").click();
     }
@@ -174,8 +193,11 @@ export default {
       const {row,token}=unusedWord(saved,[]);
       const button=await selectWord(next,row,token);
       assert.equal(await button.getAttribute("data-z51-unwired"),"","local comment action stays inert");
-      await button.click();
+      await button.focus();
+      await next.keyboard.press("Enter");
+      await next.keyboard.press("Space");
       assert.equal(await next.locator("[data-z58-discussion]").count(),0);
+      assert.deepEqual(await next.evaluate(async()=> (await import("/next/app.js")).currentProject().head),saved);
     } finally {
       await next.goto(url);
       await next.locator(frame+'[data-state="ready"]').waitFor();

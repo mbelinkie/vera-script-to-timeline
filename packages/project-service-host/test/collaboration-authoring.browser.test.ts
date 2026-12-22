@@ -686,7 +686,8 @@ it("shows three peers in /next/ presence and shrinks the additional count as the
       await expectPeers();
     }
     await page.setViewportSize({ width: 1024, height: 768 });
-    await page.locator('[data-r32pres][tabindex="0"]').focus();
+    // Resizing replaces the header. Focus the chip in the new layout, not the one about to go.
+    await chip.and(page.locator('[data-df-variant="1024x768"] [tabindex="0"]')).focus();
     const tip = chip.getByRole("tooltip", { includeHidden: true });
     expect(await tip.textContent()).toBe(await label());
     await page.keyboard.press("Escape");

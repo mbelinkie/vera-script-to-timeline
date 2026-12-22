@@ -1,3 +1,4 @@
+import { canEditAuthoring } from "./authoring-role.js";
 import { savedGraphics } from "./z33-graphics-data.js";
 
 const nonempty = value => typeof value === "string" && value.trim().length > 0;
@@ -66,7 +67,7 @@ export function lowerThirdFields(item, pinned) {
 // There is no saved panel selection yet. Never arbitrarily choose one of
 // multiple occurrences, and never choose a viewer-only editing surface.
 export function selectedLowerThird(receipt, pinned) {
-  if (!receipt?.head?.document || receipt.headerContext?.role === "viewer") return null;
+  if (!receipt?.head?.document || !canEditAuthoring(receipt.headerContext?.role)) return null;
   const items = savedLowerThirds(receipt.head.document);
   return items.length === 1 ? lowerThirdFields(items[0], pinned) : null;
 }

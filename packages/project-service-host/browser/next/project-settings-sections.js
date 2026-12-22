@@ -4,6 +4,7 @@ import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
 import { barsLabel, motionLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
+import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
 
@@ -346,9 +347,10 @@ function delivery({ h, add, readOnly }) {
 const groups = [
   ["producer", "Producers", "Everything in both modes, including settings, managing members, approving and releasing.", "Can write the script"],
   ["editor", "Editors", "Write the script and do everything in Research. Can’t change settings or manage members."],
-  ["viewer", "Viewers", "Read both modes. Comment in Authoring.", "Research and read"],
+  ["researcher", "Researchers", "Everything in Research. In Authoring, read and comment only.", "Research and read"],
+  ["viewer", "Viewers", "Read both modes. Comment in Authoring."],
 ];
-const roleNames = { producer: "Producer", editor: "Editor", viewer: "Viewer" };
+const roleNames = { producer: "Producer", editor: "Editor", researcher: "Researcher", viewer: "Viewer" };
 function members({ h, add, settings, actorId, readOnly }) {
   let live = true;
   const summary = h("span", "ps-about", { role: "status" }, readOnly ? "Only Producers manage members." : "");
@@ -364,11 +366,11 @@ function members({ h, add, settings, actorId, readOnly }) {
     void settings.members().then(roster => {
       if (!live) return;
       const known = roster.filter(member => Object.hasOwn(roleNames, member.role));
-      const writers = known.filter(member => member.role !== "viewer").length;
+      const writers = known.filter(member => canEditAuthoring(member.role)).length;
       summary.textContent = known.length + (known.length === 1 ? " member" : " members") + " · " + writers + " can write the script";
       for (const [role, title, can, band] of groups) {
         const people = known.filter(member => member.role === role);
-        if (band) list.append(h("span", "ps-band", null, band + " · " + (role === "viewer" ? people.length : writers)));
+        if (band) list.append(h("span", "ps-band", null, band + " · " + (role === "researcher" ? known.length - writers : writers)));
         list.append(h("div", "ps-group-head", null, h("span", "ps-group-title", null, title + " · " + people.length), h("span", "ps-group-can", null, can)),
           h("ul", "ps-people", { "aria-label": title + " · " + people.length }, people.map(member => {
             const name = member.displayName ?? "Member " + member.actorId.slice(0, 8);

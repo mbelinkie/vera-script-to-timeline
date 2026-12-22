@@ -3,7 +3,7 @@ import { mountSection, sections } from "./project-settings-sections.js";
 import { builder } from "./settings-dom.js";
 
 const focusable = 'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
-const roleNames = { producer: "Producer", editor: "Editor", viewer: "Viewer" };
+const roleNames = { producer: "Producer", editor: "Editor", researcher: "Researcher", viewer: "Viewer" };
 
 // Keep the open dialog and its focus with the project's settings, not the header row that
 // is replaced on resize. The WeakMap releases the view with them.
