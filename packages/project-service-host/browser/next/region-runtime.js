@@ -177,6 +177,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
   const resize = () => { for (const render of resizes) render(); };
   const ctx = {
     document, frame, compact, params, slots, edits,
+    get scriptRemountToken() { return pendingRemount ?? null; },
     viewport: () => compact.matches ? "1024x768" : "1280x800",
     requireSlot(name) {
       if (!slots.has(name)) throw new Error("Missing region slot: " + name);

@@ -118,6 +118,14 @@ _TARGET_SUFFIX = re.compile(r"[0-9a-f]{12}\Z")
 _SUPPORTED_INTEGER_RATES = {(24, 1), (25, 1), (30, 1)}
 _QUALIFIED_FRACTIONAL_RATE = (24000, 1001)
 _SUPPORTED_PACKAGE_RATES = {*_SUPPORTED_INTEGER_RATES, _QUALIFIED_FRACTIONAL_RATE}
+# #574/#576 measured 24 fps A5 music (with moving picture). #658 measured A5
+# music beside a matched, prepared still at the other rates on Studio 21.2.0
+# build 6; other music/picture combinations at those rates stay refused.
+_NATIVE_STILL_MUSIC_RATES = frozenset({(24000, 1001), (25, 1), (30, 1)})
+_NATIVE_MUSIC_RATES = frozenset({(24, 1), *_NATIVE_STILL_MUSIC_RATES})
+_NATIVE_STILL_MUSIC_BUILD = ("21.2.0", "6")
+# Reopened timeline rate is read back for every music-qualified non-24 rate (#658).
+_REOPENED_RATE_CHECKED = frozenset({"23.976", "25", "30", "25.000", "30.000"})
 _MARKER_COLORS = {
     "BLUE": "Blue",
     "CYAN": "Cyan",
@@ -2974,18 +2982,17 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         if len(matching) != 1:
             raise WorkflowV2Error("native music has no unique source-bound A5 item")
         item = matching[0]
+        if not _music_record_matches(item, record):
+            raise WorkflowV2Error("native music sits between frames before writes")
         start = source_range["startFrame"]
         end = start + source_range["durationFrames"] - 1
-        actual_start = item.GetSourceStartFrame()
-        actual_end = item.GetSourceEndFrame()
-        if actual_start != start or (
-            actual_end != end
-            and (
-                actual_end != end + 1
-                or not _music_exclusive_end_matches(
-                    item, _frame_rate(self._v2_timeline), start, end + 1, actual_end
-                )
-            )
+        if _music_source_discrepancies(
+            item,
+            _frame_rate(self._v2_timeline),
+            start,
+            end,
+            item.GetSourceStartFrame(),
+            item.GetSourceEndFrame(),
         ):
             raise WorkflowV2Error("native music source trim differs before writes")
         properties = {"AudioVolumeEnabled": True, "AudioVolume": treatment["gainDb"]}
@@ -3278,7 +3285,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     discrepancies.append("project-settings")
                     break
             expected_rate = self.expected_settings.get("timelineFrameRate")
-            if expected_rate == "23.976" and not _setting_matches(
+            if expected_rate in _REOPENED_RATE_CHECKED and not _setting_matches(
                 "timelineFrameRate",
                 expected_rate,
                 str(self.timeline.GetSetting("timelineFrameRate")),
@@ -3346,6 +3353,10 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                         if (
                             item.GetStart(False) != record["startFrame"]
                             or item.GetDuration(False) != record["durationFrames"]
+                            or (
+                                event["kind"] == "music"
+                                and not _music_record_matches(item, record)
+                            )
                         ):
                             discrepancies.append("event-record-range")
                         source_range = event.get("sourceRange")
@@ -3523,22 +3534,22 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                     if not source_range_matches:
                                         discrepancies.append("event-source-range")
                                 else:
-                                    if actual_start != expected_source_range[0]:
-                                        discrepancies.append("event-source-start")
-                                    music_exclusive_end_matches = (
-                                        event["kind"] == "music"
-                                        and actual_start == expected_source_range[0]
-                                        and _music_exclusive_end_matches(
-                                            item,
-                                            source_clock_rate,
-                                            expected_source_range[0],
-                                            expected_source_range[1] + 1,
-                                            actual_end,
+                                    if event["kind"] == "music":
+                                        discrepancies.extend(
+                                            _music_source_discrepancies(
+                                                item,
+                                                source_clock_rate,
+                                                expected_source_range[0],
+                                                expected_source_range[1],
+                                                actual_start,
+                                                actual_end,
+                                            )
                                         )
-                                    )
+                                    elif actual_start != expected_source_range[0]:
+                                        discrepancies.append("event-source-start")
                                     if (
-                                        actual_end != expected_source_range[1]
-                                        and not music_exclusive_end_matches
+                                        event["kind"] != "music"
+                                        and actual_end != expected_source_range[1]
                                         and not (
                                             source_clock_rate
                                             == _QUALIFIED_FRACTIONAL_RATE
@@ -3783,6 +3794,37 @@ def _fractional_audio_edges_match(item: Any, frames: int) -> bool:
     return _audio_edges_match(item, Fraction(0), Fraction(frames * 1001, 24_000))
 
 
+def _native_music_rate_qualified(
+    rate: tuple[int, int],
+    view: Mapping[str, Any],
+    prepared_stills: frozenset[str],
+) -> bool:
+    """Admit only the rate/picture pairs a native Studio check measured."""
+    if rate == (24, 1):
+        return True
+    sources = {source["id"]: source for source in view["sources"]}
+    # Every picture must be a prepared still: no video, credit or other graphic.
+    unmeasured_picture = any(
+        kind != "audio"
+        and (kind != "still" or event["sourceId"] not in prepared_stills)
+        for event in cast(list[Mapping[str, Any]], view["events"])
+        if "sourceId" in event
+        for kind in [sources.get(event["sourceId"], {}).get("kind")]
+    )
+    return (
+        rate in _NATIVE_STILL_MUSIC_RATES
+        and bool(prepared_stills)
+        and not unmeasured_picture
+    )
+
+
+def _native_music_build_qualified(
+    rate: tuple[int, int], identity: tuple[object, object]
+) -> bool:
+    """Only the measured Studio build may create music beyond the 24 fps route."""
+    return rate == (24, 1) or identity == _NATIVE_STILL_MUSIC_BUILD
+
+
 def _music_exclusive_end_matches(
     item: Any,
     rate: tuple[int, int] | None,
@@ -3793,26 +3835,99 @@ def _music_exclusive_end_matches(
     # Studio 21.2 reports an exclusive frame at interior source cuts. Accept
     # it only when the independent source times and speed verify the range.
     return (
-        rate == (24, 1)
+        rate in _NATIVE_MUSIC_RATES
         and type(actual_end) is int
         and actual_end == end
-        and _audio_edges_match(item, Fraction(start, 24), Fraction(end, 24))
+        and _audio_edges_match(
+            item,
+            Fraction(start * rate[1], rate[0]),
+            Fraction(end * rate[1], rate[0]),
+        )
     )
 
 
-def _audio_edges_match(item: Any, start: Fraction, end: Fraction) -> bool:
-    for name, expected in (
-        ("GetSourceStartTime", start),
-        ("GetSourceEndTime", end),
-    ):
-        getter = getattr(item, name, None)
-        error = (
-            _source_time_error_samples(getter(), expected) if callable(getter) else None
+def _music_record_matches(item: Any, record: Mapping[str, int]) -> bool:
+    """Check A5 start and length below frame precision.
+
+    Resolve can hold audio between frames, and its default getters round that
+    away: a cue at 200.25 reads 200. The tolerance is far below one 48 kHz
+    sample, which is about 0.0005 frames.
+    """
+    return all(
+        type(value) in (int, float) and abs(value - expected) < 1e-4
+        for value, expected in (
+            (item.GetStart(True), record["startFrame"]),
+            (item.GetDuration(True), record["durationFrames"]),
         )
-        if error is None or abs(error) > 1:
-            return False
+    )
+
+
+def _music_source_discrepancies(
+    item: Any,
+    rate: tuple[int, int] | None,
+    start: int,
+    end: int,
+    actual_start: object,
+    actual_end: object,
+) -> list[str]:
+    """Check an A5 cue's source frames against the signed inclusive [start, end].
+
+    24 fps keeps the #574/#576 rule: the inclusive end, or Studio 21.2's exclusive
+    end when the independent source times and speed verify it. At the other
+    measured rates (#658) both end conventions need the exact rational source
+    times (`frames * d / n` seconds) and 100% speed, so a cue read back with the
+    wrong clock cannot pass on frame numbers alone.
+    """
+    found: list[str] = []
+    if type(actual_start) is not int or actual_start != start:
+        found.append("event-source-start")
+    if rate == (24, 1):
+        if actual_end != end and not _music_exclusive_end_matches(
+            item, rate, start, end + 1, actual_end
+        ):
+            found.append("event-source-end")
+        return found
+    if rate not in _NATIVE_MUSIC_RATES:
+        return [*found, "event-source-end"]
+    numerator, denominator = rate
+    if type(actual_end) is not int or actual_end not in (end, end + 1):
+        found.append("event-source-end")
+    if not _audio_time_is_nearest_sample(
+        item, "GetSourceStartTime", Fraction(start * denominator, numerator)
+    ):
+        found.append("event-source-start")
+    if not _audio_time_is_nearest_sample(
+        item, "GetSourceEndTime", Fraction((end + 1) * denominator, numerator)
+    ) or not _audio_speed_matches(item):
+        found.append("event-source-end")
+    return found
+
+
+def _audio_time_matches(item: Any, name: str, expected: Fraction) -> bool:
+    getter = getattr(item, name, None)
+    error = _source_time_error_samples(getter(), expected) if callable(getter) else None
+    return error is not None and abs(error) <= 1
+
+
+def _audio_time_is_nearest_sample(item: Any, name: str, expected: Fraction) -> bool:
+    getter = getattr(item, name, None)
+    error = _source_time_error_samples(getter(), expected) if callable(getter) else None
+    # The reported seconds are a rounded float; the signed edge must be the
+    # nearest 48 kHz sample, so one sample off (|error| >= 0.5) is refused.
+    return error is not None and abs(error) < Fraction(1, 2)
+
+
+def _audio_speed_matches(item: Any) -> bool:
     speed = getattr(item, "GetSpeed", None)
     return callable(speed) and _native_speed_matches(speed(), 100)
+
+
+def _audio_edges_match(item: Any, start: Fraction, end: Fraction) -> bool:
+    return (
+        _audio_time_matches(item, "GetSourceStartTime", start)
+        and _audio_time_matches(item, "GetSourceEndTime", end)
+        and _audio_speed_matches(item)
+    )
 
 
 def _native_speed_matches(speed: object, expected_percent: int) -> bool:
@@ -4365,7 +4480,8 @@ _FIXED_GUARD_REFUSALS = frozenset(
         "a picture treatment lacks a qualified native mapping",
         "direct native transitions cannot mix with whole-timeline OTIO import",
         "native OTIO mixed plain-still composition is unqualified",
-        "native music requires measured 24 fps Studio qualification",
+        "native music at this frame rate needs measured Studio 21.2 build 6",
+        "native music at this frame rate requires a measured Studio profile",
         "this image motion profile requires the measured Studio 21.2 build",
         "72-frame image motion requires the measured Studio 21.2 build",
         "native OTIO treatment lacks qualification on this Studio build",
@@ -4503,9 +4619,11 @@ def run_workflow_delivery_v2(
                 "native source-audio requires a full 24000/1001 new-project pair"
             )
         has_music = any(event.get("kind") == "music" for event in view["events"])
-        result["nativeMusicRateQualified"] = not has_music or _frame_rate(timeline) == (
-            24,
-            1,
+        result["nativeMusicRateQualified"] = (
+            not has_music
+            or _native_music_rate_qualified(
+                _frame_rate(timeline), view, package.prepared_motion_sources
+            )
         )
         has_subtitle_tracks = any(
             track.get("kind") == "subtitle" for track in view["tracks"]
@@ -4592,7 +4710,7 @@ def run_workflow_delivery_v2(
             )
         if not result["nativeMusicRateQualified"] and action == "build":
             raise WorkflowV2Error(
-                "native music requires measured 24 fps Studio qualification"
+                "native music at this frame rate requires a measured Studio profile"
             )
         if resolve is None:
             raise WorkflowV2Error("Resolve did not inject an API object")
@@ -4657,6 +4775,16 @@ def run_workflow_delivery_v2(
         result["barRemovalNativeQualified"] = (
             has_bar_removal_candidate and bar_removal_runtime_reason is None
         )
+        if (
+            action == "build"
+            and has_music
+            and not _native_music_build_qualified(
+                _frame_rate(timeline), connected_identity
+            )
+        ):
+            raise WorkflowV2Error(
+                "native music at this frame rate needs measured Studio 21.2 build 6"
+            )
         if has_source_audio:
             result["sourceAudioNativeQualified"] = (
                 source_audio_profile_qualified and connected_identity == ("21.2.0", "6")

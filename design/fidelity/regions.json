@@ -3337,6 +3337,7 @@
     },
     {
       "id": "s03.dfz-z35-return.default",
+      "alignPageY": true,
       "kind": "region",
       "status": "locked",
       "authority": "s03-r36",
@@ -3457,6 +3458,7 @@
     },
     {
       "id": "s03.dfz-z33-graphic.default",
+      "alignPageY": true,
       "kind": "region",
       "status": "pending",
       "authority": "s03-r29",
@@ -3505,12 +3507,17 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]",
-        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
+        "setup": [
+          { "action": "click", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]" } },
+          { "action": "hover", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"left\"]" } },
+          { "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }
+        ]
       },
-      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes."
+      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes. App: the still gets the same focus, but after a mouse click and with the pointer moved off the cards. Keyboard focus shows the still's \"Not available yet\" note, which hangs over this card; the design has no such note."
     },
     {
       "id": "s03.dfz-z33-graphic.role-viewer",
+      "alignPageY": true,
       "kind": "region",
       "status": "pending",
       "authority": "s03-r29",
@@ -3556,9 +3563,10 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]"
+        "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]",
+        "setup": [{ "action": "reveal", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]" } }]
       },
-      "note": "Full graphic card in s03.role-viewer: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes."
+      "note": "Full graphic card in s03.role-viewer: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. App: the Viewer has no ⋯ to show, so the card is only scrolled into view."
     },
     {
       "id": "s03.dfz-z22-annotations.default",
@@ -4351,6 +4359,7 @@
     },
     {
       "id": "s03.dfz-z31-k1.default",
+      "alignPageY": true,
       "kind": "region",
       "status": "pending",
       "authority": "s03-r36",
@@ -4396,6 +4405,7 @@
     },
     {
       "id": "s03.dfz-z31-k2.default",
+      "alignPageY": true,
       "kind": "region",
       "status": "pending",
       "authority": "s03-r36",
