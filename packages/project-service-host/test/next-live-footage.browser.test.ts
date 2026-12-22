@@ -77,8 +77,7 @@ it("trims footage while the other person types, shows it to them, and undoes onl
     await a.locator("[data-undo]").click();
     await expect.poll(async () => (await saved(h)).visualOnlyTiming.selectedSourceRange, { timeout: 15_000 })
       .toMatchObject({ startFrame: 1, durationFrames: 2 });
-    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
-    expect((document.activeDraft.blocks[0] as { text: string }).text).toMatch(/^Oh /u);
+    await expect.poll(async () => (await savedTexts(h))[0], { timeout: 10_000 }).toMatch(/^Oh /u);
     expect(await status(a)).toBe("");
   });
 }, 120_000);
