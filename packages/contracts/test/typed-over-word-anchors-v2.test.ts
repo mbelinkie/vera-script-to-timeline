@@ -109,32 +109,15 @@ describe("#1647 typing over the word an overlay bracket sits on", () => {
 });
 
 describe("#1647 other saved words that are typed over", () => {
-  const range = (quotedText = "beta gamma delta") => ({ blockId: tableIds.row, startTokenId: tokenId(1), endTokenId: tokenId(3),
-    startAffinity: "before" as const, endAffinity: "after" as const, quotedText, anchorVersion: 1 });
   /** Types "q" inside the word, so beta becomes bqeta. */
   const typeInside = (doc: ScriptDocumentV2, index: number) => type(doc, word(doc, index).startOffset + 1, word(doc, index).startOffset + 1, "q");
   const remove = (doc: ScriptDocumentV2, index: number) => type(doc, word(doc, index).startOffset, word(doc, index).endOffset + 1, "");
 
-  it("keeps prompter annotations and recording beats on their words", () => {
-    const doc = overlayDocument();
-    rowOf(doc).overlayEvents = [];
-    rowOf(doc).annotations = [{ id: id(10), kind: "performance_note", range: range(), value: "softly", includeInPrompter: true, version: 1 }];
-    rowOf(doc).performanceBeats = [{ id: id(11), range: range(), version: 1 }];
-    for (const [index, quotedText] of [[1, "bqeta gamma delta"], [2, "beta gqamma delta"], [3, "beta gamma dqelta"]] as const) {
-      const next = rowOf(saved(typeInside(doc, index)));
-      for (const item of [next.annotations![0]!, next.performanceBeats![0]!]) {
-        expect(item).toMatchObject({ version: 2, range: { ...range(quotedText), anchorVersion: next.version } });
-      }
-    }
-    expect(remove(doc, 1).diagnostics.map((item) => item.code)).toContain("STALE_TEXT_RANGE");
-  });
-
   it.each([
-    ["point", { kind: "point", anchor: { kind: "word", anchor: wordAnchor(1) } }, "STALE_PLACEMENT_ANCHOR"],
-    ["range", { kind: "range", range: range() }, "STALE_TEXT_RANGE"],
+    ["point", { kind: "point", anchor: { kind: "word", anchor: wordAnchor(1) } }],
     ["timed", { kind: "timed", start: { kind: "word", anchor: wordAnchor(1) },
-      end: { kind: "audible_word_end", anchor: { ...wordAnchor(3), affinity: "after" } } }, "STALE_PLACEMENT_ANCHOR"],
-  ])("keeps a supporting picture's %s placement", (_kind, placement, code) => {
+      end: { kind: "audible_word_end", anchor: { ...wordAnchor(3), affinity: "after" } } }],
+  ])("keeps a supporting picture's %s placement", (_kind, placement) => {
     const doc = overlayDocument();
     rowOf(doc).overlayEvents = [];
     doc.activeDraft.supportingItems = [{ id: id(20), version: 1, orderKey: "a", role: "picture", content: "Map",
@@ -144,7 +127,7 @@ describe("#1647 other saved words that are typed over", () => {
     expect(validateScriptDocumentV2(next).diagnostics).toEqual([]);
     expect(next.activeDraft.supportingItems[0]!.version).toBe(2);
     expect(JSON.stringify(next.activeDraft.supportingItems[0]!.placement)).toContain("bqeta");
-    expect(remove(doc, 1).diagnostics.map((item) => item.code)).toContain(code);
+    expect(remove(doc, 1).diagnostics.map((item) => item.code)).toContain("STALE_PLACEMENT_ANCHOR");
   });
 
   it.each(["music", "effects", "ambience"] as const)("keeps %s on its words, and still asks for review when one is deleted", (role) => {

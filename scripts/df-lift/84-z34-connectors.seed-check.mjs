@@ -207,7 +207,7 @@ async function typedResizeCases(context) {
           if ((range.kind === "overlay") !== (kind === "overlay")) continue;
           const row = copy.head.document.activeDraft.blocks.find(block => block.id === range.rowId);
           const token = row.tokens.find(t => t.id === range[edge]);
-          if (!token || !/^[a-z]{3,}$/iu.test(token.value)) continue;
+          if (!token || !/^[a-z]{3,}[.,;:!?]?$/iu.test(token.value)) continue;
           const prose = next.locator(`[data-prose="${row.id}"][contenteditable=true]`);
           const lane = next.locator(`[data-z34-lane="${range.occurrenceId}"]`);
           if (await prose.count() !== 1 || await lane.count() !== 1) continue;

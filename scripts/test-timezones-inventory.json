@@ -123,6 +123,7 @@
       "test/timeline-update-fixture.test.ts",
       "test/transition-boundary-v2.test.ts",
       "test/transition-menu-v2.test.ts",
+      "test/typed-over-word-anchors-v2.test.ts",
       "test/visual-lifecycle-v2.test.ts",
       "test/visual-only-sequence-v2.test.ts",
       "test/wall-countdown-plan-v2.test.ts",
