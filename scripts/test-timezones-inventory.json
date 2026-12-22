@@ -346,6 +346,7 @@
     "scripts/design-values-report.test.mjs",
     "scripts/df-draft-guard.test.mjs",
     "scripts/df-lift/authoring-constructs.test.mjs",
+    "scripts/df-lift/authoring-content-stress.test.mjs",
     "scripts/df-lift/authoring-role.test.mjs",
     "scripts/df-lift/card-pictures.test.mjs",
     "scripts/df-lift/drift-detail.test.mjs",
