@@ -1,0 +1,445 @@
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+import { validateScriptDocumentV2 } from "../src/authoring-v2.js";
+import { compileTimelineV2, planWallCountdownsV2 } from "../src/compiler-core-v2.js";
+import { EV24_SETTING_HASH } from "../src/ev24-identity.js";
+import { readEv24AutomaticText } from "../src/ev24-lower-third.js";
+import type {
+  CompilerDependenciesV2, ContentSlot, NarratedVisualPayloadV2, NarrationBlockV2, NarrationTokenTimingMapV2, OverlayEventV2, RowAudioSpanIntentV2,
+  ScriptDocumentV2, TimelineManifestV2, VisualOnlyBlockV2,
+} from "../src/generated/contracts-v2.js";
+import { buildPreviewPlanV2, formatPreviewPlanV2, type PreviewPlanInputV2, type PreviewPlanV2 } from "../src/preview-plan-v2.js";
+import { specimen } from "./issue-192-case.js";
+import { documentOf, freshIds, generateV2, narration, visual, wordAnchor } from "./support/generate-v2.js";
+
+const data = new URL("../../../tests/data/authoring_v2/", import.meta.url);
+const digest = (text: string): string => `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
+const RATE = { numerator: 24000, denominator: 1001 };
+const lowerThirdText = readEv24AutomaticText();
+
+/** Uneven, speech-like word times: long words take longer, and a full stop leaves a pause. */
+function narrate(row: NarrationBlockV2, audioId: string): NarrationTokenTimingMapV2 {
+  let at = 4800;
+  const reduced = (samples: number) => { let [a, b] = [samples, 48000]; while (b) [a, b] = [b, a % b]; return { numerator: samples / a, denominator: 48000 / a }; };
+  const tokens = row.tokens.filter((token) => token.spoken !== false).map((token) => {
+    const start = at; const end = start + 5200 + token.value.length * 1733;
+    at = end + (/[.!?]$/u.test(token.value) ? 16001 : 907);
+    return { tokenId: token.id, startOffset: token.startOffset, endOffset: token.endOffset, quotedText: token.value,
+      startTime: reduced(start), audibleEnd: reduced(end), endBasis: "evidenced_audible_end" as const };
+  });
+  const audioHash = digest(`${row.id}:pcm`); const timingHash = digest(`${row.id}:timing`);
+  return { blockId: row.id, blockRevision: row.version, textHash: digest(row.text), tokenizationVersion: "script-document/v2-frozen-tokens", narrationAssetId: audioId, audioHash,
+    timingHash, alignmentVersion: "synthetic/v1", precision: "audible_word_marks", tokens: tokens as unknown as NarrationTokenTimingMapV2["tokens"],
+    audio: { narrationAssetId: audioId, audioHash, timingHash, cacheAssetId: "a".repeat(64), locator: `Builds/narration/${row.id}.wav`, durationSamples: at + 7001, sampleRate: 48000, channels: 1 } };
+}
+
+function placeholder(id: () => string, text: string): NarratedVisualPayloadV2 {
+  return { kind: "visual", payloadId: id(), pictureKind: "intentional_placeholder", source: { kind: "intentional_placeholder", text }, sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" };
+}
+function slotAt(id: () => string, row: NarrationBlockV2, word: number, payload: ContentSlot["payload"], parentSlotId?: string): ContentSlot {
+  return { id: id(), kind: "content", relation: parentSlotId ? { kind: "cutaway", parentSlotId } : { kind: "sequential" },
+    boundaryBefore: { kind: "spoken_word", anchor: wordAnchor(row, word) }, payload, playoutPolicy: "match_structural_interval", version: 1 };
+}
+const baseId = (row: NarrationBlockV2): string => row.primaryVisualSequence!.slots[0]!.id;
+function returnAt(id: () => string, row: NarrationBlockV2, word: number) {
+  return { id: id(), kind: "return" as const, parentSlotId: baseId(row), inpoint: wordAnchor(row, word), version: 1 };
+}
+function overlay(id: () => string, row: NarrationBlockV2, from: number, to: number, payload = visual(id, 4)): OverlayEventV2 {
+  return { id: id(), version: 1, payload, timing: { kind: "timed", start: { kind: "word", anchor: wordAnchor(row, from) },
+    end: { kind: "audible_word_end", anchor: { ...wordAnchor(row, to), affinity: "after" } } } };
+}
+function lowerThird(id: () => string, row: NarrationBlockV2, from: number, to: number): OverlayEventV2 {
+  return { ...overlay(id, row, from, to), lowerThird: { templateRevision: EV24_SETTING_HASH,
+    values: { country: "switzerland", year: 2024, topLineOverride: null, bottomLineOverride: null, badgeOverrideAssetId: null } } };
+}
+function wordless(id: () => string, key: string, payload: VisualOnlyBlockV2["payload"], visualOnlyTiming: Partial<VisualOnlyBlockV2["visualOnlyTiming"]> = {}): VisualOnlyBlockV2 {
+  return { type: "visual_only", id: id(), orderKey: key, version: 1, payload, visualOnlyTiming: { kind: "visual_only", ...visualOnlyTiming } };
+}
+function music(id: () => string, from: string, to: string): RowAudioSpanIntentV2 {
+  return { id: id(), startRowId: from, endRowId: to, role: "music", settings: { gainDb: -12 },
+    source: { mediaReferenceId: id(), artifactId: id(), artifactVersion: 1, contentHash: digest("music") } };
+}
+const narrationRows = (document: ScriptDocumentV2): NarrationBlockV2[] => document.activeDraft.blocks.filter((block): block is NarrationBlockV2 => block.type === "narration" && block.state === "active");
+
+/** The project's sample script, "Harbor Lights Explainer": its real words, sections and picture order. */
+function harborLights(): ScriptDocumentV2 {
+  const seed = JSON.parse(readFileSync(new URL("../../../design/fidelity/seed/harbor-lights.json", import.meta.url), "utf8")) as { script: { title: string; rows: {
+    id: string; section?: string; words: string; visualOnly?: boolean; visuals: { kind: string; title?: string; cue: number | null; overlay?: boolean; frame?: "wide" | "tight"; media?: { in: number; out: number } }[] }[] } };
+  const id = freshIds(5000);
+  const blocks: ScriptDocumentV2["activeDraft"]["blocks"] = [];
+  for (const [index, source] of seed.script.rows.entries()) {
+    const key = `row-${String(index).padStart(3, "0")}`;
+    if (source.section) blocks.push({ type: "section", id: id(), orderKey: `${key}-section`, title: source.section, version: 1 });
+    if (source.visualOnly) {
+      const seconds = source.visuals[0]!.media ? source.visuals[0]!.media.out - source.visuals[0]!.media.in : 4;
+      const { payloadId, pictureKind, source: wanted } = placeholder(id, source.visuals[0]!.title ?? "Picture");
+      blocks.push(wordless(id, key, { kind: "visual", payloadId, pictureKind, source: wanted, audioPolicy: "mute", framingPolicy: "contain" }, { durationOverrideMs: seconds * 1000 }));
+      continue;
+    }
+    const row = narration(id, source.words.replaceAll("**", ""), key);
+    const words = row.tokens.length;
+    let last = 0;
+    for (const picture of source.visuals) {
+      // The design's own lower third is on a five-word row, too short for the build; it is added to a longer row below.
+      if (picture.overlay) continue;
+      const payload: ContentSlot["payload"] = picture.kind === "oc" ? { kind: "on_camera", presenterChoiceId: null, framing: picture.frame ?? "wide" } : placeholder(id, picture.title ?? "Picture");
+      const cue = picture.cue ?? 0;
+      if (cue === 0) (row.primaryVisualSequence!.slots[0] as ContentSlot).payload = payload;
+      else if (cue > last && cue < words) { row.primaryVisualSequence!.slots.push(slotAt(id, row, cue, payload)); last = cue; }
+    }
+    // One cutaway with its return, on the first picture of the longer rows.
+    if (row.primaryVisualSequence!.slots.length === 1 && words > 30) row.primaryVisualSequence!.slots.push(slotAt(id, row, 12, placeholder(id, "Close-up"), baseId(row)), returnAt(id, row, 21));
+    if (index === 1) row.overlayEvents.push(lowerThird(id, row, 2, 24));
+    blocks.push(row);
+  }
+  const document = { ...documentOf(id, blocks), title: seed.script.title };
+  const inSection = blocks.findLastIndex((block) => block.type === "section");
+  document.rowAudioSpans = [music(id, blocks[1]!.id, blocks[3]!.id), music(id, blocks[inSection + 1]!.id, blocks.at(-1)!.id)];
+  return document;
+}
+
+function buildInputs(document: ScriptDocumentV2, version = "compiler/v2"): CompilerDependenciesV2 {
+  const { dependencies } = JSON.parse(readFileSync(new URL("issue_173/compiler/presenter-still-fallback.input.golden.json", data), "utf8")) as { dependencies: CompilerDependenciesV2 };
+  const id = freshIds(900000);
+  const rows = narrationRows(document);
+  dependencies.compiler.version = version;
+  dependencies.timeline.frameRate = RATE;
+  dependencies.document = { ...dependencies.document, documentId: document.id, projectId: document.projectId, liveHeadSequence: 0, contentHash: document.liveContentHash,
+    textHash: digest(rows.map((row) => row.text).join("\n")) };
+  dependencies.narrationTimingMaps = rows.map((row) => narrate(row, id()));
+  dependencies.occurrenceResolutions = []; dependencies.preparedMedia = [];
+  dependencies.tracks = [{ id: "main", kind: "video", index: 1, name: "Main" }, { id: "cutaway", kind: "video", index: 2, name: "Cutaway" }, { id: "overlay", kind: "video", index: 3, name: "Overlay" },
+    { id: "graphics", kind: "video", index: 4, name: "Graphics" }, { id: "markers", kind: "video", index: 5, name: "Markers" }, { id: "narration", kind: "audio", index: 1, name: "Narration" },
+    { id: "source", kind: "audio", index: 2, name: "Source" }, { id: "music", kind: "audio", index: 5, name: "Music" }];
+  dependencies.roles = { primaryRootTrackId: "main", childTrackIds: ["cutaway"], overlayTrackIds: ["overlay", "graphics"], presenterTrackId: "main", placeholderTrackId: "main",
+    narrationTrackId: "narration", sourceAudioTrackIds: ["source"], markerTrackId: "markers", musicTrackId: "music" };
+  dependencies.lowerThirdTemplateRevision = EV24_SETTING_HASH;
+  dependencies.musicBindings = (document.rowAudioSpans ?? []).map((span, index) => ({ spanId: span.id, source: span.source, displayFilename: `music-${index}.wav`, status: "ready", sampleRate: 48000, channels: 1,
+    // The second file is shorter than its rows, as real files are.
+    durationSamples: index ? 480_123 : 48_000_000 }));
+  return dependencies;
+}
+
+function inputFor(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2): PreviewPlanInputV2 {
+  return { document, frameRate: dependencies.timeline.frameRate, wordsPerMinute: 150, visualOnlyStillDurationMs: dependencies.authoringDefaults.visualOnlyStillDurationMs,
+    timing: dependencies.narrationTimingMaps, boundaryEvidence: dependencies.narrationBoundaryEvidence ?? [], ...(dependencies.narrationQuietGapEvidence ? { quietGapEvidence: dependencies.narrationQuietGapEvidence } : {}),
+    compilerVersion: dependencies.compiler.version, sourceDescriptors: dependencies.occurrenceResolutions, ...(dependencies.musicBindings ? { musicBindings: dependencies.musicBindings } : {}), lowerThirdText };
+}
+
+function compiled(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2): TimelineManifestV2 {
+  const result = compileTimelineV2(document, dependencies);
+  if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+  expect(result.report.diagnostics.filter((item) => item.severity === "blocking" || item.severity === "error")).toEqual([]);
+  return result.manifest;
+}
+
+/** Every picture, graphic, word, narration and music event in the build has the same frames in the plan. Returns how many were compared. */
+function expectSameTimes(plan: PreviewPlanV2, manifest: TimelineManifestV2, complete = true): number {
+  expect(plan.durationFrames).toBe(manifest.timeline.durationFrames);
+  const range = (item: { startFrame: number; endFrame: number } | undefined) => item && { startFrame: item.startFrame, endFrame: item.endFrame };
+  const all = new Map([...plan.pictures, ...plan.graphics, ...plan.sounds].map((item) => [item.id, item]));
+  let compared = 0; let pictures = 0;
+  for (const event of manifest.events) {
+    const { slotId, overlayEventId, payloadId, blockId } = event.provenance;
+    const key = event.kind === "narration" ? `narration:${blockId}` : event.kind === "music" ? event.music!.spanId
+      : ["primary_visual", "placeholder", "overlay_visual", "lower_third", "quote_box"].includes(event.kind) ? slotId ?? overlayEventId ?? payloadId : null;
+    if (!key) continue;
+    expect(range(all.get(key)), `${event.kind} ${key}`).toEqual(event.recordRange);
+    expect(all.get(key)!.timing).toBe("measured");
+    if (["primary_visual", "placeholder", "overlay_visual"].includes(event.kind)) pictures += 1;
+    compared += 1;
+  }
+  if (complete) expect(plan.pictures).toHaveLength(pictures);
+  const words = new Map(plan.rows.flatMap((row) => row.words.map((word) => [word.tokenId, word])));
+  for (const evidence of manifest.boundaryEvidence) if (evidence.kind === "word_start" && words.has(evidence.entityId)) {
+    expect(words.get(evidence.entityId)!.startFrame).toBe(evidence.resolvedRecordFrame);
+    compared += 1;
+  }
+  return compared;
+}
+
+/** Whatever the script, the plan is gapless, stays inside the programme, and accounts for every picture and graphic. */
+function expectSound(plan: PreviewPlanV2, document: ScriptDocumentV2): void {
+  let at = 0;
+  for (const row of plan.rows) { expect(row.startFrame).toBe(at); expect(row.endFrame).toBeGreaterThanOrEqual(at); at = row.endFrame; }
+  expect(plan.durationFrames).toBe(at);
+  let shown = 0;
+  for (const shot of plan.shots) { expect(shot.startFrame).toBe(shown); expect(shot.endFrame).toBeGreaterThan(shown); shown = shot.endFrame; }
+  expect(shown).toBe(plan.durationFrames);
+  for (const item of [...plan.pictures, ...plan.graphics, ...plan.sounds]) {
+    expect(item.startFrame).toBeGreaterThanOrEqual(0); expect(item.endFrame).toBeGreaterThan(item.startFrame); expect(item.endFrame).toBeLessThanOrEqual(plan.durationFrames);
+    if (!["available", "unchecked"].includes(item.status)) expect(item.card).toBeTruthy();
+  }
+  const known = new Set([...plan.pictures, ...plan.graphics, ...plan.unplaced].map((item) => item.id));
+  for (const row of narrationRows(document)) {
+    for (const event of row.overlayEvents) expect(known).toContain(event.id);
+    for (const slot of row.primaryVisualSequence?.slots ?? []) if (slot.kind === "content" && slot.payload.kind === "visual") expect(known).toContain(slot.id);
+  }
+}
+
+describe("preview plan against the build compiler", () => {
+  const cases = ["issue_173/compiler", "issue_180", "issue_336/compiler"].flatMap((folder) =>
+    readdirSync(new URL(`${folder}/`, data)).filter((name) => name.endsWith(".input.golden.json")).map((name) => `${folder}/${name}`));
+
+  it.each(cases)("matches %s", (name) => {
+    const { document, dependencies } = JSON.parse(readFileSync(new URL(name, data), "utf8")) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
+    const plan = buildPreviewPlanV2(inputFor(document, dependencies));
+    expectSound(plan, document);
+    const result = compileTimelineV2(document, dependencies);
+    // Some goldens record a refusal or a blocked picture; those still get a plan, and any time the build does give must agree.
+    if (result.ok) expectSameTimes(plan, result.manifest, result.report.status === "ready");
+  });
+
+  it.each(["compiler/v2", "compiler/v2-speech-cuts"])("matches the fully narrated sample script to the frame under %s", (version) => {
+    const document = harborLights();
+    expect(validateScriptDocumentV2(document).diagnostics.filter((item) => item.severity !== "warning")).toEqual([]);
+    const dependencies = buildInputs(document, version);
+    const plan = buildPreviewPlanV2(inputFor(document, dependencies));
+    expectSound(plan, document);
+    expect(plan.rows.every((row) => row.timing === "measured" && !row.notices.length)).toBe(true);
+    const manifest = compiled(document, dependencies);
+    expect(manifest.events.filter((event) => event.kind === "music")).toHaveLength(2);
+    expect(expectSameTimes(plan, manifest)).toBeGreaterThan(1500);
+  });
+
+  it("matches a mixed script with partial word evidence, clip trims and clip sound", () => {
+    const { document, dependencies } = specimen();
+    const manifest = compiled(document, dependencies);
+    const plan = buildPreviewPlanV2(inputFor(document, dependencies));
+    expect(expectSameTimes(plan, manifest)).toBeGreaterThan(6);
+    const heard = manifest.events.filter((event) => event.kind === "source_audio").map((event) => event.recordRange);
+    expect(plan.sounds.filter((sound) => sound.kind === "clip").map(({ startFrame, endFrame }) => ({ startFrame, endFrame }))).toEqual(heard);
+  });
+
+  it("matches a row whose pictures and length came back from Resolve, and still shows it once its narration is stale", () => {
+    const document = harborLights();
+    const dependencies = buildInputs(document);
+    const [, row] = narrationRows(document);
+    row!.resolveCut = { narrationFrames: 200, narrationSourceStartFrame: 10, clips: [
+      { trackKind: "video", trackIndex: 1, offset: 0, durationFrames: 120, mediaId: "m1", name: "Alternate take" }, { trackKind: "video", trackIndex: 1, offset: 5000, durationFrames: 80, mediaId: "m2" }] };
+    const result = compileTimelineV2(document, dependencies);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    const plan = buildPreviewPlanV2(inputFor(document, dependencies));
+    expectSameTimes(plan, { ...result.manifest, boundaryEvidence: [] }, false);
+    const cut = result.manifest.events.filter((event) => event.kind === "resolve_clip").map((event) => event.recordRange);
+    expect(plan.pictures.filter((picture) => picture.kind === "resolve_clip").map(({ startFrame, endFrame }) => ({ startFrame, endFrame }))).toEqual(cut);
+    const stale = buildPreviewPlanV2({ ...inputFor(document, dependencies), timing: [] });
+    expectSound(stale, { ...document, activeDraft: { ...document.activeDraft, blocks: document.activeDraft.blocks.filter((block) => block !== row) } });
+    expect(stale.pictures.find((picture) => picture.kind === "resolve_clip")).toMatchObject({ status: "unsupported", card: "Only in Resolve: Alternate take" });
+    expect(stale.unplaced.map((item) => item.name)).toEqual(["Clip from Resolve"]);
+  });
+
+  it("places the countdown where the build's countdown planner does", () => {
+    const { document, dependencies } = JSON.parse(readFileSync(new URL("issue_173/compiler/flat.input.golden.json", data), "utf8")) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
+    const id = freshIds(77000);
+    const wall = wordless(id, "z0", { kind: "visual", payloadId: id(), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Read this" }, audioPolicy: "mute" }, { durationOverrideMs: 4000 });
+    document.activeDraft.blocks.push(wall);
+    for (const countdownAssetFrames of [72, 120]) {
+      const expected = planWallCountdownsV2(document, dependencies, countdownAssetFrames);
+      if (!expected.ok) throw new Error(JSON.stringify(expected));
+      const plan = buildPreviewPlanV2({ ...inputFor(document, dependencies), countdownAssetFrames });
+      expect(plan.graphics.map((item) => item.kind === "countdown" && { recordRange: { startFrame: item.startFrame, endFrame: item.endFrame }, sourceRange: item.assetRange }))
+        .toEqual(expected.entries.map(({ recordRange, sourceRange }) => ({ recordRange, sourceRange })));
+      expect(plan.pictures.at(-1)).toMatchObject({ kind: "wall_of_text", status: "available", source: { text: "Read this" } });
+    }
+  });
+});
+
+/** A short script as it looks half way through writing: every gap the player must survive. */
+function unfinished() {
+  const id = freshIds();
+  const clip = (over: Partial<NarratedVisualPayloadV2> = {}): NarratedVisualPayloadV2 => ({ ...visual(id, 0), displayName: "Ferry leaving", ...over });
+  const measured = narration(id, "The harbor light is green tonight, and the ferry is late.", "a");
+  measured.primaryVisualSequence!.slots.push(slotAt(id, measured, 5, { ...visual(id, 1), displayName: "Green lamp" }, baseId(measured)), returnAt(id, measured, 8));
+  const unread = narration(id, "Nobody has recorded this line yet, but its pictures are ready to watch.", "b", clip());
+  const mapPicture = overlay(id, unread, 2, 9, { ...visual(id, 1), displayName: "Map" });
+  const label = lowerThird(id, unread, 3, 7);
+  unread.overlayEvents.push(mapPicture, label);
+  const stale = narration(id, "The keeper changed these words after reading them.", "c", placeholder(id, "harbor at dawn"));
+  const empty = narration(id, "", "d");
+  const still = wordless(id, "e", { kind: "visual", payloadId: id(), pictureKind: "image", source: { kind: "media_reference", mediaReferenceId: id() }, audioPolicy: "mute", framingPolicy: "contain", displayName: "Harbor door" }, { durationOverrideMs: 2000 });
+  const last = narration(id, "Then the harbor calms.", "f", placeholder(id, "calm water"));
+  last.primaryVisualSequence!.slots.push(slotAt(id, last, 2, { kind: "undefined", payloadId: id(), description: "gulls" }));
+  const document = documentOf(id, [{ type: "section", id: id(), orderKey: "0", title: "Night", version: 1 }, measured, unread, stale, empty, still, last]);
+  // A picture laid over the end of one row and the start of the next.
+  const spanning = id();
+  document.activeDraft.supportingItems.push({ id: spanning, version: 1, orderKey: "s", role: "picture", content: "Rain on the window", pictureKind: "image", source: { kind: "media_reference", mediaReferenceId: id() },
+    placement: { kind: "timed", start: { kind: "word", anchor: wordAnchor(measured, 9) }, end: { kind: "audible_word_end", anchor: { ...wordAnchor(unread, 1), affinity: "after" } } } });
+  document.rowAudioSpans = [music(id, unread.id, empty.id)];
+  const old = { ...narrate(stale, id()), textHash: digest("The keeper said these words.") };
+  const offline = (still.payload.source as { mediaReferenceId: string }).mediaReferenceId;
+  const input: PreviewPlanInputV2 = { document, frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: 3000, timing: [narrate(measured, id()), old], media: [{ mediaReferenceId: offline, status: "offline" }], lowerThirdText };
+  return { id, input, document, rows: { measured, unread, stale, empty, still, last }, mapPicture, label, spanning };
+}
+
+describe("preview plan for an unfinished script", () => {
+  it("prints a plan a person can read, with an honest marker at every gap", () => {
+    const { input, document } = unfinished();
+    expect(validateScriptDocumentV2(document).diagnostics.filter((item) => item.severity !== "warning")).toEqual([]);
+    const before = JSON.stringify(input);
+    const plan = buildPreviewPlanV2(input);
+    expect(JSON.stringify(input)).toBe(before);
+    expect(JSON.parse(JSON.stringify(plan))).toEqual(plan);
+    expectSound(plan, document);
+    const text = formatPreviewPlanV2(plan);
+    console.log(text);
+    for (const part of ["[On Camera: no footage yet]", "No narration yet; the row is silent", "The words changed after the narration was made", "[Need to find: harbor at dawn]", "[Need to find: gulls]",
+      "[Media offline: Harbor door]", "Nothing to see or hear in this row yet", "Lower third: ", "Rain on the window (file not checked) (runs into a later row)"]) expect(text).toContain(part);
+  });
+
+  it("marks each row by how it was timed", () => {
+    const { input } = unfinished();
+    const plan = buildPreviewPlanV2(input);
+    expect(plan.rows.map((row) => [row.timing, row.narration, row.voice, row.wordTiming])).toEqual([
+      ["measured", "current", "generated", "measured"], ["estimated", "missing", "silent", "estimated"], ["estimated", "stale", "silent", "estimated"],
+      ["measured", "none", "silent", null], ["measured", "none", "silent", null], ["estimated", "missing", "silent", "estimated"]]);
+    // 13 words at 150 a minute is 5.2 s, the footer's own sum.
+    expect(plan.rows[1]!.endFrame - plan.rows[1]!.startFrame).toBe(Math.ceil(13 * 60 / 150 * 24000 / 1001));
+    expect(plan.sounds.filter((sound) => sound.kind === "narration").map((sound) => sound.rowId)).toEqual([plan.rows[0]!.rowId]);
+  });
+
+  it("stacks pictures, returns from a cutaway, and carries one picture over a row boundary", () => {
+    const { input, rows, mapPicture, spanning } = unfinished();
+    const plan = buildPreviewPlanV2(input);
+    const name = new Map(plan.pictures.map((picture) => [picture.id, picture.name]));
+    expect(plan.shots.slice(0, 7).map((shot) => name.get(shot.pictureId!))).toEqual(["On Camera", "Green lamp", "On Camera", "Rain on the window", "Ferry leaving", "Map", "Ferry leaving"]);
+    expect(plan.shots[2]!.pictureOffsetFrames).toBe(plan.shots[2]!.startFrame);
+    expect(plan.pictures.find((picture) => picture.id === spanning)).toMatchObject({ rowId: rows.measured.id, endRowId: rows.unread.id, layer: "supporting", timing: "estimated" });
+    expect(plan.pictures.find((picture) => picture.id === mapPicture.id)).toMatchObject({ layer: "overlay", rowId: rows.unread.id });
+    // The logged clip is 48 frames long but its row is not.
+    expect(plan.pictures.find((picture) => picture.name === "Ferry leaving")!.clip).toMatchObject({ sourceInFrame: 0, sourceOutFrame: 48, frameRate: null });
+  });
+
+  it("shows a lower third's automatic text and names one that has none", () => {
+    const { input, label } = unfinished();
+    const graphic = buildPreviewPlanV2(input).graphics.find((item) => item.id === label.id)!;
+    expect(graphic).toMatchObject({ kind: "lower_third", status: "available", lines: [lowerThirdText.top.entries["2024|Switzerland"], lowerThirdText.bottom.entries["2024|Switzerland"]] });
+    expect((graphic as { lines: string[] }).lines.every(Boolean)).toBe(true);
+    label.lowerThird!.values.year = 1901;
+    expect(buildPreviewPlanV2(input).graphics.find((item) => item.id === label.id)).toMatchObject({ status: "missing", card: "Lower third: no text yet" });
+  });
+
+  it("carries the real words of a quote box, a table and a photo credit", () => {
+    const { id, input, rows } = unfinished();
+    const slot = rows.last.primaryVisualSequence!.slots[0] as ContentSlot;
+    slot.payload = { ...visual(id, 1), displayName: "Calm", showResearchStillCredit: true, researchStill: { title: "Calm", credit: " Photo: A. Keeper " } } as NarratedVisualPayloadV2;
+    const quote = { ...overlay(id, rows.last, 0, 1), quoteBox: { researchQuoteId: id(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4", italicSpan: null, templateRevision: digest("t"), backgroundPayloadId: id() } };
+    const table = { ...overlay(id, rows.last, 2, 3), table: { templateRevision: "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274" as const,
+      values: { title: "Tides", tableData: [["Day", "High"], ["Mon", "4.1"]] as [[string, string], [string, string]], layout: "auto" as const, highlightRows: [1], tableTextSize: 60, shrinkToFit: false, highlightWord: wordAnchor(rows.last, 3) } } };
+    // Overlapping graphics are kept too, although the build would ask for a change.
+    rows.last.overlayEvents.push(quote, table, overlay(id, rows.last, 1, 2, { ...visual(id, 1), displayName: "Over the photo" }));
+    const plan = buildPreviewPlanV2(input);
+    const last = plan.rows.at(-1)!;
+    expect(plan.graphics.find((item) => item.kind === "quote_box")).toMatchObject({ quote: "It rang twice.", speaker: "Ada", speakerTitle: "Keeper", citation: "Log, p. 4", startFrame: last.startFrame });
+    expect(plan.graphics.find((item) => item.kind === "table")).toMatchObject({ table: { title: "Tides" }, highlightFrame: last.words[3]!.startFrame });
+    // The credit leaves when another picture covers the photo.
+    expect(plan.graphics.filter((item) => item.kind === "photo_credit")).toEqual([expect.objectContaining({ text: "Photo: A. Keeper", startFrame: last.startFrame, endFrame: last.words[1]!.startFrame })]);
+  });
+
+  it("plays music across rows, past an empty one, and says when the file is missing", () => {
+    const { input, document, rows } = unfinished();
+    const span = document.rowAudioSpans![0]!;
+    const find = (more: Partial<PreviewPlanInputV2>) => { const plan = buildPreviewPlanV2({ ...input, ...more }); return { plan, cue: plan.sounds.find((sound) => sound.id === span.id)! }; };
+    const { plan, cue } = find({});
+    expect(cue).toMatchObject({ kind: "music", rowId: rows.unread.id, endRowId: rows.stale.id, startFrame: plan.rows[1]!.startFrame, endFrame: plan.rows[2]!.endFrame, status: "unchecked", timing: "estimated", sourceRange: null, gainDb: -12 });
+    const ready = { spanId: span.id, source: span.source, displayFilename: "tide.wav", status: "ready" as const, sampleRate: 48000 as const, channels: 1 as const, durationSamples: 96_000 };
+    expect(find({ musicBindings: [ready] }).cue).toMatchObject({ status: "available", startFrame: cue.startFrame, endFrame: cue.startFrame + 47, sourceRange: { startFrame: 0, endFrame: 47 } });
+    expect(find({ musicBindings: [{ spanId: span.id, source: span.source, displayFilename: "tide.wav", status: "missing" }] }).cue).toMatchObject({ status: "missing", card: "File missing: Music: tide.wav", endFrame: cue.endFrame });
+  });
+
+  it("times every row when nothing has been narrated, and keeps it estimated with a computer voice", () => {
+    const { input, rows } = unfinished();
+    const silent = buildPreviewPlanV2({ ...input, timing: [], wordsPerMinute: null });
+    expect(silent.pace).toEqual({ wordsPerMinute: 150, source: "default" });
+    expect(silent.rows.filter((row) => row.words.length).every((row) => row.timing === "estimated" && row.endFrame > row.startFrame)).toBe(true);
+    const voice = { blockId: rows.last.id, textHash: digest(rows.last.text), audioId: "voice-1", durationSamples: 66_150, sampleRate: 22_050 };
+    const spoken = buildPreviewPlanV2({ ...input, computerVoice: [voice] });
+    expect(spoken.rows.at(-1)).toMatchObject({ timing: "estimated", voice: "computer", endFrame: spoken.rows.at(-1)!.startFrame + 72 });
+    expect(spoken.sounds.find((sound) => sound.rowId === rows.last.id)).toMatchObject({ kind: "narration", voice: "computer", audioId: "voice-1" });
+    expect(buildPreviewPlanV2({ ...input, computerVoice: [{ ...voice, textHash: digest("older words") }] }).rows.at(-1)!.voice).toBe("silent");
+  });
+
+  it("keeps measured timing after a picture-only edit and places cues by position when only sentence timing exists", () => {
+    const { input, rows } = unfinished();
+    const first = buildPreviewPlanV2(input);
+    rows.measured.version = 9;
+    expect(buildPreviewPlanV2(input)).toEqual(first);
+    const sentence = { ...input.timing![0]!, precision: "sentence_only" as const };
+    const plan = buildPreviewPlanV2({ ...input, timing: [sentence] });
+    expect(plan.rows[0]).toMatchObject({ timing: "measured", wordTiming: "estimated", voice: "generated", endFrame: first.rows[0]!.endFrame });
+    expect(plan.pictures.find((picture) => picture.name === "Green lamp")!.timing).toBe("estimated");
+  });
+});
+
+describe("preview plan isolation", () => {
+  it("changes only the edited row and the start times after it", () => {
+    const document = harborLights();
+    const input = inputFor(document, buildInputs(document));
+    const before = buildPreviewPlanV2(input);
+    const edited = structuredClone(document);
+    const row = narrationRows(edited)[4]!;
+    row.text = `${row.text} Again.`;
+    row.tokens.push({ id: "00000000-0000-4000-8000-0000000fffff", value: "Again.", startOffset: row.text.length - 6, endOffset: row.text.length });
+    row.version += 1;
+    const after = buildPreviewPlanV2({ ...input, document: edited });
+    const at = after.rows.findIndex((item) => item.rowId === row.id);
+    expect(after.rows.filter((item) => item.timing === "estimated").map((item) => [item.rowId, item.narration])).toEqual([[row.id, "stale"]]);
+    const shift = after.rows[at]!.endFrame - before.rows[at]!.endFrame;
+    expect(shift).not.toBe(0);
+    const place = new Map(before.rows.map((item, index) => [item.rowId, index]));
+    const moved = <T extends { rowId: string; startFrame: number; endFrame: number }>(items: readonly T[], by: number): T[] => items.filter((item) => place.get(item.rowId) !== at)
+      .map((item) => { const d = place.get(item.rowId)! > at ? by : 0; return { ...item, startFrame: item.startFrame + d, endFrame: item.endFrame + d,
+        ...("words" in item ? { words: (item.words as { startFrame: number; endFrame: number }[]).map((word) => ({ ...word, startFrame: word.startFrame + d, endFrame: word.endFrame + d })) } : {}) }; });
+    const steady = <T extends { kind: string }>(items: readonly T[]): T[] => items.filter((item) => item.kind !== "music");
+    expect(moved(after.rows, 0)).toEqual(moved(before.rows, shift));
+    expect(moved(after.pictures, 0)).toEqual(moved(before.pictures, shift));
+    expect(moved(after.graphics, 0)).toEqual(moved(before.graphics, shift));
+    expect(moved(steady(after.sounds), 0)).toEqual(moved(steady(before.sounds), shift));
+  });
+
+  it("keeps what it can of a row whose anchors broke, and leaves its neighbours alone", () => {
+    const { input, rows, id } = unfinished();
+    const before = buildPreviewPlanV2(input);
+    const slots = rows.measured.primaryVisualSequence!.slots;
+    const back = slots[2] as Extract<(typeof slots)[number], { kind: "return" }>;
+    back.inpoint = null;
+    const later = slotAt(id, rows.measured, 9, placeholder(id, "lost picture"));
+    (later.boundaryBefore as { anchor: { tokenId: string } }).anchor.tokenId = id();
+    slots.push(later);
+    const after = buildPreviewPlanV2(input);
+    expect(after.rows[0]!.notices.join()).toContain("lost the word it returns on");
+    expect(after.unplaced).toContainEqual(expect.objectContaining({ id: later.id, name: "lost picture" }));
+    expect(after.pictures.find((picture) => picture.name === "Green lamp")).toMatchObject({ startFrame: before.pictures.find((picture) => picture.name === "Green lamp")!.startFrame, endFrame: after.rows[0]!.endFrame });
+    expect(after.rows.slice(1)).toEqual(before.rows.slice(1));
+    // Damage the validator would never save must still cost only its own row.
+    (rows.measured as { tokens: unknown }).tokens = null;
+    const damaged = buildPreviewPlanV2(input);
+    expect(damaged.pictures[0]).toMatchObject({ rowId: rows.measured.id, card: "This row could not be previewed" });
+    expect(damaged.rows.slice(1).map((row) => row.endFrame - row.startFrame)).toEqual(before.rows.slice(1).map((row) => row.endFrame - row.startFrame));
+  });
+
+  it("follows a complete clip whose media is not ready, using its own receipt", () => {
+    const id = freshIds();
+    const row = narration(id, "One two three four five six seven eight nine ten.", "a", visual(id, 0));
+    const [first] = row.primaryVisualSequence!.slots as [ContentSlot];
+    const payload = first.payload as NarratedVisualPayloadV2;
+    first.playoutPolicy = "complete_logged_clip";
+    payload.researchClip = { video: { title: "Ferry" }, loggedSelection: { exportStartMs: 0, exportEndMs: 2000 } } as unknown as NonNullable<NarratedVisualPayloadV2["researchClip"]>;
+    payload.frameBinding = { clipId: id(), clipVersion: 1, mediaReferenceId: id(), loggedStartFrame: 0, loggedEndFrame: 60 };
+    row.primaryVisualSequence!.slots.push({ ...slotAt(id, row, 1, { kind: "on_camera", presenterChoiceId: null }), boundaryBefore: { kind: "previous_media_end", controllingSlotId: first.id } });
+    const plan = buildPreviewPlanV2({ document: documentOf(id, [row]), frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: 3000 });
+    // 48 frames at the receipt's 30 a second is 1.6 s.
+    expect(plan.pictures[1]!.startFrame).toBe(Math.ceil(1.6 * 24000 / 1001));
+  });
+
+  it("plans every generated script completely", () => {
+    for (let seed = 1; seed <= 60; seed += 1) {
+      const document = generateV2(seed, 26);
+      const plan = buildPreviewPlanV2({ document, frameRate: RATE, wordsPerMinute: 60 + seed * 3, visualOnlyStillDurationMs: 3000 });
+      expectSound(plan, document);
+      expect(plan.rows.flatMap((row) => row.notices).filter((notice) => notice.includes("could not be planned"))).toEqual([]);
+    }
+  });
+});

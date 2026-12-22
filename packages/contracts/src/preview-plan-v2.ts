@@ -424,8 +424,11 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
   function addResolveCut(row: PreviewRowV2, cut: NonNullable<NarrationBlockV2["resolveCut"]>): void {
     for (const [index, clip] of cut.clips.entries()) {
       const startFrame = row.startFrame + clip.offset;
-      const entry = { id: `resolve:${row.rowId}:${index}`, rowId: row.rowId, timing: row.timing, startFrame, endFrame: startFrame + clip.durationFrames };
       const name = clip.name ?? "Clip from Resolve"; const card = `Only in Resolve: ${name}`;
+      // An estimated row can be shorter than the cut that was made for its older narration.
+      const endFrame = row.timing === "measured" ? startFrame + clip.durationFrames : Math.min(row.endFrame, startFrame + clip.durationFrames);
+      const entry = { id: `resolve:${row.rowId}:${index}`, rowId: row.rowId, timing: row.timing, startFrame, endFrame };
+      if (endFrame <= startFrame) { unplaced.push({ id: entry.id, rowId: row.rowId, name, reason: "The Resolve cut is longer than this row's estimated length." }); continue; }
       if (clip.trackKind === "audio") sounds.push({ ...entry, kind: "resolve_clip", mediaId: clip.mediaId, name, status: "unsupported", card });
       else pictures.push({ ...entry, layer: clip.trackIndex === 1 ? "main" : "overlay", payloadId: null, kind: "resolve_clip", name, status: "unsupported", card, source: null, mediaReferenceId: null });
     }
@@ -670,9 +673,9 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
   const scriptPoint = (point: Point): { frame: number; known: boolean } | null => {
     if (point.kind === "word" || point.kind === "audible_word_end") {
       const entry = byRow.get(point.anchor.blockId);
-      if (entry?.block.type !== "narration" || !isWordAnchorCurrentV2(point.anchor, entry.block)) return null;
-      const start = entry.starts.get(point.anchor.tokenId); const end = entry.exactEnds.get(point.anchor.tokenId);
-      return point.anchor.affinity === "before" ? start ? { frame: start.startFrame, known: start.timing === "measured" } : null : end ?? null;
+      const start = entry?.starts.get(point.anchor.tokenId); const end = entry?.exactEnds.get(point.anchor.tokenId);
+      if (!start || !end || entry?.block.type !== "narration" || !isWordAnchorCurrentV2(point.anchor, entry.block)) return null;
+      return point.anchor.affinity === "before" ? { frame: start.startFrame, known: start.timing === "measured" } : end;
     }
     if (point.kind === "event_edge") {
       const event = pictures.find((item) => item.id === point.eventId) ?? graphics.find((item) => item.id === point.eventId);
