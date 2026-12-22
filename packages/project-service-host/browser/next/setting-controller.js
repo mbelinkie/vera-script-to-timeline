@@ -162,7 +162,7 @@ export function createSettingController(kind, { projectId, headers, role, reques
     const value = reset ? null : data.draft;
     if (reset ? data.current.stored === null : kind.same(value, data.current.value)) {
       // Choosing the value already in effect drops a failed or conflicting change.
-      if (data.phase !== "ready") { pendingPatch = null; emit({ phase: "ready", intended: null, message: "" }); }
+      if (data.phase !== "ready") { pendingPatch = null; emit({ phase: "ready", intended: null, draft: structuredClone(data.current.value), message: "" }); }
       return;
     }
     await deliver(kind.patch(data.current.revision, value, mutationId()));

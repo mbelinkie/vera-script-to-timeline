@@ -20,14 +20,15 @@ function createPanel(doc, settings) {
   const h = builder(doc);
   const drafts = {};
   let wrap, gear, unsubscribe, held, project = {}, opener;
-  let scrim, dialog, body, nav, tip, title, release, shown, drawn, tipFor, stopTitle;
+  let scrim, dialog, body, nav, tip, title, role, last, moving, release, shown, drawn, tipFor, stopTitle;
   function drawTitle() {
     const text = "Project settings · " + (project.title ?? "");
     title.textContent = text; title.setAttribute("title", project.title ?? ""); dialog.setAttribute("aria-label", text);
+    role.textContent = "You: " + (roleNames[project.role] ?? "Read only");
   }
   function build() {
     const readOnly = !settings.writable;
-    title = h("span", "ps-dialog-title");
+    title = h("span", "ps-dialog-title"); role = h("span", "ps-role");
     const close = h("button", "ps-btn ps-close", { type: "button", "data-set-close": "1" }, "Close");
     close.addEventListener("click", () => settings.close());
     nav = h("nav", "ps-nav", { "aria-label": "Settings" }, sections.map(section => {
@@ -49,13 +50,15 @@ function createPanel(doc, settings) {
           "Decisions for this project. Only a Producer can change project settings." :
           "Decisions for this project. Only Producers change them and manage members.") +
           " Your own preferences and this computer are in Your settings, under your name.")),
-        h("span", "ps-role", null, "You: " + (roleNames[project.role] ?? "Read only")), close),
+        role, close),
       h("div", "ps-columns", null, nav, body));
     scrim = h("div", "ps-scrim", null, dialog);
     for (const type of ["click", "mousedown", "keydown", "beforeinput", "change"]) dialog.addEventListener(type, holdUnwired, true);
     dialog.addEventListener("mouseover", event => point(event.target));
     dialog.addEventListener("mouseleave", () => point(null));
-    dialog.addEventListener("focusin", event => point(event.target));
+    dialog.addEventListener("focusin", event => { last = event.target; point(event.target); });
+    // Removing a field that is being typed in makes the browser report a change. It is not one.
+    for (const type of ["change", "blur"]) dialog.addEventListener(type, event => { if (moving) event.stopImmediatePropagation(); }, true);
     dialog.addEventListener("focusout", () => point(null));
     dialog.addEventListener("scroll", () => { if (tipFor) placeTip(); }, true);
     stopTitle = settings.title?.subscribe(({ current }) => { if (current) project = { ...project, title: current.value }; drawTitle(); });
@@ -105,12 +108,16 @@ function createPanel(doc, settings) {
     body.scrollTop += row.getBoundingClientRect().top - body.getBoundingClientRect().top - 8;
     row.focus({ preventScroll: true });
   }
+  function removeScrim() {
+    moving = true;
+    try { scrim?.remove(); } finally { moving = false; }
+  }
   function draw(view) {
     gear.setAttribute("aria-expanded", String(view.open));
     if (!view.open) {
       if (!dialog) return;
-      release?.(); stopTitle?.(); scrim.remove();
-      release = stopTitle = dialog = shown = drawn = held = tipFor = undefined;
+      release?.(); stopTitle?.(); removeScrim();
+      release = stopTitle = dialog = shown = drawn = held = tipFor = last = undefined;
       const back = opener?.isConnected ? opener : gear;
       opener = undefined;
       back.focus();
@@ -135,11 +142,17 @@ function createPanel(doc, settings) {
     // A radio group is one stop: its checked button, or its first.
     const ends = stops.filter(node => node.type !== "radio" || node.checked ||
       !stops.some(other => other.type === "radio" && other.name === node.name && (other.checked || stops.indexOf(other) < stops.indexOf(node))));
-    const from = doc.activeElement, inside = dialog.contains(from) && from !== dialog;
-    if (event.shiftKey ? from === ends[0] || !inside : from === ends.at(-1) || !dialog.contains(from)) {
-      event.preventDefault(); (event.shiftKey ? ends.at(-1) : ends[0])?.focus();
-    }
+    // Focus may rest on a card, or have been lost with a removed control: go on from there.
+    const active = doc.activeElement;
+    const from = dialog.contains(active) ? active : dialog.contains(last) ? last : dialog;
+    const follows = node => Boolean(from.compareDocumentPosition(node) & 4), precedes = node => Boolean(from.compareDocumentPosition(node) & 2);
+    const next = event.shiftKey ? ends.findLast(precedes) : ends.find(follows);
+    if (next && from === active && ends.includes(from)) return; // The browser's own step stays inside.
+    event.preventDefault();
+    (next ?? (event.shiftKey ? ends.at(-1) : ends[0]))?.focus();
   }
+  // The panel stays in charge of the keyboard even when focus has fallen to the page.
+  const strayKeydown = event => { if (!wrap?.contains(event.target)) keydown(event); };
   function detach() {
     if (!wrap) return;
     // A detached node loses browser focus. Remember the exact control so the
@@ -148,7 +161,8 @@ function createPanel(doc, settings) {
     unsubscribe?.();
     gear.removeEventListener("click", toggle);
     wrap.removeEventListener("keydown", keydown);
-    scrim?.remove();
+    doc.removeEventListener("keydown", strayKeydown, true);
+    removeScrim();
     wrap = gear = unsubscribe = undefined;
   }
   return {
@@ -163,6 +177,8 @@ function createPanel(doc, settings) {
       gear.setAttribute("aria-controls", "highlight-appearance-dialog");
       gear.addEventListener("click", toggle);
       wrap.addEventListener("keydown", keydown);
+      doc.addEventListener("keydown", strayKeydown, true);
+      if (dialog) drawTitle();
       unsubscribe = settings.subscribe(draw);
       if (was && dialog) {
         body.scrollTop = was.top;

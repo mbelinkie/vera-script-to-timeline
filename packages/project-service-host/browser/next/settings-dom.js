@@ -38,6 +38,23 @@ export function unwired(node, readOnly = false) {
 
 export const show = (node, on, into) => { if (!on) node.remove(); else if (node.parentNode !== into) into.append(node); };
 
+/** Saving disables or removes the control in use; keep keyboard focus in the card. */
+export function keepFocus(row) {
+  const doc = row.ownerDocument;
+  let focused = null;
+  return {
+    before() { if (row.contains(doc.activeElement)) focused = doc.activeElement; },
+    after(busy) {
+      if (!focused || busy) return;
+      const now = doc.activeElement;
+      if (!now || now === doc.body || now.disabled || !now.offsetParent) {
+        (row.contains(focused) && !focused.disabled && focused.offsetParent ? focused : row).focus({ preventScroll: true });
+      }
+      focused = null;
+    },
+  };
+}
+
 /**
  * Connect one setting's controller to its card. draw(state, enabled) updates the card's own
  * controls. The result can also show why typed text cannot be saved.
@@ -67,7 +84,7 @@ export function mountSetting(row, controller, { key, label, isDefault, title, dr
   const conflict = h("div", "ps-conflict", { "data-ps-conflict": key, role: "alert" },
     h("span", "ps-conflict-title", null, h("span", "", null, "This changed while you had settings open")),
     h("span", "", null, conflictText), h("div", "ps-actions ps-wrap", null, reapply, keep));
-  let focused = null;
+  const focus = keepFocus(row);
   function invalid(message, input) {
     if (refusalText.textContent !== message) refusalText.textContent = message;
     show(refusal, !!message, row);
@@ -80,8 +97,7 @@ export function mountSetting(row, controller, { key, label, isDefault, title, dr
     }
   }
   const unsubscribe = controller.subscribe(s => {
-    // Saving disables or removes the control in use; keep keyboard focus in the card.
-    if (row.contains(doc.activeElement)) focused = doc.activeElement;
+    focus.before();
     row.setAttribute("data-phase", s.phase);
     const enabled = s.writable && ["ready", "failed", "conflict"].includes(s.phase);
     draw(s, enabled, displayedValue(s));
@@ -104,12 +120,7 @@ export function mountSetting(row, controller, { key, label, isDefault, title, dr
       keepText.textContent = "Keep " + label(s.current.value);
     }
     show(conflict, s.phase === "conflict", row);
-    if (focused && !["loading", "saving"].includes(s.phase)) {
-      if ([null, doc.body].includes(doc.activeElement) || doc.activeElement.disabled) {
-        (row.contains(focused) && !focused.disabled ? focused : row).focus({ preventScroll: true });
-      }
-      focused = null;
-    }
+    focus.after(["loading", "saving"].includes(s.phase));
   });
   return { invalid, release() { unsubscribe(); controller.close(); } };
 }
@@ -129,6 +140,8 @@ export function typedField(input, { parse, save, invalid }) {
   };
   input.addEventListener("input", () => { typed = input.value; invalid(""); });
   input.addEventListener("change", commit);
+  // After a resize moves the panel, the browser no longer reports the earlier edit as a change.
+  input.addEventListener("blur", commit);
   input.addEventListener("keydown", event => {
     if (event.key === "Enter") { event.preventDefault(); commit(); }
   });

@@ -106,11 +106,12 @@ export function createProjectSettings({ onTitle, onPace, script, ...options }) {
       if (roster?.projectId !== options.projectId || !Array.isArray(roster.members)) throw new Error("Invalid roster");
       return roster.members;
     },
-    /** The video format and voice builds use now. */
+    /** What builds use now, for cards that can only show it. */
     async inUse() {
-      const { projectId, effective } = await get("/settings");
+      const { projectId, settings: saved, effective } = await get("/settings");
       if (projectId !== options.projectId || !record(effective?.videoFormat) || !record(effective?.narratorVoice)) throw new Error("Invalid settings receipt");
-      return { videoFormat: effective.videoFormat, narratorVoice: effective.narratorVoice };
+      return { videoFormat: effective.videoFormat, narratorVoice: effective.narratorVoice,
+        presenterPhoto: !!saved?.presenterStill, quoteTemplate: !!saved?.quoteTemplateProjectRevisionId };
     },
     view: () => view,
     subscribe(listener) { listeners.add(listener); listener(view); return () => listeners.delete(listener); },

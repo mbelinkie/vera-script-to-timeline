@@ -1,4 +1,4 @@
-import { builder, button as makeButton, card, cardTitle, note, show } from "./settings-dom.js";
+import { builder, button as makeButton, card, cardTitle, keepFocus, note, show } from "./settings-dom.js";
 // The browser runs unbundled JS. Keep these input constraints in sync with
 // @vera/contracts/highlight-appearance (covered by the controller tests).
 export const appearanceLimits = Object.freeze({ dimPercent: 100, featherPageUnits: 40 });
@@ -170,7 +170,9 @@ export function mountAppearanceCard(parent, controller) {
   const row = card(h, "highlight", cardTitle(h, "Highlight appearance"),
     note(h, "Shared by YouTube highlights and article Spotlight."), rows, currentText, status, actions);
   parent.append(row);
+  const focus = keepFocus(row);
   const unsubscribe = controller.subscribe(s => {
+    focus.before();
     const ready = s.phase === "ready", enabled = ready && s.writable;
     for (const key of keys) {
       const input = inputs[key], value = s.draft?.[key];
@@ -195,6 +197,7 @@ export function mountAppearanceCard(parent, controller) {
       `Current: Dim ${s.current.value.dimPercent}%, Feather ${s.current.value.featherPageUnits} page units.` : "";
     show(currentText, !!currentText.textContent, row);
     status.textContent = s.message;
+    focus.after(["loading", "saving"].includes(s.phase));
   });
   void controller.open();
   return () => { unsubscribe(); controller.close(); row.remove(); };

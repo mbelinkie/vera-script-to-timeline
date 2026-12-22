@@ -68,7 +68,11 @@ function openSettings(options, loading) {
   projectSettings = createProjectSettings({ ...options,
     script: () => edits.state()?.document ?? project()?.head.document,
     onTitle: title => { const saved = project(); if (saved) saved.project.title = title; },
-    onPace: pace => { const saved = project(); if (saved) saved.runtimePace = paceInUse(pace); },
+    onPace: pace => {
+      const saved = project(), detail = paceInUse(pace);
+      if (saved) saved.runtimePace = detail;
+      frame.dispatchEvent(new CustomEvent("vera-narration-pace", { detail }));
+    },
   });
 }
 

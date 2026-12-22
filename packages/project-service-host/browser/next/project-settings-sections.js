@@ -45,9 +45,8 @@ function general({ h, add, settings, readOnly, drafts }) {
     if (!dirty()) actions.remove(); else if (!actions.parentNode) row.insertBefore(actions, row.children[2] ?? null);
   };
   const setting = mountSetting(row, settings.title, { key: "name", label: titleLabel,
-    draw(s, enabled, value) {
-      // A failed save shows the attempted name through the setting's own draft.
-      if (s.phase === "saving" || s.phase === "conflict") drafts.name = undefined;
+    draw(_s, enabled, value) {
+      // Newer typing outlives a retry of the earlier name.
       const text = drafts.name ?? value ?? "";
       if (input.value !== text) input.value = text;
       input.disabled = !enabled;
@@ -154,11 +153,19 @@ function script({ h, add, settings, readOnly }) {
     picture.style.backgroundImage = 'url("' + silhouettes[name] + '")';
     return h("div", "ps-crop", null, h("span", "ps-label", null, name), picture);
   };
+  let live = true;
+  const crops = h("div", "ps-crops", null, frame("Wide"), frame("Tight"));
+  const photo = note(h, "Until there’s a photo, On Camera cards and the built video show these silhouettes.");
+  crops.style.visibility = photo.style.visibility = "hidden";
+  settings.inUse().then(({ presenterPhoto }) => {
+    if (!live) return;
+    if (presenterPhoto) { crops.remove(); photo.textContent = "This project has a saved photo. It can’t be shown here yet."; }
+    crops.style.visibility = photo.style.visibility = "";
+  }).catch(() => { /* Unread: do not claim there is no photo. */ });
   add(card(h, "presenter", cardTitle(h, "Presenter image"),
     note(h, "One photo of the presenter, used for On Camera rows until real presenter footage exists."),
     when(h, "Updates On Camera cards when it’s saved. Appears in the video from the next build."),
-    h("div", "ps-crops", null, frame("Wide"), frame("Tight")),
-    note(h, "Until there’s a photo, On Camera cards and the built video show these silhouettes."),
+    crops, photo,
     !readOnly && unwired(button(h, "Upload image…", " ps-btn-gold ps-start"))));
 
   const inUse = h("div", "ps-in-use", { role: "status", "data-r34pace-inuse": "1" });
@@ -205,7 +212,7 @@ function script({ h, add, settings, readOnly }) {
     h("label", "ps-choice ps-wrap ps-muted", null, "Warn within", frames("12"), "frames of a cut"),
     h("label", "ps-choice ps-wrap ps-muted", null, h("input", "", { type: "checkbox", disabled: true }),
       "Slide the range automatically when it’s within", frames("3"), "frames")));
-  return () => { typed.release(); setting.release(); };
+  return () => { live = false; typed.release(); setting.release(); };
 }
 
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };
@@ -222,6 +229,7 @@ function video({ h, add, settings, readOnly, parent }) {
     h("span", "ps-about ps-bright", null, "The next build and later use these settings. Earlier builds keep the settings they were built with.")));
   const fps = select(h, Object.values(rates)), size = select(h, Object.values(resolutions)), sound = select(h, ["48 kHz"]);
   const voice = select(h, Object.values(voices), { "aria-label": "Narrator voice", class: "ps-select ps-voice" });
+  const quoteChoice = select(h, [""], { class: "ps-select ps-start" });
   for (const control of [fps, size, sound, voice]) { unwired(control, readOnly); control.selectedIndex = -1; }
   add(card(h, "fmt", cardHead(h, "Video format"),
     h("div", "ps-formats", null, field(h, "Frame rate", fps), field(h, "Resolution", size), field(h, "Audio sample rate", sound)),
@@ -229,11 +237,12 @@ function video({ h, add, settings, readOnly, parent }) {
   add(card(h, "voice", cardHead(h, "Narrator voice"),
     note(h, "A temporary voice reads the narration until the real voice-over is recorded. Choosing a voice costs nothing: narration is voiced when someone builds, Build shows the estimate first, and rows already voiced are reused while their text is unchanged."),
     h("div", "ps-actions ps-wrap", null, voice, unwired(button(h, "▶ Play sample")))));
-  settings.inUse().then(({ videoFormat, narratorVoice }) => {
+  settings.inUse().then(({ videoFormat, narratorVoice, quoteTemplate }) => {
     if (!live) return;
     fps.selectedIndex = Object.keys(rates).indexOf(videoFormat.frameRate);
     size.selectedIndex = Object.keys(resolutions).indexOf(videoFormat.resolution);
     sound.selectedIndex = videoFormat.audioSampleRateHz === 48000 ? 0 : -1;
+    quoteChoice.replaceChildren(h("option", "", null, quoteTemplate ? "Project template" : "EV24 Quote Box (default)"));
     voice.selectedIndex = Object.keys(voices).indexOf(narratorVoice.profileId);
   }).catch(() => { /* The choices stay blank; an unread value is never shown as the default. */ });
 
@@ -252,12 +261,12 @@ function video({ h, add, settings, readOnly, parent }) {
   const template = (title, choice, needs) => h("div", "ps-template", null,
     h("div", "ps-preview", { "aria-hidden": "true" }, h("span", "ps-preview-text", null, "preview")),
     h("div", "ps-template-choice", null, h("label", "ps-field", null, h("span", "ps-label", null, title),
-      unwired(select(h, [choice], { class: "ps-select ps-start" }), readOnly), note(h, needs))));
+      unwired(choice, readOnly), note(h, needs))));
   add(card(h, "tpl", cardHead(h, "Graphics templates"),
     note(h, "Read from DaVinci Resolve. To add a template, save it as a Fusion title template. Save in Resolve, then Check Resolve again. Each quote box or lower third in the script can still use its own."),
     resolveRow(h, readOnly),
-    template("Quote box", "EV24 Quote Box (default)", "Needs fields for quote, speaker name, speaker title and citation."),
-    template("Lower third", "EV24 Lower Third (default)", "Needs fields for name and title.")));
+    template("Quote box", quoteChoice, "Needs fields for quote, speaker name, speaker title and citation."),
+    template("Lower third", select(h, ["EV24 Lower Third (default)"], { class: "ps-select ps-start" }), "Needs fields for name and title.")));
   add(card(h, "tplfile", h("div", "ps-head", null, cardTitle(h, "Add a template from a file"), later(h)),
     note(h, "Will install a template file (.setting or .drfx) into Resolve, so it appears in the lists above."),
     button(h, "Add from file…", " ps-start", { disabled: true })));

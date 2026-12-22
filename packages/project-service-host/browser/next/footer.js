@@ -150,11 +150,12 @@ export function footerBindings(document, pace) {
   };
 }
 
-export function createFooter(document, viewport, savedProject) {
+export function createFooter(document, viewport, savedProject, settings = () => savedProject.projectSettings) {
   const footer = instantiate(document, viewport, footerBindings(savedProject.head.document, savedProject.runtimePace));
   footer.id = "next-footer";
-  const settings = savedProject.projectSettings, button = footer.querySelector("[data-r34rt]");
-  if (settings) button.addEventListener("click", () => settings.show("script", "pace"));
+  const button = footer.querySelector("[data-r34rt]");
+  // Read at the click: a role change replaces the settings.
+  if (settings()) button.addEventListener("click", () => settings()?.show("script", "pace"));
   else button.setAttribute("data-next-unwired", "");
   return footer;
 }

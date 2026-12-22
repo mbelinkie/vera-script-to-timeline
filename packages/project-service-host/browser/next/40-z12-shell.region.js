@@ -1,6 +1,5 @@
 import { createPageScroller } from "./page-scroller.js";
 import { createBodyRow } from "./body-row.js";
-import { paceInUse } from "./project-settings.js";
 import { createFooter, readRuntimePace, runtimeText } from "./footer.js";
 
 export default {
@@ -36,7 +35,8 @@ export default {
       const { row, splitter, panel } = createBodyRow(ctx.document, viewport);
       row.append(root, splitter, panel);
       const latest = ctx.edits?.state()?.document ?? ctx.savedProject.head.document;
-      const footer = createFooter(ctx.document, viewport, { ...ctx.savedProject, head: { document: latest } });
+      const footer = createFooter(ctx.document, viewport, { ...ctx.savedProject, head: { document: latest } },
+        () => ctx.savedProject?.projectSettings);
       if (mounted) {
         const scrollTop = mounted.root.scrollTop;
         // Moving a focused node blurs it. Put focus and the caret back at once, so a
@@ -90,11 +90,12 @@ export default {
     };
     if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(redrawRuntime));
     // A saved narration pace changes the estimate at once.
-    const pace = ctx.savedProject.projectSettings?.pace;
-    if (pace) ctx.defer(pace.subscribe(({ current }) => {
-      if (!current || !ctx.savedProject) return;
-      ctx.savedProject.runtimePace = paceInUse(current.value);
+    const paceSaved = event => {
+      if (!ctx.savedProject) return;
+      ctx.savedProject.runtimePace = event.detail;
       redrawRuntime();
-    }));
+    };
+    ctx.frame.addEventListener?.("vera-narration-pace", paceSaved);
+    ctx.defer(() => ctx.frame.removeEventListener?.("vera-narration-pace", paceSaved));
   },
 };

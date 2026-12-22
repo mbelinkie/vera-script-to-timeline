@@ -1,3 +1,4 @@
+import { keepFocus } from "./settings-dom.js";
 // Project-scoped countdown intake and per-key revision CAS. Never use a
 // client folder path as a host locator; the server owns the immutable asset.
 const uuid = v => typeof v === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(v);
@@ -318,7 +319,9 @@ export function mountCountdownRow(parent, controller) {
     }).catch(() => { if (!abort.signal.aborted) previewStatus.textContent = "Thumbnail unavailable."; });
   }
   image.addEventListener("error", () => { image.hidden = true; previewStatus.textContent = "Thumbnail unavailable."; });
+  const focus = keepFocus(row);
   function draw(s) {
+    focus.before();
     const value = s.current?.value, ready = ["ready", "refused"].includes(s.phase);
     const enabled = s.writable && ready && !!s.current;
     none.hidden = !s.current || !!value;
@@ -357,6 +360,7 @@ export function mountCountdownRow(parent, controller) {
     read.hidden = !["unavailable", "uncertain", "conflict"].includes(s.phase);
     retry.hidden = s.phase !== "uncertain" || !s.writable;
     recovery.hidden = read.hidden && retry.hidden;
+    focus.after(["loading", "checking", "saving"].includes(s.phase));
   }
   const unsubscribe = controller.subscribe(draw);
   if (["idle", "ready", "refused"].includes(controller.state().phase)) void controller.reload();

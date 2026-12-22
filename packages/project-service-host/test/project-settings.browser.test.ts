@@ -215,10 +215,16 @@ it("keeps keyboard focus inside, survives a resize, and gives focus back to what
     const wpm = card(page, "pace").locator("[data-r34pace-wpm]");
     await expect.poll(() => wpm.isEnabled()).toBe(true);
     await wpm.fill("15");
+    const untouched = await stored();
     await page.setViewportSize(sizes[1]!);
     await page.locator('#next-z10-header [data-df-variant="1024x768"]').first().waitFor();
     expect(await wpm.inputValue()).toBe("15");
     expect(await wpm.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+    // Moving the panel is not leaving the field: nothing was saved, and a later exit still counts.
+    expect(await stored()).toEqual(untouched);
+    await wpm.press("Tab");
+    expect(await card(page, "pace").getByRole("alert").innerText()).toContain("60 to 260");
+    await wpm.fill("16");
     // Escape leaves without saving a half-typed value.
     const before = await stored();
     await page.keyboard.press("Escape");
@@ -231,4 +237,71 @@ it("keeps keyboard focus inside, survives a resize, and gives focus back to what
     expect(await focused(page, "button[data-r34rt]")).toBe(true);
     expect(errors).toEqual([]);
   } finally { await context.close(); }
+}, 60_000);
+
+it("keeps the correction, the real choice and the keyboard through failed saves and lost focus", async () => {
+  const { context, page, errors } = await open("owner", sizes[0]!);
+  const down = (url: URL) => url.pathname.startsWith("/authoring/projects/" + h.projectId);
+  const fail = () => page.route(down, route => route.request().method() === "PATCH" ? route.fulfill({ status: 503, json: {} }) : route.continue());
+  try {
+    await page.locator("[data-gear]").click();
+    const name = card(page, "name").locator("input");
+    await expect.poll(() => name.isEnabled()).toBe(true);
+    await fail();
+    await name.fill("Bee"); await name.press("Enter");
+    await card(page, "name").locator("[data-ps-failed]").waitFor();
+    await name.fill("Bee fixed");
+    await page.unroute(down);
+    await card(page, "name").locator("[data-ps-retry]").click(); await saved(page, "name");
+    expect(await title()).toBe("Bee");
+    expect(await name.inputValue()).toBe("Bee fixed");
+    await card(page, "name").locator("[data-ps-name-save]").click();
+    await expect.poll(title).toBe("Bee fixed");
+
+    await section(page, "video");
+    const motion = card(page, "motion"), automatic = motion.getByRole("radio", { name: "Automatic zoom (default)" });
+    await expect.poll(() => automatic.isEnabled()).toBe(true);
+    await fail();
+    await motion.getByRole("radio", { name: "None" }).click();
+    await motion.locator("[data-ps-failed]").waitFor();
+    await automatic.click();
+    expect(await automatic.isChecked()).toBe(true);
+    await page.unroute(down);
+
+    const dim = card(page, "highlight").getByLabel("Dim (%)");
+    await dim.fill("44"); await dim.press("Enter");
+    await expect.poll(() => card(page, "highlight").getByRole("status").innerText()).toBe("Saved.");
+    expect(await dim.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+    await dim.evaluate(el => el.blur());
+    await page.keyboard.press("Escape");
+    expect(await page.locator(".ps-dialog").count()).toBe(0);
+    expect(errors).toEqual([]);
+  } finally { await context.close(); }
+}, 60_000);
+
+it("keeps a Viewer's Tab inside the panel and follows a live role change", async () => {
+  const { context, page, errors } = await open("viewer", sizes[0]!);
+  const actor = h.actors.viewer!.principalId;
+  const change = (role: string) => h.request(`/authoring/projects/${h.projectId}/members/${actor}`, "owner", {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role }) });
+  const chip = page.locator("[data-topline1] [data-chip]");
+  try {
+    await page.locator("[data-gear]").click();
+    await page.locator('[data-set-sub="images"]').click();
+    for (const key of ["Tab", "Tab", "Shift+Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      expect(await page.locator(".ps-dialog").evaluate(el => el.contains(el.ownerDocument.activeElement))).toBe(true);
+    }
+    expect((await change("editor")).ok).toBe(true);
+    await expect.poll(() => page.locator(".ps-role").innerText(), { timeout: 10_000 }).toBe("You: Editor");
+    await page.keyboard.press("Escape");
+    expect((await change("producer")).ok).toBe(true);
+    await expect.poll(() => chip.getAttribute("aria-label"), { timeout: 10_000 }).toBe("Your role: Producer");
+    await page.locator("button[data-r34rt]").click();
+    const wpm = card(page, "pace").locator("[data-r34pace-wpm]");
+    await expect.poll(() => wpm.isEnabled()).toBe(true);
+    await wpm.fill("133"); await wpm.press("Enter"); await saved(page, "pace");
+    expect(await page.locator("[data-r34rt-sub]").innerText()).toContain("133 wpm manual");
+    expect(errors).toEqual([]);
+  } finally { await change("viewer"); await context.close(); }
 }, 60_000);
