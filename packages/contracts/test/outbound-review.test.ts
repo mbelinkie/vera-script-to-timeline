@@ -112,3 +112,23 @@ it("O09 verifies C09, C05 and C01 without attempting C16", async () => {
   expect(result.outcomes.map(item => item.status)).toEqual(["verified", "verified", "verified", "blocked"]);
   expect(result.outcomes[3]!.receipt).toBeNull();
 });
+
+it("C15c blocks the old owner when its moved music source is offline", () => {
+  const input = { ...reviewInput("C15c"), offlineSourceIds: ["src-harbor-tide-bed"] };
+  const review = buildOutboundReview(input, context);
+  expect(review.cards).toMatchObject([{ rows: ["r8"], kinds: ["music"], disposition: "blocked", blockedReason: "Media for this change is offline." }]);
+  expect(review.counts).toEqual({ selected: 0, skipped: 0, blocked: 1 });
+  expect(review.plan).toBeNull();
+  expect(() => buildOutboundReview(input, context, [review.cards[0]!.id])).toThrow(/blocked/);
+});
+
+it("C15c honors a Resolve music slip before offline and leaves unchanged music alone", () => {
+  const input = reviewInput("C15c", ["r8"]);
+  const normal = buildOutboundReview(reviewInput("C15c"), context);
+  expect(normal.counts).toEqual({ selected: 1, skipped: 0, blocked: 0 });
+  expect(normal.plan).not.toBeNull();
+  const slipped = buildOutboundReview({ ...input, offlineSourceIds: ["src-harbor-tide-bed"] }, context);
+  expect(slipped.cards).toMatchObject([{ rows: ["r8"], disposition: "blocked", blockedReason: "Resolve changed this row too. Review Resolve changes first." }]);
+  expect(slipped.counts).toEqual({ selected: 0, skipped: 0, blocked: 1 });
+  expect(slipped.plan).toBeNull();
+});
