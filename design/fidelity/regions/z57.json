@@ -4,9 +4,9 @@
     {
       "kind": "region",
       "status": "locked",
-      "authority": "s03-r29",
+      "authority": "s03-r36-1934-row-menu",
       "reference": {
-        "design": "s03-r36",
+        "design": "s03-r36-1934-row-menu",
         "entry": "default"
       },
       "viewports": [

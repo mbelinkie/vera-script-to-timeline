@@ -473,13 +473,13 @@ function updateAccountAccess(access) {
     element("account-notice").hidden = true;
     element("account-access-ended").hidden = false;
     element("account-access-ended").querySelector("h1").focus();
-  } else if (access.unavailable || access.changed || accountRole === "viewer" && previous && previous !== "viewer") {
+  } else if (access.unavailable || access.changed || ["viewer", "researcher"].includes(accountRole) && previous && !["viewer", "researcher"].includes(previous)) {
     if (!accountHold) accountGeneration += 1;
     accountHold = true;
     clearTimeout(saveTimer); cancelScheduledRender();
     const notice = element("account-notice");
     element("account-notice-title").textContent = access.unavailable ? "Access could not be verified" :
-      accountRole === "viewer" ? "You’re now a Viewer" : "Your editing access changed";
+      ["viewer", "researcher"].includes(accountRole) ? `You’re now a ${accountRole === "viewer" ? "Viewer" : "Researcher"}` : "Your editing access changed";
     if (notice.hidden) { notice.hidden = false; notice.focus(); }
   }
   if (accountHold) {
@@ -960,6 +960,7 @@ const musicWarningLabels = {
   MUSIC_FILE_MISSING: "Music file missing",
   MUSIC_SPAN_INVALID: "Music cue can’t be placed",
   MUSIC_SETTINGS_UNSUPPORTED: "Music settings aren’t supported",
+  SPEECH_OVER_NARRATION: "Speech over narration",
   MORE_MUSIC_WARNINGS: "Additional warnings",
 };
 let musicWarningRequest = 0;
@@ -4736,6 +4737,10 @@ openForm.addEventListener("submit", (event) => {
   else homeStatus.textContent = "Enter a saved script link or project ID.";
 });
 
+// The page shows these buttons before this module runs. Until both handlers exist, a click would
+// submit the form natively, which the page's form-action policy blocks: nothing would happen.
+for (const form of [newForm, openForm]) form.querySelector("button[type=submit]").disabled = false;
+
 function setSaveStatus(message = "Saved") {
   // A failure belongs to its outstanding mutation, not the last UI event.
   // A conflict prevents either retry; otherwise document Retry takes priority.
@@ -5067,7 +5072,7 @@ comments = mountAuthoringComments({
   },
   getContext: () => {
     const member = accountPanel.accountMode() && !accountHold && !accountEnded &&
-      ["producer", "editor", "viewer"].includes(accountRole) && scriptDocument?.projectId === activeProjectId;
+      ["producer", "editor", "researcher", "viewer"].includes(accountRole) && scriptDocument?.projectId === activeProjectId;
     return {
       projectId: activeProjectId, actorId: accountAccess?.actorId,
       canComment: Boolean(member), canEdit: Boolean(member && canEditAccount()),
@@ -5113,8 +5118,8 @@ function historyCapabilities() {
   if (opening || authoring.hidden || !activeProjectId || project?.projectId !== activeProjectId ||
       scriptDocument?.projectId !== activeProjectId || accountHold || accountEnded) return [];
   const role = accountPanel.accountMode() ? accountRole : "producer";
-  if (!["producer", "editor", "viewer"].includes(role)) return [];
-  return ["view_history", ...(role !== "viewer" ? ["create_checkpoint",
+  if (!["producer", "editor", "researcher", "viewer"].includes(role)) return [];
+  return ["view_history", ...(!["viewer", "researcher"].includes(role) ? ["create_checkpoint",
     ...(accountPanel.accountMode() ? ["edit_document"] : [])] : []),
     ...(role === "producer" ? ["approve_checkpoint"] : [])];
 }

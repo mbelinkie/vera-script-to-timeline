@@ -116,6 +116,32 @@ omit explicit fades. Music records with a saved fade-out alone keep the
 original duration limit and rounding. New fade edits save both durations.
 A pictured Footage use has no fade fields.
 
+### Frozen default treatment (#646)
+
+The optional `rowAudioTreatment` compiler dependency carries the Producer's
+December 21 sound defaults. A build without it compiles exactly as before.
+
+- `defaultFadeMs` supplies the fade for each edge that saves none: music
+  1000 ms, ambience 500 ms, effects and dialogue 0. A saved fade always wins,
+  including 0 and the legacy `fadeInFrames` / `fadeOutFrames` value. A default
+  rounds up to whole frames, then shortens to half the cue, or to the room left
+  by a longer saved fade on the other edge. It never blocks a Build.
+- `speechOverNarration: "warn"` builds speech with no saved acknowledgment and
+  reports `SPEECH_OVER_NARRATION` once for each speech cue whose placed range
+  meets a placed narration clip, with a timeline marker when that frame has no
+  other marker. Neither sound is
+  muted. The warning also appears for acknowledged cues. Contradictory overlap
+  fields are still refused.
+
+Prep Media freezes this treatment for every script with placed sounds, at every
+frame rate (`music_input.freeze_row_audio_treatment`). Build uses what its
+prepared inputs carry, so building earlier inputs again changes nothing. An
+in-place Update and the offline compare use whatever the finished build froze,
+so new defaults never look like script edits.
+
+The package check recomputes both the fades and the exact set of warned cues.
+The levels and ducking rules from the same decision are not part of this input.
+
 ## Overlap and acknowledgment
 
 Provenance is read, never invented (`rowAudioOverlapProvenanceV2`), and only

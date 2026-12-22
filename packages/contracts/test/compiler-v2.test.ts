@@ -4467,6 +4467,29 @@ describe("pure v2 compiler", () => {
     }
   });
 
+  it("trims sound that starts up to one source frame before the picture (#1962)", () => {
+    const frozen = JSON.parse(readFileSync(new URL("../../../tests/data/authoring_v2/issue_173/compiler/selected-clip-ntsc.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
+    const compileWithLead = (numerator: number, denominator: number) => {
+      const { document, dependencies: deps } = structuredClone(frozen);
+      const map = deps.occurrenceResolutions[0]!.sourceFrameMap;
+      map.packageVideoPtsOrigin = { numerator, denominator };
+      map.sourceAudioStreamMappings[0]!.loggedTimeAtPackageOrigin = { numerator: -numerator, denominator };
+      deps.preparedMedia[0]!.timeMapping.sourceFrameMap = structuredClone(map);
+      return compileTimelineV2(document, deps);
+    };
+    // 1/25 s is one frame at this clip's 25 fps, and 1920 samples at 48 kHz.
+    const early = compileWithLead(1, 25);
+    expect(early.ok).toBe(true);
+    if (early.ok) {
+      const event = (kind: string) => early.manifest.events.find((item) => item.kind === kind)!;
+      expect(event("source_audio").audio?.sampleRange).toEqual({ startFrame: 1920, endFrame: 481920 });
+      expect(event("source_audio").recordRange).toEqual(event("primary_visual").recordRange);
+    }
+    const tooEarly = compileWithLead(1921, 48000);
+    expect(tooEarly.ok).toBe(false);
+    if (!tooEarly.ok) expect(JSON.stringify(tooEarly)).toContain("sound starts more than one source frame before the first picture");
+  });
+
   it("refuses a visual-only selected range that disagrees with its bound descriptor", () => {
     const block: VisualOnlyBlockV2 = {
       type: "visual_only", id: id(30), orderKey: "a0", version: 1,
@@ -5544,6 +5567,87 @@ describe("#1035 saved audio compatibility", () => {
     const long = compileTimelineV2(doc, deps);
     expect(audioEvents(long).some(event => event.trackRole === "effects")).toBe(false);
     expect(long.ok && long.report.diagnostics.some(item => item.message.includes("half the playable cue"))).toBe(true);
+  });
+
+  const treatment = { defaultFadeMs: { music: 1000, ambience: 500, effects: 0, dialogue: 0 }, speechOverNarration: "warn" as const };
+  const fades = (result: ReturnType<typeof compileTimelineV2>, role: string) => {
+    const music = audioEvents(result).find((event) => event.trackRole === role)?.music;
+    return music && [music.fadeInFrames, music.fadeOutFrames];
+  };
+
+  it("#646 fills unsaved fades from the frozen treatment and keeps the old ones without it", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    spans[0]!.settings = { gainDb: -12 };
+    const before = compileTimelineV2(doc, deps);
+    expect(["music", "ambience", "effects", "dialogue"].map((role) => fades(before, role))).toEqual([[6, 6], [6, 6], [1, 1], [2, 2]]);
+    const after = compileTimelineV2(doc, { ...deps, rowAudioTreatment: treatment });
+    expect(["music", "ambience", "effects", "dialogue"].map((role) => fades(after, role))).toEqual([[24, 24], [12, 12], [0, 0], [0, 0]]);
+    // Everything but fades, the speech warning and the input hash stays put.
+    const strip = (result: typeof after) => audioEvents(result).map((event) => ({ ...event, music: { ...event.music, fadeInFrames: 0, fadeOutFrames: 0 } }));
+    expect(strip(after)).toEqual(strip(before));
+  });
+
+  it("#646 keeps every saved fade and shortens only the default to fit", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    const build = (settings: RowAudioSpanIntentV2["settings"], frames = 48) => {
+      spans[0]!.settings = settings;
+      spans[0]!.timing = { sourceInFrame: 0, sourceOutFrame: frames, timelineIn: { kind: "frame", frame: 0 } };
+      const result = compileTimelineV2(doc, { ...deps, rowAudioTreatment: treatment });
+      expect(result.ok && result.report.status).toBe("ready");
+      return fades(result, "music");
+    };
+    expect(build({ fadeInMs: 0, fadeOutMs: 0 })).toEqual([0, 0]);
+    expect(build({ fadeInMs: 0 })).toEqual([0, 24]);
+    expect(build({ fadeOutMs: 500 })).toEqual([24, 12]);
+    expect(build({ fadeInFrames: 6 })).toEqual([6, 24]);
+    // An earlier Music record may save a fade-out as long as the whole cue.
+    expect(build({ fadeOutMs: 2000 })).toEqual([0, 48]);
+    expect(build({}, 15)).toEqual([7, 7]);
+    expect(build({}, 1)).toEqual([0, 0]);
+  });
+
+  it("#646 warns once about speech over narration instead of refusing it", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    const speech = spans[3]!;
+    speech.settings = { gainDb: -6 };
+    const refused = compileTimelineV2(doc, deps);
+    expect(fades(refused, "dialogue")).toBeUndefined();
+    expect(refused.ok && refused.report.status).toBe("blocked");
+    const treated = { ...deps, rowAudioTreatment: treatment };
+    const warnings = (result: ReturnType<typeof compileTimelineV2>) => {
+      if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+      expect(result.report.status).toBe("ready");
+      return result.report.diagnostics.filter((item) => item.code === "SPEECH_OVER_NARRATION");
+    };
+    const warned = compileTimelineV2(doc, treated);
+    expect(warnings(warned)).toMatchObject([{ severity: "warning", entity: { id: speech.id }, recoveryActionKinds: ["none"] }]);
+    expect(audioEvents(warned).find((event) => event.trackRole === "dialogue")?.music?.gainDb).toBe(-6);
+    if (!warned.ok) throw new Error("unreachable");
+    const start = audioEvents(warned).find((event) => event.trackRole === "dialogue")!.recordRange.startFrame;
+    expect(warned.manifest.events.find((event) => event.marker?.supportingItemId === speech.id)?.recordRange.startFrame).toBe(start);
+    // An earlier acknowledgment still builds, and the overlap is still reported.
+    speech.settings = { gainDb: -6, narrationOverlapAcknowledged: true };
+    expect(warnings(compileTimelineV2(doc, treated))).toHaveLength(1);
+    expect(warnings(compileTimelineV2(doc, deps))).toHaveLength(0);
+    speech.settings = { gainDb: -6, narrationOverlapAcknowledged: false };
+    const contradictory = compileTimelineV2(doc, treated);
+    expect(contradictory.ok && contradictory.report.status).toBe("blocked");
+  });
+
+  it("#646 lets a section marker win the frame where overlapping speech starts", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    const speech = spans[3]!;
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    speech.timing = { sourceInFrame: 0, timelineIn: word(row, 0, "before"), timelineOut: word(row, 3, "after") };
+    speech.settings = {};
+    doc.activeDraft.blocks.unshift({ type: "section", id: id(1190), title: "Act one", orderKey: "Zz", version: 1 });
+    const result = compileTimelineV2(doc, { ...deps, rowAudioTreatment: treatment });
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status, JSON.stringify(result.report.diagnostics)).toBe("ready");
+    const speechStart = audioEvents(result).find((event) => event.trackRole === "dialogue")!.recordRange.startFrame;
+    const markers = result.manifest.events.filter((event) => event.kind === "script_marker" && event.recordRange.startFrame === speechStart);
+    expect(markers.map((event) => event.marker?.supportingItemId)).toEqual([id(1190)]);
+    expect(result.report.diagnostics.filter((item) => item.code === "SPEECH_OVER_NARRATION")).toHaveLength(1);
   });
 
   it("keeps the range end pinned when a source runs short at the start", () => {
