@@ -159,3 +159,25 @@ test("Restore names the exact shared revision, and sends nothing once the script
     else assert.equal(body, undefined);
   }
 });
+
+test("a Restore whose request was lost lets go once the host says it was never saved", async () => {
+  const document = script(row("a", "one")), basis = { projectId, revision: 3, digest: sha("a"), document };
+  const saved = { project: { projectId }, head: basis, headerContext: { mode: "account", role: "producer" }, requestHeaders: account };
+  const checkpoint = { projectId, checkpointId: "22222222-2222-4333-8444-555555555555", documentId, name: "Before", sourceRevision: 1, sourceDigest: sha("c"),
+    createdBy: "someone", createdAt: "2026-12-01T00:00:00.000Z", approval: null };
+  let locked = false, answer = () => { throw new Error("lost"); };
+  const request = async (path, init) => init.method === "POST" ? answer() : Response.json({ ...checkpoint, document });
+  const session = createRestoreSession();
+  const submit = () => session.submit({ saved, state: () => ({ document, revision: 3, digest: sha("a"), save: "saved", writable: !locked, restoreLocked: locked }),
+    checkpoint, request, signal: new AbortController().signal, current: () => true, reload: assert.fail,
+    edits: { live: true, request, settledHead: async () => ({ revision: 3, digest: sha("a"), liveSequence: 8 }),
+      beginRestore: () => (locked = true), releaseRestore: () => { locked = false; }, completeRestore: () => true } });
+  await submit();
+  assert.deepEqual([locked, !!session.snapshot().pending], [true, true]);
+  answer = () => Response.json({ error: "idempotency_conflict" }, { status: 409 });
+  await submit();
+  assert.equal(locked, true);
+  answer = () => Response.json({ error: "version_conflict" }, { status: 409 });
+  await submit();
+  assert.deepEqual([locked, session.snapshot().pending], [false, null]);
+});

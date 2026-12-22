@@ -7,7 +7,7 @@ import type { PrincipalRef } from "@vera/contracts";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
-import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type TransitionEvidenceConfig,
+import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
@@ -168,7 +168,7 @@ export function createAccountAuthoringHandler(
   /** Only for the page's own headers: verified footage plays from the browser's memory. */
   playsMedia?: ResearchMediaConfig,
 ) {
-  const handlers = new Map<string, { authorization: string; handler: ReturnType<typeof createAuthoringHandler> }>();
+  const handlers = new Map<string, { authorization: string; catalog: AuthoringResearchCatalog | undefined; handler: ReturnType<typeof createAuthoringHandler> }>();
   const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined, playsMedia);
   const collaboration = mode.sessions && createBrowserCollaboration(origin, mode, auth);
   let collaborationBundle: Promise<string> | undefined;
@@ -299,11 +299,12 @@ export function createAccountAuthoringHandler(
         }
       }
       let cached = handlers.get(session.sessionId);
-      if (!cached || cached.authorization !== session.authorization) {
+      // Asked on every request, so Research given or taken away counts at once.
+      const own = authoringFor?.(principal);
+      if (!cached || cached.authorization !== session.authorization || cached.catalog !== own?.research?.catalog) {
         // Bound transient per-session editor state; an eviction only loses Undo/split proof.
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
-        const own = authoringFor?.(principal);
-        cached = { authorization: session.authorization,
+        cached = { authorization: session.authorization, catalog: own?.research?.catalog,
           handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
             own?.authorizeTimelineProject, own?.researchMedia, undefined, transitionEvidence, undefined, own?.youtubePresentation) };
         handlers.set(session.sessionId, cached);

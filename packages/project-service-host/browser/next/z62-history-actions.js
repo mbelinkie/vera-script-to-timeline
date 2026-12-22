@@ -225,8 +225,12 @@ export function createRestoreSession() {
         reload();
         return true;
       } catch (failure) {
-        if (!uncertain && (!sent || (!acknowledged && [400, 401, 403, 404, 409, 422].includes(failure?.status)))) {
+        // A shared script's host looks for this restore's own receipt before it compares
+        // revisions, so this answer proves that it was never saved.
+        const never = live && !acknowledged && failure?.code === "version_conflict";
+        if (never || !uncertain && (!sent || (!acknowledged && [400, 401, 403, 404, 409, 422].includes(failure?.status)))) {
           pending = sharedHead = null;
+          uncertain = false;
           edits.releaseRestore(attempt);
           error = "Restore rejected. Review the saved revision before trying again.";
         } else {

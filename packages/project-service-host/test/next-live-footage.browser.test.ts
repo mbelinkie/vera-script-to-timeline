@@ -37,6 +37,7 @@ const quote = { itemId: randomUUID(), sourceId: randomUUID(), itemVersion: 3, te
   createdAt: "2026-11-25T16:00:00.000Z", logger: randomUUID(), topics: ["Harbor"], credit: "Synthetic quote credit",
   sourceKind: "web_page" as const };
 
+let granted = true;
 async function footage(bound: boolean, work: (s: Studio) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "vera-live-footage-"));
   try {
@@ -51,7 +52,7 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>) {
       seed.document.activeDraft.blocks[1] = createResearchClipOccurrenceV2({ rowId, orderKey, payloadId: payloadId, candidate: researchCandidate() });
     }
     await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
-      undefined, { ...infrastructure, accountResearchCatalog: () => catalog }, seed.document), work);
+      undefined, { ...infrastructure, accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
@@ -145,6 +146,21 @@ it("attaches a quote to words while the other person types in another row", asyn
   });
 }, 120_000);
 
+it("stops a signed-in session's Research at once when the host takes it away", async () => {
+  await footage(true, async ({ h }) => {
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const { document, revision, digest } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const describe = async () => (await h.request("/authoring/research-media", "editor", { method: "POST",
+      headers: { "content-type": "application/json", "x-vera-write-session": lease }, body: JSON.stringify({ timelineProjectId: h.projectId,
+        expectedRevision: revision, expectedDigest: digest, expectedRowEditRevision: document.rowEditRevision ?? 0,
+        clipRowId: clipOf(document).id, action: "describe" }) })).status;
+    expect(await describe()).toBe(200);
+    granted = false;
+    try { expect(await describe()).toBe(404); } finally { granted = true; }
+    expect(await describe()).toBe(200);
+  });
+}, 60_000);
+
 it("refuses footage and quotes for a person the host gives no Research access", async () => {
   const h = await accountFixture();
   try {
@@ -159,4 +175,30 @@ it("refuses footage and quotes for a person the host gives no Research access", 
       placement: { kind: "row_gap", sectionId: null, afterRowId: null, beforeRowId: document.activeDraft.blocks[0]!.id } })).toBeGreaterThanOrEqual(400);
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toMatchObject({ revision, digest });
   } finally { await h.stop(); }
+}, 60_000);
+
+it("refuses a Researcher's and a Viewer's footage, quote and Sorting writes on the server, even with an Editor's write session", async () => {
+  await footage(true, async ({ h }) => {
+    await h.addResearcher();
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const { document, revision, digest } = before, clip = clipOf(document);
+    const basis = { timelineProjectId: h.projectId, expectedRevision: revision, expectedDigest: digest, expectedRowEditRevision: document.rowEditRevision ?? 0 };
+    const writes: [string, object][] = [
+      ["/research-media", { ...basis, clipRowId: clip.id, action: "bind" }],
+      ["/research-trim", { ...basis, command: { kind: "trim_research_clip", clipRowId: clip.id, edge: "reset" } }],
+      ["/youtube-presentation", { ...basis, clientMutationId: randomUUID(), command: { kind: "edit_youtube_presentation", rowId: clip.id,
+        payloadId: clip.payload.payloadId, expectedRowVersion: clip.version, expectedSequenceVersion: null, expectedSlotVersion: null,
+        edit: { kind: "set_enabled", enabled: true } } }],
+      ["/research-quote-insert", { timelineProjectId: h.projectId, document, researchProjectId: randomUUID(), quoteId: quote.itemId, quoteVersion: 3,
+        expectedDocumentRevision: 0, placement: { kind: "gap", destination: { sectionId: null, afterRowId: null, beforeRowId: clip.id } } }],
+      [`/projects/${h.projectId}/sorting-trial`, { expectedRevision: revision, expectedDigest: digest, operations: [], action: "preview" }],
+    ];
+    for (const who of ["researcher", "viewer"]) for (const [path, body] of writes) for (const session of [undefined, lease]) {
+      const response = await h.request("/authoring" + path, who, { method: "POST", body: JSON.stringify(body),
+        headers: { "content-type": "application/json", ...(session && { "x-vera-write-session": session }) } });
+      expect(response.status, who + " " + path).toBe(403);
+    }
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  });
 }, 60_000);

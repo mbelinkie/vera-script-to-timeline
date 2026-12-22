@@ -297,10 +297,10 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     },
     completeExtrasHistory(direction, action) {
       const [from, to] = direction === "undo" ? [extrasUndo, extrasRedo] : [extrasRedo, extrasUndo];
-      if (from.at(-1) === action) {
-        to.push(from.pop());
-        notify();
-      }
+      // Typing while the host answered clears Redo, but what the host did can still be undone.
+      if (from.at(-1) === action) from.pop();
+      to.push(action);
+      notify();
     },
     subscribe(listener) {
       subscribers.add(listener);

@@ -81,7 +81,8 @@ export interface QaHostInfrastructure {
   /**
    * #1979: a signed-in person's own Research catalog, read with that person's own
    * credential, for quotes, trim, binding and presentation. Never the host catalog.
-   * Absent, or undefined for a person, those routes refuse as they always have.
+   * Absent, or undefined for a person, those routes refuse as they always have. Asked
+   * on every request: return the same object for as long as the person's access is the same.
    */
   accountResearchCatalog?: (principal: PrincipalRef) => AuthoringResearchCatalog | undefined;
   /** Optional trusted capture/template selection port; no client-supplied pins. */

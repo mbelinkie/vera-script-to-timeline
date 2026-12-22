@@ -415,11 +415,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!failure && (dirty || pending)) await save();
     return !failure && !saving && !dirty && !pending;
   }
-  async function projectPresentation(card, signal, head = headNow()) {
+  async function projectPresentation(card, signal, head = headNow(), onRefused = () => {}) {
     const body = presentationReadBody(projectId, head, card);
     if (!body) return null;
     const response = await send("/authoring/research-media", "POST", body, signal, 125_000);
-    if (!response.ok) return null;
+    if (!response.ok) { onRefused(response.status); return null; }
     const projection = await response.json();
     return !signal?.aborted && !failure && !dirty && !pending && !saving && !trustedPending &&
       matchesPresentationProjection(live ? head : headNow(), card, projection) ? projection : null;
@@ -560,9 +560,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   /** Reverse one presentation step. The same entry then repeats it. */
   async function replayPresentation(entry) {
     if (live && !await takeSettledHead()) return refuse("Finish saving before changing presentation history.");
-    let projection;
-    try { projection = await projectPresentation(entry.presentation.card); } catch { /* no mutation */ }
-    if (!projection) return refuse("Presentation history is unavailable. Reopen this footage.");
+    let projection, gone = !presentationOwner(document, entry.presentation.card);
+    try {
+      projection = await projectPresentation(entry.presentation.card, undefined, undefined,
+        refused => { gone ||= [403, 404].includes(refused); });
+    } catch { /* no mutation */ }
+    // Footage that has left the script, or this person's reach, can never answer again.
+    if (!projection) return { ...refuse("Presentation history is unavailable. Reopen this footage."), incompatible: gone };
     const { card, expected, desired, pin, kind } = entry.presentation;
     if (!same(projection.saved, expected) || !same(presentationPin(projection), pin))
       return { ...refuse("The saved presentation changed. Reopen this footage."), incompatible: true };

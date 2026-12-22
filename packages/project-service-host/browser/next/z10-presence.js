@@ -152,6 +152,7 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess, o
             fresh.membershipVersion < access.membershipVersion) {
           denied = true;
           stop();
+          openPresence?.denied?.();
           return;
         }
         await refreshHeaderAccess(fresh, current, signal);

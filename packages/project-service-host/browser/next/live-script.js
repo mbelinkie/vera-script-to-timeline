@@ -264,6 +264,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     return { readPresence: () => own.readPresence(), subscribe: listener => own.subscribe(listener),
       setPresence: presence => own.setPresence(presence) };
   }
+  // Signed out, or no longer a member: nothing typed from here on could be saved.
+  openPresence.denied = () => { ended = true; writer?.refresh(); };
   // A changed membership ends the old client for good. What it never sent is kept to copy.
   async function renew(fresh) {
     const previous = binding, unsentEdits = previous.readState().hasUnsyncedChanges;
@@ -315,8 +317,11 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         "X-VERA-Write-Session": writeSession } });
     };
     const response = await attempt();
-    // The gateway checks the write session before anything runs, so an ended one may be renewed once.
+    // The gateway checks the write session before anything runs, so an ended one may be renewed
+    // once. Any other refusal keeps it: a new one could no longer undo this one's Stash edits.
     if (response.status !== 403) return response;
+    const refusal = await response.clone().json().catch(() => null);
+    if (refusal?.error !== "action_not_allowed") return response;
     lease = null;
     return attempt();
   }
