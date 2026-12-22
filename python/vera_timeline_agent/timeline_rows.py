@@ -14,7 +14,7 @@ from typing import Any
 
 from .review_target_rules import RESOLVE_FIRST, _runs, _stable_order
 from .three_way_compare import _document_rows
-from .timeline_mixed import MixedLayoutError
+from .timeline_mixed import MixedLayoutError, row_extents
 
 ROUTE_PLACE = "place"
 ROUTE_REMOVE = "remove"
@@ -146,9 +146,30 @@ def mixed_document(
     return {**before, "activeDraft": draft}
 
 
+def with_own_spans(
+    comparison: Mapping[str, Any], baseline_manifest: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Note where each row's own clips sat. A row's envelope in the comparison
+    also covers a music bed that starts in it, which lies over later rows."""
+    extents = row_extents(baseline_manifest)
+    return {
+        **comparison,
+        "rows": [
+            {**row, "ownSpan": extents.get(row["rowId"])} for row in comparison["rows"]
+        ],
+    }
+
+
+def own_span(row: Mapping[str, Any]) -> tuple[int, int]:
+    span = row.get("ownSpan")
+    if span is None:
+        return row["baselineStartFrame"], row["baselineEndFrame"]
+    return span[0], span[1]
+
+
 def _touched(row: Mapping[str, Any], observation: Mapping[str, Any]) -> bool:
     """True when the editor changed a clip of this row or laid one over it."""
-    first, last = row["baselineStartFrame"], row["baselineEndFrame"]
+    first, last = own_span(row)
     for observed in observation["rows"]:
         for item in observed["items"]:
             if item["status"] != ["added"]:
@@ -278,11 +299,7 @@ def misplaced_hand_moves(
             if start is None:
                 continue  # Only its length changed; it starts in its own row.
             own = shift.get(observed["rowId"], 0)
-            over = [
-                row
-                for row in rows
-                if row["baselineStartFrame"] <= start < row["baselineEndFrame"]
-            ]
+            over = [row for row in rows if own_span(row)[0] <= start < own_span(row)[1]]
             if any(row["shiftFrames"] != own for row in over):
                 problems.append(
                     f"a clip you moved to frame {start} sits over a row that "
@@ -297,8 +314,10 @@ __all__ = [
     "added_row_edits",
     "misplaced_hand_moves",
     "mixed_document",
+    "own_span",
     "removed_row_edits",
     "resolve_first",
     "row_changes",
     "slides",
+    "with_own_spans",
 ]

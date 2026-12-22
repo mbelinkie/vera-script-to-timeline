@@ -9,7 +9,7 @@ Resolve, on synthetic media.
 
 | # | Assumption | Used when |
 | --- | --- | --- |
-| 1 | `MoveItems` moves stills, placeholders and speed-changed clips like video clips, and keeps their settings | any later row slides |
+| 1 | `MoveItems` moves stills, placeholders, speed-changed clips and sound effect, ambience or speech clips like video clips, and keeps their settings | any later row slides |
 | 2 | `MoveItems` moves a clip trimmed, zoomed or replaced by hand as it stands | a finished later row slides |
 | 3 | `DeleteClips(items, False)` leaves every other clip where it is on a timeline that is not being conformed | a row is removed |
 | 4 | The timeline's end follows its last clip after a removal | the last row is removed |
@@ -45,7 +45,7 @@ applied. Delete the projects it names afterwards, by exact name.
 
 Still to do by hand on a throwaway build, because the script does not cover them:
 
-1. A later row holding a still and one holding a placeholder slides (1).
+1. Later rows holding a still, a placeholder and a sound effect slide (1).
 2. A new row holding a still (7).
 3. A row whose clip keeps its file and changes only its in point (8).
 4. Remove the last row, with and without a clip of your own after it (4).

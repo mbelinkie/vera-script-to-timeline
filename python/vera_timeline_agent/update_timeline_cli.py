@@ -48,6 +48,7 @@ from .timeline_rows import (
     misplaced_hand_moves,
     mixed_document,
     row_changes,
+    with_own_spans,
 )
 from .timeline_rows_native import RowPlacer
 from .timeline_update_baseline import discard_baseline, publish, write_baseline
@@ -203,15 +204,18 @@ def update_once(
             retime_rows: frozenset[str] = frozenset(),
             retime_editor_moves: Mapping[str, int] | None = None,
         ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-            comparison = compare_three_way_rows(
+            comparison = with_own_spans(
+                compare_three_way_rows(
+                    baseline.manifest,
+                    saved,
+                    baseline_document,
+                    manifest,
+                    document,
+                    observation,
+                    retime_rows=retime_rows,
+                    retime_editor_moves=retime_editor_moves,
+                ),
                 baseline.manifest,
-                saved,
-                baseline_document,
-                manifest,
-                document,
-                observation,
-                retime_rows=retime_rows,
-                retime_editor_moves=retime_editor_moves,
             )
             plans = planning.plan_rows(
                 baseline_manifest=baseline.manifest,

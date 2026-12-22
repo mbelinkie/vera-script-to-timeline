@@ -961,3 +961,43 @@ def test_a_record_written_before_rows_could_move_still_loads(
     path.write_text(json.dumps(record))
     old = timeline_baseline.load_baseline(case.output)
     assert old.view["events"] == new.view["events"] and old.saved == new.saved
+
+
+def test_a_clip_he_laid_under_a_bed_belongs_to_its_own_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bed starts in a and covers c, but a clip over c is not work on a."""
+    e = ("e", "e", 10)
+    case = Finished(
+        tmp_path,
+        monkeypatch,
+        _with_bed(_script("build-1", [A, B, C, D]), "a", "c"),
+        _with_bed(_script("build-2", [A, B, e, C, D]), "a", "c"),
+    )
+    his = _hand_clip(case, "his", 22, 4)
+    report = case.run("safe")
+    assert report["status"] == "updated" and not report["rowsRefused"]
+    assert his.start == 32 and case.item("bed").duration == 40
+
+
+@pytest.mark.parametrize("new", [[A, C, D], [A, ("b", "b", 14), C, D]])
+def test_ambience_across_a_cut_refuses_the_change_and_leaves_no_hole(
+    new: list[tuple[str, str, int]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def ambience(script: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
+        for event in _with_bed(script, "a", "c")[2]["events"]:
+            if event["id"] == "bed":
+                event["kind"] = event["v2Event"]["kind"] = "row_audio"
+        return script
+
+    changed = [*new[:-1], ("d", "d", 14)]
+    case = Finished(
+        tmp_path,
+        monkeypatch,
+        ambience(_script("build-1", [A, B, C, D])),
+        ambience(_script("build-2", changed)),
+    )
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["d"]
+    assert "ambience" in {r["rowId"]: r["reason"] for r in report["rowsRefused"]}["b"]
+    assert _names(case) == [("a", 0), ("b", 10), ("c", 20), ("d", 30)]

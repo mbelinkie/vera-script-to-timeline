@@ -23,6 +23,7 @@ from .timeline_rows import (
     ROUTE_REMOVE,
     RowChanges,
     added_row_edits,
+    own_span,
     removed_row_edits,
     resolve_first,
     row_changes,
@@ -481,7 +482,7 @@ def editor_moves(
     reported as a problem and nothing is guessed.
     """
     rows = sorted(
-        (row["baselineStartFrame"], row["baselineEndFrame"], row["shiftFrames"])
+        (*own_span(row), row["shiftFrames"])
         for row in comparison["rows"]
         if row["baselineStartFrame"] is not None
     )
@@ -490,9 +491,7 @@ def editor_moves(
         (row["currentEndFrame"] or 0 for row in comparison["rows"]), default=0
     )
     leaving = {
-        (row["baselineStartFrame"], row["baselineEndFrame"])
-        for row in comparison["rows"]
-        if row["scriptChange"] == "removed"
+        own_span(row) for row in comparison["rows"] if row["scriptChange"] == "removed"
     }
     moves: dict[str, int] = {}
     problems: list[str] = []

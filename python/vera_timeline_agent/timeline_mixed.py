@@ -19,7 +19,6 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
-SPANNING_KIND = "music"
 MARKER_KIND = "script_marker"
 Extents = Mapping[str, tuple[int, int]]
 
@@ -40,11 +39,16 @@ def _owned(event: Mapping[str, Any]) -> bool:
     return _row_of(event) is not None and event["kind"] != MARKER_KIND
 
 
+def _spans(event: Mapping[str, Any]) -> bool:
+    """Music, ambience, effects and speech are laid from one row to another."""
+    return isinstance(event.get("music"), Mapping)
+
+
 def row_extents(manifest: Mapping[str, Any]) -> dict[str, tuple[int, int]]:
-    """Where each row's own clips sit, leaving out spanning music and markers."""
+    """Where each row's own clips sit, leaving out spanning sound and markers."""
     result: dict[str, tuple[int, int]] = {}
     for event in manifest["events"]:
-        if not _owned(event) or event["kind"] == SPANNING_KIND:
+        if not _owned(event) or _spans(event):
             continue
         record = event["recordRange"]
         first, last = result.get(
@@ -227,7 +231,7 @@ def _retarget(
         "startFrame": start,
         "endFrame": end,
     }
-    if event["kind"] == SPANNING_KIND:
+    if _spans(event):
         if requested_end is not None:
             value["music"] = {**event["music"], "requestedEndFrame": requested_end}
         source = event.get("sourceRange")
@@ -250,7 +254,7 @@ def _place(
     if row not in starts or row not in origin:
         raise MixedLayoutError(f"row {row} has no place in the mixed timeline")
     record = event["recordRange"]
-    if event["kind"] != SPANNING_KIND:
+    if not _spans(event):
         shift = starts[row] - origin[row][0]
         return record["startFrame"] + shift, record["endFrame"] + shift, None
     music = event["music"]
@@ -266,6 +270,13 @@ def _place(
     start = record["startFrame"] + starts[first] - origin[first][0]
     requested = music["requestedEndFrame"] + ends[last] - origin[last][1]
     length = requested - start
+    if event["kind"] != "music" and (
+        length != music["requestedEndFrame"] - record["startFrame"]
+    ):
+        raise MixedLayoutError(
+            "a sound effect, ambience or speech clip runs across rows this "
+            "change moves apart. Changing its length in place is not done yet"
+        )
     if length <= 0:
         raise MixedLayoutError("a music span would have no length")
     ideal = music["requestedEndFrame"] - record["startFrame"]
@@ -411,13 +422,9 @@ def project_mixed(
             "so a change of length is applied with every changed row together"
         )
 
-    spans = {
-        event["eventId"]
-        for event in current_manifest["events"]
-        if event["kind"] == SPANNING_KIND
-    }
+    spans = {event["eventId"] for event in current_manifest["events"] if _spans(event)}
     if any(
-        event["kind"] == SPANNING_KIND
+        _spans(event)
         and _row_of(event) in chosen
         and _row_of(event) not in starts
         and event["eventId"] in spans
@@ -477,9 +484,7 @@ def project_mixed(
                 "startFrame": record["startFrame"],
                 "durationFrames": length,
             }
-            if original["kind"] == SPANNING_KIND and isinstance(
-                view_event.get("sourceRange"), Mapping
-            ):
+            if _spans(original) and isinstance(view_event.get("sourceRange"), Mapping):
                 value["sourceRange"] = {
                     **view_event["sourceRange"],
                     "durationFrames": length,
