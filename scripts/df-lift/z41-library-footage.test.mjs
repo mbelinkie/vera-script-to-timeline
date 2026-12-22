@@ -212,12 +212,13 @@ test("core reader and app expose only core options, not region imports or projec
     } else if (file === "read-project.d.ts") {
       assert.match(source, /type ReadOptions = \{ includeHeaderContext\?: boolean; includePictureHeaders\?: boolean \};/);
     }
-    // DF-50's page-level write controller and writer are not read projections.
+    // DF-50's page-level write controller (including the History blur hold)
+    // and writer are not read projections.
     // Permit only these two exact static imports in app.js, never in the reader.
     // Every other region import (including dynamic imports) remains prohibited.
     const readSource = file === "app.js" ? source
       .replace('import { createScriptWriter } from "./z50-script-writer.js";', "")
-      .replace('import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
+      .replace('import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
     // The DF-53 writer receives a read-only catalog callback; it neither owns
     // the region nor performs any catalog read or projection in app.js.
     const projectionSource = file === "app.js" ? source.replace(
@@ -491,7 +492,7 @@ test("Z41 resize assertion waits for the real asynchronous viewport transition, 
 test("refresh only usage counts from saved document, never expand authorized catalog", async () => {
   const { refreshLibraryUses } = await import("../../packages/project-service-host/browser/next/z41-library-data.js");
   const catalog = { status: "available", projectId: a, cards: footageCatalogCards(a, [clip], savedLibraryUses(doc)) };
-  const next = structuredClone(doc);
+  const next = globalThis.structuredClone(doc);
   next.activeDraft.blocks.push(row(pin(a), "new"), row(pin(b, d), "other"));
   const refreshed = refreshLibraryUses(catalog, next);
   assert.deepEqual(refreshed.cards, [{ ...catalog.cards[0], scriptCount: 3 }]);

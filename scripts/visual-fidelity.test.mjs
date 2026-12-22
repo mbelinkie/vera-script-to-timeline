@@ -326,7 +326,8 @@ test("approved #1108 revisions register every state and preserve legacy overview
 test("page-Y alignment is opt-in and requires paired selectors", async () => {
   const inputs = await loadFidelityInputs();
   const optedIn = inputs.regions.regions.filter((region) => region.alignPageY === true).map((region) => region.id).sort();
-  assert.deepEqual(optedIn, ["s03.dfz-z31-k1.default", "s03.dfz-z31-k2.default", "s03.dfz-z35-return.default"]);
+  assert.deepEqual(optedIn, ["s03.dfz-z31-k1.default", "s03.dfz-z31-k2.default",
+    "s03.dfz-z33-graphic.default", "s03.dfz-z33-graphic.role-viewer", "s03.dfz-z35-return.default"]);
   const invalid = JSON.parse(JSON.stringify(inputs.regions));
   invalid.regions.find((region) => region.id === optedIn[0]).app.selector = undefined;
   assert.throws(() => validateRegionMap(invalid, inputs.references, inputs.states), /alignPageY needs design and app selectors/);
