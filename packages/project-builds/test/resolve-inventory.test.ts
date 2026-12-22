@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 import { PGlite } from "@electric-sql/pglite";
 import {
@@ -270,6 +271,25 @@ describe("what Resolve on each paired computer offers (#1317)", () => {
     for (const body of bad) statuses.push((await send(agent, body)).status);
     expect(statuses).toEqual(bad.map(() => 400));
     expect(await only()).toMatchObject({ lastAttempt: null, items: [] });
+  });
+
+  it("accepts the exact message the Mac side produces from its example answers", async () => {
+    // tests/test_resolve_inventory.py asserts that the Python agent writes this file's contents.
+    const golden = JSON.parse(readFileSync(new URL(
+      "../../../tests/data/resolve_inventory/report.golden.json", import.meta.url), "utf8")) as unknown;
+    const agent = await pair();
+    await report(agent, golden);
+    const outcome = Object.fromEntries((await only()).items.map((entry) =>
+      [`${entry.kind}: ${entry.name}`, entry.reason?.code ?? "selectable"]));
+    expect(outcome).toEqual({
+      "builtin_transition: Cross Dissolve": "selectable", "builtin_transition: Edge Wipe": "not_tested",
+      "builtin_transition: Push": "not_accepted",
+      "fusion_transition: Cross Dissolve": "not_tested", "fusion_transition: Whip Pan": "wrong_placement",
+      "render_preset: H.264 Master": "selectable", "render_preset: ProRes 422 HQ": "not_mp4",
+      "render_preset: YouTube - 1080p": "may_upload",
+      "title_template: EV24 Lower Third": "selectable", "title_template: Harbor Name Strap": "no_field_map",
+      "title_template: Harbor Quote Card": "no_field_map", "title_template: Ready Quote": "quote_not_installed",
+    });
   });
 
   it("gives Build exactly the transitions this computer may use", async () => {
