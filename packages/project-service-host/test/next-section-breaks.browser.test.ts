@@ -97,6 +97,9 @@ it.each(sizes)("adds, renames and deletes a section break by mouse at $width", a
     await menu.getByRole("menuitem", { name: /^Add section/u }).click();
     await focused(field(page));
     await page.keyboard.type("  The   crossing ");
+    // The unnamed heading already has a named one's height, so the next row never covers the field.
+    const heights = await page.locator("[data-sechead]").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
+    expect(heights[1]).toBeCloseTo(heights[0]!, 0);
     await shot(page, "3-new-name", size);
     expect((await saved(h)).revision, "nothing is saved before it has a name").toBe(1);
     await page.keyboard.press("Enter");

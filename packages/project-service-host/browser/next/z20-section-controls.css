@@ -42,7 +42,9 @@
   text-wrap: pretty;
 }
 
-#z20-script [data-sechead]:has(> [data-secedit]) > h2 { visibility: hidden; min-height: 1.3em; }
+/* r36 counts the heading's padding inside this 1.3em, which lets the row below cover an unnamed
+   section's field. Measured without it, the heading already has the height its name will give it. */
+#z20-script [data-sechead]:has(> [data-secedit]) > h2 { visibility: hidden; box-sizing: content-box; min-height: 1.3em; }
 #z20-script [data-secedit] {
   position: absolute;
   left: 20px;
