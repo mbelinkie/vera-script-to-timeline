@@ -22,7 +22,7 @@ import { startSharedCatalogServer, type QaRunningServer } from "../src/serve.js"
 import { SharedAdmissionGate } from "../src/shared-admission-fence.js";
 import { browserCommands, projectWrites } from "./project-writes.js";
 import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from "./disposable-postgres.js";
-import { refusedWithoutChange } from "../../project-builds/test/all-rows.js";
+import { allRows, refusedWithoutChange } from "../../project-builds/test/all-rows.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 import { migrateShared, ownAuthoringSchema, provisionCatalog, seedPerson } from "./shared-postgres-fixture.js";
 
@@ -625,6 +625,43 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const read = await call("viewer", `/projects/${rolesId}/builds/${built.body.jobId as string}`);
     expect(await read.json()).toMatchObject({ buildClass: "release",
       source: { kind: "approved_checkpoint", checkpointId: checkpoint.checkpointId, digest: head.digest } });
+  });
+
+  it("retries a waiting build through the front door only for the roles that may start it", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, shared);
+    const owner = { principalKind: "user" as const, principalId: ids.owner };
+    const head = await documents.getDocument(rolesId, owner);
+    const checkpoint = await documents.createCheckpoint(rolesId, owner, { checkpointId: randomUUID(),
+      clientMutationId: randomUUID(), sourceRevision: head.revision, name: "Retried" });
+    await documents.approveCheckpoint(rolesId, owner, checkpoint.checkpointId, { clientMutationId: randomUUID() });
+    // This server has no accepted-source adapter, so a build naming a source waits.
+    const waiting = async (who: Person, extra: object) => {
+      const response = await call(who, `/projects/${rolesId}/builds`, "POST", { buildClass: "preview", mode: "free",
+        expectedRevision: head.revision, expectedDigest: head.digest, idempotencyKey: randomUUID(), render: false, delivery: false,
+        selectedSources: [{ sourceId: randomUUID(), revision: "v1", sha256: "sha256:" + "b".repeat(64) }], ...extra });
+      expect(response.status).toBe(202);
+      return (await response.json() as { jobId: string }).jobId;
+    };
+    const preview = await waiting("editor", {});
+    const release = await waiting("owner", { buildClass: "release", checkpointId: checkpoint.checkpointId });
+    const refused = async (who: Person, jobId: string, action: "resume" | "cancel", status: number, error: string) => {
+      const before = await allRows(admin);
+      const response = await call(who, `/projects/${rolesId}/builds/${jobId}/${action}`, "POST");
+      expect({ status: response.status, body: await response.json() as unknown }, `${who} ${action}`)
+        .toEqual({ status, body: { error } });
+      expect(await allRows(admin), `${who} ${action}`).toEqual(before);
+    };
+    for (const who of ["researcher", "viewer", "outsider"] as const) {
+      for (const jobId of [preview, release]) {
+        await refused(who, jobId, "resume", 403, "action_not_allowed");
+        await refused(who, jobId, "cancel", 403, "action_not_allowed");
+      }
+    }
+    await refused("editor", release, "resume", 403, "action_not_allowed");
+    // Reaching the service's own answer proves that the shared server admits the route.
+    await refused("editor", preview, "resume", 409, "source_unverified");
+    await refused("owner", release, "resume", 409, "source_unverified");
   });
 
   it("offers only current, enabled members as mentions", async () => {
