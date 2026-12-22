@@ -1468,6 +1468,14 @@ clips reported source `0,47` in Studio **21.2.0 build 6** and `0,48` in
 reported the exclusive end (`0,36`). Compare the frames used, not the raw
 end, when a project may be reopened in another version.
 
+**Audio that ends inside its last frame reads two frames short in 21.2.0.**
+Measured on 144 generated 48 kHz WAV clips at 23.976, 24, 25 and 30 fps. A
+47.25-frame file placed as 48 frames reported `0,46` in 21.2.0 and `0,48` in
+21.2.1, on the same saved timeline. At 24 fps an exact 452-frame file also
+read two short. Trimming the head keeps the short end; trimming the tail by
+even one frame makes it exact. 21.2.1 was exact on every clip. The source
+times agreed between versions.
+
 ### RK-47 — Take replacement kept the dissolve that delete and reappend removed
 
 **Measured on Studio 21.1.1 build 10, Local scripting.**

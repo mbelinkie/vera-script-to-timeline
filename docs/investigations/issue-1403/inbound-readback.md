@@ -53,6 +53,14 @@ Both edited timelines gave the same cards when reopened in Studio 21.2.1
 build 7. The two versions report the source end of an uncut clip differently
 (RK-46), which the review now treats as the same frames.
 
+Narration that ends inside a frame reads two frames short in 21.2.0. All 144
+measured clips (four frame rates, uncut and trimmed at either end) compare as
+unchanged across the two versions, and every trim reads as trimmed. This used
+generated tones and the comparison step alone, not a full build.
+
+The review does not read clip speed. A slowdown that uses one or two fewer
+source frames in the same length can look like the same frames.
+
 An added clip with unreadable timing has only a unit test: Resolve did not
 produce one. Edits by hand in the Resolve window were not tested.
 

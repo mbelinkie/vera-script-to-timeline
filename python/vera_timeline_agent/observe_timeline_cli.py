@@ -106,11 +106,14 @@ def _read_items(
 def _source_length(item: Mapping[str, Any]) -> int:
     """Source frames used, for either end that Resolve reports.
 
-    The end is the frame after the last one used, except that 21.2.0 gives the
-    last frame itself on a clip that reaches the end of its media.
+    The end is the frame after the last one used, except that 21.2.0 reads short
+    on a clip that reaches the end of its media: by one frame, or by two when
+    audio ends inside its last frame.
     """
     length: int = item["sourceEndFrame"] - item["sourceStartFrame"]
-    return length + 1 if length == item["durationFrames"] - 1 else length
+    duration: int = item["durationFrames"]
+    most = 2 if item["trackKind"] == "audio" else 1
+    return duration if 0 < duration - length <= most else length
 
 
 def _item_change(
