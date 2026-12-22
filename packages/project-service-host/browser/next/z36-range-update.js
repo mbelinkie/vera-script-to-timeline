@@ -25,7 +25,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   const live = el("div", { "data-z36-live": "", role: "status", "aria-live": "polite" });
   // Both are tied to one saved clip version, so an Undo or Redo hides or restores them.
   const notes = new Map(), media = new Map();
-  let mounted = null, listed = null, reading = null, readAt = -Infinity, dialog = null, opening = null, disposed = false;
+  let mounted = null, listed = null, reading = null, readAt = -Infinity, askedFor = "", dialog = null, opening = null, disposed = false;
 
   const path = suffix => "/authoring/projects/" + mounted.saved.project.projectId + "/research-choices" + suffix;
   const send = (suffix, { body, signal, timeout = 40_000 } = {}) => request(path(suffix), {
@@ -38,6 +38,9 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   const script = () => mounted.saved.head.document;
   const canChoose = () => ["editor", "producer"].includes(mounted?.saved.headerContext?.role) && !!mounted.edits?.writable;
   const announce = text => { live.textContent = ""; window.setTimeout(() => { live.textContent = text; }, 80); };
+
+  const signature = () => footageOccurrences(script()).filter(card => card.clipId)
+    .map(card => card.payloadId + "@" + card.clipVersion).join();
 
   /** Every listed use that has a card, with the saved version it was listed for. */
   function uses() {
@@ -109,6 +112,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   function read() {
     if (reading) return reading;
     readAt = now();
+    askedFor = signature();
     const project = mounted.saved.project.projectId;
     const mine = reading = (async () => {
       let next = listed;
@@ -128,7 +132,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   }
   const refresh = () => {
     if (mounted && document.visibilityState !== "hidden" && !dialog && now() - readAt >= recheckMs &&
-        footageOccurrences(script()).some(card => card.clipId)) void read();
+        signature()) void read();
   };
 
   function note(id, kind, text) {
@@ -371,10 +375,9 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
         document.addEventListener("visibilitychange", refresh);
       }
       paint();
-      const cards = footageOccurrences(script()).filter(card => card.clipId);
-      // A clip added, updated or undone since the last read has no answer yet.
-      const known = new Set(uses().filter(item => item.current).map(item => item.card.key));
-      if (first ? cards.length : cards.some(card => !known.has(card.key))) return read();
+      // Ask again only when a Research clip was added, removed or moved to another version.
+      const asked = signature();
+      if (first ? asked : asked && asked !== askedFor) return reading ? reading.then(() => { if (mounted) return read(); }) : read();
     },
     unmount(redrawing) {
       if (!mounted) return;
