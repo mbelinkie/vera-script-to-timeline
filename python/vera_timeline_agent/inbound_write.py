@@ -176,6 +176,18 @@ def _narration_length(manifest: Json, row: str) -> int:
     )
 
 
+def _recordings(manifest: Json, row: str) -> list[str | None]:
+    """The narration audio one row plays, by content.
+
+    Not by event or asset ID: each row revision gets new ones for the same audio.
+    """
+    return [
+        e["provenance"].get("deliveredSourceHash")
+        for e in _events_by_row(manifest).get(row, [])
+        if e["kind"] == "narration"
+    ]
+
+
 def _refuse_overlap(clips: list[Json]) -> None:
     """Two compatible changes can still put two clips in one place."""
     ends: dict[tuple[str, int], int] = {}
@@ -235,9 +247,10 @@ def _cut(
 ) -> Json:
     """Rebuild one row's cut from the build, Resolve's changes and the script's.
 
-    ``prior`` is the cut the row already had. Its narration bounds stay unless
-    Resolve changed the narration, because the build alone cannot tell an
-    accepted bound from the natural length.
+    ``prior`` is the cut the row already had, given only if the row still plays
+    the recording it was made for. Its narration bounds stay unless Resolve
+    changed the narration, because the build alone cannot tell an accepted
+    bound from the natural length.
     """
     clips: list[Json] = []
     cut: Json = {"clips": clips}
@@ -523,6 +536,7 @@ def reconcile_script(
         i["resolveItemId"]: i for r in case["observation"]["rows"] for i in r["items"]
     }
     kinds = _kinds(case["baselineManifest"])
+    current_words = {b["id"]: b.get("text") for b in document["activeDraft"]["blocks"]}
     changes = resolve_changes(case, history)
     starts = changes["starts"]
     structural = False
@@ -688,13 +702,18 @@ def reconcile_script(
                     for span in document["rowAudioSpans"]
                     if span["id"] not in replaced
                 ]
+            # Earlier bounds would cut words out of a new recording. A row put
+            # back to its old words plays the old recording again.
+            same_recording = _recordings(case["baselineManifest"], key) == _recordings(
+                case["currentManifest"], key
+            ) or block.get("text") != current_words.get(key)
             block["resolveCut"] = _cut(
                 saved[key],
                 changes["starts"][key],
                 seen,
                 history,
                 kinds,
-                prior=block.get("resolveCut"),
+                prior=block.get("resolveCut") if same_recording else None,
                 edits=edits.get(key),
             )
             cut = block["resolveCut"]
