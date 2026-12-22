@@ -119,6 +119,11 @@ and don't set a locked region back to `pending`. The old entry stays, because
 other regions still use it. A later improvement to the same part starts from the
 newest entry. Example: [the row menu](../../docs/prototypes/issue-1934/README.md).
 
+Research has its own version of these steps, written but not merged yet: branch
+`claude/1934-improved-look` of `vera-research-video-clips`, commit
+[`0cc77b87`](https://github.com/mbelinkie/vera-research-video-clips/blob/0cc77b87bf1a622a9654369648af03fc448beaec/design/fidelity/README.md#making-an-approved-improvement-the-locked-look).
+It has no reference entry or committed trial.
+
 ## Formats
 
 A state (`states.json`, DF-02): one named state of one locked design, and how to
