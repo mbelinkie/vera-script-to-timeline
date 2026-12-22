@@ -46,9 +46,10 @@
 /* Opening a clip or its menu belongs to the script page; a review never says "Not available yet". */
 #review-stage #z20-script [data-z31-unwired]::after { display: none; }
 
-.review-footer { flex: none; display: grid; grid-template-columns: minmax(160px, 1fr) auto auto auto; align-items: center; column-gap: 12px;
+.review-footer { flex: none; display: grid; grid-template-columns: auto minmax(160px, 1fr) auto auto auto; align-items: center; column-gap: 12px;
   min-height: 54px; padding: 8px 16px; background: #15181c; border-top: 1px solid #333a44; box-shadow: 0 -8px 18px rgb(0 0 0 / 35%); position: relative; z-index: 30; }
-.review-note { padding-left: 18px; font: 500 11.5px/1.3 Inter, sans-serif; color: #c3c8d0; }
+.review-place { position: relative; display: grid; gap: 3px; min-width: 0; padding: 0 6px; }
+.review-note { font: 500 11.5px/1.3 Inter, sans-serif; color: #c3c8d0; }
 .review-bulk { display: flex; gap: 4px; }
 .review-bulk-button { font: 600 12px/1 Inter, sans-serif; color: #e2dfd7; background: #1c2028; border: 1px solid #4a515b; border-radius: 5px;
   padding: 0 10px; min-height: 34px; cursor: pointer; white-space: nowrap; }

@@ -52,7 +52,7 @@ test("saved graphics preserve distinct occurrence, payload, revision, timing and
   const saved = deepFreeze(doc(row, wordless()));
   const cards = savedGraphics(saved);
   assert.deepEqual(cards.map(c => [c.id, c.payloadId, c.number, c.kind, c.title]), [
-    ["event-id", "payload-id", 2, "overlay", "Lower third"],
+    ["event-id", "payload-id", 2, "overlay", "Lower third · Saved name"],
     ["primary-graphic", "primary-payload", 3, "primary", "Primary graphic"],
     ["other-event", "payload-id", 4, "overlay", "Other placement"],
     ["unresolved-event", "unresolved-payload", 5, "overlay", "Graphic"],
@@ -83,7 +83,7 @@ test("r36 card labels: primary full-frame note, unattached without a range note,
   ]);
   const empty = narration();
   empty.text = "";
-  assert.ok(cardLabel(savedGraphics(doc(empty))[0]).startsWith("Graphic, Lower third. Transparent"));
+  assert.ok(cardLabel(savedGraphics(doc(empty))[0]).startsWith("Graphic, Lower third · Saved name. Transparent"));
 });
 
 test("rejects duplicate graphic occurrence and saved row IDs, missing payload and event identities", () => {
@@ -170,10 +170,10 @@ test("whole lifted default graphic card mounts in matching right cell; resize an
   assert.equal(card.getAttribute("data-z33-revision"), "pinned-revision");
   assert.equal(card.getAttribute("data-z33-template-revision"), "EV24-revision");
   assert.equal(card.getAttribute("data-df-lift"), "z33-graphic-default");
-  assert.equal(card.textContent, "2Graphic⋯Lower thirdLower third");
+  assert.equal(card.textContent, "2Graphic⋯Saved nameLower third · Saved name");
   assert.equal(card.querySelector("[data-vmore]").getAttribute("data-vmore"), "event-id");
   // r36's labels (cardAria, vmAria in S03 Integrated Authoring r36), from the saved row's words.
-  assert.equal(card.getAttribute("aria-label"), "“Saved narration”, visual 2, Graphic, Lower third. " +
+  assert.equal(card.getAttribute("aria-label"), "“Saved narration”, visual 2, Graphic, Lower third · Saved name. " +
     "Transparent Graphic layer. The base visual stays visible beneath this independently timed range; " +
     "it has no parent clip and creates no return. — activate for details.");
   const menu = card.querySelector("[data-vmore]");
@@ -238,8 +238,8 @@ test("viewer variant omits menu and follows only the real role", () => {
         assert.ok(!["button", "link", "menuitem"].includes(child.getAttribute("role")));
       }
     }
-    assert.equal(card.textContent, "2GraphicLower thirdLower third");
-    assert.ok(card.getAttribute("aria-label").startsWith("“Saved narration”, visual 2, Graphic, Lower third. Transparent"));
+    assert.equal(card.textContent, "2GraphicSaved nameLower third · Saved name");
+    assert.ok(card.getAttribute("aria-label").startsWith("“Saved narration”, visual 2, Graphic, Lower third · Saved name. Transparent"));
     for (const [key, value] of Object.entries({ card: "event-id", payload: "payload-id",
       kind: "overlay", graphic: "shared-graphic", revision: "pinned-revision", "template-revision": "EV24-revision" }))
       assert.equal(card.getAttribute("data-z33-" + key), value);
