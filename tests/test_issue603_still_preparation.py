@@ -909,6 +909,14 @@ def test_blurred_receipt_refuses_transparency_and_altered_evidence(
             damaged[field]["stillBackground"].update(change)
             with pytest.raises(V2PackageError, match="invalid blurred still receipt"):
                 check(damaged)
+    # A version of the wrong type is refused like any other unknown receipt.
+    damaged = json.loads(prepared.receipt_path.read_bytes())
+    for field in ("inputs", "stillEvidence"):
+        damaged[field]["stillInterpretation" if field == "inputs" else "version"] = [
+            "one_blurred_contain_png_frame_held_at_timeline_rate/v1"
+        ]
+    with pytest.raises(V2PackageError, match="legacy receipt has a still background"):
+        check(damaged)
     damaged = json.loads(prepared.receipt_path.read_bytes())
     damaged["commands"][0][-3] = "brightness 100%"
     with pytest.raises(V2PackageError, match="invalid blurred still recipe"):

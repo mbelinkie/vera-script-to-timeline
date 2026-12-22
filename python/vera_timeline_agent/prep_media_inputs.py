@@ -79,7 +79,7 @@ def _validate_still_background(background: PreparedStillBackgroundV1) -> None:
     blurred = mode == "blurred_copy"
     if (
         not isinstance(background, dict)
-        or mode not in {"solid", "blurred_copy"}
+        or mode not in ("solid", "blurred_copy")
         or set(background) - {"color"} != {"mode", "width", "height"}
         or ("color" in background) == blurred
         or (
@@ -861,7 +861,7 @@ def compiler_media_needs(script: Path, dependencies: Json, media_root: Path) -> 
 def frozen_still_background(dependencies: Json) -> Json | None:
     """The frozen background VERA bakes into whole images; black needs none."""
     frozen = dependencies.get("authoringDefaults", {}).get("imageBackground", {})
-    return frozen if frozen.get("mode") in {"solid", "blurred_copy"} else None
+    return frozen if frozen.get("mode") in ("solid", "blurred_copy") else None
 
 
 def planned_still_backgrounds(

@@ -892,7 +892,7 @@ def _check_still_background(
     expected = (
         setting
         if isinstance(setting, dict)
-        and setting.get("mode") in {"solid", "blurred_copy"}
+        and setting.get("mode") in ("solid", "blurred_copy")
         and isinstance(treatment, dict)
         and treatment.get("kind") == "still_frame"
         and treatment.get("framingPolicy") == "contain"
@@ -2488,7 +2488,7 @@ def _validate_still_preparation(
     background_label = {
         "one_solid_contain_png_frame_held_at_timeline_rate/v1": "solid",
         "one_blurred_contain_png_frame_held_at_timeline_rate/v1": "blurred",
-    }.get(cast(str, version))
+    }.get(version if isinstance(version, str) else "")
     if background_label is None and any(
         "stillBackground" in item for item in (inputs, binding, evidence)
     ):

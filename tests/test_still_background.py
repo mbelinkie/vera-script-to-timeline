@@ -326,3 +326,12 @@ def test_blurred_canvas_rejects_invalid_inputs(change: dict[str, object]) -> Non
     background = cast(PreparedBlurredCopyStillBackgroundV1, {**_blur(5, 3), **change})
     with pytest.raises(MediaPreparationError, match="invalid blurred canvas"):
         _blurred_contain(Image.new("RGB", (2, 3)), background)
+
+
+@pytest.mark.parametrize("mode", [["blurred_copy"], {}, None, "other"])
+def test_background_mode_of_the_wrong_type_is_refused(mode: object) -> None:
+    background = cast(
+        PreparedBlurredCopyStillBackgroundV1, {**_blur(5, 3), "mode": mode}
+    )
+    with pytest.raises(MediaPreparationError, match="invalid solid canvas"):
+        _blurred_contain(Image.new("RGB", (2, 3)), background)
