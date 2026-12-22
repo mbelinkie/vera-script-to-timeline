@@ -9,6 +9,8 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
+import { HISTORY_TABLES, historyWarnings, plainSize } from "../packages/project-service-host/src/history-size-limits.ts";
+
 const root = fileURLToPath(new URL("../", import.meta.url));
 const commonGit = spawnSync("git", ["rev-parse", "--git-common-dir"], {
   cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
@@ -245,6 +247,19 @@ function checkManifest(manifest) {
   }
 }
 
+/** The backup itself is already done; a failed size check must not make it look refused. */
+function reportHistorySize(db) {
+  try {
+    const historyBytes = Number(query(db, `SELECT sum(pg_total_relation_size('public.'||name)) FROM ` +
+      `unnest(ARRAY[${HISTORY_TABLES.map((name) => `'${name}'`).join(",")}]) AS name`));
+    refuse(!Number.isSafeInteger(historyBytes) || historyBytes <= 0);
+    process.stdout.write(`Saved history: ${plainSize(historyBytes)}\n`);
+    for (const warning of historyWarnings({ historyBytes })) {
+      process.stdout.write(`WARNING: ${warning} For the details, run: npm run history:size\n`);
+    }
+  } catch { process.stdout.write("The size of saved history could not be checked\n"); }
+}
+
 async function backup(env) {
   const sourceSha = checkoutPin(env);
   const db = parseDb(env.VERA_STT_QA_DATABASE_URL, false);
@@ -271,6 +286,7 @@ async function backup(env) {
   checkManifest(manifest);
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", { flag: "wx", mode: 0o600 });
   process.stdout.write("STT development-QA private backup complete\n");
+  reportHistorySize(db);
 }
 
 async function restore(env) {
