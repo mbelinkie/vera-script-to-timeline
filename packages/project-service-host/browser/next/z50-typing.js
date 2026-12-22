@@ -374,6 +374,14 @@ export function createEdits({ document, status, remount }) {
       const result = await owner.presentationHistory(card, projection, direction, owner.read().undoEpoch);
       return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
     },
+    /** #84: Keep or Use one changed Research range; only an accepted Use redraws. */
+    async rangeChoice(choice, view, focus) {
+      const owner = writer;
+      if (!owner?.read().writable) return { ok: false, failure: "unconfirmed" };
+      const result = await owner.rangeChoice(choice, view, focus);
+      if (result.ok && choice === "update" && owner === writer) await redraw();
+      return result;
+    },
     async bindFootage(basis, owner, focus) {
       const result = await writer.bindFootage(basis, owner, focus);
       if (result.ok) await redraw();

@@ -1,0 +1,391 @@
+import { footageOccurrences } from "./z31-footage-model.js";
+import { dismissOverlay } from "./z64-overlays.js";
+import { cardForUse, mediaFailed, mediaUnbuildable, messages, playedRange, playedText, rangeFailure, rangePair, rangeText,
+  savedRangeUse, shortfallText } from "./z36-range-model.js";
+
+const recheckMs = 5000;
+const flagLabel = "Update available for this clip. Research has a changed range.";
+const names = { saved: "Saved in this script", changed: "Changed in Research" };
+
+function element(document, tag, attributes = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) if (value !== undefined) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+}
+
+/**
+ * Flags, choices and messages for changed Research ranges. Only versions and
+ * states are kept between redraws; both ranges exist only while Compare is open.
+ */
+export function createRangeUpdate({ document, frame, request = (...args) => fetch(...args), now = () => Date.now(),
+  objectUrl = blob => URL.createObjectURL(blob), revokeUrl = url => URL.revokeObjectURL(url) }) {
+  const window = document.defaultView;
+  const el = (tag, attributes, ...children) => element(document, tag, attributes, ...children);
+  const live = el("div", { "data-z36-live": "", role: "status", "aria-live": "polite" });
+  // Both are tied to one saved clip version, so an Undo or Redo hides or restores them.
+  const notes = new Map(), media = new Map();
+  let mounted = null, listed = null, reading = null, readAt = -Infinity, dialog = null, opening = null, disposed = false;
+
+  const path = suffix => "/authoring/projects/" + mounted.saved.project.projectId + "/research-choices" + suffix;
+  const send = (suffix, { body, signal, timeout = 40_000 } = {}) => request(path(suffix), {
+    method: body ? "POST" : "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
+    headers: { ...mounted.saved.requestHeaders, ...(body ? { "Content-Type": "application/json" } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
+  });
+  // The script being drawn; a choice elsewhere can only follow a redraw.
+  const script = () => mounted.saved.head.document;
+  const canChoose = () => ["editor", "producer"].includes(mounted?.saved.headerContext?.role) && !!mounted.edits?.writable;
+  const announce = text => { live.textContent = ""; window.setTimeout(() => { live.textContent = text; }, 80); };
+
+  /** Every listed use that has a card, with the saved version it was listed for. */
+  function uses() {
+    if (!mounted || !listed) return [];
+    const cards = footageOccurrences(script());
+    return listed.flatMap(occurrence => {
+      const card = cardForUse(cards, occurrence, script());
+      const use = card && savedRangeUse(script(), occurrence.occurrenceId);
+      return use ? [{ id: occurrence.occurrenceId, card, use, current: use.pin.clipVersion === occurrence.pinnedVersion,
+        changed: occurrence.state === "update_available" }] : [];
+    });
+  }
+  const nodeFor = card => [...mounted.root.querySelectorAll("[data-z31-footage]")]
+    .find(node => node.getAttribute("data-z31-footage") === card.key);
+  const cardSelector = card => `[data-z31-placement=${JSON.stringify(card.placementId)}][data-z31-payload=${JSON.stringify(card.payloadId)}]`;
+
+  function paint() {
+    if (!mounted) return;
+    const focused = document.activeElement?.closest?.("[data-z36-card]");
+    const held = focused && { id: focused.getAttribute("data-z36-card"), control: document.activeElement.getAttribute("data-z36-control") };
+    for (const node of mounted.root.querySelectorAll("[data-z36-card]")) node.remove();
+    for (const { id, card, use, current, changed } of uses()) {
+      const version = use.pin.clipVersion;
+      const flagged = current && changed;
+      const note = notes.get(id)?.version === version ? notes.get(id) : null;
+      const prepared = media.get(id)?.version === version ? media.get(id) : null;
+      const node = nodeFor(card);
+      if (!node || !flagged && !note && !prepared?.message) continue;
+      const played = playedText(use);
+      const block = el("div", { "data-z36-card": id },
+        el("span", { "data-z36-plays": "" }, played.plays), el("span", { "data-z36-note": "" }, played.note));
+      if (flagged) {
+        const flag = el("button", { type: "button", "data-z36-control": "flag", "aria-haspopup": "dialog", "aria-label": flagLabel },
+          el("span", { "aria-hidden": "true" }, "↻"), "Update available");
+        flag.addEventListener("click", () => void open(id, card));
+        block.append(flag);
+      }
+      if (note?.kind === "ok") block.append(el("span", { "data-z36-message": "ok" },
+        el("span", { "aria-hidden": "true" }, "✓"), el("span", {}, note.text)));
+      if (prepared?.message) {
+        const failure = el("div", { "data-z36-media": prepared.retry ? "failed" : "unbuildable" },
+          el("span", {}, el("span", { "aria-hidden": "true" }, "⚠"), el("span", {}, prepared.message)));
+        if (prepared.retry && canChoose()) {
+          const retry = el("button", { type: "button", "data-z36-control": "retry" }, "Try again");
+          retry.addEventListener("click", () => { notes.delete(id); void prepare(id); focusCard(id); });
+          failure.append(retry);
+        }
+        block.append(failure);
+      }
+      if (note?.kind === "deny") block.append(el("span", { "data-z36-message": "deny" },
+        el("span", { "aria-hidden": "true" }, "⚠"), el("span", {}, note.text)));
+      // The card itself opens, drags and takes keys; none of that starts here.
+      for (const type of ["click", "dblclick", "pointerdown", "mousedown", "keydown"]) {
+        block.addEventListener(type, event => event.stopPropagation());
+      }
+      node.append(block);
+      if (held?.id === id && held.control) (block.querySelector(`[data-z36-control="${held.control}"]`) ?? node).focus({ preventScroll: true });
+    }
+  }
+  function focusCard(id) {
+    const found = uses().find(item => item.id === id);
+    const node = found && nodeFor(found.card);
+    (node?.querySelector('[data-z36-control="flag"]') ?? node)?.focus({ preventScroll: true });
+  }
+
+  /** Ask for every use at once; a refusal clears what an earlier read said. */
+  function read() {
+    if (reading) return reading;
+    readAt = now();
+    const project = mounted.saved.project.projectId;
+    const mine = reading = (async () => {
+      let next = listed;
+      try {
+        const response = await send("");
+        const reply = response.ok ? await response.json() : null;
+        if (reply?.available && Array.isArray(reply.occurrences)) next = reply.occurrences;
+        else if (response.status === 403) next = null;
+        // Anything else is unknown: keep the last known flags, claim nothing new.
+      } catch { /* unknown */ }
+      if (reading === mine) reading = null;
+      if (disposed || mounted?.saved.project.projectId !== project) return;
+      listed = next;
+      paint();
+    })();
+    return mine;
+  }
+  const refresh = () => {
+    if (mounted && document.visibilityState !== "hidden" && !dialog && now() - readAt >= recheckMs &&
+        footageOccurrences(script()).some(card => card.clipId)) void read();
+  };
+
+  function note(id, kind, text) {
+    const use = savedRangeUse(script(), id);
+    if (use) notes.set(id, { kind, text, version: use.pin.clipVersion });
+    announce(text);
+  }
+  function finish(id, kind, text) {
+    close(false);
+    note(id, kind, text);
+    paint();
+    focusCard(id);
+  }
+  /** Access is gone: nothing fetched stays on the page, including other flags. */
+  function lose(id, text) {
+    listed = listed?.filter(item => item.occurrenceId === id).map(item => ({ ...item, state: "unknown" })) ?? null;
+    finish(id, "deny", text);
+  }
+
+  async function open(id, card) {
+    if (dialog || opening) return;
+    dismissOverlay(document);
+    notes.delete(id);
+    const mine = opening = new AbortController();
+    const flag = nodeFor(card)?.querySelector('[data-z36-control="flag"]');
+    flag?.setAttribute("aria-busy", "true");
+    let failure = "unconfirmed", view = null;
+    try {
+      await mounted.edits?.settled?.();
+      const response = await send("/" + id, { signal: mine.signal });
+      const body = await response.json();
+      if (!response.ok) failure = rangeFailure(response.status, body);
+      else if (body.kind === "update_available") view = body;
+      else failure = "current";
+    } catch { /* unconfirmed */ }
+    if (opening !== mine) return;
+    opening = null;
+    if (disposed || !mounted) return;
+    const use = savedRangeUse(script(), id);
+    if (failure === "denied") { lose(id, messages.unconfirmed); return; }
+    if (failure === "current" && !view) { await read(); focusCard(id); return; }
+    if (!view || use?.pin.clipVersion !== view.saved.clipVersion) {
+      finish(id, "deny", view || failure === "stale" ? messages.stale : messages.unconfirmed);
+      return;
+    }
+    paint();
+    dialog = createDialog(id, card, use, view);
+    frame.append(dialog.node);
+    dialog.title.focus({ preventScroll: true });
+  }
+  function close(restore = true) {
+    const old = dialog;
+    if (!old) return;
+    dialog = null;
+    old.dispose();
+    old.node.remove();
+    if (restore) focusCard(old.id);
+  }
+
+  async function choose(choice, id, card, view) {
+    const owner = dialog;
+    if (!owner || owner.busy) return;
+    owner.setBusy(true);
+    const result = await mounted.edits.rangeChoice(choice, view, { selector: cardSelector(card) });
+    if (disposed || !mounted || dialog !== owner) {
+      if (mounted && result.ok && choice === "update") void prepare(id);
+      return;
+    }
+    if (result.ok && choice === "keep") return finish(id, "ok", messages.kept);
+    if (result.ok) {
+      // This use now has the reviewed version; a fresh read confirms the rest.
+      listed = listed?.map(item => item.occurrenceId === id
+        ? { ...item, pinnedVersion: view.changed.clipVersion, state: "current" } : item) ?? null;
+      finish(id, "ok", messages.updated);
+      return prepare(id);
+    }
+    if (result.failure === "denied" && choice === "update") return lose(id, messages.denied);
+    finish(id, "deny", messages[result.failure === "denied" ? "unconfirmed" : result.failure] ?? messages.unconfirmed);
+    if (result.failure === "stale") void read();
+  }
+
+  /** Ordinary preparation, in the background. It never writes the script. */
+  async function prepare(id) {
+    const use = savedRangeUse(script(), id);
+    if (!use) return;
+    const version = use.pin.clipVersion, played = playedRange(use), range = rangeText(played);
+    const mine = { version };
+    media.set(id, mine);
+    paint();
+    let next = { version, message: mediaFailed(range), retry: true };
+    try {
+      const response = await send("/" + id + "/prepare", { body: { clipVersion: version }, timeout: 150_000 });
+      const body = await response.json();
+      if (response.ok) next = body.buildable === false ? { version, message: mediaUnbuildable(range), retry: false } : { version };
+    } catch { /* failed */ }
+    if (disposed || media.get(id) !== mine) return;
+    media.set(id, next);
+    paint();
+    if (next.message && savedRangeUse(mounted ? script() : null, id)?.pin.clipVersion === version) announce(next.message);
+  }
+
+  function createDialog(id, card, use, view) {
+    const played = playedRange(use), text = rangePair(played, view.changed);
+    const ranges = { saved: played, changed: view.changed };
+    const choices = canChoose();
+    const panels = {}, buttons = {};
+    let player = null, url = null, loading = null, tick = 0, busy = false, side = null;
+    const title = el("h2", { id: "z36-title", tabindex: "-1" }, "Which range should this clip use?");
+    const shut = el("button", { type: "button", "data-z36-close": "", "aria-label": "Close without changes" }, "✕");
+    shut.addEventListener("click", () => close());
+    const body = el("div", { "data-z36-body": "" });
+    for (const key of ["saved", "changed"]) {
+      const heading = "z36-" + key;
+      const preview = el("button", { type: "button", "data-z36-preview": key, "aria-pressed": "false",
+        "aria-label": "Preview " + names[key].toLowerCase() + " range, " + text[key] },
+      el("span", { "aria-hidden": "true" }, "▶"), "Preview");
+      preview.addEventListener("click", () => void start(key));
+      const row = el("div", {}, preview);
+      if (choices) {
+        const choice = key === "saved" ? "keep" : "update";
+        const button = el("button", { type: "button", "data-z36-choice": choice }, key === "saved" ? "Keep this range" : "Use this range");
+        button.addEventListener("click", () => void choose(choice, id, card, view));
+        row.append(button);
+      }
+      const short = key === "changed" ? shortfallText(card, view.changed) : "";
+      buttons[key] = preview;
+      panels[key] = el("div", { "data-z36-panel": key, role: "group", "aria-labelledby": heading },
+        el("span", { id: heading }, names[key]), el("span", { "data-z36-range": "" }, text[key]),
+        ...(short ? [el("span", { "data-z36-short": "" }, short)] : []), row);
+      body.append(panels[key]);
+    }
+    const node = el("div", { "data-z36-overlay": "" },
+      el("div", { "data-z36-dialog": "", role: "dialog", "aria-modal": "true", "aria-labelledby": "z36-title", "aria-describedby": "z36-clip" },
+        el("div", { "data-z36-head": "" }, el("div", {}, title, el("span", { id: "z36-clip" }, view.saved.title + " · Research")), shut), body));
+
+    const label = el("span", { "data-z36-label": "" }), time = el("span", { "data-z36-clock": "" });
+    const video = el("video", { playsinline: "", preload: "auto" });
+    const toggle = el("button", { type: "button", "data-z36-toggle": "" });
+    const bar = el("span");
+    toggle.addEventListener("click", () => {
+      if (!video.src) { if (!loading) void start(side); return; }
+      if (video.paused) play(); else video.pause();
+    });
+    for (const type of ["play", "pause", "ended", "timeupdate"]) video.addEventListener(type, () => draw());
+    // What the player says: nothing yet, loading, playing, paused, finished or unavailable.
+    const state = () => loading ? "Loading" : !video.src ? "Preview unavailable" : video.ended ? "Finished" : video.paused ? "Paused" : "Playing";
+    function draw() {
+      if (!side || !player) return;
+      const status = state(), range = ranges[side], length = range.endMs - range.startMs;
+      const at = status === "Finished" ? length : Math.min(length, Math.max(0, (video.currentTime || 0) * 1000));
+      label.textContent = status + ": " + names[side] + " · " + text[side];
+      time.textContent = rangeText({ startMs: range.startMs + at, endMs: 0 }, text[side].includes(".")).split("–")[0] + " of " + text[side];
+      const active = status === "Playing" || status === "Loading";
+      toggle.replaceChildren(el("span", { "aria-hidden": "true" }, status === "Playing" ? "❚❚" : "▶"),
+        status === "Playing" ? "Pause" : status === "Finished" ? "Play again" : status === "Preview unavailable" ? "Try again" : "Play");
+      toggle.toggleAttribute("disabled", status === "Loading");
+      bar.style.width = (length ? at / length * 100 : 0) + "%";
+      for (const key of ["saved", "changed"]) {
+        const on = key === side;
+        panels[key].toggleAttribute("data-z36-on", on);
+        buttons[key].setAttribute("aria-pressed", String(on));
+        buttons[key].replaceChildren(el("span", { "aria-hidden": "true" }, on && active ? "■" : "▶"),
+          !on || status === "Preview unavailable" ? "Preview" : active ? "Playing" : "Previewed");
+      }
+    }
+    const follow = () => { draw(); tick = video.paused || video.ended ? 0 : window.requestAnimationFrame(follow); };
+    function play() {
+      video.play().catch(() => draw());
+      window.cancelAnimationFrame(tick);
+      tick = window.requestAnimationFrame(follow);
+    }
+    function stop() {
+      loading?.abort();
+      loading = null;
+      window.cancelAnimationFrame(tick);
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+      if (url) revokeUrl(url);
+      url = null;
+    }
+    async function start(key) {
+      stop();
+      side = key;
+      if (!player) {
+        player = el("div", { "data-z36-player": "", role: "group", "aria-label": "Range preview" },
+          el("div", {}, label, time), video, el("div", {}, toggle, el("span", { "aria-hidden": "true" }, bar)));
+        body.append(player);
+      }
+      video.setAttribute("aria-label", "Preview video, " + names[key] + ", " + text[key]);
+      const mine = loading = new AbortController();
+      draw();
+      let blob = null, denied = false;
+      try {
+        const response = await send("/" + id + "/preview", { signal: mine.signal, timeout: 150_000, body: { side: key,
+          revision: view.revision, digest: view.digest, savedVersion: view.saved.clipVersion, changedVersion: view.changed.clipVersion } });
+        if (response.ok && response.headers.get("content-type")?.startsWith("video/mp4")) blob = await response.blob();
+        else denied = response.status === 403 && (await response.json())?.error === "action_not_allowed";
+      } catch { /* unavailable */ }
+      if (loading !== mine) return;
+      loading = null;
+      if (denied) { lose(id, messages.unconfirmed); return; }
+      if (blob) { url = objectUrl(blob); video.src = url; play(); }
+      draw();
+    }
+    node.addEventListener("keydown", event => {
+      // Script shortcuts (Undo, typing) belong to the page behind this dialog.
+      event.stopPropagation();
+      if (event.key === "Escape") { event.preventDefault(); close(); return; }
+      if (event.key !== "Tab") return;
+      const stops = [...node.querySelectorAll("button:not([disabled])")];
+      const active = document.activeElement, edge = event.shiftKey ? stops[0] : stops.at(-1);
+      if (active === edge || !stops.includes(active)) {
+        event.preventDefault();
+        (event.shiftKey ? stops.at(-1) : stops[0]).focus();
+      }
+    });
+    // The page takes Undo on the document's capture phase; the script must not
+    // change behind an open comparison.
+    const holdUndo = event => {
+      if ((event.metaKey || event.ctrlKey) && /^[zy]$/iu.test(event.key)) { event.preventDefault(); event.stopPropagation(); }
+    };
+    window.addEventListener("keydown", holdUndo, true);
+    const dispose = () => { window.removeEventListener("keydown", holdUndo, true); stop(); };
+    return { id, node, title, dispose, get busy() { return busy; },
+      setBusy(value) {
+        busy = value;
+        for (const button of node.querySelectorAll("[data-z36-choice]")) button.setAttribute("aria-disabled", String(value));
+      } };
+  }
+
+  return {
+    /** Returns the first read, so the page is not called ready with it in flight. */
+    mount(next) {
+      const first = !mounted && !listed;
+      mounted = next;
+      if (!live.isConnected) {
+        frame.append(live);
+        window.addEventListener("focus", refresh);
+        document.addEventListener("visibilitychange", refresh);
+      }
+      paint();
+      const cards = footageOccurrences(script()).filter(card => card.clipId);
+      // A clip added, updated or undone since the last read has no answer yet.
+      const known = new Set(uses().filter(item => item.current).map(item => item.card.key));
+      if (first ? cards.length : cards.some(card => !known.has(card.key))) return read();
+    },
+    unmount(redrawing) {
+      if (!mounted) return;
+      if (!redrawing) {
+        opening?.abort();
+        opening = null;
+        close(false);
+        mounted = null;
+        window.removeEventListener("focus", refresh);
+        document.removeEventListener("visibilitychange", refresh);
+        live.remove();
+      }
+    },
+    dispose() { this.unmount(false); disposed = true; listed = null; notes.clear(); media.clear(); },
+  };
+}

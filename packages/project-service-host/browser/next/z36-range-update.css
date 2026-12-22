@@ -1,0 +1,312 @@
+/* F19 Compare r3 (S03 60 F19 Compare pilot r3.dc.html), its inline styles. The
+   block sits at the end of r36's Footage card, whose own layout does not change. */
+[data-z36-card] {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 6px;
+  cursor: default;
+}
+[data-z36-card],
+[data-z36-card] *,
+[data-z36-overlay],
+[data-z36-overlay] * {
+  box-sizing: border-box;
+}
+[data-z36-plays] {
+  font: 600 11.5px/1.35 ui-monospace, Menlo, monospace;
+  color: #16181c;
+}
+[data-z36-note] {
+  margin-top: -3px;
+  font: 400 11px/1.35 Inter, sans-serif;
+  color: #4a515b;
+  text-wrap: pretty;
+}
+[data-z36-control="flag"] {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid #a8863a;
+  border-radius: 5px;
+  background: #fbf3e2;
+  color: #6d5316;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+[data-z36-control="flag"]:hover {
+  background: #f4e6c7;
+}
+[data-z36-control]:focus-visible,
+[data-z36-overlay] button:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+[data-z36-message] {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 4px 8px;
+  border: 1px solid #c9cdd3;
+  border-radius: 5px;
+  background: #ffffff;
+  color: #2b2f36;
+  font: 500 12px/1.4 Inter, sans-serif;
+  text-wrap: pretty;
+}
+[data-z36-message="ok"] > [aria-hidden] {
+  font-weight: 700;
+}
+[data-z36-message="deny"] {
+  border-color: #c98a82;
+  background: #fbf1ef;
+  color: #8c2f26;
+  font-weight: 600;
+}
+[data-z36-media] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  padding: 4px 4px 4px 8px;
+  border: 1px solid #c98a82;
+  border-radius: 5px;
+  background: #fbf1ef;
+  color: #8c2f26;
+  font: 600 12px/1.4 Inter, sans-serif;
+  text-wrap: pretty;
+}
+[data-z36-media] > span {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+[data-z36-control="retry"] {
+  flex: 0 0 auto;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid #8c2f26;
+  border-radius: 5px;
+  background: #ffffff;
+  color: #8c2f26;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+[data-z36-control="retry"]:hover {
+  background: #fbe4e0;
+}
+[data-z36-live] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+[data-z36-overlay] {
+  position: absolute;
+  inset: 0;
+  z-index: 188;
+  background: rgb(10 12 16 / 55%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+[data-z36-dialog] {
+  width: 560px;
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #c9cdd3;
+  border-radius: 10px;
+  background: #fbfbfa;
+  box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
+  overflow: hidden;
+  color: #16181c;
+}
+[data-z36-head] {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 16px 4px;
+}
+[data-z36-head] > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+#z36-title {
+  margin: 0;
+  font: 600 16px/1.3 Inter, sans-serif;
+  color: #16181c;
+  text-wrap: pretty;
+  outline-offset: 3px;
+}
+#z36-title:focus-visible {
+  outline: 2px solid #c49b50;
+}
+#z36-clip {
+  font: 500 12.5px/1.45 Inter, sans-serif;
+  color: #2b2f36;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+[data-z36-close] {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  padding: 1px 6px;
+  border: 1px solid #c9cdd3;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #2b2f36;
+  font: 500 13px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+[data-z36-body] {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  align-content: start;
+  padding: 12px 16px 16px;
+}
+[data-z36-panel] {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  padding: 12px 14px;
+  border: 1px solid #8f98a3;
+  border-radius: 8px;
+  background: #ffffff;
+}
+[data-z36-panel="changed"] {
+  border-color: #a8863a;
+  background: #fbf3e2;
+}
+[data-z36-panel][data-z36-on] {
+  border: 2px solid #16181c;
+}
+[data-z36-panel] > span:first-child {
+  font: 700 10.5px/1.3 Inter, sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #3f4650;
+}
+[data-z36-panel="changed"] > span:first-child {
+  color: #5a4113;
+}
+[data-z36-range] {
+  font: 600 17px/1.3 ui-monospace, Menlo, monospace;
+  color: #16181c;
+}
+[data-z36-short] {
+  font: 600 12px/1.4 Inter, sans-serif;
+  color: #8c2f26;
+  text-wrap: pretty;
+}
+[data-z36-panel] > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+[data-z36-preview],
+[data-z36-toggle],
+[data-z36-choice] {
+  min-height: 36px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #8f98a3;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #16181c;
+  font: 600 12.5px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+[data-z36-toggle] {
+  min-height: 32px;
+}
+[data-z36-preview]:hover,
+[data-z36-toggle]:hover {
+  background: #f1f2f4;
+}
+[data-z36-choice] {
+  border-color: #4b525d;
+  background: #2b2f36;
+  color: #ffffff;
+  font-weight: 700;
+}
+[data-z36-choice="update"] {
+  border-color: #d1ad67;
+  background: #c49b50;
+  color: #17120a;
+}
+[data-z36-overlay] [data-z36-choice]:focus-visible {
+  outline-color: #16181c;
+}
+[data-z36-player] {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border: 1px solid #c9cdd3;
+  border-radius: 8px;
+  background: #ffffff;
+}
+[data-z36-player] > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+[data-z36-label] {
+  font: 600 12.5px/1.4 Inter, sans-serif;
+  color: #16181c;
+}
+[data-z36-clock] {
+  font: 600 12px/1.4 ui-monospace, Menlo, monospace;
+  color: #2b2f36;
+}
+[data-z36-player] video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 5px;
+  background: #0f1116;
+}
+[data-z36-player] > div:last-child {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+[data-z36-player] > div:last-child > span {
+  position: relative;
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: 3px;
+  background: #e2e5e8;
+}
+[data-z36-player] > div:last-child > span > span {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+  background: #16181c;
+}

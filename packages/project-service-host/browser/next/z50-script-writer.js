@@ -13,6 +13,7 @@ import { savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
+import { rangeChoiceBody, rangeFailure, rangeRefusal, savedRangeUse } from "./z36-range-model.js";
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 function owners(doc) {
   const list = [];
@@ -64,6 +65,7 @@ let historyEpoch = 0;
 const failedSave = "Couldn’t save the script. Your unsaved changes are still here.";
 const conflictSave = "A newer script was saved elsewhere. Your unsaved changes are still here. Reload to see it.";
 const uncertainPlacement = "The Stash save outcome is unknown. Reload the saved script before editing again.";
+const uncertainRange = "The range change could not be confirmed. Reload the saved script before editing again.";
 const savedDigest = /^sha256:[0-9a-f]{64}$/u;
 
 // Diff two texts, widened to whole UTF-16 scalars (classic narration-editor changedRange).
@@ -447,8 +449,79 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     redo.length = 0;
     changed();
   }
+  // #84: a changed Research range. Only the host may move a saved clip to another
+  // Research version, so a choice and its Undo are its own writes, never a PUT.
+  const rangePath = `/authoring/projects/${projectId}/research-choices/`;
+  async function rangeWrite(path, body) {
+    // One replay with the same mutation ID settles a lost answer.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let response, value;
+      try {
+        response = await send(rangePath + path, "POST", body, undefined, 40_000);
+        value = await response.json();
+      } catch { continue; }
+      return response.ok ? { ok: true, value } : { ok: false, failure: rangeFailure(response.status, value) };
+    }
+    return { ok: false, failure: "uncertain" };
+  }
+  // The committed document is read back, and adopted only if it is that exact write.
+  async function adoptRange(write) {
+    const expected = revision + 1;
+    try {
+      const response = await request(`/authoring/projects/${projectId}/document`, { method: "GET", credentials: "same-origin",
+        cache: "no-store", redirect: "error", headers, signal: AbortSignal.timeout(12_000) });
+      const next = response.ok && await response.json();
+      if (write.revision !== expected || !savedDigest.test(write.digest) || next.revision !== expected ||
+          next.digest !== write.digest || next.document?.id !== document.id || next.document.projectId !== projectId) return false;
+      document = next.document; revision = next.revision; digest = next.digest;
+      historyChanged();
+      return true;
+    } catch { return false; }
+  }
+  async function rangeChoice(choice, view) {
+    group = null;
+    refusal = "";
+    if (blocked() || !await acknowledged()) return { ok: false, failure: "unconfirmed" };
+    if (savedRangeUse(document, view.occurrenceId)?.pin.clipVersion !== view.saved.clipVersion) return { ok: false, failure: "stale" };
+    trustedPending = true; changed();
+    try {
+      const originalRevision = revision;
+      const result = await rangeWrite(view.occurrenceId, rangeChoiceBody(choice, view, revision, newId));
+      if (result.failure === "uncertain" && choice === "update") refuse(uncertainRange, true);
+      if (!result.ok || choice !== "update") return result;
+      if (!await adoptRange(result.value)) { refuse(uncertainRange, true); return { ok: false, failure: "uncertain" }; }
+      return { ok: true, range: { view: structuredClone(view), originalRevision, undoProof: result.value.undoProof } };
+    } finally { trustedPending = false; changed(); }
+  }
+  async function rangeHistory(from, to, entry) {
+    const { range } = entry;
+    if (!range.undoProof) {
+      // Redo is a new choice: access and the exact reviewed range are checked again.
+      const result = await rangeChoice("update", range.view);
+      if (!result.ok) return result.failure === "uncertain" ? result : refuse(rangeRefusal(result.failure));
+      from.pop();
+      to.push({ ...entry, range: result.range });
+      changed();
+      return { ok: true, document, focus: entry.focus };
+    }
+    group = null;
+    refusal = "";
+    if (!await acknowledged()) return refuse("Finish saving before undoing this range.");
+    trustedPending = true; changed();
+    try {
+      const result = await rangeWrite("undo", { expectedRevision: revision, expectedDigest: digest, clientMutationId: newId(),
+        originalRevision: range.originalRevision, undoProof: range.undoProof });
+      if (result.failure === "uncertain") return refuse(uncertainRange, true);
+      if (!result.ok) return refuse("Couldn’t undo the range change. The script stays as it is.");
+      if (!await adoptRange(result.value)) return refuse(uncertainRange, true);
+      from.pop();
+      to.push({ ...entry, range: { view: range.view } });
+      return { ok: true, document, focus: entry.focus };
+    } finally { trustedPending = false; changed(); }
+  }
   async function historyStep(from, to) {
     const entry = from.at(-1);
+    if (entry.range) return rangeHistory(from, to, entry);
     if (!entry.presentation) return swap(from, to, from.length - 1);
     if (!await acknowledged()) return refuse("Finish saving before changing presentation history.");
     let projection;
@@ -575,6 +648,17 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ...result, undoToken: undoEpoch };
         }
         return result;
+      });
+    },
+    /** Keep writes nothing. Use is one revision and one Undo step for this use only. */
+    rangeChoice(choice, view, focus) {
+      return run(async () => {
+        const result = await rangeChoice(choice, view);
+        if (!result.ok || choice !== "update") return result;
+        undo.push({ label: "Use changed range", focus, range: result.range });
+        redo.length = 0;
+        historyChanged();
+        return { ok: true, undoToken: undoEpoch };
       });
     },
     bindFootage(basis, owner, focus) {
@@ -1093,7 +1177,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const index = undo.length - steps;
         if (index < 0 || steps < 1 || blocked()) return { ok: false };
         // r36 undoThrough: one Redo step returns to now, named for the action picked.
-        if (!undo.slice(index).some(entry => entry.presentation)) return swap(undo, redo, index);
+        if (!undo.slice(index).some(entry => entry.presentation || entry.range)) return swap(undo, redo, index);
         let result;
         const redoStart = redo.length;
         for (let i = 0; i < steps; i++) {
