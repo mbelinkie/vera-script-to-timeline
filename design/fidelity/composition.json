@@ -332,6 +332,15 @@
       "note": "Needs saved data before it can be drawn."
     },
     {
+      "id": "stash-add-note-ring",
+      "area": "library",
+      "expected": "r36 draws a ring on Add note only while it has keyboard focus.",
+      "observed": "The ring always shows, with nothing focused, at every size.",
+      "status": "fail",
+      "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1593",
+      "note": "Seen in the #1856 pictures of Stash and Sorting. Left to the Stash polish ticket."
+    },
+    {
       "id": "connector-freeze",
       "area": "script-body",
       "expected": "The script stays usable while connectors draw.",
