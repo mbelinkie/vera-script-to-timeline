@@ -45,7 +45,7 @@ test("only a change of words can be painted without a redraw", () => {
   assert.equal(changedTextRows(before, doc(row("a", "one", { state: "excluded" }), row("b", "two"))), null);
 });
 
-test("a live command prepared on an older script is prepared again; single-revision actions are refused", async () => {
+test("a live command prepared on an older script is prepared again", async () => {
   let shared = doc(row("a", "one")), commands = 0;
   const peer = doc(row("a", "one"), row("b", "from someone else"));
   const committed = [];
@@ -61,9 +61,41 @@ test("a live command prepared on an older script is prepared again; single-revis
   assert.equal((await writer.action({ kind: "create_row" }, "Add row")).ok, true);
   assert.deepEqual(shared.activeDraft.blocks.map(block => block.id), ["a", "b", "new"]);
   assert.deepEqual([commands, committed], [2, ["Add row"]]);
-  for (const refused of [writer.placement({}, "Place"), writer.trim({}, {}), writer.placeQuote({}, {}), writer.bindFootage({}, {})])
-    assert.deepEqual(await refused, { ok: false, message: "Not available yet" });
-  assert.equal(writer.acquireSorting({}), null);
-  assert.equal(writer.beginRestore({}, {}), false);
-  assert.equal(commands, 2);
+});
+
+// Trim is checked by the host against one saved revision, then lands in the shared script.
+function trimming(answer) {
+  const footage = (id, frames) => row(id, undefined, { type: "visual_only", frames });
+  const at = { document: doc(row("a", "one"), footage("clip", 1)), revision: 1, digest: "d" };
+  const requests = [], live = { document: () => at.document, state: () => ({ revision: at.revision, digest: at.digest, save: "saved", message: "", writable: true }),
+    labels: () => [], settledHead: async () => ({ ...at }), shownHead: async () => ({ ...at }),
+    commit(basis, next) { if (basis !== at.document) return false; at.document = next; return true; } };
+  const writer = createScriptWriter({ projectId: "p", head: { ...at }, headers: {}, live, request: async (path, init) => {
+    const body = JSON.parse(init.body);
+    requests.push([path, body.expectedRevision]);
+    return answer({ at, requests, footage }) ?? Response.json({ ok: true, document: { ...at.document, liveHeadSequence: 9,
+      activeDraft: { ...at.document.activeDraft, blocks: at.document.activeDraft.blocks.map(item => item.id === "clip" ? footage("clip", 2) : item) } } });
+  } });
+  return { at, requests, basis: { ...at }, trim: basis => writer.trim(basis, { kind: "trim_research_clip", clipRowId: "clip", edge: "reset" }, null), writer };
+}
+test("a trim follows someone else's save, and keeps the host's own bookkeeping out of the shared script", async () => {
+  const { at, requests, basis, trim } = trimming(({ at: now, requests: sent }) => {
+    if (sent.length > 1) return undefined;
+    now.document = { ...now.document, activeDraft: { ...now.document.activeDraft, blocks: [row("a", "one and theirs"), now.document.activeDraft.blocks[1]] } };
+    now.revision = 2;
+    return Response.json({ error: "research_trim_stale" }, { status: 409 });
+  });
+  assert.equal((await trim(basis)).ok, true);
+  assert.deepEqual(requests, [["/authoring/research-trim", 1], ["/authoring/research-trim", 2]]);
+  assert.deepEqual(at.document.activeDraft.blocks.map(item => item.text ?? item.frames), ["one and theirs", 2]);
+  assert.equal("liveHeadSequence" in at.document, false);
+});
+test("a trim stops when someone else changed that footage, or the host refuses, and editing goes on", async () => {
+  const changed = trimming(() => undefined);
+  changed.at.document = doc(row("a", "one"), row("clip", undefined, { type: "visual_only", frames: 7 }));
+  assert.deepEqual(await changed.trim(changed.basis), { ok: false, message: "This footage changed. Reopen it." });
+  assert.deepEqual(changed.requests, []);
+  const refused = trimming(() => Response.json({ error: "action_not_allowed" }, { status: 403 }));
+  assert.equal((await refused.trim(refused.basis)).ok, false);
+  assert.equal(refused.writer.read().writable, true);
 });

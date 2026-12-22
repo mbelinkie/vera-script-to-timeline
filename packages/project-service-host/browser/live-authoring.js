@@ -197,6 +197,15 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     subscribers.clear();
     client.destroy();
   };
+  // An edit the host saved itself has no Yjs step here, so its Undo is kept beside them.
+  function recordSaved(label, extras) {
+    const manager = client.undoManager;
+    manager.stopCapturing();
+    manager.clear(false, true);
+    extrasRedo.length = 0;
+    extrasUndo.push({ label, order: ++actionOrder, extras });
+    notify();
+  }
   function replayLive(direction) {
     if (!canChange()) return false;
     const action = history(direction).at(-1);
@@ -275,12 +284,15 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       return true;
     },
     history,
-    recordExtras(label, originalMutationId, originalOperation) {
-      const manager = client.undoManager;
-      manager.stopCapturing();
-      manager.clear(false, true);
-      extrasRedo.length = 0;
-      extrasUndo.push({ label, order: ++actionOrder, extras: { originalMutationId, originalOperation } });
+    recordSaved,
+    recordExtras: (label, originalMutationId, originalOperation) => recordSaved(label, { originalMutationId, originalOperation }),
+    /** Forget a refused step, so the steps before it can still be undone or redone. */
+    dropHistory(direction, action) {
+      const [stack, extras] = direction === "undo" ? [client.undoManager.undoStack, extrasUndo]
+        : [client.undoManager.redoStack, extrasRedo];
+      if (extras.at(-1) === action) extras.pop();
+      else if (stack.at(-1)?.meta.get(actionKey) === action) stack.pop();
+      else return;
       notify();
     },
     completeExtrasHistory(direction, action) {

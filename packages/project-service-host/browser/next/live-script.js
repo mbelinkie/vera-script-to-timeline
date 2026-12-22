@@ -29,6 +29,13 @@ const unsent = "Couldn’t save the script. Your unsaved changes are still here.
 const unstorable = "Live changes cannot be saved yet";
 const accessEnded = "Your access to this script changed. Copy anything you want to keep, then reload the page.";
 const keptDraft = "A checkpoint was restored while you were offline. Your edits were kept as a draft.";
+const unsettled = "Finish saving the script, then try again.";
+const stillMoving = "The script kept changing while that was being saved. Try again.";
+const unknownOutcome = "The answer was lost. Check whether the change is in the script before trying again.";
+// Long enough to find a gap between the keys of someone who types without a pause.
+const savingMs = 12_000;
+const deliveries = 4;
+const redeliverMs = 700;
 const editors = new Set(["editor", "producer"]);
 
 // ---- what changed between two documents ---------------------------------------
@@ -300,14 +307,16 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const attempt = async () => {
       lease ??= openLease();
       const own = lease;
-      try {
-        return await request(path, { ...options, headers: { ...options.headers, "X-VERA-CSRF": headers["X-VERA-CSRF"],
-          "X-VERA-Write-Session": await own } });
-      } catch (error) { if (lease === own) lease = null; throw error; }
+      let writeSession;
+      // A lost answer keeps the write session: the same request must be repeatable, and
+      // the host lets only the session that made a Stash edit undo it.
+      try { writeSession = await own; } catch (error) { if (lease === own) lease = null; throw error; }
+      return request(path, { ...options, headers: { ...options.headers, "X-VERA-CSRF": headers["X-VERA-CSRF"],
+        "X-VERA-Write-Session": writeSession } });
     };
     const response = await attempt();
-    // Preparing a command changes nothing, so an ended write session may be renewed once.
-    if (response.status !== 403 || path !== "/authoring/command") return response;
+    // The gateway checks the write session before anything runs, so an ended one may be renewed once.
+    if (response.status !== 403) return response;
     lease = null;
     return attempt();
   }
@@ -316,9 +325,18 @@ export async function openLiveScript({ document, frame, edits, access, project, 
 
   const ready = () => !!binding?.readState().ready;
   const writable = () => ready() && !ended && !binding.readState().held && editors.has(access.role);
+  /** The saved revision that is exactly the shared script, or null while anything is newer. */
+  function savedHead() {
+    const { status, acknowledged, failure } = binding.readState();
+    if (!ready() || !acknowledged || failure !== undefined || status?.materialization !== "current" ||
+        typeof status.documentDigest !== "string") return null;
+    return { document: binding.readDocument(), revision: status.documentRevision, digest: status.documentDigest,
+      liveSequence: status.liveSequence };
+  }
   function state() {
-    const live = binding.readState();
-    const status = { ...head, writable: writable(), save: "saved", message: "" };
+    const live = binding.readState(), at = savedHead();
+    const status = { ...head, writable: writable(), save: "saved", message: "",
+      settled: at?.revision === head.revision && at.digest === head.digest };
     if (live.keptOfflineRestoreDraft) status.message = keptDraft;
     if (ended || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
     if (live.failure !== undefined || live.hasUnsyncedChanges && ["offline", "sync failed"].includes(live.state))
@@ -337,6 +355,70 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     stop = binding.subscribe(check);
     check();
   });
+  // ---- edits the host saves itself -------------------------------------------------
+  // Stash placement, footage binding, presentation and Restore are saved by the host
+  // against one exact revision. It folds the result into the shared script, which
+  // brings it here and to everyone else like any other person's change.
+
+  async function settledHead() {
+    if (!savedHead()) {
+      if (!await port.acknowledged()) return null;
+      // Reading the script makes the host write what was typed instead of waiting for a pause.
+      await get(`/authoring/projects/${access.projectId}/document`).catch(() => null);
+      await until(savedHead, savedHeadMs);
+    }
+    return savedHead();
+  }
+  /** The same, once the page itself names that revision and has its comments. */
+  async function shownHead() {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (!await settledHead()) return null;
+      takeSavedHead();
+      await taking;
+      const at = savedHead();
+      if (at?.revision === head.revision && at.digest === head.digest) return at;
+    }
+    return null;
+  }
+  /** Until the shared script here includes what the host saved as `revision`. */
+  const arrived = revision => until(() => ready() && binding.readState().acknowledged &&
+    binding.readState().status.documentRevision >= revision, savedHeadMs);
+  /**
+   * Save `operation(document)` as one Stash change. Someone else's save can get in
+   * first: nothing was written then, and it is prepared again on the newer script.
+   * A lost answer is asked for again with the same ID, which can never save it twice.
+   */
+  async function saveExtras(operation, more = {}) {
+    for (const stopAt = view.performance.now() + savingMs; view.performance.now() < stopAt && !signal.aborted;) {
+      const at = await settledHead();
+      if (!at) return { ok: false, message: unsettled };
+      const body = JSON.stringify({ expectedRevision: at.revision, clientMutationId: view.crypto.randomUUID(),
+        operation: operation(at.document), ...more, liveHead: { digest: at.digest, liveSequence: at.liveSequence } });
+      let response;
+      for (let delivery = 0; delivery < deliveries && !signal.aborted; delivery++) {
+        if (delivery) await new Promise(resolve => view.setTimeout(resolve, redeliverMs * delivery));
+        response = await send(`/authoring/projects/${access.projectId}/document/extras-operations`, { method: "POST",
+          credentials: "same-origin", cache: "no-store", redirect: "error", headers: { ...headers, "Content-Type": "application/json" },
+          body, signal: AbortSignal.any([signal, AbortSignal.timeout(acknowledgeMs)]) }).catch(() => undefined);
+        if (response && response.status < 500) break;
+      }
+      if (!response || response.status >= 500) return { ok: false, message: unknownOutcome };
+      const reply = await response.json().catch(() => null), sent = JSON.parse(body);
+      if (response.ok) {
+        if (reply?.projectId !== access.projectId || reply.clientMutationId !== sent.clientMutationId ||
+            reply.revision !== at.revision + 1) return { ok: false, message: unknownOutcome };
+        await arrived(reply.revision);
+        return { ok: true, clientMutationId: sent.clientMutationId, operation: sent.operation };
+      }
+      if (response.status === 409 && reply?.operationCode !== "EXTRAS_HISTORY_INCOMPATIBLE") {
+        if (reply?.error !== "version_conflict") return { ok: false, message: unknownOutcome };
+        continue;
+      }
+      return { ok: false, incompatible: response.status === 409, message: "The saved Stash action was refused" +
+        (reply?.operationCode ? " (" + reply.operationCode + ")" : "") + ". Choose again." };
+    }
+    return { ok: false, message: stillMoving };
+  }
   const rowOf = (doc, id) => doc?.activeDraft.blocks.find(row => row.id === id);
 
   // Follow the exact words of a row from what it reads now.
@@ -368,7 +450,6 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     document: () => binding.readDocument(),
     state,
     labels: labelled,
-    last() { const action = binding.history("undo").at(-1); return action && entries.get(action); },
     unchangedSinceLast: () => lastCommit !== null && binding.readDocument() === lastCommit,
     applyRow: (document, command) => binding.editRow(document, document.rowEditRevision ?? 0, command),
     rebase(rowId, before, edit) {
@@ -425,27 +506,40 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       return true;
     },
     /** This person's own last steps. Yjs keeps everyone else's words out of them. */
-    step(direction, steps = 1) {
+    async step(direction, steps = 1) {
       const undoing = direction === "undo", name = undoing ? "Undo" : "Redo";
       const first = binding.history(direction).at(-1);
       if (!first || !writable()) return { ok: false };
       const count = undoing ? steps : batches.get(first) ?? 1;
       const start = binding.readDocument();
       let focus = null, done = 0, message;
-      while (done < count) {
-        const action = binding.history(direction).at(-1);
-        if (!action) break;
+      for (const action of binding.history(direction).slice(-count).reverse()) {
         const entry = entries.get(action), before = binding.readDocument();
+        const refused = `${name} ${action.label} could not be applied because the affected edit changed.`;
+        // Typing here while the host answered for the step before is newer, and was not asked for.
+        if (binding.history(direction).at(-1) !== action) { message = refused; break; }
         // Undoing "Add row" or a split, or redoing a deletion, removes a row.
         // Someone else's work in it is not this person's to remove.
         const theirs = (undoing ? entry?.created : entry?.removed)?.some(id => peerRows.has(id) && rowOf(before, id));
-        applying = true;
-        try {
-          if (theirs || !binding[direction]()) {
-            message = `${name} ${action.label} could not be applied because the affected edit changed.`;
+        if (action.extras) {
+          const result = await entry.replay(direction);
+          if (!result.ok) {
+            message = result.incompatible ? refused : result.message;
+            if (result.incompatible) binding.dropHistory(direction, action);
             break;
           }
-        } finally { applying = false; }
+          binding.completeExtrasHistory(direction, action);
+        } else {
+          applying = true;
+          try {
+            if (theirs || !binding[direction]()) {
+              message = refused;
+              // It stays refused. Kept, it would block every earlier step behind it.
+              binding.dropHistory(direction, action);
+              break;
+            }
+          } finally { applying = false; }
+        }
         done++;
         batches.delete(action);
         const after = known = binding.readDocument();
@@ -466,6 +560,14 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       const settledState = () => { const live = binding.readState(); return !live.hasUnsyncedChanges || live.failure !== undefined; };
       return await until(settledState, acknowledgeMs) && state().save !== "failed";
     },
+    settledHead, shownHead, arrived, saveExtras, send,
+    /** One Undo step for something the host saved itself; `entry.replay(direction)` reverses or repeats it. */
+    recordSaved(label, entry) {
+      binding.recordSaved(label, {});
+      entries.set(binding.history("undo").at(-1), entry);
+      lastCommit = null;
+    },
+    top: direction => { const action = binding.history(direction).at(-1); return action && entries.get(action); },
     retry: () => binding.retry(),
     redrawSoon() { behind = true; later(0); },
     openPresence,

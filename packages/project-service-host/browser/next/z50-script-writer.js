@@ -9,7 +9,7 @@
 // an older action follow r36's undoThrough and redo.
 
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
-import { savedPlacementCommand } from "../stash-actions.js";
+import { captureSavedPlacement, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
@@ -69,7 +69,8 @@ const uncertainPlacement = "The Stash save outcome is unknown. Reload the saved 
 const scriptMoved = new Error("The script changed while this edit was being prepared.");
 const liveAttempts = 8;
 const movedMessage = "The script changed while that edit was being prepared. Try again on the current script.";
-const notLive = "Not available yet";
+// How often a change against one saved revision is prepared again when someone else's save got in first.
+const savedAttempts = 6;
 const savedDigest = /^sha256:[0-9a-f]{64}$/u;
 
 // Diff two texts, widened to whole UTF-16 scalars (classic narration-editor changedRange).
@@ -226,14 +227,16 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     : failure === "conflict" ? refusal || conflictSave : "The script editor has closed.";
   const readLive = () => {
     const state = live.state();
-    return { document: live.document() ?? document, revision: state.revision, digest: state.digest, undoEpoch,
+    return { document: live.document() ?? document, settled: state.settled && !queued, revision: state.revision, digest: state.digest, undoEpoch,
       undo: live.labels("undo"), redo: live.labels("redo"),
       save: queued && state.save === "saved" ? "saving" : state.save,
       message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && state.writable, restoreLocked: false, restoreVerified: false };
   };
+  const unsaved = () => !!(queued || saving || dirty || pending || trustedPending || placementPending);
+  // `settled`: the document is exactly the saved revision named beside it.
   const read = () => live ? readLive() : ({
-    document, revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
-    save: failure ?? (queued || saving || dirty || pending || trustedPending || placementPending ? "saving" : "saved"),
+    document, settled: !failure && !unsaved(), revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
+    save: failure ?? (unsaved() ? "saving" : "saved"),
     message: blocked() ? blockedMessage() : failure === "failed" ? failedSave : refusal,
     writable: !blocked() && !restoreLock && !sortingOwner,
     restoreLocked: !!restoreLock, restoreVerified,
@@ -397,7 +400,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const headNow = () => ({ document, revision, digest });
   const refuse = (message, conflict = false) => {
     refusal = message;
-    if (conflict) failure = "conflict";
+    // A shared script always shows what was really saved, so nothing has to stop here.
+    if (conflict && !live) failure = "conflict";
     changed();
     return { ok: false, message };
   };
@@ -407,19 +411,46 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!failure && (dirty || pending)) await save();
     return !failure && !saving && !dirty && !pending;
   }
-  async function projectPresentation(card, signal) {
-    const body = presentationReadBody(projectId, headNow(), card);
+  async function projectPresentation(card, signal, head = headNow()) {
+    const body = presentationReadBody(projectId, head, card);
     if (!body) return null;
     const response = await send("/authoring/research-media", "POST", body, signal, 125_000);
     if (!response.ok) return null;
     const projection = await response.json();
     return !signal?.aborted && !failure && !dirty && !pending && !saving && !trustedPending &&
-      matchesPresentationProjection(headNow(), card, projection) ? projection : null;
+      matchesPresentationProjection(live ? head : headNow(), card, projection) ? projection : null;
   }
+  // #1979: the shared script's exact saved revision becomes the basis of a change
+  // the host makes against one revision. Only a queued edit may take it.
+  async function takeSettledHead() {
+    const at = await live.settledHead();
+    if (at) ({ document, revision, digest } = at);
+    return !!at;
+  }
+  const savedContent = script => {
+    const { liveHeadSequence: _sequence, liveStateVector: _vector, liveContentHash: _hash, ...content } = script;
+    return content;
+  };
   async function savePresentation(card, projection, edit) {
+    if (!live) return savePresentationOnce(card, projection, edit);
+    // Someone else's words do not change this footage. Read it again on the newest
+    // saved script, and stop only if the presentation or its footage did change.
+    for (let attempt = 0; attempt < savedAttempts; attempt++) {
+      if (!await takeSettledHead()) break;
+      let newest = null;
+      try { newest = await projectPresentation(card); } catch { /* nothing was changed */ }
+      if (!newest) continue;
+      if (!same(newest.saved ?? null, projection.saved ?? null) || !same(presentationPin(newest), presentationPin(projection)))
+        return refuse("The saved presentation changed. Reopen this footage.");
+      const result = await savePresentationOnce(card, newest, edit);
+      if (!result.moved) return result;
+    }
+    return refuse("Presentation was not confirmed. Reopen this footage.");
+  }
+  async function savePresentationOnce(card, projection, edit) {
     group = null;
     refusal = "";
-    if (!await acknowledged()) return refuse("Finish saving before changing presentation.");
+    if (!live && !await acknowledged()) return refuse("Finish saving before changing presentation.");
     const authored = edit.kind === "set_authored";
     const body = authored
       ? setAuthoredBody(projectId, headNow(), card, projection, edit.frames, edit.groups, newId())
@@ -443,6 +474,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     changed();
     try {
       const response = await send("/authoring/youtube-presentation", "POST", body, undefined, 125_000);
+      if (live && response.status === 409) return { ok: false, moved: true };
       if (!response.ok) return refuse("Presentation was not confirmed. Reopen this footage.",
         ![400, 401, 403, 404, 422].includes(response.status));
       const receipt = await response.json();
@@ -458,12 +490,17 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           receipt.revision !== revision + 1 || !/^sha256:[a-f0-9]{64}$/.test(receipt.digest) ||
           next?.projectId !== projectId || next.id !== document.id || !versioned ||
           !state?.capture || !state.template || !Array.isArray(state.frames) || !Array.isArray(state.groups) ||
-          (authored ? !same(expected, next) :
+          (authored ? !same(live ? savedContent(expected) : expected, live ? savedContent(next) : next) :
             state.enabled !== edit.enabled ||
             (prior ? !same({ ...prior, enabled: edit.enabled }, state) : state.frames.length !== 0 || state.groups.length !== 0))) {
         return refuse("Presentation save could not be confirmed. Reload the saved script.", true);
       }
       // Already committed by the dedicated endpoint. Never PUT the receipt.
+      if (live) {
+        await live.arrived(receipt.revision);
+        document = latest();
+        return { ok: true, document };
+      }
       historyChanged();
       document = next;
       revision = receipt.revision;
@@ -487,12 +524,20 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   };
   function rememberPresentation(card, projection, kind, prior, label, focus) {
     const current = presentationOf(document, card);
-    undo.push({ label, focus, presentation: {
+    const presentation = {
       card: structuredClone(card), pin: presentationPin(projection), kind,
       expected: structuredClone(current),
       // An initialized presentation remains stored after Undo of its enable.
       desired: structuredClone(prior ?? { ...current, enabled: false }),
-    } });
+    };
+    if (live) {
+      const entry = { focus, presentation, replay: () => replayPresentation(entry) };
+      live.recordSaved(label, entry);
+      historyChanged();
+      changed();
+      return;
+    }
+    undo.push({ label, focus, presentation });
     redo.length = 0;
     changed();
   }
@@ -500,21 +545,28 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const entry = from.at(-1);
     if (!entry.presentation) return swap(from, to, from.length - 1);
     if (!await acknowledged()) return refuse("Finish saving before changing presentation history.");
+    const result = await replayPresentation(entry);
+    if (result.ok) {
+      from.pop();
+      to.push(entry);
+      changed();
+    }
+    return { ...result, focus: entry.focus };
+  }
+  /** Reverse one presentation step. The same entry then repeats it. */
+  async function replayPresentation(entry) {
+    if (live && !await takeSettledHead()) return refuse("Finish saving before changing presentation history.");
     let projection;
     try { projection = await projectPresentation(entry.presentation.card); } catch { /* no mutation */ }
     if (!projection) return refuse("Presentation history is unavailable. Reopen this footage.");
     const { card, expected, desired, pin, kind } = entry.presentation;
     if (!same(projection.saved, expected) || !same(presentationPin(projection), pin))
-      return refuse("The saved presentation changed. Reopen this footage.");
+      return { ...refuse("The saved presentation changed. Reopen this footage."), incompatible: true };
     const edit = kind === "set_authored" ? { kind, frames: desired.frames, groups: desired.groups }
       : { kind: "set_enabled", enabled: desired.enabled };
     const result = await savePresentation(card, projection, edit);
-    if (result.ok) {
-      from.pop();
-      to.push({ ...entry, presentation: { ...entry.presentation, expected: desired, desired: expected } });
-      changed();
-    }
-    return { ...result, focus: entry.focus };
+    if (result.ok) entry.presentation = { ...entry.presentation, expected: desired, desired: expected };
+    return result;
   }
 
   // Typing is applied during its own input event, so the next key always starts
@@ -574,10 +626,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       : removed === "\n" && !edit.insertedText ? "Remove paragraph break" : "Edit narration";
     return { kind, merge, label };
   }
-  function liveHistory(direction, steps) {
+  async function liveHistory(direction, steps) {
     group = null;
     refusal = "";
-    const result = live.step(direction, steps);
+    const result = await live.step(direction, steps);
     if (result.ok || result.partial) historyChanged();
     if (result.message) refusal = result.message;
     document = latest();
@@ -585,31 +637,93 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return result;
   }
 
-  const presentationHistoryEntry = (card, direction) => {
-    const entry = (direction === "undo" ? undo : direction === "redo" ? redo : []).at(-1)?.presentation;
-    return entry?.kind === "set_authored" && ["rowId", "payloadId", "placementId", "kind"].every(key => entry.card[key] === card[key]);
+  // #1979: the same Stash endpoint in a signed-in session. The result comes back
+  // through the shared script, and the host itself reverses exactly this placement.
+  async function livePlacement(intent, label, undoFocus, redoFocus) {
+    let saved;
+    // The Stash and the chosen place must still be as they were. What someone else
+    // types in the script meanwhile does not make this a different choice.
+    const command = script => savedPlacementCommand(script, { ...intent, draftSnapshot: captureSavedPlacement(script,
+      intent.kind, intent.rowIds, intent.destination, intent.includeDescendants)?.draftSnapshot });
+    try { saved = await live.saveExtras(command, { recordHistory: true }); }
+    catch (error) { return refuse(error.message || "Choose the Stash material again."); }
+    if (!saved.ok) return refuse(saved.message);
+    const { clientMutationId: originalMutationId, operation: originalOperation } = saved;
+    live.recordSaved(label, { focus: undoFocus, reverseFocus: redoFocus,
+      replay: direction => live.saveExtras(() => ({ kind: "extras_history", direction, originalMutationId, originalOperation })) });
+    historyChanged();
+    document = latest();
+    return { ok: true, document, focus: redoFocus };
+  }
+
+  // The one footage occurrence a panel was opened on, wherever its row is now.
+  const footageOf = (script, { payloadId, clipRowId }) => payloadId !== undefined
+    ? owners(script).find(item => item.payload.payloadId === payloadId)
+    : [...script.activeDraft.blocks, ...(script.stash ?? []).flatMap(bundle => bundle.rows)]
+      .flatMap(row => [row, row.attachedFootage?.clip]).find(item => item?.id === clipRowId);
+  /** Ask the host about exactly this occurrence on the newest saved script, for as long as it is still the same one. */
+  async function onSavedFootage(basis, owner, path, body, refused, use) {
+    refusal = "";
+    const chosen = footageOf(basis.document, owner);
+    for (let attempt = 0; attempt < savedAttempts; attempt++) {
+      if (!await takeSettledHead()) return refuse("Finish saving the script, then try again.");
+      if (!chosen || !same(chosen, footageOf(document, owner))) return refuse("This footage changed. Reopen it.");
+      let response, result;
+      try {
+        response = await send(path, "POST", { timelineProjectId: projectId, expectedRevision: revision, expectedDigest: digest,
+          expectedRowEditRevision: document.rowEditRevision ?? 0, ...body }, undefined, 125_000);
+        result = await response.json();
+      } catch { return refuse(refused); }
+      if (response.status === 409 && ["research_media_stale", "research_trim_stale", "version_conflict"].includes(result?.error)) continue;
+      return response.ok ? use(result) : refuse(refused);
+    }
+    return refuse(refused);
+  }
+  // As in the old editor, binding verified footage is not an Undo step in a shared script.
+  const liveBinding = (basis, owner) => {
+    const refused = "Binding was not confirmed.";
+    return onSavedFootage(basis, owner, "/authoring/research-media", { ...owner, action: "bind" }, refused, async receipt => {
+      if (receipt.bound && receipt.revision === revision && receipt.digest === digest) return { ok: true };
+      if (receipt.projectId !== projectId || receipt.revision !== revision + 1) return refuse(refused);
+      await live.arrived(receipt.revision);
+      document = latest();
+      return { ok: true };
+    });
+  };
+  const liveTrim = (basis, command, focus) => {
+    const { payloadId, clipRowId } = command, refused = "Trim was not applied.";
+    return onSavedFootage(basis, { payloadId, clipRowId }, "/authoring/research-trim", { command }, refused, async result => {
+      const next = result.document;
+      if (!result.ok || next?.projectId !== projectId || next.id !== document.id ||
+          same(savedContent(document), savedContent(next))) return refuse(refused);
+      commit({ document, label: "Trim footage", focus }, savedContent(next));
+      const undoToken = undoEpoch;
+      // The panel compares its new range with the old one on the saved revision it names.
+      return { ok: true, undoToken, head: await live.shownHead() ?? headNow() };
+    });
   };
 
-  // These save against one exact saved revision, not the shared script. Refuse
-  // them in a live session until each has its own live path (#1979).
-  const singleWriterOnly = () => Promise.resolve(refuse(notLive));
+  const presentationHistoryEntry = (card, direction) => {
+    const entry = (live ? live.top(direction) : (direction === "undo" ? undo : direction === "redo" ? redo : []).at(-1))?.presentation;
+    return entry?.kind === "set_authored" && ["rowId", "payloadId", "placementId", "kind"].every(key => entry.card[key] === card[key]);
+  };
 
   return {
     read,
     live: !!live,
     openPresence: live?.openPresence,
+    request: live?.send,
     busy: () => queued > 0,
     redrawSoon: () => live?.redrawSoon(),
     presentationHistoryAvailable(card, direction) {
-      if (live) return false;
       return read().save === "saved" && read().writable && presentationHistoryEntry(card, direction);
     },
     presentationHistory(card, projection, direction, epoch) {
-      if (live) return singleWriterOnly();
       return run(async () => {
         if (epoch !== undoEpoch || !presentationHistoryEntry(card, direction) ||
-            !await acknowledged() || !matchesPresentationProjection(headNow(), card, projection))
+            !await acknowledged() || !live && !matchesPresentationProjection(headNow(), card, projection))
           return refuse("Presentation history changed. Reopen this footage.");
+        if (live) return liveHistory(direction, 1);
         return direction === "undo" ? historyStep(undo, redo) : historyStep(redo, undo);
       });
     },
@@ -670,17 +784,16 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       };
     },
     async presentation(card, signal) {
-      if (live) return null;
       // Observe the existing queue without joining it: presentation refreshes
       // must not interrupt typing or announce their own saving state.
       await settled();
       if (signal?.aborted || !read().writable || read().save !== "saved") return null;
-      const projection = await projectPresentation(card, signal);
+      const at = live ? await live.shownHead() : headNow();
+      const projection = at && await projectPresentation(card, signal, at);
       return !signal?.aborted && read().writable && read().save === "saved" &&
-        matchesPresentationProjection(headNow(), card, projection) ? projection : null;
+        matchesPresentationProjection(live ? at : headNow(), card, projection) ? projection : null;
     },
     togglePresentation(card, projection, enabled, focus) {
-      if (live) return singleWriterOnly();
       return run(async () => {
         const prior = presentationOf(document, card);
         const result = await savePresentation(card, projection, { kind: "set_enabled", enabled });
@@ -690,7 +803,6 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       });
     },
     setAuthoredPresentation(card, projection, frames, groups, label, focus) {
-      if (live) return singleWriterOnly();
       // The UI may change selection or discard a draft while waiting for the
       // queue. Freeze only the authored basis, not the large capture raster.
       const target = structuredClone(card);
@@ -708,9 +820,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       });
     },
     bindFootage(basis, owner, focus) {
-      if (live) return singleWriterOnly();
       return run(async () => {
         group = null;
+        if (live) return liveBinding(basis, owner);
         if (!await acknowledged() || basis.document !== document || basis.revision !== revision || basis.digest !== digest)
           return refuse("The saved script changed. Reopen this footage.");
         trustedPending = true; changed();
@@ -739,9 +851,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       });
     },
     trim(basis, command, focus) {
-      if (live) return singleWriterOnly();
       return run(async () => {
         group = null;
+        if (live) return liveTrim(basis, command, focus);
         if (!await acknowledged() || basis.document !== document || basis.revision !== revision || basis.digest !== digest)
           return refuse("The saved script changed. Reopen this footage.");
         try {
@@ -821,12 +933,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         refusal = "";
         const intent = words ? words(chosen) : chosen;
         if (!intent) return refuse("This row changed before the edit was saved.");
-        const before = document, row = blockOf(rowId), top = live ? live.last() : undo.at(-1);
+        const before = document, row = blockOf(rowId), top = live ? live.top("undo") : undo.at(-1);
         if (blocked()) return { ok: false, message: blockedMessage() };
         if (row?.type !== "narration" || row.state !== "active" || row.plainDirection === true) return { ok: false, message: "This row changed before the edit was saved." };
         // r36 decision 124: Backspace straight after a Tab split puts the row back exactly.
         if (live && intent.kind === "join" && top?.split?.rowId === rowId && live.unchangedSinceLast()) {
-          const undone = liveHistory("undo", 1);
+          const undone = await liveHistory("undo", 1);
           return undone.ok ? { ok: true, focus: top.focus } : undone;
         }
         if (intent.kind === "join" && top?.split?.rowId === rowId && top.split.after === document) {
@@ -980,7 +1092,6 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * preview or retry an uncertain POST with a different ID.
      */
     placement(intent, label, { undoFocus = null, redoFocus = null } = {}) {
-      if (live) return singleWriterOnly();
       if (placementPending || blocked()) return Promise.resolve({ ok: false, message: blocked() ?
         blockedMessage() : "A Stash action is already saving." });
       placementPending = true;
@@ -991,6 +1102,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           refusal = message;
           return { ok: false, message };
         };
+        if (live) return livePlacement(intent, label, undoFocus, redoFocus);
         // Do not await settled(): it waits on this very queued task.
         while (saving) await saving;
         if (blocked()) return { ok: false, message: blockedMessage() };
@@ -1053,7 +1165,6 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     /** DF-54: protected quote preparation, then the ordinary revisioned PUT.
      * One queue, one Undo, and no repeated POST on an ambiguous save. */
     placeQuote(card, target, { current = () => true, undoFocus = null, after = null } = {}) {
-      if (live) return singleWriterOnly();
       const identity = quoteIdentity(card);
       const snapshot = target && structuredClone(target);
       if (quotePending || blocked() || !identity || !snapshot) {

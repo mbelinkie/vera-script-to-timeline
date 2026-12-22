@@ -7,7 +7,9 @@ import type { PrincipalRef } from "@vera/contracts";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
-import { createAuthoringHandler, isHistoryBrowserRoute, type TransitionEvidenceConfig } from "./authoring.js";
+import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type TransitionEvidenceConfig,
+  type YouTubePresentationHostPort } from "./authoring.js";
+import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 /** Host-owned trusted login integration. Never construct this from browser JSON/headers.
@@ -148,14 +150,26 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
   return { issue, upgrade, endSession };
 }
 
+/** What one signed-in person may reach beyond the script itself. Nothing here is taken from the browser. */
+export interface AccountAuthoring {
+  authorizeTimelineProject: AuthoringResearchAccess["authorizeTimelineProject"];
+  /** This person's own Research reads. Absent, every Research route refuses as before. */
+  research?: AuthoringResearchAccess;
+  researchMedia?: ResearchMediaConfig;
+  youtubePresentation?: YouTubePresentationHostPort;
+}
+
 /** Separate opt-in boundary; never enrolls a browser into the shared local identity. */
 export function createAccountAuthoringHandler(
   origin: string, mode: AccountMode, auth: ProjectAuthorizationService,
   projects: (request: Request) => Promise<Response>,
   transitionEvidence?: TransitionEvidenceConfig,
+  authoringFor?: (principal: PrincipalRef) => AccountAuthoring,
+  /** Only for the page's own headers: verified footage plays from the browser's memory. */
+  playsMedia?: ResearchMediaConfig,
 ) {
   const handlers = new Map<string, { authorization: string; handler: ReturnType<typeof createAuthoringHandler> }>();
-  const assets = createAuthoringHandler(origin, "unused-account-assets", projects);
+  const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined, playsMedia);
   const collaboration = mode.sessions && createBrowserCollaboration(origin, mode, auth);
   let collaborationBundle: Promise<string> | undefined;
   const sameOriginBrowser = (request: Request) => {
@@ -213,7 +227,9 @@ export function createAccountAuthoringHandler(
     const apiPath = reportsProblem ? PROBLEM_REPORT_API_PATH : "/v1" + url.pathname.slice("/authoring".length);
     const comments = PROJECT_COMMENTS_PATH.test(apiPath);
     const history = isHistoryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-    if ((url.search && !comments && !history) || !sameOriginBrowser(request)) {
+    // A Research read names its page or version; its own route checks exactly that.
+    const researchRead = request.method === "GET" && url.pathname.startsWith("/authoring/research/");
+    if ((url.search && !comments && !history && !researchRead) || !sameOriginBrowser(request)) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||
@@ -286,9 +302,10 @@ export function createAccountAuthoringHandler(
       if (!cached || cached.authorization !== session.authorization) {
         // Bound transient per-session editor state; an eviction only loses Undo/split proof.
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
+        const own = authoringFor?.(principal);
         cached = { authorization: session.authorization,
-          handler: createAuthoringHandler(origin, session.authorization, projects, undefined, true,
-            undefined, undefined, undefined, transitionEvidence) };
+          handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
+            own?.authorizeTimelineProject, own?.researchMedia, undefined, transitionEvidence, undefined, own?.youtubePresentation) };
         handlers.set(session.sessionId, cached);
       }
       return await cached.handler.handle(authorizedRequest);

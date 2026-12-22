@@ -331,6 +331,7 @@ export function createEdits({ document, status, remount }) {
     // the mounted row, so the row's next edit starts from them; other regions
     // catch up on the redraw that follows, as they do after typing here.
     get live() { return !!writer?.live; },
+    get request() { return writer?.request; },
     get openPresence() { return writer?.openPresence; },
     onPaintedText(paint) { paintTyping = paint; },
     paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
