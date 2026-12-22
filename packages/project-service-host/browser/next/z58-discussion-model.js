@@ -33,12 +33,24 @@ function personEntry(message) {
     ...(timeLabel === undefined ? {} : {timeLabel})};
 }
 
+// r2: what the reader can do with a message, and its earlier versions, newest first.
+function messageFacts(message, index, type, actorId) {
+  const facts = {id: message.id, mine: message.actorId === actorId, noun: index ? "reply" : typeName(type).toLowerCase(),
+    time: displayLabel(message.timeLabel) ?? commentTime(message.postedAt) ?? ""};
+  if (!message.versions?.length) return facts;
+  const count = message.versions.length;
+  return {...facts, edited: commentTime(message.editedAt) ?? "", versions: message.versions.map(({body, postedAt}, i) => ({
+    number: count - i, body, label: ["Version " + (count - i), commentTime(postedAt)].filter(Boolean).join(" · ") + (i === count - 1 ? " (posted)" : ""),
+  }))};
+}
+
 // r36 adds a system line when a thread is resolved or reopened (cmResolve). The
 // saved history gives that order; if it does not account for every message, the
 // messages are shown alone. Reattachment lines need the target's name, which
 // the history does not keep, so they are left out.
-function entries(thread) {
-  const messages = thread.messages.map(personEntry);
+function entries(thread, actorId) {
+  const messages = thread.messages.map((message, index) => ({...personEntry(message),
+    ...(actorId !== undefined && {message: messageFacts(message, index, typeOf(thread), actorId)})}));
   const history = Array.isArray(thread.history) ? thread.history : [];
   const result = [];
   let next = 0;
@@ -90,7 +102,8 @@ function alsoOn(view, head, range, blockId, exceptId) {
   });
 }
 
-export function discussionView(view, head, threadId) {
+/** `actorId` is the signed-in person; without one the messages are only read. */
+export function discussionView(view, head, threadId, actorId) {
   const found = threadsOf(view, head).get(threadId);
   if (!found) return null;
   const {thread, target, attached, why, rowState, position, next, card, rowName, nextName} = found;
@@ -115,7 +128,7 @@ export function discussionView(view, head, threadId) {
   const result = {
     id: thread.id, aria: "Discussion · " + target, kindLabel: target,
     resolved: thread.resolved, statusLabel: thread.resolved ? "Resolved" : attached ? "" : "Orphaned", context,
-    entries: entries(thread), placeholder: thread.messages.length ? "Reply…" : "Start the discussion…",
+    entries: entries(thread, actorId), placeholder: thread.messages.length ? "Reply…" : "Start the discussion…",
     resolveLabel: thread.resolved ? "Reopen" : "Resolve",
   };
   const type = typeOf(thread);
@@ -156,6 +169,16 @@ export function replyRequest(view, threadId, draft, makeId = () => crypto.random
   if (!Number.isSafeInteger(view?.commentRevision) || !view.threads?.some(thread => thread.id === threadId)) return null;
   return {expectedCommentRevision: view.commentRevision, clientMutationId: makeId(),
     operation: {kind: "reply", threadId, messageId: makeId(), body, mentionActorIds: []}};
+}
+
+/** A change to one of your own messages, against the saved comment revision. */
+export function editRequest(view, threadId, messageId, draft, makeId = () => crypto.randomUUID()) {
+  const body = String(draft ?? "").trim();
+  const message = view?.threads?.find(thread => thread.id === threadId)?.messages.find(item => item.id === messageId);
+  if (!message || !body || body === message.body || new TextEncoder().encode(body).length > MAX_BODY_BYTES) return null;
+  // Mentions belong to the message; this page has no way to add or remove one yet.
+  return Object.freeze({expectedCommentRevision: view.commentRevision, clientMutationId: makeId(),
+    operation: Object.freeze({kind: "edit", threadId, messageId, body, mentionActorIds: [...message.mentionActorIds ?? []]})});
 }
 
 /** An explicit action on the observed thread, never an implicit toggle. */

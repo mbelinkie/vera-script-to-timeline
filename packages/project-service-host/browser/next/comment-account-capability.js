@@ -4,6 +4,7 @@ import { captureSavedCommentAnchor } from "../live-authoring.js";
 // no local session proof, no document writer and no lease stored in the saved receipt.
 const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
 const editor = role => role === "producer" || role === "editor";
+const OWN = ["edit"];
 const denied = () => Object.assign(new Error("Comment editing access changed."), {status: 403});
 
 export function createCommentAccountCapability({mode, projectId, access, headers, request = fetch, capture = captureSavedCommentAnchor}) {
@@ -42,6 +43,8 @@ export function createCommentAccountCapability({mode, projectId, access, headers
   return Object.freeze({
     get active() { return !lifetime.signal.aborted; },
     projectId,
+    /** The signed-in person, to tell their own messages from everyone else's. */
+    actorId: basis.actorId,
     get canStatus() { return editor(basis.role) && !lifetime.signal.aborted; },
     dispose,
     async capture(head, anchor) {
@@ -57,6 +60,15 @@ export function createCommentAccountCapability({mode, projectId, access, headers
     },
     async create(input) {
       if (busy || input?.operation?.kind !== "create") throw denied();
+      busy = true;
+      try {
+        await verify();
+        return await send("/comments/operations", "POST", input);
+      } finally { busy = false; }
+    },
+    // Changing your own message needs no editing lease, in any role. The server checks whose it is.
+    async own(input) {
+      if (busy || !OWN.includes(input?.operation?.kind)) throw denied();
       busy = true;
       try {
         await verify();

@@ -1,18 +1,21 @@
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { renderComments } from "./z45-comments.js";
+import { refreshComments } from "./comment-refresh.js";
 
 export default {
   id: "z45-comments",
   styleOrder: 145,
   styles: ["z45-comments-header.generated.css", "z45-comments-list.generated.css", "z45-comments.css"],
   async read(ctx, get, scope) {
-    const { readCommentPanel } = await import("./z45-comments-model.js");
+    const { readCommentPanel, commentPanelView } = await import("./z45-comments-model.js");
     const saved = ctx.savedProject;
     const showing = row2Tab(row2Selected(saved.headerContext?.role, sidebarPanel(ctx.params))) === "comments";
     // Row 2 always needs the authoritative active count, but hidden panels retain no snippets.
+    saved.projectCommentCount = view => commentPanelView(view, saved.head, false);
     saved.commentPanelView = await readCommentPanel(get, saved.head, saved.headerContext?.mode, scope, showing);
   },
   mount(ctx) {
+    if (ctx.savedProject.commentAccount?.active && ctx.savedProject.commentPanelView) ctx.defer(refreshComments(ctx));
     if (row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) !== "comments") return;
     let owned, panel, originalLabel;
     // Orphaned and Resolved start collapsed (r36 `cmGrp`); opening one is view state only.

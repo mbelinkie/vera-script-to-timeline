@@ -5,11 +5,30 @@ import { createCommentsClient } from "../comments-client.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { commentPanelView, commentTargets } from "./z45-comments-model.js";
 import { typeOf } from "./comment-types.js";
-import { replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
+import { editRequest, replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
 
 function discussions(view, head) {
   const targets = commentTargets(view, head);
   return targets ? { view, openable: new Set(targets.map(({thread}) => thread.id)) } : null;
+}
+
+/**
+ * Comments read after this page's script was replaced by a newer save. The page still shows the
+ * older script, so each thread keeps the place it had here, but its messages are always the saved
+ * ones: an edit or a deletion must reach a page that has not reloaded. New threads wait for a reload.
+ */
+export function viewForHead(fresh, head, known) {
+  if (!fresh || fresh.projectId !== head.projectId || fresh.documentRevision <= head.revision || !known) return fresh;
+  const places = new Map(known.threads.map(thread => [thread.id, thread.attachment]));
+  return {...fresh, documentRevision: head.revision, threads: fresh.threads.filter(thread => places.has(thread.id))
+    .map(thread => ({...thread, attachment: places.get(thread.id)}))};
+}
+
+/** What every comment region shows, from one verified read; null when it cannot be shown. */
+export function projectComments(fresh, saved) {
+  const view = viewForHead(fresh, saved.head, saved.commentDiscussions?.view);
+  const next = discussions(view, saved.head);
+  return next && {view, discussions: next, panelView: commentPanelView(view, saved.head)};
 }
 
 /** The same single comments read Z22 and Z45 use; only an account session reads comments. */
@@ -181,3 +200,41 @@ export async function postCreate(saved, capture, draft, {makeId, retry, type = "
     duplicateThreadId:existing ? existing.thread.id : undefined, view, discussions:next,
     panelView:commentPanelView(view,saved.head)};
 }
+
+/**
+ * Save a change to one of your own messages. A lost receipt is retried with the exact same request,
+ * so it is never saved twice. A plain "someone else wrote first" conflict saves nothing, so the same
+ * change is sent once more against the comments as they are now.
+ */
+export async function postOwn(saved, build, {retry} = {}) {
+  const cap = saved.commentAccount, current = saved.commentDiscussions;
+  if (!cap?.active || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {saved: false};
+  async function submit(body, again) {
+    if (!body) return {saved: false};
+    let receipt, conflict;
+    try { receipt = await cap.own(body); }
+    catch (error) {
+      if (!cap.active || [401, 403].includes(error?.status)) return {saved: false, denied: true};
+      if (error?.status === 409 && error.body?.error === "version_conflict") conflict = error.body.currentCommentRevision;
+      else return {saved: false, ...(error?.status !== 400 && {retry: body})};
+    }
+    const committed = acceptsMutationReceipt(receipt, cap.projectId, body);
+    if (!committed && conflict === undefined) return {saved: false, retry: body};
+    const fresh = await cap.read().catch(() => null);
+    if (!fresh || fresh.commentRevision < (committed ? receipt.commentRevision : conflict)) {
+      return {saved: committed, ...(committed && {refreshRequired: true})};
+    }
+    const shown = projectComments(fresh, saved);
+    if (!shown) return {saved: committed, refreshRequired: true};
+    if (committed) return {saved: true, ...shown};
+    if (!again) return {saved: false, ...shown};
+    const result = await submit(build(shown.view), false);
+    return result.view ? result : {...shown, ...result};
+  }
+  return submit(retry ?? build(current.view), true);
+}
+
+export const saveEdit = (saved, {threadId, messageId, text, retry}) => {
+  const id = crypto.randomUUID();
+  return postOwn(saved, view => editRequest(view, threadId, messageId, text, () => id), {retry});
+};

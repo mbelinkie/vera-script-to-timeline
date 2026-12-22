@@ -142,6 +142,12 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   }
 }
 
+/** /next/ reads the saved comments again every few seconds while it is visible (#1075). A test that
+ * counts or replaces one particular read holds that off; next-comment-edit.test.ts covers it. */
+export async function holdCommentRefresh(context: import("playwright").BrowserContext) {
+  await context.addInitScript(() => { Object.defineProperty(document, "hidden", { get: () => true }); });
+}
+
 // A presence handshake issues an ephemeral ticket without changing the saved script.
 export function isPresenceTicket(request: import("playwright").Request,
   h: Awaited<ReturnType<typeof accountFixture>>, actor: "owner" | "viewer") {
