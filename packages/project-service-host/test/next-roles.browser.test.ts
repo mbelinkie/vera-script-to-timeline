@@ -73,7 +73,8 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             expect(await page.locator("[data-cmt-resolve]").getAttribute("aria-disabled")).toBe(readOnly ? "true" : "false");
           }
           await page.setViewportSize({ width: 1280, height: 800 });
-          await page.locator('[data-chip]').waitFor();
+          // The layout switches a frame after the resize; the sidebar shows when it has.
+          await page.locator('#next-side-panel[data-df-variant="1280x800"]').waitFor();
           expect(await page.locator('#next-side-panel > :first-child[data-r32ro-note][data-df-variant="1280x800"]').count())
             .toBe(readOnly ? 1 : 0);
           expect(await page.locator("[data-r32ro-note]").count()).toBe(readOnly ? 1 : 0);
