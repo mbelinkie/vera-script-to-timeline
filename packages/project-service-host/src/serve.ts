@@ -27,11 +27,11 @@ import { createAccountAuthoringHandler, type AccountMode } from "./account-sessi
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
 import { listenQaHttp, presenterAnalysisProject } from "./http.js";
+import { createHistorySizeWatch, databaseDisk, readHistorySize } from "./history-size.js";
 import { loadQaIdentity } from "./qa-identity.js";
 import { parseQaConfig, type QaConfig } from "./qa-config.js";
 import { applyQaMigrations } from "./migrate.js";
 import { createQaPgPool, type QaPgPool } from "./pg-pool.js";
-import { createHistorySizeWatch, databaseDisk, readHistorySize } from "./history-size.js";
 import { createAuthoringHandler, DEFAULT_AUTHORING_PORT,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
@@ -88,10 +88,10 @@ export interface QaHostInfrastructure {
   quoteTemplates?: ProjectQuoteTemplates;
   /** Explicit trusted fixture override; ordinary hosts use the identity/member directory. */
   historyAuthorNames?: HistoryAuthorNames;
-  /** Explicit private project asset root, outside both checkout trees. */
-  countdownRoot?: string;
   /** Where the size of saved history is reported; absent means it is not checked. */
   historySize?: { diskPath: string; write: (line: string) => void };
+  /** Explicit private project asset root, outside both checkout trees. */
+  countdownRoot?: string;
 }
 
 /**
@@ -421,8 +421,8 @@ export async function serveQaFromEnvironment(
     }
     return await startQaServer({ ...config, authoringToken }, {
       problemReports,
-      historySize,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
+      historySize,
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchReaders ? { researchReaders } : {}),
