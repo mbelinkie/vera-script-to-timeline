@@ -61,14 +61,28 @@ function listsOf(row: Row): Lists {
   return Object.fromEntries(PRESENTER_CHOICE_FIELDS.map((field) => [field, [...row[field] ?? []]])) as unknown as Lists;
 }
 
-/** Never writes an empty list, so a script without choices keeps today's saved bytes. */
+/**
+ * Never writes an empty list, so a script without choices keeps today's saved
+ * bytes. Part IDs are derived, so dividing twice or merging two people's edits
+ * can bring one ID back; the later item then gets another, and none is refused.
+ */
 function writeLists(row: Row, lists: Partial<Lists>): void {
   for (const field of PRESENTER_CHOICE_FIELDS) {
     const items = lists[field];
     if (items === undefined) continue;
-    if (items.length > 0) (row as Record<string, unknown>)[field] = items;
+    if (items.length > 0) (row as Record<string, unknown>)[field] = field === "presenterShortlist" ? items : distinct(items);
     else delete row[field];
   }
+}
+
+function distinct<T extends { id: string }>(items: readonly T[]): T[] {
+  const used = new Set<string>();
+  return items.map((item) => {
+    let { id } = item;
+    while (used.has(id)) id = partId(id, "again");
+    used.add(id);
+    return id === item.id ? item : { ...item, id };
+  });
 }
 
 // ---- words -----------------------------------------------------------------
@@ -295,6 +309,10 @@ export type PresenterChoiceChangeV2 =
       wordIds?: (string | null)[];
     }
   | { kind: "clear_readings"; rowId: string; words: WordRange }
+  /** Clear one saved item, even when none of its words are left. */
+  | { kind: "clear_reading"; rowId: string; id: string }
+  /** Give up the choices kept for a deleted sentence. */
+  | { kind: "discard_removed"; rowId: string; id: string }
   | { kind: "accept_timing"; rowId: string; id: string; accepted: boolean }
   /** Mark words for pickup, or change the words or note of the pickup with this ID. */
   | { kind: "set_pickup"; rowId: string; id: string; words: WordRange; note: string }
@@ -338,7 +356,9 @@ function isChange(value: unknown): value is PresenterChoiceChangeV2 {
     case "accept_timing": return has(value, ["kind", "rowId", "id", "accepted"]) && isId(value.id) && typeof value.accepted === "boolean";
     case "set_pickup":
       return has(value, ["kind", "rowId", "id", "words", "note"]) && isId(value.id) && isRange(value.words) && isNote(value.note);
-    case "clear_pickup": return has(value, ["kind", "rowId", "id"]) && isId(value.id);
+    case "clear_pickup":
+    case "clear_reading":
+    case "discard_removed": return has(value, ["kind", "rowId", "id"]) && isId(value.id);
     case "set_shortlist":
       return has(value, ["kind", "rowId", "takeId", "shortlisted"]) && isId(value.takeId) && typeof value.shortlisted === "boolean";
     case "set_cut": {
@@ -480,6 +500,19 @@ export function applyPresenterChoicesV2(
         }
         break;
       }
+      case "clear_reading": {
+        const item = lists.presenterReadings.find((candidate) => candidate.id === change.id);
+        if (!item) return problem("PRESENTER_CHOICE_NOT_FOUND", "This choice changed. Choose it again.", row.id, change.id);
+        for (const place of locate(item.words.wordMarks, markIndex(row.tokens))) if (place !== null) changed.add(row.tokens[place]!.id);
+        writeLists(row, { presenterReadings: lists.presenterReadings.filter((candidate) => candidate !== item) });
+        break;
+      }
+      case "discard_removed": {
+        const kept = lists.presenterRemoved.filter((entry) => entry.id !== change.id);
+        if (kept.length === lists.presenterRemoved.length) return problem("PRESENTER_CHOICE_NOT_FOUND", "These choices are no longer kept.", row.id, change.id);
+        writeLists(row, { presenterRemoved: kept });
+        break;
+      }
       case "accept_timing": {
         const item = lists.presenterReadings.find((candidate) => candidate.id === change.id);
         if (!item) return problem("PRESENTER_CHOICE_NOT_FOUND", "This choice changed. Choose it again.", row.id, change.id);
@@ -598,6 +631,10 @@ type SavedRow = Exclude<Block, { type: "section" }>;
 const savedRows = (document: ScriptDocumentV2): SavedRow[] => (document.stash ?? []).flatMap((bundle) => bundle.rows);
 const narrationRows = (rows: readonly Block[]): Row[] => rows.filter((row): row is Row => row.type === "narration");
 
+/** Were all the words these choices cover still there? If not, the text left is only a fragment. */
+const wholeSentence = (marks: readonly string[], items: readonly RunItem[]): boolean =>
+  items.every((item) => marksOf(item.words.wordMarks).every((mark) => mark === NO_WORD || marks.includes(mark)));
+
 interface Sentence { tokenIds: string[]; saying: string[]; text: string }
 
 function sentencesOf(row: Row): Sentence[] {
@@ -672,7 +709,8 @@ export function settlePresenterChoicesV2(before: ScriptDocumentV2, after: Script
       const position = old.tokens.findIndex((token) => token.id === sentence.tokenIds[0]);
       const mine = new Set(holder.tokens.map((token) => token.id));
       entries.push({
-        id: partId(old.id, sentence.tokenIds[0]!), text: sentence.text,
+        id: partId(old.id, sentence.tokenIds[0]!),
+        text: wholeSentence(sentence.tokenIds.map(presenterWordMarkV2), [...readings.go, ...pickups.go]) ? sentence.text : null,
         wordMarks: sentence.tokenIds.map(presenterWordMarkV2).join(""),
         place: same ? {
           afterTokenId: old.tokens.slice(0, position).findLast((token) => mine.has(token.id))?.id ?? null,
@@ -687,8 +725,6 @@ export function settlePresenterChoicesV2(before: ScriptDocumentV2, after: Script
     }
     if (same) {
       if (entries.length > 0) {
-        const ids = new Set(lists.presenterRemoved.map((entry) => entry.id));
-        for (const entry of entries) while (ids.has(entry.id)) entry.id = partId(entry.id, "again");
         writeLists(same, { ...lists, presenterRemoved: [...lists.presenterRemoved, ...entries] });
       }
       continue;
@@ -719,7 +755,9 @@ export function settlePresenterChoicesV2(before: ScriptDocumentV2, after: Script
 export function reattachPresenterChoicesV2(before: ScriptDocumentV2, after: ScriptDocumentV2): void {
   const rows = narrationRows(after.activeDraft.blocks).filter((row) => row.state === "active");
   const removed = narrationRows(after.activeDraft.blocks).flatMap((holder) =>
-    (holder.presenterRemoved ?? []).map((entry) => ({ holder, entry, text: entry.text })));
+    (holder.presenterRemoved ?? []).flatMap((entry) =>
+      entry.text !== null && wholeSentence(marksOf(entry.wordMarks), [...entry.readings, ...entry.pickups ?? []])
+        ? [{ holder, entry, text: entry.text }] : []));
   if (removed.length === 0 || rows.some((row) => inspectStageDirectionsV2(row).issues.length > 0)) return;
   const known = new Map([...before.activeDraft.blocks, ...savedRows(before)].flatMap((row) =>
     row.type === "narration" ? row.tokens.map((token) => [token.id, token.value] as const) : []));

@@ -194,6 +194,25 @@ def _baseline_row(baseline: Json, current: Json | None) -> Json:
     return row
 
 
+def _take_back_choices(blocks: list[Json], restored: Json) -> None:
+    """A restored row brings its choices; stop keeping them as a deleted sentence."""
+    ids = {item["id"] for item in restored.get("presenterReadings", [])}
+    for row in blocks:
+        entries = row.get("presenterRemoved")
+        if not entries or not ids:
+            continue
+        kept = [
+            entry
+            for entry in entries
+            if not entry["readings"]
+            or any(item["id"] not in ids for item in entry["readings"])
+        ]
+        if kept:
+            row["presenterRemoved"] = kept
+        else:
+            del row["presenterRemoved"]
+
+
 def _keep_removed_choices(blocks: list[Json], removed: set[str]) -> None:
     """Hand the choices of rows deleted in Resolve to the nearest row that stays."""
     for index, row in enumerate(blocks):
@@ -484,6 +503,9 @@ def reconcile_script(
             current = {b["id"]: b for b in blocks}
             # A row the script deleted is restored from the baseline.
             passage = [current.get(k) or deepcopy(baseline[k]) for k in keys]
+            for key in keys:
+                if key not in current:
+                    _take_back_choices(blocks, baseline[key])
             blocks[:] = [b for b in blocks if b["id"] not in keys]
             structural = True
             _insert(blocks, passage, starts[keys[0]], starts)
@@ -492,6 +514,7 @@ def reconcile_script(
             if index is None:
                 # The script deleted the row the editor changed. Accepting
                 # Resolve restores it from the frozen baseline in place.
+                _take_back_choices(blocks, baseline[key])
                 _insert(blocks, [deepcopy(baseline[key])], starts[key], starts)
                 structural = True
                 index = next(i for i, b in enumerate(blocks) if b["id"] == key)

@@ -204,6 +204,60 @@ describe("section 3 rules for moved and deleted words", () => {
     expect(rowAt(typed).presenterPickups).toMatchObject([{ note: "louder", words: run(rowAt(typed), "f", "h") }]);
   });
 
+  it("a sentence backspaced away keeps its take, but its last letters never claim another sentence", () => {
+    const base = docOf(rowOf(1, "a b. I agree fully."), rowOf(2, "k l."));
+    let document = change(base, use(rowAt(base), "i", "fully", T2, 0, 2));
+    while (rowAt(document).text !== "a b.") {
+      const row = rowAt(document);
+      document = edit(document, { kind: "edit_narration_text", rowId: row.id, startOffset: row.text.length - 1, endOffset: row.text.length, insertedText: "", editId: fresh() });
+    }
+    const kept = rowAt(document).presenterRemoved;
+    expect(kept).toMatchObject([{ text: null, readings: [{ readingId: T2, words: { from: 0, to: 2 } }] }]);
+    for (const letter of " I think") {
+      const row = rowAt(document, 1);
+      document = edit(document, { kind: "edit_narration_text", rowId: row.id, startOffset: row.text.length, endOffset: row.text.length, insertedText: letter, editId: fresh() });
+    }
+    expect(rowAt(document).presenterRemoved).toEqual(kept);
+    expect(hasPresenterChoicesV2(rowAt(document, 1))).toBe(false);
+  });
+
+  it("an ID that comes back is renamed, so the edit is not refused", () => {
+    // A merge can leave one half of an item active and the same half removed.
+    const deleted = retype(whole("a b c d e. F g h i j."), " F g h i j.", "");
+    const both = structuredClone(deleted);
+    rowAt(both).presenterReadings!.push(structuredClone(rowAt(both).presenterRemoved![0].readings[0]!));
+    const typed = retype(both, "e.", "e. F g h i j.");
+    expect(rowAt(typed).presenterRemoved).toBeUndefined();
+    expect(byWord(rowAt(typed)).at(-1)).toBe("j T1 9");
+
+    // A row restored beside the choices kept from its deletion can be deleted again.
+    const base = twoTakes();
+    const document = docOf(rowOf(2, "k l m."), rowAt(base));
+    const once = edit(document, { kind: "delete_rows", rowIds: [rowAt(base).id] });
+    once.activeDraft.blocks.push(structuredClone(rowAt(base)));
+    expect(rowAt(edit(once, { kind: "delete_rows", rowIds: [rowAt(base).id] })).presenterRemoved).toHaveLength(4);
+
+    // Split, reword one half's note, rejoin, extend it and split at the same word again.
+    const start10 = start();
+    const pickup = fresh();
+    const mark = (current: ScriptDocumentV2, last: string, note: string) => change(current,
+      { kind: "set_pickup", rowId: rowAt(current).id, id: pickup, words: run(rowAt(current), "a", last), note });
+    const again = mark(rejoin(mark(split(mark(start10, "j", "one"), "f"), "e", "two")), "j", "two");
+    expect(narration(split(again, "f")).map((row) => row.presenterPickups!.length)).toEqual([1, 2]);
+  });
+
+  it("what is left of a deleted sentence can be given up", () => {
+    const document = twoTakes();
+    const row = rowAt(document);
+    const lost = structuredClone(document);
+    rowAt(lost).presenterReadings![0].words.wordMarks = "zzzz".repeat(5);
+    const cleared = change(lost, { kind: "clear_reading", rowId: row.id, id: row.presenterReadings![0].id });
+    expect(saved(rowAt(cleared))).toEqual(["f-j: T2 0-4"]);
+    const deleted = retype(cleared, " F g h i j.", "");
+    const done = change(deleted, { kind: "discard_removed", rowId: row.id, id: rowAt(deleted).presenterRemoved![0].id });
+    expect(hasPresenterChoicesV2(rowAt(done))).toBe(false);
+  });
+
   it("two identical sentences are never guessed between", () => {
     const deleted = retype(twoTakes(), " F g h i j.", "");
     const twice = retype(deleted, "e.", "e. F g h i j. F g h i j.");

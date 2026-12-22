@@ -3287,7 +3287,7 @@
       "required": ["id", "text", "wordMarks", "place", "readings"],
       "properties": {
         "id": { "$ref": "#/$defs/EntityId" },
-        "text": { "type": "string", "description": "The sentence as it last stood in the script." },
+        "text": { "anyOf": [{ "type": "string" }, { "type": "null" }], "description": "The sentence as it stood. Null when it had already lost words before the last of it was deleted, such as by backspacing; the readings then say what it was." },
         "wordMarks": { "$ref": "#/$defs/PresenterWordMarksV2" },
         "place": {
           "description": "The nearest surviving words of this row on each side when the sentence was deleted.",

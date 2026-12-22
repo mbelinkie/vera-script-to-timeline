@@ -1718,9 +1718,9 @@ export interface PresenterShortlistedTakeV2 {
 export interface PresenterRemovedSentenceV2 {
   id: string;
   /**
-   * The sentence as it last stood in the script.
+   * The sentence as it stood. Null when it had already lost words before the last of it was deleted, such as by backspacing; the readings then say what it was.
    */
-  text: string;
+  text: string | null;
   /**
    * Four characters for each word, derived from its word ID, in order. They tell which position a surviving word had after other words were added or removed. ---- is a position with no word in the script.
    */

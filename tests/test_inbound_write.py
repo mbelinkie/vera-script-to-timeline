@@ -1002,3 +1002,21 @@ def test_scripts_without_take_choices_gain_no_lists() -> None:
     case, history, original = _raw("C02")
     script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
     assert b"presenterRe" not in script
+
+
+def test_a_row_restored_by_resolve_takes_its_choices_back() -> None:
+    case, history, _ = _raw("C02")
+    case = deepcopy(case)
+    baseline = next(
+        b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
+    )
+    chosen = _choices(baseline, "r8")
+    baseline.update(deepcopy(chosen))
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    blocks[:] = [b for b in blocks if b["id"] != "r8"]
+    entry = {"id": uid("removed"), "readings": chosen["presenterReadings"]}
+    blocks[0]["presenterRemoved"] = [entry]
+    original = json.dumps(case["currentDocument"]).encode()
+    script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
+    assert _block(script, "r8")["presenterReadings"] == chosen["presenterReadings"]
+    assert "presenterRemoved" not in _block(script, blocks[0]["id"])

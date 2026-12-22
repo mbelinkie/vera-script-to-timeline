@@ -519,7 +519,7 @@ class Place(TypedDict):
 
 class PresenterRemovedSentenceV2(TypedDict):
     id: EntityId
-    text: str
+    text: str | None
     wordMarks: PresenterWordMarksV2
     place: Place
     readings: list[PresenterReadingChoiceV2]
