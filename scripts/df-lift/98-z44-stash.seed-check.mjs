@@ -10,7 +10,7 @@ const note = locator => locator.evaluate(node => {
   const host = node.localName === "input" && node.hasAttribute("data-done") ? node.closest("[data-sitem]") :
     node.localName === "input" ? node.closest("label") : node;
   const after = getComputedStyle(host, "::after");
-  return after.display === "none" ? null : after.content;
+  return after.display === "none" || after.content === "none" ? null : after.content;
 });
 
 // Not wired yet (DF-57): r36's look and focus order, no disabled state, nothing
@@ -58,6 +58,29 @@ async function assertInert(root, page) {
   assert.equal(await root.innerHTML(), before);
   assert.deepEqual(await state(), inputs);
   assert.equal(page.url(), url);
+}
+
+// The shared side-panel header (#1334) sits directly above the Stash body: one
+// header, titled Stash, whose Close looks as designed and is not wired yet.
+async function assertHeader(next, viewport) {
+  const panel = next.locator("#next-side-panel");
+  assert.deepEqual(await panel.locator("[data-cmt-stash]").evaluate(body => {
+    const header = body.previousElementSibling;
+    return [header?.getAttribute("data-df-lift"), header?.getAttribute("data-df-variant"),
+      header?.querySelector("span").textContent.trim()];
+  }), ["z40-library-header", viewport, "Stash"]);
+  const close = panel.locator("[data-cmt-side-close]");
+  assert.equal(await close.count(), 1);
+  assert.equal(await close.getAttribute("aria-label"), "Close the sidebar. Drafts are kept.");
+  assert.equal(await close.getAttribute("aria-disabled"), null);
+  assert.equal(await close.isDisabled(), false);
+  assert.equal(await note(close), null, "note hidden at rest");
+  await close.hover();
+  assert.equal(await note(close), '"Not available yet"');
+  await close.click();
+  await next.mouse.move(0, 0);
+  await close.evaluate(node => node.blur());
+  assert.equal(await panel.locator("[data-cmt-stash]").count(), 1, "Close does nothing yet");
 }
 
 async function assertPopulated(next, saved, viewport) {
@@ -111,6 +134,7 @@ async function assertPopulated(next, saved, viewport) {
   assert.equal(await root.locator("[data-hidedone]").isChecked(), false);
   assert.equal(await root.locator("[data-strel]").inputValue(), "100");
   assert.equal(await next.locator("[data-stash-btn]").getAttribute("aria-pressed"), "true");
+  await assertHeader(next, viewport);
   await assertInert(root, next);
   assert.deepEqual(await receipt(next), saved);
 }
@@ -159,6 +183,7 @@ export default {
       assert.equal(await root.locator("[data-breakdown]").innerText(), "Nothing in Stash");
       assert.match(await root.locator("[data-empty]").innerText(), /Stash is empty/);
       assert.equal(await root.locator("[data-sitem]").count(), 0);
+      await assertHeader(next, viewport);
       await assertInert(root, next);
       assert.deepEqual(await receipt(next), emptySaved);
     } finally {
