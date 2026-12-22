@@ -371,6 +371,7 @@ def test_round_trip() -> None:
         "C17b",
         "C18",
         "I08",
+        "I09",
     ]:
         case, history = example(name.split("-trim")[0])
         if name == "C06-trim":

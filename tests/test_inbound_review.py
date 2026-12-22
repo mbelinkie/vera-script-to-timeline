@@ -7,7 +7,11 @@ from typing import Any
 import pytest
 from vera_timeline_agent.observe_timeline_cli import _item_change
 from vera_timeline_agent.review_target_cli import DEFAULT_ROOT
-from vera_timeline_agent.review_target_rules import _stable_order, inbound_review
+from vera_timeline_agent.review_target_rules import (
+    _stable_order,
+    inbound_review,
+    resolve_changes,
+)
 from vera_timeline_agent.row_timeline_map import observe_item_details
 
 
@@ -122,6 +126,27 @@ def test_two_clips_in_a_gap_have_distinct_row_ids() -> None:
     gap.insert(0, dict(gap[0], resolveItemId="copy", startFrame=1338))
     cards = inbound_review(data)["cards"]
     assert [c["rows"] for c in cards] == [["r4b"], ["r4c"]]
+
+
+def test_clips_stacked_in_a_gap_are_one_new_row() -> None:
+    """#1895: V1 and V2 clips over the same gap are one moment in the script."""
+    data = case("I09")
+    gap = next(r for r in data["observation"]["rows"] if r["rowId"] is None)["items"]
+    assert [(i["trackKind"], i["trackIndex"]) for i in gap] == [
+        ("video", 1),
+        ("video", 2),
+    ]
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r4b"]
+    assert card["kinds"] == ["new-row"]
+    # The row holds both clips, whichever track Resolve lists first.
+    for items in (gap, gap[::-1]):
+        gap[:] = items
+        added = resolve_changes(data, {})["added"]
+        assert {e["item"]["resolveItemId"]: e["owner"] for e in added} == {
+            "res-editor-marker-buoy_0830": "r4b",
+            "res-editor-salt-crystal-cu_0915": "r4b",
+        }
 
 
 def test_visual_inside_section_merges_at_first_row() -> None:
