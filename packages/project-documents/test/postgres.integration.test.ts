@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { PresenterAnalysisSubmissionV1, ScriptDocumentV2 } from "@vera/contracts/v2";
 import pg from "pg";
 import {
   applyProjectAuthorizationMigration,
@@ -13,8 +13,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ProjectCommentService } from "../src/comments.js";
 import {
-  applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration, applyProjectDictionaryMigration,
+  applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
+  applyProjectPresenterRecordingsMigration, applyProjectDictionaryMigration,
 } from "../src/migration.js";
+import { PresenterRecordingsService } from "../src/presenter-recordings.js";
 import { ProjectDocumentService } from "../src/service.js";
 import { documentFor, extrasDocumentFor, initialProject } from "./helpers.js";
 
@@ -24,6 +26,53 @@ const postgres = scratchUrl ? describe : describe.skip;
 vi.setConfig({ testTimeout: 90_000 });
 
 postgres("independent PostgreSQL connections", () => {
+  it("serializes presenter publishes: one copy of a repeat, unique take numbers, shared recordings", async () => {
+    const server = new pg.Pool({ connectionString: scratchUrl, max: 8 });
+    const pool: SqlPool = { connect: async (): Promise<SqlClient> => {
+      const client = await server.connect();
+      return {
+        query: async <R>(sql: string, params?: readonly unknown[]) =>
+          ({ rows: (await client.query(sql, params ? [...params] : [])).rows as R[] }),
+        release: () => { client.release(); },
+      };
+    } };
+    try {
+      const db = await pool.connect();
+      try {
+        await applyProjectAuthorizationMigration(db);
+        await applyProjectDocumentsMigration(db);
+        await applyProjectPresenterRecordingsMigration(db);
+      } finally { db.release?.(); }
+      // A fresh project per run: the example's project ID would collide on a second run.
+      const projectId = randomUUID();
+      const { script, submissions: [submission] } = JSON.parse(readFileSync(new URL(
+        "../../../tests/data/presenter_recordings/example.v1.json", import.meta.url), "utf8")
+        .replaceAll("00000001-0000-4000-8000-000000000001", projectId)
+        .replaceAll("00000001-0000-4000-8000-000000000002", randomUUID())) as {
+        script: ScriptDocumentV2; submissions: [PresenterAnalysisSubmissionV1] };
+      const auth = new ProjectAuthorizationService(pool);
+      const service = new ProjectDocumentService(pool, auth);
+      const owner = await auth.resolveActor({ issuer: "https://presenter-races.test", subject: randomUUID() });
+      await service.createProject(owner, { projectId, title: "Races", clientRequestId: randomUUID(), document: script });
+      submission.script.digest = (await service.getDocument(projectId, owner)).digest;
+      const recordings = new PresenterRecordingsService(auth);
+      const repeats = await Promise.all([1, 2, 3].map(() => recordings.publish(projectId, owner, submission)));
+      expect(repeats.map(({ duplicateDelivery }) => duplicateDelivery).sort()).toEqual([false, true, true]);
+      expect(new Set(repeats.map(({ analysis }) => analysis.analysisId)).size).toBe(1);
+      const extra = (at: number) => {
+        const next = structuredClone(submission);
+        next.takes.push({ rowId: submission.takes[0]!.rowId, recordingSha256: submission.takes[0]!.recordingSha256,
+          order: 9, span: { startFrame: at, endFrame: at + 40 }, readings: [] });
+        return next;
+      };
+      const added = await Promise.all([500, 600].map((at) => recordings.publish(projectId, owner, extra(at))));
+      expect(added.map(({ analysis }) => analysis.takes.at(-1)!.number).sort()).toEqual([3, 4]);
+      const list = await recordings.list(projectId, owner);
+      expect(list.analyses.map(({ sequence }) => sequence)).toEqual([1, 2, 3]);
+      expect(list.recordings.map(({ importOrder }) => importOrder)).toEqual([1, 2]);
+    } finally { await server.end(); }
+  });
+
   it("serializes independent dictionary writers, duplicate adds and the final capacity slot", async () => {
     const server = new pg.Pool({ connectionString: scratchUrl, max: 8 });
     const pool: SqlPool = { connect: async (): Promise<SqlClient> => {

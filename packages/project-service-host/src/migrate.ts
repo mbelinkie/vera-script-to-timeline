@@ -12,6 +12,7 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
+  applyProjectPresenterRecordingsMigration,
   applyProjectSubtitleCopiesMigration,
   applyProjectDictionaryMigration,
   PROJECT_COMMENTS_MIGRATION,
@@ -22,6 +23,8 @@ import {
   PROJECT_HISTORY_MIGRATION_DIGEST,
   PROJECT_IDEAS_MIGRATION,
   PROJECT_IDEAS_MIGRATION_DIGEST,
+  PROJECT_PRESENTER_RECORDINGS_MIGRATION,
+  PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST,
   PROJECT_SUBTITLE_COPIES_MIGRATION,
   PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
   PROJECT_DICTIONARY_MIGRATION,
@@ -74,6 +77,11 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_ideas_mutation_receipts",
   "stt_subtitle_copy_heads",
   "stt_subtitle_copy_revisions",
+  "stt_presenter_recordings",
+  "stt_presenter_analyses",
+  "stt_presenter_analysis_recordings",
+  "stt_presenter_takes",
+  "stt_presenter_readings",
   "stt_project_dictionary_words",
   "stt_build_pairing_offers",
   "stt_project_build_agents",
@@ -99,6 +107,7 @@ export const EXPECTED_MIGRATIONS = [
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
   { name: PROJECT_IDEAS_MIGRATION, version: 4, checksum: PROJECT_IDEAS_MIGRATION_DIGEST },
   { name: PROJECT_SUBTITLE_COPIES_MIGRATION, version: 5, checksum: PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST },
+  { name: PROJECT_PRESENTER_RECORDINGS_MIGRATION, version: 7, checksum: PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST },
   { name: PROJECT_DICTIONARY_MIGRATION, version: 8, checksum: PROJECT_DICTIONARY_MIGRATION_DIGEST },
   { name: PROJECT_BUILDS_MIGRATION, version: 1, checksum: PROJECT_BUILDS_MIGRATION_DIGEST },
   { name: BUILD_REFUSALS_MIGRATION, version: 1, checksum: BUILD_REFUSALS_MIGRATION_DIGEST },
@@ -167,6 +176,7 @@ export async function applyQaMigrations(
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectPresenterRecordingsMigration(db);
     await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
     await applyProjectCollaborationMigration(db);

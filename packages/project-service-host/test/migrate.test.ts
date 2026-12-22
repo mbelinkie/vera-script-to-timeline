@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const migrations = vi.hoisted(() => ({
-  auth: vi.fn(), docs: vi.fn(), comments: vi.fn(), history: vi.fn(), ideas: vi.fn(), subtitle: vi.fn(), dictionary: vi.fn(), builds: vi.fn(), collaboration: vi.fn(),
+  auth: vi.fn(), docs: vi.fn(), comments: vi.fn(), history: vi.fn(), ideas: vi.fn(), subtitle: vi.fn(), presenter: vi.fn(), dictionary: vi.fn(), builds: vi.fn(), collaboration: vi.fn(),
 }));
 vi.mock("@vera/project-authorization", async (importOriginal) => ({
   ...await importOriginal<object>(),
@@ -14,6 +14,7 @@ vi.mock("@vera/project-documents", async (importOriginal) => ({
   applyProjectHistoryMigration: migrations.history,
   applyProjectIdeasMigration: migrations.ideas,
   applyProjectSubtitleCopiesMigration: migrations.subtitle,
+  applyProjectPresenterRecordingsMigration: migrations.presenter,
   applyProjectDictionaryMigration: migrations.dictionary,
 }));
 vi.mock("@vera/project-builds", async (importOriginal) => ({
@@ -32,8 +33,9 @@ import { PROJECT_DOCUMENTS_MIGRATION, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
   PROJECT_COMMENTS_MIGRATION, PROJECT_COMMENTS_MIGRATION_DIGEST } from "@vera/project-documents";
 import { PROJECT_HISTORY_MIGRATION, PROJECT_HISTORY_MIGRATION_DIGEST,
   PROJECT_IDEAS_MIGRATION, PROJECT_IDEAS_MIGRATION_DIGEST } from "@vera/project-documents";
-import { PROJECT_SUBTITLE_COPIES_MIGRATION, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
-  PROJECT_DICTIONARY_MIGRATION, PROJECT_DICTIONARY_MIGRATION_DIGEST } from "@vera/project-documents";
+import { PROJECT_SUBTITLE_COPIES_MIGRATION, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST } from "@vera/project-documents";
+import { PROJECT_PRESENTER_RECORDINGS_MIGRATION, PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST } from "@vera/project-documents";
+import { PROJECT_DICTIONARY_MIGRATION, PROJECT_DICTIONARY_MIGRATION_DIGEST } from "@vera/project-documents";
 import { PROJECT_BUILDS_MIGRATION, PROJECT_BUILDS_MIGRATION_DIGEST,
   BUILD_REFUSALS_MIGRATION, BUILD_REFUSALS_MIGRATION_DIGEST,
   BUILD_BAR_RESULTS_MIGRATION, BUILD_BAR_RESULTS_MIGRATION_DIGEST,
@@ -58,6 +60,7 @@ const receipts = [
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
   { name: PROJECT_IDEAS_MIGRATION, version: 4, checksum: PROJECT_IDEAS_MIGRATION_DIGEST },
   { name: PROJECT_SUBTITLE_COPIES_MIGRATION, version: 5, checksum: PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST },
+  { name: PROJECT_PRESENTER_RECORDINGS_MIGRATION, version: 7, checksum: PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST },
   { name: PROJECT_DICTIONARY_MIGRATION, version: 8, checksum: PROJECT_DICTIONARY_MIGRATION_DIGEST },
   { name: PROJECT_BUILDS_MIGRATION, version: 1, checksum: PROJECT_BUILDS_MIGRATION_DIGEST },
   { name: BUILD_REFUSALS_MIGRATION, version: 1, checksum: BUILD_REFUSALS_MIGRATION_DIGEST },
@@ -90,6 +93,7 @@ describe("QA target preflight and ordered migrations", () => {
     migrations.history.mockResolvedValue(undefined);
     migrations.ideas.mockResolvedValue(undefined);
     migrations.subtitle.mockResolvedValue(undefined);
+    migrations.presenter.mockResolvedValue(undefined);
     migrations.dictionary.mockResolvedValue(undefined);
     migrations.builds.mockResolvedValue(undefined);
     migrations.collaboration.mockResolvedValue(undefined);
@@ -109,6 +113,7 @@ describe("QA target preflight and ordered migrations", () => {
       { schema_name: "public", table_name: "stt_ideas_mutation_receipts" },
       { schema_name: "public", table_name: "stt_subtitle_copy_heads" },
       { schema_name: "public", table_name: "stt_subtitle_copy_revisions" },
+      { schema_name: "public", table_name: "stt_presenter_readings" },
       { schema_name: "public", table_name: "stt_project_dictionary_words" },
     ] });
     await expect(assertQaDatabaseTarget(h.client, config)).resolves.toBeUndefined();
@@ -173,6 +178,10 @@ describe("QA target preflight and ordered migrations", () => {
       calls.push("subtitle"); expect(db).toBe(h.client);
       return Promise.resolve();
     });
+    migrations.presenter.mockImplementation((db: SqlClient) => {
+      calls.push("presenter"); expect(db).toBe(h.client);
+      return Promise.resolve();
+    });
     migrations.dictionary.mockImplementation((db: SqlClient) => {
       calls.push("dictionary"); expect(db).toBe(h.client);
       return Promise.resolve();
@@ -183,7 +192,7 @@ describe("QA target preflight and ordered migrations", () => {
     });
     const h = harness();
     expect(await applyQaMigrations(h.pool, config)).toEqual(receipts);
-    expect(calls).toEqual(["auth", "docs", "comments", "history", "ideas", "subtitle", "dictionary", "builds"]);
+    expect(calls).toEqual(["auth", "docs", "comments", "history", "ideas", "subtitle", "presenter", "dictionary", "builds"]);
     expect(h.query.mock.calls.map(([sql]) => sql.includes("FROM vera_schema_migrations")))
       .toEqual([false, false, true]);
     expect(h.release).toHaveBeenCalledOnce();

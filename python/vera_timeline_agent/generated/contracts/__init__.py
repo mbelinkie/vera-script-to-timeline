@@ -18,6 +18,12 @@ from .compiler_dependencies_v2_schema import (
     NarrationBoundaryEvidenceV1,
 )
 from .port_refusal_v1_schema import PortRefusalV1
+from .presenter_recordings_v1_schema import (
+    PresenterAnalysisSubmissionV1,
+    PresenterAnalysisV1,
+    PresenterReadingRecordV1,
+    PresenterRecordingsV1,
+)
 from .prompter_export_v1_schema import PrompterExportV1
 from .public_page_capture_api_v1_schema import PublicPageCaptureApiV1
 from .public_page_capture_provenance_v1_schema import PublicPageCaptureProvenanceV1
@@ -46,6 +52,10 @@ __all__ = [
     "CompilerResultV2",
     "NarrationBoundaryEvidenceV1",
     "PortRefusalV1",
+    "PresenterAnalysisSubmissionV1",
+    "PresenterAnalysisV1",
+    "PresenterReadingRecordV1",
+    "PresenterRecordingsV1",
     "ProjectDictionaryMutationV1",
     "PrompterExportV1",
     "PublicPageCaptureApiV1",

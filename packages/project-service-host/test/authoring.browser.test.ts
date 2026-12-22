@@ -105,7 +105,9 @@ declare global {
 // server-side loader that does not exist in Chromium.
 async function exposeVisualTestApi(page: Page): Promise<void> {
   await page.route("**/app.js", async (route) => {
-    const response = await route.fetch();
+    // A fresh connection each time: a kept-alive one can be closed by the host's 3 s idle limit
+    // just as it is reused, which failed this fetch with ECONNRESET and hung the page load.
+    const response = await route.fetch({ headers: { ...route.request().headers(), connection: "close" } });
     await route.fulfill({ response, body: `${await response.text()}\nwindow.__veraVisualTest = { queueCommand, queueVisualCommand, queueResearchClipInsert, queueResearchStillInsert, researchCatalogGet, researchStillCatalogGet, researchTrimBasis, queueResearchTrim, openScript, projectedPrimaryRow, renderEditor, invalidateProjection };` });
   });
 }
@@ -983,11 +985,21 @@ describe("browser authoring over the local project service", () => {
       const scriptUrl = page.url();
       expect(new URL(scriptUrl).searchParams.get("project")).toBe(projectId);
       expect(await page.title()).toBe(`${title} · VERA Authoring`);
+      // Hold app.js so the home page is on screen before its form handlers exist: neither button may
+      // accept a click then, because the browser would block the native submission and do nothing.
+      let releaseApp = () => {};
+      const appHeld = new Promise<void>((resolve) => { releaseApp = resolve; });
+      await page.route("**/app.js", async (route) => { await appHeld; await route.continue(); });
       await page.locator("#project-home").click();
       await eyebrow.waitFor({ state: "visible" });
       expect(await page.title()).toBe("VERA Authoring");
+      const startScript = page.locator("#new-project-form button[type=submit]");
+      const openScript = page.locator("#open-project-form button[type=submit]");
       await page.locator("#open-script-link").fill(scriptUrl);
-      await page.locator("#open-project-form button[type=submit]").click();
+      expect(await startScript.isDisabled()).toBe(true);
+      expect(await openScript.isDisabled()).toBe(true);
+      releaseApp();
+      await openScript.click();
       await page.locator("#script-rows").waitFor({ state: "visible" });
       expect(page.url()).toBe(scriptUrl);
       expect(await page.title()).toBe(`${title} · VERA Authoring`);
