@@ -458,3 +458,32 @@ it("shows a dragged bracket and a dragged card while the other person types", as
     expect(await status(a)).toBe("");
   });
 }, 90_000);
+
+it("leaves someone where they went to write while another change was still being drawn", async () => {
+  await studio(["three four", "one two"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    // B is on a control. A's change replaces the script, and B goes into the row the
+    // moment it is back, before the redraw has finished and returned focus.
+    await b.locator(`[data-rowmenu="${rows[0]!}"]`).focus();
+    await b.evaluate(id => {
+      const find = () => document.querySelector<HTMLElement>(`[data-prose="${id}"][contenteditable]`);
+      const before = find();
+      new MutationObserver((_changes, observer) => {
+        const now = find();
+        if (!now || now === before) return;
+        observer.disconnect();
+        now.focus();
+        document.getSelection()!.selectAllChildren(now);
+        document.getSelection()!.collapseToEnd();
+        document.body.dataset.went = "1";
+      }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["contenteditable"] });
+    }, rows[0]!);
+    await caret(a, rows[1]!, 3);
+    await a.keyboard.press("Tab");
+    await b.locator("body[data-went]").waitFor();
+    await b.keyboard.type(" five", { delay: 60 });
+    await shows(a, ["three four five", "one", "two"]);
+    await shows(b, ["three four five", "one", "two"]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["three four five", "one", "two"]);
+  });
+}, 90_000);

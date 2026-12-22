@@ -78,7 +78,10 @@ export const status = (page: Page) => page.locator("#next-status").innerText();
 
 /** Put the caret (or a selection) at saved-text offsets, as a click or drag would leave it. */
 export async function caret(page: Page, rowId: string, anchor: number, focus = anchor) {
-  await prose(page, rowId).evaluate((root: HTMLElement, at) => {
+  // In one step on the row as it is now: a collaborator's change can replace it between two.
+  await page.waitForFunction(({ id, anchor, focus }) => {
+    const root = document.querySelector<HTMLElement>(`[data-prose="${id}"][contenteditable]`);
+    if (!root) return false;
     root.focus();
     const point = (offset: number): [Node, number] => {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -88,8 +91,9 @@ export async function caret(page: Page, rowId: string, anchor: number, focus = a
       }
       throw new Error("Outside the row");
     };
-    document.getSelection()!.setBaseAndExtent(...point(at.anchor), ...point(at.focus));
-  }, { anchor, focus });
+    document.getSelection()!.setBaseAndExtent(...point(anchor), ...point(focus));
+    return true;
+  }, { id: rowId, anchor, focus });
 }
 /** [row, anchor, focus] of the caret or selection, only while its row has focus. */
 export const place = (page: Page) => page.evaluate(() => {

@@ -197,6 +197,9 @@ function holdControl(document) {
   const own = active.id && !block ? "#" + CSS.escape(active.id) : null;
   return () => {
     if (active.isConnected) return active;
+    // Never from where they have gone since: their next keys belong there.
+    const now = document.activeElement;
+    if (now && now !== document.body) return now;
     const next = own ? document.querySelector(own) : at < 0 ? null
       : document.querySelector(owner)?.querySelectorAll(control)[at];
     next?.focus({ preventScroll: true });
