@@ -899,9 +899,10 @@ export class ProjectCollaborationService {
   async history(projectIdInput: string, principal: PrincipalRef): Promise<LiveHistoryEntry[]> {
     const projectId = requireUuid(projectIdInput);
     return await this.auth.withAuthorizedMutation(projectId, principal, "view_history", async (db) => {
+      // Order by the column: the bare name would mean the text selected beside it.
       const rows = await db.query<{ live_sequence: string; actor_id: string; origin: LiveHistoryEntry["origin"]; created_at: Date | string }>(
         "SELECT live_sequence::text,actor_id,origin,created_at FROM stt_live_updates" +
-          " WHERE project_id=$1 ORDER BY live_sequence",
+          " WHERE project_id=$1 ORDER BY stt_live_updates.live_sequence",
         [projectId],
       );
       return rows.rows.map((row) => ({
