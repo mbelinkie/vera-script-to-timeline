@@ -150,7 +150,7 @@ export function mountLibraryFootage(ctx) {
     dispose();
     if (ctx.edits?.writable) for (const node of next) {
       node.setAttribute("data-z53-library", "");
-      node.title = "Preview is not available yet.";
+      if (!node.hasAttribute("data-z55-preview")) node.title = "Preview is not available yet.";
     }
     target.append(...next);
     nodes = next;

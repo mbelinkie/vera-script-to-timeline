@@ -12,7 +12,7 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
 import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/library-badge-read.js";
-import { LAUNCH_ARGS, compareCaptures, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
@@ -352,21 +352,43 @@ test("concurrent app pages keep their own clocks", async () => {
   }
 });
 
-test("a capture comparison uses the exception's approved size; the diff image still shows the strip (#1449)", () => {
+test("a capture comparison uses the exception's approved size and masks the strip only in its evidence (#1449, #1465)", () => {
   const flat = (width, height) => ({ width, height, data: new Uint8Array(width * height * 4).fill(255) });
   const capture = (png) => ({ base: { png, structure: [], stable: true }, routes: [] });
+  const pixel = (png, x, y) => [...png.data.subarray((y * png.width + x) * 4, (y * png.width + x + 1) * 4)];
+  const blue = [55, 114, 220, 255];
   const size = { design: { width: 4, height: 2 }, app: { width: 4, height: 3 } };
   const strip = { x: 0, y: 2, width: 4, height: 1 };
   const design = capture(flat(4, 2));
   const app = capture(flat(4, 3));
+
   const accepted = compareCaptures(design, app, { sizes: [size], rectangles: [strip] });
   assert.equal(accepted.pass, true);
   assert.deepEqual(accepted.pixels.acceptedSize, size);
-  assert.deepEqual([...accepted.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "an accepted strip is still shown in the diff image (cut, #1450)");
-  assert.equal(compareCaptures(design, app, { rectangles: [strip] }).pixels.geometryMatch, false, "no size exception: still a size difference");
+  for (let x = 0; x < 4; x += 1) {
+    assert.deepEqual(pixel(accepted.images.diff, x, 2), [246, 247, 248, 255], "an accepted size's masked strip is unchanged in the diff image");
+    assert.deepEqual(pixel(accepted.images.overlay, x, 2), [242, 243, 245, 255], "and in the overlay");
+  }
+
+  const partial = compareCaptures(design, app, { sizes: [size], rectangles: [{ x: 0, y: 2, width: 2, height: 1 }] });
+  assert.equal(partial.pass, false, "an uncovered strip pixel still counts as changed");
+  assert.deepEqual(pixel(partial.images.diff, 1, 2), [246, 247, 248, 255], "the covered part is masked");
+  assert.deepEqual(pixel(partial.images.diff, 3, 2), blue, "the uncovered part is still shown");
+
+  const noSize = compareCaptures(design, app, { rectangles: [strip] });
+  assert.equal(noSize.pixels.geometryMatch, false, "no size exception: still a size difference");
+  assert.deepEqual(pixel(noSize.images.diff, 0, 2), blue, "no accepted size: the strip is shown even under a rectangle");
+
   const wrong = compareCaptures(design, capture(flat(4, 4)), { sizes: [size], rectangles: [strip] });
   assert.equal(wrong.pass, false, "any other size fails");
-  assert.deepEqual([...wrong.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "a rejected size still shows its extra rows");
+  assert.equal(wrong.pixels.acceptedSize, undefined);
+  for (let y = 2; y < 4; y += 1) {
+    assert.deepEqual(pixel(wrong.images.diff, 0, y), blue, "a rejected size still shows its extra rows");
+    assert.deepEqual(pixel(wrong.images.overlay, 0, y), blue, "in the overlay too");
+  }
+
+  assert.deepEqual(pixel(evidenceImages(design.base.png, app.base.png).diff, 0, 2), blue,
+    "the two-argument callers (self-diff, revisions) still paint every one-sided strip");
 });
 
 test("gate selects isolated saved fixture before navigation, without replacing the base app", async () => {

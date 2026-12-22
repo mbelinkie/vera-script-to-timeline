@@ -960,6 +960,7 @@ const musicWarningLabels = {
   MUSIC_FILE_MISSING: "Music file missing",
   MUSIC_SPAN_INVALID: "Music cue can’t be placed",
   MUSIC_SETTINGS_UNSUPPORTED: "Music settings aren’t supported",
+  SPEECH_OVER_NARRATION: "Speech over narration",
   MORE_MUSIC_WARNINGS: "Additional warnings",
 };
 let musicWarningRequest = 0;

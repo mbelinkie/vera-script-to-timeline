@@ -1035,6 +1035,15 @@ describe("latest local music-warning projection", () => {
     await expect(service.latestMusicWarnings(h.projectId, h.outsider)).rejects.toMatchObject({ status: 403 });
   });
 
+  it("keeps the speech-over-narration warning", async () => {
+    const h = await buildHarness();
+    const service = h.status();
+    const musicWarnings = [{ code: "SPEECH_OVER_NARRATION", message: "Speech clip.wav plays over narration." }];
+    await service.publishMusicWarnings(h.projectId, h.editor, { projectId: h.projectId, documentId: h.document.id,
+      documentDigest: sha256CanonicalJson(h.document), builtAt: "2025-01-01T00:00:00.000Z", buildId: randomUUID(), musicWarnings });
+    expect(await service.latestMusicWarnings(h.projectId, h.viewer)).toMatchObject({ musicWarnings });
+  });
+
   it("rejects warnings for another project, unsupported codes, and mismatched script contents", async () => {
     const h = await buildHarness();
     const service = h.status();
