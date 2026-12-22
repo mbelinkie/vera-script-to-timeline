@@ -404,3 +404,20 @@ it("starts a comment on words just typed, and keeps its highlight through the ot
     await expect.poll(highlight).toBe("again");
   });
 }, 90_000);
+
+it("stops an Editor who becomes a Viewer, and leaves their words on screen to copy", async () => {
+  await studio(["one two"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await caret(b, rows[0]!, 7);
+    await b.keyboard.type(" three");
+    await shows(a, ["one two three"]);
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
+    await expect.poll(() => status(b), { timeout: 15_000 })
+      .toBe("Your access to this script changed. Copy anything you want to keep, then reload the page.");
+    await b.keyboard.type(" four");
+    expect(await texts(b)).toEqual(["one two three"]);
+    await a.waitForTimeout(500);
+    expect(await texts(a)).toEqual(["one two three"]);
+    expect(await savedTexts(h)).toEqual(["one two three"]);
+  });
+}, 90_000);

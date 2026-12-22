@@ -156,6 +156,12 @@ export function createEdits({ document, status, remount }) {
       row.state === "active" && !row.plainDirection && prose.textContent === row.text &&
       Number.isInteger(focus.offset) && focus.offset >= 0 && focus.offset <= row.text.length ? row : null;
   };
+  // A live edit lands in the shared row itself, so it needs no focused destination.
+  const liveTarget = (owner, focus) => {
+    const row = owner.read().writable && owner.read().document.activeDraft.blocks.find(block => block.id === focus?.rowId);
+    return row?.type === "narration" && row.state === "active" && !row.plainDirection &&
+      Number.isInteger(focus.offset) && focus.offset >= 0 && focus.offset <= row.text.length ? row : null;
+  };
   const runWriting = async (rowId, operation) => {
     // Undo/Redo wait for an earlier handoff to finish instead of vanishing.
     if (writing?.finished) await writing.finished;
@@ -182,7 +188,7 @@ export function createEdits({ document, status, remount }) {
       }
       // A result is not a destination until the authoritative row is actually mounted.
       while (result.ok && writing === handoff && consumed < handoff.inputs.length) {
-        const row = validTarget(handoff, focus);
+        const row = owner.live ? liveTarget(owner, focus) : validTarget(handoff, focus);
         if (!row) break;
         const input = handoff.inputs[consumed];
         if (input.kind === "unsupported") break;
@@ -207,7 +213,7 @@ export function createEdits({ document, status, remount }) {
         }
         consumed += 1;
         if (writing !== handoff || writer !== owner) break;
-        await redraw(focus);
+        await redraw(owner.live && handoff.cancelled ? null : focus);
       }
       return { ...result, bufferedInputs: handoff.inputs.slice() };
     } finally {
@@ -230,6 +236,8 @@ export function createEdits({ document, status, remount }) {
       const handoff = writing;
       await handoff?.composition?.promise;
       if (writer !== owner) return;
+      // They are already writing in another row: redraw around that row instead.
+      if (owner.live && handoff?.cancelled && editableProse(document.activeElement)) { owner.redrawSoon(); return; }
       // Keep a real input target alive while the script DOM is absent.
       if (handoff && !handoff.cancelled && handoff.owner === writer && document.createElement &&
           (document.activeElement === handoff.source || document.activeElement === handoff.target)) {
@@ -310,6 +318,8 @@ export function createEdits({ document, status, remount }) {
       await runWriting(rowId ?? null, async () => {
         let place = null;
         await redraw(taking => { place = restore(taking); });
+        // A click elsewhere meanwhile: the kept keys still belong where they were typed.
+        place ??= restore(null);
         return { ok: true, focus: place };
       });
     },
@@ -450,7 +460,7 @@ export function createEdits({ document, status, remount }) {
       const stale = result.ok && prose?.textContent === after && resultText !== after;
       // Refusal is not a saved edit. Keep the attempted text available to copy
       // before restoring the authoritative row, including a model timing refusal.
-      if (!result.ok) preserve([{ kind: "text", text: after }]);
+      if (!result.ok) preserve([{ kind: "text", text: result.unsaved ?? after }]);
       if (!result.ok || stale) {
         await owner.settled();
         if (writer !== owner) return result;

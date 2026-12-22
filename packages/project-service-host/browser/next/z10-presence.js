@@ -167,13 +167,17 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess) {
         if (!terminal) void start(true);
       } });
       if (!current()) return;
-      const rows = new Map();
-      for (const row of doc.querySelectorAll("#next-page-scroller [data-rowband]")) {
-        rows.set(row.dataset.rowband, { number: rows.size + 1,
-          cards: Array.from(row.querySelectorAll("[data-next-card-slot]"), card => card.dataset.nextCardSlot) });
-      }
+      // Rows come and go while the script is open (#1979): number them as they are now.
+      const readRows = () => {
+        const rows = new Map();
+        for (const row of doc.querySelectorAll("#next-page-scroller [data-rowband]")) {
+          rows.set(row.dataset.rowband, { number: rows.size + 1,
+            cards: Array.from(row.querySelectorAll("[data-next-card-slot]"), card => card.dataset.nextCardSlot) });
+        }
+        return rows;
+      };
       const render = () => {
-        if (current()) status.update(presenceModel(binding.readPresence(), rows));
+        if (current()) status.update(presenceModel(binding.readPresence(), readRows()));
       };
       binding.subscribe(render);
       media.addEventListener("change", render, { signal });
@@ -184,7 +188,7 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess) {
         if (!current()) return;
         const id = target?.closest?.("[data-rowband]")?.dataset.rowband;
         const card = target?.closest?.("[data-next-card-slot]")?.dataset.nextCardSlot;
-        binding.setPresence(!doc.hidden && rows.has(id) ?
+        binding.setPresence(!doc.hidden && readRows().has(id) ?
           { selectedRowId: id, ...(card && { selectedCardId: card }) } : {});
       }
       for (const event of ["click", "focusin"]) doc.addEventListener(event, e => select(e.target), { signal });

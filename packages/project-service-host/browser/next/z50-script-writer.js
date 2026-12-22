@@ -529,13 +529,16 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return { ok: false, message };
     };
     if (!read().writable) return { ok: false, message: read().message || "This text changed before the edit was saved." };
+    const typed = textEditAt(before, after, endsAt), relocated = typed && live.relocate(rowId, before, typed);
+    const home = rowId;
+    if (relocated) rowId = relocated.rowId;
     const basis = live.document(), block = basis.activeDraft.blocks.find(item => item.id === rowId);
     const typable = block?.type === "narration" && block.state === "active" && block.plainDirection !== true;
     const cleared = block?.type === "visual_only" && !!block.clearedNarration;
     const text = cleared ? "" : block?.text;
-    const typed = textEditAt(before, after, endsAt);
-    const edit = typed && (typable || cleared) ? text === before ? typed : live.rebase(rowId, before, typed) : null;
-    if (!edit) return refused("This text changed before the edit was saved.");
+    const edit = relocated ? relocated.edit : typed && (typable || cleared) ? text === before ? typed : live.rebase(rowId, before, typed) : null;
+    // The row itself is still on every page: keep just the words that could not go in.
+    if (!edit) return { ...refused("This text changed before the edit was saved."), unsaved: typed?.insertedText ?? "" };
     const result = live.applyRow(basis, { kind: "edit_narration_text", rowId, ...edit, editId: newId() });
     if (!result.ok) return refused(result.diagnostics?.[0]?.message || "Edit could not be applied.");
     const row = result.document.activeDraft.blocks.find(item => item.id === rowId);
@@ -545,7 +548,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!live.commit(basis, result.document, { label, focus: { rowId, offset: edit.startOffset } }, {
       rowId, caret: edit.startOffset + edit.insertedText.length,
       ...(exact && !cleared ? { draftEdit: { rowId, ...edit } } : {}), continueUndo: merge, groupTyping: !!kind,
-      shown: !paint && text === before && row?.text === after })) return refused("This text changed before the edit was saved.");
+      shown: !paint && !relocated && text === before && row?.text === after })) return refused("This text changed before the edit was saved.");
     historyChanged();
     if (!queued) document = live.document();
     group = kind && !cleared && row.type === "narration"
@@ -553,7 +556,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     changed();
     const caret = Math.min(edit.startOffset + edit.insertedText.length, row?.text?.length ?? 0);
     // Moved under the typist: the caller must not redraw over what is on screen.
-    return { ok: true, row: text === before ? row : { ...row, text: after }, caret };
+    return { ok: true, row: text === before && !relocated ? row : { ...row, id: home, text: after }, caret };
   }
   // Classic grouping: short inserts at the caret, or deletes at the same
   // point, within a second of the last one in the same row.
@@ -593,6 +596,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     read,
     live: !!live,
     busy: () => queued > 0,
+    redrawSoon: () => live?.redrawSoon(),
     presentationHistoryAvailable(card, direction) {
       if (live) return false;
       return read().save === "saved" && read().writable && presentationHistoryEntry(card, direction);

@@ -8,10 +8,11 @@
 import { textEdit } from "./z50-script-writer.js";
 import { readScriptPresenceAccess } from "./read-project.js";
 import { overlayOpen } from "./z64-overlays.js";
-import narrationNotes from "./65-z22-annotations.region.js";
-import footageNotes from "./81-z31-footage.region.js";
-import commentsPanel from "./96-z45-comments.region.js";
-import discussionPanel from "./98-z58-discussion.region.js";
+import { matchingCommentView } from "./z22-data.js";
+import { commentPanelView } from "./z45-comments-model.js";
+import { readDiscussions } from "./z58-discussion-state.js";
+import { row2Selected, row2Tab, sidebarPanel } from "./z11-row2-data.js";
+import footage from "./81-z31-footage.region.js";
 
 const firstHeadMs = 2_500;
 const savedHeadMs = 6_000;
@@ -49,6 +50,43 @@ export function changedTextRows(before, after) {
   if (before === after) return [];
   if (withoutText(before) !== withoutText(after)) return null;
   return after.activeDraft.blocks.filter((row, i) => row.text !== before.activeDraft.blocks[i].text).map(row => row.id);
+}
+
+/**
+ * Move an edit made on `before` onto `now`, the same row since changed elsewhere.
+ * As the shared document merges a late save: typed words are always kept, and words
+ * that are no longer where they were are never removed on a guess.
+ */
+export function moveEdit(before, now, edit) {
+  const peer = textEdit(before, now);
+  if (!peer) return edit;
+  const shift = peer.insertedText.length - (peer.endOffset - peer.startOffset);
+  if (edit.endOffset <= peer.startOffset) return edit;
+  if (edit.startOffset >= peer.endOffset)
+    return { ...edit, startOffset: edit.startOffset + shift, endOffset: edit.endOffset + shift };
+  if (!edit.insertedText) return null;
+  const at = peer.startOffset + peer.insertedText.length;
+  return { ...edit, startOffset: at, endOffset: at };
+}
+/**
+ * Where a caret goes when someone else splits or joins the row it is in: to the row
+ * that now holds the same words. Null while its own row still does.
+ */
+export function wordsMovedTo(shown, next, rowId, text, offset) {
+  const rows = next.activeDraft.blocks.filter(row => row.type === "narration" && row.text);
+  if (!text) return null;
+  const own = rows.find(row => row.id === rowId);
+  if (!own) {
+    const joined = rows.filter(row => row.text.includes(text));
+    return joined.length === 1 ? { rowId: joined[0].id, offset: joined[0].text.indexOf(text) + offset } : null;
+  }
+  const known = new Set(shown.activeDraft.blocks.map(row => row.id));
+  if (offset <= own.text.length || !text.startsWith(own.text)) return null;
+  for (const row of rows) {
+    const at = known.has(row.id) ? -1 : text.indexOf(row.text, own.text.length);
+    if (at >= 0 && offset >= at && offset <= at + row.text.length) return { rowId: row.id, offset: offset - at };
+  }
+  return null;
 }
 
 // ---- text in the page ------------------------------------------------------------
@@ -174,7 +212,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   let shown = project.head.document, drawnFrom = shown, drawing = false;
   // `behind`: someone else's change still needs a redraw. `drawnWritable`: a page
   // drawn before the shared script arrived has no editable rows yet.
-  let behind = false, restoring = false, drawnWritable = false;
+  // `movedTo`: the row that took the caret's words in someone else's split or join.
+  let movedTo = null, behind = false, restoring = false, drawnWritable = false;
   let pointer = false, composing = false, timer, dueAt = 0, quietSince = 0, waitingSince = 0, redrawn = 0;
   const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Map();
   let lastCommit = null;
@@ -291,7 +330,15 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     rebase(rowId, before, edit) {
       const watch = follows.get(rowId);
       const range = watch?.basis === before ? watch.map(edit.startOffset, edit.endOffset, true) : null;
-      return range && { ...edit, startOffset: range.start, endOffset: range.end };
+      if (range) return { ...edit, startOffset: range.start, endOffset: range.end };
+      return moveEdit(before, rowOf(binding.readDocument(), rowId)?.text ?? "", edit);
+    },
+    /** A key typed into a row someone else has just joined into another: the row that has its words. */
+    relocate(rowId, before, edit) {
+      const next = binding.readDocument();
+      const to = edit.startOffset === edit.endOffset && !rowOf(next, rowId)
+        ? wordsMovedTo(shown, next, rowId, before, edit.startOffset) : null;
+      return to && { rowId: to.rowId, edit: { ...edit, startOffset: to.offset, endOffset: to.offset } };
     },
     /** Map a chosen caret or range to the same words when its command finally runs. */
     follow(rowId) {
@@ -370,6 +417,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       return await until(settledState, acknowledgeMs) && state().save !== "failed";
     },
     retry: () => binding.retry(),
+    redrawSoon() { behind = true; later(0); },
     close,
   };
 
@@ -398,13 +446,19 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       changed();
     });
   }
-  const commentRegions = [narrationNotes, footageNotes, commentsPanel, discussionPanel];
-  /** Fill a project about to be drawn with the comments read at its revision. */
+  /**
+   * Fill a project about to be drawn with the comments read at its revision, as the
+   * comment regions' own reads do. Nothing here may wait on the network or a module:
+   * the old rows are removed next, and a click into one meanwhile would be lost.
+   */
   async function withComments(next) {
-    const ctx = { savedProject: next, params }, scope = new Map();
-    const kept = async () => ({ ok: comments !== null, json: async () => comments });
-    for (const region of commentRegions) await region.read(ctx, kept, scope);
-    return next;
+    const kept = () => Promise.resolve({ ok: comments !== null, json: () => Promise.resolve(comments) });
+    const mode = next.headerContext?.mode, scope = new Map();
+    const showing = row2Tab(row2Selected(next.headerContext?.role, sidebarPanel(params))) === "comments";
+    next.commentView = matchingCommentView(comments, next.head);
+    next.commentPanelView = commentPanelView(comments, next.head, showing);
+    if (showing) next.commentDiscussions = await readDiscussions(kept, next.head, mode, scope);
+    await footage.read({ savedProject: next, params }, kept, scope);
   }
   async function refreshComments() {
     await reading(commentsPath).catch(() => null);
@@ -425,6 +479,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       rowOf(shown, row.id).type === "narration" && rowOf(shown, row.id).text !== row.text).map(row => row.id);
     if (ownCaret && !ids.includes(ownCaret.rowId)) ids.push(ownCaret.rowId);
     const place = selectionIn(document);
+    if (!rows && !ownCaret && place?.focused && place.anchor === place.focus)
+      movedTo = wordsMovedTo(shown, next, place.rowId, proseOf(document, place.rowId).textContent, place.focus) ?? movedTo;
     let restoreScroll;
     for (const id of ids) {
       const prose = proseOf(document, id), text = rowOf(next, id).text ?? "";
@@ -469,23 +525,29 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     // Followed separately: painting moves on from the current one.
     const watch = holdPlace?.basis === basis && !holdPlace.changed ? binding.watchRowText(place.rowId, basis) : null;
     const control = holdControl(document), restoreScroll = holdScroll(document);
-    if (place?.focused) keepRemovedWords();
+    if (place?.focused && !movedTo) keepRemovedWords();
+    const moved = movedTo;
+    movedTo = null;
     try {
       await edits.refresh(taking => {
         drawing = false;
         restoring = true;
         try { paint(); } finally { restoring = false; }
-        const row = place && rowOf(binding.readDocument(), place.rowId);
+        const goes = place && moved ? { ...place, rowId: moved.rowId, anchor: moved.offset, focus: moved.offset } : place;
+        const row = goes && rowOf(binding.readDocument(), goes.rowId);
         const prose = row && proseOf(document, row.id);
         if (!prose) {
+          if (!taking) return null;
           if (!control && proseAt(document.activeElement) === null && document.activeElement !== document.body &&
               !document.activeElement?.closest?.("textarea")) document.activeElement.blur?.();
           control?.();
           return null;
         }
-        const low = Math.min(place.anchor, place.focus), high = Math.max(place.anchor, place.focus);
-        const at = watch?.map(low, high, false) ?? { start: Math.min(low, row.text.length), end: Math.min(high, row.text.length) };
-        const writing = place.focused && prose.isContentEditable;
+        const low = Math.min(goes.anchor, goes.focus), high = Math.max(goes.anchor, goes.focus);
+        const at = !moved && watch?.map(low, high, false) || { start: Math.min(low, row.text.length), end: Math.min(high, row.text.length) };
+        const writing = goes.focused && prose.isContentEditable;
+        // They have since gone elsewhere on the page: only say where their keys belong.
+        if (!taking) return writing ? { rowId: row.id, offset: at.end } : null;
         if (writing) { taking(prose); prose.focus({ preventScroll: true }); }
         select(prose, ...(place.anchor <= place.focus ? [at.start, at.end] : [at.end, at.start]));
         return writing ? { rowId: row.id, offset: at.end } : null;
@@ -516,7 +578,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const now = view.performance.now();
     const wordsOnly = drawnWritable === writable() && changedTextRows(shown, binding.readDocument()) !== null;
     waitingSince ||= now;
-    if (selectionIn(document)?.focused && now - redrawn < betweenRedrawsMs) { later(betweenRedrawsMs - (now - redrawn)); return; }
+    if (!movedTo && selectionIn(document)?.focused && now - redrawn < betweenRedrawsMs) { later(betweenRedrawsMs - (now - redrawn)); return; }
     if (wordsOnly) {
       // The words are already on screen. Someone writing or selecting here is left alone;
       // leaving the script's text redraws, as after their own typing.
