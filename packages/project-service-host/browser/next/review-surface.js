@@ -6,6 +6,7 @@ import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { instantiate as page } from "./dfz-page-shell.generated.js";
 import { instantiate as body } from "./dfz-doc-body-shell.generated.js";
 import { mountMarks } from "./review-marks.js";
+import { createOldPlace, reviewWindow } from "./review-rows.js";
 
 // The parts of the script page that draw rows. No header, Library, menus or editing.
 export const ROW_REGIONS = ["z20-rows", "z21-narration", "z22-annotations", "z23-music-brackets", "z30-on-camera",
@@ -28,14 +29,14 @@ export function reviewStatus(direction, answer, text) {
       glyph: !decided ? "○" : answer === "Defer" ? "◐" : "✓",
       tone: !decided ? "open" : answer === "Defer" ? "defer" : "good",
       status: !decided ? "Undecided" : answer === "Defer" ? "No change this review. This difference remains unresolved."
-        : answer === "Accept Resolve" ? text.accept : answer,
-      after: "", count: (decided ? 0 : 1) + " to decide", sub: answer === "Defer" ? "1 deferred" : "",
+        : answer === "Accept Resolve" ? text.accept ?? answer : answer,
+      after: [], count: (decided ? 0 : 1) + " to decide", sub: answer === "Defer" ? "1 deferred" : "",
       primary: "Reconcile script", ready: decided,
     };
   }
   return {
     glyph: answer ? "✓" : "–", tone: answer ? "good" : "quiet", status: answer ? "Selected" : "Skipped",
-    after: answer ? text.plan : "Resolve keeps current. Difference stays outstanding.",
+    after: answer ? [text.plan] : [...(text.skipped ? [text.skipped] : []), "Resolve keeps current. Difference stays outstanding."],
     count: answer ? "1 selected" : "0 selected · 1 skipped · 0 blocked", sub: "Creates v4 · v3 is not changed",
     primary: "Update timeline", ready: answer,
   };
@@ -112,7 +113,8 @@ export async function mountReview({ document, host, direction, change, afterRows
     decision.append(label);
   }
   decision.append(status, consequence);
-  rail.append(el("span", "name", change.name), el("span", "summary", change.summary), viewing, source, decision);
+  const lines = [change.relation, direction === "outbound" && change.edits].filter(Boolean).map(text => el("span", "line", text));
+  rail.append(el("span", "name", change.name), el("span", "summary", change.summary), viewing, source, ...lines, decision);
 
   // Footer. The main button is inert in the pilot: nothing is written anywhere.
   const count = el("strong"), sub = el("span");
@@ -140,7 +142,7 @@ export async function mountReview({ document, host, direction, change, afterRows
     glyph.textContent = now.glyph;
     status.dataset.tone = now.tone;
     words.textContent = now.status;
-    consequence.textContent = now.after;
+    consequence.replaceChildren(...now.after.map(text => el("span", "", text)));
     for (const [choice, button] of answers) button.setAttribute("aria-pressed", String(choice === state.answer));
     if (include) include.checked = state.answer;
     count.textContent = now.count;
@@ -168,7 +170,9 @@ export async function mountReview({ document, host, direction, change, afterRows
         return button;
       };
       const column = el("div", "column");
-      column.append(context("before", "↑ Show row before"), rows, context("after", "↓ Show row after"));
+      // A moved or removed row always shows its neighbors, so it needs no "show row" bars.
+      if (change.structure) column.append(rows);
+      else column.append(context("before", "↑ Show row before"), rows, context("after", "↓ Show row after"));
       sheet.append(column);
       stage.append(sheet);
       ctx.slots.set("rowMount", rows);
@@ -180,7 +184,14 @@ export async function mountReview({ document, host, direction, change, afterRows
   const marksRegion = {
     id: "review-marks", styleOrder: 1000, styles: ["review.css"],
     mount(ctx) {
-      if (state.surface === newer) ctx.defer(mountMarks(ctx.requireSlot("z20Root"), change.marks));
+      const root = ctx.requireSlot("z20Root");
+      ctx.defer(view(state.surface).collapse(root));
+      if (state.surface !== newer) return undefined;
+      ctx.defer(mountMarks(root, change.marks));
+      if (!oldPlace) return undefined;
+      const mounted = oldPlace.mount(root);
+      ctx.defer(mounted.dispose);
+      return mounted.ready;
     },
   };
   const chosen = ROW_REGIONS.map(id => {
@@ -195,17 +206,15 @@ export async function mountReview({ document, host, direction, change, afterRows
   const runtime = createRegionRuntime({ document, frame: host, status: null, compact,
     params: new URLSearchParams(), edits: undefined }, ordered);
   await loadStyles(document, runtime.prepare());
+  const oldPlace = change.structure ? createOldPlace({ document, compact, change, el,
+    regions: [...chosen.filter((_, index) => index !== connectors), chosen[connectors]] }) : null;
 
   const project = { projectId: change.newer.projectId };
   const headerContext = { mode: "local", role: "viewer", memberCount: null };
-  const receipt = () => {
-    const full = state.surface === newer ? change.newer : change.older;
-    const blocks = full.activeDraft.blocks;
-    const at = blocks.findIndex(row => row.id === change.rowId);
-    const shown = blocks.slice(at - Number(state.before), at + 1 + Number(state.after));
-    return { project, headerContext, head: { projectId: full.projectId, revision: 1, digest: "",
-      document: { ...full, activeDraft: { ...full.activeDraft, blocks: shown } } } };
-  };
+  const view = surface => reviewWindow(surface === newer ? change.newer : change.older, change, state);
+  const receipt = () => ({ project, headerContext, head: { projectId: project.projectId, revision: 1, digest: "",
+    document: view(state.surface).document } });
+  const drawn = () => { for (const root of [stage, ...(oldPlace?.roots() ?? [])]) afterRows(root); };
   let turn = Promise.resolve();
   function show(surface, force = false) {
     if (surface === state.surface && !force) return turn;
@@ -214,7 +223,7 @@ export async function mountReview({ document, host, direction, change, afterRows
     turn = turn.then(async () => {
       const top = scroller.scrollTop;
       await runtime.remount(receipt());
-      afterRows(stage);
+      drawn();
       scroller.scrollTop = top;
     });
     return turn;
@@ -230,8 +239,9 @@ export async function mountReview({ document, host, direction, change, afterRows
   paint();
   paintTabs();
   await runtime.loadStateStyles(receipt());
+  await oldPlace?.load(project, headerContext);
   await runtime.mount(receipt());
-  afterRows(stage);
+  drawn();
   host.dataset.state = "ready";
-  return { settled: () => turn, close: () => runtime.close() };
+  return { settled: () => turn, close: () => { runtime.close(); oldPlace?.close(); } };
 }

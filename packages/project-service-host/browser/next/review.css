@@ -73,6 +73,29 @@
 .review-new { position: absolute; top: -11px; right: 10px; z-index: 4; padding: 1px 5px; border-radius: 3px; background: #2d6a45; color: #fff;
   font: 700 9.5px/1.3 Inter, sans-serif; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; pointer-events: none; }
 
+/* A moved or removed row at its old place, and the frame around its new one (C05, C07). */
+.review-line { font: 400 11px/1.4 Inter, sans-serif; color: #c3c8d0; }
+.review-after { display: grid; gap: 4px; }
+.review-band-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 9px 15px 6px; background: #a3261d; color: #fff;
+  font: 700 11px/1.3 Inter, sans-serif; letter-spacing: .06em; text-transform: uppercase; }
+.review-band-header[data-review-new-place] { background: #2d6a45; }
+.review-band-relation { font: 600 11.5px/1.3 Inter, sans-serif; letter-spacing: 0; text-transform: none; }
+.review-old-place { position: relative; background: #f1f2f4; }
+.review-old-place[data-review-old="moved"] { opacity: .6; }
+.review-old-place[data-review-old="removed"] { background: rgb(163 38 29 / 7%); }
+.review-old-place::after { content: ""; position: absolute; inset: 0; z-index: 7; border: 3px solid #a3261d; pointer-events: none; }
+/* One thin X across each removed row. */
+.review-old-body [data-rowband] { position: relative; }
+.review-old-body[data-review-old="removed"] [data-rowband]::after { content: ""; position: absolute; inset: 0; z-index: 6; pointer-events: none;
+  --x: rgb(163 38 29 / 38%); background-image:
+    linear-gradient(to top right, transparent calc(50% - .5px), var(--x) calc(50% - .5px) calc(50% + .5px), transparent calc(50% + .5px)),
+    linear-gradient(to bottom right, transparent calc(50% - .5px), var(--x) calc(50% - .5px) calc(50% + .5px), transparent calc(50% + .5px)); }
+#review-stage [data-review-moved] { position: relative; }
+#review-stage [data-review-moved]::after { content: ""; position: absolute; inset: 0; z-index: 7; border: 0 solid #2d6a45; border-inline-width: 3px; pointer-events: none; }
+#review-stage :is([data-review-moved="last"], [data-review-moved="only"])::after { border-bottom-width: 3px; }
+/* Rows a music bracket needs that are outside this review: present, but with no height. */
+#review-stage [data-review-folded], #review-stage [data-review-folded] > * { height: 0; min-height: 0; padding-block: 0; border-block-width: 0; overflow: hidden; visibility: hidden; }
+
 @media (max-width: 1024px) {
   .review-change { --review-rail: 212px; }
   .review-rail { gap: 8px; padding: 10px 12px; }

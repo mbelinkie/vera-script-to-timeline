@@ -1,16 +1,21 @@
 // Opens the review pilot in a browser. Test-only: the app does not serve this page.
 //   npm run review:pilot --workspace @vera/project-service-host
-// Then open the printed address. Add ?direction=outbound for the other review.
+// Then open a printed address. ?example=C05, C07 or C09; ?direction=outbound for the other review.
 import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { serveNextAsset } from "../../src/next-assets.js";
-import { c09, SLOTS } from "./c09.js";
+import { c05 } from "./c05.js";
+import { c07 } from "./c07.js";
+import { c09 } from "./c09.js";
+import { id } from "./harbor.js";
+
+const examples = { C05: c05, C07: c07, C09: c09 };
 
 const r14 = new URL("../../../../docs/prototypes/issue-137/Shared S03 Review Foundation - issue 137 r14.dc.html", import.meta.url);
 const browser = new URL("../../browser/", import.meta.url);
 const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Review pilot · C09</title>
+<title>Review pilot</title>
 <link rel="stylesheet" href="/next/foundation-frame.generated.css"><link rel="stylesheet" href="/next/font.css">
 <link rel="stylesheet" href="/pilot.css"><script type="module" src="/pilot.js"></script></head><body>
 <div id="next-frame"><div class="pilot-bar">vera.suite / script-to-timeline / harbor-lights-explainer</div>
@@ -20,16 +25,16 @@ const css = `body{margin:0}.pilot-bar{box-sizing:border-box;flex:none;height:30p
 .pilot-title{box-sizing:border-box;flex:none;display:grid;height:54px;padding:8px 14px;background:#161920;border-bottom:1px solid #262b33}
 .pilot-title strong{font:600 17px/22px Inter,sans-serif;color:#f2efe8}.pilot-title span{font:500 11.5px/1.3 Inter,sans-serif;color:#7b828c}
 @media (max-width:1024px){.pilot-title{height:52px;padding:7px 10px}}`;
-const script = `import { cutawayMarks, mountMarks } from "/next/review-marks.js";
+const script = `import { mountMarks, reviewChange } from "/next/review-marks.js";
 import { mountReview } from "/next/review-surface.js";
 import { paintFootageFrame } from "/next/z31-footage.js";
-const change = await (await fetch("/c09.json")).json(), pictures = await (await fetch("/pictures.json")).json();
-change.marks = cutawayMarks(change.older, change.newer);
-const direction = new URLSearchParams(location.search).get("direction") === "outbound" ? "outbound" : "inbound";
+const query = new URLSearchParams(location.search), direction = query.get("direction") === "outbound" ? "outbound" : "inbound";
+const change = await (await fetch("/" + (query.get("example") ?? "C09") + ".json")).json(), pictures = await (await fetch("/pictures.json")).json();
 const paint = stage => { for (const card of stage.querySelectorAll("[data-z31-placement]")) {
   const picture = pictures[card.getAttribute("data-z31-placement")]; if (picture) paintFootageFrame(card, { transcript: card.getAttribute("aria-label") }, picture); } };
-try { window.review = await mountReview({ document, host: document.getElementById("next-frame"), direction, change, afterRows: paint });
-  window.review.marks = { found: change.marks, mountMarks }; }
+try { Object.assign(change, reviewChange(change.older, change.newer));
+  window.review = await mountReview({ document, host: document.getElementById("next-frame"), direction, change, afterRows: paint });
+  window.review.marks = { found: change.marks, mountMarks, reviewChange }; }
 catch (error) { document.body.dataset.failed = String(error?.stack ?? error); throw error; }`;
 
 function pictures() {
@@ -39,7 +44,8 @@ function pictures() {
     if (!found) throw new Error("r14 has no picture named " + name);
     return found[1];
   };
-  return { [SLOTS.housing]: picture("sensor"), [SLOTS.ferry]: picture("ferry"), [SLOTS.buoy]: picture("horizon"), [SLOTS.band]: picture("sensor") };
+  return Object.fromEntries(Object.entries({ 4: "horizon", 51: "sensor", 52: "ferry", 62: "sensor", 72: "blink", 81: "harbor", 82: "sensor", 83: "gulls", 91: "fog" })
+    .map(([slot, name]) => [id(Number(slot)), picture(name)]));
 }
 
 export async function startReviewPilot(port = 0): Promise<{ origin: string; server: Server }> {
@@ -47,7 +53,9 @@ export async function startReviewPilot(port = 0): Promise<{ origin: string; serv
     ["/next/pilot", ["text/html", page]], ["/pilot.css", ["text/css", css]], ["/pilot.js", ["text/javascript", script]],
     // Imported by the lower-third region, which this page never mounts.
     ["/ev24-lower-third-schema.js", ["text/javascript", "export default {};"]],
-    ["/c09.json", ["application/json", JSON.stringify(c09())]], ["/pictures.json", ["application/json", JSON.stringify(pictures())]],
+    ...Object.entries(examples).map(([name, example]): [string, [string, string]] =>
+      [`/${name}.json`, ["application/json", JSON.stringify(example())]]),
+     ["/pictures.json", ["application/json", JSON.stringify(pictures())]],
   ]);
   const server = createServer((request, response) => {
     void (async () => {
@@ -75,5 +83,7 @@ export async function startReviewPilot(port = 0): Promise<{ origin: string; serv
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { origin } = await startReviewPilot(8138);
-  console.log(`Resolve to script: ${origin}/\nScript to Resolve: ${origin}/?direction=outbound`);
+  for (const example of Object.keys(examples)) {
+    console.log(`${example}  Resolve to script: ${origin}/?example=${example}\n     Script to Resolve: ${origin}/?example=${example}&direction=outbound`);
+  }
 }
