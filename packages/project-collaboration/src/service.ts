@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 
-import type { PrincipalRef } from "@vera/contracts";
+import type { AuthorizationDecisionRef, PrincipalRef } from "@vera/contracts";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import {
@@ -61,7 +61,11 @@ export interface LiveEvent {
 
 export interface AcceptedEdit { actorId: string; rowId: string }
 
+export type LiveAuthority = Readonly<Pick<AuthorizationDecisionRef,
+  "membershipVersion" | "admissionGeneration" | "role">>;
+
 export interface LiveSession {
+  authority?: LiveAuthority;
   actorId: string;
   canEdit: boolean;
   writeSessionId?: string;
@@ -92,6 +96,9 @@ export interface CollaborationOptions {
    */
   materializeDelayMs?: number;
   maxUpdateBytes?: number;
+  /** Required for shared background work; the startup lease covers final drain. */
+  materializerAdmission?: () => Promise<{ release(): Promise<void> }>;
+  onMaterializerUncertain?: () => void;
 }
 
 interface Room {
@@ -167,16 +174,21 @@ export class ProjectCollaborationService {
   private readonly delay: number;
   private readonly maxUpdateBytes: number;
   private closing = false;
+  private readonly background = new Set<Promise<void>>();
+  private readonly materializing = new Set<string>();
+  private uncertainMaterialization = false;
 
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
     private readonly documents: ProjectDocumentService,
-    options: CollaborationOptions = {},
+    private readonly options: CollaborationOptions = {},
   ) {
     this.delay = options.materializeDelayMs ?? 0;
     this.maxUpdateBytes = options.maxUpdateBytes ?? 1024 * 1024;
   }
+
+  get sharedCatalog(): boolean { return this.auth.sharedCatalog; }
 
   // ---- plumbing ------------------------------------------------------------
 
@@ -249,14 +261,109 @@ export class ProjectCollaborationService {
   }
 
   private schedule(projectId: string): void {
-    if (this.closing || this.timers.has(projectId)) return;
+    if (this.closing || this.timers.has(projectId) || this.materializing.has(projectId)) return;
     const timer = setTimeout(() => {
       this.timers.delete(projectId);
-      // A failed write-back is tried again; the project stays marked as waiting.
-      void this.flush(projectId).catch(() => { this.schedule(projectId); });
+      if (!this.sharedCatalog) {
+        // QA retains its restart-recovery path.
+        void this.flush(projectId).catch(() => { this.schedule(projectId); });
+        return;
+      }
+      this.materializing.add(projectId);
+      const work = this.runSharedMaterializer(projectId).finally(() => {
+        this.background.delete(work);
+        this.materializing.delete(projectId);
+        if (this.waiting.has(projectId)) this.schedule(projectId);
+      });
+      this.background.add(work);
+      void work.catch(() => undefined);
     }, Math.max(this.delay, 50));
     if (typeof timer === "object") timer.unref();
     this.timers.set(projectId, timer);
+  }
+
+  private async runSharedMaterializer(projectId: string): Promise<void> {
+    if (this.closing) return;
+    if (!this.options.materializerAdmission) {
+      this.markMaterializerUncertain();
+      return;
+    }
+    // A refused acquisition starts no DB work. An ambiguous gate write leaves
+    // its own durable marker/mutex and cannot be mistaken for a drained gate.
+    const lease = await this.options.materializerAdmission().catch(() => undefined);
+    if (!lease) return;
+    try {
+      // A lease acquired before CLOSED is allowed to finish accepted work.
+      await this.settleLive(projectId);
+    } catch {
+      // The edits are in the durable log. Try again later, or at the final
+      // drain; one busy database must not stop everyone's editing.
+      this.waiting.add(projectId);
+    }
+    try { await lease.release(); }
+    catch (error) {
+      this.markMaterializerUncertain();
+      throw error;
+    }
+  }
+
+  /** Save the live text, then read back that the stored rows account for every
+   * accepted edit: either in a saved revision, or kept as typed because the
+   * merged script cannot be saved yet. Nothing is lost in either case. */
+  async settleLive(projectId: string): Promise<void> {
+    const status = await this.flush(projectId);
+    if (status) await this.verifyMaterialized(status);
+    // Nobody has edited this project live, so there is nothing to retry.
+    else this.waiting.delete(projectId);
+  }
+
+  /** Try a failed save again in the background. */
+  retryLive(projectId: string): void {
+    this.waiting.add(projectId);
+    this.schedule(projectId);
+  }
+
+  /** Shared startup: save what an earlier process accepted but did not write. */
+  async resumePending(): Promise<void> {
+    for (const projectId of await this.unsettled()) this.retryLive(projectId);
+  }
+
+  private async unsettled(): Promise<string[]> {
+    const db = await this.pool.connect();
+    try {
+      return (await db.query<{ project_id: string }>(
+        "SELECT h.project_id FROM stt_live_heads h WHERE (h.materialization='pending' OR" +
+        " (h.materialization='current' AND h.materialized_sequence <> h.live_sequence))" +
+        (this.auth.sharedCatalog ? " AND NOT EXISTS (SELECT 1 FROM vera_archived_projects a WHERE a.project_id=h.project_id)" : ""),
+      )).rows.map(row => row.project_id);
+    } finally { db.release?.(); }
+  }
+
+  private markMaterializerUncertain(): void {
+    this.uncertainMaterialization = true;
+    this.beginDrain();
+    this.options.onMaterializerUncertain?.();
+  }
+
+  private async verifyMaterialized(status: LiveStatus): Promise<void> {
+    const db = await this.pool.connect();
+    try {
+      if (status.materialization !== "current") {
+        const kept = await db.query<{ proven: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM stt_live_heads WHERE project_id=$1 AND live_sequence >= $2" +
+          " AND materialization='unstorable') AS proven", [status.projectId, status.liveSequence]);
+        if (kept.rows[0]?.proven !== true) throw new Error("Shared materialization readback incomplete");
+        return;
+      }
+      const result = await db.query<{ proven: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM stt_live_heads h JOIN stt_document_heads d USING(project_id)" +
+        " LEFT JOIN stt_idea_heads i USING(project_id) WHERE h.project_id=$1" +
+        " AND h.materialized_sequence >= $2 AND d.revision >= $3 AND COALESCE(i.revision,0) >= $4" +
+        " AND EXISTS (SELECT 1 FROM stt_document_revisions r WHERE r.project_id=h.project_id AND r.revision=$3)" +
+        " AND ($4=0 OR EXISTS (SELECT 1 FROM stt_idea_revisions r WHERE r.project_id=h.project_id AND r.revision=$4))) AS proven",
+        [status.projectId, status.liveSequence, status.documentRevision, status.ideasRevision]);
+      if (result.rows[0]?.proven !== true) throw new Error("Shared materialization readback incomplete");
+    } finally { db.release?.(); }
   }
 
   // ---- storage steps (all inside one caller transaction) ---------------------
@@ -560,6 +667,11 @@ export class ProjectCollaborationService {
   async open(projectIdInput: string, principal: PrincipalRef): Promise<LiveSession> {
     const projectId = requireUuid(projectIdInput);
     const actorId = userId(principal);
+    const decision = this.auth.sharedCatalog
+      ? await this.auth.authorizeRequest(projectId, principal, "view_document") : undefined;
+    const authority = decision && Object.freeze({ role: decision.role,
+      ...(decision.membershipVersion !== undefined && { membershipVersion: decision.membershipVersion }),
+      ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }) });
     const status = await this.serial(projectId, () => this.retry(projectId, async () => {
       const updates: Uint8Array[] = [];
       const result = await this.auth.withAuthorizedMutation(projectId, principal, "view_document", async (db) => {
@@ -579,8 +691,22 @@ export class ProjectCollaborationService {
     } catch (error) {
       if (!(error instanceof ProjectAuthError) || error.code !== "action_not_allowed") throw error;
     }
+    if (authority) {
+      try {
+        await this.deliver(projectId, principal, authority, () => undefined, writeSessionId);
+      } catch (error) {
+        if (writeSessionId !== undefined) await this.closeWriteSession(projectId, writeSessionId);
+        throw error;
+      }
+    }
     return { actorId, canEdit: writeSessionId !== undefined, status,
+      ...(authority && { authority }),
       ...(writeSessionId === undefined ? {} : { writeSessionId }) };
+  }
+
+  async deliver(projectId: string, principal: PrincipalRef, authority: LiveAuthority,
+    enqueue: () => void, writeSessionId?: string): Promise<void> {
+    await this.auth.withAuthorizedDelivery(projectId, principal, authority, enqueue, writeSessionId);
   }
 
   /** Throws unless this person may still see the project. */
@@ -814,15 +940,36 @@ export class ProjectCollaborationService {
     });
   }
 
-  /** Stop timers. Pending write-backs are flushed first. */
-  async close(): Promise<void> {
+  /** Stop timers. QA keeps its restart-recovery path; shared maintenance must
+   * positively prove every non-archived durable head accounts for its edits. */
+  beginDrain(): void {
     this.closing = true;
+    // Shared final drain reads durable pending heads under the startup lease.
+    if (this.sharedCatalog) {
+      for (const timer of this.timers.values()) clearTimeout(timer);
+      this.timers.clear();
+    }
+  }
+
+  async close(strict = false): Promise<void> {
+    this.beginDrain();
     const pending = [...this.timers.keys()];
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
-    await Promise.all(pending.map((projectId) => this.flush(projectId).catch(() => undefined)));
-    await Promise.allSettled([...this.chains.values()]);
-    for (const room of this.rooms.values()) room.doc.destroy();
-    this.rooms.clear();
+    try {
+      if (strict) {
+        while (this.background.size) await Promise.allSettled([...this.background]);
+        await Promise.allSettled([...this.chains.values()]);
+        if (this.uncertainMaterialization) throw new Error("Shared background materialization incomplete");
+        for (const projectId of await this.unsettled()) await this.settleLive(projectId);
+        if ((await this.unsettled()).length) throw new Error("Shared maintenance materialization incomplete");
+      } else {
+        await Promise.all(pending.map((projectId) => this.flush(projectId).catch(() => undefined)));
+      }
+      await Promise.allSettled([...this.chains.values()]);
+    } finally {
+      for (const room of this.rooms.values()) room.doc.destroy();
+      this.rooms.clear();
+    }
   }
 }

@@ -32,6 +32,7 @@ import {
   compareStructure,
   checkMaskLimits,
   exceptionsFor,
+  inRectangles,
   loadFidelityInputs,
   maskRectangles,
   stageDesign,
@@ -792,8 +793,12 @@ export function decideSelfRender({ firstSecond, thirdFirst = null, thirdSecond =
   };
 }
 
-/** #122 evidence images: a 50/50 overlay and a magenta difference mask. */
-export function evidenceImages(source, candidate) {
+/**
+ * #122 evidence images: a 50/50 overlay and a magenta difference mask. A pixel only one side has is
+ * painted (blue app-only, red design-only) unless `rectangles` covers it (#1465: an accepted size's
+ * masked strip).
+ */
+export function evidenceImages(source, candidate, rectangles = []) {
   const width = Math.max(source.width, candidate.width);
   const height = Math.max(source.height, candidate.height);
   const overlay = blankPng(width, height, [242, 243, 245]);
@@ -804,6 +809,7 @@ export function evidenceImages(source, candidate) {
       const inSource = x < source.width && y < source.height;
       const inCandidate = x < candidate.width && y < candidate.height;
       if (!inSource || !inCandidate) {
+        if (inRectangles(rectangles, x, y)) continue;
         const color = inSource ? [222, 57, 57] : [55, 114, 220];
         overlay.data.set([...color, 255], outputOffset);
         diff.data.set([...color, 255], outputOffset);
@@ -859,8 +865,9 @@ export function compareCaptures(left, right, { rectangles = [], ignoreProperties
   const stable = left.base.stable && right.base.stable;
   const pass = stable && pixels.pixelIdentical && structure.match && routes.every((route) => route.pass) &&
     maskLimits.every((limit) => limit.pass);
-  // Cut (#1450): the evidence shows every one-sided strip, as on main, even for an accepted size pair.
-  return { pass, stable, pixels, structure, routes, maskLimits, images: evidenceImages(leftPng, rightPng) };
+  // #1465: mask the evidence strips only for an accepted size pair; a rejected size still shows its extra rows.
+  const evidenceRectangles = pixels.acceptedSize ? rectangles : [];
+  return { pass, stable, pixels, structure, routes, maskLimits, images: evidenceImages(leftPng, rightPng, evidenceRectangles) };
 }
 
 function summarize(comparison) {
