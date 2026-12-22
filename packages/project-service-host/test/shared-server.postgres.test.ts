@@ -2,7 +2,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { ProjectAuthorizationService } from "@vera/project-authorization";
-import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
+import { AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService,
+  ProjectBuildStatusService, ProjectBuildSubmissionService } from "@vera/project-builds";
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient, decodeMessage,
   type Message } from "@vera/project-collaboration";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
@@ -318,6 +319,39 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(await beat()).toBe(401);
     expect((await consume(unused)).status).toBe(401);
     expect((await consume(await offer())).status).toBe(201);
+  });
+
+  it("releases an approved checkpoint under the restricted login after the script moves on", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, shared);
+    const person = (who: Person) => ({ principalKind: "user" as const, principalId: ids[who] });
+    const project = projectId;
+    const saved = await documents.getDocument(project, person("owner"));
+    await documents.putSettings(project, person("owner"), { expectedSettingsRevision: 0, clientMutationId: randomUUID(),
+      settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(), projectId: project, version: 1,
+        settingsHash: "sha256:" + "a".repeat(64) } });
+    const checkpoint = await documents.createCheckpoint(project, person("owner"), { checkpointId: randomUUID(),
+      clientMutationId: randomUUID(), sourceRevision: saved.revision, name: "Approved" });
+    await documents.putDocument(project, person("owner"), { expectedRevision: saved.revision,
+      clientMutationId: randomUUID(), document: { ...saved.document, title: "Later" },
+      writeSessionId: await shared.openWriteSession(project, person("owner")) });
+    const submissions = new ProjectBuildSubmissionService(runtime, shared, () => Promise.resolve());
+    const intent = { buildClass: "release", mode: "free", checkpointId: checkpoint.checkpointId, expectedRevision: saved.revision,
+      expectedDigest: checkpoint.sourceDigest, idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false };
+    await expect(submissions.submit(project, person("owner"), intent)).rejects.toMatchObject({ code: "checkpoint_unapproved" });
+    await documents.approveCheckpoint(project, person("owner"), checkpoint.checkpointId, { clientMutationId: randomUUID() });
+    await expect(submissions.submit(project, person("editor"), intent)).rejects.toMatchObject({ status: 403 });
+    const built = await submissions.submit(project, person("owner"), intent);
+    const pairing = new ProjectAgentPairingService(runtime, shared);
+    const agents = new ProjectAgentAuthenticationService(runtime, shared);
+    const { offerToken } = await pairing.createOffer(project, person("owner"),
+      { agentLabel: "Synthetic Mac", protocolVersion: AGENT_PROTOCOL_VERSION });
+    const agent = await pairing.consumeOffer({ projectId: project, offerToken,
+      protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["free_package_v1"] });
+    const status = new ProjectBuildStatusService(runtime, shared, agents);
+    const claim = await status.claim(agent, built.jobId);
+    expect(await status.frozenForAgent(agent, built.jobId, claim.leaseEpoch)).toMatchObject({
+      documentDigest: checkpoint.sourceDigest, source: { kind: "approved_checkpoint", checkpointId: checkpoint.checkpointId } });
   });
 
   it("offers only current, enabled members as mentions", async () => {
