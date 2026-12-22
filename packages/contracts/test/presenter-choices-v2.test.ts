@@ -331,6 +331,26 @@ describe("words added and removed around a choice", () => {
     expect(saved(rowAt(rejoin(broken)))).toEqual(["a-j: T1 0-9"]);
   });
 
+  it("two words of a row that share a mark are not mistaken for each other", () => {
+    // Marks are short, so a long script will have such a pair somewhere.
+    const seen = new Map<string, string>();
+    let pair: [string, string] | undefined;
+    for (let n = 1_000_000; !pair; n += 1) {
+      const mark = presenterWordMarkV2(id(n));
+      const twin = seen.get(mark);
+      if (twin) pair = [twin, id(n)];
+      seen.set(mark, id(n));
+    }
+    const document = start("a b c d e. F g h i j.");
+    const row = rowAt(document);
+    row.tokens[1]!.id = pair[0];
+    row.tokens[5]!.id = pair[1];
+    const chosen = change(document, use(row, "f", "j", T2, 0, 4));
+    expect(byWord(rowAt(chosen))).toEqual(["f T2 0", "g T2 1", "h T2 2", "i T2 3", "j T2 4"]);
+    expect(narration(split(chosen, "f")).map(saved)).toEqual([[], ["f-j: T2 0-4"]]);
+    expect(saved(rowAt(change(chosen, use(row, "a", "e", T1, 0, 4))))).toEqual(["f-j: T2 0-4", "a-e: T1 0-4"]);
+  });
+
   it("choosing part of an edited run leaves the right words on the rest", () => {
     const document = retype(whole(), " d", "");
     const chosen = change(document, use(rowAt(document), "f", "j", T2, 0, 4));

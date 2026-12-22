@@ -101,7 +101,8 @@ const marksOf = (value: string): string[] => value.match(/.{4}/gu) ?? [];
 type Words = { startTokenId: string; endTokenId: string; wordMarks: string; from?: number; to?: number };
 interface RunItem { id: string; words: Words }
 
-type MarkIndex = ReadonlyMap<string, readonly number[]>;
+/** Where each mark, and each whole word ID, stands among a row's words. */
+interface MarkIndex { marks: ReadonlyMap<string, readonly number[]>; ids: ReadonlyMap<string, number> }
 
 function markIndex(tokens: readonly NarrationToken[]): MarkIndex {
   const places = new Map<string, number[]>();
@@ -111,14 +112,18 @@ function markIndex(tokens: readonly NarrationToken[]): MarkIndex {
     if (found) found.push(index);
     else places.set(mark, [index]);
   });
-  return places;
+  return { marks: places, ids: new Map(tokens.map((token, index) => [token.id, index])) };
 }
 
-/** Where each marked word is among the row's words now; null when it is gone. */
-function locate(wordMarks: string, places: MarkIndex): (number | null)[] {
-  let last = -1;
-  return marksOf(wordMarks).map((mark) => {
-    const found = places.get(mark)?.find((index) => index > last);
+/**
+ * Where each marked word is among the row's words now; null when it is gone.
+ * Two words of a row can share a mark, so the search starts at the run's own
+ * first word while that word is still there.
+ */
+function locate(words: Pick<Words, "startTokenId" | "wordMarks">, index: MarkIndex): (number | null)[] {
+  let last = (index.ids.get(words.startTokenId) ?? 0) - 1;
+  return marksOf(words.wordMarks).map((mark) => {
+    const found = index.marks.get(mark)?.find((place) => place > last);
     if (found === undefined) return null;
     last = found;
     return found;
@@ -155,7 +160,7 @@ function divide<T extends RunItem>(
   if (items.length === 0) return result;
   const index = markIndex(tokens);
   for (const item of items) {
-    const places = locate(item.words.wordMarks, index);
+    const places = locate(item.words, index);
     const firstPlace = places.find((place) => place !== null);
     if (firstPlace === undefined) {
       result[options.whenGone ?? "stay"].push(item);
@@ -196,7 +201,7 @@ function rejoin<T extends RunItem>(items: readonly T[], tokens: readonly Narrati
   if (items.length < 2) return result;
   const index = markIndex(tokens);
   const ends = (item: T) => {
-    const places = locate(item.words.wordMarks, index).filter((place) => place !== null);
+    const places = locate(item.words, index).filter((place) => place !== null);
     return places.length === 0 ? null : { first: places[0]!, last: places.at(-1)! };
   };
   for (let left = 0; left < result.length; left += 1) {
@@ -246,7 +251,7 @@ export function presenterWordChoicesV2(row: Row): Map<string, PresenterWordChoic
   if (row.plainDirection === true || !row.presenterReadings) return chosen;
   const index = markIndex(row.tokens);
   for (const choice of row.presenterReadings) {
-    locate(choice.words.wordMarks, index).forEach((place, offset) => {
+    locate(choice.words, index).forEach((place, offset) => {
       const token = place === null ? undefined : row.tokens[place]!;
       if (token && token.spoken !== false) chosen.set(token.id, { choice, position: choice.words.from + offset });
     });
@@ -503,7 +508,7 @@ export function applyPresenterChoicesV2(
       case "clear_reading": {
         const item = lists.presenterReadings.find((candidate) => candidate.id === change.id);
         if (!item) return problem("PRESENTER_CHOICE_NOT_FOUND", "This choice changed. Choose it again.", row.id, change.id);
-        for (const place of locate(item.words.wordMarks, markIndex(row.tokens))) if (place !== null) changed.add(row.tokens[place]!.id);
+        for (const place of locate(item.words, markIndex(row.tokens))) if (place !== null) changed.add(row.tokens[place]!.id);
         writeLists(row, { presenterReadings: lists.presenterReadings.filter((candidate) => candidate !== item) });
         break;
       }
