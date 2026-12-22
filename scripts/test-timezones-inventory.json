@@ -455,6 +455,8 @@
     "scripts/df-lift/z64-overlay-model.test.mjs",
     "scripts/df-lift/z68-extras.test.mjs",
     "scripts/df-lift/z70-dark-panel.test.mjs",
+    "scripts/df-lift/z71-music-body.test.mjs",
+    "scripts/df-lift/z71-music-model.test.mjs",
     "scripts/df-lift/z72-lower-third.test.mjs",
     "scripts/fast-workspace-tests.test.mjs",
     "scripts/github-graphql-limit.test.mjs",
