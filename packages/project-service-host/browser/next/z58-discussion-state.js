@@ -24,6 +24,20 @@ export function viewForHead(fresh, head, known) {
     .map(thread => ({...thread, attachment: places.get(thread.id)}))};
 }
 
+const kept = new WeakMap();
+/**
+ * What one signed-in reader has written on this page: drafts, replies that failed, an edit in
+ * progress, a deletion being confirmed. A redraw replaces the discussion, and must not take any of it.
+ */
+export function discussionWork(account) {
+  let work = account ? kept.get(account) : undefined;
+  if (!work) {
+    work = {drafts: new Map(), failedReplies: new Map(), versions: new Set(), unsaved: new Map(), editing: null, deleting: null, sending: false};
+    if (account) kept.set(account, work);
+  }
+  return work;
+}
+
 /** What every comment region shows, from one verified read; null when it cannot be shown. */
 export function projectComments(fresh, saved) {
   const view = viewForHead(fresh, saved.head, saved.commentDiscussions?.view);

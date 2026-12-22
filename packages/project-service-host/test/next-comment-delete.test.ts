@@ -73,6 +73,11 @@ it("deletes a first message, a reply and a whole thread for good, live for every
     await editor.locator("[data-cmt-delok]").click();
     await editor.locator('[data-cmt-delok][aria-disabled="true"]').waitFor();
     await editor.locator("[data-cmt-close]").click();
+    // Nothing else of theirs can be changed until that settles, or the failure would have nowhere to show.
+    await openThread(editor, f.threads.t5!);
+    await editor.locator("[data-cmt-editbtn]").click();
+    expect(await editor.locator("[data-cmt-edit]").count()).toBe(0);
+    await editor.locator("[data-cmt-close]").click();
     release();
     await editor.locator("[data-cmt-toast]", { hasText: "Couldn’t delete your comment" }).waitFor();
     await openThread(editor, thread);

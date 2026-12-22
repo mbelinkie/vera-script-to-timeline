@@ -466,7 +466,13 @@ it("lets a Viewer create and reply, but only editing roles resolve/reopen/reatta
   expect(current.threads[0]?.messages.map((m) => m.actorId)).toEqual([h.viewer.principalId, h.viewer.principalId]);
 });
 
-const roles = ["owner", "editor", "viewer"] as const;
+const roles = ["owner", "editor", "researcher", "viewer"] as const;
+async function withResearcher() {
+  const h = await setup();
+  const researcher = await h.auth.resolveActor({ issuer: "https://trusted.suite.test", subject: "researcher" });
+  await h.auth.changeMembership(h.projectId, h.owner, researcher.principalId, "researcher");
+  return { ...h, researcher };
+}
 describe("editing your own comments (#1075)", () => {
   const edit = (threadId: string, messageId: string, body: string, mentionActorIds: string[] = []) =>
     ({ kind: "edit", threadId, messageId, body, mentionActorIds });
@@ -481,7 +487,7 @@ describe("editing your own comments (#1075)", () => {
   };
 
   it("lets every role edit its own words, and refuses everyone else, Producers included", async () => {
-    const h = await setup();
+    const h = await withResearcher();
     let revision = 0;
     for (const author of roles) {
       const comment = { ...create(h.anchors[2]!), body: "Written by " + author };
@@ -499,7 +505,7 @@ describe("editing your own comments (#1075)", () => {
       expect(message).toMatchObject({ actorId: h[author].principalId, body: "Edited by " + author, versions: [{ body: "Written by " + author }] });
     }
     // The author cannot be supplied by the client.
-    const thread = (await h.comments.getComments(h.projectId, h.owner)).threads[2]!;
+    const thread = (await h.comments.getComments(h.projectId, h.owner)).threads.at(-1)!;
     await expect(operation(h, h.owner, revision, { ...edit(thread.id, thread.messages[0]!.id, "Forged"), actorId: h.viewer.principalId }))
       .rejects.toMatchObject({ status: 400 });
     // Losing membership ends the right to edit.
@@ -579,7 +585,7 @@ describe("deleting your own comments (#1351)", () => {
   };
 
   it("lets every role delete only its own message, and refuses everyone else, Producers included", async () => {
-    const h = await setup();
+    const h = await withResearcher();
     let revision = 0;
     for (const author of roles) {
       const comment = create(h.anchors[2]!);

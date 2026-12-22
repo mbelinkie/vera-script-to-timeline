@@ -7,3 +7,13 @@
   margin-block: 0;
   flex: 0 0 var(--titlebar-h);
 }
+/* r36 and TL1104 r3 both draw one page-wide ring: ":focus-visible { outline: 2px solid gold }".
+   Every lifted node carries the design's resting "outline-style: none", which hid it. The
+   repeated attribute is just enough to beat that rest state (three attributes) while any
+   region rule for a control's own style-focus still wins. Narration and range marks have
+   designed focus looks of their own (z21, z52), and so do
+   menu items (z51, z57), Place in script (z42) and Sorting rows (z56). */
+:where(#next-frame) [data-df-node][data-df-node][data-df-node]:focus-visible:where(:not([data-prose], [data-cap], [role="menuitem"], [data-q30place], [data-orow])) {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}

@@ -11,8 +11,8 @@ export const PROJECT_COMMENTS_MIGRATION = "stt_project_comments_002";
 const COMMENTS_SQL = readFileSync(new URL("../migrations/002_stt_project_comments.sql", import.meta.url), "utf8");
 export const PROJECT_COMMENTS_MIGRATION_DIGEST = createHash("sha256").update(COMMENTS_SQL).digest("hex");
 
-export const PROJECT_COMMENT_DELETION_MIGRATION = "stt_comment_deletion_007";
-const COMMENT_DELETION_SQL = readFileSync(new URL("../migrations/007_stt_comment_deletion.sql", import.meta.url), "utf8");
+export const PROJECT_COMMENT_DELETION_MIGRATION = "stt_comment_deletion_008";
+const COMMENT_DELETION_SQL = readFileSync(new URL("../migrations/008_stt_comment_deletion.sql", import.meta.url), "utf8");
 export const PROJECT_COMMENT_DELETION_MIGRATION_DIGEST = createHash("sha256").update(COMMENT_DELETION_SQL).digest("hex");
 
 export const PROJECT_HISTORY_MIGRATION = "stt_project_history_003";
@@ -28,6 +28,12 @@ export const PROJECT_SUBTITLE_COPIES_MIGRATION = "stt_subtitle_copies_005";
 const SUBTITLE_COPIES_SQL = readFileSync(new URL("../migrations/005_stt_subtitle_copies.sql", import.meta.url), "utf8");
 export const PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST = createHash("sha256")
   .update(SUBTITLE_COPIES_SQL).digest("hex");
+
+// 006 is contribution-review.ts.
+export const PROJECT_PRESENTER_RECORDINGS_MIGRATION = "stt_presenter_recordings_007";
+const PRESENTER_RECORDINGS_SQL = readFileSync(new URL("../migrations/007_stt_presenter_recordings.sql", import.meta.url), "utf8");
+export const PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST = createHash("sha256")
+  .update(PRESENTER_RECORDINGS_SQL).digest("hex");
 
 /** Run after applyProjectAuthorizationMigration, using the same PostgreSQL database. */
 export async function applyProjectDocumentsMigration(db: SqlClient): Promise<void> {
@@ -92,21 +98,21 @@ export async function applyProjectCommentsMigration(db: SqlClient): Promise<void
 async function applyProjectCommentDeletionMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
   try {
-    await db.query("SELECT pg_advisory_xact_lock($1)", [38_000_007]);
+    await db.query("SELECT pg_advisory_xact_lock($1)", [38_000_008]);
     const old = await db.query<{ checksum: string; schema_version: number }>(
       "SELECT encode(checksum,'hex') AS checksum,schema_version FROM vera_schema_migrations WHERE migration_name=$1",
       [PROJECT_COMMENT_DELETION_MIGRATION],
     );
     if (old.rows.length) {
       if (old.rows[0]?.checksum !== PROJECT_COMMENT_DELETION_MIGRATION_DIGEST ||
-          Number(old.rows[0]?.schema_version) !== 7) {
+          Number(old.rows[0]?.schema_version) !== 8) {
         throw new Error("project comment deletion migration checksum mismatch");
       }
     } else {
       if (db.exec) await db.exec(COMMENT_DELETION_SQL);
       else await db.query(COMMENT_DELETION_SQL);
       await db.query(
-        "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,7,decode($2,'hex'))",
+        "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,8,decode($2,'hex'))",
         [PROJECT_COMMENT_DELETION_MIGRATION, PROJECT_COMMENT_DELETION_MIGRATION_DIGEST],
       );
     }
@@ -195,6 +201,35 @@ export async function applyProjectSubtitleCopiesMigration(db: SqlClient): Promis
       await db.query(
         "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,5,decode($2,'hex'))",
         [PROJECT_SUBTITLE_COPIES_MIGRATION, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST],
+      );
+    }
+    await db.query("COMMIT");
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Forward-only presenter catalogue; run after 001. Existing tables are untouched. */
+export async function applyProjectPresenterRecordingsMigration(db: SqlClient): Promise<void> {
+  await db.query("BEGIN");
+  try {
+    await db.query("SELECT pg_advisory_xact_lock($1)", [38_000_007]);
+    const old = await db.query<{ checksum: string; schema_version: number }>(
+      "SELECT encode(checksum,'hex') AS checksum,schema_version FROM vera_schema_migrations WHERE migration_name=$1",
+      [PROJECT_PRESENTER_RECORDINGS_MIGRATION],
+    );
+    if (old.rows.length) {
+      if (old.rows[0]?.checksum !== PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST ||
+          Number(old.rows[0]?.schema_version) !== 7) {
+        throw new Error("project presenter recordings migration checksum mismatch");
+      }
+    } else {
+      if (db.exec) await db.exec(PRESENTER_RECORDINGS_SQL);
+      else await db.query(PRESENTER_RECORDINGS_SQL);
+      await db.query(
+        "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,7,decode($2,'hex'))",
+        [PROJECT_PRESENTER_RECORDINGS_MIGRATION, PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST],
       );
     }
     await db.query("COMMIT");

@@ -1,4 +1,4 @@
-import { capTemplates, mountAnnotations } from "./z22-annotations.js";
+import { capTemplates, holdSelection, mountAnnotations, showsSavedWords } from "./z22-annotations.js";
 
 export default {
   id: "z22-annotations",
@@ -21,8 +21,14 @@ export default {
   mount(ctx) {
     let mounted = mountAnnotations(ctx.requireSlot("z20Root"), ctx.savedProject, ctx.viewport());
     const changed = () => {
+      const root = ctx.requireSlot("z20Root");
+      // Words being typed are on the page before they are saved. Keep the marks that are there:
+      // the redraw after the save places them again.
+      if (!showsSavedWords(root, ctx.savedProject)) return;
+      const putBack = holdSelection(ctx.document);
       mounted.dispose();
-      mounted = mountAnnotations(ctx.requireSlot("z20Root"), ctx.savedProject, ctx.viewport());
+      mounted = mountAnnotations(root, ctx.savedProject, ctx.viewport());
+      putBack();
     };
     // Opening a thread, or choosing a type for a new one, only repaints its words.
     for (const type of ["vera-comments-changed", "vera-comment-opened"]) ctx.frame.addEventListener(type, changed);

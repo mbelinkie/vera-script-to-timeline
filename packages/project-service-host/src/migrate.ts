@@ -2,6 +2,8 @@ import {
   applyProjectAuthorizationMigration,
   MIGRATION_DIGEST,
   MIGRATION_NAME,
+  RESEARCHER_ROLE_MIGRATION,
+  RESEARCHER_ROLE_MIGRATION_DIGEST,
   type SqlClient,
   type SqlPool,
 } from "@vera/project-authorization";
@@ -10,6 +12,7 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
+  applyProjectPresenterRecordingsMigration,
   applyProjectSubtitleCopiesMigration,
   PROJECT_COMMENT_DELETION_MIGRATION,
   PROJECT_COMMENT_DELETION_MIGRATION_DIGEST,
@@ -21,6 +24,8 @@ import {
   PROJECT_HISTORY_MIGRATION_DIGEST,
   PROJECT_IDEAS_MIGRATION,
   PROJECT_IDEAS_MIGRATION_DIGEST,
+  PROJECT_PRESENTER_RECORDINGS_MIGRATION,
+  PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST,
   PROJECT_SUBTITLE_COPIES_MIGRATION,
   PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
 } from "@vera/project-documents";
@@ -71,6 +76,11 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_ideas_mutation_receipts",
   "stt_subtitle_copy_heads",
   "stt_subtitle_copy_revisions",
+  "stt_presenter_recordings",
+  "stt_presenter_analyses",
+  "stt_presenter_analysis_recordings",
+  "stt_presenter_takes",
+  "stt_presenter_readings",
   "stt_build_pairing_offers",
   "stt_project_build_agents",
   "stt_build_submissions",
@@ -89,12 +99,14 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
 
 export const EXPECTED_MIGRATIONS = [
   { name: MIGRATION_NAME, version: 1, checksum: MIGRATION_DIGEST },
+  { name: RESEARCHER_ROLE_MIGRATION, version: 2, checksum: RESEARCHER_ROLE_MIGRATION_DIGEST },
   { name: PROJECT_DOCUMENTS_MIGRATION, version: 1, checksum: PROJECT_DOCUMENTS_MIGRATION_DIGEST },
   { name: PROJECT_COMMENTS_MIGRATION, version: 2, checksum: PROJECT_COMMENTS_MIGRATION_DIGEST },
-  { name: PROJECT_COMMENT_DELETION_MIGRATION, version: 7, checksum: PROJECT_COMMENT_DELETION_MIGRATION_DIGEST },
+  { name: PROJECT_COMMENT_DELETION_MIGRATION, version: 8, checksum: PROJECT_COMMENT_DELETION_MIGRATION_DIGEST },
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
   { name: PROJECT_IDEAS_MIGRATION, version: 4, checksum: PROJECT_IDEAS_MIGRATION_DIGEST },
   { name: PROJECT_SUBTITLE_COPIES_MIGRATION, version: 5, checksum: PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST },
+  { name: PROJECT_PRESENTER_RECORDINGS_MIGRATION, version: 7, checksum: PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST },
   { name: PROJECT_BUILDS_MIGRATION, version: 1, checksum: PROJECT_BUILDS_MIGRATION_DIGEST },
   { name: BUILD_REFUSALS_MIGRATION, version: 1, checksum: BUILD_REFUSALS_MIGRATION_DIGEST },
   { name: LATEST_MUSIC_WARNINGS_MIGRATION, version: 1, checksum: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
@@ -162,6 +174,7 @@ export async function applyQaMigrations(
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectPresenterRecordingsMigration(db);
     await applyProjectBuildsMigration(db);
     await applyProjectCollaborationMigration(db);
     const receipts = await db.query<{

@@ -182,6 +182,26 @@ it("never loses an edit or the reader's place while a save or a refresh settles"
     expect(await page.locator(`[data-cmt-msg="${mine}"] p`).innerText()).toBe("Another correction");
     expect(await focused(page)).toBe("data-cmt-composer");
 
+    // An edit that failed after they left keeps its text, even once they have started another one.
+    await page.locator("[data-cmt-close]").click();
+    await openThread(page, threadId);
+    await page.locator(`[data-cmt-editbtn="${messageId}"]`).click();
+    await page.locator("[data-cmt-edit]").fill("A second long correction");
+    release = await failSlowly();
+    await page.locator("[data-cmt-editsave]").click();
+    await page.locator("[data-cmt-editsave]", { hasText: "Saving…" }).waitFor();
+    await page.locator("[data-cmt-close]").click();
+    release();
+    await page.locator("[data-cmt-toast]", { hasText: "Couldn’t save your edit" }).waitFor();
+    await openThread(page, other);
+    await page.locator(`[data-cmt-editbtn="${mine}"]`).click();
+    await page.locator("[data-cmt-editcancel]").click();
+    await page.locator("[data-cmt-close]").click();
+    await openThread(page, threadId);
+    await page.locator(`[data-cmt-editbtn="${messageId}"]`).click();
+    expect(await page.locator("[data-cmt-edit]").inputValue()).toBe("A second long correction");
+    await page.locator("[data-cmt-editcancel]").click();
+
     // In the list, a refresh leaves a keyboard reader on the same thread.
     await page.locator("[data-cmt-close]").click();
     const item = page.locator(`[data-cmt-item="${threadId}"]`);

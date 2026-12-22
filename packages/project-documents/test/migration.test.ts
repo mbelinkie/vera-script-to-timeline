@@ -8,6 +8,7 @@ import {
   applyProjectCommentsMigration,
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
+  applyProjectPresenterRecordingsMigration,
   applyProjectSubtitleCopiesMigration,
   PROJECT_COMMENT_DELETION_MIGRATION,
   PROJECT_COMMENT_DELETION_MIGRATION_DIGEST,
@@ -16,6 +17,8 @@ import {
   PROJECT_DOCUMENTS_MIGRATION,
   PROJECT_HISTORY_MIGRATION,
   PROJECT_HISTORY_MIGRATION_DIGEST,
+  PROJECT_PRESENTER_RECORDINGS_MIGRATION,
+  PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST,
   PROJECT_SUBTITLE_COPIES_MIGRATION,
   PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
 } from "../src/migration.js";
@@ -32,6 +35,33 @@ async function database() {
 }
 afterEach(async () => {
   for (const db of databases.splice(0)) await db.close();
+});
+
+describe("forward-only presenter recordings schema 007", () => {
+  it("adds only its own tables, is repeatable, pins its receipt and refuses tampering", async () => {
+    const db = await database();
+    await expect(applyProjectPresenterRecordingsMigration(db)).rejects.toThrow();
+    await applyProjectDocumentsMigration(db);
+    const objects = async () => (await db.query<{ name: string }>(
+      "SELECT table_name||'.'||column_name||':'||data_type AS name FROM information_schema.columns " +
+        "WHERE table_schema='public' ORDER BY 1")).rows.map(({ name }) => name);
+    const before = await objects();
+    await applyProjectPresenterRecordingsMigration(db);
+    await applyProjectPresenterRecordingsMigration(db);
+    const after = await objects();
+    expect(after.filter((name) => !name.startsWith("stt_presenter_"))).toEqual(before);
+    expect([...new Set(after.filter((name) => !before.includes(name)).map((name) => name.split(".")[0]))]).toEqual([
+      "stt_presenter_analyses", "stt_presenter_analysis_recordings", "stt_presenter_readings",
+      "stt_presenter_recordings", "stt_presenter_takes",
+    ]);
+    const receipt = await db.query(
+      "SELECT schema_version,encode(checksum,'hex') AS checksum FROM vera_schema_migrations WHERE migration_name=$1",
+      [PROJECT_PRESENTER_RECORDINGS_MIGRATION]);
+    expect(receipt.rows).toEqual([{ schema_version: 7, checksum: PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST }]);
+    await db.query("UPDATE vera_schema_migrations SET checksum=decode($1,'hex') WHERE migration_name=$2",
+      ["0".repeat(64), PROJECT_PRESENTER_RECORDINGS_MIGRATION]);
+    await expect(applyProjectPresenterRecordingsMigration(db)).rejects.toThrow("checksum mismatch");
+  });
 });
 
 describe("forward-only STT subtitle copies schema 005", () => {
@@ -316,7 +346,7 @@ describe("additive STT project schema", () => {
   });
 });
 
-describe("forward-only STT comment schema 002 and 007", () => {
+describe("forward-only STT comment schema 002 and 008", () => {
   it("runs after 001, records exact SHA/version, and is repeatable without touching 001", async () => {
     const db = await database();
     await expect(applyProjectCommentsMigration(db)).rejects.toThrow();
@@ -335,7 +365,7 @@ describe("forward-only STT comment schema 002 and 007", () => {
     expect(rows.rows.some((row) => row.migration_name === PROJECT_DOCUMENTS_MIGRATION)).toBe(true);
     const deletion = await db.query("SELECT schema_version,encode(checksum,'hex') AS checksum FROM vera_schema_migrations WHERE migration_name=$1",
       [PROJECT_COMMENT_DELETION_MIGRATION]);
-    expect(deletion.rows).toEqual([{ schema_version: 7, checksum: PROJECT_COMMENT_DELETION_MIGRATION_DIGEST }]);
+    expect(deletion.rows).toEqual([{ schema_version: 8, checksum: PROJECT_COMMENT_DELETION_MIGRATION_DIGEST }]);
     const tables = await db.query<{ name: string }>(
       "SELECT tablename AS name FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'stt_comment_%'",
     );
