@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { request as nodeRequest } from "node:http";
 import { join } from "node:path";
 import { ProjectAuthorizationService } from "@vera/project-authorization";
 import { AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService,
@@ -7,7 +8,7 @@ import { AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgent
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient, decodeMessage,
   type Message } from "@vera/project-collaboration";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { ProjectDocumentService } from "@vera/project-documents";
+import { MAX_PROJECT_API_BODY_BYTES, PresenterRecordingsService, ProjectDocumentService } from "@vera/project-documents";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -251,6 +252,82 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       else if (path.startsWith("/ideas")) expect(status).toBe(404);
       else expect([400, 401, 403, 404, 503], `owner ${method} ${path}`).not.toContain(status);
     }
+  });
+
+  it("asks the catalog, not the old local members, who may upload a presenter analysis", async () => {
+    const target = (project: string) => `${origin}/v1/projects/${project}/presenter-recordings/analyses`;
+    const body = JSON.stringify({ padding: "x".repeat(MAX_PROJECT_API_BODY_BYTES) });
+    // Announces the upload and never sends it, so any answer came before the body was read.
+    const announce = (project: string, authorization?: string) => new Promise<number>((resolve, reject) => {
+      const outgoing = nodeRequest(target(project), { method: "POST", timeout: 10_000, headers: {
+        "content-type": "application/json", "content-length": Buffer.byteLength(body), ...(authorization && { authorization }) } },
+      reply => { resolve(reply.statusCode!); reply.resume(); outgoing.destroy(); });
+      outgoing.on("timeout", () => { outgoing.destroy(new Error("the host waited for the body")); });
+      outgoing.on("error", reject);
+      outgoing.flushHeaders();
+    });
+    const bearer = (who: Person) => sessions.get("s=" + who)!.authorization;
+    const upload = async (who: Person) => (await fetch(target(projectId), { method: "POST", body,
+      headers: { authorization: bearer(who), "content-type": "application/json" } })).status;
+
+    // Nobody here has a local member row. The catalog's editors get past the size
+    // check; the route itself stays behind the front door, like every raw user route.
+    for (const who of ["owner", "administrator", "second"] as const) expect(await upload(who), who).toBe(404);
+    for (const who of ["researcher", "viewer", "outsider"] as const) expect(await announce(projectId, bearer(who)), who).toBe(413);
+    for (const authorization of [undefined, "Bearer old-person"]) expect(await announce(projectId, authorization)).toBe(413);
+
+    // The old local records still call this person an active Producer. The catalog does not.
+    expect((await admin.query("SELECT role,active FROM stt_authoring.vera_project_members WHERE project_id=$1 AND actor_id=$2",
+      [legacyProject, legacyActor])).rows).toEqual([{ role: "producer", active: true }]);
+    const collision = "Bearer " + randomBytes(16).toString("hex");
+    bearers.set(collision, legacyActor);
+    expect(await announce(legacyProject, collision)).toBe(413);
+
+    await remove("second");
+    expect(await announce(projectId, bearer("second"))).toBe(413);
+    await member(projectId, "second", "editor");
+    expect(await upload("second")).toBe(404);
+  });
+
+  it("stores presenter recordings under the restricted login for a catalog Editor only", async () => {
+    const auth = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const recordings = new PresenterRecordingsService(auth);
+    const as = (who: Person) => ({ principalKind: "user" as const, principalId: ids[who] });
+    for (const who of ["editor", "researcher", "viewer"] as const) expect((await call(who, `/projects/${rolesId}/access`)).status).toBe(200);
+    const { digest, revision, document } = await new ProjectDocumentService(runtime, auth).getDocument(rolesId, as("owner"));
+    const row = document.activeDraft.blocks.find(b => b.type === "narration" && b.tokens.some(({ spoken }) => spoken !== false));
+    if (row?.type !== "narration") throw new Error("a narrated row is required");
+    const words = row.tokens.filter(({ spoken }) => spoken !== false).map(({ id, value }) => ({ id, text: value }));
+    const sha256 = "sha256:" + "a".repeat(64), span = { startFrame: 0, endFrame: words.length * 5 };
+    const submission = { schemaVersion: "presenter-analysis-submission/v1", projectId: rolesId,
+      script: { documentId: document.id, revision, digest },
+      recordings: [{ file: { name: "A001.mov", sha256, byteSize: 1000 }, separateSound: null, hasPicture: true,
+        pictureSize: { width: 1920, height: 1080 }, frameRate: "25/1", durationMs: span.endFrame * 40, shotOn: null, shotAt: null,
+        sync: { state: "not_needed", offsetMs: null } }],
+      sentences: [{ rowId: row.id, words }],
+      takes: [{ rowId: row.id, recordingSha256: sha256, order: 1, span, readings: [{ sentenceIndex: 0, cut: span, noCutReason: null,
+        said: { firstHeard: 0, words: words.map(({ text }) => text) },
+        words: words.map(({ id }, i) => ({ scriptWordId: id, camera: "on", heard: { first: i, last: i }, timing: "measured",
+          startMs: i * 200, endMs: i * 200 + 160 })),
+        differences: [], reachesStart: true, reachesEnd: true, quietGaps: [] }] }] };
+    for (const who of ["researcher", "viewer", "outsider"] as const) {
+      await expect(recordings.publish(rolesId, as(who), submission), who).rejects.toMatchObject({ status: 403 });
+    }
+    const { analysis, duplicateDelivery } = await recordings.publish(rolesId, as("editor"), submission);
+    expect(duplicateDelivery).toBe(false);
+    expect((await recordings.publish(rolesId, as("editor"), submission)).duplicateDelivery).toBe(true);
+    for (const table of ["recordings", "analyses", "analysis_recordings", "takes", "readings"]) {
+      expect((await admin.query(`SELECT 1 FROM stt_authoring.stt_presenter_${table} WHERE project_id=$1`, [rolesId])).rows, table).toHaveLength(1);
+    }
+    // The page reads them by catalog membership and cannot publish.
+    const page = `/projects/${rolesId}/presenter-recordings`;
+    expect(await (await call("viewer", `${page}/analyses/${analysis.analysisId}`)).json()).toEqual(analysis);
+    expect((await call("outsider", page)).status).toBe(403);
+    const own = await lease("owner", rolesId);
+    expect((await call("owner", page + "/analyses", "POST", submission, { "x-vera-write-session": own.id })).status).toBe(404);
+    // An archived project takes no new recordings, even from the schema's owner.
+    await expect(admin.query("INSERT INTO stt_authoring.stt_presenter_recordings(project_id,recording_id,import_order,source_sha256,created_by) " +
+      "VALUES($1,$2,1,$3,$4)", [legacyProject, randomUUID(), sha256, legacyActor])).rejects.toThrow("Archived project is read only");
   });
 
   it("stops a removed member's save and live updates at the removal commit, for good", async () => {

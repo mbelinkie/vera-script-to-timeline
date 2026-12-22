@@ -4736,6 +4736,10 @@ openForm.addEventListener("submit", (event) => {
   else homeStatus.textContent = "Enter a saved script link or project ID.";
 });
 
+// The page shows these buttons before this module runs. Until both handlers exist, a click would
+// submit the form natively, which the page's form-action policy blocks: nothing would happen.
+for (const form of [newForm, openForm]) form.querySelector("button[type=submit]").disabled = false;
+
 function setSaveStatus(message = "Saved") {
   // A failure belongs to its outstanding mutation, not the last UI event.
   // A conflict prevents either retry; otherwise document Retry takes priority.

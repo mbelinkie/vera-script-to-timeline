@@ -93,6 +93,8 @@ BEGIN
     'stt_project_title_mutations','stt_comment_heads','stt_comment_events','stt_document_checkpoints',
     'stt_checkpoint_approvals','stt_document_restores','stt_idea_heads','stt_idea_revisions',
     'stt_ideas_mutation_receipts','stt_subtitle_copy_heads','stt_subtitle_copy_revisions',
+    'stt_presenter_recordings','stt_presenter_analyses','stt_presenter_analysis_recordings',
+    'stt_presenter_takes','stt_presenter_readings',
     'stt_build_pairing_offers','stt_project_build_agents','stt_build_submissions','stt_build_source_pins',
     'stt_build_dispatches','stt_build_events','stt_build_evidence','stt_build_preflight_refusals',
     'stt_project_latest_music_warnings','stt_build_bar_results','stt_live_heads','stt_live_updates',

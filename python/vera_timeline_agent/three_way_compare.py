@@ -20,7 +20,15 @@ MAX_FRAME = 2**53 - 1  # The v2 compiler uses JavaScript safe integers.
 # a readable edit is not evidence that #104 can preserve it.
 COMPATIBLE_RESOLVE_FIELDS: frozenset[str] = frozenset()
 KNOWN_OBSERVATION_STATUSES = frozenset(
-    {"unchanged", "moved", "trimmed", "removed", "added", "cannot tell"}
+    {
+        "unchanged",
+        "moved",
+        "trimmed",
+        "reframed",
+        "removed",
+        "added",
+        "cannot tell",
+    }
 )
 ROW_STATES = frozenset(
     {

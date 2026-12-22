@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { applyProjectAuthorizationMigration, applySharedCatalogMigration,
   ProjectAuthorizationService, canPerformProjectAction, type SqlPool } from "@vera/project-authorization";
 import { applyProjectDocumentsMigration, applyProjectCommentsMigration, applyProjectHistoryMigration,
-  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService,
+  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, applyProjectPresenterRecordingsMigration, ProjectDocumentService,
   ProjectCommentService, ResearchChoiceReadService, createProjectApiHandler } from "@vera/project-documents";
 import { applyProjectBuildsMigration, ProjectAgentPairingService, ProjectAgentAuthenticationService,
   AGENT_PROTOCOL_VERSION, createProjectBuildPairingApiHandler, agentResponseDelivery } from "@vera/project-builds";
@@ -91,7 +91,8 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
       SET search_path TO stt_authoring,pg_catalog,pg_temp;
     `);
     for (const migrate of [applyProjectAuthorizationMigration,applyProjectDocumentsMigration,applyProjectCommentsMigration,
-      applyProjectHistoryMigration,applyProjectIdeasMigration,applyProjectSubtitleCopiesMigration,applyProjectBuildsMigration,
+      applyProjectHistoryMigration,applyProjectIdeasMigration,applyProjectSubtitleCopiesMigration,
+      applyProjectPresenterRecordingsMigration,applyProjectBuildsMigration,
       applyProjectCollaborationMigration]) await migrate(db);
     const pool: SqlPool = { connect: async () => db };
     const legacy = new ProjectAuthorizationService(pool);
