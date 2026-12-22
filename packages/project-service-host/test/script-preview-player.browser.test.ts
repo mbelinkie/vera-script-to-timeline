@@ -27,12 +27,13 @@ afterAll(async () => { await browser?.close(); await server?.close(); });
 afterEach(async () => { await page?.close(); });
 
 const errors: string[] = [];
-async function open(prepare?: (page: Page) => Promise<unknown>, query = ""): Promise<void> {
+async function open(prepare?: (page: Page) => Promise<unknown>, query = "", first: Promise<unknown> = Promise.resolve()): Promise<void> {
   errors.length = 0;
   page = await browser.newPage({ viewport: { width: 1100, height: 680 } });
   page.on("pageerror", error => { errors.push(error.message); });
   await prepare?.(page);
   await page.goto(server.url + query);
+  await first;
   await page.waitForSelector("body[data-ready]");
 }
 const state = () => page.evaluate(() => (window as unknown as Page_).preview.player.state());
@@ -216,10 +217,11 @@ it("names a clip that cannot load and keeps going; a lost sound leaves the pictu
 }, 60_000);
 
 it("reports sound the browser refuses to start, and plays on a real press", async () => {
-  // Reading the page through Playwright counts as a press, so the page tries by itself and tells the console.
+  // Reading the page through Playwright counts as a press, even while the player is still waiting for sound to be allowed.
+  // So the page tries by itself and tells the console, and nothing reads it before then.
   let told!: (text: string) => void;
   const answer = new Promise<string>(resolve => { told = resolve; });
-  await open(target => { target.on("console", message => { if (message.text().startsWith("autoplay:")) told(message.text()); }); return Promise.resolve(); }, "?autoplay");
+  await open(target => { target.on("console", message => { if (message.text().startsWith("autoplay:")) told(message.text()); }); return Promise.resolve(); }, "?autoplay", answer);
   expect(await answer).toBe("autoplay: blocked blocked");
   await page.click("#play");
   await expect.poll(async () => (await state()).status).toBe("playing");
