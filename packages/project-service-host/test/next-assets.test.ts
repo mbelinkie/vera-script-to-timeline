@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
+import ts from "typescript";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { serveNextAsset } from "../src/next-assets.js";
 
@@ -71,12 +72,68 @@ it("serves the DF-53 planner and its existing shared pure helpers through same-o
 });
 
 it("serves the rebuilt divider controller, planner and shared row helper", async () => {
-  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/rows-editor.js"]) {
+  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/row-model.js"]) {
     const response = await get(path);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toContain("text/javascript");
   }
 });
+
+it("keeps the rebuilt module graph independent of classic view assets", async () => {
+  // Public root modules needed by the rebuilt shell, including literal lazy
+  // imports. A new dependency must be intentionally classified as shared.
+  const shared = new Set([
+    "/row-model.js", "/comment-model.js", "/history-comparison-model.js",
+    "/live-authoring.js", "/comments-client.js", "/stash-actions.js",
+    "/visual-selection.js", "/visual-only-actions.js", "/research-panel.js",
+    "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js",
+    "/research-search.js", "/lower-third.js", "/contracts/browser/authoring-v2-json.js",
+    "/ev24-lower-third-schema.js", "/collaboration-client.js",
+  ]);
+  const pending = new Set(["/next/app.js"]);
+  const visited = new Set<string>();
+  const rootDependencies = new Set<string>();
+  while (pending.size) {
+    const paths = [...pending];
+    pending.clear();
+    await Promise.all(paths.map(async path => {
+      if (visited.has(path)) return;
+      visited.add(path);
+      if (!path.startsWith("/next/")) {
+        expect(shared.has(path), "Rebuilt module depends on classic-only asset " + path).toBe(true);
+        rootDependencies.add(path);
+      }
+      // The collaboration bundle is served by the separately configured
+      // account handler, not by the local Authoring asset handler.
+      if (path === "/collaboration-client.js") return;
+      const response = await get(path);
+      expect(response?.status, path).toBe(200);
+      expect(response?.headers.get("content-type"), path).toBe("text/javascript; charset=utf-8");
+      if (path !== "/ev24-lower-third-schema.js") {
+        expect(response?.headers.get("cross-origin-resource-policy"), path).toBe("same-origin");
+        expect(response?.headers.get("referrer-policy"), path).toBe("no-referrer");
+        expect(response?.headers.get("content-security-policy"), path).toContain("script-src 'self'");
+      }
+      if (path.startsWith("/next/")) expect(response?.headers.get("x-content-type-options"), path).toBe("nosniff");
+      const source = await response!.text();
+      for (const specifier of ts.preProcessFile(source, true, true).importedFiles) {
+        const url = new URL(specifier.fileName, origin + path);
+        expect(url.origin, path + " -> " + specifier.fileName).toBe(origin);
+        if (!visited.has(url.pathname)) pending.add(url.pathname);
+      }
+    }));
+  }
+  expect(rootDependencies).toEqual(shared);
+  // The legacy route and view exports remain served during the transition.
+  for (const path of ["/app.js", "/rows-editor.js", "/comments-panel.js",
+    "/comments-composer.js", "/history-compare.js", "/authoring.css"]) {
+    expect((await get(path))?.status, path).toBe(200);
+    expect(visited.has(path), path).toBe(false);
+  }
+  for (const path of ["/row-model.js", "/comment-model.js", "/history-comparison-model.js"]) {
+    expect(await get(path, "POST"), path).toBeUndefined();
+  }
+}, 30_000);
 
 it("refuses missing, nonpublic, encoded, nested and non-GET assets", async () => {
   for (const path of ["/next/missing.js", "/next/index.html", "/next/read-project.d.ts", "/next/app.js.map",

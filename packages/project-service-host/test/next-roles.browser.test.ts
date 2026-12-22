@@ -36,7 +36,15 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
           await page.context().addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
             url: h.origin, httpOnly: true, sameSite: "Strict" }]);
           const unexpected: string[] = [];
+          const scripts = new Set<string>();
+          const classicViews = new Set(["/app.js", "/authoring.css", "/view.js", "/rows-editor.js",
+            "/rows-editor.css", "/comments-composer.js", "/comments-panel.js", "/comments-panel.css",
+            "/history-compare.js", "/history-compare.css", "/history-panel.js"]);
           page.on("request", request => {
+            const url = new URL(request.url());
+            if (url.origin === h.origin && (request.resourceType() === "script" || request.resourceType() === "stylesheet")) {
+              scripts.add(url.pathname);
+            }
             if (request.method() !== "GET" && !isPresenceTicket(request, h, who)) unexpected.push(request.url());
           });
           const address = h.origin + "/next/?project=" + h.projectId;
@@ -79,6 +87,12 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             .toBe(readOnly ? 1 : 0);
           expect(await page.locator("[data-r32ro-note]").count()).toBe(readOnly ? 1 : 0);
           expect(unexpected).toEqual([]);
+          // Real account navigation, saved History comparisons and discussions
+          // must not load a classic view. Shared modules are ordinary assets.
+          expect([...scripts].filter(path => classicViews.has(path))).toEqual([]);
+          for (const path of ["/row-model.js", "/comment-model.js", "/history-comparison-model.js"]) {
+            expect(scripts.has(path), path).toBe(true);
+          }
         } finally { await page.context().close(); }
       }
       expect(await service.getComments(h.projectId, h.actors.owner!)).toEqual(comments);

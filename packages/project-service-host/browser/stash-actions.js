@@ -1,4 +1,4 @@
-import { createBlankNarrationRow, rowGaps, rowLabel, rowSections } from "./rows-editor.js";
+import { createBlankNarrationRow, rowGaps, rowLabel, rowSections } from "./row-model.js";
 import { selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
 
 const sameGap = (a, b) => !!a && !!b &&

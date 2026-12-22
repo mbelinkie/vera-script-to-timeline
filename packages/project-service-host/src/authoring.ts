@@ -53,7 +53,30 @@ export function placePreparedRowAudioV2(document: ScriptDocumentV2, expectedRevi
 
 let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
 
-const ASSETS = new Map<string, readonly [string, string]>([
+// Stable public paths consumed by both shells (including transitive imports).
+// Do not retire these with the classic view. Generated schema/collaboration
+// modules are handled by their existing dedicated routes.
+const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
+  ["/live-authoring.js", ["live-authoring.js", "text/javascript; charset=utf-8"]],
+  ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],
+  ["/stash-actions.js", ["stash-actions.js", "text/javascript; charset=utf-8"]],
+  ["/research-panel.js", ["research-panel.js", "text/javascript; charset=utf-8"]],
+  ["/contracts/browser/authoring-v2-json.js", ["../../contracts/browser/authoring-v2-json.js", "text/javascript; charset=utf-8"]],
+  ["/research-still-panel.js", ["research-still-panel.js", "text/javascript; charset=utf-8"]],
+  ["/footage-player.js", ["footage-player.js", "text/javascript; charset=utf-8"]],
+  ["/footage-trim-timing.js", ["footage-trim-timing.js", "text/javascript; charset=utf-8"]],
+  ["/research-search.js", ["research-search.js", "text/javascript; charset=utf-8"]],
+  ["/lower-third.js", ["lower-third.js", "text/javascript; charset=utf-8"]],
+  ["/visual-selection.js", ["visual-selection.js", "text/javascript; charset=utf-8"]],
+  ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
+  ["/row-model.js", ["row-model.js", "text/javascript; charset=utf-8"]],
+  ["/comment-model.js", ["comment-model.js", "text/javascript; charset=utf-8"]],
+  ["/history-comparison-model.js", ["history-comparison-model.js", "text/javascript; charset=utf-8"]],
+]);
+
+// Classic entry and view assets. Keep these until their supported callers
+// have a verified replacement or an explicit retirement decision.
+const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
   ["/clip-breaker.css", ["clip-breaker.css", "text/css; charset=utf-8"]],
@@ -63,7 +86,6 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/clip-breaker-physics.js", ["clip-breaker-physics.js", "text/javascript; charset=utf-8"]],
   ["/clip-breaker-observer.js", ["clip-breaker-observer.js", "text/javascript; charset=utf-8"]],
   ["/account-panel.js", ["account-panel.js", "text/javascript; charset=utf-8"]],
-  ["/live-authoring.js", ["live-authoring.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.js", ["collaboration-panel.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.css", ["collaboration-panel.css", "text/css; charset=utf-8"]],
   ["/history-panel.css", ["history-panel.css", "text/css; charset=utf-8"]],
@@ -73,30 +95,19 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/history-restore.js", ["history-restore.js", "text/javascript; charset=utf-8"]],
   ["/comments-panel.css", ["comments-panel.css", "text/css; charset=utf-8"]],
   ["/comments-panel.js", ["comments-panel.js", "text/javascript; charset=utf-8"]],
-  ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],
   ["/comments-composer.js", ["comments-composer.js", "text/javascript; charset=utf-8"]],
   ["/comments-authoring.js", ["comments-authoring.js", "text/javascript; charset=utf-8"]],
   ["/account-panel.css", ["account-panel.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
-  ["/stash-actions.js", ["stash-actions.js", "text/javascript; charset=utf-8"]],
   ["/stash-panel.js", ["stash-panel.js", "text/javascript; charset=utf-8"]],
   ["/stash-row-editor.js", ["stash-row-editor.js", "text/javascript; charset=utf-8"]],
   ["/stash-row-editor.css", ["stash-row-editor.css", "text/css; charset=utf-8"]],
-  ["/research-panel.js", ["research-panel.js", "text/javascript; charset=utf-8"]],
-  ["/contracts/browser/authoring-v2-json.js", ["../../contracts/browser/authoring-v2-json.js", "text/javascript; charset=utf-8"]],
-  ["/research-still-panel.js", ["research-still-panel.js", "text/javascript; charset=utf-8"]],
-  ["/footage-player.js", ["footage-player.js", "text/javascript; charset=utf-8"]],
-  ["/footage-trim-timing.js", ["footage-trim-timing.js", "text/javascript; charset=utf-8"]],
-  ["/research-search.js", ["research-search.js", "text/javascript; charset=utf-8"]],
-  ["/lower-third.js", ["lower-third.js", "text/javascript; charset=utf-8"]],
   ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.js", ["rows-editor.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
   ["/narration-editor.js", ["narration-editor.js", "text/javascript; charset=utf-8"]],
   ["/range-proposal.js", ["range-proposal.js", "text/javascript; charset=utf-8"]],
   ["/narration-editor.css", ["narration-editor.css", "text/css; charset=utf-8"]],
-  ["/visual-selection.js", ["visual-selection.js", "text/javascript; charset=utf-8"]],
-  ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
 ]);
 // History exposes saved list/detail/comparison reads and checkpoint operations.
@@ -956,7 +967,7 @@ export function createAuthoringHandler(
         headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
       });
     }
-    const asset = request.method === "GET" ? ASSETS.get(url.pathname) : undefined;
+    const asset = request.method === "GET" ? (SHARED_AUTHORING_ASSETS.get(url.pathname) ?? LEGACY_AUTHORING_ASSETS.get(url.pathname)) : undefined;
     if (asset) {
       const [file, mime] = asset;
       const contents = await readFile(new URL(`../browser/${file}`, import.meta.url), "utf8");
