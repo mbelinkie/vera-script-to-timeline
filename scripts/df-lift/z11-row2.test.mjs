@@ -1,6 +1,7 @@
 /* global structuredClone, URLSearchParams, setImmediate, Response, Event, EventTarget */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { URL } from "node:url";
 import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress, historyAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
 import { mountRow2, renderRow2 } from "../../packages/project-service-host/browser/next/z11-row2.js";
 import row2Region from "../../packages/project-service-host/browser/next/20-z11-row2.region.js";
