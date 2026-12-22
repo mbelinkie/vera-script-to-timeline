@@ -1,5 +1,24 @@
 # #174 verification and External operator handoff
 
+## Rerunning the qualification
+
+`Media preparation qualification` in CI goes red, and the Producer's Mac refuses
+new stills and picture clips, when `python/vera_timeline_agent/media_preparation.py`
+changes. The Mac also refuses after an ffmpeg, linked-library or macOS change, which
+CI cannot see. On that Mac, in a clean worktree of the branch being qualified:
+
+```sh
+npm ci && uv sync --frozen && uv run --frozen python docs/verification/issue-174/qualify.py
+```
+
+It generates its own test clips, measures 24 cases under `out/issue174/`, verifies
+them independently and then replaces two records here. Commit both together:
+`qualification.json` and `qualified-tools.json`. Never write either by hand or from
+another machine. `--dry-run` measures anywhere without recording. A run that fails
+or is interrupted before that last step leaves both records untouched.
+
+The rest of this page is the original #174 record.
+
 Current reviewed candidate: `bd1fb70f926802b491be3e75c20c5bc56d3a53fe` on
 `codex/issue-174-verified-cfr`, integrated with accepted main `289cfea`.
 Executable inputs match the r7 tested revision `6365acbe`; exact source/config/

@@ -269,7 +269,7 @@ test("shard planning preserves empty and routed groups and selects hosts from ac
 });
 
 test("the actual Z10, Z20 and Z21 gate fixtures resolve under the producer seed", async () => {
-  const { headerFixtureKeys, headerFixtureFor } = await import("./df-lift/z10-header.measure-state.mjs");
+  const { headerFixtureKeys, headerFixtureFor, headerRoleAccount } = await import("./df-lift/z10-header.measure-state.mjs");
   const { discoverStateHooks } = await import("./df-lift/measure-region.mjs");
   const hooks = await discoverStateHooks();
   const { regions } = await loadFidelityInputs();
@@ -289,7 +289,7 @@ test("the actual Z10, Z20 and Z21 gate fixtures resolve under the producer seed"
     assert.deepEqual(region.viewports, Object.keys(VIEWPORTS), id);
     if (id.startsWith("s03.dfz-z10.")) assert.ok(headerFixtureFor(region), id);
     const resolved = await nextStatePlan(region, hooks);
-    if (id.endsWith(".role-viewer") || id.endsWith(".made-viewer")) {
+    if (headerRoleAccount(region) || id.endsWith(".made-viewer")) {
       assert.deepEqual(resolved, { plan: null,
         reason: `the seeded /next/ cannot reach state ${region.state} yet (no df-lift state hook)` });
     } else {
@@ -563,6 +563,28 @@ test("Z32 gate enrolls only the exact still Viewer and rechecks the capture rece
       role = "viewer"; mode = "account"; head = seeded.saved;
     }
     assert.equal(closed, before + 18);
+  }
+});
+
+test("the settings card's read-only captures need real Editor and Viewer accounts (#1170)", async () => {
+  const { captureAccount } = await import("./visual-fidelity-capture.mjs");
+  const { needsEditor, needsViewer, withEditorSession } = await import("./df-lift/measure-seed.mjs");
+  const { stateHook } = await import("./df-lift/z10-image-background.measure-state.mjs");
+  const { regions } = (await loadFidelityInputs()).regions;
+  const card = regions.filter(region => region.id.startsWith("tl1106.image-background."));
+  const role = name => card.find(region => region.id.endsWith(".role-" + name));
+  assert.deepEqual(regions.filter(needsEditor), [role("editor")]);
+  assert.equal(needsViewer(role("viewer")), true);
+  const editor = { origin: "http://127.0.0.1:2", actorId: "editor", storageState: {} };
+  const app = { origin: "http://127.0.0.1:1", editor };
+  assert.equal(await captureAccount(app, role("editor"), {}), editor);
+  await assert.rejects(captureAccount({ ...app, editor: undefined }, role("editor"), {}), /separate/);
+  await assert.rejects(withEditorSession({}, { ...app, editor: undefined }, () => {}), /separate seeded Editor/);
+  // Every state is driven except Researcher, which this app cannot sign in as.
+  for (const region of card) {
+    const wanted = /\.role-(\w+)$/u.exec(region.id)?.[1] ?? "producer";
+    assert.equal(stateHook.plan(region, { role: wanted }) !== null, wanted !== "researcher", region.id);
+    if (wanted !== "producer") assert.equal(stateHook.plan(region, { role: "producer" }), null, region.id);
   }
 });
 
