@@ -7,6 +7,7 @@ import type { PrincipalRef } from "@vera/contracts";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
+import type { PreviewNarration } from "./preview-narration.js";
 import { createAuthoringHandler, isHistoryBrowserRoute, type TransitionEvidenceConfig } from "./authoring.js";
 import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
@@ -153,6 +154,8 @@ export function createAccountAuthoringHandler(
   origin: string, mode: AccountMode, auth: ProjectAuthorizationService,
   projects: (request: Request) => Promise<Response>,
   transitionEvidence?: TransitionEvidenceConfig,
+  readSavedHead: (request: Request) => Promise<Response> = projects,
+  previewNarration?: PreviewNarration,
 ) {
   const handlers = new Map<string, { authorization: string; handler: ReturnType<typeof createAuthoringHandler> }>();
   const assets = createAuthoringHandler(origin, "unused-account-assets", projects);
@@ -288,7 +291,7 @@ export function createAccountAuthoringHandler(
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
         cached = { authorization: session.authorization,
           handler: createAuthoringHandler(origin, session.authorization, projects, undefined, true,
-            undefined, undefined, undefined, transitionEvidence) };
+            undefined, undefined, undefined, transitionEvidence, readSavedHead, undefined, previewNarration) };
         handlers.set(session.sessionId, cached);
       }
       return await cached.handler.handle(authorizedRequest);

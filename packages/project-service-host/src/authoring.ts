@@ -39,6 +39,8 @@ import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentatio
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { serveNextAsset } from "./next-assets.js";
+import { handlePreview, isPreviewRoute } from "./preview-authoring.js";
+import type { PreviewNarration } from "./preview-narration.js";
 import { PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
@@ -833,6 +835,7 @@ export function createAuthoringHandler(
   // count must never turn a pending live edit into a saved revision as a side effect.
   readSavedHead: (request: Request) => Promise<Response> = projects,
   youtubePresentation?: YouTubePresentationHostPort,
+  previewNarration?: PreviewNarration,
 ) {
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
     try {
@@ -1028,7 +1031,8 @@ export function createAuthoringHandler(
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const isProblemReport = reportsProblem && request.method === "POST";
-    const allowed = countdownRoute || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const previewRoute = previewNarration !== undefined && isPreviewRoute(path, request.method);
+    const allowed = previewRoute || countdownRoute || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
@@ -1082,6 +1086,10 @@ export function createAuthoringHandler(
         const { role } = await access.json() as { role: string };
         if (role !== "producer" && role !== "editor") return Response.json({ error: "action_not_allowed" }, { status: 403 });
       }
+    }
+    if (previewRoute) {
+      const as = (target: string) => new Request(origin + target, { headers: { authorization } });
+      return await handlePreview(request, path, previewNarration, (target) => projects(as(target)), (target) => readSavedHead(as(target)));
     }
     if (visualHoldDefault) {
       try {

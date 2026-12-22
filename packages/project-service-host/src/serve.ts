@@ -33,6 +33,8 @@ import { applyQaMigrations } from "./migrate.js";
 import { createQaPgPool, type QaPgPool } from "./pg-pool.js";
 import { createAuthoringHandler, DEFAULT_AUTHORING_PORT,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
+import { PreviewNarration } from "./preview-narration.js";
+import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 
 export class QaStartupRefusal extends Error {
@@ -89,6 +91,8 @@ export interface QaHostInfrastructure {
   historyAuthorNames?: HistoryAuthorNames;
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
+  /** The computer voice for rows without current narration; absent keeps those rows silent in the preview. */
+  previewVoice?: PreviewVoice | null;
 }
 
 /**
@@ -146,6 +150,7 @@ export async function startQaServer(
   let server: Server | undefined;
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
+  let previewNarration: PreviewNarration | undefined;
   let idleFailed = false;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
@@ -164,6 +169,7 @@ export async function startQaServer(
       }
       // Disconnect live editors and write any pending merged text before the pool closes.
       await hub?.close().catch(() => undefined);
+      await previewNarration?.close();
       await pool?.close();
     })();
     return closing;
@@ -196,6 +202,14 @@ export async function startQaServer(
     await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     if (idleFailed) throw new QaStartupRefusal();
     const auth = new ProjectAuthorizationService(pool, identity);
+    const { researchMedia } = infrastructure;
+    // Beside the private identity too, and away from every folder a build uses.
+    previewNarration = new PreviewNarration({
+      voiceRoot: resolve(dirname(realpathSync(config.identityFile)), "preview-voice-" + config.databaseName),
+      voice: infrastructure.previewVoice ?? null,
+      ...(researchMedia?.preparedInputs ? { prepared: { projectId: researchMedia.projectId, directory: researchMedia.preparedInputs } } : {}),
+      buildRoots: [...checkoutRoots, ...researchMedia ? [researchMedia.mediaRoot, ...researchMedia.exportRoot ? [researchMedia.exportRoot] : []] : []],
+    });
     // Keep the default beside the verified private identity, not in the
     // checkout or a temporary directory. Distinct databases use distinct roots.
     let countdownRoot = infrastructure.countdownRoot;
@@ -281,9 +295,9 @@ export async function startQaServer(
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
         infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation,
           ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
-          ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}) });
+          ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}) }, previewNarration);
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
-      origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
+      origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia, readSavedHead, previewNarration,
     );
     server = await listenQaHttp(config.bindHost, config.port,
       async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),
@@ -391,6 +405,7 @@ export async function serveQaFromEnvironment(
     }
     return await startQaServer({ ...config, authoringToken }, {
       problemReports,
+      previewVoice: systemPreviewVoice(),
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),
