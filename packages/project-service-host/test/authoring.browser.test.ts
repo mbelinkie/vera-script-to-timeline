@@ -3722,6 +3722,72 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "finds and inserts older Research footage after 500 clips at $width x $height",
+    async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      const previousClips = researchClips;
+      const oldest = { ...loggedClip, id: researchId(990001), version: 9,
+        createdAt: "2025-01-01T00:00:00Z", englishText: "Unique oldest testimony",
+        video: { ...loggedClip.video, title: "Oldest archive footage" } };
+      researchClips = [...Array.from({ length: 501 }, (_, i) => ({ ...loggedClip,
+        id: researchId(991000 + i), createdAt: "2026-01-01T00:00:00Z" })), oldest];
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Older footage catalog");
+        const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+        await saveDocumentFixture(page, projectId, seeded.document);
+        const count = await appRequest(page, `/authoring/research/${projectId}/library-counts`);
+        expect(count.body).toEqual({ quotes: loggedQuotes.length, clips: 502 });
+        // The lifted Library keeps hidden card nodes; check its exact visible
+        // badge, identity and search independently of the classic placement UI.
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await expect.poll(() => page.locator("#next-frame").getAttribute("data-state"), { timeout: 15_000 }).toBe("ready");
+        await expect.poll(() => page.locator("[data-foot-btn]").getAttribute("aria-label")).toBe(
+          `Library, ${loggedQuotes.length} quotes and 502 clips. Closes the library panel.`);
+        const nextClips = page.locator("[data-z41-card]:not([data-z40-hidden])");
+        await expect.poll(() => nextClips.count(), { timeout: 15_000 }).toBe(502);
+        await page.locator("[data-fp-q]").fill("unique oldest testimony");
+        await expect.poll(() => nextClips.count()).toBe(1);
+        expect(await nextClips.first().getAttribute("data-z41-card")).toBe(oldest.id);
+        expect(await nextClips.first().getAttribute("data-z41-version")).toBe(String(oldest.version));
+        await page.locator("[data-fp-q]").fill("");
+        await expect.poll(() => nextClips.count(), { timeout: 15_000 }).toBe(502);
+
+        await page.goto(`${origin}/?project=${projectId}`);
+        await page.getByRole("button", { name: "Library", exact: true }).click();
+        const search = page.getByRole("searchbox", { name: "Search Library" });
+        const visibleClips = page.locator(".footage-item--clip:visible");
+        await expect.poll(() => visibleClips.count(), { timeout: 15_000 }).toBe(502);
+        await search.fill("unique oldest testimony");
+        const card = page.getByRole("button", { name: "Choose footage: Oldest archive footage" });
+        await card.waitFor();
+        await expect.poll(() => visibleClips.count()).toBe(1);
+        await search.fill("");
+        await expect.poll(() => visibleClips.count(), { timeout: 15_000 }).toBe(502);
+        await search.fill("Oldest archive footage");
+        await expect.poll(() => visibleClips.count()).toBe(1);
+        await card.click();
+        await page.getByRole("combobox", { name: "Destination gap" }).selectOption({ index: 1 });
+        await page.getByRole("button", { name: "Place in script", exact: true }).click();
+        const savedPin = async () => {
+          const saved = await appRequest(page, `/authoring/projects/${projectId}/document`);
+          return (saved.body as SavedDocument).document.activeDraft.blocks.find(row =>
+            row.type === "visual_only" && row.researchClip?.clipId === oldest.id);
+        };
+        await expect.poll(savedPin).toMatchObject({ researchClip: { clipId: oldest.id, clipVersion: oldest.version } });
+        const placed = await savedPin();
+        expect(placed?.id).toBeTruthy();
+        await page.reload();
+        await expect.poll(savedPin).toMatchObject({ id: placed!.id, researchClip: { clipId: oldest.id, clipVersion: oldest.version } });
+        await expect.poll(() => page.locator(`[data-row-id="${placed!.id}"][data-row-kind="visual_only"] .visual-card`).count()).toBe(1);
+      } finally {
+        researchClips = previousClips;
+        await page.close();
+      }
+    }, 90_000);
+
   it("loads a sandboxed public YouTube preview only on Play, honors saved bounds, replays and tears down on switch/close", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
