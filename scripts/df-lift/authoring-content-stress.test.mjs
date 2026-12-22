@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { geometryFailures, stressDocument, stressSizes } from "./authoring-content-stress.mjs";
+import { geometryFailures, stressDocument, stressSizes, withLibraryStressPage } from "./authoring-content-stress.mjs";
 
 const box = (left, top, right, bottom) => ({ left, top, right, bottom });
 const baseline = () => ({ viewport: box(0, 0, 300, 200), frame: box(0, 0, 300, 200),
@@ -67,4 +67,24 @@ test("synthetic dense/short/empty documents have fresh IDs and accurate token of
   assert.equal(stressDocument("short", 1, id).activeDraft.blocks.length, 2);
   assert.deepEqual(stressDocument("empty", 0, id).activeDraft.blocks, []);
   assert.deepEqual(stressSizes.map(size => size.width), [1280, 1152, 1024]);
+});
+
+test("Library stress uses a fresh page per viewport and closes even a stalled probe", async () => {
+  const pages = [];
+  const context = { async newPage() {
+    const page = { closed: false, setDefaultTimeout() {}, setDefaultNavigationTimeout() {},
+      async close() { this.closed = true; } };
+    pages.push(page);
+    return page;
+  } };
+  assert.equal(await withLibraryStressPage(context, stressSizes[0], page => {
+    assert.equal(page, pages[0]);
+    return "captured";
+  }), "captured");
+  await assert.rejects(withLibraryStressPage(context, stressSizes[1], page => {
+    assert.notEqual(page, pages[0]);
+    return new Promise(() => {});
+  }, 10), /Library stress 1152x784 timed out/);
+  assert.equal(pages.length, 2);
+  assert.ok(pages.every(page => page.closed));
 });

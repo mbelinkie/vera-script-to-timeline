@@ -96,12 +96,33 @@ async function snapshot(page, config) {
 }
 
 async function hitAfterScroll(locator) {
-  await locator.scrollIntoViewIfNeeded();
+  await locator.scrollIntoViewIfNeeded({ timeout: 30_000 });
   assert.equal(await locator.evaluate(node => {
     const r = node.getBoundingClientRect();
     const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
     return node === hit || node.contains(hit);
   }), true, "last control is reachable, not obscured after scrolling");
+}
+
+// Renderer probes append synthetic DOM. Give each Library viewport its own
+// page, so a previous probe's scroll/render lifecycle cannot leak into the
+// next viewport. A stalled browser evaluation must fail, not consume the
+// entire hosted seed job without a useful diagnosis.
+export async function withLibraryStressPage(context, size, use, timeout = 120_000) {
+  const page = await context.newPage();
+  let timer;
+  try {
+    page.setDefaultTimeout(30_000);
+    page.setDefaultNavigationTimeout(30_000);
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(
+        "Library stress " + size.width + "x" + size.height + " timed out")), timeout);
+    });
+    return await Promise.race([Promise.resolve().then(() => use(page)), deadline]);
+  } finally {
+    clearTimeout(timer);
+    await page.close({ runBeforeUnload: false });
+  }
 }
 
 async function fixture(page, pathname, body) {
@@ -124,11 +145,11 @@ export async function assertContentStress({ next, page, origin, projectId, saved
   const records = [];
   const failures = [];
   const trial = await next.context().newPage();
-  const ready = () => trial.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
-  const capture = async (state, size, observed, expected, errors) => {
+  const ready = (target = trial) => target.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+  const capture = async (state, size, observed, expected, errors, target = trial) => {
     const artifact = state + "-" + size.width + "x" + size.height + ".png";
-    await trial.screenshot({ path: path.join(dir, artifact), fullPage: false });
-    const role = await trial.evaluate(async () => (await import("/next/app.js")).currentProject()?.headerContext?.role ?? "enrolled fixture");
+    await target.screenshot({ path: path.join(dir, artifact), fullPage: false, timeout: 30_000 });
+    const role = await target.evaluate(async () => (await import("/next/app.js")).currentProject()?.headerContext?.role ?? "enrolled fixture");
     records.push({ sha, renderer: "Chromium /next", role, state, viewport: size, artifact,
       observed, expected, geometry: errors.length ? "FAIL" : "PASS", errors, visual: "NEEDS_EVIDENCE" });
     failures.push(...errors.map(error => state + " " + size.width + ": " + error));
@@ -206,39 +227,46 @@ export async function assertContentStress({ next, page, origin, projectId, saved
         assert.deepEqual(await fixture(page, "/authoring/projects/" + id + "/document"), receipt);
       }
     }
+    await trial.close({ runBeforeUnload: false });
     for (const size of stressSizes) {
-      await trial.setViewportSize(size);
-      await trial.goto(origin + "/next/?project=" + projectId);
-      await ready();
-      const base = trial.locator("[data-z41-card]").first();
-      await base.waitFor({ timeout: 30_000 });
-      // Private renderer probes, not catalog writes. Use product templates and CSS,
-      // preserve existing card ownership and avoid acting on fabricated card IDs.
-      await base.evaluate(async node => {
-        const { renderFootageCard, ownedLibraryCard } = await import("/next/z41-library-footage.js");
-        const card = ownedLibraryCard(node);
-        for (let i = 0; i < 8; i++) {
-          const probe = renderFootageCard(document, node.getAttribute("data-df-variant"), {
-            ...card, clipId: "1879-synthetic-" + i, title: "Very long synthetic clip title " + "with descriptive words ".repeat(5),
-            labels: ["LongUnbrokenSyntheticLabel".repeat(5), "Synthetic label with many words ".repeat(3).trim()],
-            transcript: "Synthetic transcript only, no media. ".repeat(8),
-          });
-          node.parentElement.append(probe);
-        }
+      const viewport = size.width + "x" + size.height;
+      await withLibraryStressPage(next.context(), size, async libraryPage => {
+        console.log("Authoring stress Library " + viewport + ": navigate");
+        await libraryPage.setViewportSize(size);
+        await libraryPage.goto(origin + "/next/?project=" + projectId);
+        await ready(libraryPage);
+        const base = libraryPage.locator("[data-z41-card]").first();
+        await base.waitFor({ timeout: 30_000 });
+        // Private renderer probes, not catalog writes. Use product templates and CSS,
+        // preserve existing card ownership and avoid acting on fabricated card IDs.
+        await base.evaluate(async node => {
+          const { renderFootageCard, ownedLibraryCard } = await import("/next/z41-library-footage.js");
+          const card = ownedLibraryCard(node);
+          for (let i = 0; i < 8; i++) {
+            const probe = renderFootageCard(document, node.getAttribute("data-df-variant"), {
+              ...card, clipId: "1879-synthetic-" + i, title: "Very long synthetic clip title " + "with descriptive words ".repeat(5),
+              labels: ["LongUnbrokenSyntheticLabel".repeat(5), "Synthetic label with many words ".repeat(3).trim()],
+              transcript: "Synthetic transcript only, no media. ".repeat(8),
+            });
+            node.parentElement.append(probe);
+          }
+        });
+        const probes = libraryPage.locator('[data-z41-card^="1879-synthetic-"]');
+        assert.equal(await probes.count(), 8);
+        assert.equal(await probes.last().getAttribute("data-z41-media"), "unavailable");
+        await probes.first().scrollIntoViewIfNeeded({ timeout: 30_000 });
+        const measured = await snapshot(libraryPage, library);
+        const errors = geometryFailures(measured);
+        await capture("library-dense-missing-media", size, measured,
+          "frame, scrolling panel, long title and label controls remain contained, missing media remains explicit", errors, libraryPage);
+        console.log("Authoring stress Library " + viewport + ": captured; verify last control");
+        if (!errors.length) await hitAfterScroll(probes.last().locator("[data-flabadd]"));
+        console.log("Authoring stress Library " + viewport + ": complete");
       });
-      const probes = trial.locator('[data-z41-card^="1879-synthetic-"]');
-      assert.equal(await probes.count(), 8);
-      assert.equal(await probes.last().getAttribute("data-z41-media"), "unavailable");
-      await probes.first().scrollIntoViewIfNeeded();
-      const measured = await snapshot(trial, library);
-      const errors = geometryFailures(measured);
-      await capture("library-dense-missing-media", size, measured,
-        "frame, scrolling panel, long title and label controls remain contained, missing media remains explicit", errors);
-      if (!errors.length) await hitAfterScroll(probes.last().locator("[data-flabadd]"));
     }
     assert.deepEqual(await readSaved(), saved, "shared seed remains unchanged");
     assert.deepEqual(failures, [], "stress geometry failures (see exact-state receipts)");
   } finally {
-    await trial.close({ runBeforeUnload: false });
+    if (!trial.isClosed()) await trial.close({ runBeforeUnload: false });
   }
 }
