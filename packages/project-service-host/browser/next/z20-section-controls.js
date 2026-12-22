@@ -4,6 +4,7 @@
 // model's own section commands through the script writer: one save and one Undo.
 import { rowGaps } from "../rows-editor.js";
 import { captureGap, resolveGap } from "./z20-gap-model.js";
+import { createZ20Block } from "./z20-row-frame.js";
 import { instantiate as plainHeading } from "./z20-section-viewer.generated.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 
@@ -44,7 +45,8 @@ const carriedTitles = new WeakMap();
 export function mountSectionControls(root, savedDocument, edits, newId = () => crypto.randomUUID()) {
   if (!edits?.writable) return () => {};
   const document = root.ownerDocument, view = document.defaultView;
-  const blocks = savedDocument.activeDraft.blocks;
+  // This page can outlive an edit (see beforeRedraw), so titles and headings are read when used.
+  const blocks = () => (edits.state?.()?.document ?? savedDocument).activeDraft.blocks;
   const cleanups = [];
   let disposed = false, menu = null, editor = null, hold = null, timer;
   const listen = (target, name, listener, options) => {
@@ -119,7 +121,7 @@ export function mountSectionControls(root, savedDocument, edits, newId = () => c
   /** One inline title field: over a heading (Rename), or in a new heading above the row (Add section). */
   function openEditor(target, draft) {
     const { sectionId, capture } = target;
-    const saved = sectionId ? blocks.find(block => block.id === sectionId)?.title ?? "" : "";
+    const saved = sectionId ? blocks().find(block => block.id === sectionId)?.title ?? "" : "";
     let heading;
     if (sectionId) heading = headingOf(sectionId);
     else {
@@ -177,7 +179,10 @@ export function mountSectionControls(root, savedDocument, edits, newId = () => c
         if (!document.activeElement?.closest?.("[data-prose]")) { Object.assign(after, focusNow(document)); return true; }
         editor = null;
         input.remove();
-        heading.querySelector("h2 span").textContent = title;
+        // The saved heading takes this one's place, with its own ⋯ under its new name.
+        const named = createZ20Block(document, { kind: "heading", id, title, menuTitle: title }, heading.getAttribute("data-df-variant"));
+        heading.replaceWith(named);
+        wireHeading(named.querySelector("[data-secmore]"));
         letGo();
         return false;
       };
@@ -207,13 +212,13 @@ export function mountSectionControls(root, savedDocument, edits, newId = () => c
   }
 
   // The ⋯ on each heading.
-  for (const trigger of root.querySelectorAll("[data-secmore]")) {
+  function wireHeading(trigger) {
     const id = trigger.getAttribute("data-secmore");
     trigger.removeAttribute("data-z20-unwired");
     listen(trigger, "click", () => {
       if (menu?.trigger === trigger) { closeMenu(true); return; }
       if (!edits.writable || editor) return;
-      openMenu(trigger, trigger.parentElement, trigger.getAttribute("aria-label"), sectionMenuItems(blocks, id), key => {
+      openMenu(trigger, trigger.parentElement, trigger.getAttribute("aria-label"), sectionMenuItems(blocks(), id), key => {
         if (key === "rename") { menuToEditor({ sectionId: id }); return; }
         void edits.action({ kind: "delete_section_break", sectionId: id }, "Delete section break", {
           undoFocus: headingFocus(id), after: { selector: "#next-z11-row2 [data-undo]" },
@@ -222,6 +227,7 @@ export function mountSectionControls(root, savedDocument, edits, newId = () => c
       }).setAttribute("data-secmenu", id);
     });
   }
+  for (const trigger of root.querySelectorAll("[data-secmore]")) wireHeading(trigger);
   function menuToEditor(target) {
     // Open the field first so the menu's own release cannot redraw the script between them.
     const { element, trigger } = menu;
@@ -234,7 +240,7 @@ export function mountSectionControls(root, savedDocument, edits, newId = () => c
   }
 
   // The ▾ on each divider between two rows of one section.
-  for (const gap of rowGaps(blocks)) {
+  for (const gap of rowGaps(savedDocument.activeDraft.blocks)) {
     if (gap.afterRowId === null || gap.beforeRowId === null) continue;
     const capture = captureGap(savedDocument, gap);
     const surface = capture && root.querySelector(attr("data-z20-gap-from", capture.fromRowId) + attr("data-z20-gap-to", capture.toRowId));

@@ -307,6 +307,75 @@ it("treats an empty name as the old editor does, and saves a name the writer cli
   } finally { await stop(); }
 }, 120_000);
 
+// The page is not redrawn while the writer is in a row's text, so these headings are the ones already on it.
+it("renames back a heading whose new name was saved by clicking into a row", async () => {
+  const { h, page, errors, rowIds, stop } = await open(sizes[0]);
+  try {
+    const [a, b, c, d] = rowIds as [string, string, string, string];
+    await settled(h, page, 1);
+    const titles = async () => shape((await saved(h)).document);
+    const rename = async () => {
+      await page.locator("[data-sechead]").first().hover();
+      await page.locator("[data-secmore]").first().click();
+      await page.getByRole("menuitem", { name: /^Rename/u }).click();
+      await focused(field(page));
+    };
+    await rename();
+    await page.keyboard.type("Act two");
+    await page.locator(`[data-prose="${c}"]`).click();
+    await expect.poll(titles).toEqual(["# Act two", a, b, c, d]);
+    await expect.poll(() => field(page).count()).toBe(0);
+    await focused(page.locator(`[data-prose="${c}"]`));
+    await rename();
+    expect(await field(page).inputValue()).toBe("Act two");
+    expect(await more(page, "Act two").count(), "its button has the new name too").toBe(1);
+    await page.keyboard.type("Opening");
+    await page.keyboard.press("Enter");
+    await expect.poll(titles).toEqual(["# Opening", a, b, c, d]);
+    await settled(h, page, 3);
+    expect(errors).toEqual([]);
+  } finally { await stop(); }
+}, 120_000);
+
+it("renames and deletes a break that was just added by clicking into a row", async () => {
+  const { h, page, errors, rowIds, stop } = await open(sizes[0]);
+  try {
+    const [a, b, c, d] = rowIds as [string, string, string, string];
+    await settled(h, page, 1);
+    const titles = async () => shape((await saved(h)).document);
+    const add = async (name: string) => {
+      await caret(page, b, c).click();
+      await page.getByRole("menuitem", { name: /^Add section/u }).click();
+      await focused(field(page));
+      await page.keyboard.type(name);
+      await page.locator(`[data-prose="${d}"]`).click();
+      await expect.poll(titles).toEqual(["# Opening", a, b, "# " + name, c, d]);
+      await expect.poll(() => field(page).count()).toBe(0);
+      await focused(page.locator(`[data-prose="${d}"]`));
+      await page.locator("[data-sechead]").nth(1).hover();
+      await more(page, name).click();
+    };
+    await add("Crossing");
+    await page.getByRole("menuitem", { name: /^Rename/u }).click();
+    expect(await field(page).inputValue()).toBe("Crossing");
+    await page.keyboard.type("Fog");
+    await page.keyboard.press("Enter");
+    await settled(h, page, 3);
+    expect(await titles()).toEqual(["# Opening", a, b, "# Fog", c, d]);
+    await page.locator("[data-sechead]").nth(1).hover();
+    await more(page, "Fog").click();
+    await page.getByRole("menuitem", { name: /^Delete break/u }).click();
+    await settled(h, page, 4);
+    // Deleting redraws the script and moves focus to Undo last.
+    await focused(page.locator("#next-z11-row2 [data-undo]"));
+    await add("Return");
+    await page.getByRole("menuitem", { name: /^Delete break/u }).click();
+    await settled(h, page, 6);
+    expect(await titles()).toEqual(["# Opening", a, b, c, d]);
+    expect(errors).toEqual([]);
+  } finally { await stop(); }
+}, 120_000);
+
 it("shows a second writer and a Viewer the saved headings, and gives the Viewer no edit control", async () => {
   const { h, browser, page, rowIds, address, stop } = await open(sizes[0]);
   const cookie = randomBytes(32).toString("hex"), port = await unusedLoopbackPort();
