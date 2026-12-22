@@ -1,7 +1,7 @@
 {
   "recordVersion": "issue-174-installed-tool-qualification/v1",
   "tools": {
-    "adapterSourceHash": "sha256:35f9b8407452e5b862845d4db12f09b490f887082c48259b6d27111bf74e2b02",
+    "adapterSourceHash": "sha256:cfceefa1e705d15b7b29c7e6558c5a77be6bdd28013a43a4525454d903da167d",
     "versionsAndCapabilities": [
       "ffmpeg version 8.1.2 Copyright (c) 2000-2026 the FFmpeg developers\nbuilt with Apple clang version 16.0.0 (clang-1600.0.26.6)\nconfiguration: --prefix=/usr/local/Cellar/ffmpeg/8.1.2_1 --enable-shared --enable-pthreads --enable-version3 --cc=clang --host-cflags= --host-ldflags= --enable-ffplay --enable-gpl --enable-libsvtav1 --enable-libopus --enable-libx264 --enable-libmp3lame --enable-libdav1d --enable-libvmaf --enable-libvpx --enable-libx265 --enable-openssl --enable-videotoolbox --enable-audiotoolbox\nlibavutil      60. 26.102 / 60. 26.102\nlibavcodec     62. 28.102 / 62. 28.102\nlibavformat    62. 12.102 / 62. 12.102\nlibavdevice    62.  3.102 / 62.  3.102\nlibavfilter    11. 14.102 / 11. 14.102\nlibswscale      9.  5.102 /  9.  5.102\nlibswresample   6.  3.102 /  6.  3.102\n\nExiting with exit code 0\n",
       "ffprobe version 8.1.2 Copyright (c) 2007-2026 the FFmpeg developers\nbuilt with Apple clang version 16.0.0 (clang-1600.0.26.6)\nconfiguration: --prefix=/usr/local/Cellar/ffmpeg/8.1.2_1 --enable-shared --enable-pthreads --enable-version3 --cc=clang --host-cflags= --host-ldflags= --enable-ffplay --enable-gpl --enable-libsvtav1 --enable-libopus --enable-libx264 --enable-libmp3lame --enable-libdav1d --enable-libvmaf --enable-libvpx --enable-libx265 --enable-openssl --enable-videotoolbox --enable-audiotoolbox\nlibavutil      60. 26.102 / 60. 26.102\nlibavcodec     62. 28.102 / 62. 28.102\nlibavformat    62. 12.102 / 62. 12.102\nlibavdevice    62.  3.102 / 62.  3.102\nlibavfilter    11. 14.102 / 11. 14.102\nlibswscale      9.  5.102 /  9.  5.102\nlibswresample   6.  3.102 /  6.  3.102\n",
@@ -59,7 +59,7 @@
             "-framerate",
             "24000/1001",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-9z5rnf4x/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-dcews9u6/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/24000,setpts=N*1001+48000,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -99,7 +99,7 @@
             "100",
             "-video_track_timescale",
             "24000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-9z5rnf4x/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-dcews9u6/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -110,7 +110,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-9z5rnf4x/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-dcews9u6/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -120,7 +120,7 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -186,8 +186,8 @@
           "denominator": 1
         }
       },
-      "receipt": "23976-reuse/prepared/published/4d1b1974736b12378392c2221cdeeb306231c2128d5eeabc4e09187ce578c852/receipt.json",
-      "receiptHash": "sha256:93ab2a8bc7bb01c74328675671974894fd6bdf1ccf28fe946d31dbc98e8d75f5",
+      "receipt": "23976-reuse/prepared/published/2ab779530d8dee95e36a6969422bccd2a06d4cfc73bdcaea2daaa44dcc971768/receipt.json",
+      "receiptHash": "sha256:9ad79592147a1f887007fb5fe3cfd2afffd5369634a5239de99e64cf15fc97e5",
       "video": "23976-reuse/source.mp4",
       "videoHash": "sha256:b0cc4d0cb495af276757f1f21727dad0ff08a75e1c316ddf2b48c4918d83d25b",
       "expectedSelectedOrdinals": [
@@ -525,7 +525,7 @@
             "-framerate",
             "24/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s0f6ev8a/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-bcrbnbfn/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/24,setpts=N*1+48,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -565,7 +565,7 @@
             "100",
             "-video_track_timescale",
             "24000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s0f6ev8a/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-bcrbnbfn/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -576,7 +576,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s0f6ev8a/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-bcrbnbfn/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -586,7 +586,7 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -652,9 +652,9 @@
           "denominator": 1
         }
       },
-      "receipt": "24-convert/prepared/published/2d477d0910bce061fc65c30d81c29ed2b6c1842c42c5266635223efc5d5dad99/receipt.json",
-      "receiptHash": "sha256:d055136be22672d4aeb02648f2d9320c7a99b99afc62a24247ee224a04b613bc",
-      "video": "24-convert/prepared/published/2d477d0910bce061fc65c30d81c29ed2b6c1842c42c5266635223efc5d5dad99/picture.mp4",
+      "receipt": "24-convert/prepared/published/1a76739c95975c1dde19475a6766de71e2a83a9694b366277c3f89bb34828d64/receipt.json",
+      "receiptHash": "sha256:27dd445f32d19488ea5e5786b37f7fbe9b11e5d15c0da41bfe0411a6a2675332",
+      "video": "24-convert/prepared/published/1a76739c95975c1dde19475a6766de71e2a83a9694b366277c3f89bb34828d64/picture.mp4",
       "videoHash": "sha256:f841f4f7b6260f8067ca0233e971f11e45a60cf975ee6aafb3634c10e8706dea",
       "expectedSelectedOrdinals": [
         3,
@@ -951,7 +951,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-dtxgjw7u/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-0xmz7qiw/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -991,7 +991,7 @@
             "100",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-dtxgjw7u/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-0xmz7qiw/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -1002,7 +1002,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-dtxgjw7u/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-0xmz7qiw/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -1012,7 +1012,7 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -1078,9 +1078,9 @@
           "denominator": 1
         }
       },
-      "receipt": "25-convert/prepared/published/fe635769eb7842ae050089a121ddc3bcce59c30366d065d1406deb8835ec6162/receipt.json",
-      "receiptHash": "sha256:aa5b0b8f2410445b6960a1e8a4ff2496f63e0ecfbfda0bbff3c1597b75f39cb5",
-      "video": "25-convert/prepared/published/fe635769eb7842ae050089a121ddc3bcce59c30366d065d1406deb8835ec6162/picture.mp4",
+      "receipt": "25-convert/prepared/published/5f5bf3ca3dabf26dd69750885cbf9bee489f724f8ab7dc61b8c39aa3ee44dffb/receipt.json",
+      "receiptHash": "sha256:57bd9b1024d587454411a0dd138ca56598edeaadfab84afe41f8544d72d3b56a",
+      "video": "25-convert/prepared/published/5f5bf3ca3dabf26dd69750885cbf9bee489f724f8ab7dc61b8c39aa3ee44dffb/picture.mp4",
       "videoHash": "sha256:34eef6c4464f09e6b478776ea0dd9df100a061fef1e7e3fe5e44d19776de8a97",
       "expectedSelectedOrdinals": [
         3,
@@ -1377,7 +1377,7 @@
             "-framerate",
             "30000/1001",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6v_aphbl/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-3pmyvrp1/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/30000,setpts=N*1001+60000,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -1417,7 +1417,7 @@
             "100",
             "-video_track_timescale",
             "30000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6v_aphbl/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-3pmyvrp1/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -1428,7 +1428,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6v_aphbl/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-3pmyvrp1/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -1438,7 +1438,7 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -1504,9 +1504,9 @@
           "denominator": 1
         }
       },
-      "receipt": "2997-convert/prepared/published/e3e79d57a7faa16da4a7a3f7bbd5174860d3bb817cfa79cef776e254218f174f/receipt.json",
-      "receiptHash": "sha256:77bf6839639899c3fe7d80e0b68cb9e8fdac4f2159dbf92a397bd9e92f1fc4e8",
-      "video": "2997-convert/prepared/published/e3e79d57a7faa16da4a7a3f7bbd5174860d3bb817cfa79cef776e254218f174f/picture.mp4",
+      "receipt": "2997-convert/prepared/published/603c111d36f256b97624cc0dbe0b83f2f8c3557461d175ace759f963da7e0c5b/receipt.json",
+      "receiptHash": "sha256:2145097807cf031b31c5261e8a2e6c15c3d227b20f228f151358ce08d7404dc5",
+      "video": "2997-convert/prepared/published/603c111d36f256b97624cc0dbe0b83f2f8c3557461d175ace759f963da7e0c5b/picture.mp4",
       "videoHash": "sha256:be077c3b4e31e610b07cea702c4ddd8f980bcadc8be999ec35b3dba0998077c6",
       "expectedSelectedOrdinals": [
         3,
@@ -1803,7 +1803,7 @@
             "-framerate",
             "30/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-xkk28xmj/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ve5lb6jg/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/30,setpts=N*1+60,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -1843,7 +1843,7 @@
             "100",
             "-video_track_timescale",
             "30000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-xkk28xmj/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ve5lb6jg/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -1854,7 +1854,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-xkk28xmj/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ve5lb6jg/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -1864,7 +1864,7 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -1930,9 +1930,9 @@
           "denominator": 1
         }
       },
-      "receipt": "30-convert/prepared/published/6935d360da46b8690c921a62f4285b4744174b98923d75eedfed3ff99c313b34/receipt.json",
-      "receiptHash": "sha256:90e671a88ff160f9db292b5c87a4b8650c6d001d56466b715a8f06d3723ab8cd",
-      "video": "30-convert/prepared/published/6935d360da46b8690c921a62f4285b4744174b98923d75eedfed3ff99c313b34/picture.mp4",
+      "receipt": "30-convert/prepared/published/56d403af2745534446ec25f866cc3932e905415dffc4bd06870a1e88845ac37c/receipt.json",
+      "receiptHash": "sha256:f834673761e967c459ccc55465d5de1354a19cf455d647a00c766338248e17b6",
+      "video": "30-convert/prepared/published/56d403af2745534446ec25f866cc3932e905415dffc4bd06870a1e88845ac37c/picture.mp4",
       "videoHash": "sha256:be077c3b4e31e610b07cea702c4ddd8f980bcadc8be999ec35b3dba0998077c6",
       "expectedSelectedOrdinals": [
         3,
@@ -2229,7 +2229,7 @@
             "-framerate",
             "24/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2trqb04b/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-_owiy15q/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/24,setpts=N*1+48,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -2269,7 +2269,7 @@
             "330",
             "-video_track_timescale",
             "24000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2trqb04b/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-_owiy15q/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -2280,7 +2280,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2trqb04b/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-_owiy15q/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -2290,7 +2290,7 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -2356,9 +2356,9 @@
           "denominator": 24000
         }
       },
-      "receipt": "24-convert-handles/prepared/published/e7e5ffae04a8c54092f151e5f8310032ea20850af983ad0783b3072cad318a9e/receipt.json",
-      "receiptHash": "sha256:406c0acc16e1d6a6901745a666fd9d69d5e4e0e74d780cb95d48f3d9f4f59ff6",
-      "video": "24-convert-handles/prepared/published/e7e5ffae04a8c54092f151e5f8310032ea20850af983ad0783b3072cad318a9e/picture.mp4",
+      "receipt": "24-convert-handles/prepared/published/d8d7872b833cd484f81e50bdeb0a340d6ca3886601d7029097dbe03783fdda79/receipt.json",
+      "receiptHash": "sha256:55790a84086519093b468d376742ed2843e64b7ff1ada028ae046015b3753a38",
+      "video": "24-convert-handles/prepared/published/d8d7872b833cd484f81e50bdeb0a340d6ca3886601d7029097dbe03783fdda79/picture.mp4",
       "videoHash": "sha256:0f39294f64b91a648e385b035acb2042e451696962806ffea0f7335a03e94f12",
       "expectedSelectedOrdinals": [
         8,
@@ -2825,7 +2825,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8r2e9vfg/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-17i2s12l/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -2865,7 +2865,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8r2e9vfg/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-17i2s12l/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -2876,7 +2876,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8r2e9vfg/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-17i2s12l/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -2886,7 +2886,7 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -2952,9 +2952,9 @@
           "denominator": 24000
         }
       },
-      "receipt": "25-convert-handles/prepared/published/4b4f9824a86f9350d52f59336bc4a613f148f3387d0bc3ac78a95a40906426a8/receipt.json",
-      "receiptHash": "sha256:276d1c7e0b0cd3822d3d20fa573c56577ff8ae3a57bb074ec699ee005e415401",
-      "video": "25-convert-handles/prepared/published/4b4f9824a86f9350d52f59336bc4a613f148f3387d0bc3ac78a95a40906426a8/picture.mp4",
+      "receipt": "25-convert-handles/prepared/published/9b68fe4c3248b37a3f275eef62ac601d89c8924b8a9b5ad5da17ce9252042b88/receipt.json",
+      "receiptHash": "sha256:1f3197be64892dcad05b771c99f3d8fb6eceec1e311156eca72e17e78fa3f57d",
+      "video": "25-convert-handles/prepared/published/9b68fe4c3248b37a3f275eef62ac601d89c8924b8a9b5ad5da17ce9252042b88/picture.mp4",
       "videoHash": "sha256:35115f7776ca6b22d47f694865ae3cee8c827b1232c24ce8b17eea3f0f69ef26",
       "expectedSelectedOrdinals": [
         8,
@@ -3421,7 +3421,7 @@
             "-framerate",
             "30000/1001",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-n6ps8qld/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-o9305efd/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/30000,setpts=N*1001+60000,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -3461,7 +3461,7 @@
             "330",
             "-video_track_timescale",
             "30000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-n6ps8qld/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-o9305efd/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -3472,7 +3472,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-n6ps8qld/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-o9305efd/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -3482,7 +3482,7 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -3548,9 +3548,9 @@
           "denominator": 24000
         }
       },
-      "receipt": "2997-convert-handles/prepared/published/2d456e1ea280164869255ff8f2421b45e8c2c2e4a08a1bd6a3d960fdc4b24aa3/receipt.json",
-      "receiptHash": "sha256:c11db24dacaed1bd35068a8b9febda0e89369735ebbab5e81b029fb5a9f3b323",
-      "video": "2997-convert-handles/prepared/published/2d456e1ea280164869255ff8f2421b45e8c2c2e4a08a1bd6a3d960fdc4b24aa3/picture.mp4",
+      "receipt": "2997-convert-handles/prepared/published/33e3bd62ed33bfb621bc731f1f8b0c3b8fd282afc9f80ccddd82efe2d04306de/receipt.json",
+      "receiptHash": "sha256:e595b23c44451566de2e246d888caabb5871b8ca4ed077f0a6e2c4b84fda7ae3",
+      "video": "2997-convert-handles/prepared/published/33e3bd62ed33bfb621bc731f1f8b0c3b8fd282afc9f80ccddd82efe2d04306de/picture.mp4",
       "videoHash": "sha256:e8f719560c710113e764bf53933a2e199fed41f440c4d4a03f4b519aeebe6f26",
       "expectedSelectedOrdinals": [
         8,
@@ -4017,7 +4017,7 @@
             "-framerate",
             "30/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6oq4ifg1/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ym_qwhl6/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/30,setpts=N*1+60,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -4057,7 +4057,7 @@
             "330",
             "-video_track_timescale",
             "30000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6oq4ifg1/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ym_qwhl6/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -4068,7 +4068,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6oq4ifg1/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ym_qwhl6/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -4078,7 +4078,7 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -4144,9 +4144,9 @@
           "denominator": 24000
         }
       },
-      "receipt": "30-convert-handles/prepared/published/81fe6689786d5736ba24e6b808177a30cd0ef4edf44b5aef8c2aaee2680b2116/receipt.json",
-      "receiptHash": "sha256:9c45437d43e68c9238d8c66f4a07d5bd495db17b07afe817a4c52e03ba3d1ea5",
-      "video": "30-convert-handles/prepared/published/81fe6689786d5736ba24e6b808177a30cd0ef4edf44b5aef8c2aaee2680b2116/picture.mp4",
+      "receipt": "30-convert-handles/prepared/published/9bd1e292729b335e20fa0bc2cc8f08ece22bddb9bf126278774e517dfa02ebd8/receipt.json",
+      "receiptHash": "sha256:5febbf26b13b72f0fd7adbc4963c41f720daf956026d00364b18539793bc9d59",
+      "video": "30-convert-handles/prepared/published/9bd1e292729b335e20fa0bc2cc8f08ece22bddb9bf126278774e517dfa02ebd8/picture.mp4",
       "videoHash": "sha256:e8f719560c710113e764bf53933a2e199fed41f440c4d4a03f4b519aeebe6f26",
       "expectedSelectedOrdinals": [
         8,
@@ -4613,7 +4613,7 @@
             "-framerate",
             "50/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-sfs39gce/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-zcemthkw/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/50,setpts=N*1+100,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -4653,7 +4653,7 @@
             "100",
             "-video_track_timescale",
             "50000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-sfs39gce/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-zcemthkw/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -4664,7 +4664,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-sfs39gce/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-zcemthkw/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -4674,7 +4674,7 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -4740,8 +4740,8 @@
           "denominator": 1
         }
       },
-      "receipt": "50-reuse/prepared/published/516dcf9eb3ee21001745161904e8509b11881765ea6f9389e19a0f60988968dd/receipt.json",
-      "receiptHash": "sha256:0032d58ccf27a8ef84f78bfa9b8640d9c5111ff3cc26c0c55f10131f3ff7c6bb",
+      "receipt": "50-reuse/prepared/published/f9f75993429e655b6c3adae6fd2b808317b295708a2e0c945fe972d02a0df81a/receipt.json",
+      "receiptHash": "sha256:0fa2a9c5ae407fa2a4eca62edeaec2dd320308b0a97414d334ee8e84a46d2eef",
       "video": "50-reuse/source.mp4",
       "videoHash": "sha256:0762961c8da702782eb3556eb0f5b3d9a620c08b63b80ddfd71837db46666cad",
       "expectedSelectedOrdinals": [
@@ -5049,7 +5049,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cz9ush5h/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -5089,7 +5089,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cz9ush5h/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -5100,7 +5100,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cz9ush5h/issue174-media/source.mp4"
           ],
           [
             "ffmpeg",
@@ -5111,11 +5111,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/source.mp4",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cz9ush5h/issue174-media/source.mp4",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cz9ush5h/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -5128,7 +5128,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cz9ush5h/issue174-media/source-aac.mp4"
           ],
           [
             "ffprobe",
@@ -5139,7 +5139,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cz9ush5h/issue174-media/source-aac.mp4"
           ]
         ],
         "generatorHashes": {
@@ -5158,7 +5158,7 @@
           455112
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -5239,9 +5239,9 @@
           "denominator": 1
         }
       },
-      "receipt": "aac-44100-1-convert/prepared/published/3978e49645f71b4487df4dcba8a6e843d2a0f661cbd2e0a7045902a5cb4d0c08/receipt.json",
-      "receiptHash": "sha256:66831237548f71b9d8d1ca75148199295fe7d88b1980c2ba5417d2245d1af583",
-      "video": "aac-44100-1-convert/prepared/published/3978e49645f71b4487df4dcba8a6e843d2a0f661cbd2e0a7045902a5cb4d0c08/picture.mp4",
+      "receipt": "aac-44100-1-convert/prepared/published/d4a05d03160f9563f0e94b2370be565511c3f6adff9c4bf7da1ee425169c1493/receipt.json",
+      "receiptHash": "sha256:d11ab4c39767d60d6a1769b6edc387929ed77f5ec5fe88b0d4377d962b9610d6",
+      "video": "aac-44100-1-convert/prepared/published/d4a05d03160f9563f0e94b2370be565511c3f6adff9c4bf7da1ee425169c1493/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -6317,8 +6317,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-1-convert/source.mp4",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-1-convert/prepared/published/3978e49645f71b4487df4dcba8a6e843d2a0f661cbd2e0a7045902a5cb4d0c08/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-44100-1-convert/source.mp4",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-44100-1-convert/prepared/published/d4a05d03160f9563f0e94b2370be565511c3f6adff9c4bf7da1ee425169c1493/audio.wav",
         "outputHash": "sha256:151de5d3dec5d702c6fae39cc1cb035d0780bb6e9adfbac96f44d9dc85fbcb0d",
         "sourcePeaks": [
           22194,
@@ -6385,10 +6385,10 @@
         120,
         238
       ],
-      "audioPath": "aac-44100-1-convert/prepared/published/3978e49645f71b4487df4dcba8a6e843d2a0f661cbd2e0a7045902a5cb4d0c08/audio.wav",
+      "audioPath": "aac-44100-1-convert/prepared/published/d4a05d03160f9563f0e94b2370be565511c3f6adff9c4bf7da1ee425169c1493/audio.wav",
       "audioHash": "sha256:151de5d3dec5d702c6fae39cc1cb035d0780bb6e9adfbac96f44d9dc85fbcb0d",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -6399,7 +6399,7 @@
         }
       },
       "operatorPair": "aac-44100-1-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:f3349de4b2f88a8ec8309f42be765a0154c6b2629fd658b46a3de9f7bdbd9939",
+      "operatorPairHash": "sha256:c3592b6496e5a768be3b95b2389e974e3dfc6c649fc83841bc36ab372defde3a",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -6407,16 +6407,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-1-convert/prepared/published/3978e49645f71b4487df4dcba8a6e843d2a0f661cbd2e0a7045902a5cb4d0c08/picture.mp4",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-44100-1-convert/prepared/published/d4a05d03160f9563f0e94b2370be565511c3f6adff9c4bf7da1ee425169c1493/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-1-convert/prepared/published/3978e49645f71b4487df4dcba8a6e843d2a0f661cbd2e0a7045902a5cb4d0c08/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-44100-1-convert/prepared/published/d4a05d03160f9563f0e94b2370be565511c3f6adff9c4bf7da1ee425169c1493/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-1-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-44100-1-convert/operator-pair.mkv"
       ]
     },
     {
@@ -6441,7 +6441,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-0m3skd3m/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -6481,7 +6481,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-0m3skd3m/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -6492,7 +6492,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-0m3skd3m/issue174-media/source.mp4"
           ],
           [
             "ffmpeg",
@@ -6503,11 +6503,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/source.mp4",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-0m3skd3m/issue174-media/source.mp4",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-0m3skd3m/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -6520,7 +6520,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-0m3skd3m/issue174-media/source-aac.mp4"
           ],
           [
             "ffprobe",
@@ -6531,7 +6531,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-0m3skd3m/issue174-media/source-aac.mp4"
           ]
         ],
         "generatorHashes": {
@@ -6550,7 +6550,7 @@
           455112
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -6631,9 +6631,9 @@
           "denominator": 1
         }
       },
-      "receipt": "aac-44100-2-convert/prepared/published/d1cb970acce890164b45b7e3ccfc384d8ed6930e6d238f71823f93bc3c341bad/receipt.json",
-      "receiptHash": "sha256:a84d231973be43b3ea01f62cf5d44f08f26967326f51080f1df4abe843fbe9b0",
-      "video": "aac-44100-2-convert/prepared/published/d1cb970acce890164b45b7e3ccfc384d8ed6930e6d238f71823f93bc3c341bad/picture.mp4",
+      "receipt": "aac-44100-2-convert/prepared/published/bb7a355a44e77707a6de04b4aebe1a1e969e4b45ec0e2b2d5070b7284658e7ab/receipt.json",
+      "receiptHash": "sha256:016129723173d6f5a4f81ee85bbfa5a0cd0c3b2e9b781012be149ada9876fb86",
+      "video": "aac-44100-2-convert/prepared/published/bb7a355a44e77707a6de04b4aebe1a1e969e4b45ec0e2b2d5070b7284658e7ab/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -7709,8 +7709,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-2-convert/source.mp4",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-2-convert/prepared/published/d1cb970acce890164b45b7e3ccfc384d8ed6930e6d238f71823f93bc3c341bad/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-44100-2-convert/source.mp4",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-44100-2-convert/prepared/published/bb7a355a44e77707a6de04b4aebe1a1e969e4b45ec0e2b2d5070b7284658e7ab/audio.wav",
         "outputHash": "sha256:66556f874111d37d7b8d7b17ee112f756d65093127ea7212dbf641d76d21600a",
         "sourcePeaks": [
           22192,
@@ -7777,10 +7777,10 @@
         120,
         238
       ],
-      "audioPath": "aac-44100-2-convert/prepared/published/d1cb970acce890164b45b7e3ccfc384d8ed6930e6d238f71823f93bc3c341bad/audio.wav",
+      "audioPath": "aac-44100-2-convert/prepared/published/bb7a355a44e77707a6de04b4aebe1a1e969e4b45ec0e2b2d5070b7284658e7ab/audio.wav",
       "audioHash": "sha256:66556f874111d37d7b8d7b17ee112f756d65093127ea7212dbf641d76d21600a",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -7791,7 +7791,7 @@
         }
       },
       "operatorPair": "aac-44100-2-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:c4625b89bc041f06cb4ebb8bd223887c6bffa30b100b3a5f2bcc648a762e840f",
+      "operatorPairHash": "sha256:aa52557e94c959f5d4c9925daf60fddd95262a1b37056f6c5b01a44d6b08caae",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -7799,16 +7799,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-2-convert/prepared/published/d1cb970acce890164b45b7e3ccfc384d8ed6930e6d238f71823f93bc3c341bad/picture.mp4",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-44100-2-convert/prepared/published/bb7a355a44e77707a6de04b4aebe1a1e969e4b45ec0e2b2d5070b7284658e7ab/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-2-convert/prepared/published/d1cb970acce890164b45b7e3ccfc384d8ed6930e6d238f71823f93bc3c341bad/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-44100-2-convert/prepared/published/bb7a355a44e77707a6de04b4aebe1a1e969e4b45ec0e2b2d5070b7284658e7ab/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-2-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-44100-2-convert/operator-pair.mkv"
       ]
     },
     {
@@ -7833,7 +7833,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t73f6rx4/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -7873,7 +7873,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t73f6rx4/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -7884,7 +7884,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t73f6rx4/issue174-media/source.mp4"
           ],
           [
             "ffmpeg",
@@ -7895,11 +7895,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/source.mp4",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t73f6rx4/issue174-media/source.mp4",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t73f6rx4/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -7912,7 +7912,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t73f6rx4/issue174-media/source-aac.mp4"
           ],
           [
             "ffprobe",
@@ -7923,7 +7923,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t73f6rx4/issue174-media/source-aac.mp4"
           ]
         ],
         "generatorHashes": {
@@ -7942,7 +7942,7 @@
           495360
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -8023,9 +8023,9 @@
           "denominator": 1
         }
       },
-      "receipt": "aac-48000-1-convert/prepared/published/70985b0e100de6d99f9fb338922d6efdcb6ddceb900de0b7c015d0921556acef/receipt.json",
-      "receiptHash": "sha256:1a9bb2d14ed1deb3737a84c97bbf8fd9e744043975af3654dbeac9e9f90aa33e",
-      "video": "aac-48000-1-convert/prepared/published/70985b0e100de6d99f9fb338922d6efdcb6ddceb900de0b7c015d0921556acef/picture.mp4",
+      "receipt": "aac-48000-1-convert/prepared/published/fcaa09f4fe07295744ed7cb6517a6535745724c71a1c96a5d281e743c76bc510/receipt.json",
+      "receiptHash": "sha256:5d95eb44a08d569707d1c579bd4dc3f1dfb772dfc7810b3d9564b9f733df7f51",
+      "video": "aac-48000-1-convert/prepared/published/fcaa09f4fe07295744ed7cb6517a6535745724c71a1c96a5d281e743c76bc510/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -9101,8 +9101,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-convert/source.mp4",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-convert/prepared/published/70985b0e100de6d99f9fb338922d6efdcb6ddceb900de0b7c015d0921556acef/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-convert/source.mp4",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-convert/prepared/published/fcaa09f4fe07295744ed7cb6517a6535745724c71a1c96a5d281e743c76bc510/audio.wav",
         "outputHash": "sha256:e92fa93479d7ce051b64e5dde2795ee30717e6a61b652fc75c14c6aa771700bc",
         "sourcePeaks": [
           24064,
@@ -9169,10 +9169,10 @@
         120,
         238
       ],
-      "audioPath": "aac-48000-1-convert/prepared/published/70985b0e100de6d99f9fb338922d6efdcb6ddceb900de0b7c015d0921556acef/audio.wav",
+      "audioPath": "aac-48000-1-convert/prepared/published/fcaa09f4fe07295744ed7cb6517a6535745724c71a1c96a5d281e743c76bc510/audio.wav",
       "audioHash": "sha256:e92fa93479d7ce051b64e5dde2795ee30717e6a61b652fc75c14c6aa771700bc",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -9183,7 +9183,7 @@
         }
       },
       "operatorPair": "aac-48000-1-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:a44096513b660db62f7eec53004234b1b9a4683e1aa3ac2ca0f30aa065ab6691",
+      "operatorPairHash": "sha256:b8006d78628f8aa22b3c2e93746639aadc48c870a81ba68fc0e05b6aa54da51c",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -9191,16 +9191,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-convert/prepared/published/70985b0e100de6d99f9fb338922d6efdcb6ddceb900de0b7c015d0921556acef/picture.mp4",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-convert/prepared/published/fcaa09f4fe07295744ed7cb6517a6535745724c71a1c96a5d281e743c76bc510/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-convert/prepared/published/70985b0e100de6d99f9fb338922d6efdcb6ddceb900de0b7c015d0921556acef/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-convert/prepared/published/fcaa09f4fe07295744ed7cb6517a6535745724c71a1c96a5d281e743c76bc510/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-convert/operator-pair.mkv"
       ]
     },
     {
@@ -9225,7 +9225,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qx_2r3ev/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -9265,7 +9265,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qx_2r3ev/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -9276,7 +9276,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qx_2r3ev/issue174-media/source.mp4"
           ],
           [
             "ffmpeg",
@@ -9287,11 +9287,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/source.mp4",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qx_2r3ev/issue174-media/source.mp4",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qx_2r3ev/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -9304,7 +9304,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qx_2r3ev/issue174-media/source-aac.mp4"
           ],
           [
             "ffprobe",
@@ -9315,7 +9315,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qx_2r3ev/issue174-media/source-aac.mp4"
           ]
         ],
         "generatorHashes": {
@@ -9334,7 +9334,7 @@
           495360
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -9415,9 +9415,9 @@
           "denominator": 1
         }
       },
-      "receipt": "aac-48000-2-convert/prepared/published/ff6a3433467a174088448bc105b12fa752613a00ea72da48a0430121ab630a6c/receipt.json",
-      "receiptHash": "sha256:100166c229902117ec777baab08c245fb2736fd3e850d0b3df18ce8c841effc5",
-      "video": "aac-48000-2-convert/prepared/published/ff6a3433467a174088448bc105b12fa752613a00ea72da48a0430121ab630a6c/picture.mp4",
+      "receipt": "aac-48000-2-convert/prepared/published/3bc701030f52debfdcfabd4f4f7b05cbec433bbd0f6634d8e3614fba24dd9ac7/receipt.json",
+      "receiptHash": "sha256:9b1694e3583219b0746cc08a14ef69997189f923b82c4b38b535a00114a61d56",
+      "video": "aac-48000-2-convert/prepared/published/3bc701030f52debfdcfabd4f4f7b05cbec433bbd0f6634d8e3614fba24dd9ac7/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -10493,8 +10493,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-2-convert/source.mp4",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-2-convert/prepared/published/ff6a3433467a174088448bc105b12fa752613a00ea72da48a0430121ab630a6c/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-2-convert/source.mp4",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-2-convert/prepared/published/3bc701030f52debfdcfabd4f4f7b05cbec433bbd0f6634d8e3614fba24dd9ac7/audio.wav",
         "outputHash": "sha256:4598fda656912d9abd4ac9c614b196b3c362510a9e22f6fb0dcc7c01b16d0439",
         "sourcePeaks": [
           24067,
@@ -10561,10 +10561,10 @@
         120,
         238
       ],
-      "audioPath": "aac-48000-2-convert/prepared/published/ff6a3433467a174088448bc105b12fa752613a00ea72da48a0430121ab630a6c/audio.wav",
+      "audioPath": "aac-48000-2-convert/prepared/published/3bc701030f52debfdcfabd4f4f7b05cbec433bbd0f6634d8e3614fba24dd9ac7/audio.wav",
       "audioHash": "sha256:4598fda656912d9abd4ac9c614b196b3c362510a9e22f6fb0dcc7c01b16d0439",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -10575,7 +10575,7 @@
         }
       },
       "operatorPair": "aac-48000-2-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:fc2b50e9fd921f501381d25e2ab910cff6831dd20d2d31b5db8e1e24c381b1ef",
+      "operatorPairHash": "sha256:647da18ffcc70cec4f3454e71d2b916ea21c7044e84dd59c10aba4f8707c796d",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -10583,16 +10583,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-2-convert/prepared/published/ff6a3433467a174088448bc105b12fa752613a00ea72da48a0430121ab630a6c/picture.mp4",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-2-convert/prepared/published/3bc701030f52debfdcfabd4f4f7b05cbec433bbd0f6634d8e3614fba24dd9ac7/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-2-convert/prepared/published/ff6a3433467a174088448bc105b12fa752613a00ea72da48a0430121ab630a6c/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-2-convert/prepared/published/3bc701030f52debfdcfabd4f4f7b05cbec433bbd0f6634d8e3614fba24dd9ac7/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-2-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-2-convert/operator-pair.mkv"
       ]
     },
     {
@@ -10617,7 +10617,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tw6t82z4/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -10657,7 +10657,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tw6t82z4/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -10668,7 +10668,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tw6t82z4/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -10679,11 +10679,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tw6t82z4/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tw6t82z4/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -10694,7 +10694,7 @@
             "pcm_s24le",
             "-avoid_negative_ts",
             "disabled",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tw6t82z4/issue174-media/source-pcm_s24le.mov"
           ],
           [
             "ffprobe",
@@ -10705,7 +10705,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tw6t82z4/issue174-media/source-pcm_s24le.mov"
           ]
         ],
         "generatorHashes": {
@@ -10724,7 +10724,7 @@
           455112
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -10805,9 +10805,9 @@
           "denominator": 1
         }
       },
-      "receipt": "pcm_s24le-44100-1-convert/prepared/published/7aa8f9a9dbad871f5e2d255f633ae9d5ec2f742a1839448d38d6d0c376302344/receipt.json",
-      "receiptHash": "sha256:fa0676cff6420bd68b3886ff3b4c25cb5a6c798be7142d6cd5de73ce9c540927",
-      "video": "pcm_s24le-44100-1-convert/prepared/published/7aa8f9a9dbad871f5e2d255f633ae9d5ec2f742a1839448d38d6d0c376302344/picture.mp4",
+      "receipt": "pcm_s24le-44100-1-convert/prepared/published/65b9391fd46ed18feffd61bb44f776a8dbe9638e52ea75c7218d29f50b601c4f/receipt.json",
+      "receiptHash": "sha256:10989b86ec6fa1d8639c9414230f941e580a1e7dfd6aa52aade151a2bc5ded32",
+      "video": "pcm_s24le-44100-1-convert/prepared/published/65b9391fd46ed18feffd61bb44f776a8dbe9638e52ea75c7218d29f50b601c4f/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -11883,8 +11883,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-1-convert/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-1-convert/prepared/published/7aa8f9a9dbad871f5e2d255f633ae9d5ec2f742a1839448d38d6d0c376302344/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-44100-1-convert/source.mov",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-44100-1-convert/prepared/published/65b9391fd46ed18feffd61bb44f776a8dbe9638e52ea75c7218d29f50b601c4f/audio.wav",
         "outputHash": "sha256:85dd6881751008c79dfc27ef2b1e550975ef2834c2269db0d895b91cd036f131",
         "sourcePeaks": [
           21168,
@@ -11951,10 +11951,10 @@
         120,
         238
       ],
-      "audioPath": "pcm_s24le-44100-1-convert/prepared/published/7aa8f9a9dbad871f5e2d255f633ae9d5ec2f742a1839448d38d6d0c376302344/audio.wav",
+      "audioPath": "pcm_s24le-44100-1-convert/prepared/published/65b9391fd46ed18feffd61bb44f776a8dbe9638e52ea75c7218d29f50b601c4f/audio.wav",
       "audioHash": "sha256:85dd6881751008c79dfc27ef2b1e550975ef2834c2269db0d895b91cd036f131",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -11965,7 +11965,7 @@
         }
       },
       "operatorPair": "pcm_s24le-44100-1-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:922ed3dc29edf89762859e1cbec9e661994436876c22495c6c33484b5b5c91f1",
+      "operatorPairHash": "sha256:b66a91068c6408b3ee6ad8daf9735054acfda8c5cf85d95138c385f9a69a7c04",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -11973,16 +11973,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-1-convert/prepared/published/7aa8f9a9dbad871f5e2d255f633ae9d5ec2f742a1839448d38d6d0c376302344/picture.mp4",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-44100-1-convert/prepared/published/65b9391fd46ed18feffd61bb44f776a8dbe9638e52ea75c7218d29f50b601c4f/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-1-convert/prepared/published/7aa8f9a9dbad871f5e2d255f633ae9d5ec2f742a1839448d38d6d0c376302344/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-44100-1-convert/prepared/published/65b9391fd46ed18feffd61bb44f776a8dbe9638e52ea75c7218d29f50b601c4f/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-1-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-44100-1-convert/operator-pair.mkv"
       ]
     },
     {
@@ -12007,7 +12007,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-4prp242b/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -12047,7 +12047,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-4prp242b/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -12058,7 +12058,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-4prp242b/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -12069,11 +12069,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-4prp242b/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-4prp242b/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -12084,7 +12084,7 @@
             "pcm_s24le",
             "-avoid_negative_ts",
             "disabled",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-4prp242b/issue174-media/source-pcm_s24le.mov"
           ],
           [
             "ffprobe",
@@ -12095,7 +12095,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-4prp242b/issue174-media/source-pcm_s24le.mov"
           ]
         ],
         "generatorHashes": {
@@ -12114,7 +12114,7 @@
           455112
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -12195,9 +12195,9 @@
           "denominator": 1
         }
       },
-      "receipt": "pcm_s24le-44100-2-convert/prepared/published/29636c32e3d5ded9638f2596d05d6062b36648eaa16ed32a30ecfef3b393d74b/receipt.json",
-      "receiptHash": "sha256:9e00b0a9ccb2c96d20f0d6a1d7d951e98e77538c67c6f5ca85d9777608883867",
-      "video": "pcm_s24le-44100-2-convert/prepared/published/29636c32e3d5ded9638f2596d05d6062b36648eaa16ed32a30ecfef3b393d74b/picture.mp4",
+      "receipt": "pcm_s24le-44100-2-convert/prepared/published/2513e104d6b524b970eff9d2b4fcff4f04b538da124493dec170ced8ab0b3767/receipt.json",
+      "receiptHash": "sha256:b9b8a149d8c981b5a55b389330f5e8ce4b3d40443d55a3caf156af4ea06b8bab",
+      "video": "pcm_s24le-44100-2-convert/prepared/published/2513e104d6b524b970eff9d2b4fcff4f04b538da124493dec170ced8ab0b3767/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -13273,8 +13273,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-2-convert/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-2-convert/prepared/published/29636c32e3d5ded9638f2596d05d6062b36648eaa16ed32a30ecfef3b393d74b/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-44100-2-convert/source.mov",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-44100-2-convert/prepared/published/2513e104d6b524b970eff9d2b4fcff4f04b538da124493dec170ced8ab0b3767/audio.wav",
         "outputHash": "sha256:ead70d204db77a1a0905f1747451cccced0616c1891ab359cee5b2007008181a",
         "sourcePeaks": [
           21168,
@@ -13341,10 +13341,10 @@
         120,
         238
       ],
-      "audioPath": "pcm_s24le-44100-2-convert/prepared/published/29636c32e3d5ded9638f2596d05d6062b36648eaa16ed32a30ecfef3b393d74b/audio.wav",
+      "audioPath": "pcm_s24le-44100-2-convert/prepared/published/2513e104d6b524b970eff9d2b4fcff4f04b538da124493dec170ced8ab0b3767/audio.wav",
       "audioHash": "sha256:ead70d204db77a1a0905f1747451cccced0616c1891ab359cee5b2007008181a",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -13355,7 +13355,7 @@
         }
       },
       "operatorPair": "pcm_s24le-44100-2-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:cd68882319ca066124a44373e28cc265b23bbf2d4ce125c52196914d9c9ae762",
+      "operatorPairHash": "sha256:58e4a947d6be0600d99e3926a88c9ef67f1bb81f4a2cece8cc48c53e2f306f54",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -13363,16 +13363,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-2-convert/prepared/published/29636c32e3d5ded9638f2596d05d6062b36648eaa16ed32a30ecfef3b393d74b/picture.mp4",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-44100-2-convert/prepared/published/2513e104d6b524b970eff9d2b4fcff4f04b538da124493dec170ced8ab0b3767/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-2-convert/prepared/published/29636c32e3d5ded9638f2596d05d6062b36648eaa16ed32a30ecfef3b393d74b/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-44100-2-convert/prepared/published/2513e104d6b524b970eff9d2b4fcff4f04b538da124493dec170ced8ab0b3767/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-2-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-44100-2-convert/operator-pair.mkv"
       ]
     },
     {
@@ -13397,7 +13397,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ihupm_wa/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -13437,7 +13437,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ihupm_wa/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -13448,7 +13448,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ihupm_wa/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -13459,11 +13459,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ihupm_wa/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ihupm_wa/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -13474,7 +13474,7 @@
             "pcm_s24le",
             "-avoid_negative_ts",
             "disabled",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ihupm_wa/issue174-media/source-pcm_s24le.mov"
           ],
           [
             "ffprobe",
@@ -13485,7 +13485,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ihupm_wa/issue174-media/source-pcm_s24le.mov"
           ]
         ],
         "generatorHashes": {
@@ -13504,7 +13504,7 @@
           495360
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -13585,9 +13585,9 @@
           "denominator": 1
         }
       },
-      "receipt": "pcm_s24le-48000-1-convert/prepared/published/9d913f79632dff731f49ff630143f855f7076332b843ccd10737422cdf32d053/receipt.json",
-      "receiptHash": "sha256:d2cb8579ab56e6868998b5a6e0de5ba87ad26cf5f6c9a8ca5e410e55053bab1f",
-      "video": "pcm_s24le-48000-1-convert/prepared/published/9d913f79632dff731f49ff630143f855f7076332b843ccd10737422cdf32d053/picture.mp4",
+      "receipt": "pcm_s24le-48000-1-convert/prepared/published/fee6ce0d9abc660d73630dbc7b921909c475508773a0763e5695b00f76846950/receipt.json",
+      "receiptHash": "sha256:71a31c65d07b916d4d20e64220f5305dfd3584d3fa8833f57909348ff265186f",
+      "video": "pcm_s24le-48000-1-convert/prepared/published/fee6ce0d9abc660d73630dbc7b921909c475508773a0763e5695b00f76846950/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -14663,8 +14663,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-1-convert/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-1-convert/prepared/published/9d913f79632dff731f49ff630143f855f7076332b843ccd10737422cdf32d053/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-48000-1-convert/source.mov",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-48000-1-convert/prepared/published/fee6ce0d9abc660d73630dbc7b921909c475508773a0763e5695b00f76846950/audio.wav",
         "outputHash": "sha256:236aeb888c690b8f7016f926afb7ad8c5a96d0fd57aacb0544888c2e7f013076",
         "sourcePeaks": [
           23040,
@@ -14731,10 +14731,10 @@
         120,
         238
       ],
-      "audioPath": "pcm_s24le-48000-1-convert/prepared/published/9d913f79632dff731f49ff630143f855f7076332b843ccd10737422cdf32d053/audio.wav",
+      "audioPath": "pcm_s24le-48000-1-convert/prepared/published/fee6ce0d9abc660d73630dbc7b921909c475508773a0763e5695b00f76846950/audio.wav",
       "audioHash": "sha256:236aeb888c690b8f7016f926afb7ad8c5a96d0fd57aacb0544888c2e7f013076",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -14745,7 +14745,7 @@
         }
       },
       "operatorPair": "pcm_s24le-48000-1-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:71a454e93150a8acf292966ff6dd19409c644f1e79cc2fdd7148e26d75529638",
+      "operatorPairHash": "sha256:d706a059b683de4b9863c1c2ddbfe0b5748af5b524a6f87167d3818f2fad97e2",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -14753,16 +14753,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-1-convert/prepared/published/9d913f79632dff731f49ff630143f855f7076332b843ccd10737422cdf32d053/picture.mp4",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-48000-1-convert/prepared/published/fee6ce0d9abc660d73630dbc7b921909c475508773a0763e5695b00f76846950/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-1-convert/prepared/published/9d913f79632dff731f49ff630143f855f7076332b843ccd10737422cdf32d053/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-48000-1-convert/prepared/published/fee6ce0d9abc660d73630dbc7b921909c475508773a0763e5695b00f76846950/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-1-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-48000-1-convert/operator-pair.mkv"
       ]
     },
     {
@@ -14787,7 +14787,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fmg5058_/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -14827,7 +14827,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fmg5058_/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -14838,7 +14838,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fmg5058_/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -14849,11 +14849,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fmg5058_/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fmg5058_/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -14864,7 +14864,7 @@
             "pcm_s24le",
             "-avoid_negative_ts",
             "disabled",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fmg5058_/issue174-media/source-pcm_s24le.mov"
           ],
           [
             "ffprobe",
@@ -14875,7 +14875,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fmg5058_/issue174-media/source-pcm_s24le.mov"
           ]
         ],
         "generatorHashes": {
@@ -14894,7 +14894,7 @@
           495360
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -14975,9 +14975,9 @@
           "denominator": 1
         }
       },
-      "receipt": "pcm_s24le-48000-2-convert/prepared/published/8a7b1faa5e3607a6624c2da05af320de56064c8357c11208eb15f6269b23aeee/receipt.json",
-      "receiptHash": "sha256:11d70c09f0b12abbee140befe809bfd7a4a71fda827b7e583f5f7560a58d4e11",
-      "video": "pcm_s24le-48000-2-convert/prepared/published/8a7b1faa5e3607a6624c2da05af320de56064c8357c11208eb15f6269b23aeee/picture.mp4",
+      "receipt": "pcm_s24le-48000-2-convert/prepared/published/be9f8b9e7c737ad88be586cc646f3ee3f846130f7df7efe843c80536852e4895/receipt.json",
+      "receiptHash": "sha256:da12ddd084de659483b3669d7dc3c09eeed0df115cfe645d94947d74fa01a3ec",
+      "video": "pcm_s24le-48000-2-convert/prepared/published/be9f8b9e7c737ad88be586cc646f3ee3f846130f7df7efe843c80536852e4895/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -16053,8 +16053,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-2-convert/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-2-convert/prepared/published/8a7b1faa5e3607a6624c2da05af320de56064c8357c11208eb15f6269b23aeee/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-48000-2-convert/source.mov",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-48000-2-convert/prepared/published/be9f8b9e7c737ad88be586cc646f3ee3f846130f7df7efe843c80536852e4895/audio.wav",
         "outputHash": "sha256:8757b4c26f3d3e92f0507b4770ac3a42a8fd307abaf8edeecd85278168065695",
         "sourcePeaks": [
           23040,
@@ -16121,10 +16121,10 @@
         120,
         238
       ],
-      "audioPath": "pcm_s24le-48000-2-convert/prepared/published/8a7b1faa5e3607a6624c2da05af320de56064c8357c11208eb15f6269b23aeee/audio.wav",
+      "audioPath": "pcm_s24le-48000-2-convert/prepared/published/be9f8b9e7c737ad88be586cc646f3ee3f846130f7df7efe843c80536852e4895/audio.wav",
       "audioHash": "sha256:8757b4c26f3d3e92f0507b4770ac3a42a8fd307abaf8edeecd85278168065695",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -16135,7 +16135,7 @@
         }
       },
       "operatorPair": "pcm_s24le-48000-2-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:dceaed3acf983ba00337d75a2f2a64de83683ddd9684b15d59cc9a96fe96f225",
+      "operatorPairHash": "sha256:504365fe7cc210d686a82abd0a4945f8bf9d16eb8d6fe2f48cd76d83774f1f9b",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -16143,16 +16143,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-2-convert/prepared/published/8a7b1faa5e3607a6624c2da05af320de56064c8357c11208eb15f6269b23aeee/picture.mp4",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-48000-2-convert/prepared/published/be9f8b9e7c737ad88be586cc646f3ee3f846130f7df7efe843c80536852e4895/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-2-convert/prepared/published/8a7b1faa5e3607a6624c2da05af320de56064c8357c11208eb15f6269b23aeee/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-48000-2-convert/prepared/published/be9f8b9e7c737ad88be586cc646f3ee3f846130f7df7efe843c80536852e4895/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-2-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/pcm_s24le-48000-2-convert/operator-pair.mkv"
       ]
     },
     {
@@ -16177,7 +16177,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-y3gm473j/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -16217,7 +16217,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-y3gm473j/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -16228,7 +16228,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-y3gm473j/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -16239,11 +16239,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-y3gm473j/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-y3gm473j/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -16256,7 +16256,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/source-aac.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-y3gm473j/issue174-media/source-aac.mov"
           ],
           [
             "ffprobe",
@@ -16267,7 +16267,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/source-aac.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-y3gm473j/issue174-media/source-aac.mov"
           ]
         ],
         "generatorHashes": {
@@ -16286,7 +16286,7 @@
           209280
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -16367,9 +16367,9 @@
           "denominator": 1
         }
       },
-      "receipt": "aac-48000-1-mov/prepared/published/3940583fa5abcf62a11e9e240e7c1cc72d76e902cd668c7c5fdb9ad541a8fa0d/receipt.json",
-      "receiptHash": "sha256:3e2d573340fdbc45f9efd76bdb5ec9ee2af799afc8a8e615e04999b28218cce4",
-      "video": "aac-48000-1-mov/prepared/published/3940583fa5abcf62a11e9e240e7c1cc72d76e902cd668c7c5fdb9ad541a8fa0d/picture.mp4",
+      "receipt": "aac-48000-1-mov/prepared/published/350433061b75fa5296d899fa3b97533a9009541d2edcd295b210732086d3ce65/receipt.json",
+      "receiptHash": "sha256:e5bd53d876b917745655c32b145f80caf61b47e37aa1677060d3b38da00736fd",
+      "video": "aac-48000-1-mov/prepared/published/350433061b75fa5296d899fa3b97533a9009541d2edcd295b210732086d3ce65/picture.mp4",
       "videoHash": "sha256:3fa44b0120db8c5bb3bdaffea6ef61a0ccfce53592c9633a7b1d60717ca7a27f",
       "expectedSelectedOrdinals": [
         10,
@@ -16885,8 +16885,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mov/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mov/prepared/published/3940583fa5abcf62a11e9e240e7c1cc72d76e902cd668c7c5fdb9ad541a8fa0d/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-mov/source.mov",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-mov/prepared/published/350433061b75fa5296d899fa3b97533a9009541d2edcd295b210732086d3ce65/audio.wav",
         "outputHash": "sha256:72d0c356f2153ac6998bc911a95fe7a0bb46ad869e6ba36a9e27c9e87e6060c1",
         "sourcePeaks": [
           24064,
@@ -16953,10 +16953,10 @@
         48,
         95
       ],
-      "audioPath": "aac-48000-1-mov/prepared/published/3940583fa5abcf62a11e9e240e7c1cc72d76e902cd668c7c5fdb9ad541a8fa0d/audio.wav",
+      "audioPath": "aac-48000-1-mov/prepared/published/350433061b75fa5296d899fa3b97533a9009541d2edcd295b210732086d3ce65/audio.wav",
       "audioHash": "sha256:72d0c356f2153ac6998bc911a95fe7a0bb46ad869e6ba36a9e27c9e87e6060c1",
       "operatorPair": "aac-48000-1-mov/operator-pair.mkv",
-      "operatorPairHash": "sha256:52694d5e4082a2e50974a4c08c570a5f0a179c603b7b706fd79a19ab1a9dee28",
+      "operatorPairHash": "sha256:67dc82547a85d59340eb50a879a7ed3e3995a34e7e6d806760fbd778069fbcdf",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -16964,22 +16964,22 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mov/prepared/published/3940583fa5abcf62a11e9e240e7c1cc72d76e902cd668c7c5fdb9ad541a8fa0d/picture.mp4",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-mov/prepared/published/350433061b75fa5296d899fa3b97533a9009541d2edcd295b210732086d3ce65/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mov/prepared/published/3940583fa5abcf62a11e9e240e7c1cc72d76e902cd668c7c5fdb9ad541a8fa0d/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-mov/prepared/published/350433061b75fa5296d899fa3b97533a9009541d2edcd295b210732086d3ce65/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mov/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-mov/operator-pair.mkv"
       ]
     },
     {
       "case": "aac-48000-1-mkv",
       "source": "aac-48000-1-mkv/source.mkv",
-      "sourceHash": "sha256:2c18afb791535ed7fb393953b00fa4ce31ecd813533c9bef367f0f42d0467839",
+      "sourceHash": "sha256:bd150ae036a227f480c89b58fb8d9fd26add66c8f5cb2059f9d184b362119e81",
       "generation": {
         "commands": [
           [
@@ -16998,7 +16998,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w3yekz5n/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -17036,7 +17036,7 @@
             "0.000000000000",
             "-frames:v",
             "330",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/source.mkv"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w3yekz5n/issue174-media/source.mkv"
           ],
           [
             "ffprobe",
@@ -17047,7 +17047,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/source.mkv"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w3yekz5n/issue174-media/source.mkv"
           ],
           [
             "ffmpeg",
@@ -17058,11 +17058,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/source.mkv",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w3yekz5n/issue174-media/source.mkv",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w3yekz5n/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -17075,7 +17075,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/source-aac.mkv"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w3yekz5n/issue174-media/source-aac.mkv"
           ],
           [
             "ffprobe",
@@ -17086,13 +17086,13 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/source-aac.mkv"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w3yekz5n/issue174-media/source-aac.mkv"
           ]
         ],
         "generatorHashes": {
-          "video": "sha256:11a1c09cb6eba2818097952506a2afe121c0567ece96f04f349b4d5100e4facc",
+          "video": "sha256:3dd12460d8fd13197e258918716223f5b59f4f601196937c0bd625ff6598c3cb",
           "audio": "sha256:d52c7cb92210aec0eaaf99430c4f5b11151cc5d611bc6aebed6554d63b45b152",
-          "muxed": "sha256:2c18afb791535ed7fb393953b00fa4ce31ecd813533c9bef367f0f42d0467839"
+          "muxed": "sha256:bd150ae036a227f480c89b58fb8d9fd26add66c8f5cb2059f9d184b362119e81"
         },
         "flashFrames": [
           12,
@@ -17105,7 +17105,7 @@
           209280
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -17118,7 +17118,7 @@
           "snapshotId": "00000000-0000-4000-8000-000000000174",
           "version": 1,
           "packageId": "00000000-0000-4000-8000-000000000175",
-          "contentHash": "sha256:2c18afb791535ed7fb393953b00fa4ce31ecd813533c9bef367f0f42d0467839",
+          "contentHash": "sha256:bd150ae036a227f480c89b58fb8d9fd26add66c8f5cb2059f9d184b362119e81",
           "probeHash": "sha256:d6ce4b9865914a9eef62d9c6ffbb9428687c56ad16b0a0ae4e0b1ff797f1a713"
         },
         "logicalSourceBounds": {
@@ -17186,9 +17186,9 @@
           "denominator": 1
         }
       },
-      "receipt": "aac-48000-1-mkv/prepared/published/138b016bcb19bdfa97428bb8b517a5e8cf946816c7b53fddd79744cb27f84ca6/receipt.json",
-      "receiptHash": "sha256:25573b8634f924b8782e5829c4cc8919b757a06bf5c80c5f6a07f09e908b6d59",
-      "video": "aac-48000-1-mkv/prepared/published/138b016bcb19bdfa97428bb8b517a5e8cf946816c7b53fddd79744cb27f84ca6/picture.mp4",
+      "receipt": "aac-48000-1-mkv/prepared/published/6db277de8d6e9d4b797c542fd4e3770dc367209cf3abb0ee3422d9d0c8dfad70/receipt.json",
+      "receiptHash": "sha256:ca867bd38cf10006e0ac08469c860703f094f9020439a58c58d0cc924e08d65e",
+      "video": "aac-48000-1-mkv/prepared/published/6db277de8d6e9d4b797c542fd4e3770dc367209cf3abb0ee3422d9d0c8dfad70/picture.mp4",
       "videoHash": "sha256:3fa44b0120db8c5bb3bdaffea6ef61a0ccfce53592c9633a7b1d60717ca7a27f",
       "expectedSelectedOrdinals": [
         10,
@@ -17704,8 +17704,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mkv/source.mkv",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mkv/prepared/published/138b016bcb19bdfa97428bb8b517a5e8cf946816c7b53fddd79744cb27f84ca6/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-mkv/source.mkv",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-mkv/prepared/published/6db277de8d6e9d4b797c542fd4e3770dc367209cf3abb0ee3422d9d0c8dfad70/audio.wav",
         "outputHash": "sha256:0a8b77b4c15c6d994122650079500fc83e2926de8ce0bbd2f8900f4edccb6f2a",
         "sourcePeaks": [
           23040,
@@ -17765,17 +17765,17 @@
         "sourceTruthDriftMilliseconds": 0.041666666666666664,
         "outputTruthMaxResidualMilliseconds": 0.041666666666666664,
         "outputTruthDriftMilliseconds": 0.041666666666666664,
-        "sourceHash": "sha256:2c18afb791535ed7fb393953b00fa4ce31ecd813533c9bef367f0f42d0467839"
+        "sourceHash": "sha256:bd150ae036a227f480c89b58fb8d9fd26add66c8f5cb2059f9d184b362119e81"
       },
       "decodedFlashIndices": [
         2,
         48,
         95
       ],
-      "audioPath": "aac-48000-1-mkv/prepared/published/138b016bcb19bdfa97428bb8b517a5e8cf946816c7b53fddd79744cb27f84ca6/audio.wav",
+      "audioPath": "aac-48000-1-mkv/prepared/published/6db277de8d6e9d4b797c542fd4e3770dc367209cf3abb0ee3422d9d0c8dfad70/audio.wav",
       "audioHash": "sha256:0a8b77b4c15c6d994122650079500fc83e2926de8ce0bbd2f8900f4edccb6f2a",
       "operatorPair": "aac-48000-1-mkv/operator-pair.mkv",
-      "operatorPairHash": "sha256:4d5a299fc832e06e5cabec8169fa8fe1b48b0c58e936e2bf54514826f18f6cb5",
+      "operatorPairHash": "sha256:db2a6d9b4fe052b26a669faa690c8fe4250ccc28d49a36cb94ceffef9305993e",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -17783,16 +17783,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mkv/prepared/published/138b016bcb19bdfa97428bb8b517a5e8cf946816c7b53fddd79744cb27f84ca6/picture.mp4",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-mkv/prepared/published/6db277de8d6e9d4b797c542fd4e3770dc367209cf3abb0ee3422d9d0c8dfad70/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mkv/prepared/published/138b016bcb19bdfa97428bb8b517a5e8cf946816c7b53fddd79744cb27f84ca6/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-mkv/prepared/published/6db277de8d6e9d4b797c542fd4e3770dc367209cf3abb0ee3422d9d0c8dfad70/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mkv/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/aac-48000-1-mkv/operator-pair.mkv"
       ]
     },
     {
@@ -17817,7 +17817,7 @@
             "-framerate",
             "24000/1001",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w6p1mld9/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/24000,setpts=N*1001+48000,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -17857,7 +17857,7 @@
             "330",
             "-video_track_timescale",
             "24000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w6p1mld9/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -17868,7 +17868,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w6p1mld9/issue174-media/source.mp4"
           ],
           [
             "ffmpeg",
@@ -17879,11 +17879,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/source.mp4",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w6p1mld9/issue174-media/source.mp4",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w6p1mld9/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -17896,7 +17896,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w6p1mld9/issue174-media/source-aac.mp4"
           ],
           [
             "ffprobe",
@@ -17907,7 +17907,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-w6p1mld9/issue174-media/source-aac.mp4"
           ]
         ],
         "generatorHashes": {
@@ -17926,7 +17926,7 @@
           218218
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -18007,8 +18007,8 @@
           "denominator": 1
         }
       },
-      "receipt": "target-reuse-aac/prepared/published/afed9e5d1bb1576a8c2f7a3d0710594cba5263ff21d4da2a94f7aeb6440aa46b/receipt.json",
-      "receiptHash": "sha256:9a2b579f1e2ca62a887de98323f61e0ce9fa51775e9e74ea834097f17addccb1",
+      "receipt": "target-reuse-aac/prepared/published/d0f46b4d67d3d6ea182724b881b70dfd3cc8493cbd72c2b69ffab29ca2a2db86/receipt.json",
+      "receiptHash": "sha256:af77424a02ee2402a7edfe125042a26a7bbe68233000c202d46b1fd34d1e7b7d",
       "video": "target-reuse-aac/source.mp4",
       "videoHash": "sha256:a12435b7e56de6b394472392b97f08e2deb2074ecf463ab48dfdfddba3be6560",
       "expectedSelectedOrdinals": [
@@ -18757,8 +18757,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-aac/source.mp4",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-aac/prepared/published/afed9e5d1bb1576a8c2f7a3d0710594cba5263ff21d4da2a94f7aeb6440aa46b/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/target-reuse-aac/source.mp4",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/target-reuse-aac/prepared/published/d0f46b4d67d3d6ea182724b881b70dfd3cc8493cbd72c2b69ffab29ca2a2db86/audio.wav",
         "outputHash": "sha256:2cf0d8ec38bf9cd53dede4c229bef0a6fdd27c9357f04770d733ac0b92e829b3",
         "sourcePeaks": [
           25050,
@@ -18825,10 +18825,10 @@
         60,
         109
       ],
-      "audioPath": "target-reuse-aac/prepared/published/afed9e5d1bb1576a8c2f7a3d0710594cba5263ff21d4da2a94f7aeb6440aa46b/audio.wav",
+      "audioPath": "target-reuse-aac/prepared/published/d0f46b4d67d3d6ea182724b881b70dfd3cc8493cbd72c2b69ffab29ca2a2db86/audio.wav",
       "audioHash": "sha256:2cf0d8ec38bf9cd53dede4c229bef0a6fdd27c9357f04770d733ac0b92e829b3",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 100,
@@ -18839,7 +18839,7 @@
         }
       },
       "operatorPair": "target-reuse-aac/operator-pair.mkv",
-      "operatorPairHash": "sha256:89d4ed16aa84e751b85b301649d7f734a064ad107864d377e492075d3e480c88",
+      "operatorPairHash": "sha256:fb3de21905206a3d00453f340cfea6974f20165cfd4cf7bee50e07286c9450d5",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -18847,18 +18847,18 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-aac/source.mp4",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/target-reuse-aac/source.mp4",
         "-itsoffset",
         "0.4170833333333333",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-aac/prepared/published/afed9e5d1bb1576a8c2f7a3d0710594cba5263ff21d4da2a94f7aeb6440aa46b/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/target-reuse-aac/prepared/published/d0f46b4d67d3d6ea182724b881b70dfd3cc8493cbd72c2b69ffab29ca2a2db86/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-aac/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/target-reuse-aac/operator-pair.mkv"
       ]
     },
     {
@@ -18883,7 +18883,7 @@
             "-framerate",
             "24000/1001",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qizs2cbm/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/24000,setpts=N*1001+48000,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -18923,7 +18923,7 @@
             "330",
             "-video_track_timescale",
             "24000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qizs2cbm/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -18934,7 +18934,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qizs2cbm/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -18945,11 +18945,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qizs2cbm/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qizs2cbm/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -18960,7 +18960,7 @@
             "pcm_s24le",
             "-avoid_negative_ts",
             "disabled",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qizs2cbm/issue174-media/source-pcm_s24le.mov"
           ],
           [
             "ffprobe",
@@ -18971,7 +18971,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qizs2cbm/issue174-media/source-pcm_s24le.mov"
           ]
         ],
         "generatorHashes": {
@@ -18990,7 +18990,7 @@
           218218
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -19071,8 +19071,8 @@
           "denominator": 1
         }
       },
-      "receipt": "target-reuse-pcm_s24le/prepared/published/81aed052f0ab56fcdd469a1e7fdd4824c489b953653c3464a326229bfa6dfb33/receipt.json",
-      "receiptHash": "sha256:141809afac5245e34341a4657066b265616c77822a59ccd1bc10c0c206b819c9",
+      "receipt": "target-reuse-pcm_s24le/prepared/published/4becf24d348d455c48a177667b7febcb3f415f20e44b71748d67d8f30f1c3ce5/receipt.json",
+      "receiptHash": "sha256:6c61aac01ae4db9da5b2b067bb75eaf3b2ec8e3a0aac6b170b3aa680ee506442",
       "video": "target-reuse-pcm_s24le/source.mov",
       "videoHash": "sha256:c0e721f3dd11b047869c49908add97ceb7eb53cabc1f34c892e12aed404006a5",
       "expectedSelectedOrdinals": [
@@ -19821,8 +19821,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-pcm_s24le/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-pcm_s24le/prepared/published/81aed052f0ab56fcdd469a1e7fdd4824c489b953653c3464a326229bfa6dfb33/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/target-reuse-pcm_s24le/source.mov",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/target-reuse-pcm_s24le/prepared/published/4becf24d348d455c48a177667b7febcb3f415f20e44b71748d67d8f30f1c3ce5/audio.wav",
         "outputHash": "sha256:64e98280ec3c61832519af5424364b3957b03fd38ca9d0b1eb4d1950af55bed7",
         "sourcePeaks": [
           24024,
@@ -19889,10 +19889,10 @@
         60,
         109
       ],
-      "audioPath": "target-reuse-pcm_s24le/prepared/published/81aed052f0ab56fcdd469a1e7fdd4824c489b953653c3464a326229bfa6dfb33/audio.wav",
+      "audioPath": "target-reuse-pcm_s24le/prepared/published/4becf24d348d455c48a177667b7febcb3f415f20e44b71748d67d8f30f1c3ce5/audio.wav",
       "audioHash": "sha256:64e98280ec3c61832519af5424364b3957b03fd38ca9d0b1eb4d1950af55bed7",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 100,
@@ -19903,7 +19903,7 @@
         }
       },
       "operatorPair": "target-reuse-pcm_s24le/operator-pair.mkv",
-      "operatorPairHash": "sha256:ec113ad6c4d54b4539a6b28bc4cd906d306096997bb65abdc9e302647d8c27ac",
+      "operatorPairHash": "sha256:cd974a943691523b661db21f08805e8348eb438b57be5b4ac9c0e1f0faf215e9",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -19911,18 +19911,18 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-pcm_s24le/source.mov",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/target-reuse-pcm_s24le/source.mov",
         "-itsoffset",
         "0.4170833333333333",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-pcm_s24le/prepared/published/81aed052f0ab56fcdd469a1e7fdd4824c489b953653c3464a326229bfa6dfb33/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/target-reuse-pcm_s24le/prepared/published/4becf24d348d455c48a177667b7febcb3f415f20e44b71748d67d8f30f1c3ce5/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-pcm_s24le/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/target-reuse-pcm_s24le/operator-pair.mkv"
       ]
     },
     {
@@ -19947,7 +19947,7 @@
             "-framerate",
             "24000/1001",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-o0fdoae9/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-d6bnx7fh/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/24000,setpts=N*1001+48000,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -19987,7 +19987,7 @@
             "330",
             "-video_track_timescale",
             "24000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-o0fdoae9/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-d6bnx7fh/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -19998,7 +19998,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-o0fdoae9/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-d6bnx7fh/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -20008,7 +20008,7 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -20074,8 +20074,8 @@
           "denominator": 24000
         }
       },
-      "receipt": "target-reuse-handles/prepared/published/98a718571f171c394fe1309a69781aec9975d0469dcf31955d1cf51b42517aa9/receipt.json",
-      "receiptHash": "sha256:955a2e3ffffb7f955663ccb5857480ea88aedeef68fb6a18fa63cbbbbb8aeb2a",
+      "receipt": "target-reuse-handles/prepared/published/fb01a10eb12e67fe3ae8618f56a9800075aeaa9d70b8baaad48c607291520ebe/receipt.json",
+      "receiptHash": "sha256:51826d41e23b601c44b913132cf6014dd2c6a1c123ba622d4da31136128c1840",
       "video": "target-reuse-handles/source.mp4",
       "videoHash": "sha256:74f9c99d99bb2fe5a534c5b6fbdcfae22f2e1dc28f91bd1637b3565e432cc99c",
       "expectedSelectedOrdinals": [
@@ -20771,7 +20771,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-95bybrjm/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -20811,7 +20811,7 @@
             "2003",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-95bybrjm/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -20822,7 +20822,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-95bybrjm/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -20833,11 +20833,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-95bybrjm/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-95bybrjm/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -20848,7 +20848,7 @@
             "pcm_s24le",
             "-avoid_negative_ts",
             "disabled",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-95bybrjm/issue174-media/source-pcm_s24le.mov"
           ],
           [
             "ffprobe",
@@ -20859,7 +20859,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-95bybrjm/issue174-media/source-pcm_s24le.mov"
           ]
         ],
         "generatorHashes": {
@@ -20878,7 +20878,7 @@
           3843840
         ]
       },
-      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
@@ -20959,9 +20959,9 @@
           "denominator": 1
         }
       },
-      "receipt": "sync-grid/prepared/published/40ee50d3075347ad25676ceeaf642fa39441e26b65aac7ebb1ef0a988ef7eb42/receipt.json",
-      "receiptHash": "sha256:2cb975acccc1cefe7aeab244f38943bb9597b873e9aa84319bb2f49d8a675063",
-      "video": "sync-grid/prepared/published/40ee50d3075347ad25676ceeaf642fa39441e26b65aac7ebb1ef0a988ef7eb42/picture.mp4",
+      "receipt": "sync-grid/prepared/published/f6b394353908df54cbb300b32434e61a84f6031f76a71318c09aa7f58b6a1f6c/receipt.json",
+      "receiptHash": "sha256:15dd3ad08f4bb2f0044ed9e0d6b68981f0bd467345a03222e2399935b77f0603",
+      "video": "sync-grid/prepared/published/f6b394353908df54cbb300b32434e61a84f6031f76a71318c09aa7f58b6a1f6c/picture.mp4",
       "videoHash": "sha256:a24993000d7f173b64d20dcb0cf1063f64bf2c8e7f20c0ef066eca2823cfb867",
       "expectedSelectedOrdinals": [
         0,
@@ -28761,8 +28761,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/sync-grid/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/sync-grid/prepared/published/40ee50d3075347ad25676ceeaf642fa39441e26b65aac7ebb1ef0a988ef7eb42/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/sync-grid/source.mov",
+        "outputPath": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/sync-grid/prepared/published/f6b394353908df54cbb300b32434e61a84f6031f76a71318c09aa7f58b6a1f6c/audio.wav",
         "outputHash": "sha256:a1c85d42c9cf5d1e54f33ae963d32e405ec2209f4cd2fc1caa8fc8076263f06c",
         "sourcePeaks": [
           0,
@@ -28829,10 +28829,10 @@
         960,
         1920
       ],
-      "audioPath": "sync-grid/prepared/published/40ee50d3075347ad25676ceeaf642fa39441e26b65aac7ebb1ef0a988ef7eb42/audio.wav",
+      "audioPath": "sync-grid/prepared/published/f6b394353908df54cbb300b32434e61a84f6031f76a71318c09aa7f58b6a1f6c/audio.wav",
       "audioHash": "sha256:a1c85d42c9cf5d1e54f33ae963d32e405ec2209f4cd2fc1caa8fc8076263f06c",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 1921,
@@ -28843,7 +28843,7 @@
         }
       },
       "operatorPair": "sync-grid/operator-pair.mkv",
-      "operatorPairHash": "sha256:19c205290e7ff8f9b8915a4ba4813ca3c959059fe5c5c7a7e8c3b75ebc1cc2a0",
+      "operatorPairHash": "sha256:44a6e25aeac8ac76521988a1beb46a79d98ea81e895d052391678ef825d6eef7",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -28851,46 +28851,46 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/sync-grid/prepared/published/40ee50d3075347ad25676ceeaf642fa39441e26b65aac7ebb1ef0a988ef7eb42/picture.mp4",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/sync-grid/prepared/published/f6b394353908df54cbb300b32434e61a84f6031f76a71318c09aa7f58b6a1f6c/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/sync-grid/prepared/published/40ee50d3075347ad25676ceeaf642fa39441e26b65aac7ebb1ef0a988ef7eb42/audio.wav",
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/sync-grid/prepared/published/f6b394353908df54cbb300b32434e61a84f6031f76a71318c09aa7f58b6a1f6c/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/sync-grid/operator-pair.mkv"
+        "/Users/matthewbelinkie/Desktop/ONGOING/vera-timeline-wt/qualify-1964/out/issue174/qualify-20261222-081911/sync-grid/operator-pair.mkv"
       ]
     }
   ],
   "caseRecordHashes": {
-    "23976-reuse": "sha256:14a7096f8a55241baa3ee2ddfa4e158ea6003a01faa859ef2b39cd7079b9acce",
-    "24-convert": "sha256:6ecb9f481fb3fbe48c4d1d8a3108dc1c9503da1bf2b8c533579725c50cbb103d",
-    "25-convert": "sha256:71c23c03dff10116a5a066ad037fee4557cac233c7e4ad48c915d4c9675e184a",
-    "2997-convert": "sha256:510675a132148765a97e24aa0143fd6cba793fbc535590ed62feb852ef5b831c",
-    "30-convert": "sha256:553ffc98708f73ba8229c1b148c6f862e2bb71bd32c38ca7ef9b66adce3d2086",
-    "24-convert-handles": "sha256:0a55a853566074b6524e5269f788c3b78f3959b0a9c9c3efc4b301a6dea7515c",
-    "25-convert-handles": "sha256:282d061db21d46f369ab91af449a7d3797fffec9d331f96e736d9281f62dfe63",
-    "2997-convert-handles": "sha256:f093e1362883e46d25d65d3219970447b925b10d096a950637ea7c1baf21f256",
-    "30-convert-handles": "sha256:b4f109aeaee02bc0b21f0a9c4f35d7519105a5a00538c6f441a18dafe3150c5c",
-    "50-reuse": "sha256:565919ade93097ef578893347464fe3057ad7e9ae41f45ed54212a3a5caea150",
-    "aac-44100-1-convert": "sha256:733074ddc3be6fa46fa2ac97cdd62943bb9cc97ce61b1b71f744101bf86dfa1e",
-    "aac-44100-2-convert": "sha256:66573eb1d86f0c95866a47f7bbf3febd3891744afc2a7b1e09d3feb96a4bd380",
-    "aac-48000-1-convert": "sha256:b65fe5a488371ea3c6e90dbe31c8cf11ba6f094b29f6a40184b614864fcf436b",
-    "aac-48000-2-convert": "sha256:5e4d6100cff178b62a0c56d2cef63434045828eb08effcc45a4af432dddde119",
-    "pcm_s24le-44100-1-convert": "sha256:016c06bfc9a9b3f22aff457281b8e5269bee0c6aefa8094ac521071898489c2e",
-    "pcm_s24le-44100-2-convert": "sha256:fb6b2a3df540d553278add27978a5127852477f863a8c96225deae4fc4f3c6f5",
-    "pcm_s24le-48000-1-convert": "sha256:c48d7db45961ce44e4d73467b6da91f10f3be22a07cb64d6d26f007d9b7fc1e4",
-    "pcm_s24le-48000-2-convert": "sha256:651af74d1c6ae1e22eaacfd1258488c413a866af85d8915e02c158ad053353ce",
-    "aac-48000-1-mov": "sha256:2a37978fdb503afd49e3d4584e50d1eb3e97c5f1640b5d6ccf5687c445be5055",
-    "aac-48000-1-mkv": "sha256:e37cf4641aa321551972534af0f3a9faff1c7bd3676edefd81168992a224d597",
-    "target-reuse-aac": "sha256:7115a789eb20c131ef71001c8b925e57182397c39b38ee1282a168d4b6e26fcb",
-    "target-reuse-pcm_s24le": "sha256:058b2ab632019a96c8841818fd819972fc6727630ab86159936aeab0c82aff54",
-    "target-reuse-handles": "sha256:396728fef1d534e6704e094ad7a96aa868a823531fa5e90456205d9e4b5afd2a",
-    "sync-grid": "sha256:c4890e59a2f39a816fe9be95fa99ac4c28bda17c80392a92d16fe36ff804fa46"
+    "23976-reuse": "sha256:ed761aa46bac3216872a4f5053e5d766f4b5306332aacf88df138b708b4a41b7",
+    "24-convert": "sha256:af8957aa29febd1650aeeca34de6cb8510057cade5a103bec1cee18c5a7f1589",
+    "25-convert": "sha256:df142a9be95769ba6bd91a96803272aa582ce9cbf6e401e6f31fc4728223ca6c",
+    "2997-convert": "sha256:8d50546a61e68dd01281d1c5cdd9b9c9a7e86963d5dbd1510761c72d783a0d46",
+    "30-convert": "sha256:768ab26bc8b493f009e79fc7f5a88dcc75c4d68009b7189cff2502646003b300",
+    "24-convert-handles": "sha256:edfebebeeccdd25f634f608fbacb10e03e44b7760a6da07db58d354bd3c8d4b8",
+    "25-convert-handles": "sha256:bf287e2ebef0626ad73d4b22c09f3133017e973c908da46c09e0a4bd4d163f2c",
+    "2997-convert-handles": "sha256:65aa90f9877e12b01ff8d6ec46727502f749dd527f95713ffff9b3e505d2e311",
+    "30-convert-handles": "sha256:5d38d2d890a3aef8541fe71c2251fbdd3e4397f48e3244515ad1909515004fe0",
+    "50-reuse": "sha256:d6b2bc8892ae8675a27f474c2dbb681765a99fc4acf4f6fa83a1ca5dcc1aadec",
+    "aac-44100-1-convert": "sha256:91760b7397bd28f7b2b77958bfaf724db8d172707627d8a2f1328d99b4818812",
+    "aac-44100-2-convert": "sha256:8e991bf014c97e30577757ddae3c7b23ecb0b822484105a28996840e8847d547",
+    "aac-48000-1-convert": "sha256:5c2ea3ccc5b117c6f0fa416310d77e6a3dfed2a9d0ed45e0808fb280bf89bc40",
+    "aac-48000-2-convert": "sha256:020c6a9626a50093573dde3aaae37093d22b42a4ac5289e7e04514ba4505ad26",
+    "pcm_s24le-44100-1-convert": "sha256:a05289b8ffdccf48b45c9be3015192efda7242cc4112a613ae05ea6190d0e7e8",
+    "pcm_s24le-44100-2-convert": "sha256:0eb60b642289caf5c73ba47e63bf447a1f5ab9d95cada552aadb4c9c8344e0b7",
+    "pcm_s24le-48000-1-convert": "sha256:3630b05ff661bbee01777e227cab962747a3099383524adc3e1b162326f14038",
+    "pcm_s24le-48000-2-convert": "sha256:f1df10325eb2aa5db61216469717e50fad7bdf6f1d6a5af8103fdbe84d4d9175",
+    "aac-48000-1-mov": "sha256:dd5f38b5ce462316578293ef491002414d5d72ca163d563aa8ec11d961ff60dd",
+    "aac-48000-1-mkv": "sha256:cc2bba4c1e26b473519698c0f99fd8d5ddd68aaef8cee276855221e54adfa6e6",
+    "target-reuse-aac": "sha256:352c7209989c47ce35ea6b3f936e615e8ab1d8e1661e3c944b5c59f17f4a76ea",
+    "target-reuse-pcm_s24le": "sha256:8c183a246eafaeb642150636d9e2f74ec951a185e939a609ab3eca7b5b51a1c7",
+    "target-reuse-handles": "sha256:ebd8dee788e039caf5546035494316d249cd4ac303c5397fd6f69ec18e8812b6",
+    "sync-grid": "sha256:be9e846788ce2a2cf1319f2e19827f6ac903eb29970bd7a5b612d097452f6697"
   },
-  "implementationSourceHash": "sha256:35f9b8407452e5b862845d4db12f09b490f887082c48259b6d27111bf74e2b02",
+  "implementationSourceHash": "sha256:cfceefa1e705d15b7b29c7e6558c5a77be6bdd28013a43a4525454d903da167d",
   "fixtureSourceHash": "sha256:4d84c7142ed1e4f202f2fda65286dac7448871c72251c9a0221be1ba1b88438b",
   "qualifierSourceHash": "sha256:82004209539e0aaf1e8d8d06da9a284fae85db01394fb7321bb9579055a4a18d",
   "matrixSourceHash": "sha256:e2f58d65f88263cefb1633a0d219d414f22e5976f5a1f024c74c37fd4d3d43bc",

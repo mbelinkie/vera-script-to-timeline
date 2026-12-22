@@ -316,9 +316,8 @@ export async function runResearchRangeLiveCheck(checkout: string) {
     assert.deepEqual(visual(after.document).frameBinding, visual(prepared.document).frameBinding);
     assert.deepEqual(after.document.activeDraft.blocks[1], saved.document.activeDraft.blocks[1]);
 
-    // Known gap, refused for every kind of placement. When a range starts between two
-    // frames, Research's cut can open with sound one frame before its first picture,
-    // and the build inputs only allow sound that starts with or after the picture.
+    // When a range starts between two frames, Research's cut opens with sound up to one
+    // frame before its first picture. It builds the same way in every kind of placement.
     const offFrame = await ok<ResearchLoggedCandidateInputV2>(owner, "POST", project + "/clips", {
       idempotencyKey: randomUUID(), video: research.video, ...offFrameRange, notes: "Synthetic", tags: [] });
     const onWords = structuredClone(updated.document);
@@ -326,11 +325,26 @@ export async function runResearchRangeLiveCheck(checkout: string) {
     const standalone = structuredClone(updated.document);
     standalone.activeDraft.blocks = [createResearchClipOccurrenceV2({ rowId: randomUUID(), payloadId: randomUUID(),
       orderKey: "a", candidate: offFrame })];
-    for (const document of [onWords, standalone]) {
-      const refused = await prepare(document);
-      assert(refused.error !== undefined, "The early-sound gap has closed: update this check and #688");
-      assert.match(refused.error, /loggedTimeAtPackageOrigin\/numerator: must be >= 0/u);
-    }
+    // The whole cut builds too, though its last picture can outlast its sound (#1964).
+    const wholeCut = await prepare(standalone);
+    assert(wholeCut.error === undefined, wholeCut.error);
+    const narrated = await prepare(onWords);
+    assert(narrated.error === undefined, narrated.error);
+    const [clip] = standalone.activeDraft.blocks;
+    const { frameBinding } = visual(narrated.document);
+    assert(clip?.type === "visual_only" && clip.payload.kind === "visual" && frameBinding);
+    clip.frameBinding = frameBinding;
+    clip.payload.pictureKind = "clip";
+    clip.payload.source = { kind: "media_reference", mediaReferenceId: frameBinding.mediaReferenceId };
+    clip.visualOnlyTiming.selectedSourceRange = { startFrame: 0, durationFrames: 25 };
+    const alone = await prepare(standalone);
+    assert(alone.error === undefined, alone.error);
+    const [narratedLead, aloneLead] = [narrated, alone].map(({ resolutions }) => {
+      const map = resolutions.find(item => item.sourceSnapshot.snapshotId === offFrame.id)!.sourceFrameMap;
+      return map.sourceAudioStreamMappings[0]!.loggedTimeAtPackageOrigin;
+    });
+    // At 25 fps the lead is exactly one frame: the most the build inputs accept.
+    assert.deepEqual([narratedLead, aloneLead], Array(2).fill({ numerator: -1, denominator: 25 }));
 
     return {
       services: "real Research API and cutter, real Timeline host, synthetic media",
@@ -341,7 +355,7 @@ export async function runResearchRangeLiveCheck(checkout: string) {
       prepMedia: { cutStartsAtSecond: Number(newSecond.toFixed(1)), oldCutStartsAtSecond: Number(oldSecond.toFixed(1)),
         sourceFrames: built[0]!.source, timelineFrames: built[0]!.record },
       prepRefused: { downloadFailed, accessFailed },
-      notYetSupported: { rangeStartsBetweenFrames: ["on narration", "standalone"] },
+      rangeStartsBetweenFrames: { onNarration: "built", standalone: "built", wholeCut: "built", soundLeadsByFrames: 1 },
       retry: { reusedSavedUpdate: true, extraRevisions: 0, secondRunFetched: reused.acquired.length },
     };
   } finally {
