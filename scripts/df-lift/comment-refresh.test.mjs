@@ -69,3 +69,12 @@ test("an edit that loses the race is sent once more with the same identity; a lo
   assert.equal((await saveEdit(gone.saved, {threadId: "a", messageId: "a-m", text: "Two"})).saved, false);
   assert.equal(gone.sent.length, 1, "a message that is gone is not written again");
 });
+
+test("with another tab showing, only the count and the marked words follow, never the words of a comment", () => {
+  const saved = {head, commentView: view(5, []), commentPanelView: null};
+  assert.equal(adoptComments(saved, view(6, [thread("a", "Private words"), {...thread("b", "Settled"), resolved: true}])), true);
+  assert.deepEqual(saved.commentPanelView.groups.map(group => [group.key, group.count]), [["active", 1], ["res", 1]]);
+  assert.doesNotMatch(JSON.stringify(saved), /Private words|Settled/u);
+  // The page's saved project stays plain data.
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.commentPanelView)), saved.commentPanelView);
+});
