@@ -240,8 +240,10 @@ test("mount uses saved identity, sorted sibling cue order, inert framing, stable
     assert.deepEqual(f.second.right.children,[f.second.strip,sibling]);
     assert.deepEqual(f.first.right.children,[f.first.strip]);
   }
-  assert.equal(cameraViewer({headerContext:{role:"viewer"}}),true);
-  for (const receipt of [{}, {headerContext:{}}, {headerContext:{role:"producer"}}, {headerContext:{role:"editor"}}]) {
+  for (const receipt of [{}, {headerContext:{}}, {headerContext:{role:"unknown"}}, {headerContext:{role:"viewer"}}, {headerContext:{role:"researcher"}}]) {
+    assert.equal(cameraViewer(receipt), true);
+  }
+  for (const receipt of [{headerContext:{role:"producer"}}, {headerContext:{role:"editor"}}]) {
     assert.equal(cameraViewer(receipt), false);
   }
 });

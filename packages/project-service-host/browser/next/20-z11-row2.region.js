@@ -1,3 +1,4 @@
+import { canEditAuthoring, isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
 import { mountRow2, row2StyleStates } from "./z11-row2.js";
 import { row2Counts, row2Selected, sidebarPanel, tabAddress, historyAddress } from "./z11-row2-data.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
@@ -29,7 +30,7 @@ export default {
     // The tab state is presentation only; the panels read the same address.
     // DF-50: a writable session's Undo is wired (title, enabled state, click).
     const sorting = canSort(saved) && sortingRequested(ctx.params);
-    const edits = !sorting && ctx.edits?.writable ? ctx.edits : null;
+    const edits = !sorting && canEditAuthoring(saved.headerContext?.role) && ctx.edits?.writable ? ctx.edits : null;
     const menu = edits ? mountUndoMenu(host, edits, ctx.compact) : null;
     // DF-56: Sort rows opens the Sorting list for an Editor or Producer.
     // Capture focus before mountRow2 replaces the focused control, but never
@@ -61,7 +62,7 @@ export default {
       },
       root => {
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
-        if (saved.headerContext?.role === "viewer" && saved.commentAccount?.active && selected(ctx) === "role-viewer") {
+        if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role) && saved.commentAccount?.active && selected(ctx) === "role-viewer") {
           const button = root.querySelector("[data-cmt-view-btn]");
           button?.removeAttribute("data-z11-unwired");
           button?.setAttribute("data-z11-tab", "comments");

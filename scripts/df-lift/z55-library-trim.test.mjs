@@ -96,6 +96,10 @@ test("authenticated media read checks actor before and after, cut identity, exac
   denied=false; accessActor=id(9); await assert.rejects(read("describe",{},signal),/access changed/);
   await assert.rejects(read("segment",{start:2,end:6},signal),/access changed/);
   accessActor=actorId; role="viewer"; await assert.rejects(read("describe",{},signal),/access changed/);
+  role="researcher";
+  const researchRead=createLibraryMediaRead({actorId,role,projectId,card,requestHeaders:{"X-VERA-Session":"synthetic"},request});
+  assert.deepEqual(await researchRead("describe",{},signal),dto);
+  role="administrator"; await assert.rejects(researchRead("describe",{},signal),/access changed/);
   role="editor"; const abort=new globalThis.AbortController(); abort.abort();
   await assert.rejects(read("describe",{},abort.signal),{name:"AbortError"});
 });

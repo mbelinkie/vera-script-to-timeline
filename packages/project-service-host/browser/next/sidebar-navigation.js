@@ -1,3 +1,5 @@
+import { isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
+
 // Shared page navigation state, independent of region rendering or projections.
 // Captured row-two templates. The live selection follows the saved role and sidebar.
 // Never use this state as an authorization role.
@@ -13,15 +15,14 @@ export function sidebarPanel(params) {
   return requested === "stash" || requested === "comments" ? requested : "library";
 }
 
-// Viewer chrome follows only the real role. A Viewer may open Comments (DF-58)
-// but never the Stash.
+// Verified read-only members may read Comments but never Stash. Unknown
+// receipts render the conservative Library chrome, without granting a tab.
 export function row2Selected(role, requested) {
-  if (role === "viewer") return requested === "comments" ? "viewer-comments" : "role-viewer";
-  if (role === "producer" || role === "editor") {
-    if (requested === "stash" || requested === "comments") return requested;
-    if (role === "producer") return "role-producer";
+  if (isAuthoringReadOnly(role)) {
+    return isAuthoringRole(role) && requested === "comments" ? "viewer-comments" : "role-viewer";
   }
-  return "default";
+  if (requested === "stash" || requested === "comments") return requested;
+  return role === "producer" ? "role-producer" : "default";
 }
 
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
