@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 import { test } from "node:test";
+import { mountReselect, reselectImpact } from "../../packages/project-service-host/browser/next/z51-reselect.js";
+import { projectReturnCards } from "../../packages/project-service-host/browser/next/z35-data.js";
 import { canReselect, captureReselectHead, planReselect } from "../../packages/project-service-host/browser/next/z51-reselect-model.js";
 import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
@@ -158,4 +160,230 @@ test("preview freezes caller-owned selection before its first await", async () =
   assert.equal((await w.visual(row.id, reviewed.set.intent, "Reselect visual range")).ok, true);
   assert.deepEqual(calls.find(c => c.path === "/authoring/command").body.command,
     { kind: "set_visual_range", blockId: row.id, slotId: parent.id, startTokenId: row.tokens[1].id, endTokenId: row.tokens[1].id });
+});
+
+// Native-like fake DOM: actual selection reader and snapper operate on a text
+// node, while the host preview and the writer's one commit are independently
+// controllable promises. Two rects represent a wrapped selection.
+function mountedReselect({ waitPreview, waitCommit, waitOpening, writable = true } = {}) {
+  const { document: model, row, parent, head } = fixture();
+  const events = new Map(), viewEvents = new Map(), calls = [];
+  const rect = { left: 30, top: 90, width: 400, height: 40, bottom: 130, right: 430 };
+  let holds = 0, notify, currentHead = head, selected, activeElement;
+  const doc = {
+    defaultView: { innerWidth: 1280, innerHeight: 800, AbortController,
+      setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout,
+      addEventListener: (name, fn) => viewEvents.set(name, fn), removeEventListener: name => viewEvents.delete(name) },
+    get activeElement() { return activeElement; },
+    set activeElement(node) { activeElement = node; },
+    createElement: tag => new Node(tag),
+    getElementById: () => null,
+    getSelection: () => selected,
+    addEventListener: (name, fn) => events.set(name, fn),
+    removeEventListener: name => events.delete(name),
+    createRange() {
+      let content = "";
+      return { selectNodeContents() {}, setEnd(node, offset) { content = node.textContent.slice(0, offset); },
+        cloneContents: () => fragment(content) };
+    },
+    createTreeWalker() { let done = false; return { nextNode() { if (done) return null; done = true; return text; } }; },
+    querySelector(selector) {
+      if (selector.includes("[data-rowid=")) return selector.includes(parent.id) ? card : null;
+      return root.querySelector(selector) ?? frame.querySelector(selector);
+    },
+  };
+  const fragment = content => ({ textContent: content, querySelectorAll: () => [] });
+  class Node {
+    constructor(tag, value = "") {
+      this.nodeType = tag === "#text" ? 3 : 1;
+      this.ownerDocument = doc;
+      this.tag = tag; this.attrs = {}; this.children = []; this.style = {}; this.listeners = new Map();
+      this.textContent = value; this.hidden = false; this.disabled = false;
+    }
+    get length() { return this.textContent.length; }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    hasAttribute(k) { return Object.hasOwn(this.attrs, k); }
+    removeAttribute(k) { delete this.attrs[k]; }
+    append(...nodes) { for (const n of nodes) { n.remove(); this.children.push(n); n.parentElement = this; } }
+    remove() { if (this.parentElement) { this.parentElement.children = this.parentElement.children.filter(n => n !== this); this.parentElement = null; } }
+    replaceChildren(...nodes) { for (const n of [...this.children]) n.remove(); this.append(...nodes); }
+    contains(node) { return node === this || this.children.some(n => n.contains(node)); }
+    closest(selector) {
+      const m = /^\[([^=\]]+)(?:="([^"]+)")?\]$/u.exec(selector);
+      return m && this.hasAttribute(m[1]) && (m[2] === undefined || this.getAttribute(m[1]) === m[2])
+        ? this : this.parentElement?.closest(selector) ?? null;
+    }
+    querySelector(selector) {
+      for (const n of this.children) {
+        if (n.closest(selector) === n) return n;
+        const found = n.querySelector(selector);
+        if (found) return found;
+      }
+      return null;
+    }
+    focus() { doc.activeElement = this; }
+    cloneNode() { return fragment(this.textContent || this.children.map(n => n.textContent).join("")); }
+    getBoundingClientRect() { return rect; }
+    addEventListener(name, fn) { this.listeners.set(name, fn); }
+    click() { this.listeners.get("click")?.(); }
+  }
+  const root = new Node("main"), frame = new Node("frame"), prose = new Node("div", row.text),
+    card = new Node("article"), more = new Node("button"), hover = new Node("button"), right = new Node("div");
+  const text = new Node("#text", row.text);
+  prose.setAttribute("data-prose", row.id);
+  prose.isContentEditable = true;
+  prose.append(text);
+  right.setAttribute("data-rowid", row.id);
+  card.setAttribute("data-slot", parent.id);
+  card.setAttribute("data-next-card-payload", parent.payload.payloadId);
+  more.setAttribute("data-vmore", parent.id);
+  hover.setAttribute("data-reselect", parent.id);
+  card.append(more, hover); right.append(card); root.append(prose, right);
+  const select = (start, end) => {
+    const range = { startContainer: text, endContainer: text, startOffset: start, endOffset: end,
+      getBoundingClientRect: () => rect, getClientRects: () => [rect, { ...rect, top: 131, bottom: 171 }],
+      cloneRange() { return { ...this }; } };
+    selected = { rangeCount: 1, isCollapsed: false, anchorNode: text, anchorOffset: start,
+      getRangeAt: () => range, removeAllRanges() { this.rangeCount = 0; this.isCollapsed = true; },
+      setBaseAndExtent(a, x, b, y) { range.startContainer = a; range.endContainer = b; range.startOffset = x; range.endOffset = y; } };
+    return selected;
+  };
+  select(0, 1);
+  const intentSet = { kind: "reselect_words_visual" }, intentSwap = { kind: "reselect_words_visual" };
+  const projection = { rows: [projectReturnCards(row, model.activeDraft.blocks)] };
+  const edits = { writable, state: () => ({ ...currentHead, writable: edits.writable }),
+    holdBlurRefresh() { holds++; let released = false; return () => { assert.equal(released, false); released = true; holds--; }; },
+    settled: async () => { if (waitOpening) await waitOpening; },
+    captureReselect: (rowId, slotId) => captureReselectHead(edits.state(), rowId, slotId),
+    captureSelection: async target => captureSelection(model, target),
+    previewReselect: async (basis, snapshot, signal) => {
+      calls.push({ preview: true, basis, snapshot, signal });
+      if (waitPreview) await waitPreview;
+      return { ok: true, wordCount: 1, set: { ok: true, intent: intentSet, projection }, swap: { ok: true, intent: intentSwap, projection } };
+    },
+    cancelReselect: basis => calls.push({ cancelled: basis }),
+    visual: async (...args) => { calls.push({ args }); if (waitCommit) await waitCommit; return { ok: true }; },
+    subscribe(fn) { notify = fn; return () => { notify = null; }; },
+  };
+  const owner = mountReselect({ root, frame, edits });
+  const fire = (name, target, extra = {}) => {
+    const e = { target, preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }, ...extra };
+    events.get(name)?.(e); return e;
+  };
+  const panel = () => frame.querySelector("[data-z51-reselect-panel]");
+  const changeHead = next => { currentHead = { ...currentHead, ...next }; notify?.(); };
+  return { owner, root, frame, doc, row, parent, prose, more, hover, edits, calls, fire, panel, select, changeHead,
+    intentSet, intentSwap, get holds() { return holds; }, events, viewEvents };
+}
+const settleUi = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+
+test("hover entry holds the first press; native pointer review freezes wrapped words and commits once", async t => {
+  const previous = globalThis.CSS; globalThis.CSS = { escape: s => s }; t.after(() => { globalThis.CSS = previous; });
+  let finishCommit;
+  const f = mountedReselect({ waitCommit: new Promise(resolve => { finishCommit = resolve; }) });
+  t.after(f.owner.dispose);
+  f.fire("pointerdown", f.hover, { isPrimary: true, button: 0, pointerId: 4 });
+  assert.equal(f.holds, 1);
+  assert.equal(f.fire("click", f.hover).stopped, true);
+  await settleUi();
+  assert.equal(f.holds, 1);
+  assert.equal(f.doc.activeElement, f.prose);
+  assert.equal(f.root.hasAttribute("data-z51-reselect-active"), true);
+  f.select(6, 10);
+  f.fire("mouseup", f.prose);
+  await settleUi();
+  assert.equal(f.calls.filter(c => c.preview).length, 1);
+  assert.equal(f.calls.filter(c => c.args).length, 0);
+  const panel = f.panel(), swap = panel.querySelector("[data-z51-reselect-swap]"), set = panel.querySelector("[data-z51-reselect-set]");
+  assert.equal(f.doc.activeElement, swap, "exact-match swap is offered and focused first");
+  assert.equal(f.frame.querySelector("[data-z51-reselect-overlay]").children.length, 2);
+  assert.match(panel.querySelector("[data-z51-reselect-message]").textContent, /1 word selected/u);
+  swap.click(); set.click(); swap.click();
+  assert.equal(f.calls.filter(c => c.args).length, 1);
+  assert.equal(f.calls.find(c => c.args).args[1], f.intentSwap);
+  f.fire("keydown", swap, { key: "Escape" });
+  assert.ok(f.owner.owns(), "a dispatched edit cannot be cancelled");
+  finishCommit(); await settleUi();
+  assert.equal(f.owner.owns(), false);
+  assert.equal(f.holds, 0);
+  assert.equal(f.doc.activeElement, f.hover);
+});
+
+test("menu entry uses native keyboard selection, rejects typing and restores the menu opener on Cancel/Escape", async t => {
+  const previous = globalThis.CSS; globalThis.CSS = { escape: s => s }; t.after(() => { globalThis.CSS = previous; });
+  const f = mountedReselect(); t.after(f.owner.dispose);
+  assert.equal(await f.owner.begin(f.row.id, f.parent.id, f.more), true);
+  f.select(6, 10);
+  assert.equal(f.fire("keydown", f.prose, { key: "ArrowRight", shiftKey: true }).prevented, undefined);
+  assert.equal(f.fire("keydown", f.prose, { key: "Backspace" }).prevented, true);
+  assert.equal(f.fire("beforeinput", f.prose).prevented, true);
+  assert.equal(f.fire("input", f.prose).stopped, true);
+  assert.equal(f.fire("compositionstart", f.prose).stopped, true);
+  f.fire("selectionchange", f.prose);
+  assert.match(f.panel().querySelector("[data-z51-reselect-message]").textContent, /1 word selected/u);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.fire("keydown", f.prose, { key: "Enter" }).stopped, true);
+  await settleUi();
+  f.panel().querySelector("[data-z51-reselect-cancel]").click();
+  assert.equal(f.doc.activeElement, f.more);
+  assert.equal(f.owner.owns(), false);
+  assert.equal(f.holds, 0);
+  assert.equal(f.calls.filter(c => c.args).length, 0);
+  assert.equal(await f.owner.begin(f.row.id, f.parent.id, f.more), true);
+  assert.equal(f.fire("keydown", f.more, { key: "Escape" }).prevented, true);
+  assert.equal(f.doc.activeElement, f.more);
+  assert.equal(f.holds, 0);
+});
+
+test("cancelled or stale async preview cannot reopen review or confirm; read-only never opens", async t => {
+  const previous = globalThis.CSS; globalThis.CSS = { escape: s => s }; t.after(() => { globalThis.CSS = previous; });
+  for (const cancel of ["escape", "stale", "role"]) {
+    let resolve;
+    const f = mountedReselect({ waitPreview: new Promise(done => { resolve = done; }) });
+    await f.owner.begin(f.row.id, f.parent.id, f.more);
+    f.select(6, 10); f.fire("keydown", f.prose, { key: "Enter" }); await settleUi();
+    const panel = f.panel(), set = panel.querySelector("[data-z51-reselect-set]");
+    assert.equal(set.disabled, true);
+    if (cancel === "escape") f.fire("keydown", f.doc.activeElement, { key: "Escape" });
+    if (cancel === "stale") f.changeHead({ revision: 5 });
+    if (cancel === "role") { f.edits.writable = false; f.changeHead({}); }
+    assert.equal(f.calls.find(c => c.preview).signal.aborted, true);
+    resolve(); await settleUi(); set.click();
+    assert.equal(f.panel(), null);
+    assert.equal(f.calls.filter(c => c.args).length, 0);
+    assert.equal(f.holds, 0);
+    f.owner.dispose();
+    assert.equal(f.events.size, 0);
+    assert.equal(f.viewEvents.size, 0);
+  }
+  const viewer = mountedReselect({ writable: false });
+  assert.equal(await viewer.owner.begin(viewer.row.id, viewer.parent.id, viewer.more), false);
+  assert.equal(viewer.holds, 0);
+  viewer.owner.dispose();
+});
+
+test("coverage preview describes compact return and On Camera changes without changing saved row", () => {
+  const { document, row } = fixture();
+  const before = JSON.stringify(document);
+  const impact = reselectImpact(row, document.activeDraft.blocks, { rows: [{ blockId: row.id, cards: [
+    { slotId: "oc", kind: "on_camera", startTokenIndex: 0, endTokenIndexExclusive: 3 },
+  ] }] });
+  assert.match(impact, /return point is removed/u);
+  assert.match(impact, /On Camera changes from 0 to 3 spoken words/u);
+  assert.equal(JSON.stringify(document), before);
+});
+
+test("a mounted card cannot retarget a replacement payload while opening settles", async t => {
+  const previous = globalThis.CSS; globalThis.CSS = { escape: s => s }; t.after(() => { globalThis.CSS = previous; });
+  let release;
+  const f = mountedReselect({ waitOpening: new Promise(resolve => { release = resolve; }) });
+  t.after(f.owner.dispose);
+  const opening = f.owner.begin(f.row.id, f.parent.id, f.more);
+  f.parent.payload.payloadId = "00000000-0000-4000-8000-000000000098";
+  release();
+  assert.equal(await opening, false);
+  assert.equal(f.owner.owns(), false);
+  assert.equal(f.holds, 0);
+  assert.equal(f.calls.filter(c => c.preview || c.args).length, 0);
 });

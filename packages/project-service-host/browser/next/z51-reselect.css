@@ -1,0 +1,26 @@
+[data-z51-reselect-panel] {
+  position: fixed;
+  z-index: 100;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid #adc7d4;
+  border-radius: 6px;
+  color: #204358;
+  background: #eef6fb;
+  font: 500 12px/1.4 Inter, sans-serif;
+}
+[data-z51-reselect-message] { margin: 0 0 6px; }
+[data-z51-reselect-panel] button {
+  margin-right: 6px;
+  padding: 4px 9px;
+  border: 1px solid #8cabb9;
+  border-radius: 5px;
+  color: #225367;
+  background: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+[data-z51-reselect-panel] :is([data-z51-reselect-set], [data-z51-reselect-swap]) { background: #d5eaf5; font-weight: 700; }
+[data-z51-reselect-overlay] { position: fixed; inset: 0; pointer-events: none; z-index: 90; }
+[data-z51-reselect-highlight] { position: fixed; background: rgb(67 138 207 / 35%); border-radius: 2px; pointer-events: none; }
+[data-z51-reselect-announcement] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { URL } from "node:url";
 import { mountZ32Cards } from "../../packages/project-service-host/browser/next/z32-card-mounts.js";
 import { createZ20Block } from "../../packages/project-service-host/browser/next/z20-row-frame.js";
 import region from "../../packages/project-service-host/browser/next/72-z32-cards.region.js";
@@ -18,8 +20,7 @@ class Element {
   }
   closest(selector) {
     const name = /^\[([^\]]+)\]$/.exec(selector)[1];
-    for (let node = this; node instanceof Element; node = node.parent) if (node.hasAttribute(name)) return node;
-    return null;
+    return this.hasAttribute(name) ? this : this.parent instanceof Element ? this.parent.closest(selector) : null;
   }
   addEventListener() {}
   querySelectorAll(selector) {
@@ -143,43 +144,51 @@ test("responsive template trees and slots agree, family delta selected only by a
   }
 });
 
-test("r36's Reselect range shows on the hovered or focused narrated Still card only, unwired", () => {
-  const f = fixture();
-  const words = "When the harbor lights came on";
-  f.saved.activeDraft.blocks[0].text = words;
-  const mounted = mountZ32Cards(f.root, f.saved, "1280x800", "producer");
-  const [s1, s2, capture] = cards(f.r1.children[1]);
-  const reselect = () => f.root.querySelectorAll("button").filter(b => b.hasAttribute("data-reselect"));
+test("Reselect range shows on exact word-anchored Still cards, never waiting or read-only", () => {
+  const saved = JSON.parse(readFileSync(new URL("../../tests/data/authoring_v2/issue_173/compiler/root-child-overlay-return.input.golden.json", import.meta.url), "utf8")).document;
+  const row = saved.activeDraft.blocks[0], [parent, child] = row.primaryVisualSequence.slots;
+  parent.payload.pictureKind = "image";
+  child.payload = { ...parent.payload, payloadId: "00000000-0000-4000-8000-000000000099", pictureKind: "image" };
+  saved.activeDraft.blocks = [row];
+  const root = new Element(document, "div"); root.id = "z20-script";
+  const band = createZ20Block(document, { id: row.id, type: "narration", kind: "row", label: row.text, sectionId: null }, "1280x800");
+  root.append(band);
+  const mounted = mountZ32Cards(root, saved, "1280x800", "producer");
+  const [s1, s2] = cards(band.children[1]);
+  const reselect = () => root.querySelectorAll("button").filter(b => b.hasAttribute("data-reselect"));
   assert.equal(reselect().length, 0);
   fire("pointerover", s1.children[0]);
   assert.equal(reselect().length, 1);
   const [button] = reselect();
-  // Between the header and the picture, as r36 draws it; r36's own words ("footage" included).
   assert.equal(s1.children[1], button);
-  assert.equal(button.getAttribute("data-reselect"), "s1");
+  assert.equal(button.getAttribute("data-reselect"), parent.id);
   assert.equal(button.getAttribute("aria-pressed"), "false");
-  assert.equal(button.getAttribute("aria-label"), "Reselect the words this footage covers in “When the harbor lights came…”");
-  assert.equal(button.getAttribute("data-z32-unwired"), "");
+  assert.equal(button.getAttribute("aria-label"), "Reselect the words this still image covers");
+  assert.equal(button.getAttribute("data-z32-unwired"), null);
   assert.equal(button.getAttribute("data-df-lift"), "z32-reselect");
   fire("pointerover", s1);
   assert.equal(reselect().length, 1);
   fire("focusin", s2);
-  assert.deepEqual(reselect().map(b => b.getAttribute("data-reselect")), ["s2"]);
+  assert.deepEqual(reselect().map(b => b.getAttribute("data-reselect")), [child.id]);
   assert.equal(s1.children.length, 2);
-  // r36 r19CanRe: never a Web Capture, a wordless row, a standalone card or a waiting one; elsewhere clears it.
-  for (const target of [capture, f.r1.children[0], cards(f.r2.children[1])[0]]) {
-    fire("pointerover", target);
-    assert.equal(reselect().length, 0);
-  }
+  fire("pointerover", band.children[0]);
+  assert.equal(reselect().length, 0);
   fire("focusin", s2);
   mounted.resize("1024x768");
   assert.equal(reselect()[0].getAttribute("data-df-variant"), "1024x768");
   mounted.dispose();
   assert.equal(reselect().length, 0);
   assert.ok([...listeners.values()].every(list => list.length === 0));
-  // Viewers never get it (r36 r32Edit).
-  const viewer = mountZ32Cards(f.root, f.saved, "1280x800", "viewer");
-  fire("focusin", cards(f.r1.children[1])[0]);
-  assert.equal(reselect().length, 0);
-  viewer.dispose();
+  for (const [role, writable] of [["viewer", true], ["editor", false]]) {
+    const viewer = mountZ32Cards(root, saved, "1280x800", role, writable);
+    fire("focusin", cards(band.children[1])[0]);
+    assert.equal(reselect().length, 0);
+    viewer.dispose();
+  }
+  const invalid = fixture();
+  invalid.saved.activeDraft.blocks[0].text = "Unanchored narration";
+  const inert = mountZ32Cards(invalid.root, invalid.saved, "1280x800", "producer");
+  fire("focusin", cards(invalid.r1.children[1])[0]);
+  assert.equal(invalid.root.querySelectorAll("button").filter(b => b.hasAttribute("data-reselect")).length, 0);
+  inert.dispose();
 });

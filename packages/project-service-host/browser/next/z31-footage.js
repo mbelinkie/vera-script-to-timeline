@@ -1,3 +1,4 @@
+import { mountReselectHover } from "./z51-reselect-hover.js";
 import { isAuthoringReadOnly } from "./authoring-role.js";
 import { insertCard } from "./z20-card-order.js";
 import { footageCommentAnchorId, footageOccurrences } from "./z31-footage-model.js";
@@ -156,7 +157,7 @@ export function jumpToFootage(root, clipId, index, timers = globalThis) {
   return card;
 }
 
-export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture) {
+export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture, writable = role === "producer" || role === "editor") {
   const cards = footageOccurrences(savedDocument, commentCounts);
   if (root.id !== "z20-script" || root.querySelector("[data-z31-footage]")) {
     throw new Error("Invalid or already populated footage root");
@@ -184,8 +185,11 @@ export function mountFootage(root, savedDocument, viewport, role, commentCounts,
   if (joined.size !== expected.size) throw new Error("Missing Z20 footage slot");
   const mounts = cards.map(card => ({ card, cell: joined.get(card.rowId),
     node: createFootageCard(root.ownerDocument, card, viewport, role) }));
+  const hover = mountReselectHover(root, savedDocument, mounts.map(({ node, card }) => ({
+    element: node, rowId: card.rowId, slotId: card.placementId, kind: "footage",
+  })), viewport, writable && (role === "producer" || role === "editor"));
   let disposed = false;
-  const dispose = () => { disposed = true; for (const { node } of mounts) node.remove(); };
+  const dispose = () => { disposed = true; hover.dispose(); for (const { node } of mounts) node.remove(); };
   try {
     for (const { cell, card, node } of mounts) insertCard(cell, savedDocument, "z31", card.placementId, node);
   } catch (error) {
@@ -201,5 +205,6 @@ export function mountFootage(root, savedDocument, viewport, role, commentCounts,
   }
   return { dispose, resize(size) {
     for (const { node } of mounts) node.setAttribute("data-df-variant", size);
+    hover.resize(size);
   } };
 }
