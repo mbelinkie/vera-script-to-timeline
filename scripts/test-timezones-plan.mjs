@@ -89,6 +89,7 @@ const liftBrowserCases = {
     "Report a problem survives a script remount and a viewport switch",
   ],
   "z10-row1-tips.test.mjs": ["header long title truncates before the switch and role at both sizes", "row 1 shows the gear tooltip and 'Not available yet' only on hover or focus"],
+  "z50-history-pointer.test.mjs": ["first native pointer click after acknowledged typing reaches History and row2"],
 };
 
 const rootBrowserFiles = {
@@ -99,6 +100,7 @@ const rootBrowserFiles = {
   [LIFT_DIR + "next-seed.test.mjs"]: "seeded Chromium acceptance",
   [LIFT_DIR + "z11-hidden-count-startup.browser.test.mjs"]: "standalone generated Chromium startup regression",
   [LIFT_DIR + "overlay-boundaries.browser.test.mjs"]: "withSeed and a direct Chromium launch; seeded overlay sweep",
+  [LIFT_DIR + "region-style-loading.browser.test.mjs"]: "withSeed and a direct Chromium launch; seeded CSS network and readiness checks",
   [LIFT_DIR + "z10-gate.test.mjs"]: "spawns visual-fidelity gate",
   [LIFT_DIR + "z11-gate.test.mjs"]: "spawns visual-fidelity gate",
   [LIFT_DIR + "z20-gate.test.mjs"]: "spawns visual-fidelity gate",
