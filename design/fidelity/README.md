@@ -105,7 +105,8 @@ matches the design. Use one entry per PR, not one per tweak.
    Do the same for every other region that shows the improved part.
 4. **Change the app.** For generated styles, point the recipe in
    `scripts/df-lift/regions/` at the new entry and regenerate. Don't edit
-   generated files, because the next run overwrites them.
+   generated files, because the next run overwrites them. Use the pinned
+   Chromium: a newer one adds properties that CI's drift check rejects.
 5. **Prove it both ways.** `fidelity:verify` and the region's gate pass at both
    sizes. Put the old look back in the app, and the same gate must fail.
 6. **Record it** in `docs/prototypes/issue-<n>/README.md`: before and after
