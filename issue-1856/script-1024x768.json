@@ -1,0 +1,227 @@
+{
+  "sha": "fbb17e13edb2ed3e34f524856fb34fff5af22700",
+  "prHead": null,
+  "renderer": "/next/",
+  "viewport": "1024x768",
+  "image": "script-1024x768.png",
+  "snapshot": {
+    "mode": "script",
+    "role": "Producer",
+    "frame": {
+      "x": 0,
+      "y": 0,
+      "width": 1024,
+      "height": 768
+    },
+    "nav": {
+      "x": 1,
+      "y": 1,
+      "width": 1022,
+      "height": 103
+    },
+    "top": {
+      "x": 11,
+      "y": 8.375,
+      "width": 1002,
+      "height": 42
+    },
+    "toolbar": {
+      "x": 11,
+      "y": 58,
+      "width": 1002,
+      "height": 38
+    },
+    "body": {
+      "x": 1,
+      "y": 134,
+      "width": 1022,
+      "height": 580.421875
+    },
+    "sortToolbar": null,
+    "footer": {
+      "x": 1,
+      "y": 714.421875,
+      "width": 1022,
+      "height": 52.578125
+    },
+    "scroller": {
+      "x": 1,
+      "y": 134,
+      "width": 717,
+      "height": 580.421875
+    },
+    "side": {
+      "x": 723,
+      "y": 134,
+      "width": 300,
+      "height": 580.421875
+    },
+    "unwired": [
+      "VERA home",
+      "Research",
+      "Authoring",
+      "Nothing to undo in this session",
+      "Show contributions, count unavailable. Shows the contributions bar.",
+      "Library, 4 quotes and 10 clips. Closes the library panel.",
+      "Build",
+      "Close the sidebar. Drafts are kept.",
+      "INPUT",
+      "Logged by",
+      "Label",
+      "Footage panel thumbnail size, percent",
+      "Est. 21:47 · excludes 1 untimed row. 3,117 spoken words · 150 wpm manual · 1:00 visual-only. Opens Project settings, Narration pace."
+    ],
+    "controls": {
+      "top": [
+        {
+          "name": "VERA home",
+          "rect": {
+            "x": 11,
+            "y": 14.375,
+            "width": 58.625,
+            "height": 30
+          }
+        },
+        {
+          "name": "Research",
+          "rect": {
+            "x": 280.765625,
+            "y": 15.375,
+            "width": 76.578125,
+            "height": 28
+          }
+        },
+        {
+          "name": "Authoring",
+          "rect": {
+            "x": 358.34375,
+            "y": 15.375,
+            "width": 80.234375,
+            "height": 28
+          }
+        },
+        {
+          "name": "Report a problem",
+          "rect": {
+            "x": 755.1875,
+            "y": 14.375,
+            "width": 26.375,
+            "height": 30
+          }
+        },
+        {
+          "name": "Project settings",
+          "rect": {
+            "x": 789.5625,
+            "y": 14.375,
+            "width": 30.5625,
+            "height": 30
+          }
+        },
+        {
+          "name": "View settings▾",
+          "rect": {
+            "x": 828.125,
+            "y": 14.375,
+            "width": 114.84375,
+            "height": 30
+          }
+        },
+        {
+          "name": "Local browser",
+          "rect": {
+            "x": 961.96875,
+            "y": 14.375,
+            "width": 51.03125,
+            "height": 30
+          }
+        }
+      ],
+      "toolbar": [
+        {
+          "name": "Nothing to undo in this session",
+          "rect": {
+            "x": 11,
+            "y": 65.5,
+            "width": 65.890625,
+            "height": 30
+          }
+        },
+        {
+          "name": "Show recent actions",
+          "rect": {
+            "x": 76.890625,
+            "y": 65.5,
+            "width": 22,
+            "height": 30
+          }
+        },
+        {
+          "name": "Sort rows",
+          "rect": {
+            "x": 104.890625,
+            "y": 65.5,
+            "width": 79.96875,
+            "height": 30
+          }
+        },
+        {
+          "name": "History",
+          "rect": {
+            "x": 205.859375,
+            "y": 65.5,
+            "width": 65.875,
+            "height": 30
+          }
+        },
+        {
+          "name": "Show contributions, count unavailable. Shows the contributions bar.",
+          "rect": {
+            "x": 275.734375,
+            "y": 65.5,
+            "width": 166.390625,
+            "height": 30
+          }
+        },
+        {
+          "name": "Library, 4 quotes and 10 clips. Closes the library panel.",
+          "rect": {
+            "x": 686.171875,
+            "y": 66.5,
+            "width": 80.671875,
+            "height": 28
+          }
+        },
+        {
+          "name": "Stash, 8 items. Opens Stash in the sidebar.",
+          "rect": {
+            "x": 767.84375,
+            "y": 66.5,
+            "width": 67.359375,
+            "height": 28
+          }
+        },
+        {
+          "name": "Comments, count unavailable. Opens the sidebar.",
+          "rect": {
+            "x": 836.203125,
+            "y": 66.5,
+            "width": 102.546875,
+            "height": 28
+          }
+        },
+        {
+          "name": "Build",
+          "rect": {
+            "x": 960.75,
+            "y": 65.5,
+            "width": 52.25,
+            "height": 30
+          }
+        }
+      ]
+    }
+  },
+  "geometry": "PASS",
+  "visualInspection": "OUTSTANDING"
+}

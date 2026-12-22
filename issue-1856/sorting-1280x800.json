@@ -1,0 +1,202 @@
+{
+  "sha": "fbb17e13edb2ed3e34f524856fb34fff5af22700",
+  "prHead": null,
+  "renderer": "/next/",
+  "viewport": "1280x800",
+  "image": "sorting-1280x800.png",
+  "snapshot": {
+    "mode": "sorting",
+    "role": "Producer",
+    "frame": {
+      "x": 0,
+      "y": -0.0625,
+      "width": 1280,
+      "height": 800
+    },
+    "nav": {
+      "x": 1,
+      "y": 30.9375,
+      "width": 1278,
+      "height": 103
+    },
+    "top": {
+      "x": 15,
+      "y": 39.3125,
+      "width": 1250,
+      "height": 42
+    },
+    "toolbar": {
+      "x": 15,
+      "y": 86.9375,
+      "width": 1250,
+      "height": 38
+    },
+    "body": {
+      "x": 1,
+      "y": 177.9375,
+      "width": 1278,
+      "height": 593
+    },
+    "sortToolbar": {
+      "x": 1,
+      "y": 133.9375,
+      "width": 1278,
+      "height": 44
+    },
+    "footer": {
+      "x": 1,
+      "y": 770.9375,
+      "width": 1278,
+      "height": 28
+    },
+    "scroller": {
+      "x": 1,
+      "y": 177.9375,
+      "width": 933,
+      "height": 593
+    },
+    "side": {
+      "x": 939,
+      "y": 177.9375,
+      "width": 340,
+      "height": 593
+    },
+    "unwired": [
+      "VERA home",
+      "Research",
+      "Authoring",
+      "Stash, 8 items. Closes Stash in the sidebar.",
+      "Move to…",
+      "Stash selected",
+      "↶ Undo",
+      "Discard all",
+      "Across the channel, the keeper checks the same…and both readings begin to agree again.On camera+1On camera",
+      "When the harbor bell sounded just after…still being considered.later“Its painted doors had swollen”No thumbnail+1No thumbnail",
+      "When the harbor bell sounded just after dawn,…still being considered.later“A brass tide clock hung”No thumbnail+1No thumbnail",
+      "Footage“The bell rings twice when the little ferry leaves, but…somebody gives me another answer.”",
+      "When the harbor bell sounded just after dawn, the old ferry…be late, but nobody has to wait alone.On camera",
+      "The recipe card was found beneath a stack of blank…line. The cupboard kept its own version.On camera+1No thumbnail",
+      "A folded letter sat inside the sleeve for months before anyone…left it there beside the list of errands.No thumbnail+1No thumbnail",
+      "An empty chair stood near the dark window, turned to face…and more like another place to look from.No thumbnail",
+      "The small red light appeared just as the fog pressed against…stayed in pencil, awaiting the next visitor.No thumbnail+1No thumbnail",
+      "Footage“We built the first version from a cereal box because…it, the shadows looked exactly right.”",
+      "From the entrance, the harbor looked like a simple curve…a different entrance into the same view.No thumbnail+1No thumbnail",
+      "I used to watch the water from this doorway and imagine…to look at what shares the edge with us.On camera",
+      "The slate sign was left blank on purpose, although several…cloth and set the chalk back in its basket.No thumbnailNo thumbnail",
+      "This coat belonged to a person who always checked the…the empty space beside it is left open.On camera+1On camera",
+      "The tray of stones began as a sorting exercise and became a…feel like a kind of play rather than a test.No thumbnail",
+      "At the workbench, a row of paint brushes dried with their…them, ready for another kind of picture.No thumbnail+1No thumbnail",
+      "These boots were never a matching pair, and that was useful…knows whose feet they would fit now.On camera",
+      "A folded piece of blue cloth was placed beside a paper pattern…taking up more space than it needs.No thumbnail+1No thumbnail",
+      "The amber lantern was never the brightest object in the room,…become a marker for a shared moment.No thumbnail",
+      "A chalk crescent appeared on the slate every evening, drawn by…keep returning in new combinations.No thumbnail+1No thumbnail",
+      "We built this frame to tell a story about waiting, not to…pretending that every light is a message.On camera",
+      "Paper lanterns were folded from ordinary sheets that had…looked empty afterward, but not unused.No thumbnail+1No thumbnail",
+      "The harbor light is green.On camera",
+      "Visual only · no narrationNo thumbnail",
+      "Rain gathers along the window.No thumbnail",
+      "Footage“Running out through the mouth, you can see it against the…starts to slide the other way.”",
+      "Footage“Running out through the mouth, you can see it against the…starts to slide the other way.”",
+      "Footage“Running out through the mouth, you can see it against the…starts to slide the other way.”",
+      "Close the sidebar. Drafts are kept."
+    ],
+    "controls": {
+      "top": [
+        {
+          "name": "VERA home",
+          "rect": {
+            "x": 15,
+            "y": 45.3125,
+            "width": 58.625,
+            "height": 30
+          }
+        },
+        {
+          "name": "Research",
+          "rect": {
+            "x": 296.765625,
+            "y": 46.3125,
+            "width": 76.578125,
+            "height": 28
+          }
+        },
+        {
+          "name": "Authoring",
+          "rect": {
+            "x": 374.34375,
+            "y": 46.3125,
+            "width": 80.234375,
+            "height": 28
+          }
+        },
+        {
+          "name": "Report a problem",
+          "rect": {
+            "x": 904.703125,
+            "y": 45.3125,
+            "width": 26.375,
+            "height": 30
+          }
+        },
+        {
+          "name": "Project settings",
+          "rect": {
+            "x": 943.078125,
+            "y": 45.3125,
+            "width": 30.5625,
+            "height": 30
+          }
+        },
+        {
+          "name": "View settings▾",
+          "rect": {
+            "x": 985.640625,
+            "y": 45.3125,
+            "width": 114.84375,
+            "height": 30
+          }
+        },
+        {
+          "name": "Local browser",
+          "rect": {
+            "x": 1123.484375,
+            "y": 45.3125,
+            "width": 141.515625,
+            "height": 30
+          }
+        }
+      ],
+      "toolbar": [
+        {
+          "name": "← Back to script",
+          "rect": {
+            "x": 15,
+            "y": 94.4375,
+            "width": 124.421875,
+            "height": 30
+          }
+        },
+        {
+          "name": "Stash, 8 items. Closes Stash in the sidebar.",
+          "rect": {
+            "x": 1093.09375,
+            "y": 95.4375,
+            "width": 67.359375,
+            "height": 28
+          }
+        },
+        {
+          "name": "Comments, count unavailable. Opens the sidebar.",
+          "rect": {
+            "x": 1161.453125,
+            "y": 95.4375,
+            "width": 102.546875,
+            "height": 28
+          }
+        }
+      ]
+    }
+  },
+  "geometry": "PASS",
+  "visualInspection": "OUTSTANDING"
+}
