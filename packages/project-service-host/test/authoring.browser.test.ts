@@ -7685,6 +7685,44 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("#786 keeps words typed after a refused edit or paste in the unsaved text until it is discarded", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Typing after a refusal");
+    const seeded = editableDocumentFixture(projectId, "start finish");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+    await editor.waitFor({ state: "visible" });
+    let requests = 0;
+    await page.route("**/authoring/command", async (route) => {
+      if (route.request().method() !== "POST") return await route.continue();
+      requests += 1;
+      await route.fulfill({ status: 200, contentType: "application/json",
+        body: JSON.stringify({ ok: false, diagnostics: [{ message: "Deliberate refusal" }] }) });
+    });
+    const refusals = [
+      { edit: () => page.keyboard.type("x"), kept: "start xfinish" },
+      { edit: () => dispatchPlainPaste(editor, "a\n\nb"), kept: "start a\n\nbfinish" },
+    ];
+    for (const [index, { edit, kept }] of refusals.entries()) {
+      await placeCaret(editor, "start ".length);
+      await edit();
+      // The refusal arrives before the next key, as it does on a busy machine.
+      await page.locator("#discard-edit").waitFor({ state: "visible" });
+      await expect.poll(() => page.locator("#discard-edit").isEnabled()).toBe(true);
+      expect(await editorText(editor)).toBe(kept);
+      await page.keyboard.type(" and more ");
+      expect(await editorText(editor)).toBe(kept.replace("finish", " and more finish"));
+      expect(requests).toBe(index + 1);
+      page.once("dialog", async (dialog) => await dialog.accept());
+      await page.locator("#discard-edit").click();
+      expect(await editorText(editor)).toBe("start finish");
+    }
+    expect((await narrationRowsFromApi(page, projectId)).map((row) => row.text)).toEqual(["start finish"]);
+    await page.close();
+  }, 90_000);
+
   it("uses Return for saved paragraph breaks and paragraph Backspace without creating rows", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();

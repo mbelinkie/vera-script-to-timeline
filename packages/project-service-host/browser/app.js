@@ -1127,6 +1127,7 @@ function renderEditor() {
       attaching: activeAttach?.rowId === cell.closest("[data-row-id]")?.dataset.rowId ? activeAttach : null,
       finishAttach, cancelAttach,
       watchLiveText: sortingTrial ? undefined : liveAuthoring?.watchRowText,
+      textRefused: () => editRefused,
       compositionChange(rowId, active) {
         if (active) { composingRows.add(rowId); clearPreparedPrompter("Save your script before exporting."); }
         else { composingRows.delete(rowId); scheduleRender(); }

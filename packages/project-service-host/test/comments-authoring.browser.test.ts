@@ -871,8 +871,9 @@ it("#786 review: opening a discussion never redraws refused Sorting text; it app
     await page.keyboard.press("End");
     await page.keyboard.type(" refused text");
     await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+    // Every word, however many of its letters arrived after the refusal.
     const refusedText = await editable.innerText();
-    expect(refusedText).toMatch(/^Row 1 words \S/u);
+    expect(refusedText).toBe("Row 1 words refused text");
     await openList(page);
     await panel(page).locator('[data-comment-thread="' + cardThread.id + '"]').click();
     await page.waitForTimeout(500);
@@ -904,8 +905,9 @@ it("#786 round 3: a collaborator rebase never redraws refused Sorting text; it a
     await page.keyboard.press("End");
     await page.keyboard.type(" refused text");
     await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+    // Every word, however many of its letters arrived after the refusal.
     const refusedText = await editable.innerText();
-    expect(refusedText).toMatch(/^Row 1 words \S/u);
+    expect(refusedText).toBe("Row 1 words refused text");
     await page.unroute("**/sorting-trial");
     const gone = rowOf(owner.page, ids[5]!);
     await gone.hover();
@@ -919,6 +921,79 @@ it("#786 round 3: a collaborator rebase never redraws refused Sorting text; it a
     page.once("dialog", dialog => void dialog.accept());
     await page.locator("#discard-edit").click();
     await expect.poll(() => rowOf(page, ids[5]!).count(), wait).toBe(0);
+  });
+}, 180_000);
+
+it("#786: everything typed, corrected or pasted after a refusal stays in the unsaved Sorting text", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    await page.locator("#open-sorting").click();
+    await rowOf(page, ids[0]!).getByRole("button", { name: /^Expand/u }).click();
+    const editable = rowOf(page, ids[0]!).locator("[data-narration-editor]");
+    await expect.poll(() => editable.count(), wait).toBe(1);
+    let sent = 0;
+    await page.route("**/sorting-trial", route => { sent++; return route.fulfill({ status: 409,
+      contentType: "application/json", body: JSON.stringify({ error: "stale" }) }); });
+    await editable.click();
+    await page.keyboard.press("End");
+    // Force the order a busy machine produces: the first key is refused before the next one.
+    await page.keyboard.type(" ");
+    await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+    await page.keyboard.type("refused texx");
+    expect(await editable.innerText()).toBe("Row 1 words refused texx");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("t");
+    await editable.evaluate(element => {
+      const data = new DataTransfer();
+      data.setData("text/plain", " pasted");
+      element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await page.keyboard.type(" end");
+    expect(await editable.innerText()).toBe("Row 1 words refused text pasted end");
+    // The draft is only kept for the writer: nothing after the refusal is sent.
+    expect(sent).toBe(1);
+    await page.unroute("**/sorting-trial");
+    page.once("dialog", dialog => void dialog.accept());
+    await page.locator("#discard-edit").click();
+    // Discard reopens the saved script, where typing saves again.
+    await expect.poll(() => page.locator("#sorting-view").isVisible(), wait).toBe(false);
+    const reopened = page.locator('#script-rows .script-row[data-row-id="' + ids[0]! + '"] [data-narration-editor]');
+    await expect.poll(() => reopened.count(), wait).toBe(1);
+    expect(await reopened.innerText()).toBe("Row 1 words");
+    await reopened.click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" again");
+    await expect.poll(async () => {
+      const block = (await h.documents.getDocument(projectId, h.actors.editor!)).document.activeDraft.blocks[0]!;
+      return block.type === "narration" ? block.text : null;
+    }, wait).toBe("Row 1 words again");
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
+it("#786: words typed after Tab stay in the unsaved Sorting text when the edit before Tab is refused", async () => {
+  await withReview(async (_h, { ids }, open) => {
+    const { page, errors } = await open("editor");
+    await page.locator("#open-sorting").click();
+    await rowOf(page, ids[0]!).getByRole("button", { name: /^Expand/u }).click();
+    const editable = rowOf(page, ids[0]!).locator("[data-narration-editor]");
+    await expect.poll(() => editable.count(), wait).toBe(1);
+    // Hold the refusal until the split and the words after it are queued.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/sorting-trial", async route => { await gate; await route.fulfill({ status: 409,
+      contentType: "application/json", body: JSON.stringify({ error: "stale" }) }); });
+    await editable.click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("!");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type(" next");
+    release();
+    await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+    await expect.poll(() => editable.innerText(), wait).toBe("Row 1 words! next");
+    await page.keyboard.type(" row");
+    expect(await editable.innerText()).toBe("Row 1 words! next row");
+    expect(errors).toEqual([]);
   });
 }, 180_000);
 

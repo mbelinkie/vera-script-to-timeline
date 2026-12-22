@@ -1229,7 +1229,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   const row = narrationRow(scriptDocument, root);
   if (!row) return () => undefined;
   const { compositionChange, requestRender, projection, visualCommand, reselect, cancelReselect, commitReselect, previewReselect,
-    attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, chooseGraphic, stashWords, watchLiveText, commentWords } =
+    attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, chooseGraphic, stashWords, watchLiveText, commentWords,
+    textRefused } =
     options && typeof options === "object" ? options : {};
   const document = root.ownerDocument;
   const editor = element(document, "p", "narration-text narration-editor");
@@ -1334,6 +1335,10 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   let savedSelection = null;
   let selectionGuard = false;
   let editingBlocked = false;
+  // A refused edit blocks every command, but its words live only in this
+  // editor. Typing continues in that unsaved draft instead of being swallowed.
+  let refusedDraft = false;
+  const textBlocked = () => editingBlocked && !refusedDraft;
   let pendingSplit = null;
   let mounted = true;
   const typingSession = newId();
@@ -1477,16 +1482,23 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       // serialization and the document-wide refusal/render policy.
       result = command(payload, label, { expectedRow: expectedRow(rowSnapshot), ...meta });
     } catch {
-      editingBlocked = true;
+      blockRefusedText();
       return Promise.resolve(false);
     }
     return Promise.resolve(result).then((accepted) => {
-      if (accepted === false && !meta.structural) editingBlocked = true;
+      if (accepted === false && !meta.structural) blockRefusedText();
       return accepted === true;
     }, () => {
-      if (!meta.structural) editingBlocked = true;
+      if (!meta.structural) blockRefusedText();
       return false;
     });
+  }
+
+  function blockRefusedText() {
+    editingBlocked = true;
+    // Only while the app holds this text for copy or discard: a redraw would
+    // silently drop a draft that the app does not know about.
+    if (textRefused?.()) refusedDraft = true;
   }
 
   function replaceText(startOffset, endOffset, insertedText, label = "Edit narration", {
@@ -1594,7 +1606,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   }
 
   function fallbackInput(event) {
-    if (composing || editingBlocked) return;
+    if (composing || textBlocked()) return;
     const nextText = editor.textContent ?? "";
     if (nextText === knownText) return;
     const oldText = knownText;
@@ -1619,7 +1631,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   }
 
   function paragraphBreak(range) {
-    if (!range || editingBlocked) return;
+    if (!range || textBlocked()) return;
     let { startOffset, endOffset } = range;
     if (startOffset === endOffset) {
       startOffset = endOffset = paragraphBreakOffset(localRow, startOffset);
@@ -1630,7 +1642,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   }
 
   function pastePlainText(text) {
-    if (editingBlocked || composing || !text) return;
+    if (textBlocked() || composing || !text) return;
     const range = targetRange({}, editor);
     if (!range) return;
     const blocks = pasteParagraphBlocks(text);
@@ -1688,6 +1700,11 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     editingBlocked = true;
     void pending.then((accepted) => {
       if (!accepted && pendingSplit === handoff) {
+        // An earlier edit was refused, so the inputs typed after Tab never ran.
+        if (textRefused?.()) {
+          showRefusedSplitDraft(handoff, { draft: handoff.original, offset: handoff.originalOffset });
+          return;
+        }
         pendingSplit = null;
         editingBlocked = false;
       }
@@ -1744,12 +1761,12 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     if (!mounted) return;
     let draft = edit.draft, caret = edit.offset;
     for (const later of handoff.inputs) {
-      if (later.kind === "split" || later.kind === "backspace" && caret === 0) break;
       const next = splitTextEdit(draft, caret, later);
       if (next) { draft = next.draft; caret = next.offset; }
     }
     pendingSplit = null;
     editingBlocked = true;
+    refusedDraft = true;
     localRow = draft;
     knownText = draft.text;
     renderEditor(editor, draft);
@@ -1869,12 +1886,12 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       else if (type === "insertParagraph" || type === "insertLineBreak") queueSplitInput({ kind: "paragraph" });
       return;
     }
-    if (editingBlocked) {
+    const type = event.inputType || "";
+    if (textBlocked() || refusedDraft && type.startsWith("history")) {
       event.preventDefault();
       return;
     }
     if (composing || event.isComposing) return;
-    const type = event.inputType || "";
     if (type !== "insertText") pendingEdgeSpace = null;
     if (type === "insertLineBreak" || type === "insertParagraph") {
       event.preventDefault();
@@ -1883,7 +1900,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     }
     if (type === "insertFromPaste" || type === "insertFromDrop") {
       event.preventDefault();
-      if (type === "insertFromPaste" && !editingBlocked) {
+      if (type === "insertFromPaste") {
         const plain = event.dataTransfer?.getData?.("text/plain");
         if (typeof plain === "string" && plain) pastePlainText(plain);
       }
@@ -1914,7 +1931,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   }
 
   function onCompositionStart() {
-    if (editingBlocked) return;
+    if (textBlocked()) return;
     typingBoundary += 1;
     composing = true;
     compositionText = knownText;
@@ -1925,7 +1942,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   function onCompositionEnd() {
     const wasComposing = composing;
     composing = false;
-    if (editingBlocked) {
+    if (textBlocked()) {
       if (wasComposing && typeof compositionChange === "function") compositionChange(row.id, false);
       return;
     }
