@@ -94,7 +94,7 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
     for (const entry of result.members) {
       const row = node("li", "");
       if (catalogManaged) {
-        row.append(node("code", entry.actorId), node("span", roleName(entry.role)));
+        row.append(entry.displayName ? node("span", entry.displayName) : node("code", entry.actorId), node("span", roleName(entry.role)));
         roster.append(row);
         continue;
       }

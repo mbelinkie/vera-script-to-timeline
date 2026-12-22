@@ -6,7 +6,8 @@ import { SharedAdmissionRefusal, type AdmissionLease } from "./shared-admission-
 export class HttpMaintenanceDrain {
   private accepting = true;
   private uncertainRelease = false;
-  constructor(private readonly admit?: (incoming: IncomingMessage) => Promise<AdmissionLease>) {}
+  /** `admit` returns nothing only for a request that cannot touch shared data. */
+  constructor(private readonly admit?: (incoming: IncomingMessage) => Promise<AdmissionLease | undefined>) {}
   async acquire(incoming: IncomingMessage): Promise<AdmissionLease | undefined> {
     if (!this.accepting) throw new SharedAdmissionRefusal();
     const lease = await this.admit?.(incoming);

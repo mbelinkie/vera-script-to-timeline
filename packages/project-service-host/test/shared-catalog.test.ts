@@ -62,6 +62,24 @@ it("requires explicit shared database and trusted identity configuration", async
     .resolves.toEqual({ issuer: "vera-catalog", subject: personId });
 });
 
+it("retries a person's first request when a parallel one inserts the same actor row, within a limit", async () => {
+  const personId = randomUUID();
+  const service = (conflicts: number) => {
+    let inserts = 0;
+    const auth = new ProjectAuthorizationService({ connect: async () => ({
+      query: async <R>(sql: string) => {
+        if (sql.startsWith("INSERT") && inserts++ < conflicts) throw Object.assign(new Error("conflict"), { code: "40001" });
+        return { rows: (sql.startsWith("SELECT") ? [{ id: personId }] : []) as R[] };
+      },
+    }) }, undefined, "shared-catalog");
+    return { resolve: () => auth.resolveActor({ issuer: "vera-catalog", subject: personId }), inserts: () => inserts };
+  };
+  await expect(service(1).resolve()).resolves.toEqual({ principalKind: "user", principalId: personId });
+  const busy = service(Infinity);
+  await expect(busy.resolve()).rejects.toThrow("serialization_conflict");
+  expect(busy.inserts()).toBe(3);
+});
+
 it("edits as a catalog-only member, refuses stale leases and legacy actors, preserves archives and checks current mentions", async () => {
   const db = new PGlite();
   await db.waitReady;
