@@ -314,7 +314,18 @@ def run():
     require(project and project.GetName() == project_name, "reopen")
     seconds = time.monotonic() - begin
     after = observe(resolve, project, stills / "after")
-    require(before == after, "Something changed after reopening; see result.json")
+    for name in CASES:
+        require(before[name]["tools"] == after[name]["tools"], f"{name}: tools changed")
+        for frame in SAMPLES:
+            # The decoder may round one level differently after a reopen.
+            old, new = (
+                Image.open(stills / when / f"{name}-{frame:03}.png").convert("RGB")
+                for when in ("before", "after")
+            )
+            change = max(
+                high for _, high in ImageChops.difference(old, new).getextrema()
+            )
+            require(change <= 1, f"{name} frame {frame}: changed by {change} levels")
     result = {
         "build": resolve.GetVersion(),
         "reopen_seconds": round(seconds, 2),
@@ -376,13 +387,22 @@ def observe(resolve, project, folder):
 
 
 def stable_still(project, timeline, timecode, picture):
+    """Two identical stills in a row, each with the playhead on the frame.
+
+    Resolve can move the playhead just after a timeline switch, so a moved
+    playhead is put back and the count starts again.
+    """
     previous = None
-    for _ in range(6):
+    for _ in range(12):
         time.sleep(0.5)
-        require(
-            timeline.GetCurrentTimecode() == timecode, f"playhead not at {timecode}"
-        )
+        if timeline.GetCurrentTimecode() != timecode:
+            require(timeline.SetCurrentTimecode(timecode), timecode)
+            previous = None
+            continue
         require(project.ExportCurrentFrameAsStill(str(picture)), "still refused")
+        if timeline.GetCurrentTimecode() != timecode:
+            previous = None
+            continue
         current = picture.read_bytes()
         if current == previous:
             return
