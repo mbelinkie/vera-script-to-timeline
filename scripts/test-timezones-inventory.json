@@ -129,6 +129,7 @@
       "test/wall-countdown-v2.test.ts",
       "test/wall-of-text-commands-v2.test.ts",
       "test/wall-of-text-v2.test.ts",
+      "test/youtube-page-composite.test.ts",
       "test/youtube-presentation-evaluator.test.ts",
       "test/youtube-presentation-placement.test.ts"
     ],
@@ -310,6 +311,7 @@
       "test/tall-viewport.browser.test.ts",
       "test/worker-browser.test.ts",
       "test/worker-lifecycle.test.ts",
+      "test/youtube-page-prep.test.ts",
       "test/youtube-watch.browser.test.ts",
       "test/youtube-watch.live.test.ts",
       "test/youtube-watch.test.ts"
