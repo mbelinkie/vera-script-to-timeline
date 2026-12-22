@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 
 import { runResearchMediaWorker } from "../src/research-media-authoring.js";
 
-it("terminates the spawned Research worker on abort without changing ordinary calls", async () => {
+it.each(["resolve", "library_segment"])("terminates the spawned %s worker on abort without changing ordinary calls", async action => {
   const directory = await mkdtemp(join(tmpdir(), "vera-worker-abort-"));
   const marker = join(directory, "started");
   const worker = join(directory, "worker");
@@ -27,7 +27,7 @@ process.stdin.on("end", () => {
 });
 `, { mode: 0o700 });
     const config = { projectId: "fixture", mediaRoot: directory, cwd: directory, python: worker };
-    const result = runResearchMediaWorker(config, { wait: true }, undefined, controller.signal);
+    const result = runResearchMediaWorker(config, { action, wait: true }, undefined, controller.signal);
     const rejected = expect(result).rejects.toMatchObject({ name: "AbortError" });
     try {
       await vi.waitFor(async () => {
@@ -42,7 +42,7 @@ process.stdin.on("end", () => {
       }, { timeout: 2000 });
       pid = undefined;
       expect((await runResearchMediaWorker(config, { wait: false })).toString()).toBe("ok");
-      await expect(runResearchMediaWorker(config, { wait: true }, undefined, controller.signal))
+      await expect(runResearchMediaWorker(config, { action, wait: true }, undefined, controller.signal))
         .rejects.toMatchObject({ name: "AbortError" });
     } finally {
       controller.abort();

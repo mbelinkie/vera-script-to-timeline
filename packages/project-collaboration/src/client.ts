@@ -81,6 +81,8 @@ export class CollaborationClient {
   private shared: ReturnType<CollaborationClient["createDocument"]>;
   private readonly drafts: RetainedRestoreDraft[] = [];
   private pendingDraft: RetainedRestoreDraft | undefined;
+  private pendingDraftMissedRestore = false;
+  private keptOfflineDraft = false;
   private savingDraft = false;
   private destroyed = false;
   /** Generation of the document we have applied, even if a newer greeting arrived. */
@@ -107,6 +109,12 @@ export class CollaborationClient {
   /** Undo and redo cover only this person's own changes in this session. */
   get undoManager(): Y.UndoManager { return this.shared.undoManager; }
   get retainedRestoreDrafts(): readonly RetainedRestoreDraft[] { return this.drafts; }
+  /**
+   * This client has just kept a draft because a checkpoint was restored while it
+   * was offline. Drafts loaded from an earlier session do not count, nor does a
+   * Restore that landed while connected. Stays true for the client's lifetime.
+   */
+  get hasKeptOfflineRestoreDraft(): boolean { return this.keptOfflineDraft; }
   get hasPendingRestoreDraft(): boolean { return this.pendingDraft !== undefined; }
   /** The client has a shared document available for changes, including ordinary offline edits. */
   get isDocumentReady(): boolean { return this.loaded && !this.pendingDraft; }
@@ -256,6 +264,8 @@ export class CollaborationClient {
       ...(this.draftBasis && { basis: this.draftBasis }) };
     this.drafts.push(draft);
     this.pendingDraft = draft;
+    // Before this connection's first document update, the Restore was missed while away.
+    this.pendingDraftMissedRestore = !this.handshaken;
     void this.saveRestoreDraft();
   }
 
@@ -274,6 +284,7 @@ export class CollaborationClient {
     }
     if (this.destroyed) return;
     this.pendingDraft = undefined;
+    if (this.pendingDraftMissedRestore) this.keptOfflineDraft = true;
     this.failure = undefined;
     this.resend = false;
     this.loaded = false;

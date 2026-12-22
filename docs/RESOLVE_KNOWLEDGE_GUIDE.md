@@ -1634,6 +1634,21 @@ Not tested: a real grade inside the compound (a script cannot make one),
 29.97 fps, music beds, and 21.2, where the normal build's own check refuses
 these inputs' stills and slates before the presenter step is reached.
 
+### RK-53 — `describe_timeline` is a quick look, not delivery proof
+
+**Measured on 2026-12-21 through the 21.2.1 MCP server, on generated
+timelines ([#1426](https://github.com/mbelinkie/vera-script-to-timeline/issues/1426)).**
+It returns clip IDs, tracks, frame ranges, markers, fades, transitions and
+titles in one call. It omits audio level, zoom, scaling and media identity.
+It does not mark offline clips, and it reads audio at frame 200.25 as 200.
+Keep VERA's reader for delivery checks.
+
+With the app at **21.2.0 build 6**, three more fields were wrong. Tracks of a
+timeline that is not open read as disabled, as they do in the scripting API.
+Looking up such a timeline by ID failed, though its name worked. Uncut audio
+ended one frame short. All three were right with **21.2.1 build 7**. Calling
+it from `run_script` with `mcp_tool()` failed on both versions.
+
 ## #318 action crosswalk
 
 The [original S03/S05 matrix](investigations/issue-318-capability-audit.md)
