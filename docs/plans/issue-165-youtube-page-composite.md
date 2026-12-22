@@ -67,6 +67,7 @@ byte for byte as before.
 - `script-document-v2`: `YouTubePresentationV2.player`.
 - `compiler-dependencies-v2`: `youtubePages`.
 - `timeline-manifest-v2`: `TimelineEventV2.youtubePageComposite`.
+- `build-report-v2`: codes `YOUTUBE_PAGE_UNAVAILABLE` (blocking) and `YOUTUBE_PLAYER_REVIEW_REQUIRED` (warning).
 
 An enabled presentation used to compile silently as plain Footage. It now compiles as a composite or is blocked
 with a reason. **This needs the high-risk independent review.**
@@ -90,6 +91,34 @@ The fallback is a rendered movie, which loses editability.
 
 The compiled record holds rectangles, not Resolve controls, so either can consume it. #1509 also saw the inset
 start a frame early after reopening, so the Mac check must test a nonzero In.
+
+## Real Resolve check
+
+Not run yet. `docs/investigations/issue-165/probe.py` uses only synthetic media and a new throwaway project. Use one
+Resolve driver at a time, with Resolve Studio 21.2.1 open and Local scripting on.
+
+1. `uv run --frozen python docs/investigations/issue-165/probe.py prepare` makes the page, three clips with sound, the
+   compositions and independently drawn reference pictures in `~/.local/share/vera/issue-165/resolve-check`. This step
+   doesn't use Resolve.
+2. Set `RESOLVE_SCRIPT_API`, `RESOLVE_SCRIPT_LIB` and `PYTHONPATH` for Resolve scripting. Set `VERA_165_PROJECT` to an
+   unused name such as `VERA-165-throwaway-1222a`. Run the same script with `run`.
+3. It passes when it prints `PASS`. For each case (16:9 from the top; 4:3 with side fill, cropped, In at 47; End framing),
+   at frames 0, 1, 59 and 119, the still shows the right source frame and is within a mean of 4 levels of the reference.
+   Clip and sound keep the same In and length. Everything matches again after save, close and reopen.
+4. Look at the `after` pictures. The clip should be whole and centered, with black only beside the 4:3 clip and no red.
+   Red means the player isn't covered. Play a few seconds and listen for the tone.
+5. Delete the throwaway project. Keep `result.json` with the ticket.
+
+If a case is a frame off, the source clock needs a different rule for that In. If the clip is the wrong size, Fusion
+isn't giving the clip at its own size. Either would change only the renderer, not the compiled record.
+
+## Not in this slice
+
+- Packaging the page bytes and applying the composition in the real Resolve delivery. Until then, a package containing a
+  page composite is refused with a reason.
+- The host ports that select and read a production watch-page capture. Capture profile 4 is still qualification only.
+- Calling `prepareYouTubePageComposites` from the production Build.
+- The Resolve check above, and Producer acceptance.
 
 ## What later tickets can rely on
 

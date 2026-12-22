@@ -3060,6 +3060,32 @@ def test_root_child_overlay_same_track_overlap_is_refused() -> None:
         )
 
 
+@pytest.mark.parametrize("where", ["event", "script"])
+def test_clip_inside_a_youtube_page_is_never_packaged_as_plain_footage(
+    where: str,
+) -> None:
+    fixture = Path(__file__).parent / "data/authoring_v2/issue_173/compiler"
+    stem = fixture / "flat"
+    inputs = json.loads(Path(f"{stem}.input.golden.json").read_text())
+    manifest = json.loads(Path(f"{stem}.manifest.golden.json").read_text())
+    _close_test_mapping_hashes(inputs["dependencies"], manifest)
+    _validate_manifest_semantics(inputs["document"], inputs["dependencies"], manifest)
+    if where == "event":
+        event = next(
+            item for item in manifest["events"] if item["kind"] == "primary_visual"
+        )
+        event["youtubePageComposite"] = {"version": 1}
+    else:
+        row = inputs["document"]["activeDraft"]["blocks"][0]
+        payload = row["primaryVisualSequence"]["slots"][0]["payload"]
+        payload["youtubePresentation"] = {"enabled": True}
+
+    with pytest.raises(V2PackageError, match="plays inside a YouTube page"):
+        _validate_manifest_semantics(
+            inputs["document"], inputs["dependencies"], manifest
+        )
+
+
 def test_build_rejects_stale_preparation_inputs(tmp_path: Path) -> None:
     case = make_package_case(tmp_path)
     receipt_path = next(iter(case.preparation_paths.values()))

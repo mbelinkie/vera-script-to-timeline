@@ -1301,6 +1301,15 @@ def _validate_manifest_semantics(
         if event_kind in {"primary_visual", "overlay_visual"}:
             provenance = cast(JsonObject, event.get("provenance"))
             payload = authored_visuals.get(cast(str, provenance.get("payloadId")))
+            # Never deliver the bare clip where the writer asked for its page.
+            presentation = (payload or {}).get("youtubePresentation")
+            if "youtubePageComposite" in event or (
+                isinstance(presentation, dict) and presentation.get("enabled") is True
+            ):
+                raise _error(
+                    f"visual event {event_id} plays inside a YouTube page, "
+                    "which this Resolve package cannot include yet"
+                )
             authored_source = (payload or {}).get("source", {})
             selected_page = (
                 authored_source
