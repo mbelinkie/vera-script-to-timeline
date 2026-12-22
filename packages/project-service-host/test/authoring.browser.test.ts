@@ -105,7 +105,9 @@ declare global {
 // server-side loader that does not exist in Chromium.
 async function exposeVisualTestApi(page: Page): Promise<void> {
   await page.route("**/app.js", async (route) => {
-    const response = await route.fetch();
+    // A fresh connection each time: a kept-alive one can be closed by the host's 3 s idle limit
+    // just as it is reused, which failed this fetch with ECONNRESET and hung the page load.
+    const response = await route.fetch({ headers: { ...route.request().headers(), connection: "close" } });
     await route.fulfill({ response, body: `${await response.text()}\nwindow.__veraVisualTest = { queueCommand, queueVisualCommand, queueResearchClipInsert, queueResearchStillInsert, researchCatalogGet, researchStillCatalogGet, researchTrimBasis, queueResearchTrim, openScript, projectedPrimaryRow, renderEditor, invalidateProjection };` });
   });
 }
