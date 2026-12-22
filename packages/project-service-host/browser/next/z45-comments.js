@@ -1,4 +1,5 @@
-import { instantiate as header } from "./z45-comments-header.generated.js";
+import * as header from "./z45-comments-header.generated.js";
+import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { instantiate as list } from "./z45-comments-list.generated.js";
 
 // r36's list (S03 Integrated Authoring r36, `cmVList`). The lift captured the
@@ -37,10 +38,7 @@ function item(document, viewport, thread) {
 /** `expanded` holds the keys of the collapsible groups the reader has opened;
  * `openable` the threads whose discussion Z58 opens. */
 export function renderComments(document, viewport, view, expanded = new Set(), openable = new Set()) {
-  const title = header(document, viewport, {
-    "0.0.0.0:text": "Comments", "0.1:data-cmt-side-close": "1",
-    "0.1:aria-label": "Close the sidebar. Drafts are kept.", "0.1.0:text": "✕",
-  });
+  const title = renderSidePanelHeader(document, viewport, header, "Comments");
   const content = list(document, viewport, {"0:data-cmt-list": "1"}, {shallow: true});
   if (!view) {
     const status = note(document, "Comments unavailable in this session.", "data-z45-note");

@@ -32,6 +32,7 @@ import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type S
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import {
+  ProjectDocumentService,
   applyProjectCommentsMigration,
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
@@ -47,6 +48,8 @@ import type { QaConfig } from "../src/qa-config.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { startQaServer, type QaHostInfrastructure } from "../src/serve.js";
+import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
+import { seedClipBreakerFixtures } from "./clip-breaker-fidelity-fixture.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
 /* The host speaks PostgreSQL through this pool port; serialize PGlite's single session. */
@@ -145,13 +148,15 @@ async function main(): Promise<void> {
   const issuer = "urn:vera:stt:development-qa";
   const people = (process.env.VERA_FIDELITY_PEOPLE ?? "").split(",").map((key) => key.trim()).filter(Boolean)
     .map((key) => ({ key, subject: `fidelity-person-${key}`, token: randomBytes(32).toString("hex") }));
+  const viewerFile = process.env.VERA_FIDELITY_VIEWER_FILE;
+  const viewer = viewerFile ? { subject: "fidelity-gate-viewer", token: randomBytes(32).toString("hex") } : undefined;
   await writeFile(identityFile, JSON.stringify({ version: 1, credentials: [{
     tokenSha256: createHash("sha256").update(authoringToken).digest("hex"),
     issuer,
     subject: "fidelity-gate-owner",
   }, ...people.map((person) => ({
     tokenSha256: createHash("sha256").update(person.token).digest("hex"), issuer, subject: person.subject,
-  }))] }), { mode: 0o600 });
+  })), ...(viewer ? [{ tokenSha256: createHash("sha256").update(viewer.token).digest("hex"), issuer, subject: viewer.subject }] : [])] }), { mode: 0o600 });
   await chmod(identityFile, 0o600);
   const config: QaConfig = {
     deploymentMode: "development-qa",
@@ -181,13 +186,37 @@ async function main(): Promise<void> {
     return applied;
   } : migratePGlite;
   const researchMedia = researchMediaFromEnvironment(process.env);
-  const host = await startQaServer(config, { createPool: () => pool, migrate, ...(researchCatalog ? { researchCatalog } : {}),
-    ...(researchMedia ? { researchMedia } : {}) });
+  // The YouTube seed runs a separate host, not the shared Harbor Lights project.
+  const presentationSeed = process.env.VERA_FIDELITY_YOUTUBE_PRESENTATION === "1"
+    ? await createPresentationSeed(directory) : undefined;
+  // Only the canonical synthetic seed project gets its verified fixture identities.
+  const historyProject = process.env.VERA_FIDELITY_HISTORY_PROJECT;
+  if (presentationSeed && (researchMedia || researchCatalog || people.length || viewer || fixtureClock || historyProject)) {
+    throw new Error("YouTube presentation seed requires an isolated host");
+  }
+  const historyNames = new Map<string, string>();
+  const historyAuthorNames: NonNullable<QaHostInfrastructure["historyAuthorNames"]> = (projectId, actorIds) =>
+    new Map(projectId === historyProject ? actorIds.flatMap(id => {
+      const name = historyNames.get(id);
+      return name ? [[id, name] as const] : [];
+    }) : []);
+  const host = await startQaServer(config, { createPool: () => pool, migrate, historyAuthorNames, ...(researchCatalog ? { researchCatalog } : {}),
+    ...(researchMedia ? { researchMedia } : {}), ...presentationSeed?.infrastructure });
   if (!host.authoringLaunchCode) throw new Error("the host did not issue an authoring launch code");
   const auth = new ProjectAuthorizationService(pool);
+  const clipBreakerFixtures = process.env.VERA_FIDELITY_CLIP_BREAKER === "1"
+    ? await seedClipBreakerFixtures(new ProjectDocumentService(pool, auth),
+      await auth.resolveActor({ issuer, subject: "fidelity-gate-owner" })) : undefined;
+  const fixtureNames: Record<string, string> = historyProject ?
+    JSON.parse(process.env.VERA_FIDELITY_HISTORY_NAMES ?? "{}") as Record<string, string> : {};
+  if (historyProject && fixtureNames.owner) {
+    const owner = await auth.resolveActor({ issuer, subject: "fidelity-gate-owner" });
+    historyNames.set(owner.principalId, fixtureNames.owner);
+  }
   const peopleOut: Record<string, { bearer: string; actorId: string }> = {};
   for (const person of people) {
     const actor = await auth.resolveActor({ issuer, subject: person.subject });
+    if (fixtureNames[person.key]) historyNames.set(actor.principalId, fixtureNames[person.key]!);
     peopleOut[person.key] = { bearer: `Bearer ${person.token}`, actorId: actor.principalId };
   }
   if (people.length) {
@@ -197,24 +226,26 @@ async function main(): Promise<void> {
     await chmod(peopleFile, 0o600);
   }
 
-  // Use the same saved data and owner, with a separate browser gateway. Only
+  // Use the same saved data with independent browser gateways. Only
   // the original host migrates and closes the shared database.
   const accountFile = process.env.VERA_FIDELITY_ACCOUNT_FILE;
-  let accountHost: Awaited<ReturnType<typeof startQaServer>> | undefined;
-  if (accountFile) {
+  const accountHosts: Awaited<ReturnType<typeof startQaServer>>[] = [];
+  async function accountGateway(file: string, subject: string, token: string, actorId?: string) {
     const port = await unusedLoopbackPort();
     const cookie = randomBytes(32).toString("hex");
-    const authorization = `Bearer ${authoringToken}`;
+    const authorization = `Bearer ${token}`;
     const session = { authorization, sessionId: cookie, csrfToken: randomBytes(32).toString("hex") };
     let active = true;
-    accountHost = await startQaServer({ ...config, port }, {
+    const accountHost = await startQaServer({ ...config, port }, {
       createPool: () => ({ ...pool, close: async () => {} }),
-      migrate: () => Promise.resolve([]),
+      migrate: () => Promise.resolve([]), historyAuthorNames,
       ...(researchMedia ? { researchMedia } : {}),
       accountMode: {
+        // Each screenshot gateway is its own server. Keep its snapshot GET-only.
+        scriptPresence: false,
         identity: { authenticate: request => {
           if (request.headers.get("authorization") !== authorization) return Promise.reject(new Error("unverified"));
-          return Promise.resolve({ issuer, subject: "fidelity-gate-owner" });
+          return Promise.resolve({ issuer, subject });
         } },
         sessions: {
           session: request => Promise.resolve(active && request.headers.get("cookie") === "qa_account=" + cookie ? session : null),
@@ -223,15 +254,21 @@ async function main(): Promise<void> {
         },
       },
     });
-    await writeFile(accountFile, JSON.stringify({ origin: `http://127.0.0.1:${port}`, cookie }),
+    accountHosts.push(accountHost);
+    await writeFile(file, JSON.stringify({ origin: `http://127.0.0.1:${port}`, cookie, ...(actorId ? { actorId } : {}) }),
       { mode: 0o600, flag: "wx" });
+  }
+  if (accountFile) await accountGateway(accountFile, "fidelity-gate-owner", authoringToken);
+  if (viewerFile && viewer) {
+    const actor = await auth.resolveActor({ issuer, subject: viewer.subject });
+    await accountGateway(viewerFile, viewer.subject, viewer.token, actor.principalId);
   }
 
   let stopping = false;
   const stop = async (): Promise<void> => {
     if (stopping) return;
     stopping = true;
-    await accountHost?.stop();
+    for (const accountHost of accountHosts) await accountHost.stop();
     await host.stop();
     await rm(directory, { recursive: true, force: true });
     process.exit(0);
@@ -261,6 +298,8 @@ async function main(): Promise<void> {
   process.stdout.write(`FIDELITY_APP_READY ${JSON.stringify({
     origin: `http://127.0.0.1:${config.port}`,
     launchCode: host.authoringLaunchCode,
+    ...(clipBreakerFixtures ? { clipBreakerFixtures } : {}),
+    ...(presentationSeed ? { presentationDocument: presentationSeed.document } : {}),
   })}\n`);
 }
 

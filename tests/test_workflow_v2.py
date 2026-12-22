@@ -4,19 +4,30 @@ import hashlib
 import json
 import uuid
 from collections.abc import Callable
+from contextlib import nullcontext
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from issue177_package_fixture import make_package_case
+from test_prep_media_research import _generated_audio_cut, _snapshot
 from test_v2_package import _music_package_case
-from vera_timeline_agent import build_timeline_once, workflow_v2
+from vera_timeline_agent import (
+    build_timeline_cli,
+    build_timeline_once,
+    prep_media_inputs,
+    workflow_v2,
+)
 from vera_timeline_agent.build_jobs import NeedsAction
+from vera_timeline_agent.media_preparation import MediaTools, _prepare_media
+from vera_timeline_agent.prep_media import prepare_project
+from vera_timeline_agent.research_cut_binding import bind_research_cut
 from vera_timeline_agent.studio_spike import (
     StudioSpikeError,
     _still_source_frame_duration,
@@ -28,7 +39,11 @@ from vera_timeline_agent.transition_delivery_v2 import (
     apply_guarded_transition,
     verify_edge_wipe_otio,
 )
-from vera_timeline_agent.v2_package import _build_otio, verify_v2_package
+from vera_timeline_agent.v2_package import (
+    _build_otio,
+    _compiler_hash,
+    verify_v2_package,
+)
 from vera_timeline_agent.workflow_package import SOURCE_PINS, sha256
 from vera_timeline_agent.workflow_v2_cli import attest_package_v2
 
@@ -1447,6 +1462,10 @@ def _native_music_fixture() -> tuple[Any, Any, dict[str, Any]]:
     }
     adapter.timeline.items_by_track = {("audio", 5): [item]}
     adapter.expected_fades = {}
+    # The music readback is rate-aware; these fixtures default to exact 24 fps.
+    rate = {"numerator": 24, "denominator": 1}
+    adapter._v2_timeline["frameRate"] = rate
+    view["timeline"]["frameRate"] = rate
     return adapter, item, view
 
 
@@ -1665,6 +1684,279 @@ def test_music_exclusive_end_requires_matching_source_times_and_speed() -> None:
     assert "event-source-end" in adapter.verify(view)
     with pytest.raises(workflow_v2.WorkflowV2Error, match="source trim"):
         adapter._configure_native_music(event)
+
+
+_MUSIC_RATES = [(24000, 1001), (24, 1), (25, 1), (30, 1)]
+
+
+_MUSIC_SOURCE_START = 5
+_MUSIC_SOURCE_FRAMES = 10
+
+
+def _music_at_rate(
+    rate: tuple[int, int],
+    *,
+    end_exclusive: bool,
+    start_seconds: Fraction | None = None,
+    end_seconds: Fraction | None = None,
+    speed: float = 100.0,
+) -> tuple[Any, Any, dict[str, Any]]:
+    """A source-bound A5 cue signed [5,15) whose reopened readback is controlled."""
+    adapter, item, view = _native_music_fixture()
+    event = view["events"][0]
+    frame_rate = {"numerator": rate[0], "denominator": rate[1]}
+    adapter._v2_timeline["frameRate"] = frame_rate
+    view["timeline"]["frameRate"] = frame_rate
+    event["sourceRange"] = {
+        "startFrame": _MUSIC_SOURCE_START,
+        "durationFrames": _MUSIC_SOURCE_FRAMES,
+    }
+    stop = _MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES
+    item.source_start = _MUSIC_SOURCE_START
+    item.source_end = stop if end_exclusive else stop - 1
+    first = Fraction(_MUSIC_SOURCE_START * rate[1], rate[0])
+    last = Fraction(stop * rate[1], rate[0])
+    wrong_start, wrong_end = start_seconds or first, end_seconds or last
+    # Exact rational seconds, never a float quotient of the rate.
+    item.GetSourceStartTime = lambda: float(wrong_start)
+    item.GetSourceEndTime = lambda: float(wrong_end)
+    item.GetSpeed = lambda: {"Percentage": speed}
+    return adapter, item, view
+
+
+def _verify_music(adapter: Any, item: Any, view: dict[str, Any]) -> tuple[str, ...]:
+    event = view["events"][0]
+    adapter.expected_source_ranges[event["id"]] = (
+        _MUSIC_SOURCE_START,
+        _MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES - 1,
+    )
+    adapter.expected_stamps[event["id"]] = "bound-event-stamp"
+    item.AddMarker(0, "Cyan", "VERA v2 event", event["id"], 1, "bound-event-stamp")
+    return tuple(adapter.verify(view))
+
+
+@pytest.mark.parametrize("end_exclusive", [True, False])
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+def test_music_source_range_is_exact_rational_at_each_measured_rate(
+    rate: tuple[int, int], end_exclusive: bool
+) -> None:
+    adapter, item, view = _music_at_rate(rate, end_exclusive=end_exclusive)
+    adapter._configure_native_music(view["events"][0])
+    assert _verify_music(adapter, item, view) == ()
+
+
+@pytest.mark.parametrize("end_exclusive", [True, False])
+@pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
+def test_music_non_24_source_clock_must_match_for_both_end_conventions(
+    rate: tuple[int, int], end_exclusive: bool
+) -> None:
+    stop = _MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES
+    wrong_clock: dict[str, dict[str, Any]] = {
+        # The 24 fps quotient for the same frames: right frames, wrong clock.
+        "wrong-end": {"end_seconds": Fraction(stop, 24)},
+        "wrong-start": {"start_seconds": Fraction(_MUSIC_SOURCE_START, 24)},
+        "wrong-speed": {"speed": 50.0},
+    }
+    expected = {
+        "wrong-end": "event-source-end",
+        "wrong-start": "event-source-start",
+        "wrong-speed": "event-source-end",
+    }
+    for name, drift in wrong_clock.items():
+        adapter, item, view = _music_at_rate(rate, end_exclusive=end_exclusive, **drift)
+        with pytest.raises(workflow_v2.WorkflowV2Error, match="source trim"):
+            adapter._configure_native_music(view["events"][0])
+        assert item.properties == {}
+        assert expected[name] in _verify_music(adapter, item, view)
+
+
+@pytest.mark.parametrize("end_exclusive", [True, False])
+def test_music_at_25_fps_refuses_inclusive_frames_with_a_24_fps_clock(
+    end_exclusive: bool,
+) -> None:
+    # The review reproduction: a 25 fps cue signed [24,120) read back as frames
+    # 24..119 with 24 fps times 1.0..5.0 must not verify.
+    adapter, item, view = _native_music_fixture()
+    event = view["events"][0]
+    rate = {"numerator": 25, "denominator": 1}
+    adapter._v2_timeline["frameRate"] = rate
+    view["timeline"]["frameRate"] = rate
+    event["sourceRange"] = {"startFrame": 24, "durationFrames": 96}
+    event["recordRange"] = {"startFrame": 0, "durationFrames": 96}
+    item.duration = 96
+    item.source_start = 24
+    item.source_end = 120 if end_exclusive else 119
+    item.GetSourceStartTime = lambda: 1.0
+    item.GetSourceEndTime = lambda: 5.0
+    item.GetSpeed = lambda: {"Percentage": 100.0}
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="source trim"):
+        adapter._configure_native_music(event)
+    adapter.expected_source_ranges[event["id"]] = (24, 119)
+    adapter.expected_stamps[event["id"]] = "bound-event-stamp"
+    item.AddMarker(0, "Cyan", "VERA v2 event", event["id"], 1, "bound-event-stamp")
+    assert {"event-source-start", "event-source-end"} & set(adapter.verify(view))
+
+
+def test_music_24_fps_keeps_its_inclusive_end_without_source_times() -> None:
+    # #574/#576 behaviour is unchanged: the default fixture has no time getters.
+    adapter, _, view = _native_music_fixture()
+    adapter._configure_native_music(view["events"][0])
+
+
+@pytest.mark.parametrize("rate", [(30000, 1001), (50, 1), (60, 1), (48, 1)])
+def test_music_exclusive_end_is_refused_at_unmeasured_rates(
+    rate: tuple[int, int],
+) -> None:
+    _, item, _ = _native_music_fixture()
+    item.GetSourceStartTime = lambda: 0.0
+    item.GetSourceEndTime = lambda: float(Fraction(10 * rate[1], rate[0]))
+    item.GetSpeed = lambda: {"Percentage": 100.0}
+    assert not workflow_v2._music_exclusive_end_matches(item, rate, 0, 10, 10)
+
+
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+@pytest.mark.parametrize("has_video", [False, True])
+@pytest.mark.parametrize("prepared", [False, True])
+def test_music_rate_admission_requires_the_measured_picture_profile(
+    rate: tuple[int, int], has_video: bool, prepared: bool
+) -> None:
+    kinds = ["video"] if has_video else ["still"]
+    view = {
+        "sources": [
+            {"id": "picture", "kind": kinds[0]},
+            {"id": "bed", "kind": "audio"},
+        ],
+        "events": [
+            {"kind": "primary_visual", "sourceId": "picture"},
+            {"kind": "music", "sourceId": "bed"},
+        ],
+    }
+    prepared_sources = frozenset({"picture"}) if prepared else frozenset()
+    admitted = workflow_v2._native_music_rate_qualified(rate, view, prepared_sources)
+    # 24 fps keeps its #574/#576 profile (moving picture or prepared stills);
+    # the other rates admit only prepared stills beside the music.
+    assert admitted is (rate == (24, 1) or (prepared and not has_video))
+
+
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+@pytest.mark.parametrize("kind", ["still_credit", "quote_box", "lower_third"])
+def test_music_rate_admission_refuses_an_unmeasured_graphic(
+    rate: tuple[int, int], kind: str
+) -> None:
+    view = {
+        "sources": [
+            {"id": "picture", "kind": "still"},
+            {"id": "graphic", "kind": "still"},
+            {"id": "bed", "kind": "audio"},
+        ],
+        "events": [
+            {"kind": "still_frame", "sourceId": "picture"},
+            {"kind": kind, "sourceId": "graphic"},
+            {"kind": "music", "sourceId": "bed"},
+        ],
+    }
+    admitted = workflow_v2._native_music_rate_qualified(
+        rate, view, frozenset({"picture"})
+    )
+    assert admitted is (rate == (24, 1))
+
+
+@pytest.mark.parametrize("rate", [(30000, 1001), (50, 1), (60, 1)])
+def test_music_rate_admission_refuses_every_other_rate(rate: tuple[int, int]) -> None:
+    view = {
+        "sources": [{"id": "picture", "kind": "still"}],
+        "events": [{"kind": "music", "sourceId": "picture"}],
+    }
+    assert not workflow_v2._native_music_rate_qualified(
+        rate, view, frozenset({"picture"})
+    )
+
+
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+@pytest.mark.parametrize("build", [("21.2.0", "6"), ("21.1.1", "10"), ("21.2.0", "7")])
+def test_music_beyond_24_fps_requires_the_measured_studio_build(
+    rate: tuple[int, int], build: tuple[str, str]
+) -> None:
+    assert workflow_v2._native_music_build_qualified(rate, build) is (
+        rate == (24, 1) or build == ("21.2.0", "6")
+    )
+
+
+@pytest.mark.parametrize(
+    ("version", "build", "verified"), [("21.2.0", "6", True), ("21.1.1", "10", False)]
+)
+def test_music_at_25_fps_build_reaches_resolve_only_on_the_measured_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    build: str,
+    verified: bool,
+) -> None:
+    # The default package fixture is a 25 fps timeline. Stand in only for the
+    # picture-profile checks that the unit tests above cover separately.
+    case, _, _ = _music_package_case(tmp_path)
+    case.build()
+    attestation = attest_package_v2(case.project_root, tmp_path / "music-att.json")
+    digest = sha256(attestation)
+    original = workflow_v2.load_verified_package_v2
+
+    def prepared(path: Path, expected: str) -> Any:
+        return replace(
+            original(path, expected), prepared_motion_sources=frozenset({"x"})
+        )
+
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", prepared)
+    monkeypatch.setattr(workflow_v2, "_native_music_rate_qualified", lambda *_: True)
+    monkeypatch.setattr(
+        workflow_v2, "_native_otio_has_unqualified_plain_stills", lambda _view: False
+    )
+
+    class MusicAdapter(_FakeAdapter):
+        def connected_facts(self) -> Any:
+            self._call("connected_facts")
+            return _Connected(version=version, build=build)
+
+    adapter = MusicAdapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=lambda _resolve: adapter,
+    )
+    assert (result["status"] == "verified") is verified
+    assert ("import_verified_otio" in adapter.calls) is verified
+    if not verified:
+        # The guard is prewrite: the rejected build reaches no other adapter call.
+        assert adapter.calls == ["connected_facts"]
+        with pytest.raises(NeedsAction, match=r"needs measured Studio 21\.2 build 6"):
+            build_timeline_once._require_workflow_status(result, "verified")
+
+
+def test_music_at_25_fps_without_a_measured_picture_tells_the_user_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        workflow_v2, "_native_otio_has_unqualified_plain_stills", lambda _view: False
+    )
+    case, _, _ = _music_package_case(tmp_path)
+    case.build()
+    attestation = attest_package_v2(case.project_root, tmp_path / "music-att.json")
+    adapter = _FakeAdapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        sha256(attestation),
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=lambda _resolve: adapter,
+    )
+    assert adapter.calls == []
+    with pytest.raises(NeedsAction, match="requires a measured Studio profile"):
+        build_timeline_once._require_workflow_status(result, "verified")
 
 
 @pytest.mark.parametrize(
@@ -1953,6 +2245,99 @@ def test_23976_verify_checks_reopened_timeline_rate(reopened_rate: str) -> None:
 
     expected = () if reopened_rate == "23.976" else ("timeline-frame-rate",)
     assert adapter.verify(view) == expected
+
+
+@pytest.mark.parametrize(
+    ("rate", "reopened_rate", "ok"),
+    [
+        ((25, 1), "25", True),
+        ((25, 1), "24", False),
+        ((25, 1), "30", False),
+        ((30, 1), "30", True),
+        ((30, 1), "24", False),
+        ((30, 1), "25", False),
+    ],
+)
+def test_integer_music_rates_verify_reopened_timeline_rate(
+    rate: tuple[int, int], reopened_rate: str, ok: bool
+) -> None:
+    adapter, _item, view = _native_audio_fixture(-18)
+    adapter.place_event(view["events"][0])
+    adapter.expected_settings = {"timelineFrameRate": str(rate[0])}
+    adapter.project.GetSetting = lambda _key: str(rate[0])
+    adapter.timeline.GetSetting = lambda _key: reopened_rate
+    expected = () if ok else ("timeline-frame-rate",)
+    assert adapter.verify(view) == expected
+
+
+@pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
+def test_music_source_time_one_pcm_sample_off_is_refused(rate: tuple[int, int]) -> None:
+    sample = Fraction(1, 48_000)
+    first = Fraction(_MUSIC_SOURCE_START * rate[1], rate[0])
+    last = Fraction((_MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES) * rate[1], rate[0])
+    for start, end, expected in (
+        (first - sample, None, "event-source-start"),
+        (None, last + sample, "event-source-end"),
+    ):
+        adapter, item, view = _music_at_rate(
+            rate, end_exclusive=True, start_seconds=start, end_seconds=end
+        )
+        assert expected in _verify_music(adapter, item, view)
+
+
+@pytest.mark.parametrize(
+    ("shift", "stretch"), [(0.25, 0.0), (0.0, 0.25), (0.0, -0.001), (0.25, -0.25)]
+)
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+def test_music_record_range_between_frames_is_refused(
+    rate: tuple[int, int], shift: float, stretch: float
+) -> None:
+    # Resolve rounds these to whole frames unless asked for subframes (#658).
+    adapter, item, view = _music_at_rate(rate, end_exclusive=True)
+    start, duration = item.start, item.duration
+    item.GetStart = lambda subframe=False: start + shift if subframe else start
+    item.GetDuration = lambda subframe=False: (
+        duration + stretch if subframe else duration
+    )
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="between frames"):
+        adapter._configure_native_music(view["events"][0])
+    assert item.properties == {} and item.fades == {}
+    assert _verify_music(adapter, item, view) == ("event-record-range",)
+
+
+@pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
+def test_music_source_start_frame_must_be_an_int_not_bool(
+    rate: tuple[int, int],
+) -> None:
+    adapter, item, view = _music_at_rate(rate, end_exclusive=True)
+    view["events"][0]["sourceRange"]["startFrame"] = 0
+    item.source_start = False
+    item.GetSourceStartTime = lambda: 0.0
+    stop = _MUSIC_SOURCE_FRAMES
+    item.GetSourceEndTime = lambda: float(Fraction(stop * rate[1], rate[0]))
+    item.source_end = stop
+    adapter.expected_source_ranges[view["events"][0]["id"]] = (0, stop - 1)
+    adapter.expected_stamps[view["events"][0]["id"]] = "bound-event-stamp"
+    item.AddMarker(
+        0, "Cyan", "VERA v2 event", view["events"][0]["id"], 1, "bound-event-stamp"
+    )
+    assert "event-source-start" in adapter.verify(view)
+
+
+def test_native_prepare_default_bed_is_five_seconds_only_23976_is_longer() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "issue586_native_prepare",
+        Path(__file__).resolve().parents[1] / "scripts/issue586_native_prepare.py",
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module._music_samples(Fraction(24, 1)) == 48_000 * 5
+    assert module._music_samples(Fraction(25, 1)) == 48_000 * 5
+    assert module._music_samples(Fraction(30, 1)) == 48_000 * 5
+    assert module._music_samples(Fraction(24000, 1001)) == 48_000 * 6
 
 
 def test_23976_native_rate_is_opt_in_and_defaults_to_refusal(
@@ -4091,6 +4476,292 @@ def _tree_digest(root: Path) -> dict[str, str]:
     }
 
 
+class _GeneratedClipTools(MediaTools):
+    def fingerprint(self) -> dict[str, Any]:
+        return {"fixture": "generated Cross Dissolve clip"}
+
+
+@pytest.fixture
+def cross_dissolve_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    fixture = (
+        Path(__file__).parent
+        / "data/authoring_v2/issue_173/compiler/named-section-markers.input.golden.json"
+    )
+    frozen = json.loads(fixture.read_bytes())
+    document, dependencies = frozen["document"], frozen["dependencies"]
+    opening, first, second, section, third = document["activeDraft"]["blocks"]
+    assert opening["type"] == section["type"] == "section"
+    fourth = deepcopy(third)
+    fourth.update(id="00000000-0000-4000-8000-000000000999", orderKey="a3")
+    fourth["payload"]["payloadId"] = "00000000-0000-4000-8000-000000001999"
+    section["orderKey"] = "a2z"
+    # Each dissolve reserves handles on a separate pair of picture occurrences.
+    document["activeDraft"]["blocks"] = [first, second, third, section, fourth]
+
+    snapshot = _snapshot()
+    snapshot["video"].update(
+        canonicalUrl="https://youtu.be/dQw4w9WgXcQ", title="Synthetic picture"
+    )
+    snapshot["loggedSelection"].update(
+        firstSegmentId=snapshot["clipId"],
+        lastSegmentId=snapshot["clipId"],
+        transcriptStartMs=12000,
+        transcriptEndMs=15000,
+        timingPrecision="cue",
+        text="Synthetic picture",
+    )
+    snapshot["englishText"] = "Synthetic picture"
+    cut = _generated_audio_cut(tmp_path / "synthetic-cut", snapshot)
+    tools = _GeneratedClipTools()
+    for row in (first, second, third, fourth):
+        row["researchClip"] = snapshot
+        row["visualOnlyTiming"] = {
+            "kind": "visual_only",
+            "selectedSourceRange": {"startFrame": 12, "durationFrames": 48},
+        }
+        bind_research_cut(row, cut, tools)
+    document["rowTransitions"] = [
+        {
+            "id": f"00000000-0000-4000-8000-{index:012d}",
+            "fromRowId": outgoing["id"],
+            "toRowId": incoming["id"],
+            "state": "active",
+            "effect": "Cross Dissolve",
+            "settings": {"durationFrames": 24, "alignment": "center"},
+        }
+        for index, (outgoing, incoming) in enumerate(((first, second), (third, fourth)))
+    ]
+    del document["liveContentHash"]
+    document["liveContentHash"] = dependencies["document"]["contentHash"] = (
+        _compiler_hash(document)
+    )
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps(document))
+    (tmp_path / "compiler-dependencies.json").write_text(json.dumps(dependencies))
+    # Generated media exercises preparation and receipt reuse across FFmpeg builds.
+    monkeypatch.setattr(
+        prep_media_inputs,
+        "prepare_media",
+        partial(_prepare_media, qualification_run=True),
+    )
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    return prepare_project(
+        script,
+        tmp_path,
+        tmp_path,
+        acquire=lambda _: cut,
+        narration=lambda *_: None,
+        tools=tools,
+    )
+
+
+class _CrossDissolveAdapter(_FakeAdapter):
+    """In-memory Resolve inventory for the real transition placement and readback."""
+
+    _v2_manifest_sources: dict[str, dict[str, Any]]
+    _v2_preparation_bindings: dict[str, dict[str, Any]]
+    _v2_tracks: tuple[dict[str, Any], ...]
+    _v2_transition_plans: tuple[dict[str, Any], ...]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.clips: list[dict[str, Any]] = []
+        self.markers: list[dict[str, Any]] = []
+        self.items: list[Any] = []
+        self.reopened_clips: list[dict[str, Any]] = []
+        self.reopened_markers: list[dict[str, Any]] = []
+        self.native = cast(
+            Any,
+            workflow_v2.PublicResolveAdapter.__new__(workflow_v2.PublicResolveAdapter),
+        )
+        self.native.assert_current_target = self.assert_current_target
+        self.native.expected_events = {}
+        self.native.expected_stamps = {}
+        self.native.media_id_by_source = {}
+        self.native._v2_transition_uids = {}
+        self.native.timeline = SimpleNamespace(
+            GetItemListInTrack=lambda kind, index: (
+                self.items if (kind, index) == ("video", 1) else []
+            )
+        )
+
+    def connected_facts(self) -> Any:
+        self._call("connected_facts")
+        return _Connected(version="21.2.0", build="6")
+
+    def place_event(self, event: dict[str, Any]) -> None:
+        super().place_event(event)
+        self.clips.append(deepcopy(event))
+        start = event["recordRange"]["startFrame"]
+        duration = event["recordRange"]["durationFrames"]
+        end = start + duration
+        source = event["sourceRange"]
+        event_id, media_id = event["id"], event["sourceId"]
+        requirement = self._v2_manifest_sources[media_id]["preparationRequirementKey"]
+        binding = self._v2_preparation_bindings[requirement]
+        source_frames = binding["verification"]["decodedFrameCount"]
+
+        def add_transition(request: dict[str, Any]) -> bool:
+            assert request["position"] == "end" and request["alignment"] == "center"
+            frames = request["duration"]
+            uid = f"dissolve-after-{start}"
+            self.items.append(
+                SimpleNamespace(
+                    GetType=lambda: "transition",
+                    GetName=lambda: request["type"],
+                    GetFusionCompCount=lambda: 0,
+                    GetStart=lambda: end - frames // 2,
+                    GetEnd=lambda: end + frames // 2,
+                    GetDuration=lambda: frames,
+                    GetUniqueId=lambda: uid,
+                )
+            )
+            return True
+
+        self.native.expected_events[event_id] = event
+        self.native.expected_stamps[event_id] = event_id
+        self.native.media_id_by_source[media_id] = media_id
+        self.items.append(
+            SimpleNamespace(
+                GetType=lambda: "video",
+                GetStart=lambda _record=False: start,
+                GetEnd=lambda _record=False: end,
+                GetDuration=lambda _record=False: duration,
+                GetLeftOffset=lambda: source["startFrame"],
+                GetRightOffset=lambda: (
+                    source_frames - source["startFrame"] - source["durationFrames"]
+                ),
+                GetMarkerCustomData=lambda _frame: event_id,
+                GetMediaPoolItem=lambda: SimpleNamespace(GetMediaId=lambda: media_id),
+                AddTransition=add_transition,
+            )
+        )
+
+    def add_v2_marker(self, marker: dict[str, Any]) -> None:
+        super().add_v2_marker(marker)
+        self.markers.append(deepcopy(marker))
+
+    def apply_v2_transition(self, plan: dict[str, Any]) -> None:
+        self._call("apply_v2_transition")
+        self.native._v2_tracks = self._v2_tracks
+        self.native.apply_v2_transition(plan)
+
+    def save_close_reopen(self, name: str) -> None:
+        super().save_close_reopen(name)
+        self.items = deepcopy(self.items)
+        self.reopened_clips = deepcopy(self.clips)
+        self.reopened_markers = deepcopy(self.markers)
+        self.clips.clear()
+        self.markers.clear()
+
+    def verify(self, view: dict[str, Any]) -> tuple[str, ...]:
+        self._call("verify")
+        self.verified_view = {**view, "events": self.reopened_clips}
+        self.native._v2_transition_plans = self._v2_transition_plans
+        discrepancies: list[str] = []
+        self.native._verify_v2_transitions(discrepancies)
+        return tuple(discrepancies)
+
+
+@pytest.mark.slow
+def test_issue999_cli_delivers_signed_cross_dissolves(
+    cross_dissolve_inputs: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output = tmp_path / "compiled"
+    original_script = tmp_path / "script.json"
+    saved_script = original_script.read_bytes()
+    resolve = object()
+    adapter = _CrossDissolveAdapter()
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", lambda: resolve)
+    monkeypatch.setattr(build_timeline_once, "exclusive_resolve_build", nullcontext)
+    monkeypatch.setattr(workflow_v2, "PublicResolveAdapter", lambda _: adapter)
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    exit_code = build_timeline_cli.main(
+        [
+            "--script",
+            str(cross_dissolve_inputs / "script.json"),
+            "--inputs",
+            str(cross_dissolve_inputs),
+            "--output",
+            str(output),
+            "--package-cache",
+            str(tmp_path / "cache"),
+        ]
+    )
+    assert exit_code == 0, capsys.readouterr().err
+    assert adapter.calls.count("connected_facts") == 2
+    assert [
+        call
+        for call in adapter.calls
+        if call in {"add_marker", "apply_v2_transition", "save_close_reopen", "verify"}
+    ] == [
+        "add_marker",
+        "apply_v2_transition",
+        "apply_v2_transition",
+        "save_close_reopen",
+        "verify",
+    ]
+
+    attestation = output / "v2-attestation.json"
+    digest = sha256(attestation)
+    signed = workflow_v2.load_verified_package_v2(attestation, digest)
+    manifest = signed.manifest
+    assert manifest["timeline"]["frameRate"] == {"numerator": 24, "denominator": 1}
+    assert manifest["timeline"]["durationFrames"] == 192
+    assert [
+        (
+            plan["disposition"],
+            plan["boundaryFrame"],
+            plan["startFrame"],
+            plan["endFrame"],
+        )
+        for plan in manifest["transitions"]
+    ] == [("apply", 48, 36, 60), ("apply", 144, 132, 156)]
+    assert [
+        (item.GetUniqueId(), item.GetStart(), item.GetEnd())
+        for item in adapter.items
+        if item.GetType() == "transition"
+    ] == [("dissolve-after-0", 36, 60), ("dissolve-after-96", 132, 156)]
+    assert [
+        (clip["recordRange"], clip["sourceRange"]) for clip in adapter.reopened_clips
+    ] == [
+        (
+            {"startFrame": start, "durationFrames": 48},
+            {"startFrame": 12, "durationFrames": 48},
+        )
+        for start in (0, 48, 96, 144)
+    ]
+    assert [
+        (marker["frame"], marker["name"]) for marker in adapter.reopened_markers
+    ] == [(144, "Closing")]
+    assert (output / "row-timeline-map.json").is_file()
+
+    saved_build = _tree_digest(output)
+    saved_inputs = _tree_digest(cross_dissolve_inputs)
+    unqualified = _Issue769Adapter("21.2.0", "6", ())
+    for action in ("preflight", "build"):
+        unqualified.calls.clear()
+        refused = workflow_v2.run_workflow_delivery_v2(
+            resolve,
+            attestation,
+            digest,
+            action=action,
+            authorize_new_nonproduction=action == "build",
+            external_scripting="Local",
+            adapter_factory=lambda _: unqualified,
+        )
+        assert refused["status"] == "stopped_safely"
+        assert "qualified CLI route" in refused["refusal"]
+        assert refused["partialTargetRetained"] is False
+        assert unqualified.calls == ["connected_facts"]
+        assert _tree_digest(output) == saved_build
+        assert _tree_digest(cross_dissolve_inputs) == saved_inputs
+        assert original_script.read_bytes() == saved_script
+
+
 def _issue769_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -5212,3 +5883,16 @@ def test_issue1034_export_checks_exact_effect_angle_and_span(
     else:
         with pytest.raises(TransitionRefusal, match=expected_error):
             verify_edge_wipe_otio(document, [plan], 1)
+
+
+def test_fractional_narration_head_trim_requires_matching_source_start() -> None:
+    proof = _fractional_narration_proof(duration_frames=172)
+    event, _, _, _, observations = proof
+    event["sourceRange"]["startFrame"] = 12
+    event["v2Event"]["sourceRange"] = {"startFrame": 12, "endFrame": 184}
+    observations["actual_start"] = 12
+    observations["actual_end"] = 182
+    observations["source_times"]["GetSourceStartTime"] = 12 * 1001 / 24000
+    assert _fractional_source_range_matches(proof)
+    observations["actual_start"] = 0
+    assert not _fractional_source_range_matches(proof)

@@ -1,11 +1,14 @@
+import { CountdownStore } from "./countdown-store.js";
+import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
+import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
 import { execFile, execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import type { Server } from "node:http";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { ProjectAuthorizationService } from "@vera/project-authorization";
+import { ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
@@ -15,9 +18,11 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
 import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
-  type FootageReplacementSave, type ProjectQuoteTemplates, type ResearchAuthorizedReadPort, SubtitleCopyService } from "@vera/project-documents";
+  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, SubtitleCopyService,
+  PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
@@ -27,7 +32,7 @@ import { parseQaConfig, type QaConfig } from "./qa-config.js";
 import { applyQaMigrations } from "./migrate.js";
 import { createQaPgPool, type QaPgPool } from "./pg-pool.js";
 import { createAuthoringHandler, DEFAULT_AUTHORING_PORT,
-  type AuthoringResearchCatalog } from "./authoring.js";
+  type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 
 export class QaStartupRefusal extends Error {
@@ -66,11 +71,24 @@ export interface QaHostInfrastructure {
   researchCatalog?: AuthoringResearchCatalog;
   /** Independent per-principal Research read boundary, not the host catalog bearer. */
   researchChoiceReadPort?: ResearchAuthorizedReadPort;
+  /** Each person's own Research credential; used only when no port is supplied. */
+  researchReaders?: ResearchReaders;
+  /** Exact capture and per-principal Research verification; absent fails closed. */
+  pageAuthoringPort?: PageAuthoringPort;
+  pageAuthoring?: PageAuthoringInfrastructure;
   researchMedia?: ResearchMediaConfig;
+  /** Optional trusted capture/template selection port; no client-supplied pins. */
+  youtubePresentationSelection?: NonNullable<YouTubePresentationHostPort["selectedPins"]>;
+  /** Optional authorized reader of an immutable pinned capture. No acquisition here. */
+  youtubePresentationCapture?: NonNullable<YouTubePresentationHostPort["readCapture"]>;
   /** Without a token, Report a problem answers that it is not set up. */
   problemReports?: ProblemReportConfig;
   /** Trusted, already-validated quote registry; absent means legacy EV24 only. */
   quoteTemplates?: ProjectQuoteTemplates;
+  /** Explicit trusted fixture override; ordinary hosts use the identity/member directory. */
+  historyAuthorNames?: HistoryAuthorNames;
+  /** Explicit private project asset root, outside both checkout trees. */
+  countdownRoot?: string;
 }
 
 /**
@@ -95,15 +113,18 @@ export function createProjectApiWiring(
     // document dependency and must not force a revision on every keystroke.
     const accessProbe = request.method === "GET" &&
       /^\/v1\/projects\/[^/]+\/access$/u.test(new URL(request.url).pathname);
-    if (!accessProbe && collaboration.hasPending(projectId)) {
+    // Restore must never materialize pending edits before its guard can refuse.
+    const restore = request.method === "POST" && /\/checkpoints\/[^/]+\/restore$/u.test(pathname);
+    if (!accessProbe && !restore && collaboration.hasPending(projectId)) {
       const scoped = request.method !== "GET" &&
-        /\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(new URL(request.url).pathname);
+        /\/document(?:\/extras-operations)?$/u.test(pathname);
       const body = scoped ? await request.clone().json().catch(() => null) as { liveHead?: unknown } | null : null;
       if (!body?.liveHead) await collaboration.flush(projectId).catch(() => undefined);
     }
+    const localRestore = restore && !(await request.clone().json().catch(() => null) as { liveHead?: unknown } | null)?.liveHead;
     const response = await route(request);
     // A save or membership change made here reaches the people editing live.
-    if (request.method !== "GET" && response.ok && collaboration.isActive(projectId)) {
+    if (request.method !== "GET" && !localRestore && response.ok && collaboration.isActive(projectId)) {
       await live.revalidate(projectId).catch(() => undefined);
       await collaboration.flush(projectId).catch(() => undefined);
     }
@@ -148,14 +169,19 @@ export async function startQaServer(
     return closing;
   };
   try {
-    const qaIdentity = await loadQaIdentity(config.identityFile, protectedCheckoutRoots());
+    const checkoutRoots = protectedCheckoutRoots();
+    const qaIdentity = await loadQaIdentity(config.identityFile, checkoutRoots);
     const accountIdentity = infrastructure.accountMode?.identity;
     // Account cookies are consumed only by the browser gateway and its ticketed upgrade.
     // Raw API and WebSocket identity adapters receive bearer credentials only.
-    const identity = accountIdentity ? { authenticate: async (request: Request) =>
+    const identity: SuiteIdentityPort = accountIdentity ? { authenticate: async (request: Request) =>
       await accountIdentity.authenticate(new Request(request.url, { headers: {
         authorization: request.headers.get("authorization") ?? "",
-      } })) } : qaIdentity;
+      } })),
+      ...(accountIdentity.displayNameFor && {
+        displayNameFor: (issuer: string, subject: string) => accountIdentity.displayNameFor!(issuer, subject),
+      }),
+    } : qaIdentity;
     const host = `127.0.0.1:${config.port}`;
     const origin = `http://${host}`;
     const authorization = config.authoringToken === undefined ? undefined :
@@ -169,8 +195,21 @@ export async function startQaServer(
     });
     await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     if (idleFailed) throw new QaStartupRefusal();
-    const auth = new ProjectAuthorizationService(pool);
-    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, liveCommentAnchorResolver);
+    const auth = new ProjectAuthorizationService(pool, identity);
+    // Keep the default beside the verified private identity, not in the
+    // checkout or a temporary directory. Distinct databases use distinct roots.
+    let countdownRoot = infrastructure.countdownRoot;
+    if (countdownRoot === undefined) {
+      if (!/^vera_stt_qa_[a-z0-9_]+$/u.test(config.databaseName)) throw new QaStartupRefusal();
+      countdownRoot = resolve(dirname(realpathSync(config.identityFile)), "countdowns-" + config.databaseName);
+      try { mkdirSync(countdownRoot, { mode: 0o700 }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    const countdownStore = new CountdownStore(countdownRoot, checkoutRoots);
+    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore, infrastructure.historyAuthorNames, undefined, liveCommentAnchorResolver);
+    const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
@@ -186,16 +225,23 @@ export async function startQaServer(
     });
     const live = hub = new CollaborationHub(collaboration);
     await collaboration.recover();
-    const researchChoices = infrastructure.researchChoiceReadPort
-      ? new ResearchChoiceReadService(documents, infrastructure.researchChoiceReadPort) : undefined;
+    const researchChoicePort = infrastructure.researchChoiceReadPort ??
+      (infrastructure.researchReaders && createResearchReaderPort(infrastructure.researchReaders, pool));
+    const researchChoices = researchChoicePort
+      ? new ResearchChoiceReadService(documents, researchChoicePort) : undefined;
+    const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(researchChoices && { researchChoices }),
+      ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
-      savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
+      savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
+      noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
-    const route = (request: Request): Promise<Response> => {
+    const route = async (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
+      const countdownResponse = await countdown(request);
+      if (countdownResponse) return countdownResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
       if (path === "/v1/agent-pairing/consume" ||
           /^\/v1\/agent\/projects\/[^/]+\/(jobs|heartbeat)$/u.test(path) ||
@@ -222,16 +268,28 @@ export async function startQaServer(
       if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
       return saved;
     };
+    const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) => {
+      const principal = await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity);
+      const status = await collaboration.flush(projectId);
+      const saved = await documents.saveYouTubePresentation(projectId, principal, input,
+        status ? (db) => collaboration.assertSavedHead(db, { projectId, revision: input.expectedRevision,
+          digest: input.expectedDigest, liveSequence: status.liveSequence }) : undefined);
+      if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
+      return saved;
+    };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead);
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation,
+          ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
+          ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}) });
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
     );
     server = await listenQaHttp(config.bindHost, config.port,
       async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),
       createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
-        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }));
+        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }),
+      accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody);
     if (idleFailed) throw new QaStartupRefusal();
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
@@ -265,6 +323,7 @@ export async function serveQaFromEnvironment(
   authoring = false,
 ): Promise<QaRunningServer> {
   const problemReports = problemReportsFromEnvironment(env);
+  const countdownRoot = env.VERA_STT_COUNTDOWN_ROOT;
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
@@ -273,7 +332,15 @@ export async function serveQaFromEnvironment(
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     });
     if (dirty.trim() !== "") throw new QaStartupRefusal();
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports });
+    // Without this file Compare, Keep and Update stay unavailable. A shared
+    // bearer such as VERA_RESEARCH_BEARER is never used for them instead.
+    const readersFile = env.VERA_RESEARCH_READERS_FILE;
+    const researchReaders: ResearchReaders | undefined = readersFile === undefined ? undefined : {
+      readers: await loadResearchReaders(readersFile, protectedCheckoutRoots()),
+      ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }),
+    };
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports,
+      ...(countdownRoot !== undefined ? { countdownRoot } : {}), ...(researchReaders ? { researchReaders } : {}) });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
     const config = parseQaConfig({
@@ -299,7 +366,7 @@ export async function serveQaFromEnvironment(
             await retainResearchQuotePicture(retained.picture, retained.bytes);
             return retained.picture;
           },
-          quoteThumbnail: (projectId, quote) => client.readQuotePicture(projectId, quote, true),
+          quoteThumbnail: (projectId, quote, signal) => client.readQuotePicture(projectId, quote, true, signal),
           retainedQuotePicture: readRetainedResearchQuotePicture,
         };
       } catch {
@@ -324,8 +391,10 @@ export async function serveQaFromEnvironment(
     }
     return await startQaServer({ ...config, authoringToken }, {
       problemReports,
+      ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),
+      ...(researchReaders ? { researchReaders } : {}),
       ...(researchMedia ? { researchMedia } : {}),
     });
   } catch {

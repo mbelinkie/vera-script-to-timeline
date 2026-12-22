@@ -102,3 +102,41 @@ test("plan: an unreadable quote catalog never yields a quote count", () => {
   assert.equal(planLibrary(filters({ kind: "quotes" }), footage, null).count, "Quotes unavailable");
   assert.equal(planLibrary(filters(), footage, null).quotesListOn, false);
 });
+
+
+test("unreadable quotes never fabricate results, even with filtered or empty footage", () => {
+  for (const use of USES) {
+    for (const sort of ["new", "old", "title"]) {
+      for (const query of ["", "fog", "no matching data"]) {
+        for (const cards of [footage, []]) {
+          const patch = { use, sort, query };
+          const all = planLibrary(filters(patch), cards, null);
+          const onlyFootage = planLibrary(filters({ ...patch, kind: "footage" }), cards, null);
+          const onlyQuotes = planLibrary(filters({ ...patch, kind: "quotes" }), cards, null);
+          assert.deepEqual(all, onlyFootage);
+          assert.equal(all.count, countLine(filters({ ...patch, kind: "footage" }), cards, []));
+          assert.equal(onlyQuotes.count, "Quotes unavailable");
+          for (const plan of [all, onlyFootage, onlyQuotes]) {
+            assert.equal(plan.quotesListOn, false);
+            assert.equal(plan.quotesShown.size, 0);
+          }
+          assert.equal(onlyQuotes.footageShown.size, 0);
+          // An authorized, known-empty catalog is different from unreadable.
+          assert.match(planLibrary(filters(patch), cards, []).count, /^0 quotes · /);
+          assert.match(planLibrary(filters({ ...patch, kind: "quotes" }), cards, []).count, /^0 quotes\. /);
+        }
+      }
+    }
+  }
+});
+
+test("search and sort retain the oldest unique footage in a 502-card catalog", () => {
+  const oldest = clip("oldest", "Archive source", "Unique oldest testimony", "2025-01-01", 0);
+  const cards = [...Array.from({length: 501}, (_, i) => clip("new-" + i, "Recent source", "New transcript", "2026-01-01", 0)), oldest];
+  const plan = planLibrary(filters({ query: "ARCHIVE testimony", kind: "footage" }), cards, quotes);
+  assert.deepEqual([...plan.footageShown], ["oldest"]);
+  assert.equal(plan.footageOrder.length, 502);
+  assert.equal(plan.footageOrder.at(-1), "oldest");
+  assert.match(plan.count, /^1 of 502 clips/u);
+  assert.equal(planLibrary(filters({ sort: "old" }), cards, quotes).footageOrder[0], "oldest");
+});

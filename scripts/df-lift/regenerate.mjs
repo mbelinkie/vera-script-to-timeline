@@ -4,6 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { parseShard, shardKeys } from "./shard.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
@@ -98,7 +99,9 @@ export function familyOutputs(spec) {
 // Validate complete inventory before starting subprocesses.
 // skip: regions left out of this run (the CI drift check, see ci-skip.json);
 // their outputs still count for ownership and the inventory.
-export function planCommands(manifests, actual, { region, check = false, skip = [] } = {}) {
+// shard: { index, total } runs only that shard's regions (whole regions, never split);
+// the full inventory and ownership check still runs in every shard.
+export function planCommands(manifests, actual, { region, check = false, skip = [], shard = null } = {}) {
   const run = key => (region === undefined || region === key) && !skip.includes(key);
   if (!Array.isArray(manifests) || !manifests.length) throw Error("No lift manifests");
   const regions = new Set(), owners = new Map(), mandatory = new Set(), plan = [];
@@ -141,7 +144,9 @@ export function planCommands(manifests, actual, { region, check = false, skip = 
     throw Error("Generated inventory mismatch; missing command for: " +
       unowned.join(", ") + "; command names missing file: " + stale.join(", "));
   }
-  return plan;
+  if (!shard) return plan;
+  const mine = new Set(shardKeys([...new Set(plan.map(item => item.region))], shard));
+  return plan.filter(item => mine.has(item.region));
 }
 
 export async function readManifests(dir) {
@@ -192,20 +197,24 @@ export function executePlan(plan, run = spawnSync) {
 export async function main(args = process.argv.slice(2)) {
   const { values } = parseArgs({ args, options: {
     check: { type: "boolean" }, region: { type: "string" }, ci: { type: "boolean" },
+    shard: { type: "string" },
   }, strict: true, allowPositionals: false });
   // The CI drift check leaves out the regions listed in ci-skip.json, whose
   // checked-in bytes were generated on another platform (see the README).
   const skip = values.ci ? JSON.parse(await readFile(path.join(here, "ci-skip.json"), "utf8")).regions : [];
   if (!Array.isArray(skip) || skip.some(key => !namePattern.test(key))) throw Error("Invalid ci-skip.json");
   if (values.region !== undefined && !namePattern.test(values.region)) throw Error("Invalid region");
+  if (values.shard !== undefined && !values.check) throw Error("--shard is only for --check");
   const manifests = await readManifests(path.join(here, "regions"));
   const files = await generatedFiles(next);
-  const plan = planCommands(manifests, files, { region: values.region, check: values.check, skip });
+  const plan = planCommands(manifests, files, { region: values.region, check: values.check, skip,
+    shard: parseShard(values.shard) });
   executePlan(plan);
   console.log("df-lift " + (values.check ? "checked " : "regenerated ") + plan.length +
     " commands across " + new Set(plan.map(item => item.region)).size +
     " regions; complete inventory: " + files.length + " generated files" +
-    (skip.length ? "; not run here: " + skip.join(", ") : ""));
+    (skip.length ? "; not run here: " + skip.join(", ") : "") +
+    (values.shard ? "; shard " + values.shard : ""));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

@@ -1,19 +1,55 @@
-import * as unavailable from "./z42-quote-article-unavailable.generated.js";
-import * as used from "./z42-quote-article-used.generated.js";
+import * as article from "./z42-quote-article.generated.js";
+import * as sharedArticle from "./z42-quote-article-shared.generated.js";
+import * as articleUnavailable from "./z42-quote-article-unavailable.generated.js";
+import * as articleUsed from "./z42-quote-article-used.generated.js";
+import * as sharedArticleUsed from "./z42-quote-article-shared-used.generated.js";
+import * as book from "./z42-quote-book.generated.js";
+import * as bookUnavailable from "./z42-quote-book-unavailable.generated.js";
+import * as interview from "./z42-quote-interview.generated.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
 
-export const quoteTemplates = [unavailable, used];
-export const quoteTemplate = card => card.useCount > 0 ? used : unavailable;
+export const quoteTemplates = [article, sharedArticle, articleUnavailable, articleUsed,
+  sharedArticleUsed, book, bookUnavailable, interview];
 
-export function renderQuoteCard(document, viewport, card) {
-  const template = quoteTemplate(card);
+export function quoteTemplate(card, picture = "unavailable", shared = false) {
+  // The lifted used footer is common to all sources, including missing media.
+  if (card.useCount > 0) return shared ? sharedArticleUsed : articleUsed;
+  if (picture === "available") {
+    return card.presentationKind === "book" ? book : shared ? sharedArticle : article;
+  }
+  if (picture === "missing" && card.presentationKind === "interview") return interview;
+  return card.presentationKind === "book" ? bookUnavailable : articleUnavailable;
+}
+
+const sourceLabels = { article: "Web page", book: "Book", interview: "Interview", unknown: "Research quote" };
+function loggedMetadata(card) {
+  const date = card.loggedAt ? new Intl.DateTimeFormat("en-GB", {
+    day: "numeric", month: "short", timeZone: "UTC",
+  }).format(new Date(card.loggedAt)) : "";
+  return [sourceLabels[card.presentationKind] ?? sourceLabels.unknown,
+    card.loggerName ? "Logged by " + card.loggerName : date ? "Logged" : "", date].filter(Boolean).join(" · ");
+}
+
+function pictureCaption(picture, shared, template) {
+  if (picture === "available") return shared ? "Picture · same article source" :
+    template === book ? "Picture · book source" : "Picture";
+  if (picture === "missing") return template === interview ?
+    "No picture · placing it adds a Need to Find background" : "No picture available";
+  return "Picture unavailable";
+}
+
+export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, pictureUrl, placement, current = () => false } = {}) {
+  const template = quoteTemplate(card, picture, shared);
   const usage = card.useCount === 1 ? "Used once" : "Used " + card.useCount + " times";
+  const citation = card.citationParts ?? { before: card.citation, italic: "", after: "" };
   const content = {
     "0.0.1.0.0.0:text": card.text,
     "0.0.1.1.0.0:text": card.speaker,
-    "0.0.1.2.0.0:text": card.citation,
-    "0.1.0.0:text": "Picture not loaded in this draft",
-    "0.2.0.0.0:text": card.loggedAt ? "Logged " + card.loggedAt.slice(0, 10) : "",
+    "0.0.1.2.0.0:text": citation.before,
+    "0.0.1.2.1.0.0:text": citation.italic,
+    "0.0.1.2.2.0:text": citation.after,
+    "0.1.0.0:text": pictureCaption(picture, shared, template),
+    "0.2.0.0.0:text": loggedMetadata(card),
     "0.2.1.0.0:text": usage,
   };
   const values = {};
@@ -24,28 +60,88 @@ export function renderQuoteCard(document, viewport, card) {
       values[key] = key === "0.2.1.0:text" || key === "0.2.2.0:text" ? "Place in script…" : content[key] ?? "";
     } else if (key.endsWith(":aria-label")) {
       values[key] = key.startsWith("0:") ? card.title :
-        key === "0.2.1:aria-label" && card.useCount ? usage + " (navigation unavailable)" : "Place quote (unavailable)";
+        key === "0.2.1:aria-label" && card.useCount ? usage : "Place in script…";
     } else if (key.endsWith(":title")) values[key] = card.title;
     else values[key] = card.itemId;
   }
-  // Public DTO lacks source kind, picture availability and citation italic span.
-  // Use a generic lifted shape, no guessed source type, image or citation style.
   const root = template.instantiate(document, viewport, values);
+  // The interview lift has an empty italic element, not an italic text slot.
+  if (!Object.hasOwn(values, "0.0.1.2.1.0.0:text") && citation.italic) {
+    root.querySelector("[data-q30cite]").querySelector("i").append(document.createTextNode(citation.italic));
+  }
+  const suppress = event => { event.preventDefault(); event.stopPropagation(); };
+  root.setAttribute("draggable", "false");
+  root.addEventListener("dragstart", suppress);
   for (const button of root.querySelectorAll("button")) {
-    button.setAttribute("disabled", "");
+    if (placement && button.getAttribute("data-q30place") !== null) {
+      button.removeAttribute("aria-disabled");
+      button.setAttribute("draggable", "false");
+      placement.bind(root, button, card, picture, current);
+      continue;
+    }
+    // Keep the other affordances inert.
     button.setAttribute("aria-disabled", "true");
+    button.setAttribute("data-z42-unwired", "");
     button.setAttribute("draggable", "false");
+    button.addEventListener("click", suppress);
+    button.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") suppress(event);
+    });
+  }
+  if (picture === "available" && typeof pictureUrl === "string" && pictureUrl.startsWith("blob:")) {
+    // CSSOM assignment of the locally created, decoded Blob URL; do not insert
+    // an extra image node or use a URL supplied by the catalog.
+    root.querySelector("[data-q30cardpic]").style.backgroundImage = "url(" + JSON.stringify(pictureUrl) + ")";
   }
   for (const [key, value] of Object.entries({
     "data-z42-card": card.itemId, "data-z42-project": card.projectId,
     "data-z42-source": card.sourceId, "data-z42-version": card.itemVersion,
     "data-z42-text": card.text, "data-z42-use-count": card.useCount,
-    "data-z42-picture": "not-loaded",
+    "data-z42-picture": picture, "data-z42-kind": card.presentationKind,
   })) root.setAttribute(key, String(value));
   return root;
 }
 
+// Decode only a Blob from the authorized thumbnail reader. A failed decode,
+// cancellation or stale mount never publishes a URL into the Library.
+async function decodePicture(document, blob, signal, current) {
+  const view = document.defaultView;
+  if (!current() || signal.aborted || !(blob instanceof Blob) ||
+      !["image/png", "image/jpeg", "image/webp"].includes(blob.type)) return null;
+  let url, image, timer, onAbort;
+  const release = () => {
+    image?.removeAttribute("src");
+    if (url) { view.URL.revokeObjectURL(url); url = undefined; }
+  };
+  try {
+    url = view.URL.createObjectURL(blob);
+    image = document.createElementNS("http://www.w3.org/1999/xhtml", "img");
+    image.setAttribute("alt", "");
+    image.setAttribute("draggable", "false");
+    image.setAttribute("src", url);
+    const stop = new Promise((_, reject) => {
+      onAbort = () => reject(new Error("Picture cancelled"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      timer = view.setTimeout(onAbort, 12_000);
+    });
+    await Promise.race([image.decode(), stop]);
+    if (!current() || signal.aborted || !image.naturalWidth || !image.naturalHeight) {
+      release();
+      return null;
+    }
+    return { url, release };
+  } catch {
+    release();
+    return null;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    if (timer !== undefined) view.clearTimeout(timer);
+  }
+}
+
 const owners = new WeakSet();
+// Pages that have already made their first quote mount.
+const mounted = new WeakSet();
 
 // Only mount inside Z40's real quote list; never create an alternate sidebar.
 export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
@@ -54,24 +150,21 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   if (!list || !saved) return;
   if (owners.has(list) || list.querySelector("[data-z42-card]")) throw new Error("Duplicate Z42 card owner");
   owners.add(list);
-  let disposed = false, cards = [], nodes = [];
+  let disposed = false, nodes = [];
+  const pictures = new Set();
   const controller = new AbortController();
   const current = () => !disposed && ctx.savedProject === saved &&
     ctx.slots.get("libraryQuotes") === list && ctx.params?.get("project") === saved.project.projectId;
   function clear() {
     for (const node of nodes) node.remove();
     nodes = [];
+    for (const picture of pictures) picture.release();
+    pictures.clear();
   }
   function render() {
-    if (!current()) { clear(); list.removeAttribute("data-z42-state"); return; }
-    // The lifted trees/slots are identical across both viewports: CSS alone
-    // changes the layout. Keep each actual card and its sibling mounts intact.
-    if (nodes.length) {
-      for (const node of nodes) node.setAttribute("data-df-variant", ctx.viewport());
-      return;
-    }
-    nodes = cards.map(card => renderQuoteCard(ctx.document, ctx.viewport(), card));
-    list.append(...nodes);
+    if (!current()) { controller.abort(); clear(); list.removeAttribute("data-z42-state"); return; }
+    // All eight lifted trees are identical across their two viewports.
+    for (const node of nodes) node.setAttribute("data-df-variant", ctx.viewport());
   }
   ctx.defer(() => {
     disposed = true;
@@ -86,17 +179,54 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   let proof = "";
   try { proof = ctx.document.defaultView?.localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
   const request = (path, options) => ctx.document.defaultView.fetch(path, options);
-  return Promise.resolve().then(() => {
+  const reads = Promise.resolve().then(() => {
     if (current()) return read(saved, request, proof, controller.signal, current);
-  }).then(result => {
+  }).then(async result => {
     if (!current()) return;
-    cards = result?.status === "available" ? result.cards : [];
-    render();
-    list.setAttribute("data-z42-state", result?.status === "available" ? "available" : "unavailable");
+    if (result?.status !== "available") {
+      list.setAttribute("data-z42-state", "unavailable");
+      return;
+    }
+    const seen = new Set();
+    const entries = result.cards.map(card => {
+      const shared = card.presentationKind === "article" && seen.has(card.sourceId);
+      if (card.presentationKind === "article") seen.add(card.sourceId);
+      return { card, shared, picture: "unavailable" };
+    });
+    // Bound concurrent media reads, retaining the authorized card identity.
+    // Publish in catalog order once the optional media has settled.
+    let index = 0;
+    async function worker() {
+      while (current() && index < entries.length) {
+        const entry = entries[index++];
+        try {
+          const media = await result.readPicture?.(entry.card);
+          if (!current()) return;
+          if (media?.status === "missing") entry.picture = "missing";
+          else if (media?.status === "available") {
+            const decoded = await decodePicture(ctx.document, media.blob, controller.signal, current);
+            if (!decoded) continue;
+            if (!current()) { decoded.release(); return; }
+            pictures.add(decoded);
+            entry.picture = "available";
+            entry.pictureUrl = decoded.url;
+          }
+        } catch { /* Keep the quote and the unavailable cue. */ }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(6, entries.length) }, worker));
+    if (!current()) { clear(); return; }
+    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, placement: ctx.edits?.writable && saved.headerContext?.role !== "viewer"
+      ? ctx.slots.get("quotePlacement") : null, current: () => current() && ctx.edits?.writable && saved.headerContext?.role !== "viewer" }));
+    list.append(...nodes);
+    list.setAttribute("data-z42-state", "available");
   }).catch(() => {
-    if (!current()) return;
-    cards = [];
     clear();
-    list.setAttribute("data-z42-state", "unavailable");
+    if (current()) list.setAttribute("data-z42-state", "unavailable");
   });
+  // Only the first load waits for the quotes. A script redraw must not: it restores scroll
+  // and focus, and draws the next edit, only after every read it waits on has finished.
+  if (mounted.has(ctx)) return;
+  mounted.add(ctx);
+  return reads;
 }

@@ -1,10 +1,42 @@
-/* global URL */
+/* global URL, fetch */
 // DF-03 (#1111): the committed seed data still says what the S03 r36 design shows
 // (DESIGN-FIDELITY-PLAN.md section 8.1). `node scripts/design-seed-extract.mjs --check`
 // re-reads the design itself; this test needs no browser.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { ResearchStandin } from "./design-research-standin.mjs";
+
+test("Research design stand-in serves the compact authoring catalog without changing legacy detail", async () => {
+  const service = new ResearchStandin();
+  const userId = "00000000-0000-4000-8000-000000000001";
+  const request = { method: "GET", headers: { authorization: `Bearer ${userId}|seed` } };
+  const projectId = "00000000-0000-4000-8000-000000000002";
+  const clips = Array.from({ length: 51 }, (_, i) => ({
+    id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    projectId, createdAt: "2026-01-01T00:00:00.000Z", languageEvidence: { retained: true },
+  }));
+  service.projects.set(projectId, { id: projectId, members: new Map([[userId, {}]]),
+    clips: new Map(clips.map(clip => [clip.id, clip])) });
+  const base = `http://127.0.0.1/api/authoring/projects/${projectId}/clip-catalog?limit=50`;
+  const first = await service.route(request, new URL(base), "");
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.body.clips.map(clip => clip.id), clips.slice(1).reverse().map(clip => clip.id));
+  assert.ok(first.body.clips.every(clip => !Object.hasOwn(clip, "languageEvidence")));
+  assert.match(first.body.nextCursor, /^[A-Za-z0-9_-]{10,1024}$/u);
+  const second = await service.route(request, new URL(`${base}&cursor=${first.body.nextCursor}`), "");
+  assert.deepEqual(second.body, { projectId, clips: [{ id: clips[0].id, projectId, createdAt: clips[0].createdAt }],
+    nextCursor: null, syncCursor: first.body.syncCursor });
+  const detail = await service.route(request, new URL(`http://127.0.0.1/api/projects/${projectId}/clips/${clips[0].id}`), "");
+  assert.deepEqual(detail.body, clips[0]);
+  const legacy = await service.route(request, new URL(`http://127.0.0.1/api/projects/${projectId}/clips`), "");
+  assert.deepEqual(legacy.body, [...clips].reverse());
+  await assert.rejects(service.route(request, new URL(base.replace("limit=50", "limit=51")), ""), /Invalid catalog query/u);
+  await assert.rejects(service.route({ ...request, headers: { authorization: "Bearer 00000000-0000-4000-8000-000000000003|outsider" } }, new URL(base), ""), /Project not found/u);
+  const extra = { ...clips[0], id: "00000000-0000-4000-8000-000000000052" };
+  service.projects.get(projectId).clips.set(extra.id, extra);
+  await assert.rejects(service.route(request, new URL(`${base}&cursor=${first.body.nextCursor}`), ""), /Invalid catalog cursor/u);
+});
 
 const seed = JSON.parse(await readFile(new URL("../design/fidelity/seed/harbor-lights.json", import.meta.url), "utf8"));
 const media = JSON.parse(await readFile(new URL("../design/fidelity/seed/media.json", import.meta.url), "utf8"));
@@ -89,6 +121,26 @@ test("Library fixtures use fixed 11-character video ids, one per source file", a
   assert.equal(fixtureVideoId("a.mov"), fixtureVideoId("a.mov"));
 });
 
+test("Library fixture logging order keeps the locked card parts' positions and preserves first-logged label colour", async () => {
+  const { footageEntries } = await import("./seed-design-research.mjs");
+  const { sortFootage } = await import("../packages/project-service-host/browser/next/z40-library-filter.js");
+  const { labelColors } = await import("../packages/project-service-host/browser/next/z41-library-data.js");
+  const originalOrder = seed.library.footage.map(clip => clip.key);
+  const entries = footageEntries(seed);
+  assert.deepEqual(entries.map(entry => entry.key),
+    ["horizon", "harbor", "sensor", "blink", "fog", "ferry", "gulls", "k1", "ctk", "k2"]);
+  // Research assigns creation times as the seed posts each clip, not the
+  // prototype's historical dates. Simulate distinct server-assigned times.
+  const cards = entries.map((entry, index) => ({ id: entry.key, clipId: entry.key, title: entry.title,
+    labels: (seed.library.clipLabels[entry.key] ?? []).map(key => seed.library.labels.find(label => label.key === key).name),
+    loggedAt: new Date(Date.UTC(2026, 11, 14, 0, 0, index)).toISOString() }));
+  const newestFirst = sortFootage(cards, "new").map(card => card.id);
+  assert.deepEqual(newestFirst.slice(-3), ["sensor", "harbor", "horizon"]);
+  assert.deepEqual(cards.filter(card => card.labels.length === 0).map(card => card.id), ["horizon", "ctk"]);
+  assert.equal(labelColors(cards).get("Tide change"), "oklch(0.56 0.12 235)");
+  assert.deepEqual(seed.library.footage.map(clip => clip.key), originalOrder, "the locked seed is not mutated");
+});
+
 test("the inventory marks a missing layer as missing, not as a match", async () => {
   const { inventory, inventoryMarkdown } = await import("./seed-design-inventory.mjs");
   const lines = await inventory({ seed, document: { title: seed.script.title, activeDraft: { blocks: [] } } });
@@ -157,4 +209,112 @@ test("--origin with Research fails loudly instead of silently skipping comments 
   const { main } = await import("./seed-design-script.mjs");
   await assert.rejects(main(["--origin", "http://127.0.0.1:9", "--launch-code", "x", "--research-standin", "--media", "/nonexistent"]),
     /--origin cannot seed the comments and people layers.*--start-host/su);
+});
+
+test("Z23 isolated second bed imports a distinct track and sends revisioned commands without altering default", async () => {
+  const { musicStandins } = await import("./design-seed-standins.mjs");
+  const { musicBedSpecs, writeMusicLayer, seedId, main } = await import("./seed-design-script.mjs");
+  const original = JSON.stringify(seed);
+  const options = { audioVisualOnly: true };
+  assert.deepEqual(musicStandins(seed, options).map(track => [track.title, track.seconds]),
+    [["Harbor Tide Bed", 160], ["Harbor Lights Theme", 115], ["Pier Morning Strings", 132]]);
+  assert.deepEqual(musicStandins(seed, options).slice(0, 2), musicStandins(seed));
+  assert.deepEqual(seed.script.rows.slice(2, 5).map(row => row.id), ["s02", "k1", "s03"]);
+  assert.deepEqual(musicBedSpecs(seed), [{ key: "M1", title: "Harbor Tide Bed", first: "s16", last: "s18" }]);
+  assert.deepEqual(musicBedSpecs(seed, options)[1],
+    { key: "Z23-visual-only", title: "Pier Morning Strings", first: "s02", last: "s03" });
+  const run = async options => {
+    const calls = [], commands = [], items = [];
+    const api = { async call(actor, route, { body }) {
+      calls.push([actor, route, body]);
+      if (route.endsWith("/audio/from-url")) return { id: "source:" + body.title };
+      const item = { id: "item:" + body.content.title };
+      items.push({ status: "candidate", selection: { itemId: item.id } });
+      return item;
+    } };
+    const writer = {
+      projectId: "project", document: { rowEditRevision: 7 },
+      session: { async request(route) {
+        assert.equal(route, "/authoring/research/project/projects/research/music?offset=0");
+        return { music: items };
+      } },
+      row: id => ({ id, version: 3 }),
+      async rowEdit(command) { commands.push(command); this.document.rowEditRevision++; },
+    };
+    const result = await writeMusicLayer(writer, seed, api, "research",
+      { s16: "a", s18: "b", s02: "c", s03: "d" }, options);
+    return { calls, commands, result };
+  };
+  const base = await run(), variant = await run(options);
+  assert.deepEqual(base.result, { tracks: 2, beds: 1 });
+  assert.deepEqual(variant.result, { tracks: 3, beds: 2 });
+  assert.deepEqual(variant.calls.slice(0, 4), base.calls);
+  assert.deepEqual(variant.commands.slice(0, 2), base.commands);
+  const id = seedId("music-cue", "Z23-visual-only");
+  assert.notEqual(id, seedId("music-cue", "M1"));
+  assert.deepEqual(variant.commands.slice(2), [
+    { kind: "create_row_audio_span", cueId: id, rowId: "c", expectedRowVersion: 3,
+      selection: { itemId: "item:Pier Morning Strings" } },
+    { kind: "move_music_cue_endpoint", cueId: id, endpoint: "timelineOut",
+      point: { kind: "row_edge", blockId: "d", edge: "end" }, expectedRevision: 10 },
+  ]);
+  assert.equal(JSON.stringify(seed), original);
+  await assert.rejects(main(["--z23-audio-visual-only"]), /isolated named/u);
+});
+
+test("the fidelity host enrolls a distinct real Viewer only through project membership", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { startHost } = await import("./seed-design-script.mjs");
+  const { readProject } = await import("../packages/project-service-host/browser/next/read-project.js");
+  const host = await startHost({ VERA_FIDELITY_PEOPLE: "mira", VERA_FIDELITY_VIEWER: "1" });
+  try {
+    const projectId = randomUUID(), title = "Synthetic Viewer fixture";
+    const document = { schemaVersion: "script-document/v2", id: randomUUID(), projectId, title,
+      activeDraft: { blocks: [], supportingItems: [] }, ideaOutline: [], extras: [],
+      liveHeadSequence: 0, liveStateVector: "", liveContentHash: "sha256:" + "0".repeat(64) };
+    const headers = { "Sec-Fetch-Site": "same-origin", "X-VERA-Authoring": "1" };
+    const enrollment = await fetch(host.origin + "/authoring/session", { method: "POST",
+      headers: { ...headers, "X-VERA-Launch": host.launchCode } });
+    assert.equal(enrollment.status, 200);
+    const { sessionProof } = await enrollment.json();
+    const owner = (pathname, init = {}) => fetch(host.origin + pathname, { ...init,
+      headers: { ...init.headers, ...headers, "X-VERA-Session": sessionProof } });
+    const route = "/authoring/projects/" + projectId;
+    const created = await owner("/authoring/projects", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ projectId, title, clientRequestId: randomUUID(), document }) });
+    assert.ok(created.ok, "the ordinary producer project creation must succeed");
+    const before = await readProject(projectId, sessionProof, owner, { includeHeaderContext: true });
+    assert.equal(before.headerContext.role, "producer");
+    const accountRequest = (account, cookie = account.cookie) => (pathname, init = {}) =>
+      fetch(account.origin + pathname, { ...init, headers: { ...init.headers, ...headers, Cookie: "qa_account=" + cookie } });
+    assert.notEqual(host.viewer.origin, host.account.origin);
+    assert.ok(host.viewer.actorId);
+    assert.ok(host.viewer.cookie !== host.account.cookie, "accounts must have distinct session cookies");
+    const viewer = accountRequest(host.viewer);
+    const identity = await (await viewer("/authoring/account")).json();
+    assert.equal(identity.actorId, host.viewer.actorId);
+    await assert.rejects(readProject(projectId, "", viewer, { includeHeaderContext: true }), /access unavailable/i);
+    const membership = await owner(route + "/members/" + host.viewer.actorId, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: "viewer" }) });
+    assert.equal(membership.status, 200);
+    const loaded = await readProject(projectId, "", viewer, { includeHeaderContext: true });
+    assert.deepEqual(loaded.headerContext, { mode: "account", role: "viewer", memberCount: null });
+    assert.deepEqual(loaded.head, before.head);
+    const writeHeaders = { "Content-Type": "application/json", "X-VERA-CSRF": identity.csrfToken,
+      Origin: host.viewer.origin };
+    // A valid same-origin request reaches project role authorization, rather than
+    // failing the origin/CSRF or missing-write-lease checks.
+    const leaseDenied = await viewer(route + "/write-session", { method: "POST", headers: writeHeaders, body: "{}" });
+    assert.equal(leaseDenied.status, 403);
+    assert.equal((await leaseDenied.json()).error, "action_not_allowed");
+    const denied = await viewer(route + "/document", { method: "PUT", headers: writeHeaders,
+      body: JSON.stringify({ expectedRevision: loaded.head.revision, clientMutationId: randomUUID(), document: loaded.head.document }) });
+    assert.equal(denied.status, 403);
+    assert.equal((await denied.json()).error, "write_session_required");
+    await assert.rejects(readProject(projectId, "", accountRequest(host.viewer, host.account.cookie),
+      { includeHeaderContext: true }), /access unavailable/i);
+    const producer = await readProject(projectId, "", accountRequest(host.account), { includeHeaderContext: true });
+    assert.equal(producer.headerContext.role, "producer");
+    assert.deepEqual(producer.head, before.head);
+  } finally { await host.stop(); }
 });

@@ -36,6 +36,35 @@ async function actor(browser: Browser, h: Fixture, who: string, width = 1280,
   await ready(page);
   return page;
 }
+// #1412: the Producer-approved wording, exactly.
+const restoreNotice = "A checkpoint was restored while you were offline. Your edits were kept as a draft.";
+const notice = (page: Page) => page.locator(".collaboration-panel__restore-notice");
+const announced = (page: Page) => page.locator(".collaboration-panel__live").evaluate(
+  (el, text) => (el.textContent ?? "").split(text).length - 1, restoreNotice);
+async function goOffline(page: Page) {
+  await page.context().setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("test-network-disconnect")));
+  await expect.poll(() => page.locator("#save-status").innerText(), wait).toBe("offline");
+}
+/** The wrapped line is whole, inside the bar, and neither covers nor is covered by anything. */
+const noticeLayout = (page: Page) => notice(page).evaluate(el => {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const lines = [...range.getClientRects()];
+  const box = el.getBoundingClientRect(), bar = el.closest(".app-bar")!.getBoundingClientRect();
+  const overlaps = [...document.querySelectorAll<HTMLElement>(
+    "#script-title, .project-heading-actions, .collaboration-panel__sync, .collaboration-panel__presence, .toolbar-controls > *")]
+    .filter(other => {
+      const b = other.getBoundingClientRect();
+      return b.width > 0 && b.height > 0 && b.left < box.right - 1 && b.right > box.left + 1 &&
+        b.top < box.bottom - 1 && b.bottom > box.top + 1;
+    }).map(other => other.id || other.className);
+  return { overlaps, clipped: el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight,
+    inBar: box.left >= 0 && box.right <= innerWidth && box.top >= bar.top && box.bottom <= bar.bottom,
+    onTop: lines.length > 0 && lines.every(line =>
+      el.contains(document.elementFromPoint(line.left + line.width / 2, line.top + line.height / 2))),
+    rowsBelow: document.querySelector("#script-rows [data-row-id]")!.getBoundingClientRect().top >= bar.bottom };
+});
 async function checkpoint(h: Fixture) {
   const source = await h.documents.getDocument(h.projectId, h.actors.owner!);
   const checkpointId = randomUUID();
@@ -144,21 +173,20 @@ it("#792 refuses a concurrent saved peer edit at the guarded account route", asy
   } finally { await browser?.close(); await h.stop(); }
 }, 120_000);
 
-it("#792 keeps a returning peer's pre-restore offline draft out of the restored head until explicit reconciliation", async () => {
+it.each([1024, 1280])("#792 keeps a returning peer's pre-restore offline draft out of the restored head until explicit reconciliation (%i)", async width => {
   const h = await accountFixture();
   let browser: Browser | undefined;
   try {
     browser = await chromium.launch();
-    const editor = await actor(browser, h, "editor");
+    const editor = await actor(browser, h, "editor", width);
     const owner = await actor(browser, h, "owner");
     const { source, checkpointId } = await checkpoint(h);
     const original = await first(owner).innerText();
     await edit(owner, original + " Intervening saved edit.");
     await expect.poll(() => first(editor).innerText(), wait).toContain("Intervening saved edit.");
     await ready(editor);
-    await editor.context().setOffline(true);
-    await editor.evaluate(() => window.dispatchEvent(new Event("test-network-disconnect")));
-    await expect.poll(() => editor.locator("#save-status").innerText(), wait).toBe("offline");
+    await goOffline(editor);
+    expect(await notice(editor).isVisible()).toBe(false);
     await first(editor).fill(original + " Intervening saved edit. Retain my offline draft.");
     await first(editor).blur();
     await expect.poll(() => first(editor).innerText(), wait).toContain("Retain my offline draft.");
@@ -188,6 +216,46 @@ it("#792 keeps a returning peer's pre-restore offline draft out of the restored 
     expect(await first(owner).innerText()).toBe(original);
     const revisions = await h.documents.listDocumentRevisions(h.projectId, h.actors.owner!);
     expect(revisions.revisions[0]!.revision).toBe(receipt.revision);
+
+    // #1412: only the returning peer is told, once, and the line hides nothing.
+    await expect.poll(() => notice(editor).isVisible(), wait).toBe(true);
+    expect(await notice(editor).innerText()).toBe(restoreNotice);
+    expect(await announced(editor)).toBe(1);
+    expect(await notice(owner).isVisible()).toBe(false);
+    expect(await announced(owner)).toBe(0);
+    expect(await noticeLayout(editor)).toEqual({ overlaps: [], clipped: false, inBar: true, onTop: true, rowsBelow: true });
+    if (process.env.VERA_NOTICE_SHOTS) {
+      await editor.screenshot({ path: `${process.env.VERA_NOTICE_SHOTS}/notice-${width}.png` });
+    }
+    // The saved draft loads again after a reload, but it is no longer news.
+    await editor.reload();
+    await ready(editor);
+    await expect.poll(async () => (await drafts()).length, wait).toBe(1);
+    expect((await drafts())[0]).toContain("Retain my offline draft.");
+    expect(await first(editor).innerText()).toBe(original);
+    expect(await notice(editor).isVisible()).toBe(false);
+    expect(await announced(editor)).toBe(0);
+  } finally { await browser?.close(); await h.stop(); }
+}, 120_000);
+
+it("#1412 shows no draft notice when offline edits return without a Restore", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const editor = await actor(browser, h, "editor");
+    const owner = await actor(browser, h, "owner");
+    const later = await first(editor).innerText() + " Ordinary offline edit.";
+    await goOffline(editor);
+    await first(editor).fill(later);
+    await first(editor).blur();
+    await editor.context().setOffline(false);
+    await expect.poll(() => first(owner).innerText(), wait).toBe(later);
+    await ready(editor);
+    await expect.poll(() => editor.locator(".collaboration-panel__sync").innerText(), wait).toBe("Synced");
+    expect(await first(editor).innerText()).toBe(later);
+    expect(await notice(editor).isVisible()).toBe(false);
+    expect(await announced(editor)).toBe(0);
   } finally { await browser?.close(); await h.stop(); }
 }, 120_000);
 
@@ -337,4 +405,83 @@ it("#792 the Library usage index and jump target follow the restored head", asyn
     await expect.poll(() => owner.evaluate(() => document.activeElement?.closest("[data-row-id]")?.getAttribute("data-row-id")), wait)
       .toBe(occurrence.id);
   } finally { await browser?.close(); await h.stop(); }
+}, 120_000);
+
+it.each([false, true])("#1804 open Library follows a peer's saved deletion (late old response: %s)", async late => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  let releaseOld!: () => void;
+  let releaseNew!: () => void;
+  const oldDelay = new Promise<void>(resolve => { releaseOld = resolve; });
+  const newDelay = new Promise<void>(resolve => { releaseNew = resolve; });
+  try {
+    const clip = researchCandidate();
+    const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const document = structuredClone(saved.document);
+    const occurrence = researchOccurrence(700, false);
+    document.activeDraft.blocks.push(occurrence);
+    await h.documents.putDocument(h.projectId, h.actors.owner!,
+      { expectedRevision: saved.revision, clientMutationId: randomUUID(), document });
+    const initial = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    browser = await chromium.launch();
+    const owner = await actor(browser, h, "owner", 1280, context => context.route("**/authoring/research/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      return route.fulfill({ json: path.endsWith("/projects") ? { projects: [{ id: clip.projectId, name: "Synthetic Research" }] }
+        : path.endsWith("/clips") ? { clips: [clip] } : path.endsWith("/quotes") ? { quotes: [], nextOffset: null }
+          : { stills: [], items: [], nextOffset: null } });
+    }));
+    const editor = await actor(browser, h, "editor");
+    const requests: number[] = [];
+    await owner.route("**/authoring/research-footage-overlap", async route => {
+      const current = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const overlap = deriveResearchClipOverlapUsageV2(current.document, clip);
+      const input = route.request().postDataJSON() as { expectedRevision: number; expectedDigest: string };
+      expect(input).toMatchObject({ expectedRevision: current.revision, expectedDigest: current.digest });
+      requests.push(current.revision);
+      if (current.revision === initial.revision && late) await oldDelay;
+      if (current.revision > initial.revision) await newDelay;
+      await route.fulfill({ json: {
+        timelineProjectId: h.projectId, researchProjectId: clip.projectId,
+        basis: { revision: current.revision, digest: current.digest, rowEditRevision: current.document.rowEditRevision ?? 0 },
+        candidates: [{ clipId: clip.id, clipVersion: clip.version, ...overlap }],
+      } });
+    });
+    const library = owner.locator("#footage-panel");
+    const usage = () => library.locator(".footage-item__usage").first().textContent();
+    const jumps = library.getByRole("button", { name: "Jump to use 1" });
+    await owner.getByRole("button", { name: "Library", exact: true }).click();
+    await library.getByLabel("Show used").check();
+    await expect.poll(() => requests, wait).toEqual([initial.revision]);
+    await expect.poll(usage, wait).toBe(late ? "Usage unknown" : "Used 1×");
+    expect(await jumps.count()).toBe(late ? 0 : 1);
+
+    const row = editor.locator(`[data-row-id="${occurrence.id}"]`);
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    editor.once("dialog", async dialog => await dialog.accept());
+    await row.getByRole("menuitem", { name: "Delete row" }).click();
+    await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks
+      .some(block => block.id === occurrence.id), wait).toBe(false);
+    const deleted = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    await expect.poll(() => head(owner), wait).toMatchObject({ revision: deleted.revision, digest: deleted.digest });
+    await expect.poll(usage, wait).toBe("Usage unknown");
+    expect(await jumps.count()).toBe(0);
+    await expect.poll(() => requests, wait).toEqual([initial.revision, deleted.revision]);
+    releaseNew();
+    await expect.poll(usage, wait).toBe("Unused");
+    if (late) {
+      const response = owner.waitForResponse(r => r.url().endsWith("/research-footage-overlap") &&
+        (r.request().postDataJSON() as { expectedRevision: number }).expectedRevision === initial.revision);
+      releaseOld();
+      await (await response).finished();
+      await owner.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      expect(await usage()).toBe("Unused");
+    }
+    expect(await jumps.count()).toBe(0);
+    expect(await library.isVisible()).toBe(true);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(deleted);
+  } finally {
+    releaseOld(); releaseNew();
+    await browser?.close(); await h.stop();
+  }
 }, 120_000);

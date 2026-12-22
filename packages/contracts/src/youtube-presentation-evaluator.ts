@@ -1,8 +1,12 @@
+import {
+  DEFAULT_HIGHLIGHT_APPEARANCE, resolveHighlightAppearance, type HighlightAppearance,
+} from "./highlight-appearance.js";
+
 export const PAGE_WIDTH = 1280;
 export const PAGE_HEIGHT = 2880;
 export const DEFAULT_FADE_SECONDS = 0.3;
-export const DIM_OPACITY = 0.55;
-export const FEATHER_PAGE_UNITS = 5;
+export const DIM_OPACITY = DEFAULT_HIGHLIGHT_APPEARANCE.dimPercent / 100;
+export const FEATHER_PAGE_UNITS = DEFAULT_HIGHLIGHT_APPEARANCE.featherPageUnits;
 
 /** All times are absolute source seconds, not elapsed or project time. */
 export type SourceRange = Readonly<{ startSeconds: number; endSeconds: number }>;
@@ -32,6 +36,7 @@ export type CameraEvaluationInput = Readonly<{
 }>;
 export type EvaluationInput = CameraEvaluationInput & Readonly<{
   groups: readonly ResolvedHighlight[];
+  appearance?: HighlightAppearance;
 }>;
 export type TrimStatus = "active" | "clipped" | "inactive";
 export type TrimProjection = Readonly<{
@@ -194,6 +199,7 @@ function opacityAt(group: ResolvedHighlight, t: number): number {
 export function evaluateYouTubePresentation(input: EvaluationInput, sourceSeconds: number): ShotSample {
   const camera = evaluateYouTubeCamera(input, sourceSeconds);
   validateGroups(input.groups);
+  const appearance = resolveHighlightAppearance(input.appearance);
   const values = input.groups.map((group) => {
     // A simultaneous On/Off never lights; treat its support as empty.
     const end = group.offSeconds === undefined ? Infinity :
@@ -205,7 +211,7 @@ export function evaluateYouTubePresentation(input: EvaluationInput, sourceSecond
   const max = values.reduce((strongest, value) => Math.max(strongest, value.opacity), 0);
   return {
     ...camera,
-    dimOpacity: DIM_OPACITY * max,
+    dimOpacity: (appearance.dimPercent / 100) * max,
     groups: values.map(({ group, trim, opacity }) => ({
       ...trim,
       opacity,

@@ -81,7 +81,7 @@ export async function freshDatabase(): Promise<PGlite> {
 export function server(db: PGlite, options: CollaborationOptions = {}) {
   const pool: SqlPool = { connect: async () => db };
   const auth = new ProjectAuthorizationService(pool);
-  const documents = new ProjectDocumentService(pool, auth, undefined, liveCommentAnchorResolver);
+  const documents = new ProjectDocumentService(pool, auth, undefined, undefined, undefined, undefined, liveCommentAnchorResolver);
   const collaboration = new ProjectCollaborationService(pool, auth, documents, options);
   const hub = new CollaborationHub(collaboration, { revalidateIntervalMs: 0 });
   return { pool, auth, documents, collaboration, hub };

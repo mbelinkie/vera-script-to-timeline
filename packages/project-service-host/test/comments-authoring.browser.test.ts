@@ -1040,6 +1040,24 @@ it("#995 a peer reply refresh keeps the active composer attached and Post reply 
       removed: false, hostConnected: true, textareaConnected: true, sameTextarea: true,
       postReplyFocused: true, draft: replyBody,
     });
+    // #1802: a successful reply must not leave the retained composer empty
+    // of controls. Keep this same discussion open for both Viewer replies.
+    await postReply.click();
+    await expect.poll(() => panel(viewer.page).locator(".comments-panel__messages").innerText(), wait)
+      .toContain(replyBody);
+    const freshReply = panel(viewer.page).getByRole("textbox", { name: "Reply", exact: true });
+    await expect.poll(() => freshReply.isVisible(), wait).toBe(true);
+    expect(await freshReply.inputValue()).toBe("");
+    expect(await freshReply.isEnabled()).toBe(true);
+    const secondBody = "Second Viewer reply without reopening";
+    await post(viewer.page, secondBody, true);
+    await expect.poll(() => freshReply.isVisible(), wait).toBe(true);
+    expect(await freshReply.inputValue()).toBe("");
+    expect(await freshReply.isEnabled()).toBe(true);
+    const persisted = (await view(h, projectId)).threads.find(thread => thread.id === threadId)!;
+    const replies = persisted.messages.filter(message => message.actorId === h.actors.viewer!.principalId);
+    expect(replies.map(message => message.body)).toEqual([replyBody, secondBody]);
+    expect(await panel(viewer.page).getByRole("button", { name: "Resolve", exact: true }).count()).toBe(0);
     expect([...editor.errors, ...viewer.errors]).toEqual([]);
   });
 }, 180_000);

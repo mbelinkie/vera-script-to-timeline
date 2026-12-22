@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 
 import type { PrincipalRef } from "@vera/contracts";
@@ -9,9 +10,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 
 import {
-  ContributionCursorError, ContributionEvidenceReader, findDraftRowText, ProjectCollaborationService,
+  applyProjectCollaborationMigration, ContributionCursorError, ContributionEvidenceReader, findDraftRowText, ProjectCollaborationService,
   type ContributionBoundary, type ContributionCutoff, type ContributionPage,
 } from "../src/index.js";
+import { projectContributions } from "../src/contribution-projection.js";
 import { harness, server } from "./helpers.js";
 
 const key = new Uint8Array(32).fill(9);
@@ -202,9 +204,10 @@ describe("authorized contribution evidence", () => {
     await h.collaboration.flush(h.projectId); // This adds a comment revision with no application event.
     const commentHead = await h.comments.getComments(h.projectId, h.viewer);
     expect(commentHead.commentRevision).toBe(first.commentRevision + 1);
+    const replyMessage = randomUUID();
     const reply = await h.comments.applyOperation(h.projectId, h.editor, {
       expectedCommentRevision: commentHead.commentRevision, clientMutationId: randomUUID(),
-      operation: { kind: "reply", threadId: thread, messageId: randomUUID(), body: "Second comment",
+      operation: { kind: "reply", threadId: thread, messageId: replyMessage, body: "Second comment",
         mentionActorIds: [] },
     });
     const resolved = await h.comments.applyOperation(h.projectId, h.owner, {
@@ -239,11 +242,37 @@ describe("authorized contribution evidence", () => {
     expect(final).toMatchObject({ coverage: "complete", gaps: [] });
     expect(records.map(({ sourceCursor, changeKind }) => [sourceCursor.stream, sourceCursor.position, changeKind]))
       .toEqual([["live", 2, "modified"], ["comment", 1, "create"], ["comment", 3, "reply"], ["comment", 4, "resolve"]]);
-    expect(records[1]).toMatchObject({ actorId: h.viewer.principalId, semanticId: thread,
-      evidence: { kind: "comment", documentRevision: 0, message: { id: rootMessage, body: "First comment" },
-        anchor: { kind: "block", blockId: h.rowIds[0] } } });
+    // Comment facts are independent of document edits. In particular, resolve
+    // and reopen carry no synthetic message or anchor.
+    expect(records.filter(({ sourceCursor }) => sourceCursor.stream === "comment")
+      .map(({ occurredAt, ...record }) => {
+        expect(new Date(occurredAt).toISOString()).toBe(occurredAt);
+        return record;
+      })).toEqual([
+      { actorId: h.viewer.principalId, origin: "user", semanticId: thread, targetKind: "comment",
+        changeKind: "create", sourceCursor: { stream: "comment", position: 1, ordinal: 0 },
+        evidence: { kind: "comment", documentRevision: 0,
+          message: { id: rootMessage, body: "First comment", mentionActorIds: [] },
+          anchor: { kind: "block", blockId: h.rowIds[0] } } },
+      { actorId: h.editor.principalId, origin: "user", semanticId: thread, targetKind: "comment",
+        changeKind: "reply", sourceCursor: { stream: "comment", position: 3, ordinal: 0 },
+        evidence: { kind: "comment", documentRevision: 1,
+          message: { id: replyMessage, body: "Second comment", mentionActorIds: [] } } },
+      { actorId: h.owner.principalId, origin: "user", semanticId: thread, targetKind: "comment",
+        changeKind: "resolve", sourceCursor: { stream: "comment", position: 4, ordinal: 0 },
+        evidence: { kind: "comment", documentRevision: 1 } },
+    ]);
     const reopened = await allPages(h, fresh, boundary.cutoff);
     expect(reopened.records.map(({ changeKind }) => changeKind)).toEqual(["modified", "reopen"]);
+    expect(reopened.records.filter(({ sourceCursor }) => sourceCursor.stream === "comment")
+      .map(({ occurredAt, ...record }) => {
+        expect(new Date(occurredAt).toISOString()).toBe(occurredAt);
+        return record;
+      })).toEqual([
+      { actorId: h.owner.principalId, origin: "user", semanticId: thread, targetKind: "comment",
+        changeKind: "reopen", sourceCursor: { stream: "comment", position: 6, ordinal: 0 },
+        evidence: { kind: "comment", documentRevision: 2 } },
+    ]);
 
     await expect(h.reader.readPage(h.projectId, h.viewer, { ...fresh, pageToken: firstPage.nextPageToken! }))
       .rejects.toBeInstanceOf(ContributionCursorError);
@@ -301,6 +330,188 @@ describe("authorized contribution evidence", () => {
       records: [], coverage: "unavailable", nextPageToken: null,
       gaps: [{ stream: "document", position: 1, reason: "missing_history" }],
     });
+  });
+
+  it("does not credit either duplicate when a retired ID conflicts with inferred fold retention", async () => {
+    const h = await project();
+    const first = structuredClone(h.document);
+    typedText(first, "hello wet world");
+    await h.documents.putDocument(h.projectId, h.owner, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: first,
+    });
+    await h.collaboration.open(h.projectId, h.editor);
+    const row = first.activeDraft.blocks[1] as NarrationBlockV2;
+    const retired = row.tokens[1]!.id;
+    typedText(first, "hello wet world wet");
+    row.tokens[3]!.id = retired;
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: 1, clientMutationId: randomUUID(), document: first,
+    });
+    await h.collaboration.flush(h.projectId);
+    const { pages } = await allPages(h, await h.reader.capture(h.projectId, h.viewer));
+    const projected = projectContributions({ pages, reviewed: { liveSequence: 0, documentRevision: 0, commentRevision: 0 },
+      window: { includeSelf: false }, selfActorId: h.viewer.principalId, showRemoved: true,
+      current: [{ semanticId: row.id, collection: "row", state: "present",
+        location: { surface: "script", collection: "row", parentId: null, sectionId: null, index: 1 },
+        text: { value: row.text, tokens: row.tokens } }] });
+    const credits = projected.visibleReferences.flatMap(r => r.parts.filter(p => p.state === "current" && p.interval)
+      .map(p => [r.actorId, p.interval?.startOffset]));
+    // A saved snapshot can place the old ID on either equal occurrence; the
+    // synthesized Yjs span cannot prove which position represents the edit.
+    expect(credits).toEqual([]);
+  });
+
+  it("does not invent credit when the retained span conflicts with a surviving duplicate ID", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change(text => text.insert(6, "wet "));
+    await h.collaboration.flush(h.projectId);
+    const saved = await h.documents.getDocument(h.projectId, h.owner);
+    const priorWordId = (saved.document.activeDraft.blocks[1] as NarrationBlockV2).tokens[1]!.id;
+    typedText(saved.document, "hello wet wet world");
+    (saved.document.activeDraft.blocks[1] as NarrationBlockV2).tokens[2]!.id = priorWordId;
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: saved.revision, clientMutationId: randomUUID(), document: saved.document,
+    });
+    await h.collaboration.flush(h.projectId);
+    const reloaded = await h.documents.getDocument(h.projectId, h.owner);
+    const row = reloaded.document.activeDraft.blocks[1] as NarrationBlockV2;
+    const reader = new ContributionEvidenceReader(h.auth, key);
+    const { pages } = await allPages({ ...h, reader }, await reader.capture(h.projectId, h.viewer));
+    const projected = projectContributions({ pages, reviewed: { liveSequence: 0, documentRevision: 0, commentRevision: 0 },
+      window: { includeSelf: false }, selfActorId: h.viewer.principalId, showRemoved: true,
+      current: [{ semanticId: row.id, collection: "row", state: "present",
+        location: { surface: "script", collection: "row", parentId: null, sectionId: null, index: 1 },
+        text: { value: row.text, tokens: row.tokens } }] });
+    const ownerIntervals = projected.visibleReferences.filter(r => r.actorId === h.owner.principalId)
+      .flatMap(r => r.parts.filter(p => p.state === "current" && p.interval));
+    expect(ownerIntervals).toEqual([]);
+  });
+
+  it("preserves a matching retained token ID when a duplicate is appended", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change(text => text.insert(6, "wet "));
+    await h.collaboration.flush(h.projectId);
+    const saved = await h.documents.getDocument(h.projectId, h.owner);
+    const priorWordId = (saved.document.activeDraft.blocks[1] as NarrationBlockV2).tokens[1]!.id;
+    typedText(saved.document, "hello wet world wet");
+    (saved.document.activeDraft.blocks[1] as NarrationBlockV2).tokens[1]!.id = priorWordId;
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: saved.revision, clientMutationId: randomUUID(), document: saved.document,
+    });
+    await h.collaboration.flush(h.projectId);
+    const reloaded = await h.documents.getDocument(h.projectId, h.owner);
+    const row = reloaded.document.activeDraft.blocks[1] as NarrationBlockV2;
+    const reader = new ContributionEvidenceReader(h.auth, key);
+    const { pages } = await allPages({ ...h, reader }, await reader.capture(h.projectId, h.viewer));
+    const projected = projectContributions({ pages, reviewed: { liveSequence: 0, documentRevision: 0, commentRevision: 0 },
+      window: { includeSelf: false }, selfActorId: h.viewer.principalId, showRemoved: true,
+      current: [{ semanticId: row.id, collection: "row", state: "present",
+        location: { surface: "script", collection: "row", parentId: null, sectionId: null, index: 1 },
+        text: { value: row.text, tokens: row.tokens } }] });
+    const ownerIntervals = projected.visibleReferences.filter(r => r.actorId === h.owner.principalId)
+      .flatMap(r => r.parts.filter(p => p.state === "current" && p.interval));
+    expect(ownerIntervals.map(part => part.interval)).toEqual([{ startOffset: 6, endOffset: 9 }]);
+  });
+
+  it.each(["prepend", "append"])("does not credit an ambiguous repeated word after a %s direct save", async (placement) => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change(text => text.insert(6, "wet "));
+    await h.collaboration.flush(h.projectId);
+    const saved = await h.documents.getDocument(h.projectId, h.owner);
+    typedText(saved.document, placement === "prepend" ? "hello wet wet world" : "hello wet world wet");
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: saved.revision, clientMutationId: randomUUID(), document: saved.document,
+    });
+    await h.collaboration.flush(h.projectId);
+    const reloaded = await h.documents.getDocument(h.projectId, h.owner);
+    const row = reloaded.document.activeDraft.blocks[1] as NarrationBlockV2;
+    const reader = new ContributionEvidenceReader(h.auth, key);
+    const { pages } = await allPages({ ...h, reader }, await reader.capture(h.projectId, h.viewer));
+    const projected = projectContributions({ pages, reviewed: { liveSequence: 0, documentRevision: 0, commentRevision: 0 },
+      window: { includeSelf: false }, selfActorId: h.viewer.principalId, showRemoved: true,
+      current: [{ semanticId: row.id, collection: "row", state: "present",
+        location: { surface: "script", collection: "row", parentId: null, sectionId: null, index: 1 },
+        text: { value: row.text, tokens: row.tokens } }] });
+    const ownerIntervals = projected.visibleReferences.filter(r => r.actorId === h.owner.principalId)
+      .flatMap(r => r.parts.filter(p => p.state === "current" && p.interval));
+    expect(ownerIntervals).toEqual([]);
+  });
+
+  it("follows the surviving Yjs word and its spacing through a folded save and retired ID reuse", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change(text => text.insert(6, "wet "));
+    await a.change(text => text.insert(6, " "));
+    await h.collaboration.flush(h.projectId);
+    const saved = await h.documents.getDocument(h.projectId, h.owner);
+    const row = saved.document.activeDraft.blocks[1] as NarrationBlockV2;
+    const retired = row.tokens[1]!.id;
+    typedText(saved.document, "hello  wet world today");
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: saved.revision, clientMutationId: randomUUID(), document: saved.document,
+    });
+    await h.collaboration.flush(h.projectId);
+    const next = await h.documents.getDocument(h.projectId, h.owner);
+    const current = next.document.activeDraft.blocks[1] as NarrationBlockV2;
+    current.text += " wet";
+    current.tokens.push({ id: retired, value: "wet", startOffset: 23, endOffset: 26 });
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: next.revision, clientMutationId: randomUUID(), document: next.document,
+    });
+    await h.collaboration.flush(h.projectId);
+    const { pages } = await allPages(h, await h.reader.capture(h.projectId, h.viewer));
+    const result = projectContributions({ pages, reviewed: { liveSequence: 0, documentRevision: 0, commentRevision: 0 },
+      window: { includeSelf: false }, selfActorId: h.viewer.principalId, showRemoved: true,
+      current: [{ semanticId: current.id, collection: "row", state: "present",
+        location: { surface: "script", collection: "row", parentId: null, sectionId: null, index: 1 },
+        text: { value: current.text, tokens: current.tokens } }] });
+    const credits = result.visibleReferences.filter(r => r.actorId === h.owner.principalId).flatMap(r => r.parts);
+    expect(credits).toEqual(expect.arrayContaining([
+      expect.objectContaining({ part: "word:" + retired, state: "current", interval: { startOffset: 7, endOffset: 10 } }),
+      expect.objectContaining({ part: "field:text", state: "current" }),
+    ]));
+    expect(result.overwrittenSummaries.map(r => r.actorId)).not.toContain(h.owner.principalId);
+  });
+
+  it("orders accepted typing after the saved revision the room incorporated, including after restart", async () => {
+    const h = await project();
+    await h.collaboration.open(h.projectId, h.owner);
+    const document = structuredClone(h.document);
+    typedText(document, "hello wet world");
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document,
+    });
+    await h.collaboration.flush(h.projectId);
+    const a = await writer(h, h.owner);
+    await a.change(text => text.delete(6, 4));
+    await h.collaboration.flush(h.projectId);
+    const boundary = await h.reader.capture(h.projectId, h.viewer);
+    const restarted = new ContributionEvidenceReader(h.auth, key);
+    const { records } = await allPages({ ...h, reader: restarted }, boundary);
+    const client = records.find(r => r.origin === "user" && r.sourceCursor.stream === "live");
+    expect(client).toMatchObject({ documentBasis: 1, actorId: h.owner.principalId });
+    expect(records.filter(r => r.sourceCursor.stream === "document").every(r => !("documentBasis" in r))).toBe(true);
+  });
+
+  it("rolls back and reapplies the basis column without inventing an order for legacy updates", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change(text => text.insert(0, "new "));
+    await h.collaboration.flush(h.projectId);
+    const history = () => h.db.query("SELECT live_sequence,update_base64 FROM stt_live_updates ORDER BY live_sequence");
+    const before = await history();
+    await h.db.exec(readFileSync(new URL("../migrations/002_document_basis.down.sql", import.meta.url), "utf8"));
+    expect((await h.db.query("SELECT column_name FROM information_schema.columns WHERE table_name='stt_live_updates' " +
+      "AND column_name='document_basis'")).rows).toEqual([]);
+    await applyProjectCollaborationMigration(h.db);
+    await applyProjectCollaborationMigration(h.db);
+    expect((await history()).rows).toEqual(before.rows);
+    expect((await h.db.query("SELECT document_basis FROM stt_live_updates WHERE document_basis IS NOT NULL")).rows).toEqual([]);
+    const { records } = await allPages(h, await h.reader.capture(h.projectId, h.viewer));
+    expect(records.some(record => "documentBasis" in record)).toBe(false);
   });
 
   it("stamps a direct save after a materialization with the live position it was saved from", async () => {

@@ -433,7 +433,7 @@ export interface VisualSequenceEditResultV2 {
   evidence?: VisualEditEvidenceV2;
 }
 
-export { validateScriptDocumentV2 } from "./authoring-v2-validation.js";
+export { validateScriptDocumentV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
 export { editMusicCueV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 export {
   compareSecondaryTimingV2,
@@ -487,9 +487,9 @@ export {
 export {
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
   isStashReturnCurrentV1,
-  commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
+  COMMENT_TYPES_V2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
-  type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2,
+  type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2, type CommentTypeV2,
   type CommentOperationV2, type CommentStateV2, type CommentResultV2,
 } from "./authoring-v2-comments.js";
 export { projectPrimarySequenceV2 } from "./authoring-v2-projection.js";
@@ -548,6 +548,10 @@ export {
   presentAttachedFootageForSortingV2,
   type RowEditCommandV2,
   type TableHighlightCommandV2,
+  type YouTubePresentationCommandV2,
+  type TrustedYouTubePresentationV2,
+  validYouTubePresentationCommandV2,
+  findYouTubePresentationOwnerV2,
   validTableHighlightCommandV2,
   transitionUseSnapshotsV2,
   type TransitionMenuCommandV2,
@@ -590,3 +594,13 @@ export {
   type SpotlightState,
   type SpotlightTransition,
 } from "./authoring-v2-spotlight-cues.js";
+
+export {
+  adaptYouTubePresentationV2, resolveYouTubePresentationV2, lookupWord, sameWordRef,
+} from "./authoring-v2-youtube-presentation.js";
+export type {
+  AdaptedYouTubePresentationV2, YouTubePresentationResolutionV2, YouTubePresentationReviewV2,
+  YouTubePresentationReviewReasonV2, YouTubePresentationWordLookupV2, YouTubePresentationLabelV2,
+} from "./authoring-v2-youtube-presentation.js";
+
+export { evaluateYouTubePresentation, DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT } from "./youtube-presentation-evaluator.js";

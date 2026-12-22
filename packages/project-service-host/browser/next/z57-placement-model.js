@@ -1,0 +1,157 @@
+// DF-57: presentation and captured intent only. The existing durable Extras
+// service owns placement, identity allocation, completion and relationship edits.
+import { captureSavedPlacement, originalDraftLocation } from "../stash-actions.js";
+import { rowGaps, rowLabel } from "../rows-editor.js";
+import { z20Blocks } from "./z20-model.js";
+import { projectZ44, stashName } from "./z44-stash-model.js";
+
+const quote = text => "“" + text + "”";
+const entriesOf = projection => projection?.sections.flatMap(section => section.entries) ?? [];
+const undoFocus = Object.freeze({ selector: "#next-z11-row2 [data-undo]" });
+const completed = entry => ["narration", "visual_only"].includes(entry.row.type) &&
+  entry.row.stashChecklist?.completed === true;
+
+export function placementKind(entry, copy = false) {
+  if (!entry || entry.groupId) return null;
+  if (copy) return entry.kind === "row" ? "duplicate_stash_rows" : null;
+  if (entry.kind === "row" && entry.parentRowId === null && !entry.hasChildren) return "restore_stash_rows";
+  return ["row", "note", "clip"].includes(entry.kind) ? "place_stash_rows" : null;
+}
+
+export function sourceSection(model, rowId) {
+  const bundle = model?.stash?.find(bundle => bundle.rows.some(row => row.id === rowId));
+  if (!bundle?.originalGap) return null;
+  const location = originalDraftLocation(model, bundle);
+  if (location.label === "Original section unavailable") return null;
+  return "From " + location.label;
+}
+
+// A read-only preview of the existing place/duplicate eligibility and counts.
+// Explicitly selected completed notes can still be copied (S03-STASH-020).
+// No source rows are edited here, and the service may still refuse the command.
+export function preview(entries, entry, kind, include) {
+  const branch = new Set([entry.rowId]);
+  if (kind === "duplicate_stash_rows" || (include && kind === "place_stash_rows")) {
+    for (const item of entries) if (branch.has(item.parentRowId)) branch.add(item.rowId);
+  }
+  const requested = entries.filter(item => branch.has(item.rowId));
+  const eligible = kind === "place_stash_rows" ? requested.filter(item =>
+    !completed(item) || (item.kind === "note" && item.rowId === entry.rowId)) : requested;
+  const moved = kind === "duplicate_stash_rows" ? [] : eligible.filter(item => item.kind !== "note");
+  const copies = kind === "place_stash_rows" ? eligible.filter(item => item.kind === "note") : [];
+  const movedIds = new Set(moved.map(item => item.rowId));
+  const groupIds = new Set(moved.filter(item => item.groupId).map(item => item.groupId));
+  const partialGroup = entries.some(item => groupIds.has(item.groupId) && !movedIds.has(item.rowId));
+  const count = eligible.length;
+  const attachmentCount = copies.filter(item => item.attachment).length;
+  let label;
+  if (partialGroup) label = "Place all rows of a Stash group together.";
+  else if (!count) label = "There is no unfinished material to place.";
+  else if (kind === "duplicate_stash_rows") label = "Places " + count +
+    (count === 1 ? " new row. The original stays in Stash." : " new rows. The originals stay in Stash.");
+  else {
+    label = "Places " + count + (count === 1 ? " row" : " rows");
+    if (entry.kind === "note") label += " (spoken text" + (entry.attachment ? " + footage" : "") +
+      (count > 1 ? ", then the items below" : "") + ")";
+    if (copies.length) label += ". Notes are copied and stay in Stash, checked";
+    if (moved.length && copies.length) label += "; " + moved.length +
+      (moved.length === 1 ? " clip or saved row moves" : " clips or saved rows move") + " out of Stash";
+    else if (moved.length) label += ". It moves out of Stash";
+    // Notes remain in Stash, so excluding their descendants does not promote them.
+    if (entry.hasChildren && !include) label += ". The items below stay in Stash";
+    label += ".";
+  }
+  return Object.freeze({ count, copiedNotes: copies.length, movedClips: moved.filter(item => item.kind === "clip").length,
+    movedSavedRows: moved.filter(item => item.kind === "row").length,
+    attachedFootageCopies: attachmentCount, skippedCompleted: requested.length - eligible.length,
+    allowed: count > 0 && !partialGroup, label });
+}
+
+/** Menu derives its identity from the real projection, never from a DOM flag. */
+export function stashMenuItems(model, rowId, writable = true) {
+  const projection = projectZ44(model), entries = entriesOf(projection);
+  const entry = entries.find(item => item.rowId === rowId);
+  if (!entry) return [];
+  const kind = placementKind(entry);
+  const p = kind && preview(entries, entry, kind, true);
+  const everyCompleted = p && !p.count;
+  const action = (key, label, operation = null) => ({ key, label, operation,
+    wired: Boolean(writable && operation) });
+  const items = [
+    action("delete", "Delete"),
+    action("place", "Place in script…" + (everyCompleted ? " · every item here is completed" : ""),
+      p?.allowed || (entry.hasChildren && preview(entries, entry, kind, false).allowed) ? kind : null),
+  ];
+  if (entry.kind === "note") {
+    if (entry.attachment) items.push(action("replace", "Replace footage"), action("detach", "Detach footage"));
+    else items.push(action("footage", "Add footage"));
+  }
+  if (entry.kind === "clip" && (entry.row.researchClip || entry.row.payload?.pictureKind === "clip")) {
+    items.push(action("open", "Open in clip player"));
+  }
+  if (entry.kind === "row") {
+    items.push(action("edit", "Edit row"));
+    if (writable) items.push(action("copy", "Copy into script…", placementKind(entry, true)));
+  }
+  if (model.stashSections?.length || entry.sectionId !== null) items.push(action("move", "Move to section…"));
+  return items;
+}
+
+export const gapKey = gap => JSON.stringify([gap.sectionId, gap.afterRowId, gap.beforeRowId]);
+
+/** Capture one chooser basis. Every option shares that exact source and Draft,
+ * including supporting items; filtering and toggles never recapture a head. */
+export function createPlacementChooser(model, rowId, copy = false) {
+  const entries = entriesOf(projectZ44(model));
+  const entry = entries.find(item => item.rowId === rowId);
+  const kind = placementKind(entry, copy);
+  if (!kind) return null;
+  const blocks = model.activeDraft.blocks;
+  const byId = new Map(blocks.map(block => [block.id, block]));
+  const names = new Map(z20Blocks(model).filter(block => block.kind === "row").map(block => [block.id, block.name]));
+  const gaps = rowGaps(blocks);
+  const first = captureSavedPlacement(model, kind, [rowId], gaps[0], kind === "place_stash_rows" ? true : undefined);
+  if (!first) return null;
+  const withChildren = preview(entries, entry, kind, true), withoutChildren = preview(entries, entry, kind, false);
+  if (!withChildren.allowed && !withoutChildren.allowed) return null;
+  const name = id => names.get(id) ?? rowLabel(byId.get(id));
+  const choices = gaps.map(gap => {
+    const section = gap.sectionId === null ? "Script" : byId.get(gap.sectionId)?.title || "Untitled section";
+    const label = gap.afterRowId !== null ? "After " + quote(name(gap.afterRowId)) :
+      gap.beforeRowId !== null ? "At the start, before " + quote(name(gap.beforeRowId)) : "Empty section";
+    return Object.freeze({ key: gapKey(gap), section, sectionId: gap.sectionId, label,
+      searchable: [section, label, byId.get(gap.beforeRowId)?.text, byId.get(gap.afterRowId)?.text].filter(Boolean).join(" "),
+      intent: Object.freeze({ ...first, destination: Object.freeze({ ...gap }) }) });
+  });
+  return Object.freeze({ rowId, kind, source: stashName(entry, 140), provenance: sourceSection(model, rowId),
+    includeEnabled: kind === "place_stash_rows" && entry.hasChildren,
+    movesSource: kind !== "duplicate_stash_rows" && entry.kind !== "note",
+    withChildren, withoutChildren, choices: Object.freeze(choices) });
+}
+
+export function filterChoices(choices, query, selectedKey) {
+  const q = String(query ?? "").trim().toLowerCase();
+  const visible = choices.filter(choice => !q || choice.searchable.toLowerCase().includes(q));
+  return { visible, selectedKey: visible.some(choice => choice.key === selectedKey) ? selectedKey : visible[0]?.key ?? null };
+}
+
+/** Only a currently visible gap may be confirmed. Preserve snapshot field order
+ * and values so the existing writer can resolve it against the queued head. */
+export function placementIntent(chooser, query, selectedKey, include = true) {
+  if (!chooser || !selectedKey) return null;
+  const { visible } = filterChoices(chooser.choices, query, selectedKey);
+  const choice = visible.find(item => item.key === selectedKey);
+  if (!choice || !(include ? chooser.withChildren : chooser.withoutChildren).allowed) return null;
+  return chooser.kind === "place_stash_rows" ?
+    Object.freeze({ ...choice.intent, includeDescendants: chooser.includeEnabled ? Boolean(include) : true }) : choice.intent;
+}
+
+/** The original trigger exists again after Undo. Moving retains the row ID;
+ * copies receive server-owned IDs, so use the stable Undo control until the
+ * controller can locate the verified inserted row. */
+export function placementFocus(chooser) {
+  return { undoFocus: { selector: '[data-more=' + JSON.stringify(chooser.rowId) + ']' },
+    after: chooser.movesSource ? {
+      selector: '[data-rowmenu=' + JSON.stringify(chooser.rowId) + ']',
+    } : undoFocus };
+}

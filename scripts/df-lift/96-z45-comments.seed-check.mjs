@@ -32,7 +32,7 @@ export default {
   async afterLoad({next}) {assert.equal(await next.locator(selector).count(),0);},
   async perViewportStates({next, viewport, url, saved, frame}) {
     try {
-      await next.goto(url+"&z11-state=comments");
+      await next.goto(url+"&panel=comments");
       await next.locator(frame+'[data-state="ready"]').waitFor();
       await verify(next,viewport,saved);
       const alternate=viewport==="1280x800"?"1024x768":"1280x800";

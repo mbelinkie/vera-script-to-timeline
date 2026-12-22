@@ -1,0 +1,26 @@
+/* The lifted resting styles belong to the reference. These are r36's dynamic
+   hover/focus states, plus the issue's hover/focus-only unavailable note. */
+[data-cmt-selbar][data-df-lift] [data-cmt-selbtn]:hover { background: #262b33; }
+[data-cmt-selbar][data-df-lift] [data-cmt-selbtn]:focus-visible {
+  outline: 2px solid #f4e1b9;
+  outline-offset: -2px;
+}
+[data-cmt-selbar][data-df-lift] [data-z51-section-break] {
+  color: #7b828c;
+  cursor: not-allowed;
+}
+[data-cmt-selbar][data-df-lift]:has([data-z51-unwired]:is(:hover, :focus-visible))::after {
+  content: "Not available yet";
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 1;
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}

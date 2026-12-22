@@ -3,13 +3,14 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, relative } from "node:path";
 
-import { ProjectAuthError, type SuiteIdentityPort } from "@vera/project-authorization";
+import { normalizeTrustedDisplayName, ProjectAuthError, type SuiteIdentityPort } from "@vera/project-authorization";
 
 /** Offline-issued 32-byte hex tokens; only their SHA-256 digests are stored. */
 interface Credential {
   tokenSha256: Buffer;
   issuer: string;
   subject: string;
+  displayName?: string;
 }
 
 export class QaIdentityRefusal extends Error {
@@ -34,7 +35,7 @@ function record(value: unknown): Record<string, unknown> | null {
 }
 
 /** Open without following the final symlink; verify the same file before reading. */
-async function readPrivateFile(path: string, repositoryRoots?: string | readonly string[]): Promise<string> {
+export async function readPrivateFile(path: string, repositoryRoots?: string | readonly string[]): Promise<string> {
   try {
     const roots = typeof repositoryRoots === "string" ? [repositoryRoots] : repositoryRoots ?? [];
     for (const repositoryRoot of roots) {
@@ -88,18 +89,23 @@ export async function loadQaIdentity(
   const seenSubjects = new Set<string>();
   for (const input of root.credentials as unknown[]) {
     const item = record(input);
-    if (!item || !exactKeys(item, ["tokenSha256", "issuer", "subject"]) ||
+    if (!item || (!exactKeys(item, ["tokenSha256", "issuer", "subject"]) &&
+        !exactKeys(item, ["tokenSha256", "issuer", "subject", "displayName"])) ||
         typeof item.tokenSha256 !== "string" || !TOKEN.test(item.tokenSha256) ||
         item.issuer !== ISSUER || typeof item.subject !== "string" ||
         !SUBJECT.test(item.subject) || seenDigests.has(item.tokenSha256) ||
         seenSubjects.has(item.subject)) throw new QaIdentityRefusal();
+    const displayName = normalizeTrustedDisplayName(item.displayName);
+    if (Object.hasOwn(item, "displayName") && displayName === undefined) throw new QaIdentityRefusal();
     seenDigests.add(item.tokenSha256);
     seenSubjects.add(item.subject);
     credentials.push({ tokenSha256: Buffer.from(item.tokenSha256, "hex"),
-      issuer: item.issuer, subject: item.subject });
+      issuer: item.issuer, subject: item.subject, ...(displayName !== undefined ? { displayName } : {}) });
   }
 
   return {
+    displayNameFor: (issuer, subject) =>
+      credentials.find(actor => actor.issuer === issuer && actor.subject === subject)?.displayName,
     authenticate: (request: Request) => {
       const authorization = request.headers.get("authorization");
       const match = /^Bearer ([a-f0-9]{64})$/iu.exec(authorization ?? "");

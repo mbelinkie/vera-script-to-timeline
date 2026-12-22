@@ -1,6 +1,7 @@
-/* global NodeFilter, document, getComputedStyle */
+/* global NodeFilter, document, getComputedStyle, URL */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { typedViewports, readyFrame, openTypedCopy, typeInside, liveWordCenter } from "./typed-bracket-fixture.mjs";
 import { bracketEndpoints } from "../../packages/project-service-host/browser/next/z22-data.js";
 
 // DF-52 (#1159): drag start, move, drop, Escape, the arrow keys and Undo, on a
@@ -45,6 +46,127 @@ const startWord = (next, cap) => next.locator(cap).evaluate(node => {
   return after?.dataset.w ?? null;
 });
 
+// Read actual cap adjacency, not the original data-z22-token attribute,
+// which deliberately remains the saved identity until the writer redraws.
+const adjacentWord = (cap, edge) => cap.evaluate((el, edge) => {
+  const step = edge === "start" ? "nextElementSibling" : "previousElementSibling";
+  for (let node = el[step]; node; node = node[step]) {
+    const word = node.dataset.w ?? node.querySelector("[data-w]")?.dataset.w;
+    if (word !== undefined) return word;
+  }
+  return null;
+}, edge);
+
+async function typedDragCases(context) {
+  const { next, origin, saved: seed } = context;
+  const errors = [], commands = [];
+  const pageerror = error => errors.push(error.message);
+  const request = req => {
+    if (req.method() === "POST" && new URL(req.url()).pathname === "/authoring/command") {
+      commands.push(req.postDataJSON().command);
+    }
+  };
+  next.on("pageerror", pageerror);
+  next.on("request", request);
+  try {
+    for (const size of typedViewports) for (const scenario of ["opening", "closing", "merged-target"]) {
+      const copy = await openTypedCopy(context, size);
+      let chosen;
+      // Use a real still, with its own distinct endpoints and two ordinary
+      // interior words. Prove the edited drop target is initially unsplit.
+      for (const row of copy.head.document.activeDraft.blocks) {
+        if (row.type !== "narration" || row.state !== "active" || row.plainDirection) continue;
+        const spoken = row.tokens.filter(t => t.spoken !== false);
+        const all = bracketEndpoints(row);
+        for (const bracket of all) {
+          const a = bracket.startTokenIndex, b = bracket.endTokenIndexExclusive;
+          const slot = row.primaryVisualSequence.slots.find(s => s.id === bracket.slotId);
+          if (slot?.payload?.pictureKind !== "image" || b - a < 4 ||
+              all.some(other => other !== bracket && other.startTokenIndex < b && other.endTokenIndexExclusive > a) ||
+              ![a, a + 1, a + 2, b - 1].every(i => /^[a-z]{3,}$/iu.test(spoken[i].value))) continue;
+          const prose = next.locator(`[data-prose="${row.id}"][contenteditable=true]`);
+          if (await prose.count() !== 1 || await prose.locator(`[data-w="${spoken[a + 1].id}"]`).count()) continue;
+          chosen = { row, bracket, spoken, prose }; break;
+        }
+        if (chosen) break;
+      }
+      assert.ok(chosen, "synthetic seed has a unique still with an unsplit interior target");
+      const { row, bracket, spoken, prose } = chosen;
+      const a = bracket.startTokenIndex, b = bracket.endTokenIndexExclusive;
+      const cap = edge => prose.locator(`[data-z22-cap="${edge}"][data-z22-slot="${bracket.slotId}"]`);
+      const edge = scenario === "opening" ? "end" : "start";
+      const edited = spoken[scenario === "opening" ? a : scenario === "closing" ? b - 1 : a + 1];
+      const ownCap = await cap(edge === "start" ? "end" : "start").elementHandle();
+      const root = await next.locator("#z20-script").elementHandle();
+      const typed = await typeInside(next, prose, row, edited);
+      const typedHead = await copy.read();
+      const live = typedHead.document.activeDraft.blocks.find(block => block.id === row.id);
+      assert.equal(live.text, typed);
+      const words = live.tokens.filter(t => t.spoken !== false);
+      assert.deepEqual(words.map(t => t.id), spoken.map(t => t.id), "interior insertion preserves token identities");
+      assert.ok(await ownCap.evaluate(el => el.isConnected));
+      assert.ok(await root.evaluate(el => el.isConnected && el === document.getElementById("z20-script")));
+      const count = await prose.locator("span").count();
+      const undo = await undoTitle(next);
+      const commandCount = commands.length;
+      const target = scenario === "opening" ? b - 2 : a + 1;
+      await cap(edge).scrollIntoViewIfNeeded();
+      await next.mouse.move(...await center(cap(edge)));
+      await next.mouse.down();
+      await next.mouse.move(...await liveWordCenter(prose, words[target]));
+      assert.equal(await adjacentWord(cap(edge), edge), words[target].id, scenario + " visible preview");
+      assert.equal(await adjacentWord(cap(edge === "start" ? "end" : "start"), edge === "start" ? "end" : "start"),
+        words[edge === "start" ? b - 1 : a].id, "opposite edited endpoint stays attached");
+      const wash = prose.locator(`[data-z52-wash="${bracket.slotId}"]`);
+      assert.equal(await wash.count(), 1);
+      assert.equal(await wash.locator("[data-z22-cap]").count(), 2);
+      assert.ok(await prose.evaluate(el => document.activeElement === el), "drag keeps typing focus");
+      assert.equal(commands.length, commandCount, "preview does not write");
+      if (scenario === "merged-target") {
+        await next.mouse.move(...await liveWordCenter(prose, words[a + 2]));
+        assert.equal(await adjacentWord(cap(edge), edge), words[a + 2].id, "shifted neighbor");
+        await next.mouse.move(...await liveWordCenter(prose, words[target]));
+        assert.equal(await adjacentWord(cap(edge), edge), edited.id, "return to edited merged word");
+        await saved(next, () => next.mouse.up());
+        await next.waitForFunction(el => !el.isConnected, root);
+        const dropped = await copy.read();
+        assert.equal(bracketOf(dropped, row.id, bracket.slotId).startTokenIndex, target);
+        assert.equal(bracketOf(dropped, row.id, bracket.slotId).endTokenIndexExclusive, b);
+        assert.deepEqual(commands.slice(commandCount).filter(c => c.kind === "set_visual_range"),
+          [{ kind: "set_visual_range", blockId: row.id, slotId: bracket.slotId,
+            startTokenId: edited.id, endTokenId: words[b - 1].id }]);
+        assert.equal(await undoTitle(next), "Undo Adjust visual range (Cmd/Ctrl+Z)");
+        await saved(next, () => next.keyboard.press("ControlOrMeta+z"));
+        const undone = await copy.read();
+        assert.deepEqual(undone.document, typedHead.document, "range Undo preserves the saved typing");
+      } else {
+        await next.keyboard.press("Escape");
+        await next.mouse.up();
+        await next.mouse.move(0, 0);
+        assert.equal(await adjacentWord(cap("start"), "start"), spoken[a].id);
+        assert.equal(await adjacentWord(cap("end"), "end"), spoken[b - 1].id);
+        assert.equal(await prose.locator("span").count(), count, "cancel restores merged runs");
+        assert.equal(await prose.textContent(), typed);
+        assert.ok(await prose.evaluate(el => document.activeElement === el), "cancel retains typing focus");
+        assert.equal(await undoTitle(next), undo);
+        assert.deepEqual((await copy.read()).document, typedHead.document);
+        assert.equal(commands.length, commandCount, "cancel makes no authoring command");
+      }
+      await next.reload();
+      await next.locator(readyFrame).waitFor({ timeout: 30_000 });
+      assert.equal(await prose.textContent(), typed, "typed edit survives reload");
+      await root.dispose();
+      await ownCap.dispose();
+      assert.deepEqual(errors, [], scenario + " at " + size.width + " page errors");
+    }
+  } finally {
+    next.off("pageerror", pageerror);
+    next.off("request", request);
+    await next.goto(origin + "/next/?project=" + seed.document.projectId);
+    await next.locator(readyFrame).waitFor({ timeout: 30_000 });
+  }
+}
+
 export default {
   id: "z52-bracket-drag",
   async afterLoad({ next }) {
@@ -56,7 +178,8 @@ export default {
       getComputedStyle(cap).cursor, getComputedStyle(cap).pointerEvents]), ["0", "false", "ew-resize", "auto"]);
     assert.equal(await next.locator("[data-z52-wash]").count(), 0);
   },
-  async afterStates({ next, page, origin, saved: seed }) {
+  async afterStates(context) {
+    const { next, page, origin, saved: seed } = context;
     const copyId = randomUUID();
     const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
     copy.id = randomUUID();
@@ -143,6 +266,15 @@ export default {
       const style = getComputedStyle(node);
       return [style.outlineStyle, style.outlineWidth, style.outlineColor];
     }), ["solid", "2px", "rgb(184, 147, 63)"]);
+    assert.equal(await next.locator(cap).getAttribute("data-z52-focus"), "");
+    const focusedStyles = await next.locator(cap).evaluate(node => [getComputedStyle(node),
+      getComputedStyle(node, "::after")].map(style => [style.color, style.fontFamily, style.cursor, style.pointerEvents]));
+    for (const [color, font, cursor, pointer] of focusedStyles) {
+      assert.equal(color, "rgb(36, 79, 105)");
+      assert.match(font, /monospace/iu);
+      assert.equal(cursor, "ew-resize");
+      assert.equal(pointer, "auto");
+    }
     assert.equal(await wash.count(), 1);
     await saved(next, () => next.keyboard.press("ArrowLeft"));
     head = await fixture(page, `/authoring/projects/${copyId}/document`);
@@ -206,5 +338,6 @@ export default {
     assert.equal(await paragraph.textContent(), typed, "Escape keeps the typed letters");
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+    await typedDragCases(context);
   },
 };

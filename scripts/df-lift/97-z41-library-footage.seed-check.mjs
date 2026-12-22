@@ -1,4 +1,5 @@
 /* global document, getComputedStyle */
+import { URL } from "node:url";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
@@ -25,14 +26,257 @@ async function assertCards(next, viewport, expected) {
     scriptCount: Number(node.getAttribute("data-z41-script-count")), stashCount: Number(node.getAttribute("data-z41-stash-count")),
     variant: node.getAttribute("data-df-variant"), media: node.getAttribute("data-z41-media"),
     owner: node.parentElement.getAttribute("aria-label"),
-    // Only "Used once" is wired (the footage jump); the rest say "Not available yet".
+    // Preview and the single-use jump are wired; nested actions stay inert.
     inert: [...node.querySelectorAll("button")].every(b => !b.disabled &&
-      b.hasAttribute("data-z41-unwired") !== (b.hasAttribute("data-fpill") && node.getAttribute("data-z41-script-count") === "1")),
+      b.hasAttribute("data-z41-unwired") !== ((node.hasAttribute("data-z55-preview") &&
+        (b.hasAttribute("data-fthumb") || b.hasAttribute("data-ftitle"))) ||
+        (b.hasAttribute("data-fpill") && node.getAttribute("data-z41-script-count") === "1"))),
     unsafe: !!node.querySelector("img, video, audio, a[href], iframe, [draggable=true]") ||
       node.querySelector("[data-ftrmark]").textContent !== "",
   })));
   assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport, media: "unavailable",
     owner: "Project footage", inert: true, unsafe: false })));
+}
+async function assertLayout(next, viewport) {
+  const errors = await next.locator(selector).evaluateAll(async nodes => {
+    const failures = [];
+    // Fractional DOM geometry only, not a pixel-comparison tolerance.
+    const epsilon = 1;
+    const bounds = node => node.getBoundingClientRect();
+    const insideX = (inner, outer) => inner.left >= outer.left - epsilon && inner.right <= outer.right + epsilon;
+    const insideY = (inner, outer) => inner.top >= outer.top - epsilon && inner.bottom <= outer.bottom + epsilon;
+    const textRects = node => {
+      const walker = document.createTreeWalker(node, 4); // SHOW_TEXT
+      const rects = [];
+      while (walker.nextNode()) {
+        const text = walker.currentNode;
+        if (!text.textContent.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        for (const rect of range.getClientRects()) {
+          if (rect.width && rect.height) rects.push({ rect, parent: text.parentElement });
+        }
+      }
+      return rects;
+    };
+    function inspect(card, probe = false) {
+      const check = (ok, message) => {
+        if (!ok) failures.push(card.getAttribute("data-z41-title") + ": " + message);
+      };
+      const head = card.querySelector("[data-fhead]");
+      const title = card.querySelector("[data-ftitle]");
+      const meta = card.querySelector('[data-df-node="0.0.1.1"]');
+      const labels = card.querySelector("[data-flabs]");
+      const summary = card.querySelector("[data-ftr]");
+      const footer = card.querySelector("[data-ffoot]");
+      check(insideX(bounds(head), bounds(card)) && insideX(bounds(labels), bounds(head)),
+        "label row extends beyond header/card");
+      check(insideX(bounds(summary), bounds(card)), "summary extends beyond card");
+      check(bounds(title).bottom <= bounds(meta).top + epsilon, "date overlaps title");
+      check(bounds(meta).bottom <= bounds(labels).top + epsilon, "date overlaps labels");
+      check(bounds(head).bottom <= bounds(summary).top + epsilon, "summary overlaps header");
+      check(bounds(summary).bottom <= bounds(footer).top + epsilon, "summary overlaps footer");
+      for (const element of [meta, summary]) {
+        const runs = textRects(element);
+        check(runs.length > 0, "missing date/summary text geometry");
+        for (const { rect, parent } of runs) {
+          check(insideX(rect, bounds(element)) && insideY(rect, bounds(element)), "date/summary text outside its block");
+          // Ignore the scrolling list and viewport: off-screen cards are valid.
+          for (let ancestor = parent; ancestor && card.contains(ancestor); ancestor = ancestor.parentElement) {
+            const style = getComputedStyle(ancestor);
+            const outer = bounds(ancestor);
+            if (style.overflowX !== "visible") check(insideX(rect, outer), "date/summary horizontally clipped");
+            if (style.overflowY !== "visible") check(insideY(rect, outer), "date/summary vertically clipped");
+          }
+        }
+      }
+      const chips = [...labels.querySelectorAll("[data-flab]")];
+      for (const [index, chip] of chips.entries()) {
+        const filter = chip.querySelector("[data-flabfilter]");
+        const remove = chip.querySelector("[data-flabrm]");
+        const dot = chip.firstElementChild;
+        const outer = bounds(chip);
+        check(insideX(outer, bounds(labels)) && insideY(outer, bounds(labels)), "label outside row");
+        for (const part of [filter, remove, dot]) {
+          check(insideX(bounds(part), outer) && insideY(bounds(part), outer), "label control outside chip");
+        }
+        check([bounds(dot).width, bounds(dot).height].every(size => Math.abs(size - 8) <= epsilon) &&
+          [bounds(remove).width, bounds(remove).height].every(size => Math.abs(size - 18) <= epsilon),
+          "dot or remove control compressed");
+        check(bounds(dot).right <= bounds(filter).left + epsilon &&
+          bounds(filter).right <= bounds(remove).left + epsilon, "overlapping label controls");
+        const runs = textRects(filter);
+        check(runs.length > 0, "label text has no geometry");
+        for (const { rect } of runs) {
+          check(insideX(rect, bounds(filter)) && insideY(rect, outer), "label text outside chip");
+        }
+        if (runs.length === 1) check(Math.abs(outer.height - 22) <= epsilon, "one-line chip changed height");
+        if (probe && index === 0) check(runs.length === 1, "short label wrapped");
+        if (probe && index > 0) check(runs.length > 1 && outer.height > 22, "long label did not wrap/grow");
+      }
+      const add = labels.querySelector("[data-flabadd]");
+      check(insideX(bounds(add), bounds(labels)) && insideY(bounds(add), bounds(labels)), "add-label outside row");
+    }
+    for (const node of nodes) inspect(node);
+    // Exercise a long word and a multiword label on each mounted template.
+    // Use the real renderer and CSS, never a persisted catalog/seed change.
+    const { renderFootageCard, ownedLibraryCard } = await import("/next/z41-library-footage.js");
+    const seen = new Set();
+    for (const node of nodes) {
+      const template = node.getAttribute("data-df-lift");
+      if (seen.has(template)) continue;
+      seen.add(template);
+      const card = ownedLibraryCard(node);
+      const probe = renderFootageCard(document, node.getAttribute("data-df-variant"), {
+        ...card, clipId: "z41-layout-probe-" + seen.size, title: "Label wrapping probe",
+        labels: ["Tide", "A long descriptive label with several words ".repeat(4).trim(), "LongUnbrokenLabel".repeat(12)],
+      });
+      const list = node.parentElement;
+      const { scrollTop, scrollLeft } = list;
+      try {
+        list.append(probe);
+        inspect(probe, true);
+      } finally {
+        probe.remove();
+        list.scrollTop = scrollTop;
+        list.scrollLeft = scrollLeft;
+      }
+    }
+    return failures;
+  });
+  assert.deepEqual(errors, [], "Z41 date, summary and chip geometry at " + viewport);
+}
+const cardSelector = id => selector + '[data-z41-card="' + id + '"]';
+const unavailable = '"Not available yet"';
+const controlStyle = locator => locator.evaluate(node => {
+  const style = getComputedStyle(node);
+  return { active: document.activeElement === node, keyboard: node.matches(":focus-visible"),
+    ring: style.outlineStyle, width: style.outlineWidth, color: style.outlineColor,
+    note: getComputedStyle(node, "::after").content, height: node.getBoundingClientRect().height };
+});
+async function assertRest(next) {
+  const resting = await next.locator(selector + " button").evaluateAll(nodes => nodes.map(node => ({
+    name: node.getAttribute("aria-label"), focus: node.matches(":focus-visible"),
+    ring: getComputedStyle(node).outlineStyle, note: getComputedStyle(node, "::after").content,
+    hiddenPlace: !node.hasAttribute("data-fplace") || node.getBoundingClientRect().height <= 1,
+  })));
+  assert.ok(resting.length);
+  for (const control of resting) {
+    assert.equal(control.focus, false, control.name);
+    assert.equal(control.ring, "none", control.name);
+    assert.equal(control.note, "none", control.name);
+    assert.ok(control.hiddenPlace, control.name + " is hidden at rest");
+  }
+}
+async function assertKeyboard(control) {
+  const style = await controlStyle(control);
+  assert.ok(style.active && style.keyboard, "real keyboard focus: " + await control.getAttribute("aria-label"));
+  assert.equal(style.ring, "solid");
+  assert.equal(style.width, "2px");
+  assert.equal(style.color, "rgb(196, 155, 80)");
+  const unwired = await control.getAttribute("data-z41-unwired") !== null;
+  assert.equal(style.note, unwired ? unavailable : "none");
+  if (await control.getAttribute("data-fplace") !== null) assert.equal(style.height, 24, "Place revealed on focus");
+  return unwired;
+}
+async function exerciseKeyboard(next, card, expected) {
+  const thumb = card.locator("[data-fthumb]");
+  assert.equal(await thumb.getAttribute("tabindex"), "-1");
+  await thumb.hover();
+  const preview = await card.getAttribute("data-z55-preview") !== null;
+  assert.equal((await controlStyle(thumb)).note, preview ? "none" : unavailable);
+  // Z55 owns playback activation. Establish the same pointer focus starting
+  // position here without starting a media request in the card-only test.
+  if (preview) {
+    // Pointer-down establishes native pointer focus; release outside the card
+    // to leave activation to the dedicated Z55 playback test.
+    await next.mouse.down();
+    await next.mouse.move(0, 0);
+    await next.mouse.up();
+  } else await thumb.click();
+  await next.mouse.move(0, 0);
+  const pointer = await controlStyle(thumb);
+  assert.equal(pointer.keyboard, false);
+  assert.equal(pointer.ring, "none");
+  assert.equal(pointer.note, "none");
+  // The pointer establishes a starting position; all subsequent focus is native Tab.
+  const controls = [card.locator("[data-ftitle]")];
+  for (let i = 0; i < expected.labels.length; i++) {
+    controls.push(card.locator("[data-flabfilter]").nth(i), card.locator("[data-flabrm]").nth(i));
+  }
+  controls.push(card.locator("[data-flabadd]"));
+  if (expected.scriptCount) controls.push(card.locator("[data-fpill]"));
+  controls.push(card.locator("[data-fplace]"));
+  for (const control of controls) {
+    await next.keyboard.press("Tab");
+    if (await assertKeyboard(control)) {
+      // Trusted keyboard activation, not a dispatched synthetic keydown.
+      for (const key of ["Enter", "Space"]) {
+        await next.keyboard.press(key);
+        await assertKeyboard(control);
+      }
+    }
+  }
+  for (const control of controls.slice(0, -1).reverse()) {
+    await next.keyboard.press("Shift+Tab");
+    await assertKeyboard(control);
+  }
+  await next.evaluate(() => document.activeElement?.blur());
+  await assertRest(next);
+}
+async function exerciseJump(next, expected, usage) {
+  // A single saved use may be audio or a hidden attachment. Require a real
+  // rendered Z31 occurrence, and verify its row and placement against the receipt.
+  let destination;
+  for (const clip of expected.filter(c => c.scriptCount === 1)) {
+    const use = usage.find(u => u.clipId === clip.id && u.researchProjectId === clip.projectId)?.scriptUses[0];
+    if (!use) continue;
+    const target = next.locator('[data-z31-footage][data-z31-clip="' + clip.id + '"]');
+    if (await target.count() === 1 &&
+        await target.getAttribute("data-z31-row") === use.rowId &&
+        await target.getAttribute("data-z31-placement") === use.placementId) {
+      destination = { clip, use, target };
+      break;
+    }
+  }
+  assert.ok(destination, "seed must contain a reachable once-used Z31 clip");
+  const { clip, use, target } = destination;
+  const pill = next.locator(cardSelector(clip.id) + " [data-fpill]");
+  await pill.scrollIntoViewIfNeeded();
+  const start = await target.evaluate(node => {
+    const pane = node.closest("[data-scroller]");
+    const max = pane.scrollHeight - pane.clientHeight;
+    const ideal = Math.min(max, Math.max(0, pane.scrollTop +
+      node.getBoundingClientRect().top - pane.getBoundingClientRect().top - 90));
+    pane.scrollTop = ideal > max / 2 ? 0 : max;
+    return pane.scrollTop;
+  });
+  await next.evaluate(() => {
+    globalThis.__z41JumpEvents = [];
+    document.addEventListener("vera:footage-jump", event => globalThis.__z41JumpEvents.push(event.detail), { once: true });
+  });
+  await pill.click();
+  assert.deepEqual(await next.evaluate(() => {
+    const seen = globalThis.__z41JumpEvents;
+    delete globalThis.__z41JumpEvents;
+    return seen;
+  }), [{ clipId: clip.id, index: 0 }]);
+  await next.waitForFunction(id => {
+    const card = document.querySelector('[data-z31-footage][data-z31-clip="' + id + '"]');
+    return card?.getAnimations().length === 1;
+  }, clip.id);
+  const landing = await target.evaluate(node => {
+    const pane = node.closest("[data-scroller]");
+    const card = node.getBoundingClientRect(), bounds = pane.getBoundingClientRect();
+    return { top: pane.scrollTop, max: pane.scrollHeight - pane.clientHeight,
+      offset: card.top - bounds.top, visible: card.bottom > bounds.top && card.top < bounds.bottom };
+  });
+  assert.notEqual(landing.top, start, "real jump moves the script pane");
+  assert.ok(landing.visible && (Math.abs(landing.offset - 90) < 1 ||
+    (landing.top <= 1 && landing.offset <= 90) ||
+    (landing.top >= landing.max - 1 && landing.offset >= 90)), JSON.stringify(landing));
+  console.log("Z41 live jump destination:", JSON.stringify({ clipId: clip.id, ...use, landing }));
+  await target.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
 }
 export default {
   id: "z41-library-footage",
@@ -44,7 +288,7 @@ export default {
     return { usage, regions, projectId: report.research.projectId,
       identities: Object.values(report.research.clips).map(c => c.id) };
   },
-  async afterLoad({ next, receipt, saved, responses, requests, origin, projectId, viewport }, state) {
+  async afterLoad({ next, receipt, saved, responses, requests, frames, origin, projectId, viewport }, state) {
     const base = origin + "/authoring/research/" + projectId + "/projects";
     const projectResponse = responses.find(r => r.url === base && r.status === 200);
     assert.ok(projectResponse, "authorized Research project list");
@@ -60,7 +304,7 @@ export default {
       assert.equal(c.projectId, state.projectId);
       const usage = state.usage.find(u => u.clipId === c.id && u.researchProjectId === c.projectId);
       return { id: c.id, projectId: c.projectId, version: c.version,
-        title: title(c), labels: c.tags ?? [], transcript: (c.englishText || c.selection.text).trim(),
+        title: title(c), labels: c.tags ?? [], transcript: c.englishText?.trim() || c.selection.text?.trim() || "No saved transcript",
         start: c.selection.exportStartMs, end: c.selection.exportEndMs,
         scriptCount: usage?.scriptCount ?? 0, stashCount: usage?.stashCount ?? 0 };
     });
@@ -68,33 +312,56 @@ export default {
     assert.ok(expected.some(c => c.scriptCount > 1), "multiple saved uses");
     assert.ok(expected.some(c => c.labels.length > 1), "several labels");
     await assertCards(next, viewport, expected);
-    const note = locator => locator.evaluate(node => getComputedStyle(node, "::after").content);
-    const unwired = next.locator(selector + " [data-ftitle]").first();
-    assert.equal(await note(unwired), "none");
-    await unwired.hover();
-    assert.equal(await note(unwired), '"Not available yet"');
+    const before = requests.length, framesBefore = frames.length, url = next.url();
+    await assertLayout(next, viewport);
+    const cards = next.locator(selector);
+    // Restore native scroll positions before the shared frame/region captures.
+    const scrollOwners = await cards.first().evaluateHandle(node => {
+      const owners = [document.querySelector("#next-page-scroller")];
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) owners.push(parent);
+      return [...new Set(owners.filter(Boolean))].map(owner => ({ owner, top: owner.scrollTop, left: owner.scrollLeft }));
+    });
     await next.mouse.move(0, 0);
-    const once = expected.find(c => c.scriptCount === 1);
-    const jumps = await next.evaluate(([cards, clipId]) => new Promise(resolve => {
-      const seen = [];
-      document.addEventListener("vera:footage-jump", event => seen.push(event.detail));
-      document.querySelector(cards + '[data-z41-card="' + clipId + '"] [data-fpill]').click();
-      setTimeout(() => resolve(seen), 0);
-    }), [selector, once.id]);
-    assert.deepEqual(jumps, [{ clipId: once.id, index: 0 }]);
-    const before = requests.length, url = next.url();
-    await next.locator(selector + " button").evaluateAll(nodes => nodes.forEach(node => {
-      node.click();
-      node.dispatchEvent(new node.ownerDocument.defaultView.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    }));
+    await next.evaluate(() => document.activeElement?.blur());
+    try {
+      await assertRest(next);
+      const labelled = expected.find(c => c.labels.length > 1);
+      const repeated = expected.find(c => c.scriptCount > 1);
+      const once = expected.find(c => c.scriptCount === 1);
+      assert.ok(once, "one saved use");
+      for (const clip of new Set([labelled, repeated, once])) {
+        await exerciseKeyboard(next, next.locator(cardSelector(clip.id)), clip);
+      }
+      // Preserve coverage of every unwired control, including other variants.
+      await cards.locator("button[data-z41-unwired]").evaluateAll(nodes => nodes.forEach(node => {
+        node.click();
+        node.dispatchEvent(new node.ownerDocument.defaultView.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      }));
+      await exerciseJump(next, expected, state.usage);
+    } finally {
+      await next.mouse.move(0, 0);
+      await next.evaluate(() => document.activeElement?.blur());
+      await scrollOwners.evaluate(owners => {
+        for (const { owner, top, left } of owners) { owner.scrollTop = top; owner.scrollLeft = left; }
+      });
+      await scrollOwners.dispose();
+    }
+    await assertRest(next);
+    await assertCards(next, viewport, expected);
     assert.equal(next.url(), url);
-    assert.equal(requests.length, before);
+    assert.equal(requests.length, before, "keyboard, pointer and jump make no requests");
+    assert.equal(frames.length, framesBefore, "no new frame reads");
     assert.deepEqual(receipt.head, saved);
+    assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
     assert.ok(requests.every(r => r.method === "GET" && new URL(r.url).origin === origin));
     state.expected = expected;
   },
   async resized({ next, viewport }, state) {
+    // setViewportSize can resolve before the matchMedia change dispatch. Wait
+    // for the actual new card mount, then verify the entire catalog as before.
+    await next.locator(selector + '[data-df-variant="' + viewport + '"]').first().waitFor({ state: "attached" });
     await assertCards(next, viewport, state.expected);
+    await assertLayout(next, viewport);
   },
   async empty({ next, emptySaved }) {
     assert.equal(await next.locator(selector).count(), 0, "ambiguous catalog does not fall through to another project");

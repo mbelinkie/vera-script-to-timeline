@@ -1,5 +1,8 @@
 import { readdir } from "node:fs/promises";
+import { performance } from "node:perf_hooks";
+import { balancedShards } from "../ci-balance.mjs";
 import { regionEntries } from "./region-index.mjs";
+import seedDurations from "./seed-durations.json" with { type: "json" };
 
 const stages = ["setup", "afterLoad", "beforeResize", "resized", "afterResize", "measureDefault",
   "perViewportStates", "afterAllViewports", "afterStates", "empty", "denied", "deniedVariants"];
@@ -17,9 +20,18 @@ export function seedCheckNames(names) {
   return selected;
 }
 
+// Exact supplemental coverage for a second, independently authorized session.
+const supplements = new Map([["96-z35-viewer.seed-check.mjs", "z35-visual-chrome"]]);
+
 export function assertSeedOwners(seedNames, browserNames) {
-  const seeds = seedCheckNames(seedNames).map(name => name.slice(3, -".seed-check.mjs".length)).sort();
+  const names = seedCheckNames(seedNames);
+  const seeds = names.filter(name => !supplements.has(name)).map(seedIdOf).sort();
   const owners = regionEntries(browserNames).map(name => name.slice(3, -".region.js".length)).sort();
+  for (const [name, owner] of supplements) {
+    if (names.includes(name) !== (seeds.includes(owner) && owners.includes(owner))) {
+      throw new Error("Supplemental seed check and primary owner must coexist: " + name + " / " + owner);
+    }
+  }
   if (JSON.stringify(seeds) !== JSON.stringify(owners)) {
     throw new Error("Seed check owners do not match browser regions: " + seeds.join(", ") + " vs " + owners.join(", "));
   }
@@ -73,7 +85,9 @@ export async function seedCheckIds(directory) {
   return seedCheckNames(entries).map(seedIdOf);
 }
 
-export async function loadSeedChecks(directory, browserDirectory, { only } = {}) {
+// shard: { index, total } (DF_NEXT_SEED_SHARD in CI) keeps that share of the checks after validation and
+// `only`, balanced by the seconds recorded in seed-durations.json (scripts/ci-balance.mjs).
+export async function loadSeedChecks(directory, browserDirectory, { only, shard = null, durations = seedDurations } = {}) {
   const entries = await readdir(directory, { withFileTypes: true });
   const names = seedCheckNames(entries.map(entry => entry.name));
   if (browserDirectory) assertSeedOwners(names, await readdir(browserDirectory));
@@ -88,23 +102,40 @@ export async function loadSeedChecks(directory, browserDirectory, { only } = {})
     checks.push(check);
   }
   validateChecks(checks);
-  if (only == null) return checks;
+  if (only == null && !shard) return checks;
   // Filter only after the full owner check and full validation above; drops unnamed checks' hooks.
-  const wanted = new Set(resolveSeedSelection(checks.map(check => check.id), only));
-  const filtered = checks.filter(check => wanted.has(check.id));
-  console.log("Seed checks loaded (filtered): " + filtered.map(check => check.id).join(", "));
+  const wanted = only == null ? null : new Set(resolveSeedSelection(checks.map(check => check.id), only));
+  const selected = wanted ? checks.filter(check => wanted.has(check.id)) : checks;
+  const selectedIds = selected.map(check => check.id);
+  const mine = new Set(shard ? balancedShards(selectedIds, durations, shard.total)[shard.index - 1] : selectedIds);
+  const filtered = selected.filter(check => mine.has(check.id));
+  if (!filtered.length) throw new Error("No seed checks in this selection/shard");
+  console.log("Seed checks loaded (filtered" + (shard ? ", shard " + shard.index + "/" + shard.total : "") + "): " +
+    filtered.map(check => check.id).join(", "));
   return filtered;
 }
 
 export function createSeedDispatcher(checks) {
   validateChecks(checks);
   const state = new Map();
-  const log = (check, stage) => console.log("Seed check:", check.id, stage);
+  const seconds = Object.fromEntries(checks.map(check => [check.id, 0]));
+  async function timed(id, stage, run) {
+    console.log("Seed check:", id, stage);
+    const started = performance.now();
+    try {
+      return await run();
+    } finally {
+      seconds[id] += (performance.now() - started) / 1000;
+    }
+  }
   return {
+    // Harness work that runs only because check `id` is loaded counts towards it.
+    timed,
+    // { id: whole seconds }, the shape of seed-durations.json.
+    seconds: () => Object.fromEntries(Object.entries(seconds).map(([id, value]) => [id, Math.round(value)])),
     async setup(context) {
       for (const check of checks) {
-        log(check, "setup");
-        state.set(check.id, await check.setup?.(context));
+        state.set(check.id, await timed(check.id, "setup", () => check.setup?.(context)));
       }
     },
     async run(stage, context) {
@@ -113,8 +144,7 @@ export function createSeedDispatcher(checks) {
       }
       for (const check of checks) {
         if (check[stage]) {
-          log(check, stage);
-          await check[stage](context, state.get(check.id));
+          await timed(check.id, stage, () => check[stage](context, state.get(check.id)));
         }
       }
     },
@@ -124,15 +154,13 @@ export function createSeedDispatcher(checks) {
       try {
         for (const check of checks) {
           if (check.beforeResize) {
-            log(check, "beforeResize");
-            handles.set(check.id, await check.beforeResize(context, state.get(check.id)));
+            handles.set(check.id, await timed(check.id, "beforeResize", () => check.beforeResize(context, state.get(check.id))));
           }
         }
         await resize(async resizedContext => {
           for (const check of checks) {
             if (check.resized) {
-              log(check, "resized");
-              await check.resized(resizedContext, state.get(check.id), handles.get(check.id));
+              await timed(check.id, "resized", () => check.resized(resizedContext, state.get(check.id), handles.get(check.id)));
             }
           }
         });
@@ -144,7 +172,7 @@ export function createSeedDispatcher(checks) {
         for (const check of [...checks].reverse()) {
           if (handles.has(check.id)) {
             try {
-              await check.afterResize(context, state.get(check.id), handles.get(check.id));
+              await timed(check.id, "afterResize", () => check.afterResize(context, state.get(check.id), handles.get(check.id)));
             } catch (error) {
               errors.push(error);
             }

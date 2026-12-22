@@ -21,10 +21,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-side-panel [data-fpanel] > [data-z43-status=\"empty\"]",
-        "unreachable": "Harbor Lights' authorized Research catalog has clips and quotes, so the seed never shows an empty Library; 98-z43-library-states.seed-check.mjs renders this card from an empty catalog response."
+        "selector": "#next-side-panel [data-fpanel] > [data-z43-status=\"empty\"]"
       },
-      "note": "Library-wide status card from the authorized Research catalog (#1221). Not reachable in the populated seed."
+      "note": "Pending whole-card comparison using isolated authorized seed read variants; default seed unchanged. TL1104 retires old Research wording but no replacement empty-card copy is specified; transitional copy remains pending."
     },
     {
       "id": "s03.dfz-z43-library.media",
@@ -46,10 +45,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-side-panel [data-fpanel] > [data-z43-status=\"media\"]",
-        "unreachable": "The seeded Research service serves quote pictures, so the seed has no picture outage; 98-z43-library-states.seed-check.mjs renders this card from a 503 picture response."
+        "selector": "#next-side-panel [data-fpanel] > [data-z43-status=\"media\"]"
       },
-      "note": "Library-wide status card from the authorized Research catalog (#1221). Not reachable in the populated seed."
+      "note": "Pending whole-card comparison using isolated authorized seed read variants; default seed unchanged."
     }
   ]
 }

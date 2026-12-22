@@ -45,7 +45,10 @@ function emptyMark(document, node, values) {
 const LABEL = "0.0.1.2.0";
 const footer = node => Object.keys(node.attrs ?? {}).find(name => name === "data-fpill" || name === "data-fplace");
 
-export function renderFootageCard(document, viewport, card, colors = labelColors([card])) {
+const cardOwners = new WeakMap();
+export const ownedLibraryCard = node => cardOwners.get(node);
+
+export function renderFootageCard(document, viewport, card, colors = labelColors([card]), preview = false) {
   const template = footageTemplate(card);
   const { tree } = template.variants[viewport];
   const words = cardText(card), count = card.scriptCount;
@@ -57,7 +60,7 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
     "data-fpill": () => words.used, "data-fplace": () => "Place in script…",
   };
   const attrs = {
-    "0": { "aria-label": () => words.aria, title: () => "Preview and dragging are not available yet." },
+    "0": { "aria-label": () => words.aria, title: () => preview ? "Preview at its logged range" : "Preview and dragging are not available yet." },
     "0.0.0": { "aria-label": () => words.preview }, "0.0.1.0": { "aria-label": () => words.preview },
     "0.0.1.2.0.1": { "aria-label": () => "Show only clips labelled " + label },
     "0.0.1.2.0.2": { "aria-label": () => "Remove the label " + label + " from " + card.title, title: () => "Remove label" },
@@ -83,7 +86,7 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
       : template.instantiate(document, viewport, values(node, key), { path: node.path, shallow: true });
     if (node.tag === "button") {
       if (count === 1 && own === "data-fpill") part.setAttribute("data-z41-jump", "0");
-      else part.setAttribute("data-z41-unwired", "");
+      else if (!(preview && ["0.0.0", "0.0.1.0"].includes(node.path))) part.setAttribute("data-z41-unwired", "");
     }
     if (node.path === LABEL + ".0") part.style?.setProperty("background-color", colors.get(label) ?? "");
     for (const child of node.children ?? []) {
@@ -109,6 +112,8 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
     "data-z41-end-ms": card.endMs ?? "", "data-z41-script-count": card.scriptCount,
     "data-z41-stash-count": card.stashCount, "data-z41-media": "unavailable",
   })) root.setAttribute(name, String(v));
+  if (preview) { root.setAttribute("data-z55-preview", ""); root.setAttribute("tabindex", "0"); }
+  cardOwners.set(root, card);
   return root;
 }
 
@@ -141,8 +146,12 @@ export function mountLibraryFootage(ctx) {
   function render() {
     const target = ctx.slots.get("libraryFootage");
     if (!target) { dispose(); return; }
-    const next = catalog.cards.map(card => renderFootageCard(ctx.document, ctx.viewport(), card, colors));
+    const next = catalog.cards.map(card => renderFootageCard(ctx.document, ctx.viewport(), card, colors, Boolean(ctx.savedProject?.actorId && ctx.savedProject?.requestHeaders && card.startMs !== null)));
     dispose();
+    if (ctx.edits?.writable) for (const node of next) {
+      node.setAttribute("data-z53-library", "");
+      node.title = "Preview is not available yet.";
+    }
     target.append(...next);
     nodes = next;
   }

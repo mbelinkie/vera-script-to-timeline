@@ -23,9 +23,26 @@ async function assertRegions(next, saved, viewport, projectId) {
   const transitions = (saved.document.rowTransitions ?? []).filter((item) => item.state === "active").length;
   assert.equal(await footer.locator("#next-picture-count").innerText(),
     pictures + " picture change" + (pictures === 1 ? "" : "s") + " · " + transitions + " transition" + (transitions === 1 ? "" : "s"));
-  assert.equal(await footer.locator("[data-r34rt-main]").innerText(), "Runtime not estimated · no narration pace set");
-  assert.equal(await footer.locator("[data-r34rt-sub]").innerText(),
-    count.toLocaleString("en-US") + " spoken words · no pace set");
+  // The shared fixture keeps all three repeated harbor clips inside their logged
+  // 4.8s ranges, not the prototype's distinct out-of-bounds trims. The five
+  // timed clips total 24 + 22 + 3*4.8 = 60.4s. The Harbor door still (c2)
+  // is placed on a legacy blank narration row by writePlacementLayer, NOT
+  // converted to a visual_only block with an authored four-second hold.
+  if (rows.length) {
+    assert.equal(count, 3117);
+    assert.equal(rows.filter(row => row.type === "visual_only" && row.payload.pictureKind === "clip").length, 5);
+    const wordlessStills = rows.filter(row => row.type === "narration" && row.tokens.length === 0 &&
+      row.primaryVisualSequence?.slots.some(slot => slot.kind === "content" &&
+        slot.relation.kind === "base" && slot.payload.pictureKind === "image"));
+    assert.equal(wordlessStills.length, 1, "the seed still is on blank narration, without a timed hold");
+  }
+  const main = rows.length ? "Est. 21:47 · excludes 1 untimed row" : "Est. 0:00";
+  const sub = count.toLocaleString("en-US") + " spoken words · 150 wpm manual" +
+    (rows.length ? " · 1:00 visual-only" : "");
+  assert.equal(await footer.locator("[data-r34rt-main]").innerText(), main);
+  assert.equal(await footer.locator("[data-r34rt-sub]").innerText(), sub);
+  assert.equal(await footer.locator("button[data-r34rt]").getAttribute("aria-label"),
+    main + ". " + sub + ". Opens Project settings, Narration pace.");
   assert.equal(await footer.locator("button").count(), 1);
   assert.equal(await scroller.locator("#next-script-change").getAttribute("data-change"), projectId);
   assert.equal(await scroller.locator("#next-script-change").getAttribute("aria-label"), saved.document.title + " — Draft");
@@ -59,7 +76,8 @@ async function assertRegions(next, saved, viewport, projectId) {
 export default {
   id: "z12-shell",
   async setup({ inputs, region }) {
-    // The footer is locked with its three accepted differences (#1140); the scroller waits on its rows and #1137.
+    // The footer stays locked (#1140). #1649 ancestor CI has equal scroller crops but
+    // unexplained descendant differences at both sizes; retain pending until measured green.
     const expected = { "s03.dfz-footer.default": "locked", "s03.dfz-page-scroller.default": "pending" };
     const draftRegions = Object.entries(expected).map(([id, status]) => {
       const entry = inputs.regions.regions.find((item) => item.id === id);
@@ -73,9 +91,6 @@ export default {
   },
   async afterLoad({ next, saved, viewport, projectId, requests, url }) {
     await assertRegions(next, saved, viewport, projectId);
-    const count = saved.document.activeDraft.blocks
-      .filter((block) => block.type === "narration" && block.state === "active" && block.plainDirection !== true)
-      .flatMap((block) => block.tokens).filter((token) => token.spoken !== false).length;
     const footer = next.locator("#next-footer");
     // Pinned independently of the formula: r36 shows 52 because it stores s11 as three
     // main-level cards, while the seed saves s11 as a cutaway with a return.
@@ -87,8 +102,6 @@ export default {
       return style.display === "none" ? null : style.content;
     });
     assert.equal(await note(), null, "no note until hover or focus");
-    assert.equal(await runtime.getAttribute("aria-label"),
-      "Runtime not estimated · no narration pace set. " + count.toLocaleString("en-US") + " spoken words · no pace set. Opens Project settings, Narration pace.");
     await runtime.hover();
     assert.equal(await note(), '"Not available yet"', "hover says the control is not available yet");
     await runtime.click();
@@ -135,7 +148,7 @@ export default {
 
   async empty({ next, emptySaved, viewport, emptyId }) {
     await assertRegions(next, emptySaved, viewport, emptyId);
-    assert.equal(await next.locator("[data-r34rt-sub]").innerText(), "0 spoken words · no pace set");
+    assert.equal(await next.locator("[data-r34rt-sub]").innerText(), "0 spoken words · 150 wpm manual");
     assert.equal(await next.locator("#next-picture-count").innerText(), "0 picture changes · 0 transitions");
   },
   async denied({ denied }) {

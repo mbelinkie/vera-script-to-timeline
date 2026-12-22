@@ -73,14 +73,21 @@ export interface CommentAttachmentV2 {
   /** Internal replay evidence. The service projects current status and omits it from thread views. */
   anchorCapture?: CommentAnchorCaptureV2;
 }
+/** Fixed when a comment is created. Only production notes are meant for the build; citations refuse replies. */
+export const COMMENT_TYPES_V2 = ["ordinary", "citation", "productionNote"] as const;
+export type CommentTypeV2 = (typeof COMMENT_TYPES_V2)[number];
+export function isCommentTypeV2(value: unknown): value is CommentTypeV2 {
+  return COMMENT_TYPES_V2.some((type) => type === value);
+}
 export interface CommentThreadV2 {
-  id: string; attachment: CommentAttachmentV2; resolved: boolean; messages: CommentMessageV2[];
+  id: string; type: CommentTypeV2; attachment: CommentAttachmentV2; resolved: boolean; messages: CommentMessageV2[];
 }
 type Attribution = { id: string; actorId: string };
 type Anchored = { anchor: CommentAnchorV2; anchorCapture?: CommentAnchorCaptureV2 };
 type MessageInput = { messageId: string; body: string; mentionActorIds: string[] };
 export type CommentOperationV2 = Attribution & (
-  | ({ kind: "create"; threadId: string } & Anchored & MessageInput)
+  /** An omitted type is ordinary, which is how every comment saved before types existed reads. */
+  | ({ kind: "create"; threadId: string; type?: CommentTypeV2 } & Anchored & MessageInput)
   | ({ kind: "reply"; threadId: string } & MessageInput)
   | { kind: "resolve"; threadId: string }
   | { kind: "reopen"; threadId: string }
@@ -153,6 +160,8 @@ function operationInput(value: unknown): CommentOperationV2 {
             : op.kind === "undo_document" ? "id actorId kind document undoOfOperationId" : "";
   if (!names) throw new Error("Unsupported comment operation.");
   const capture = (op.kind === "create" || op.kind === "reattach" || op.kind === "complete_stash_return") && Object.hasOwn(op, "anchorCapture");
+  const typed = op.kind === "create" && Object.hasOwn(op, "type");
+  if (typed && !isCommentTypeV2(op.type)) throw new Error("Unsupported comment type.");
   const stashReturn = op.kind === "replace_document" && Object.hasOwn(op, "stashReturnV1");
   if (stashReturn && op.stashReturnV1 !== true) throw new Error("Invalid Stash return mode.");
   const stashNoteReturns = op.kind === "replace_document" && Object.hasOwn(op, "stashNoteReturnsV1");
@@ -171,7 +180,7 @@ function operationInput(value: unknown): CommentOperationV2 {
     throw new Error("Invalid verified live Stash park identities.");
   }
   fields(op, names + (capture ? " anchorCapture" : "") + (stashReturn ? " stashReturnV1" : "") +
-    (stashNoteReturns ? " stashNoteReturnsV1" : "") + (liveStashParks ? " liveStashParkThreadsV1" : ""));
+    (stashNoteReturns ? " stashNoteReturnsV1" : "") + (liveStashParks ? " liveStashParkThreadsV1" : "") + (typed ? " type" : ""));
   for (const key of ["id", "actorId", "threadId", "messageId", "body", "undoOfOperationId"]) {
     if (key in op && !nonempty(op[key])) throw new Error(`${key} must be nonempty.`);
   }
@@ -539,10 +548,11 @@ export function applyCommentOperationV2(state: CommentStateV2, expectedRevision:
         if (thread) throw new Error("Duplicate thread ID.");
         const target = capturedAttachment(next.document, op);
         if (!target) throw new Error("Missing or ambiguous anchor target.");
-        thread = { id: op.threadId, attachment: target, resolved: false, messages: [] };
+        thread = { id: op.threadId, type: op.type ?? "ordinary", attachment: target, resolved: false, messages: [] };
         next.threads.push(thread);
       }
       if (!thread) throw new Error("Missing comment thread.");
+      if (op.kind === "reply" && thread.type === "citation") throw new Error("Citation comments do not accept replies.");
       if (op.kind === "create" || op.kind === "reply") {
         if (next.threads.some((item) => item.messages.some((message) => message.id === op.messageId))) throw new Error("Duplicate message ID.");
         thread.messages.push({ id: op.messageId, actorId: op.actorId, body: op.body, mentionActorIds: [...op.mentionActorIds] });

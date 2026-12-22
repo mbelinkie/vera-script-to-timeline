@@ -80,8 +80,26 @@ export function copyStashNoteAsSpokenV2(note: NarrationBlockV2, seed: string): N
     if (Array.isArray(value)) return value.map(replace);
     if (value === null || typeof value !== "object") return value;
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
-      typeof item === "string" && identityKeys.has(key) && owned.has(item) ? owned.get(item)! : replace(item),
+      key === "youtubePresentation" ? copyPresentation(item as import("./generated/contracts-v2.js").YouTubePresentationV2) :
+        typeof item === "string" && identityKeys.has(key) && owned.has(item) ? owned.get(item)! : replace(item),
     ]));
+  };
+  const presentationIds = new Map<string, string>();
+  const presentationId = (id: string): string => {
+    const existing = presentationIds.get(id);
+    if (existing) return existing;
+    const fresh = copyUuid(seed, next++);
+    presentationIds.set(id, fresh);
+    return fresh;
+  };
+  const copyPresentation = (state: import("./generated/contracts-v2.js").YouTubePresentationV2) => {
+    const copy = structuredClone(state);
+    for (const frame of copy.frames) frame.id = presentationId(frame.id);
+    for (const group of copy.groups) {
+      group.id = presentationId(group.id);
+      for (const box of group.boxes) box.id = presentationId(box.id);
+    }
+    return copy;
   };
   const copied = replace(note) as NarrationBlockV2;
   copied.orderKey = `stash-copy-${copied.id}`;

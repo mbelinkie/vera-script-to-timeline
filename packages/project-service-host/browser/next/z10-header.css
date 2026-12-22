@@ -1,4 +1,97 @@
-/* Preserve the registered ancestor without adding a box to the lifted nav. */
+/* The registered anchor holds row 1 alone, as a full-width line of the lifted
+   nav's wrapped flex layout (row 1's own flex-basis is 100% of it).
+   r3 draws its window frame 0.375 px below a whole pixel (its gallery text
+   above the frame has fractional line heights), at 1280 and at 1024. Text and
+   borders anti-alias by that fraction, so row 1 sits at the same fraction. The
+   shift is relative: it moves nothing around it, and row 2 keeps r36's place. */
 #next-z10-header {
-  display: contents;
+  display: flex;
+  flex: 0 0 100%;
+  min-width: 0;
+  position: relative;
+  top: 0.375px;
+}
+
+/* The title is the flexible text slot. With the bounded session-mode label
+   (and avatar-only compact account), do not squeeze the account trigger while
+   there is still title space to reclaim. The lifted switch and role already
+   have flex-shrink: 0. */
+#next-z10-header [data-topline1] > [data-popwrap="acct"] {
+  flex-shrink: 0;
+}
+
+/* S03 r36 supplies the ordinary held-save neutral tone; TL1104 r3 supplies
+   the failed dot/label and retry chrome. Do not reuse account checking as a
+   pending writer state. Normal acknowledged rows retain their lifted styling. */
+#next-z10-header [data-save-tone="saving"] > [aria-hidden="true"] {
+  background-color: #3a414b;
+}
+#next-z10-header [data-save-tone="saving"] [data-sync],
+#next-z10-header [data-save-tone="saving"] [data-sync] > span {
+  color: #e7e4dd;
+  font-weight: 500;
+}
+#next-z10-header [data-save-tone="failed"] > [aria-hidden="true"] {
+  background-color: #e07a7a;
+}
+#next-z10-header [data-save-tone="failed"] [data-sync],
+#next-z10-header [data-save-tone="failed"] [data-sync] > span {
+  color: #f6d4d4;
+  font-weight: 600;
+}
+
+/* TL1104 r3's keyboard focus ring, above the lifted resting outline. */
+#next-z10-header [data-sync-retry]:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+/* r36 presence lives inside the newer shared shell. Bound long rosters so
+   they never displace the account or save controls. */
+#next-z10-header [data-r32pres]:focus {
+  outline: 2px solid #f4e1b9;
+  outline-offset: 2px;
+}
+#next-z10-header [data-df-variant="1280x800"] [data-r35pres-label] {
+  min-width: 0;
+  max-width: clamp(92px, 100vw - 1040px, 290px);
+}
+/* Multi-peer fallback: trade label width for a count, not header width. */
+#next-z10-header [data-r32pres] [data-presence-more] {
+  flex: 0 0 auto;
+  min-width: 18px;
+  padding: 0 3px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  background: #a98bd0;
+  color: #1d1130;
+  font: 700 9px/1 Inter, sans-serif;
+}
+#next-z10-header [data-presence-more] + [data-r35pres-label] {
+  max-width: 64px;
+}
+#next-z10-header [data-df-variant="1280x800"] [data-presence-more] + [data-r35pres-label] {
+  max-width: clamp(64px, 100vw - 1068px, 262px);
+}
+#next-z10-header [data-r35pres-label][data-clipped] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#next-z10-header [data-r36tip="pres"] {
+  position: absolute;
+  top: calc(100% + 16px);
+  left: 0;
+  z-index: 95;
+  width: max-content;
+  max-width: 260px;
+  padding: 8px 10px;
+  border: 1px solid #4a5260;
+  border-radius: 6px;
+  background: #0f1116;
+  color: #f2efe8;
+  font: 500 12.5px/1.45 Inter, sans-serif;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 45%);
 }

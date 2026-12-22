@@ -7,29 +7,27 @@ import { loadFidelityInputs } from "../visual-fidelity.mjs";
 
 const APPROVAL = "https://github.com/mbelinkie/vera-script-to-timeline/issues/1150#issuecomment-7573108071";
 const RETURN = "s03.dfz-z35-return.default";
-// The chip's region size at each viewport (the same on both sides).
-const SIZE = { "1280x800": [297, 43], "1024x768": [226, 62] };
-
 const inputs = await loadFidelityInputs();
 const z35 = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z35-"));
 const byId = Object.fromEntries(z35.map((exception) => [exception.id, exception]));
 
-test("the chip and + Visual at rest are locked; Viewer and the type menu stay pending", () => {
+// #1555: the measured Viewer spacer is locked; Viewer chip pixels are deferred to #1559.
+test("default chip, default add zone and Viewer spacer are locked; Viewer chip and type menu stay pending", () => {
   const regions = inputs.regions.regions.filter((region) => region.id.startsWith("s03.dfz-z35-"));
   assert.deepEqual(Object.fromEntries(regions.map((region) => [region.id, region.status])), {
     "s03.dfz-z35-return.default": "locked",
     "s03.dfz-z35-addzone.default": "locked",
     "s03.dfz-z35-return.role-viewer": "pending",
-    "s03.dfz-z35-addzone.role-viewer": "pending",
+    "s03.dfz-z35-addzone.role-viewer": "locked",
     "s03.dfz-z35-addzone.add-visual": "pending",
   });
+  assert.equal(regions.find((region) => region.id === RETURN).alignPageY, true);
 });
 
-test("only the three accepted differences, all on the chip, linked to the Producer's yes", () => {
+test("only the four retained accepted differences remain; removed pixel mask is absent", () => {
   assert.deepEqual(Object.keys(byId), [
     "z35-presenter-name-1280", "z35-hidden-rail-origin-1280",
     "z35-presenter-name-1024", "z35-hidden-rail-origin-1024",
-    "z35-subpixel-row-1024",
   ]);
   for (const exception of z35) {
     assert.equal(exception.region, RETURN);
@@ -53,12 +51,7 @@ test("z35-hidden-rail-origin: the hidden rail's position only, structure only", 
   }
 });
 
-test("z35-subpixel-row: pixels at 1024x768 only, below the gap; 1280x800 has no mask", () => {
-  const exception = byId["z35-subpixel-row-1024"];
-  assert.equal(exception.viewport, "1024x768");
-  assert.equal(exception.structure, undefined, "no structure is ignored");
-  assert.deepEqual(exception.pixels.rectangles, [{ x: 0, y: 9, width: 226, height: 53 }]);
-  const [width, height] = SIZE["1024x768"];
-  for (const r of exception.pixels.rectangles) assert.ok(r.x + r.width <= width && r.y + r.height <= height);
+test("the removed subpixel-row mask is absent; retained 1280 exceptions stay pixel-free", () => {
+  assert.equal(byId["z35-subpixel-row-1024"], undefined);
   assert.ok(z35.filter((entry) => entry.viewport === "1280x800").every((entry) => entry.pixels === undefined));
 });

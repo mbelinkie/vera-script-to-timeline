@@ -16,6 +16,11 @@ import { pathToFileURL, URL } from "node:url";
 
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
+import { assertReceipt, createFixtureSelector, recordNextRequests } from "./df-lift/measure-seed.mjs";
+import assert from "node:assert/strict";
+import { selectText } from "./df-lift/select-text.mjs";
+import { assertApprovedRevisionFrame, clipBreakerMeasurementFailures, isClipBreakerState, openClipBreakerState } from "./clip-breaker-fidelity-state.mjs";
+import { revealWhole } from "./df-lift/measure-region.mjs";
 
 import {
   REPOSITORY_ROOT,
@@ -37,6 +42,9 @@ import {
 const FIXED_TIME = new Date("2026-12-04T15:00:00.000Z");
 const SETTLE_CLOCK_MS = 20_000;
 const STEP_CLOCK_MS = 2_000;
+// A time-limited design state (e.g. r36's 1.2 s edit) must stay at the
+// requested instant through font loading, repeated paints and self-render.
+const frozenDesigns = new WeakSet();
 const CONTEXT_OPTIONS = {
   deviceScaleFactor: 1,
   colorScheme: "light",
@@ -123,9 +131,10 @@ function repositoryUrl(baseUrl, file) {
 }
 
 /** Start the real app; resolves once it prints its origin and launch code. */
-async function startAppHost() {
+async function startAppHost({ clipBreaker = false } = {}) {
   const child = spawn(process.execPath, ["--import", "tsx", APP_HOST], {
     cwd: REPOSITORY_ROOT,
+    env: { ...process.env, VERA_FIDELITY_CLIP_BREAKER: clipBreaker ? "1" : "0" },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const stderr = [];
@@ -161,16 +170,17 @@ async function startAppHost() {
  * callback hands the gate the origin, the project and the enrolled browser storage, then holds the
  * host open until stop().
  */
-export async function startSeededApp(seedRun) {
+export async function startSeededApp(seedRun, { viewer: wantViewer = false } = {}) {
   const run = seedRun ?? (await import("./df-lift/measure-seed.mjs")).withSeed;
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   let opened;
   const ready = new Promise((resolve, reject) => { opened = { resolve, reject }; });
-  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account }) => {
-    opened.resolve({ origin, projectId, account, revision: saved.revision, storageState: await page.context().storageState() });
+  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer, readSaved }) => {
+    const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
+    opened.resolve({ origin, projectId, account, viewer, saved, revision: saved.revision, selectFixture, storageState: await page.context().storageState() });
     await held;
-  })).then(() => opened.reject(new Error("the seed finished without opening the project")),
+  }, { viewer: wantViewer })).then(() => opened.reject(new Error("the seed finished without opening the project")),
     (error) => opened.reject(error));
   const app = await ready;
   return { ...app, stop: async () => { release(); await finished; } };
@@ -183,6 +193,7 @@ export function appHostsFor(regions) {
 }
 
 export function nextProjectUrl(app, query = {}) {
+  if (Object.hasOwn(query, "project")) throw Error("state query cannot select a project");
   const url = new URL("/next/", app.origin);
   url.searchParams.set("project", app.projectId);
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
@@ -193,17 +204,17 @@ export function nextProjectUrl(app, query = {}) {
  * How /next/ reaches a region's state: the same df-lift state hooks `node scripts/df-lift/measure.mjs`
  * uses (scripts/df-lift/*.measure-state.mjs). Null when the seeded project cannot reach it, with the reason.
  */
-export async function nextStatePlan(region, hooks) {
+export async function nextStatePlan(region, hooks, session) {
   const { discoverStateHooks, resolveState, unreachableReason } = await import("./df-lift/measure-region.mjs");
-  const plan = resolveState(region, hooks ?? await discoverStateHooks());
+  const plan = resolveState(region, hooks ?? await discoverStateHooks(), session);
   return plan ? { plan } : { plan: null, reason: unreachableReason(region) ??
     `the seeded /next/ cannot reach state ${region.state ?? "(none)"} yet (no df-lift state hook)` };
 }
 
 // State resolution is part of the app capture, not a group-level prerequisite.
-export async function captureRegionApp(region, measure, hooks, finalize) {
+export async function captureRegionApp(region, measure, hooks, finalize, sessionForRegion) {
   const result = await captureAppSide(async () => {
-    const nextState = region.app?.state === "next-project" ? await nextStatePlan(region, hooks) : null;
+    const nextState = region.app?.state === "next-project" ? await nextStatePlan(region, hooks, await sessionForRegion?.(region)) : null;
     if (nextState && !nextState.plan) return { measured: false, reason: nextState.reason };
     return measure(nextState?.plan);
   });
@@ -243,17 +254,42 @@ function targetLocator(page, target) {
   return locator.nth(target.nth ?? 0);
 }
 
-async function runStep(page, step, side, viewport) {
+export async function runStep(page, step, side, viewport) {
   if (step.viewport && step.viewport !== viewport) return "skipped";
   const target = side === "design" ? step.design ?? step.target : step.app === undefined ? step.target : step.app;
+  if (step.action === "pointer-cancel") {
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    return "done";
+  }
+  if (step.action === "pointer-preview") {
+    if (!target) return "unmapped";
+    const source = targetLocator(page, target);
+    await source.scrollIntoViewIfNeeded();
+    const box = await source.boundingBox();
+    if (!box) throw Error("Pointer preview source is not visible");
+    const x = box.x + box.width * step.x, y = box.y + box.height * step.y;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + step.dx, y + step.dy, { steps: 4 });
+    return "done";
+  }
   if (step.action === "press") {
     if (target) await targetLocator(page, target).press(step.key);
     else await page.keyboard.press(step.key);
     return "done";
   }
+  if (step.action === "reveal") {
+    // Native whole-element scroll; do not synthesize keyboard or pointer input.
+    await revealWhole(page, target?.selector, side, { center: step.center === true });
+    return "done";
+  }
   if (!target) return "unmapped";
   const locator = targetLocator(page, target);
-  if (step.action === "click") await locator.click();
+  if (step.action === "select-text") {
+    await selectText(page, locator, step.start, step.end, step.endTarget ? targetLocator(page, step.endTarget) : undefined);
+  }
+  else if (step.action === "click") await locator.click();
   else if (step.action === "hover") await locator.hover();
   else if (step.action === "focus") await locator.focus();
   // A design whose harness picks states from a <select> (TL1104 r2): keys on a
@@ -266,23 +302,72 @@ function regionLocator(page, selector) {
   return selector ? page.locator(selector).first() : null;
 }
 
-/** The region's box in whole page pixels. */
-async function regionClip(page, selector) {
-  // Whole-pixel clip: a design frame placed at a half pixel must not gain a row.
+async function regionBox(page, selector) {
   // Page coordinates, since a full-page clip is measured from the document's corner.
   const box = await regionLocator(page, selector).evaluate((element) => {
     const rect = element.getBoundingClientRect();
     return { x: rect.x + window.scrollX, y: rect.y + window.scrollY, width: rect.width, height: rect.height };
   });
   invariant(box.width > 0 && box.height > 0, `region ${selector} has no visible box`);
+  return box;
+}
+
+function wholePixelClip(box) {
   return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
 }
 
-export async function screenshotRegion(page, selector) {
+export async function screenshotRegion(page, selector, { alignPageY = false } = {}) {
   const options = { animations: "disabled", caret: "hide", scale: "css" };
   if (!selector) return page.screenshot(options);
-  const clip = await regionClip(page, selector);
-  return page.screenshot({ ...options, clip, fullPage: true });
+  const box = await regionBox(page, selector);
+  const offset = Math.round(box.y) - box.y;
+  const capture = (bounds) => page.screenshot({ ...options, clip: wholePixelClip(bounds), fullPage: true });
+  if (!alignPageY || offset === 0) return capture(box);
+
+  // Offset the page in layout space so Chromium rasterizes the text at the
+  // same vertical phase on both sides. Rounding the crop alone only moves the
+  // edge of the image. Restore the page before collecting structure or clicking.
+  const restore = await regionLocator(page, selector).evaluateHandle((element, dy) => {
+    // Fixed overlays are positioned against the viewport, which does not move
+    // with the document root. Move their outermost fixed ancestor instead.
+    let anchor = document.documentElement;
+    for (let parent = element; parent && parent !== document.documentElement; parent = parent.parentElement) {
+      if (getComputedStyle(parent).position === "fixed") anchor = parent;
+    }
+    const style = anchor.style;
+    const hadStyle = anchor.hasAttribute("style");
+    const restore = [];
+    const set = (name, value) => {
+      const original = style.getPropertyValue(name);
+      const priority = style.getPropertyPriority(name);
+      style.setProperty(name, value, "important");
+      restore.push(() => {
+        if (original) style.setProperty(name, original, priority);
+        else style.removeProperty(name);
+      });
+    };
+    const computed = getComputedStyle(anchor);
+    const { position } = computed;
+    const top = position === "static" ? 0 : Number.parseFloat(computed.top);
+    const bottom = position === "static" ? NaN : Number.parseFloat(computed.bottom);
+    if (position === "static") set("position", "relative");
+    if (Number.isFinite(top) || !Number.isFinite(bottom)) {
+      set("top", `${(top || 0) + dy}px`);
+    }
+    if (Number.isFinite(bottom)) set("bottom", `${bottom - dy}px`);
+    return () => {
+      for (const reset of restore) reset();
+      if (!hadStyle && style.length === 0) anchor.removeAttribute("style");
+    };
+  }, offset);
+  try {
+    const aligned = await regionBox(page, selector);
+    invariant(aligned.y === Math.round(box.y) && aligned.x === box.x &&
+      aligned.width === box.width && aligned.height === box.height, `region ${selector} could not be aligned for capture`);
+    return await capture(aligned);
+  } finally {
+    await restore.evaluate((reset) => reset()).finally(() => restore.dispose());
+  }
 }
 
 /** The region's pixels cut from the screen's image, or null when it reaches outside the screen. */
@@ -298,15 +383,16 @@ function cropFromScreen(screenPng, screenClip, clip) {
 /**
  * The page clock is paused (plan 5.2: a fixed clock). Run it forward so
  * timed toasts, measuring passes and transitions finish the same way every
- * time, then wait until the region paints the same twice running.
+ * time, then wait until the region paints the same twice running. A page that
+ * keeps reading from its host supplies its own `advance`.
  */
-export async function settle(page, selector) {
+export async function settle(page, selector, { advance = (ms) => page.clock.runFor(ms), ...options } = {}) {
   await page.evaluate(() => document.fonts.ready);
-  await page.clock.runFor(SETTLE_CLOCK_MS);
-  let previous = await screenshotRegion(page, selector);
+  if (!frozenDesigns.has(page)) await advance(SETTLE_CLOCK_MS);
+  let previous = await screenshotRegion(page, selector, options);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
-    const current = await screenshotRegion(page, selector);
+    const current = await screenshotRegion(page, selector, options);
     if (current.equals(previous)) return { stable: true, bytes: current, attempts: attempt + 1 };
     previous = current;
   }
@@ -335,13 +421,19 @@ export async function collectStructure(page, selector) {
         .join("")
         .replace(/\s+/g, " ")
         .trim();
+      // A closed select's options have no layout box, so their rectangle is all
+      // zeros and "relative to the region" would only record where the region
+      // sits on its page, which differs between the design and the app.
+      const select = element.closest("select");
+      const boxless = select !== null && select !== element && element.getClientRects().length === 0;
       elements.push({
         path: trail,
         tag: element.tagName.toLowerCase(),
         role: element.getAttribute("role") ?? "",
         text,
         aria,
-        box: { x: round(rect.x - origin.x), y: round(rect.y - origin.y), width: round(rect.width), height: round(rect.height) },
+        box: boxless ? { x: 0, y: 0, width: 0, height: 0 } :
+          { x: round(rect.x - origin.x), y: round(rect.y - origin.y), width: round(rect.width), height: round(rect.height) },
         // Embedded pictures become fresh blob: URLs on every load; their pixels are compared at level 2.
         style: Object.fromEntries(properties.map((property) => [property,
           style.getPropertyValue(property).replace(/blob:[^")]+/g, "blob:")])),
@@ -372,10 +464,11 @@ async function ariaSnapshot(page, selector) {
 }
 
 /** One side (design or app) in the requested state: base capture, then each interaction route. */
-async function captureSide(page, region, side, viewport) {
+async function captureSide(page, region, side, viewport, advance) {
   const selector = side === "design" ? region.design.selector ?? null : region.app.selector ?? null;
   await pauseClock(page);
-  const settled = await settle(page, selector);
+  const options = { alignPageY: region.alignPageY === true, ...(advance ? { advance } : {}) };
+  const settled = await settle(page, selector, options);
   const base = {
     stable: settled.stable,
     bytes: settled.bytes,
@@ -392,7 +485,7 @@ async function captureSide(page, region, side, viewport) {
         if (outcome === "unmapped") break;
         continue;
       }
-      const after = await settle(page, selector);
+      const after = await settle(page, selector, options);
       steps.push({
         outcome,
         stable: after.stable,
@@ -413,6 +506,7 @@ async function installClock(page) {
 }
 
 export async function pauseClock(page) {
+  if (frozenDesigns.has(page)) return;
   // The page clock keeps running between reading it and pausing it; on a busy
   // machine more than a second can pass, and pauseAt refuses a time in the past.
   for (let attempt = 1; ; attempt += 1) {
@@ -479,7 +573,17 @@ export async function openDesign(browser, server, references, staged, side, view
     await page.clock.runFor(SETTLE_CLOCK_MS);
     for (const step of steps) {
       await runStep(page, step, "design", viewportName);
-      await page.clock.runFor(STEP_CLOCK_MS);
+      await page.clock.runFor(step.freezeAfterMs ?? STEP_CLOCK_MS);
+      if (step.freezeAfterMs !== undefined) frozenDesigns.add(page);
+    }
+  }
+  if (design.id === "clip-breaker-r2" || design.id === "table-card-r3") {
+    try {
+      const frame = page.locator(waitSelector);
+      assertApprovedRevisionFrame(design.id, viewport, await frame.count(), await frame.first().boundingBox());
+    } catch (error) {
+      await context.close();
+      throw error;
     }
   }
   return { context, page, log };
@@ -497,13 +601,11 @@ export async function captureState(page, screenSelector, regions) {
   for (const region of regions) {
     try {
       const selector = region.design.selector ?? null;
-      // The full-screen region is the settled state itself, and a region inside the
-      // screen is cut from it, never rastered again: a second raster of the same page
-      // can decode a thumbnail differently (#1245), and the self-render tie-break only
-      // checks the screen. Independently rendered states still compare exactly.
+      // Use the settled raster for the whole screen and its contained regions.
+      // A second raster can decode a thumbnail differently (#1245).
       const wholeScreen = selector === screenSelector;
-      const crop = !wholeScreen && screenSelector && selector ?
-        cropFromScreen(screen.png, await regionClip(page, screenSelector), await regionClip(page, selector)) : null;
+      const crop = !wholeScreen && screenSelector && selector ? cropFromScreen(screen.png,
+        wholePixelClip(await regionBox(page, screenSelector)), wholePixelClip(await regionBox(page, selector))) : null;
       const bytes = wholeScreen ? screen.bytes : crop ? PNG.sync.write(crop) : await screenshotRegion(page, selector);
       captures.set(region.id, {
         base: { stable: settled.stable, bytes, png: wholeScreen ? screen.png : crop ?? PNG.sync.read(bytes), structure: await collectStructure(page, selector) },
@@ -516,24 +618,57 @@ export async function captureState(page, screenSelector, regions) {
   return { screen, captures };
 }
 
-async function openApp(browser, appStorage, app, region, viewportName, plan) {
-  const viewport = VIEWPORTS[viewportName];
+export async function selectNextCaptureApp(app, plan) {
+  if (plan?.provisionFixture === undefined) return app;
+  if (plan.signedIn || !app.selectFixture) throw Error("selected fixture needs the enrolled seed");
+  const selected = await app.selectFixture(plan);
+  return { ...app, projectId: selected.projectId, revision: selected.saved.revision, selected };
+}
+
+// Probe the real account before resolving a Viewer state. The actual capture
+// opens a fresh isolated context with that same storage and verifies again.
+export async function viewerCaptureSession(browser, app, region) {
+  const { needsViewer, withViewerSession } = await import("./df-lift/measure-seed.mjs");
+  if (!needsViewer(region) || !app.viewer) return undefined;
+  return withViewerSession(browser, app, ({ role }) => ({ role }));
+}
+
+export async function captureAccount(app, region, plan) {
+  const { needsViewer } = await import("./df-lift/measure-seed.mjs");
+  if (needsViewer(region)) {
+    if (!app.viewer?.storageState || !app.viewer.actorId || app.viewer.origin === app.origin)
+      throw new Error("Viewer capture needs a separate seeded account");
+    if (plan?.signedIn) throw new Error("Viewer capture cannot use the Producer account");
+    if (plan?.provisionFixture !== undefined) throw Error("selected fixture needs the enrolled seed");
+    return app.viewer;
+  }
   if (plan?.signedIn) {
     if (!app.account) throw new Error("signed-in capture needs the seeded account");
-    appStorage = app.account.storageState;
-    app = { ...app, origin: app.account.origin };
+    return app.account;
+  }
+  return null;
+}
+
+async function openApp(browser, appStorage, app, region, viewportName, plan) {
+  const viewport = VIEWPORTS[viewportName];
+  const account = await captureAccount(app, region, plan);
+  if (region.app.state === "next-project") app = await selectNextCaptureApp(app, plan);
+  if (account) {
+    appStorage = account.storageState;
+    app = { ...app, origin: account.origin };
   }
   const context = await newAppPageContext(browser, appStorage);
   const page = await context.newPage();
   const log = { errors: [], blocked: new Set(), unmapped: new Set() };
   watchPage(page, log);
+  const selectedTraffic = app.selected ? recordNextRequests(page, app.origin) : null;
   try {
-    await openAppState(page, app, region, viewport, viewportName, plan);
+    const clipBreaker = await openAppState(page, app, region, viewport, viewportName, plan);
+    return { context, page, log, selected: app.selected, selectedTraffic, clipBreaker };
   } catch (error) {
     await context.close().catch(() => undefined);
     throw error;
   }
-  return { context, page, log };
 }
 
 // #1384, #1394: /next/ waits for the visible Library's chained Research reads or, on
@@ -544,7 +679,10 @@ export const NEXT_READY_TIMEOUT_MS = 120_000;
 async function openAppState(page, app, region, viewport, viewportName, plan) {
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
   await installClock(page);
-  if (region.app.state === "new-project") {
+  let clipBreaker;
+  if (isClipBreakerState(region.app.state)) {
+    clipBreaker = await openClipBreakerState(page, app, region.app.state);
+  } else if (region.app.state === "new-project") {
     await page.goto(app.origin, { waitUntil: "load" });
     await page.locator("#new-project-title").fill(region.app.title);
     await page.locator("#new-project-form button[type=submit]").click();
@@ -555,6 +693,7 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
     // Card pictures arrive after the frame is ready. Wait until their reads finish; captureSide then
     // waits for identical paints. (Not requestAnimationFrame: under the gate's page clock it can stall.)
     await page.waitForLoadState("networkidle", { timeout: 60_000 });
+    if (app.selected) await assertReceipt(page, app.selected.projectId, app.selected.saved);
     await plan?.setup?.({ page, viewport: viewportName });
     await plan?.verify?.({ page, viewport: viewportName });
   } else if (region.app.state === "home") {
@@ -564,6 +703,8 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
     throw new Error(`region ${region.id}: unknown app state ${region.app.state}`);
   }
   for (const step of region.app.setup ?? []) await runStep(page, step, "app", viewportName);
+  await clipBreaker?.verify();
+  return clipBreaker;
 }
 
 /**
@@ -662,13 +803,13 @@ export function evidenceImages(source, candidate) {
 }
 
 /** Compare two captures of the same region at all three levels. */
-export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], exactWidths = [], limits = [] } = {}) {
+export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], exactWidths = [], limits = [], omitDesignOptions = [] } = {}) {
   const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
   const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
   const pixels = compareRgba(leftPng, rightPng, { sizes, rectangles });
   const maskLimits = checkMaskLimits(left.base.png, right.base.png, limits, { acceptedSize: pixels.acceptedSize });
   const structure = left.base.structure && right.base.structure ?
-    compareStructure(left.base.structure, right.base.structure, { ignoreProperties, exactWidths }) :
+    compareStructure(left.base.structure, right.base.structure, { ignoreProperties, exactWidths, omitDesignOptions }) :
     { match: false, differenceCount: 1, differences: [{ property: "region root", design: Boolean(left.base.structure), app: Boolean(right.base.structure) }] };
   const routes = (left.routes ?? []).map((route, index) => {
     const other = right.routes?.[index];
@@ -862,26 +1003,32 @@ function errorLine(error) {
 /**
  * The render groups for one viewport. A state is rendered once per pass and
  * every region in it is cropped from that render. A region with interaction
- * routes, or one without a state (the DF-01 form), gets a render of its own.
+ * routes or its own reveal step, or one without a state (the DF-01 form), gets a render of its own.
  */
 function renderGroups(viewportName, selectedStates, selectedRegions, book) {
   const groups = [];
+  const alignedRegions = [];
   for (const state of selectedStates.filter((candidate) => candidate.viewports.includes(viewportName))) {
     groups.push({
       key: state.id,
       state,
       side: designSideOf({ state: state.id }, book),
       screen: state.frame ?? null,
-      regions: selectedRegions.filter((region) => region.state === state.id && !region.routes?.length &&
-        region.viewports.includes(viewportName)),
+      regions: selectedRegions.filter((region) => region.state === state.id && !region.alignPageY && !region.routes?.length &&
+        !region.design?.setup?.length && region.viewports.includes(viewportName)),
     });
   }
   for (const region of selectedRegions.filter((candidate) => candidate.viewports.includes(viewportName) &&
-    (!candidate.state || candidate.routes?.length))) {
+    (!candidate.state || candidate.alignPageY || candidate.routes?.length || candidate.design?.setup?.length))) {
     const state = region.state ? book.states.find((candidate) => candidate.id === region.state) : null;
-    groups.push({ key: region.id, state, side: designSideOf(region, book), screen: region.design.selector ?? null, regions: [region], routed: true });
+    // Wait for the state screen when setup or phase alignment needs its own capture.
+    const separateAlignment = state && region.alignPageY && !region.routes?.length && !region.design.setup?.length;
+    const screen = ((region.design.setup?.length || separateAlignment) ? state?.frame : region.design.selector) ?? null;
+    const group = { key: region.id, state, side: designSideOf(region, book), screen, regions: [region], routed: true };
+    // Append newly split captures to retain the existing groups' shard indices.
+    (separateAlignment ? alignedRegions : groups).push(group);
   }
-  return groups;
+  return [...groups, ...alignedRegions];
 }
 
 /** Preserve the per-viewport render group order, including empty state groups, for CI shards. */
@@ -929,6 +1076,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   let appStorage;
   let nextApp;
   let nextStorage;
+  let twoBedApp;
+  let twoBedStorage;
   const results = [];
   const stateResults = [];
   try {
@@ -936,12 +1085,21 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     if (!font.interAvailable) failures.push("the bundled Inter font is not installed for this browser (see design/fidelity/README.md)");
     const hosts = appHostsForWork(work, skipApp);
     if (verification.pass && hosts.classic) {
-      app = await startAppHost();
+      app = await startAppHost({ clipBreaker: work.some(({ groups }) => groups.some(group =>
+        group.regions.some(region => isClipBreakerState(region.app?.state)))) });
       appStorage = await enrollAppStorage(browser, app);
     }
     if (verification.pass && hosts.next) {
-      nextApp = await startSeededApp();
+      const { needsViewer } = await import("./df-lift/measure-seed.mjs");
+      nextApp = await startSeededApp(undefined, { viewer: work.some(({ groups }) => groups.some(group => group.regions.some(needsViewer))) });
       nextStorage = await enrollAppStorage(browser, nextApp);
+      // Z23's audio over a visuals-only row needs the separate two-bed project.
+      const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
+      if (work.some(({ groups }) => groups.some(group => group.regions.some(isZ23AudioVisualOnly)))) {
+        const { withSeed } = await import("./df-lift/measure-seed.mjs");
+        twoBedApp = await startSeededApp((use, options) => withSeed(use, { ...options, audioVisualOnly: true }));
+        twoBedStorage = await enrollAppStorage(browser, twoBedApp);
+      }
     }
     for (const { viewportName, groups } of work) {
       if (!verification.pass) break;
@@ -956,6 +1114,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       }
     }
     failures.push(...blockingFailures(results));
+    failures.push(...clipBreakerMeasurementFailures(work, results, skipApp));
     for (const state of stateResults) {
       if (!state.selfCheck.pass) failures.push(`state ${state.state} at ${state.viewport}: ${state.selfCheck.summary}`);
     }
@@ -980,6 +1139,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     await browser.close();
     await app?.stop();
     await nextApp?.stop();
+    await twoBedApp?.stop();
     await server.close();
   }
 
@@ -1017,7 +1177,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           const thirdFirst = compareRgba(renders[2].screen.png, renders[0].screen.png);
           const thirdSecond = compareRgba(renders[2].screen.png, renders[1].screen.png);
           const decision = decideSelfRender({ firstSecond, thirdFirst, thirdSecond });
-          const count = (pixels) => (pixels.geometryMatch ? pixels.changedPixels : "size differs");
+          const count = (pixels) => pixels.geometryMatch ? pixels.changedPixels : "size differs";
           retry = { state: group.state.id, viewport: viewportName, firstVsSecond: count(firstSecond),
             thirdVsFirst: count(thirdFirst), thirdVsSecond: count(thirdSecond), matched: decision.matched, pass: decision.pass };
           process.stdout.write(`${viewportName} state ${group.state.id}: RETRY first vs second ${retry.firstVsSecond} px; third vs first ${retry.thirdVsFirst} px, vs second ${retry.thirdVsSecond} px: ${decision.pass ? `third render matched the ${decision.matched}` : "no match, failing"}\n`);
@@ -1096,7 +1256,9 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       }
 
       const onNext = region.app?.state === "next-project";
-      const [regionApp, regionStorage] = onNext ? [nextApp, nextStorage] : [app, appStorage];
+      const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
+      const [regionApp, regionStorage] = !onNext ? [app, appStorage]
+        : isZ23AudioVisualOnly(region) ? [twoBedApp, twoBedStorage] : [nextApp, nextStorage];
       let appResult;
       if (region.app === null) appResult = { measured: false, reason: "not reachable in the app yet" };
       else if (!regionStorage) appResult = { measured: false, reason: skipApp ? "app skipped (--no-app)" : "app not started" };
@@ -1106,7 +1268,20 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         let appCapture;
         try {
           opened = await openApp(browser, regionStorage, regionApp, region, viewportName, plan);
-          appCapture = await captureSide(opened.page, region, "app", viewportName);
+          const { needsViewer, assertReceipt } = await import("./df-lift/measure-seed.mjs");
+          if (needsViewer(region)) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
+          appCapture = await captureSide(opened.page, region, "app", viewportName, opened.clipBreaker?.advance);
+          await opened.clipBreaker?.verify();
+          if (opened.selected) {
+            await assertReceipt(opened.page, opened.selected.projectId, opened.selected.saved);
+            assert.ok(opened.selectedTraffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === regionApp.origin),
+              "selected capture loads only same-origin GETs");
+            await opened.selected.verifySaved();
+          }
+          if (needsViewer(region)) {
+            await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
+            await plan.verify({ page: opened.page, viewport: viewportName });
+          }
         } finally {
           await opened?.context.close().catch(() => undefined);
         }
@@ -1125,7 +1300,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           log: { errors: opened.log.errors },
           evidence: { bytes: appCapture.base.bytes, ...comparison.images },
         };
-      }, undefined, result => writeAppEvidence(regionPath, result));
+      }, undefined, result => writeAppEvidence(regionPath, result), region => viewerCaptureSession(browser, regionApp, region));
       const result = {
         region: region.id,
         kind: region.kind,

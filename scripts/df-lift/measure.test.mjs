@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
 import { assertUnique, discoverStateHooks, formatMeasurement, isViewerState, measureCapturedRegion,
   measurePairs, resolveState, revealWhole, selectPairs, unreachableReason, withMeasurementState } from "./measure-region.mjs";
-import { measureReference } from "./measure-seed.mjs";
+import { assertReceipt, createFixtureSelector, measureReference } from "./measure-seed.mjs";
+import { stateHook as extrasHook } from "./z68-extras.measure-state.mjs";
 
 const sizes = Object.keys(VIEWPORTS);
 const region = { id: "s03.dfz-future.default", status: "pending", state: "s03.default",
@@ -81,23 +82,62 @@ test("all current manifest states resolve through discovered region owners", asy
       continue;
     }
     assert.ok(plan, r.id);
-    // Only the saved Comments list opts into the synthetic account.
-    assert.equal(plan.signedIn, r.id === "s03.dfz-z45-comments.comments" ? true : undefined, r.id);
-    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn"].includes(key)), [], r.id);
+    // Only the saved Comments list, discussions and the Z31 K1/K2 cards (whose `❝ N` marker reads saved
+    // card threads, #1146) opt into the synthetic account.
+    const signedIn = r.id.startsWith("s03.dfz-z58-discussion.") || r.id === "s03.dfz-z45-comments.comments" || /^s03\.dfz-z31-k[12]\.default$/u.test(r.id);
+    assert.equal(plan.signedIn, signedIn ? true : undefined, r.id);
+    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn", "seedVariant", "prepare"].includes(key)), [], r.id);
+    assert.equal(plan.seedVariant, r.id.startsWith("s03.dfz-z42-") &&
+      /\.(quote-gazette|library-unavailable)$/u.test(r.id) ? r.id.split(".").at(-1) : undefined, r.id);
+    assert.equal(typeof plan.prepare === "function", /^s03\.dfz-z57-stash\.(saved-row-(menu|chooser|provenance)|copy-chooser)$/.test(r.id), r.id);
     // Z11 Stash and Comments are reached by clicking their tab, so the pointer rests on it.
     const z11Hover = { "s03.stash": "[data-stash-btn]", "s03.comments": "[data-cmt-view-btn]" }[r.state];
-    if (r.app.selector.includes("z11-row2-") && z11Hover) {
+    if (r.id.startsWith("s03.dfz-z11-header-row2.") && z11Hover) {
       const hovered = [];
       await plan.setup({ page: { locator: selector => ({ hover: async () => { hovered.push(selector); } }) } });
       assert.deepEqual(hovered, [r.app.selector + " " + z11Hover], r.id);
     } else if (r.id.startsWith("s03.dfz-z40-filters.") && ["s03.library-quotes", "s03.library-footage"].includes(r.state)) {
       // Z40 Quotes and Footage are reached by clicking the Show kind, as the state book does.
       const clicked = [];
-      const page = { locator: selector => ({ click: async () => { clicked.push(selector); } }) };
+      const settled = '#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])';
+      const page = { locator: selector => ({
+        waitFor: async () => assert.equal(selector, settled),
+        getAttribute: async key => {
+          assert.equal(selector, settled);
+          assert.equal(key, "data-z42-state");
+          return "available";
+        },
+        click: async () => { clicked.push(selector); },
+      }) };
       await plan.setup({ page });
       await plan.restore({ page });
       const kind = r.state.slice("s03.library-".length);
       assert.deepEqual(clicked, ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'], r.id);
+    } else if (r.id.startsWith("s03.dfz-z42-") && r.id.endsWith(".library-quotes")) {
+      const clicked = [];
+      const page = { locator: selector => ({ waitFor: async () => {}, click: async () => clicked.push(selector) }) };
+      await plan.setup({ page });
+      await plan.restore({ page });
+      assert.deepEqual(clicked, ['#next-side-panel [data-q30kind="quotes"]', '#next-side-panel [data-q30kind="all"]']);
+    } else if (r.id === "s03.dfz-z35-addzone.add-visual") {
+      // DF-35: the real + Visual click and restoration are tested in z35-measure-state.test.mjs.
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
+      assert.equal(typeof plan.verify, "function", r.id);
+      assert.deepEqual(plan.query, {}, r.id);
+    } else if (/^s03\.dfz-z40-library\.(library-(quotes|footage|empty|unavailable)|research-none)$/u.test(r.id)) {
+      // Whole-sidebar state setup and restoration use real catalog receipts;
+      // the fake-page lifecycle is exercised in z40-library.test.mjs.
+      assert.deepEqual(plan.query, {}, r.id);
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.verify, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
+      await assert.rejects(plan.verify({}), /whole-sidebar (kind|catalog) setup required/);
+      continue;
+    } else if (r.id === "s03.dfz-z40-header.library-empty") {
+      // Z40's header over the real empty Library (an empty catalog answer; detail in z40-library.test.mjs).
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
     } else if (r.id.startsWith("s03.dfz-z10.report-")) {
       // DF-10: Report a problem is opened on the live header's own controller.
       const shown = [];
@@ -105,14 +145,80 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(shown.length, 1, r.id);
       assert.equal(shown[0].open, !r.id.endsWith(".report-tip.default"), r.id);
       assert.equal(typeof plan.restore, "function");
+    } else if (r.id.startsWith("s03.dfz-z57-stash.")) {
+      assert.equal(typeof plan.setup, "function");
+      assert.deepEqual(plan.query, { panel: "stash" });
+    } else if (r.id.startsWith("s03.dfz-z43-library.")) {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.match(plan.label, /authorized seed read variant/);
+    } else if (["s03.dfz-z10.gear-tip.default", "s03.dfz-z10.na-tip.authoring"].includes(r.id)) {
+      // DF-10: row 1's own tooltips are reached by hovering the control, as the state book does.
+      const hovered = [], moved = [];
+      const page = { locator: selector => ({ hover: async () => { hovered.push(selector); } }),
+        evaluate: async () => null, mouse: { move: async (...at) => moved.push(at) } };
+      await plan.setup({ page });
+      await plan.restore({ page });
+      assert.deepEqual(hovered, ["#next-z10-header " + (r.id.endsWith(".authoring") ? '[data-mode="authoring"]' : "[data-gear]")], r.id);
+      assert.equal(moved.length, 1, r.id);
+    } else if (r.id === "s03.dfz-z10.account-menu.default") {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.match(plan.label, /synthetic Account/);
+    } else if (r.id.startsWith("s03.dfz-z51-selection.")) {
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.deepEqual(plan.query, {}, r.id);
+    } else if (r.id.startsWith("s03.dfz-z56-") && r.state === "s03.sorting-pending") {
+      assert.deepEqual(plan.query, { "z56-state": "sorting" }, r.id);
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
+      assert.match(plan.label, /synthetic pending/u, r.id);
+    } else if (r.id.startsWith("s03.dfz-z58-discussion.")) {
+      assert.deepEqual(plan.query, { panel: "comments" }, r.id);
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
+    } else if (/^s03\.dfz-z54-(dialog|target-label)\.quote-(caret|select)$/u.test(r.id)) {
+      assert.deepEqual(plan.query, {}, r.id);
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.verify, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
+    } else if (r.id.startsWith("s03.dfz-z55-player.")) {
+      // DF-55: the player is opened by activating the real Library clip title (detail in z55-library-trim.test.mjs).
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
+    } else if (r.id === "s03.dfz-z53-card.cancelled") {
+      // DF-53: a real drag is started and cancelled with Escape (detail in z53-fidelity.test.mjs).
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.deepEqual(plan.query, {}, r.id);
+    } else if (r.id.startsWith("s03.dfz-z10.presence.")) {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.equal(typeof plan.verify, "function");
+      assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
+    } else if (r.id.startsWith("s03.dfz-z10.save-status.")) {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.equal(plan.label, r.id.endsWith(".saved") ? "live acknowledged writer" : "synthetic scoped save presentation");
+      assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
+    } else if (r.id === "s03.dfz-z33-graphic.default") {
+      const replayed = [];
+      const page = { locator: selector => ({ nth: index => Object.fromEntries(["click", "hover", "focus"].map(action =>
+        [action, async () => replayed.push({ action, selector, index })])) }) };
+      for (const viewport of sizes) {
+        replayed.length = 0;
+        await plan.setup({ page, viewport });
+        assert.deepEqual(replayed, r.app.setup.filter(step => !step.viewport || step.viewport === viewport).map(step => ({
+          action: step.action, selector: step.target.selector, index: step.target.nth ?? 0,
+        })), r.id + " " + viewport);
+      }
     } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");
       assert.equal(typeof plan.restore, "function");
       assert.equal(plan.label, r.id.endsWith(".role-producer") ? "live seeded producer" : "synthetic state on saved seed");
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
-    } else if (r.app.selector.includes("z11-row2-")) {
-      assert.deepEqual(plan.query, { "z11-state": r.state.slice(4) });
+    } else if (r.id.startsWith("s03.dfz-z11-header-row2.")) {
+      assert.deepEqual(plan.query, z11Hover ? { panel: r.state.slice(4) } : {});
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     } else if (r.app.selector.startsWith("#next-narration ")) {
       assert.deepEqual(plan.query, r.state === "s03.text-small" ? { text: "small" }
@@ -120,8 +226,12 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     }
     if (plan.verify) {
-      const page = { locator: () => ({ count: async () => 1, getAttribute: async () => "wrong", allTextContents: async () => ["wrong"],
-        evaluate: async () => ({ card: null }) }) };
+      const page = { evaluate: async () => r.id.startsWith("s03.dfz-z11-header-row2.") ? { role: "producer", mode: "local" } : { head: { document: { rowAudioSpans: [] } } },
+        locator: selector => ({ count: async () => 1, getAttribute: async key =>
+          r.id.startsWith("s03.dfz-z40-filters.") &&
+          selector === '#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])' &&
+          key === "data-z42-state" ? "available" : "wrong", textContent: async () => "wrong", allTextContents: async () => ["wrong"],
+          evaluate: async () => ({ card: null }), waitFor: async () => {}, locator: () => ({ innerText: async () => "wrong" }) }) };
       await assert.rejects(plan.verify({ page, viewport: sizes[0] }), r.id.startsWith("s03.dfz-z32-")
         ? /expected saved occurrence/ : /wrong seeded state/);
     }
@@ -338,19 +448,19 @@ test("measurePairs reports viewer pairs not reachable without opening a page", a
   assert.deepEqual(calls, []);
 });
 
-const referenceRun = async ({ frame = "#frame", stable = true, state = region.state, reveal } = {}) => {
+const referenceRun = async ({ frame = "#frame", stable = true, state = region.state, reveal, app = region.app } = {}) => {
   const calls = [];
   const deps = {
     openDesign: async (_b, _s, _r, _st, side, _v, wait) => { calls.push(["open", side.key, wait]);
       return { page: "design" }; },
     settle: async () => { calls.push(["settle"]); return { stable }; },
-    reveal: reveal ?? (async (_page, selector, side) => { calls.push(["reveal", side, selector]);
+    reveal: reveal ?? (async (_page, selector, side, options) => { calls.push(["reveal", side, selector, ...(options ? [options] : [])]);
       return async () => { calls.push(["still", side]); }; }),
     measure: async () => { calls.push(["measure"]); return "result"; },
   };
   const result = await measureReference({ browser: { contexts: () => [] }, viewport: sizes[0], page: "app", deps,
     inputs: { states: { states: [{ id: region.state, frame, design: "d" }] } },
-    region: { ...region, state, reference: { design: "d", entry: "e" }, design: { selector: "main", setup: [] } },
+    region: { ...region, state, app, reference: { design: "d", entry: "e" }, design: { selector: "main", setup: [] } },
   }).then(value => value, error => error.message);
   return { calls, result };
 };
@@ -359,6 +469,10 @@ test("every region is revealed whole on both sides around one shared capture", a
   assert.deepEqual(await referenceRun(), { result: "result", calls: [["open", region.state, "#frame"], ["settle"],
     ["reveal", "design", "main"], ["reveal", "app", "#region"], ["measure"], ["still", "design"], ["still", "app"]] });
   // A region with no named state opens its own design window and setup, never throws.
+  const centered = await referenceRun({ app: { ...region.app, setup: [{ action: "reveal", center: true }] } });
+  assert.deepEqual(centered.calls[3], ["reveal", "app", "#region", { center: true }]);
+  const skipped = await referenceRun({ app: { ...region.app, setup: [{ action: "reveal", center: true, viewport: sizes[1] }] } });
+  assert.deepEqual(skipped.calls[3], ["reveal", "app", "#region"]);
   const stateless = await referenceRun({ state: null });
   assert.equal(stateless.result, "result");
   assert.deepEqual(stateless.calls[0], ["open", region.id, "main"]);
@@ -407,4 +521,246 @@ test("revealWhole scrolls an off-screen element whole into view and leaves visib
   assert.deepEqual(visible.scrolls, []);
   await assert.rejects(revealWhole(scrollPage({ height: 500 }).page, "#card", "design"), /design whole region is not inside/);
   await assert.rejects(revealWhole(scrollPage({ count: 2 }).page, "#card", "app"), /matched 2/);
+});
+
+test("selected Extras fixture is isolated, cached and fails closed", async () => {
+  const make = projectId => ({ projectId, revision: 0, digest: "sha256:" + "a".repeat(64), document: { projectId } });
+  const base = make("base"), selected = make("selected");
+  const page = {};
+  const select = createFixtureSelector({ page, projectId: "base", saved: base, readSaved: async () => base });
+  let calls = 0;
+  const provisionFixture = async (enrolled, options) => {
+    assert.equal(enrolled, page);
+    assert.deepEqual(options, { baseProjectId: "base" });
+    calls++;
+    return { projectId: "selected", saved: selected, readSaved: async () => selected };
+  };
+  assert.equal((await select({})).saved, base);
+  const [a, b] = await Promise.all([select({ provisionFixture }), select({ provisionFixture })]);
+  assert.equal(a, b);
+  assert.equal(a.saved, selected);
+  assert.equal(calls, 1);
+  assert.equal((await select({})).saved, base);
+  await assert.rejects(select({ query: { project: "selected" } }), /cannot select/);
+  await assert.rejects(select({ provisionFixture, signedIn: true }), /invalid enrolled/);
+  await assert.rejects(select({ provisionFixture }, { viewer: true }), /invalid enrolled/);
+  assert.equal((await select({}, { viewer: true })).saved, base);
+  assert.equal(calls, 1, "account paths cannot provision the enrolled fixture");
+  for (const value of [undefined, { projectId: "base", saved: base },
+    { projectId: "selected", saved: base }, { projectId: "selected", saved: { ...selected, digest: "bad" } },
+    { projectId: "selected", saved: selected, readSaved: async () => ({ ...selected, revision: 1 }) }]) {
+    await assert.rejects(select({ provisionFixture: async () => value }));
+  }
+  let denied = 0;
+  const refused = { provisionFixture: async () => { denied++; throw Error("403"); } };
+  await assert.rejects(select(refused), /403/);
+  await assert.rejects(select(refused), /403/);
+  assert.equal(denied, 1, "no retry or fallback after refusal");
+  const fake = (head, id = "selected") => ({
+    locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? id : "0" }),
+    evaluate: async () => ({ project: { projectId: id }, head }),
+  });
+  await assertReceipt(fake(selected), "selected", selected);
+  await assert.rejects(assertReceipt(fake(base), "selected", selected));
+  await assert.rejects(assertReceipt(fake(selected, "base"), "selected", selected));
+  await assert.rejects(assertReceipt(fake({ ...selected, digest: "wrong" }), "selected", selected));
+});
+
+test("Extras manifest regions stay pending and only the populated one selects the saved fixture", async () => {
+  const { regions } = (await loadFidelityInputs()).regions;
+  const hooks = await discoverStateHooks();
+  for (const name of ["empty", "few"]) {
+    const r = regions.find(item => item.id === "tl1107.dfz-z68-extras." + name);
+    assert.equal(r.status, "pending");
+    assert.deepEqual(r.viewports, sizes);
+    const plan = resolveState(r, hooks);
+    assert.ok(plan, r.id);
+    assert.equal(typeof plan.provisionFixture, name === "few" ? "function" : "undefined", r.id);
+  }
+  assert.equal(typeof resolveState(regions.find(r => r.id.endsWith("z68-extras.few")), [extrasHook]).provisionFixture, "function");
+});
+
+test("selection measurement routes Viewer and invalid states only through a real Viewer role", async () => {
+  const hooks = await discoverStateHooks();
+  const inputs = await loadFidelityInputs();
+  const regions = inputs.regions.regions.filter(r => r.id.startsWith("s03.dfz-z51-selection."));
+  assert.equal(regions.length, 8);
+  for (const r of regions) {
+    const viewer = r.id.endsWith(".role-viewer");
+    assert.equal(!!resolveState(r, hooks, { role: "producer" }), !viewer);
+    const plan = resolveState(r, hooks, { role: "viewer" });
+    assert.equal(typeof plan.setup, "function");
+    assert.deepEqual(plan.query, {});
+    assert.equal(typeof plan.verify, "function");
+  }
+});
+
+test("capture setup reveal uses the native whole-card scroll on either side, with no focus or pointer action", async () => {
+  const { runStep } = await import("../visual-fidelity-capture.mjs");
+  const step = { action: "reveal", target: { selector: "#card" } };
+  for (const side of ["design", "app"]) {
+    // scrollPage exposes no click, focus, keyboard or mouse methods.
+    const below = scrollPage();
+    assert.equal(await runStep(below.page, step, side, sizes[0]), "done");
+    assert.deepEqual(below.scrolls, [750]);
+    const visible = scrollPage({ top: 50 });
+    assert.equal(await runStep(visible.page, step, side, sizes[1]), "done");
+    assert.deepEqual(visible.scrolls, []);
+    const edge = scrollPage({ top: 290 });
+    assert.equal(await runStep(edge.page, { ...step, center: true }, side, sizes[0]), "done");
+    assert.deepEqual(edge.scrolls, [140]);
+    await assert.rejects(runStep(scrollPage({ count: 2 }).page, step, side, sizes[0]), /matched 2/);
+    await assert.rejects(runStep(scrollPage({ height: 500 }).page, step, side, sizes[0]), /whole region is not inside/);
+    const skipped = scrollPage();
+    assert.equal(await runStep(skipped.page, { ...step, viewport: sizes[1] }, side, sizes[0]), "skipped");
+    assert.deepEqual(skipped.scrolls, []);
+  }
+});
+
+test("explicit center reveal moves an already visible card away from the scroller edge", async () => {
+  const edge = scrollPage({ top: 290 });
+  const still = await revealWhole(edge.page, "#card", "app", { center: true });
+  assert.deepEqual(edge.scrolls, [140]);
+  await still();
+});
+
+test("Viewer fixture routes only opted-in exact states and authenticates the saved account receipt", async () => {
+  const { needsViewer, withViewerSession } = await import("./measure-seed.mjs");
+  const { accountStorage } = await import("../seed-design-script.mjs");
+  const projectId = "synthetic-project", saved = { revision: 5, document: { title: "fixture" } };
+  const origin = "http://127.0.0.1:1234";
+  const viewer = { origin: "http://127.0.0.1:1235", actorId: "synthetic-viewer", storageState: { cookies: [] } };
+  const fixture = { origin, viewer, projectId, saved };
+  const region = { id: "s03.dfz-z35-return.role-viewer", state: "s03.role-viewer" };
+  assert.equal(needsViewer(region), true);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z35-addzone.role-viewer" }), true);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z21-prose.role-viewer" }), true);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z20-row-frame.role-viewer" }), false);
+  assert.equal(needsViewer({ ...region, state: "s03.default" }), false);
+  const still = { id: "s03.dfz-z32-still.role-viewer", state: "s03.role-viewer" };
+  assert.equal(needsViewer(still), true);
+  for (const state of [undefined, null, "s03.default", "s03.selected-words-role-viewer"]) {
+    assert.equal(needsViewer({ ...still, state }), false);
+  }
+  for (const id of ["s03.dfz-z32-still.default", "s03.dfz-z32-still.extra.role-viewer",
+    "s03.dfz-z32-unpicked.role-viewer", "s03.dfz-z32-hold.role-viewer"]) {
+    assert.equal(needsViewer({ ...still, id }), false);
+  }
+  const selectionViewer = { id: "s03.dfz-z51-selection.role-viewer", state: "s03.selected-words-role-viewer" };
+  const selectionInvalid = { id: "s03.dfz-z51-selection.invalid.role-viewer", state: "s03.selected-words-invalid" };
+  assert.equal(needsViewer(selectionViewer), true);
+  assert.equal(needsViewer(selectionInvalid), true);
+  assert.equal(needsViewer({ ...selectionViewer, state: "s03.default" }), false);
+  assert.equal(needsViewer({ ...selectionInvalid, id: selectionViewer.id }), false);
+  const cameras = [
+    { id: "s03.dfz-z30-oc-wide.role-viewer" },
+    { id: "s03.dfz-z30-oc-tight.role-viewer", state: "s03.role-viewer" },
+  ];
+  for (const camera of cameras) {
+    assert.equal(needsViewer(camera), true);
+    for (const state of [undefined, null, "s03.default", "s03.role-viewer", "s03.selected-words-role-viewer"]) {
+      if (state !== camera.state) assert.equal(needsViewer({ ...camera, state }), false);
+    }
+    assert.equal(needsViewer({ ...camera, id: camera.id.replace(".role-viewer", ".default") }), false);
+    assert.equal(needsViewer({ ...camera, id: camera.id.replace(".role-viewer", ".extra.role-viewer") }), false);
+  }
+  const events = [];
+  let role = "viewer", mode = "account", head = saved;
+  const probe = {
+    goto: async url => events.push(url),
+    locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? projectId : "5" }),
+    evaluate: async () => ({ project: { projectId }, head, headerContext: { role, mode } }),
+    close: async () => events.push("page closed"),
+  };
+  const context = { newPage: async () => probe, close: async () => events.push("context closed") };
+  const browser = { newContext: async options => {
+    assert.equal(options.storageState, viewer.storageState);
+    return context;
+  } };
+  const use = async session => {
+    assert.equal(session.role, "viewer");
+    assert.equal(session.origin, viewer.origin);
+    assert.equal(session.context, context);
+    return "captured";
+  };
+  assert.equal(await withViewerSession(browser, fixture, use), "captured");
+  assert.deepEqual(events, [viewer.origin + "/next/?project=" + projectId, "page closed", "context closed"]);
+  for (role of ["producer", "editor", null, undefined]) {
+    await assert.rejects(withViewerSession(browser, fixture, () => assert.fail("wrong role")), /actual Viewer membership/);
+    assert.deepEqual(events.slice(-2), ["page closed", "context closed"]);
+  }
+  role = "viewer"; mode = "local";
+  await assert.rejects(withViewerSession(browser, fixture, use), /account session/);
+  mode = "account"; head = { ...saved, revision: 6 };
+  await assert.rejects(withViewerSession(browser, fixture, use));
+  await assert.rejects(withViewerSession(browser, { ...fixture, viewer: { ...viewer, origin } }, use), /separate/);
+  await assert.rejects(withViewerSession(browser, { ...fixture, viewer: undefined }, use), /separate/);
+  const cookieEvents = [];
+  const storage = await accountStorage({ newContext: async () => ({
+    addCookies: async cookies => cookieEvents.push(cookies),
+    storageState: async () => viewer.storageState,
+    close: async () => cookieEvents.push("closed"),
+  }) }, { ...viewer, cookie: "synthetic" });
+  assert.deepEqual(storage, viewer);
+  assert.deepEqual(cookieEvents, [[{ name: "qa_account", value: "synthetic", url: viewer.origin,
+    httpOnly: true, sameSite: "Strict" }], "closed"]);
+
+});
+
+test("held-pointer preview and cancel use real mouse and keyboard, not page scripts", async () => {
+  const { runStep } = await import("../visual-fidelity-capture.mjs");
+  const calls = [];
+  const locator = { nth: () => locator, scrollIntoViewIfNeeded: async () => calls.push("scroll"),
+    boundingBox: async () => ({ x: 10, y: 20, width: 100, height: 80 }) };
+  const page = { locator: selector => { assert.equal(selector, "#card"); return locator; },
+    mouse: { move: async (...args) => calls.push(["move", ...args]), down: async () => calls.push("down"), up: async () => calls.push("up") },
+    keyboard: { press: async key => calls.push(key) } };
+  assert.equal(await runStep(page, { action: "pointer-preview", target: { selector: "#card" }, x: .1, y: .5, dx: 24, dy: 24 }, "design", "1280x800"), "done");
+  assert.equal(await runStep(page, { action: "pointer-cancel" }, "design", "1280x800"), "done");
+  assert.deepEqual(calls, ["scroll", ["move", 20, 60], "down", ["move", 44, 84, { steps: 4 }], "Escape", "up"]);
+});
+
+test("Z11 plans prove exact tuple, actual receipt role, selected panel and both viewport dimensions", async () => {
+  const { stateHook } = await import("./z11-row2.measure-state.mjs");
+  const { regions } = await loadFidelityInputs();
+  const prefix = "s03.dfz-z11-header-row2.";
+  const regionFor = state => regions.regions.find(r => r.id === prefix + state);
+  const fakePage = ({ role = "producer", mode = role === "viewer" ? "account" : "local", state = "role-producer", viewport = sizes[0],
+    query = "", selected = "library", width = VIEWPORTS[viewport].width, count = 1, mounted = selected } = {}) => ({
+    evaluate: async () => ({ role, mode }),
+    viewportSize: () => ({ width, height: VIEWPORTS[viewport].height }),
+    url: () => "http://localhost/next/?project=seed" + query,
+    locator: selector => ({
+      count: async () => selector.startsWith("#next-side-panel") ? Number(selector === ({ library: "#next-side-panel > [data-fpanel]", stash: "#next-side-panel > [data-cmt-stash]", comments: "#next-side-panel[data-z45-comments-panel]" })[mounted]) : count,
+      getAttribute: async name => name === "data-df-lift" ? "z11-row2-" + state : viewport,
+      locator: marker => ({
+        count: async () => 1,
+        getAttribute: async () => String(marker === ({ library: "[data-foot-btn]", stash: "[data-stash-btn]", comments: "[data-cmt-view-btn]" })[selected]),
+      }),
+    }),
+  });
+  for (const viewport of sizes) {
+    for (const state of ["default", "role-producer", "stash", "comments", "role-viewer"]) {
+      const r = regionFor(state);
+      const role = state === "role-viewer" ? "viewer" : "producer";
+      const panel = ["stash", "comments"].includes(state) ? state : "library";
+      const plan = resolveState(r, [stateHook], { role });
+      assert.ok(plan, r.id);
+      const params = { role, state: state === "default" ? "role-producer" : state, viewport,
+        selected: panel, query: panel === "library" ? "" : "&panel=" + panel };
+      await plan.verify({ page: fakePage(params), viewport });
+      for (const wrong of [{ role: "researcher" }, { state: "wrong" }, { width: 1 },
+        { selected: panel === "library" ? "stash" : "library" }, { mounted: panel === "library" ? "comments" : "library" }, { query: "&panel=invalid" }, { count: 2 }]) {
+        await assert.rejects(plan.verify({ page: fakePage({ ...params, ...wrong }), viewport }), /wrong seeded state|matched 2 elements/);
+      }
+      assert.equal(resolveState({ ...r, state: "s03.invalid" }, [stateHook], { role }), null);
+      assert.equal(resolveState({ ...r, app: { ...r.app, selector: "#wrong" } }, [stateHook], { role }), null);
+      assert.equal(resolveState({ ...r, design: { selector: "#wrong" } }, [stateHook], { role }), null);
+    }
+    const editor = resolveState(regionFor("default"), [stateHook], { role: "editor" });
+    await editor.verify({ page: fakePage({ role: "editor", state: "default", viewport }), viewport });
+    assert.equal(resolveState(regionFor("role-producer"), [stateHook], { role: "editor" }), null);
+    assert.equal(resolveState(regionFor("stash"), [stateHook], { role: "viewer" }), null);
+    assert.equal(resolveState(regionFor("role-viewer"), [stateHook], { role: "producer" }), null);
+  }
 });

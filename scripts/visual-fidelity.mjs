@@ -200,6 +200,62 @@ export function checkMaskLimits(source, candidate, limits, { acceptedSize } = {}
   });
 }
 
+// #1568: the only approved missing nodes are design sample options under
+// Logged by and Label. Paths use the collector's exact child-index grammar.
+const OMITTED_OPTION_PATH = /^(?:[a-z][a-z0-9-]*)(?:>[a-z][a-z0-9-]*:\d+)*>select:\d+>option:[1-9]\d*(?:>span:0)?$/u;
+const ANY_OPTIONS = new Map([["Logged by", "Any logger"], ["Label", "Any label"]]);
+const OPTION_OMISSION_REGIONS = new Set(["default", "library-quotes", "library-footage",
+  "library-unavailable", "quote-caret", "quote-select"].map(state => "s03.dfz-z40-filters." + state));
+
+function validOmissionPaths(paths) {
+  return Array.isArray(paths) && paths.length > 0 &&
+    paths.every(path => typeof path === "string" && OMITTED_OPTION_PATH.test(path)) &&
+    new Set(paths).size === paths.length;
+}
+
+function omitApprovedDesignOptions(design, app, paths) {
+  if (!validOmissionPaths(paths)) return { reason: "invalid or duplicate omitted option paths" };
+  const index = rows => new Map(rows.map(row => [row.path, row]));
+  const left = index(design);
+  const right = index(app);
+  if (left.size !== design.length || right.size !== app.length) return { reason: "duplicate structure path" };
+  const parents = new Set();
+  // The design holds an option's text in its span, not on the option itself.
+  const textOf = (rows, option) => rows.get(option + ">span:0")?.text || rows.get(option)?.text;
+  for (const path of paths) {
+    // The design wraps each option's text in a span. The span is listed too,
+    // and only goes with its own listed option.
+    const span = path.endsWith(">span:0");
+    const option = span ? path.slice(0, path.lastIndexOf(">")) : path;
+    const parent = option.slice(0, option.lastIndexOf(">"));
+    const label = left.get(parent)?.aria?.["aria-label"];
+    const expected = ANY_OPTIONS.get(label);
+    const first = parent + ">option:0";
+    if (!expected || left.get(parent)?.tag !== "select" || right.get(parent)?.tag !== "select" ||
+        right.get(parent)?.aria?.["aria-label"] !== label ||
+        left.get(first)?.tag !== "option" || textOf(left, first) !== expected ||
+        right.get(first)?.tag !== "option" || textOf(right, first) !== expected ||
+        left.get(option)?.tag !== "option" || (span && (left.get(path)?.tag !== "span" || !paths.includes(option))) ||
+        right.has(path)) {
+      return { reason: "not an absent sample option: " + path };
+    }
+    parents.add(parent);
+  }
+  // A populated app dropdown is a new state, not an Any-only exception.
+  for (const parent of parents) {
+    const first = parent + ">option:0";
+    if (app.some(row => row.path.startsWith(parent + ">") && row.path !== first && row.path !== first + ">span:0")) {
+      return { reason: "app select is not Any-only: " + parent };
+    }
+  }
+  const omitted = new Set(paths);
+  const retained = design.filter(row => !omitted.has(row.path));
+  if (retained.length !== app.length || retained.some((row, i) => row.path !== app[i]?.path)) {
+    return { reason: "retained structure paths differ" };
+  }
+  return { retained };
+}
+
 /**
  * Level 1: structure and values. Each side is the ordered list of elements in
  * the region (tag, role, aria attributes, own text, box and computed styles).
@@ -207,7 +263,16 @@ export function checkMaskLimits(source, candidate, limits, { acceptedSize } = {}
  * by its design path ("div>span:0 text"), so an accepted difference on one
  * element never hides the same property on the others.
  */
-export function compareStructure(design, app, { ignoreProperties = [], exactWidths = [], limit = 40 } = {}) {
+export function compareStructure(design, app, { ignoreProperties = [], exactWidths = [], limit = 40, omitDesignOptions = [] } = {}) {
+  if (!Array.isArray(omitDesignOptions) || omitDesignOptions.length) {
+    const elements = { design: design.length, app: app.length };
+    const { retained, reason } = ignoreProperties.length ?
+      { reason: "option omission cannot be combined with ignored properties" } :
+      omitApprovedDesignOptions(design, app, omitDesignOptions);
+    if (reason) return { match: false, elements, differenceCount: 1,
+      differences: [{ property: "approved option omission", design: reason, app: null }] };
+    return { ...compareStructure(retained, app, { exactWidths, limit }), elements };
+  }
   const ignored = new Set(ignoreProperties);
   const differences = [];
   let count = 0;
@@ -470,7 +535,7 @@ export async function stageDesign(design, { root = REPOSITORY_ROOT, stagingRoot 
 // ---------------------------------------------------------------------------
 // Region map and exception list (plan 5.1)
 
-const ROUTE_ACTIONS = new Set(["click", "hover", "press", "focus", "select"]);
+const ROUTE_ACTIONS = new Set(["click", "hover", "press", "focus", "select", "select-text"]);
 
 function validateTarget(label, target) {
   invariant(target && typeof target === "object", `${label}: target must be an object`);
@@ -497,6 +562,12 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     ids.add(region.id);
     invariant(["region", "overview"].includes(region.kind), `${label}: kind must be region or overview`);
     invariant(["pending", "locked"].includes(region.status), `${label}: status must be pending or locked`);
+    invariant(region.alignPageY === undefined || typeof region.alignPageY === "boolean",
+      `${label}: alignPageY must be a boolean`);
+    if (region.alignPageY === true) {
+      invariant(typeof region.design?.selector === "string" && typeof region.app?.selector === "string",
+        `${label}: alignPageY needs design and app selectors`);
+    }
     const authority = designs.get(region.authority);
     invariant(authority && authority.role !== "inherited", `${label}: authority ${region.authority} is not an accepted design`);
     const reference = designs.get(region.reference?.design);
@@ -516,13 +587,14 @@ export function validateRegionMap(map, references, book = { states: [] }) {
       invariant(allowed.includes(viewport), `${label}: ${reference.id} was not designed at ${viewport}`);
     }
     invariant(region.design && typeof region.design === "object", `${label}: needs a design side`);
-    for (const step of region.design.setup ?? []) validateStep(`${label} design setup`, step);
+    for (const step of region.design.setup ?? []) validateStep(`${label} design setup`, step, region.design.selector);
     if (region.state !== undefined) {
       const state = states.get(region.state);
       invariant(state, `${label}: unknown state ${region.state}`);
       invariant(state.design === reference.id && state.entry === region.reference.entry,
         `${label}: its state ${state.id} renders ${state.design}/${state.entry}, not ${reference.id}/${region.reference.entry}`);
-      invariant(!region.design.setup?.length && region.design.window === undefined,
+      // A region below the state's fold may add only a reveal of itself, in a render of its own.
+      invariant((region.design.setup ?? []).every((step) => step.action === "reveal") && region.design.window === undefined,
         `${label}: a region in a state takes its window and setup from the state`);
       for (const viewport of region.viewports) {
         invariant(state.viewports.includes(viewport), `${label}: state ${state.id} is not reached at ${viewport}`);
@@ -530,6 +602,9 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     }
     if (region.app !== null) {
       invariant(region.app && typeof region.app.state === "string", `${label}: app side needs a state (or null)`);
+      for (const step of region.app.setup ?? []) {
+        if (step.action === "reveal") validateStep(`${label} app setup`, step, region.app.selector);
+      }
     }
     if (region.status === "locked") {
       invariant(region.app !== null, `${label}: a locked region must have an app side`);
@@ -540,17 +615,53 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     for (const route of region.routes ?? []) {
       invariant(typeof route.name === "string" && Array.isArray(route.steps) && route.steps.length > 0,
         `${label}: a route needs a name and steps`);
-      for (const step of route.steps) validateStep(`${label} route ${route.name}`, step);
+      for (const step of route.steps) {
+        if (!validateRegionPointerStep(`${label} route ${route.name}`, step)) validateStep(`${label} route ${route.name}`, step);
+      }
     }
   }
   return map;
 }
 
-function validateStep(label, step) {
+// A real held pointer is a region interaction, not a state-book fixture or
+// an arbitrary DOM script. It is also usable by the lift's transient recipe.
+export function validateRegionPointerStep(label, step) {
+  if (!["pointer-preview", "pointer-cancel"].includes(step?.action)) return false;
+  if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport`);
+  if (step.action === "pointer-preview") {
+    invariant(step.target || step.design && step.app, `${label}: pointer preview needs real source targets`);
+    for (const target of [step.target, step.design, step.app].filter(Boolean)) validateTarget(label, target);
+    invariant([step.x, step.y].every(value => Number.isFinite(value) && value > 0 && value < 1), `${label}: pointer fractions must be inside the source`);
+    invariant([step.dx, step.dy].every(value => Number.isFinite(value) && Math.abs(value) <= 100) &&
+      Math.hypot(step.dx, step.dy) >= 6, `${label}: pointer preview needs a bounded drag delta`);
+  } else {
+    invariant(!step.target && !step.design && !step.app, `${label}: pointer cancel has no target`);
+  }
+  return true;
+}
+
+function validateStep(label, step, revealSelector) {
+  // Only an explicit standalone region setup may reveal its own whole crop.
+  // No arbitrary DOM action, alternate target, or route/state-book behavior.
+  if (step?.action === "reveal" && revealSelector) {
+    invariant(step.target?.selector === revealSelector && Object.keys(step.target).length === 1
+      && step.design === undefined && step.app === undefined, `${label}: reveal needs the exact region selector`);
+    invariant(step.center === undefined || step.center === true, `${label}: reveal center must be true when present`);
+    if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport ${step.viewport}`);
+    return;
+  }
   invariant(ROUTE_ACTIONS.has(step?.action), `${label}: unknown action ${step?.action}`);
   if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport ${step.viewport}`);
   if (step.action === "press") invariant(typeof step.key === "string", `${label}: press needs a key`);
   if (step.action === "select") invariant(typeof step.value === "string" && step.value.length > 0, `${label}: select needs the option value`);
+  if (step.action === "select-text") {
+    invariant(step.target !== undefined, `${label}: select-text needs a prose target`);
+    invariant(Number.isSafeInteger(step.start) && step.start >= 0 &&
+      (step.end === "end" || Number.isSafeInteger(step.end) && step.end >= 0),
+      `${label}: select-text needs nonnegative UTF-16 offsets (or end)`);
+    if (step.endTarget !== undefined) validateTarget(`${label} end`, step.endTarget);
+    else invariant(step.end === "end" || step.end > step.start, `${label}: select-text must be nonempty`);
+  }
   if (step.design !== undefined) validateTarget(`${label} design`, step.design);
   if (step.app !== undefined && step.app !== null) validateTarget(`${label} app`, step.app);
   if (step.target !== undefined) validateTarget(label, step.target);
@@ -595,6 +706,11 @@ export function validateExceptions(list, map) {
         [width.design, width.app].every((value) => Number.isFinite(value) && value > 0),
       `${label}: exactWidth needs a viewport, element path and two positive widths`);
     }
+    const omitted = exception.structure?.omitDesignOptions;
+    if (omitted !== undefined) {
+      invariant(exception.viewport && OPTION_OMISSION_REGIONS.has(exception.region) && validOmissionPaths(omitted),
+        `${label}: omitDesignOptions needs an exact DF-40 filter region, viewport and unique concrete sample-option paths`);
+    }
     for (const property of exception.structure?.ignoreProperties ?? []) {
       invariant(typeof property === "string", `${label}: ignoreProperties must be strings`);
     }
@@ -604,6 +720,13 @@ export function validateExceptions(list, map) {
         `${label}: size needs a viewport and both sides' exact whole-pixel sizes`);
     }
   }
+  // Check the effective scope too: separate entries must not bypass strict
+  // retained structure checking or declare the same omission twice.
+  for (const entry of list.exceptions.filter(exception => exception.structure?.omitDesignOptions !== undefined)) {
+    const effective = exceptionsFor(list, entry.region, entry.viewport);
+    invariant(validOmissionPaths(effective.omitDesignOptions) && effective.ignoreProperties.length === 0,
+      `exception ${entry.id}: omitDesignOptions cannot overlap duplicate paths or ignored properties`);
+  }
   return list;
 }
 
@@ -611,7 +734,9 @@ export function exceptionsFor(list, regionId, viewport) {
   const matching = list.exceptions.filter((exception) => exception.region === regionId &&
     (!exception.viewport || exception.viewport === viewport));
   const exactWidths = matching.flatMap((entry) => entry.structure?.exactWidth ?? []);
+  const omitDesignOptions = matching.flatMap((entry) => entry.structure?.omitDesignOptions ?? []);
   return {
+    ...(omitDesignOptions.length ? { omitDesignOptions } : {}),
     ...(exactWidths.length ? { exactWidths } : {}),
     rectangles: matching.flatMap((exception) => exception.pixels?.rectangles ?? []),
     ignoreProperties: matching.flatMap((exception) => exception.structure?.ignoreProperties ?? []),
@@ -736,7 +861,13 @@ export function validateStateBook(book, references) {
       for (const step of steps) validateStep(`${label} viewportSetup`, step);
     }
     invariant(Array.isArray(state.setup ?? []), `${label}: setup must be a list of steps`);
-    for (const step of state.setup ?? []) validateStep(`${label} setup`, step);
+    for (const step of state.setup ?? []) {
+      validateStep(`${label} setup`, step);
+      if (step.freezeAfterMs !== undefined) {
+        invariant(step === state.setup.at(-1) && Number.isSafeInteger(step.freezeAfterMs) &&
+          step.freezeAfterMs > 0 && step.freezeAfterMs < 2000, `${label}: freezeAfterMs needs a final step before 2 s`);
+      }
+    }
   }
   return book;
 }
@@ -762,7 +893,7 @@ export function designSideOf(region, book) {
     query: state.query ?? "",
     window: state.window,
     viewportSetup: state.viewportSetup ?? {},
-    setup: state.setup ?? [],
+    setup: [...(state.setup ?? []), ...(region.design?.setup ?? [])],
   };
 }
 

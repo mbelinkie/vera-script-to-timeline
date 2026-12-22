@@ -96,6 +96,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     state: connectionRefused && client.state === "offline" ? "sync failed" : client.state, status: client.status,
     hasUnsyncedChanges: client.hasUnsyncedChanges, roster: client.roster,
     retainedRestoreDrafts: client.retainedRestoreDrafts,
+    keptOfflineRestoreDraft: client.hasKeptOfflineRestoreDraft,
     role: access.role, held, hold: held, failure: client.failure,
     actorId: access.actorId, presence: presence(),
     connectionRefused: connectionRefused && client.state === "offline",
@@ -196,6 +197,8 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   void connect();
   return {
     projectId: access.projectId, generation, read,
+    // Presence-only consumers need neither a document projection nor undo history.
+    readPresence: () => ({ actorId: access.actorId, roster: held ? [] : client.roster, presence: presence() }),
     editRow: module.applyRowEditV2,
     sameCommentRow: module.sameJson,
     watchRowText: (rowId, text) => module.watchDraftRowText(client, rowId, text),
@@ -265,4 +268,38 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     setPresence(state) { if (!socketSignal.aborted && !held) client.setPresence(state); },
     close,
   };
+}
+
+// One-shot, capture-only join for the saved /next/ surface. No editing API,
+// restore draft store, reconnection loop, or retained collaboration client.
+export async function captureSavedCommentAnchor(access, head, anchor, signal) {
+  const module = await import("/collaboration-client.js");
+  const controller = new AbortController();
+  const lifetime = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(12_000)]);
+  const client = new module.CollaborationClient();
+  try {
+    const connection = await module.connectBrowserCollaboration(client, access, lifetime);
+    const ready = () => client.hasAcknowledgedDocument && client.status?.materialization === "current";
+    if (!ready()) await new Promise((resolve, reject) => {
+      const cleanup = () => { unsubscribe(); lifetime.removeEventListener("abort", aborted); };
+      const aborted = () => { cleanup(); reject(lifetime.reason); };
+      const unsubscribe = client.onChange(() => { if (ready()) { cleanup(); resolve(); } });
+      lifetime.addEventListener("abort", aborted, {once:true});
+      if (lifetime.aborted) aborted();
+      else if (ready()) { cleanup(); resolve(); }
+      void connection.closed.then(() => controller.abort());
+    });
+    const status = client.status;
+    const exact = () => !lifetime.aborted && ready() && client.status === status &&
+      status.projectId === head.projectId && status.documentRevision === head.revision && status.documentDigest === head.digest;
+    if (!exact()) return null;
+    const row = head.document.activeDraft.blocks.find(block => block.id === anchor.blockId);
+    const liveRow = client.read().document?.activeDraft.blocks.find(block => block.id === anchor.blockId);
+    if (!row || !liveRow || !module.sameJson(row, liveRow)) return null;
+    const result = await module.captureLiveCommentAnchor(client.doc, status, anchor);
+    return exact() ? result : null;
+  } finally {
+    controller.abort();
+    client.destroy();
+  }
 }

@@ -95,6 +95,7 @@ type ContentHash = compiler_dependencies_v2_schema.ContentHash
 class VisualManifestSourceV2(TypedDict):
     id: compiler_dependencies_v2_schema.EntityId
     mediaReferenceId: compiler_dependencies_v2_schema.EntityId
+    selectedPage: NotRequired[compiler_dependencies_v2_schema.SelectedPageIdentityV2]
     originalHash: ContentHash
     originalProbeHash: ContentHash
     deliveredHash: ContentHash
@@ -255,8 +256,10 @@ type ManifestSourceV2 = (
 
 
 class TimelineEventV2(TypedDict):
+    resolveClip: NotRequired[script_document_v2_schema.ResolveClipV2]
     eventId: compiler_dependencies_v2_schema.EntityId
     kind: Literal[
+        "resolve_clip",
         "narration",
         "primary_visual",
         "overlay_visual",

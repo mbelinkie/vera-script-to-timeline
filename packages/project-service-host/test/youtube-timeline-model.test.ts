@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildGeometry, clampSource, overlaps, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
+  buildGeometry, clampSource, nearestWordEdge, edgePosition, edgeTarget, overlaps, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
   validateTimeline, validateTimelineState, wordAction, wordAt, wordSeek, xToTime,
 } from "../browser/next/youtube-timeline-model.js";
 
@@ -21,6 +21,25 @@ const input = {
 };
 
 describe("YouTube word timeline", () => {
+  it("snaps nearest exact source-word edges independently of trim and validates directed pairs", () => {
+    const model = validateTimeline({ ...input, holds: [
+      { id: "first", startSeconds: 10.5, endSeconds: 11.4 },
+      { id: "last", startSeconds: 14, endSeconds: 15 },
+    ] })!;
+    const g = buildGeometry(model, () => 30)!;
+    expect(nearestWordEdge(model.words, g, -100, "start")).toBe(0);
+    expect(nearestWordEdge(model.words, g, 10000, "end")).toBe(3);
+    expect(nearestWordEdge(model.words, g, timeToX(g, 11.4)!, "start")).toBe(1);
+    expect(nearestWordEdge(model.words, g, timeToX(g, 11.4)!, "end")).toBe(0);
+    const pair = { from: "first", to: "last", gap: 2, canMove: true, effective: "linear" };
+    const selected = { kind: "transition", from: pair.from, to: pair.to };
+    const state = { ...model, pairs: [pair], selected, sourceTimeSeconds: null, playing: false, clockAvailable: false };
+    expect(validateTimelineState(state)?.selected).toEqual(selected);
+    expect(validateTimelineState({ ...state, pairs: [{ ...pair, to: "first" }] })).toBeNull();
+    expect(validateTimelineState({ ...state, selected: { ...selected, to: "missing" } })).toBeNull();
+    expect(validateTimelineState({ ...state, pairs: [{ ...pair, gap: 0, canMove: false }] })).toBeNull();
+  });
+
   it("keeps true word IDs and uses half-open source spans including silence", () => {
     const m = validateTimeline(input)!;
     expect(m).not.toBeNull();
@@ -43,6 +62,19 @@ describe("YouTube word timeline", () => {
     expect(wordAction(m, "c", "camera", false)).toBe(false);
     expect(wordAction(m, "c", "other" as "camera", true)).toBe(false);
     expect(wordAction(m, "unknown", "highlight", true)).toBe(false);
+  });
+
+  it("keeps a clipped logged first word seekable and camera-eligible but refuses its earlier highlight onset", () => {
+    const model = validateTimeline({ footage: { startSeconds: 0, endSeconds: 4 },
+      use: { startSeconds: 0, endSeconds: 4 }, holds: [], words: [
+        { id: "clipped", text: "first", startSeconds: 0, endSeconds: 1, onsetSeconds: -0.1 },
+        { id: "next", text: "next", startSeconds: 1, endSeconds: 4, onsetSeconds: 1 },
+      ] })!;
+    expect(model).not.toBeNull();
+    expect(wordSeek(model, "clipped")).toBe(0);
+    expect(wordAction(model, "clipped", "camera", true)).toBe(true);
+    expect(wordAction(model, "clipped", "highlight", true)).toBe(false);
+    expect(wordAction(model, "next", "highlight", true)).toBe(true);
   });
 
   it("checks the original whole word against retained holds and rechecks stale IDs", () => {
@@ -170,11 +202,76 @@ describe("YouTube word timeline", () => {
     const packed = layoutLane(items, m.use);
     expect(packed.map(({ item, row, startSeconds, endSeconds }) =>
       [item.id, row, startSeconds, endSeconds])).toEqual([
-      ["first", 0, 11.1, 12.5], ["overlap", 1, 12, 14.6], ["touch", 0, 12.5, 13],
+      ["excluded", 0, 10, 11.1], ["first", 0, 11.1, 12.5], ["overlap", 1, 12, 14.6], ["touch", 0, 12.5, 13],
     ]);
-    expect(packed[0]?.item).toBe(items[1]);
+    expect(packed[1]?.item).toBe(items[1]);
+    expect(packed.map(x => x.status)).toEqual(["inactive", "clipped", "clipped", "active"]);
     expect(items[0]?.endSeconds).toBe(15);
     expect(layoutLane([], m.use)).toEqual([]);
+  });
+
+  it("retains excluded camera and overlapping highlights at exact source locations across both edges", () => {
+    const full = validateTimeline({ ...input, use: input.footage })!;
+    const original = structuredClone(full);
+    for (const use of [{ startSeconds: 13, endSeconds: 14 }, { startSeconds: 10, endSeconds: 11 },
+      { startSeconds: 11.9, endSeconds: 12 }]) {
+      const cut = validateTimeline({ ...full, use })!;
+      const frames = layoutLane(cut.holds, cut.use);
+      expect(frames).toEqual([{ item: full.holds[0], row: 0, status: "inactive", startSeconds: 11.4, endSeconds: 11.9 }]);
+      expect(layoutLane(cut.highlights, cut.use).map(x => x.item.id).sort()).toEqual(["h1", "h2"]);
+      expect(layoutLane(full.holds, full.use)[0]?.status).toBe("active");
+      expect(full).toEqual(original);
+    }
+    const empty = { id: "point", status: "inactive", startSeconds: 12, endSeconds: 12 } as const;
+    const peer = { ...empty, id: "peer" };
+    const fade = { id: "fade", status: "clipped", startSeconds: 14, endSeconds: 15 } as const;
+    const open = { id: "open", status: "active", startSeconds: 14, endSeconds: 15 } as const;
+    const model = validateTimeline({ ...full, highlights: [empty, peer, fade, open] })!;
+    expect(layoutLane(model.highlights, model.use).map(x => [x.item.id, x.status, x.row])).toEqual([
+      ["point", "inactive", 0], ["peer", "inactive", 1], ["fade", "clipped", 0], ["open", "active", 1],
+    ]);
+    expect(validateTimeline({ ...full, highlights: [{ ...empty, status: "active" }] })).toBeNull();
+    expect(validateTimeline({ ...full, highlights: [{ ...fade, status: "inactive" }] })).toBeNull();
+    expect(validateTimeline({ ...full, holds: [empty] })).toBeNull();
+  });
+
+  it("packs six simultaneous highlights into distinct reachable rows without changing their anchors", () => {
+    const items = Array.from({ length: 6 }, (_, i) => ({
+      id: "overlap-" + i, startSeconds: 11.4, endSeconds: 15,
+      edges: { startWordId: "b", endWordId: "d" },
+    }));
+    const m = validateTimeline({ ...input, words: input.words.map(w => ({ ...w, onsetSeconds: w.startSeconds })),
+      highlights: items })!;
+    const rows = layoutLane(m.highlights, m.use);
+    expect(rows.map(r => r.row)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(rows.map(r => r.item)).toEqual(items);
+    expect(rows.every(r => r.endSeconds === m.use.endSeconds)).toBe(true);
+    const retained = { id: "retained", startSeconds: 10.5, endSeconds: 11,
+      edges: { startWordId: "a", endWordId: null } };
+    expect(layoutLane([retained], m.use)).toEqual([{ item: retained, status: "inactive",
+      startSeconds: 10.5, endSeconds: 11, row: 0 }]);
+  });
+
+  it("snaps to exact full-source onsets, distinguishes repeated words and last vs beyond", () => {
+    const m = validateTimeline({ ...input, words: input.words.map(w => ({ ...w, onsetSeconds: w.startSeconds })),
+      highlights: [{ ...input.highlights[0]!, edges: { startWordId: "a", endWordId: "d" } }] })!;
+    const g = buildGeometry(m, () => 40)!;
+    expect(edgeTarget(m, g, "start", edgePosition(m, g, "a")!)).toEqual({ wordId: "a" });
+    expect(edgeTarget(m, g, "start", edgePosition(m, g, "b")!)).toEqual({ wordId: "b" });
+    expect(edgeTarget(m, g, "end", g.width)).toEqual({ wordId: "d" });
+    expect(edgeTarget(m, g, "end", g.width + .1)).toEqual({ wordId: null });
+    expect(edgePosition(m, g, null)).toBeGreaterThan(g.width);
+    expect(edgeTarget(m, g, "start", g.width + 100)).toEqual({ wordId: "d" });
+    expect(edgeTarget(m, g, "end", NaN)).toBeNull();
+    expect(edgeTarget(validateTimeline(input), g, "end", 20)).toBeNull();
+    expect(validateTimeline({ ...m, highlights: [{ ...m.highlights[0], edges: { startWordId: "d", endWordId: "a" } }] })).toBeNull();
+    expect(validateTimeline({ ...m, highlights: [{ ...m.highlights[0], edges: { startWordId: "missing", endWordId: null } }] })).toBeNull();
+    const single = validateTimeline({ ...input, words: [{ id: "only", text: "word",
+      startSeconds: 10, endSeconds: 15, onsetSeconds: 9.8 }], holds: [], highlights: [] })!;
+    const one = buildGeometry(single, () => 40)!;
+    expect(edgePosition(single, one, "only")).toBe(0);
+    expect(edgeTarget(single, one, "end", one.width)).toEqual({ wordId: "only" });
+    expect(edgeTarget(single, one, "end", one.width + 1)).toEqual({ wordId: null });
   });
 
   it("requests a stop once per observed playing session, including overshoot", () => {

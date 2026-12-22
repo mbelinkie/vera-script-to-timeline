@@ -51,9 +51,21 @@ export class ResearchApi {
   }
 }
 
-/** The design's logged-clip entries, in Library order, with the source file each was logged from. */
+/** The design's logged-clip entries, in creation order, with the source file each was logged from. */
 export function footageEntries(seed) {
-  return seed.library.footage.map((clip) => {
+  // DF-41 (#1152): posting order decides the app's newest-first list and its
+  // first-logged label colours. This order (Mac measured) keeps the locked card
+  // parts on the design's sub-pixel rows and "Tide change" first-logged. The
+  // design logs an uncaptured clip last in its list; the app cannot, so the
+  // oldest card's whole-card recipe in z41.json sorts oldest first instead.
+  // Research still assigns real dates; locked pixels need a fresh Mac check.
+  const keys = ["horizon", "harbor", "sensor", "blink", "fog", "ferry", "gulls", "k1", "ctk", "k2"];
+  const byKey = new Map(seed.library.footage.map(clip => [clip.key, clip]));
+  if (seed.library.footage.length !== keys.length || keys.some(key => !byKey.has(key))) {
+    throw new Error("Library footage fixture keys changed; revisit DF-41 seed chronology");
+  }
+  const creationOrder = keys.map(key => byKey.get(key));
+  return creationOrder.map((clip) => {
     const source = clip.library?.source ?? clip.source;
     const total = clip.library?.total ?? clip.total;
     const start = clip.library?.in ?? 0;
@@ -92,7 +104,20 @@ function clipRequest(seed, entry) {
 }
 
 /** Create the Research project, its members, and the Library: 10 clips, 4 quotes, 26 stills. */
-export async function seedResearch(api, seed, mediaDirectory) {
+export const QUOTE_VARIANTS = Object.freeze(["default", "quote-gazette", "library-unavailable"]);
+export function quotePictureFixtures(seed) {
+  const sources = new Map();
+  for (const quote of seed.library.quotes) {
+    if (!quote.img) continue;
+    const file = quote.img === "q30art" ? "quotes/q30art.png" : "footage/" + quote.img + ".png";
+    if (sources.has(quote.art) && sources.get(quote.art) !== file) throw Error("Conflicting quote picture fixtures");
+    sources.set(quote.art, file);
+  }
+  return sources;
+}
+
+export async function seedResearch(api, seed, mediaDirectory, { standin, variant = "default" } = {}) {
+  if (!QUOTE_VARIANTS.includes(variant) || (variant !== "default" && !standin)) throw Error("Invalid isolated quote seed variant");
   for (const [key, person] of Object.entries(PEOPLE)) {
     await api.call(key, "/api/session/register", { body: { displayName: person.name, handle: person.handle } });
   }
@@ -126,10 +151,20 @@ export async function seedResearch(api, seed, mediaDirectory) {
       sources[quote.art] = await api.call(person, `${base}/sources`, { body: { ...source, idempotencyKey: `df03:${quote.art}` } });
     }
     const content = { text: quote.text, ...(quote.who ? { speaker: quote.who } : {}),
-      ...(quote.role ? { speakerTitle: quote.role } : {}), ...(quote.loc ? { location: quote.loc } : {}) };
+      ...(quote.role ? { speakerTitle: quote.role } : {}), ...(quote.loc ? { location: quote.loc } : {}),
+      // r36 q30CiteParts puts the interview type and date after the empty italic span.
+      ...(quote.cite === "interview" && quote.author && quote.date
+        ? { citationOverride: quote.author + ". Personal interview. " + quote.date + "." } : {}) };
     const item = await api.call(person, `${base}/items`, { body: {
       kind: "quote", sourceId: sources[quote.art].id, idempotencyKey: `df03:${quote.id}`, content } });
     quotes[quote.id] = { id: item.id, version: item.version, sourceId: sources[quote.art].id };
+  }
+
+  // Extracted images are fixtures only; never attach them to external Research.
+  // Keep the same catalog items and source identities.
+  if (standin) for (const [key, file] of quotePictureFixtures(seed)) {
+    standin.keepQuotePicture(project.id, sources[key].id,
+      await readFile(path.join(mediaDirectory, file)), variant === "library-unavailable");
   }
 
   const stills = {};

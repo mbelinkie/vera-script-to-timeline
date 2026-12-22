@@ -185,3 +185,196 @@ test("Z20 seeded measurement logs bounded differences and preserves full evidenc
     assert.deepEqual(JSON.parse(body), { ...expected, structure: { ...expected.structure, differences: differences.slice(0, 10) } });
   }
 });
+
+test("Z20 prefix index matches the pairwise naming oracle across active and stashed identities", async () => {
+  const { z20Blocks, z20RowName } = await import("../../packages/project-service-host/browser/next/z20-model.js");
+  const tokens = (text) => String(text ?? "").replace(/\[[^\]]*\]/gu, " ").trim().split(/\s+/u).filter(Boolean);
+  const row = (id, text, type = "narration") => ({ id, type, text });
+  const shared = "one two three four five";
+  const check = (blocks, stash) => {
+    const doc = { activeDraft: { blocks }, stash };
+    const before = structuredClone(doc);
+    const active = blocks.filter((block) => block.type !== "section");
+    const pool = [...active, ...stash.flatMap((bundle) => Array.isArray(bundle?.rows) ? bundle.rows : [])];
+    const actual = z20Blocks(doc).filter((block) => block.kind === "row");
+    assert.deepEqual(actual.map(({ id, name }) => [id, name]), active.map(({ id, text }) =>
+      [id, z20RowName(text, pool.filter((other) => other?.id !== id).map((other) => tokens(other?.text)))]));
+    assert.deepEqual(doc, before);
+    return actual.map(({ name }) => name);
+  };
+  // A same-ID stashed duplicate must not force the opening fallback.
+  assert.deepEqual(check([row("a", shared + " six seven")], [
+    { rows: [row("a", shared + " six seven"), row("a", shared + " six seven"), row("b", shared + " other")] },
+  ]), ["one two three… six seven"]);
+  assert.deepEqual(check([
+    row("a", shared), row("b", shared + " six"), row("c", shared + " six"),
+    row("d", "ONE two three four five six"), row("e", "[Beat] one  two three four five, six"),
+    row("f", "[silent]", "direction"), row("g", undefined, "visual_only"),
+    row("h", "zero one two three four five six"), row("i", "zero one two three four;"),
+  ], [null, { rows: [null, { text: "zero one two three four five other" }] }, { rows: "invalid" }]),
+  ["one two three four five", "one two three four five…", "one two three four five…",
+    "ONE two three four five…", "one two three four five…", "New empty row", "New empty row",
+    "zero one two… six", "zero one two three four"]);
+  let seed = 1535;
+  const random = (n) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % n;
+  };
+  const vocabulary = ["a", "b", "C", "d,", "e", "f", "g", "h", "[beat]"];
+  const many = Array.from({ length: 600 }, (_, index) => row("r" + index,
+    Array.from({ length: random(12) }, () => vocabulary[random(vocabulary.length)]).join(" ")));
+  const stash = [{ rows: many.filter((_, i) => i % 3 === 0).map((r, i) =>
+    row(i % 2 ? r.id : "stash" + i, r.text + " extra")) }];
+  check(many, stash);
+});
+
+test("Z20 shared divider captures the painted pair, gates controls and releases mount-owned gestures", async () => {
+  const { mountGapControls } = await import("../../packages/project-service-host/browser/next/z20-gap-controls.js");
+  // Only the DOM operations owned by this controller; layout and real
+  // pointer/keyboard traversal are exercised in the #1853 host browser test.
+  class Element {
+    constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this.listeners = new Map(); }
+    setAttribute(key, value) { this.attrs[key] = value; }
+    getAttribute(key) { return this.attrs[key] ?? null; }
+    append(...children) {
+      for (const child of children) { child.parent = this; this.children.push(child); }
+    }
+    remove() {
+      if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this);
+    }
+    contains(node) { return this === node || this.children.some(child => child.contains(node)); }
+    closest(selector) {
+      return selector === "[data-z20-gap-action]" && this.attrs["data-z20-gap-action"] ? this : null;
+    }
+    addEventListener(name, listener) { this.listeners.set(name, listener); }
+    removeEventListener(name, listener) { if (this.listeners.get(name) === listener) this.listeners.delete(name); }
+    fire(name, event = {}) { return this.listeners.get(name)?.(event); }
+  }
+  const view = new Element("window");
+  view.setTimeout = setTimeout;
+  view.clearTimeout = clearTimeout;
+  const root = new Element("root");
+  root.ownerDocument = { defaultView: view, createElement: tag => new Element(tag) };
+  root.isConnected = true;
+  const clip = id => ({ id, version: 1, type: "visual_only", payload: { kind: "visual", pictureKind: "clip", audioPolicy: "mute" } });
+  const blocks = [clip("a"), clip("b"), clip("c"), clip("d"), { id: "e", type: "direction", text: "Direction" }];
+  for (const block of blocks) {
+    const band = new Element("band");
+    band.setAttribute("data-rowband", block.id);
+    band.append(new Element("left"), new Element("right"));
+    root.append(band);
+  }
+  const document = { projectId: "p", id: "doc", activeDraft: { blocks }, rowTransitions: [
+    { id: "t", fromRowId: "c", toRowId: "d", state: "active", effect: "Cross Dissolve", settings: { durationFrames: 12 } },
+  ] };
+  const calls = [];
+  let listener, holds = 0;
+  const edits = {
+    writable: false,
+    subscribe(fn) { listener = fn; return () => { listener = undefined; }; },
+    holdBlurRefresh() { holds++; return () => { holds--; }; },
+    gapAction(capture, kind, options) { calls.push({ capture, kind, options }); return Promise.resolve({ ok: true }); },
+  };
+  const original = root.children.slice();
+  const originalCells = original.map(band => band.children.slice());
+  mountGapControls(root, document, edits)();
+  assert.ok(original.every(band => band.children.length === 2));
+  assert.equal(view.listeners.size, 0);
+  edits.writable = true;
+  const dispose = mountGapControls(root, document, edits);
+  assert.deepEqual(root.children, original);
+  for (const [index, band] of original.entries()) assert.deepEqual(band.children.slice(0, 2), originalCells[index]);
+  assert.equal(original[0].children.length, 2, "no opening control");
+  const chosen = original[1].children[2], [addRow, addTransition] = chosen.children;
+  assert.equal(chosen.attrs["data-z20-gap-from"], "a");
+  assert.equal(chosen.attrs["data-z20-gap-to"], "b");
+  assert.equal(addRow.tag, "button");
+  assert.equal(addTransition.attrs["data-z20-gap-action"], "add-transition");
+  assert.equal(original[2].children[2].children.length, 1, "shared-row conflict");
+  const chip = original[3].children[2].children[1];
+  assert.equal(chip.attrs["data-z20-transition-id"], "t");
+  assert.match(chip.children[0].textContent, /Cross Dissolve/);
+  assert.equal(original[4].children[2].children.length, 1, "direction is ineligible");
+  chosen.fire("pointerdown", { button: 0, pointerId: 4, target: addRow });
+  chosen.fire("focusin");
+  assert.equal(holds, 2);
+  await addRow.fire("click");
+  assert.equal(holds, 1);
+  assert.equal(calls[0].kind, "create_row");
+  assert.equal(calls[0].capture.fromRowId, "a");
+  assert.equal(calls[0].capture.toRowId, "b");
+  assert.equal(calls[0].options.current(), true);
+  chosen.fire("focusout", { relatedTarget: null });
+  assert.equal(holds, 0);
+  await chip.children[1].fire("click");
+  assert.equal(calls[1].kind, "remove_row_transition");
+  assert.equal(calls[1].capture.transitionId, "t");
+  chosen.fire("pointerdown", { button: 0, pointerId: 5, target: addTransition });
+  view.fire("pointercancel", { pointerId: 5 });
+  assert.equal(holds, 0);
+  chosen.fire("focusin");
+  edits.writable = false; listener();
+  assert.equal(chosen.hidden, true);
+  assert.equal(holds, 0);
+  await addTransition.fire("click");
+  assert.equal(calls.length, 2);
+  edits.writable = true; listener();
+  assert.equal(chosen.hidden, false);
+  dispose();
+  assert.equal(view.listeners.size, 0);
+  assert.equal(listener, undefined);
+  assert.equal(calls[0].options.current(), false);
+  await addRow.fire("click");
+  assert.equal(calls.length, 2);
+  assert.ok(original.every(band => band.children.length === 2));
+});
+
+test("Z20 region mounts read-only Viewer chrome and preserves Producer controls at both sizes", async () => {
+  const { default: region } = await import("../../packages/project-service-host/browser/next/50-z20-rows.region.js");
+  const blocks = [
+    { id: "h", type: "section", title: "Heading" },
+    { id: "a", type: "narration", text: "One" },
+    { id: "b", type: "narration", text: "Two" },
+  ];
+  for (const compact of [false, true]) {
+    for (const role of ["viewer", "producer"]) {
+      const view = {
+        getComputedStyle: () => ({ getPropertyValue: () => "1100px" }),
+        matchMedia: () => ({ matches: compact, addEventListener() {}, removeEventListener() {} }),
+      };
+      const document = { defaultView: view, createTextNode: text => ({ text, children: [] }) };
+      const element = tag => ({
+        tag, ownerDocument: document, attrs: {}, children: [],
+        setAttribute(key, value) { this.attrs[key] = value; },
+        append(...children) {
+          for (const child of children) { child.parent = this; this.children.push(child); }
+        },
+        remove() {
+          if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this);
+        },
+      });
+      document.createElement = element;
+      document.createElementNS = (_, tag) => element(tag);
+      const frame = element("main"), slots = new Map(), cleanups = [];
+      region.mount({
+        requireSlot: key => { assert.equal(key, "rowMount"); return frame; },
+        savedProject: { head: { document: { activeDraft: { blocks } } }, headerContext: { role } },
+        // Isolate receipt role from the separate writable gap controller.
+        edits: { writable: false },
+        slots, defer: fn => cleanups.push(fn),
+      });
+      const root = slots.get("z20Root");
+      const walk = node => [node, ...(node.children ?? []).flatMap(walk)];
+      const count = attr => walk(root).filter(node => Object.hasOwn(node.attrs ?? {}, attr)).length;
+      const context = role + " " + (compact ? "1024x768" : "1280x800");
+      assert.equal(root.children.length, 3, context);
+      assert.equal(count("data-rowmenu"), role === "viewer" ? 0 : 2, context);
+      assert.equal(count("data-secmore"), role === "viewer" ? 0 : 1, context);
+      assert.equal(count("data-cmt-addrow"), role === "viewer" ? 0 : 2, context);
+      assert.equal(count("data-rowstrip"), 2, context);
+      cleanups.forEach(fn => fn());
+      assert.equal(slots.has("z20Root"), false, context);
+      assert.equal(frame.children.length, 0, context);
+    }
+  }
+});

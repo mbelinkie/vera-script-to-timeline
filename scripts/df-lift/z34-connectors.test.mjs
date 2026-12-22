@@ -37,6 +37,7 @@ class Node {
   }
   get attributes() { return [...this.attrs].map(([name, value]) => ({ name, value })); }
   get textContent() { return this.text ?? this.nodes.map(node => node.textContent).join(""); }
+  set textContent(value) { this.text = value; }
   get offsetWidth() { return this.getBoundingClientRect().width; }
   getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; }
   hasAttribute(name) { return this.attrs.has(name); }
@@ -90,6 +91,10 @@ function fixture({ role = "editor", trailing = "" } = {}) {
   } };
   const root = new Node("div");
   root.id = "z20-script";
+  const drawn = drawRow(saved, block, root, role);
+  return { saved, block, root, ...drawn };
+}
+function drawRow(saved, block, root = new Node("div"), role = "editor") {
   const band = new Node("div");
   for (const [k, v] of Object.entries({ "data-z20-block": block.id, "data-rowband": block.id, "data-z20-row-kind": "narration" })) band.setAttribute(k, v);
   const left = new Node("div");
@@ -103,7 +108,7 @@ function fixture({ role = "editor", trailing = "" } = {}) {
   left.append(prose);
   band.append(left, right);
   root.append(band);
-  const ranges = savedConnectors(saved);
+  const ranges = savedConnectors(saved).filter(range => range.rowId === block.id);
   const cards = ranges.map((range, i) => {
     const card = new Node("div");
     for (const [k, v] of Object.entries({ "data-slot": range.occurrenceId, "data-next-card-slot": range.occurrenceId,
@@ -112,10 +117,11 @@ function fixture({ role = "editor", trailing = "" } = {}) {
     right.append(card);
     return card;
   });
-  const annotations = mountAnnotations(root, { head: { projectId: saved.projectId, revision: 1, document: saved },
+  const annotations = mountAnnotations(root, { head: { projectId: saved.projectId, revision: 1,
+    document: { ...saved, activeDraft: { ...saved.activeDraft, blocks: [block] } } },
     commentView: null, headerContext: { role } }, "1280x800");
   for (const cap of root.querySelectorAll("[data-z22-cap]")) cap.box = { left: 20, top: 20, width: 22, height: 14 };
-  return { saved, block, root, band, left, right, prose, ranges, cards, annotations, text: prose.textContent };
+  return { band, left, right, prose, ranges, cards, annotations, text: prose.textContent };
 }
 const lanes = f => f.root.querySelectorAll("[data-z34-lane]");
 const caps = f => f.root.querySelectorAll("[data-z34-cap]");
@@ -218,8 +224,8 @@ test("missing, duplicate, foreign and compact targets cannot acquire a lane", ()
     f => f.cards[0].setAttribute("data-next-card-owner", "z35"),
     f => f.annotations.dispose(),
     f => f.right.setAttribute("data-rowid", "foreign"),
-    // The target word itself was typed over (DF-50 redraws on leave): it no longer stands at its saved offsets.
-    f => { locateWord(f.prose, f.ranges[0].startTokenId).node.text = "foreign"; },
+    // A detached text node no longer belongs to the mounted token.
+    f => { locateWord(f.prose, f.ranges[0].startTokenId).node.remove(); },
     f => { f.cards[0].remove(); f.left.append(f.cards[0]); },
   ]) {
     const f = fixture();
@@ -315,4 +321,63 @@ test("nearby pins rank by actual ordinal, nudge apart and derive track and drop 
     { ordinal: 2, pinTop: 26, edge: 50, port: 170 }], 302);
   assert.deepEqual([still.track, still.elbow, still.dot, still.width], [41, 20, 44, 53]);
   assert.deepEqual([graphic.nudge, graphic.stem, graphic.stemHeight, graphic.track, graphic.elbow], [18, 18, 0, 33, 123]);
+});
+
+test("resize retains primary and overlay lanes when their own endpoint was edited", () => {
+  for (const index of [0,1]) for (const edge of ["startTokenId","lastTokenId"]) {
+    const f = fixture();
+    const mounted = mountConnectors(f.root,f.saved,"1280x800","editor");
+    const range = f.ranges[index];
+    const ownedLanes = () => lanes(f).filter(lane => lane.getAttribute("data-z34-lane") === range.occurrenceId);
+    assert.equal(ownedLanes().length,1);
+    const {node,offset} = locateWord(f.prose,range[edge]);
+    node.text = node.textContent.slice(0,offset+1) + "q" + node.textContent.slice(offset+1);
+    const shown = f.prose.textContent;
+    for (const size of ["1024x768","1280x800"]) {
+      mounted.resize(size);
+      assert.equal(ownedLanes().length,1,range.kind+" "+edge);
+      assert.equal(ownedLanes()[0].getAttribute("data-z34-start"),range.startTokenId);
+      assert.equal(ownedLanes()[0].getAttribute("data-z34-last"),range.lastTokenId);
+      assert.equal(ownedLanes()[0].getAttribute("data-df-variant"),size);
+      assert.equal(f.prose.textContent,shown);
+      assert.equal(zones(f).length,2);
+    }
+    mounted.dispose();
+    f.annotations.dispose();
+    assert.equal(f.prose.textContent,shown);
+  }
+});
+
+test("#1876 every row is measured before any row is written, so rows never restyle the script one by one", () => {
+  const rows = Array.from({ length: 12 }, () => fixture());
+  const root = rows[0].root, saved = rows[0].saved;
+  const rename = (value, i) => JSON.parse(JSON.stringify(value).replaceAll(/[0-9a-f]{8}(-[0-9a-f]{4}-)/gu, String(i).padStart(8, "0") + "$1"));
+  rows.slice(1).forEach((f, i) => {
+    saved.activeDraft.blocks.push(rename(f.block, i + 1));
+  });
+  // One script of twelve rows, each drawn as the single-row fixture draws it.
+  const script = rename(saved, 0);
+  script.activeDraft.blocks = saved.activeDraft.blocks.map((block, i) => rename(block, i + 100));
+  root.querySelectorAll("[data-z20-block]").forEach(node => node.remove());
+  const cells = script.activeDraft.blocks.map(block => {
+    const one = drawRow(script, block);
+    root.append(one.band);
+    return one;
+  });
+  let dirty = false, flushes = 0;
+  const read = Node.prototype.getBoundingClientRect, insert = Node.prototype.insert, append = Node.prototype.append;
+  Node.prototype.getBoundingClientRect = function () { if (dirty) flushes++; dirty = false; return read.call(this); };
+  Node.prototype.insert = function (...args) { dirty = true; return insert.apply(this, args); };
+  Node.prototype.append = function (...args) { dirty = true; return append.apply(this, args); };
+  const create = dom.createElement;
+  dom.createElement = tag => { const node = new Node(tag); node.style = new Proxy({}, { set(o, k, v) { dirty = true; o[k] = v; return true; } }); return node; };
+  try {
+    const mounted = mountConnectors(root, script, "1280x800", "editor");
+    assert.equal(root.querySelectorAll("[data-z34-lane]").length, cells.length * 2);
+    assert.equal(flushes, 2, "one layout for the cards, one after they move");
+    mounted.dispose();
+  } finally {
+    Object.assign(Node.prototype, { getBoundingClientRect: read, insert, append });
+    dom.createElement = create;
+  }
 });

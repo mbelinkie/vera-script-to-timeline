@@ -289,7 +289,14 @@ def _reuse_cut(
             continue
         if path.parent.name != identity_hash(inputs).removeprefix("sha256:"):
             raise ValueError("Prepared Research media has a different cache key")
-        _qualified_tools(tool_hash)
+        try:
+            _qualified_tools(tool_hash)
+        except MediaPreparationError as error:
+            # A newer qualification retires the one this clip was made under.
+            # Prepare it again; prepare_media still refuses unqualified tools.
+            if error.code != "unqualified_tools":
+                raise
+            continue
         authorization = PreparationAuthorization(
             "prep-media-project-local", (root.parent,), root, tool_hash
         )
@@ -333,7 +340,13 @@ def prepare_still_media(
     frame_map = descriptor["sourceFrameMap"]
     bounds = descriptor["logicalSourceBounds"]
     if (
-        snapshot["system"] != "local_import"
+        (
+            snapshot["system"] != "local_import"
+            and not (
+                snapshot["system"] == "captured_frame"
+                and descriptor.get("selectedPage")
+            )
+        )
         or source.suffix.lower() not in IMAGE_SUFFIXES
         or bounds["startFrame"] != 0
         or bounds["endFrame"] != 1
@@ -441,6 +454,15 @@ def prepare_still_media(
         raise MediaPreparationError(
             "source_hash_mismatch", "PNG import facts or source bytes differ"
         )
+    page = descriptor.get("selectedPage")
+    if page is not None and (
+        page["rasterDigest"] != source_hash
+        or (page["width"], page["height"]) != dimensions_from_probe
+        or source_probe != _still_probe("png", facts.width, facts.height)
+    ):
+        raise MediaPreparationError(
+            "source_hash_mismatch", "selected Page raster differs from qualified PNG"
+        )
     reuse_original = strict_source and still_background is None
     if not reuse_original and not authorization.allow_conversion:
         raise MediaPreparationError(
@@ -473,6 +495,8 @@ def prepare_still_media(
         "stillInterpretation": interpretation,
         "authorizationReference": authorization.reference,
     }
+    if page is not None:
+        inputs["selectedPage"] = page
     key = _still_preparation_key(
         inputs, reuse_original=reuse_original, background=still_background
     )
@@ -562,6 +586,8 @@ def prepare_still_media(
             ),
         },
     )
+    if page is not None:
+        binding["selectedPage"] = page
     commands: list[list[str]] = []
     if not reuse_original:
         commands = [
@@ -851,9 +877,12 @@ def prepare_still_inputs(
         if len(matches) != 1:
             continue
         descriptor = matches[0]
-        if (
-            descriptor["mediaReferenceId"] != need["mediaReferenceId"]
-            or descriptor["sourceSnapshot"]["system"] != "local_import"
+        if descriptor["mediaReferenceId"] != need["mediaReferenceId"] or (
+            descriptor["sourceSnapshot"]["system"] != "local_import"
+            and not (
+                descriptor["sourceSnapshot"]["system"] == "captured_frame"
+                and descriptor.get("selectedPage")
+            )
         ):
             continue
         locator = media_paths.get(f"source:{descriptor['mediaReferenceId']}")

@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import {
-  createResearchClient, researchOrigin, resolveProjectName, matchingResearchClipCues, matchingResearchCutTranscript,
+  createResearchClient, researchOrigin, resolveProjectName, matchingResearchClipCues, matchingResearchCutTranscript, publicResearchQuote,
   type ResearchProject,
 } from "../src/research-clip-client.js";
+import { MAX_RESEARCH_AUDIO_BYTES } from "../src/research-music-records.js";
 import { snapshotResearchCandidateV2 } from "../src/authoring-v2-research-snapshot.js";
-import { researchCandidate, researchId } from "./issue-367-fixture.js";
+import { noSpeechResearchCandidate, playerResearchCandidate, researchCandidate, researchId } from "./issue-367-fixture.js";
 
 const SECRET = "private-dev-credential-do-not-print";
 const PROJECT = researchId(710002);
 const CLIP = researchId(710001);
+
+const catalogPage = (clips: unknown, nextCursor: string | null = null) =>
+  ({ projectId: PROJECT, clips, nextCursor, syncCursor: "123" });
 
 function fakeService(handler: (url: URL) => Response | Promise<Response>) {
   const calls: { url: URL; init: RequestInit | undefined }[] = [];
@@ -142,6 +146,22 @@ describe("authorized Research quote records", () => {
     expect(fake.calls).toHaveLength(2);
   });
 
+  it("projects only the safe citation styling and actual source subtype", async () => {
+    for (const [kind, subtype, expected] of [["offline", "book", "book"], ["offline", "interview", "interview"],
+      ["web_page", "book", undefined], ["offline", "unrecognized", undefined]] as const) {
+      const fake = fakeService(url => Response.json(url.pathname.includes("/items/") ? quote :
+        { ...source, kind, details: { subtype, hidden: SECRET } }));
+      const record = await client(fake.request).quote(PROJECT, quoteId);
+      const dto = publicResearchQuote(record);
+      expect(dto.sourceKind).toBe(kind);
+      expect(dto.sourceSubtype).toBe(expected);
+      expect(dto.italicSpan).toEqual(record.italicSpan);
+      if (expected === "book") expect(dto.italicSpan).not.toBeNull();
+      expect(JSON.stringify(dto)).not.toContain(SECRET);
+      expect(dto).not.toHaveProperty("details");
+    }
+  });
+
   it("refuses a wrong item or source before using it to build a quotation", async () => {
     const wrongId = client(fakeService(() => Response.json({ ...quote, id: sourceId })).request);
     await expect(wrongId.quote(PROJECT, quoteId)).rejects.toThrow("different Library item");
@@ -206,6 +226,139 @@ describe("authorized Research quote records", () => {
       else expect((await operation)?.picture).toEqual({
         researchProjectId: PROJECT, ownerKind: "source", ownerId: sourceId, revisionId, original,
       });
+    }
+  });
+
+  it("distinguishes exhausted thumbnail reads from absence, retaining verified fallback and original pins", async () => {
+    const choice = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null };
+    const bytes = Buffer.from("synthetic verified thumbnail");
+    const original = { versionId: "original", sha256: createHash("sha256").update(bytes).digest("hex"),
+      byteCount: bytes.length, mimeType: "image/png", width: 8, height: 6 };
+    const thumbnail = { ...original, versionId: "thumbnail" };
+    const revisionId = researchId(730004);
+    for (const issue of ["absent", "outage", "offline", "advertised-missing", "recheck-missing",
+      "changed-revision", "changed-thumbnail", "corrupt", "fallback", "denied-401", "denied-403"] as const) {
+      let manifests = 0;
+      const fake = fakeService((url) => {
+        if (url.pathname.includes(`/source/${sourceId}`)) {
+          if (!["fallback", "denied-401", "denied-403"].includes(issue)) return serviceError(404);
+          return url.pathname.endsWith("/thumbnail")
+            ? new Response(bytes, { headers: { "Content-Type": thumbnail.mimeType } })
+            : Response.json({ revisionId, assets: { original, thumbnail } });
+        }
+        expect(url.pathname).toContain(`/quote/${quoteId}`);
+        if (issue === "absent") return serviceError(404);
+        if (issue === "outage" || issue === "fallback") return serviceError(503);
+        if (issue === "offline") throw new Error(SECRET);
+        if (issue === "denied-401") return serviceError(401);
+        if (url.pathname.endsWith("/thumbnail") || url.pathname.endsWith("/original")) {
+          if (issue === "denied-403") return serviceError(403);
+          if (issue === "advertised-missing") return serviceError(404);
+          return new Response(issue === "corrupt" ? Buffer.alloc(bytes.length) : bytes,
+            { headers: { "Content-Type": thumbnail.mimeType } });
+        }
+        manifests++;
+        if (manifests > 1 && issue === "recheck-missing") return serviceError(404);
+        return Response.json({ revisionId: manifests > 1 && issue === "changed-revision" ? quoteId : revisionId,
+          assets: { original, thumbnail: manifests > 1 && issue === "changed-thumbnail"
+            ? { ...thumbnail, versionId: "replaced" } : thumbnail } });
+      });
+      const operation = client(fake.request).readQuotePicture(PROJECT, choice, true);
+      if (issue === "absent") expect(await operation).toBeNull();
+      else if (issue === "fallback") {
+        expect(await operation).toMatchObject({ picture: { ownerKind: "source", ownerId: sourceId, revisionId, original },
+          bytes: new Uint8Array(bytes) });
+      } else if (issue === "denied-401" || issue === "denied-403") {
+        await expect(operation).rejects.toMatchObject({ status: issue === "denied-401" ? 401 : 403 });
+        expect(fake.calls.some(({ url }) => url.pathname.includes(`/source/${sourceId}`))).toBe(false);
+      } else {
+        await expect(operation).rejects.toThrow("Research quote picture is unavailable.");
+      }
+      if (issue === "outage" || issue === "offline" || issue === "corrupt") {
+        expect(await client(fake.request).readQuotePicture(PROJECT, choice)).toBeNull();
+      }
+      expect(fake.calls.every(({ init }) => init?.method === "GET" && init.redirect === "manual")).toBe(true);
+    }
+  });
+
+  it("bounds stalled thumbnail discovery under the browser deadline and stops fallback", async () => {
+    const choice = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null };
+    const fake = fakeService(() => new Promise<Response>(() => undefined));
+    await expect(client(fake.request).readQuotePicture(PROJECT, choice, true))
+      .rejects.toThrow("Research quote picture is unavailable.");
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.init?.signal?.aborted).toBe(true);
+  }, 11_000);
+
+  it("cancels stalled thumbnail manifest, image and recheck bodies without another fallback", async () => {
+    const choice = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null };
+    const bytes = Buffer.from("synthetic thumbnail");
+    const original = { versionId: "original", sha256: createHash("sha256").update(bytes).digest("hex"),
+      byteCount: bytes.length, mimeType: "image/png", width: 8, height: 6 };
+    const manifest = { revisionId: researchId(730004), assets: { original, thumbnail: original } };
+    for (const stallAt of [1, 2, 3]) {
+      const controller = new AbortController();
+      let calls = 0;
+      let cancelled = false;
+      const fake = fakeService((url) => {
+        calls++;
+        if (calls === stallAt) {
+          const stream = new ReadableStream<Uint8Array>({
+            pull() { setTimeout(() => controller.abort(new Error(SECRET)), 20); },
+            cancel() { cancelled = true; return new Promise<void>(() => undefined); },
+          });
+          return new Response(stream, { headers: { "Content-Type":
+            url.pathname.endsWith("/thumbnail") ? "image/png" : "application/json" } });
+        }
+        return url.pathname.endsWith("/thumbnail")
+          ? new Response(bytes, { headers: { "Content-Type": "image/png" } }) : Response.json(manifest);
+      });
+      await expect(client(fake.request).readQuotePicture(PROJECT, choice, true, controller.signal))
+        .rejects.toThrow("Research quote picture is unavailable.");
+      expect(fake.calls).toHaveLength(stallAt);
+      expect(fake.calls.every(({ init }) => init?.signal?.aborted)).toBe(true);
+      expect(cancelled).toBe(true);
+    }
+  });
+
+  it("preserves article-top fallback while distinguishing discovery 404 from advertised top failure", async () => {
+    const captureId = researchId(730003);
+    const revisionId = researchId(730004);
+    const bytes = Buffer.from("synthetic article top");
+    const original = { versionId: "top", sha256: createHash("sha256").update(bytes).digest("hex"),
+      byteCount: bytes.length, mimeType: "image/png", width: 8, height: 6 };
+    const choice = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null, sourceKind: "web_page" as const };
+    for (const issue of ["absent", "discovery-outage", "top-missing", "fallback", "top-denied", "valid"] as const) {
+      const fake = fakeService((url) => {
+        if (url.pathname.endsWith("/extension-captures")) {
+          if (issue === "absent") return serviceError(404);
+          if (issue === "discovery-outage") return serviceError(503);
+          return Response.json([{ sourceId, captureId, assets: [{ role: "top", revisionId, ...original,
+            provenance: { kind: "user_supplied", source: "browser_extension" } }] }]);
+        }
+        if (url.pathname.endsWith("/assets/top")) {
+          expect(url.searchParams.get("revisionId")).toBe(revisionId);
+          if (issue === "top-denied") return serviceError(403);
+          if (issue !== "valid") return serviceError(404);
+          return new Response(bytes, { headers: { "Content-Type": original.mimeType } });
+        }
+        if (issue !== "fallback" && issue !== "top-denied") return serviceError(404);
+        return url.pathname.endsWith("/thumbnail") ? new Response(bytes, { headers: { "Content-Type": original.mimeType } })
+          : Response.json({ revisionId, assets: { original, thumbnail: original } });
+      });
+      const operation = client(fake.request).readQuotePicture(PROJECT, choice, true);
+      if (issue === "absent") expect(await operation).toBeNull();
+      else if (issue === "valid" || issue === "fallback") expect(await operation).toMatchObject({
+        picture: { ownerKind: issue === "valid" ? "web_capture" : "quote", revisionId }, bytes: new Uint8Array(bytes),
+      });
+      else if (issue === "top-denied") {
+        await expect(operation).rejects.toMatchObject({ status: 403 });
+        expect(fake.calls).toHaveLength(2);
+      } else await expect(operation).rejects.toThrow("Research quote picture is unavailable.");
     }
   });
 });
@@ -280,7 +433,7 @@ describe("Research GET-only transport", () => {
     const candidate = researchCandidate();
     const initial = structuredClone(candidate);
     const fake = fakeService((url) => {
-      if (url.pathname.endsWith("/clips")) return Response.json([candidate]);
+      if (url.pathname.endsWith("/clip-catalog")) return Response.json(catalogPage([candidate]));
       return Response.json(candidate);
     });
     const api = client(fake.request);
@@ -288,39 +441,206 @@ describe("Research GET-only transport", () => {
     expect(await api.clip(PROJECT, CLIP)).toEqual(candidate);
     expect(candidate).toEqual(initial);
     expect(fake.calls.map(({ url }) => url.pathname)).toEqual([
-      `/api/projects/${PROJECT}/clips`,
+      `/api/authoring/projects/${PROJECT}/clip-catalog`,
       `/api/projects/${PROJECT}/clips/${CLIP}`,
     ]);
     expect(fake.calls.every(({ init }) => init?.method === "GET" && init.redirect === "manual"))
       .toBe(true);
   });
 
-  it("reads transcript clips for counting and marks a player-marked clip unsupported alone (#919)", async () => {
+  it("keeps the supported list and reports player-marked overlap as unsupported (#1832)", async () => {
     const valid = researchCandidate();
-    const player = { ...valid, id: researchId(710030), version: 4, selection: { selectionType: "player_time_range",
-      sourceStartMs: 1200, sourceEndMs: 1800, exportStartMs: 1000, exportEndMs: 2000, origin: "manual_player",
-      speechStatus: "no_speech" } };
-    const api = client(fakeService(() => Response.json([valid, player])).request);
-    expect(await api.countCandidates(PROJECT)).toEqual([
-      { kind: "transcript", candidate: valid }, { kind: "unsupported", clipId: player.id, clipVersion: 4 },
-    ]);
-    // The ordinary clip list still refuses what it cannot read.
-    await expect(api.clips(PROJECT)).rejects.toThrow("Research returned an invalid logged clip.");
-    for (const bad of [{ ...player, projectId: researchId(710031) }, { ...player, id: "nope" }, { ...player, version: 0 },
-      { ...valid, selection: { selectionType: "other" } }, null]) {
-      await expect(client(fakeService(() => Response.json([bad])).request).countCandidates(PROJECT)).rejects.toThrow();
+    const explicit = { ...valid, selection: { ...valid.selection, selectionType: "transcript_range" } };
+    const player = playerResearchCandidate();
+    const noSpeech = { ...noSpeechResearchCandidate(), id: researchId(710031) };
+    const speech = { ...player, id: researchId(710032), selection: { ...player.selection, speechStatus: "speech" } };
+    const attached = { ...speech, id: researchId(710033), selection: { ...speech.selection,
+      transcriptAttachment: { ...valid.selection, transcriptStartMs: 1300, transcriptEndMs: 1700,
+        exportStartMs: 1000, exportEndMs: 2000, selectionType: "transcript_range" } } };
+    for (const rows of [[valid, player], [player, explicit], [noSpeech, speech, attached], [player], []]) {
+      const api = client(fakeService(() => Response.json(catalogPage(rows))).request);
+      const supported = rows.filter(row => row === valid || row === explicit);
+      expect(await api.clips(PROJECT)).toEqual(supported);
+      expect(await api.countCandidates(PROJECT)).toEqual(rows.map(row =>
+        row === valid || row === explicit ? { kind: "transcript", candidate: row } :
+          { kind: "unsupported", clipId: row.id, clipVersion: row.version }));
     }
-    await expect(client(fakeService(() => Response.json([{ ...valid, projectId: researchId(710032) }])).request)
-      .countCandidates(PROJECT)).rejects.toThrow("Research returned a clip from another project.");
-    await expect(client(fakeService(() => Response.json({})).request).countCandidates(PROJECT))
-      .rejects.toThrow("Research returned an invalid clip list.");
-    await expect(api.countCandidates("../x")).rejects.toThrow("Research project ID must be a UUID");
+    for (const row of [player, noSpeech, speech, attached,
+      { ...valid, selection: { ...valid.selection, selectionType: "player_time_range" } },
+      { ...valid, selection: { ...valid.selection, selectionType: "other" } }]) {
+      await expect(client(fakeService(() => Response.json(row)).request).clip(PROJECT, row.id))
+        .rejects.toThrow("Research returned an invalid logged clip.");
+    }
+  });
+
+  it("fails the entire list and count on malformed, foreign, unknown or duplicate rows", async () => {
+    const valid = researchCandidate();
+    const player = playerResearchCandidate();
+    const noSpeech = noSpeechResearchCandidate();
+    const attachment = { ...valid.selection, transcriptStartMs: 1300, transcriptEndMs: 1700,
+      exportStartMs: 1000, exportEndMs: 2000 };
+    for (const bad of [
+      { ...player, projectId: researchId(710031) },
+      { ...player, id: "nope" }, { ...player, version: 0 },
+      { ...player, catalogVideoId: "nope" },
+      { ...player, video: { ...player.video, canonicalUrl: "not a URL" } },
+      { ...player, id: valid.id.toUpperCase() },
+      { ...player, selection: { ...player.selection, sourceEndMs: 1 } },
+      { ...player, selection: { ...player.selection, exportStartMs: 1300 } },
+      { ...player, selection: { ...player.selection, exportEndMs: 1700 } },
+      { ...player, selection: { ...player.selection, sourceStartMs: 1.5 } },
+      { ...player, selection: { ...player.selection, origin: "other" } },
+      { ...player, selection: { ...player.selection, speechStatus: "unknown" } },
+      { ...player, selection: { ...player.selection, speechStatus: "no_speech" } },
+      { ...noSpeech, selection: { ...noSpeech.selection, speechStatus: "speech" } },
+      { ...noSpeech, selection: { ...noSpeech.selection, noSpeechAttestation: {
+        ...noSpeech.selection.noSpeechAttestation, actor: { ...noSpeech.selection.noSpeechAttestation.actor, handle: "!!" },
+      } } },
+      { ...noSpeech, selection: { ...noSpeech.selection, noSpeechAttestation: {
+        ...noSpeech.selection.noSpeechAttestation, attestedAt: "not a timestamp",
+      } } },
+      { ...player, selection: { ...player.selection, trackId: valid.selection.trackId } },
+      { ...player, selection: { ...player.selection, transcriptAttachment: attachment } },
+      { ...player, selection: { ...player.selection, speechStatus: "speech",
+        transcriptAttachment: { ...attachment, transcriptStartMs: 1100 } } },
+      { ...player, selection: { ...player.selection, speechStatus: "speech",
+        transcriptAttachment: { ...attachment, exportEndMs: 2100 } } },
+      { ...player, selection: { ...player.selection, speechStatus: "speech",
+        transcriptAttachment: { ...attachment, endTiming: "derived" } } },
+      { ...valid, selection: { ...valid.selection, selectionType: "other" } },
+      { ...valid, englishText: undefined }, null,
+      { ...valid, id: researchId(710033), projectId: researchId(710032) },
+    ]) {
+      const api = client(fakeService(() => Response.json(catalogPage([valid, bad]))).request);
+      await expect(api.clips(PROJECT)).rejects.toThrow();
+      await expect(api.countCandidates(PROJECT)).rejects.toThrow();
+    }
+    for (const rows of [[player, { ...player, id: player.id.toUpperCase() }], [valid, valid], {}]) {
+      const api = client(fakeService(() => Response.json(catalogPage(rows))).request);
+      await expect(api.clips(PROJECT)).rejects.toThrow();
+      await expect(api.countCandidates(PROJECT)).rejects.toThrow();
+    }
+  });
+
+  it("reads all compact pages sequentially, including the oldest supported identity", async () => {
+    for (const size of [0, 1, 49, 50, 51, 500, 502]) {
+      const rows = Array.from({ length: size }, (_, i) => ({
+        ...researchCandidate(), id: researchId(900000 + size - i),
+        createdAt: "2026-12-01T12:00:00Z",
+      }));
+      const fake = fakeService(url => {
+        expect(url.pathname).toBe(`/api/authoring/projects/${PROJECT}/clip-catalog`);
+        expect(url.searchParams.get("limit")).toBe("50");
+        const cursor = url.searchParams.get("cursor");
+        const offset = cursor ? Number(cursor.slice("pageoffset".length)) : 0;
+        const next = offset + 50;
+        return Response.json(catalogPage(rows.slice(offset, next), next < size ? "pageoffset" + next : null));
+      });
+      expect(await client(fake.request).clips(PROJECT)).toEqual(rows);
+      expect(fake.calls).toHaveLength(Math.max(1, Math.ceil(size / 50)));
+      expect(await client(fake.request).countCandidates(PROJECT)).toEqual(rows.map(candidate => ({ kind: "transcript", candidate })));
+    }
+  });
+
+  it("rejects every late-page failure for both list and count, and never follows cursor URLs", async () => {
+    const rows = Array.from({ length: 50 }, (_, i) => ({ ...researchCandidate(), id: researchId(900100 + i) }));
+    const player = playerResearchCandidate();
+    const cursor = "pageoffset50";
+    for (const invalidFirst of [
+      { ...catalogPage([]), syncCursor: "0123" },
+      { ...catalogPage([]), syncCursor: "-1" },
+      { ...catalogPage([]), syncCursor: undefined },
+      catalogPage([], cursor),
+    ]) {
+      const api = client(fakeService(() => Response.json(invalidFirst)).request);
+      await expect(api.clips(PROJECT)).rejects.toThrow();
+      await expect(api.countCandidates(PROJECT)).rejects.toThrow();
+    }
+    for (const late of [
+      { ...catalogPage([player]), projectId: researchId(900001) },
+      catalogPage([{ ...player, projectId: researchId(900002) }]),
+      catalogPage([{ ...player, selection: { ...player.selection, sourceEndMs: 0 } }]),
+      catalogPage([{ ...rows[0], id: rows[0]!.id.toUpperCase() }]),
+      { ...catalogPage([player]), nextCursor: undefined },
+      catalogPage([], "pageoffset100"),
+      catalogPage([]),
+      catalogPage(Array.from({ length: 51 }, (_, i) => ({ ...researchCandidate(), id: researchId(901000 + i) }))),
+      [player],
+      catalogPage(rows.map((r, i) => ({ ...r, id: researchId(900200 + i) })), cursor),
+      catalogPage([player], "pageoffset100"),
+      catalogPage(rows.map((r, i) => ({ ...r, id: researchId(902000 + i) })), "https://example.invalid"),
+      { ...catalogPage([player]), syncCursor: "124" },
+      { ...catalogPage([player]), syncCursor: "0123" },
+      { ...catalogPage([player]), syncCursor: 123 },
+      { ...catalogPage([player]), extra: true },
+      403, 404, 409,
+    ]) {
+      const fake = fakeService(url => !url.searchParams.has("cursor")
+        ? Response.json(catalogPage(rows, cursor))
+        : typeof late === "number" ? serviceError(late) : Response.json(late));
+      const api = client(fake.request);
+      await expect(api.clips(PROJECT)).rejects.toThrow();
+      await expect(api.countCandidates(PROJECT)).rejects.toThrow();
+      expect(fake.calls).toHaveLength(4);
+    }
+    const fake = fakeService(url => Response.json(url.searchParams.has("cursor")
+      ? catalogPage([player]) : catalogPage(rows, cursor)));
+    expect(await client(fake.request).clips(PROJECT)).toEqual(rows);
+    expect(await client(fake.request).countCandidates(PROJECT)).toHaveLength(51);
+  });
+
+  it("rejects an oversized catalog body before JSON parsing", async () => {
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024).fill(32);
+    let chunks = 0;
+    // Valid JSON with leading whitespace, not a never-ending invalid stream.
+    // Without the byte guard the body would parse as an empty catalog.
+    const fake = fakeService(() => new Response(new ReadableStream({
+      pull(stream) {
+        if (chunks++ < 33) stream.enqueue(chunk);
+        else {
+          stream.enqueue(new TextEncoder().encode(JSON.stringify(catalogPage([]))));
+          stream.close();
+        }
+      },
+      cancel() { cancelled = true; },
+    })));
+    await expect(client(fake.request).clips(PROJECT)).rejects.toThrow("Research returned invalid JSON.");
+    expect(cancelled).toBe(true);
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  it("cancels a noncooperative later page without exposing the first page", async () => {
+    for (const method of ["clips", "countCandidates"] as const) {
+      const controller = new AbortController();
+      const rows = Array.from({ length: 50 }, (_, i) => ({ ...researchCandidate(), id: researchId(900300 + i) }));
+      const fake = fakeService(url => {
+        if (!url.searchParams.has("cursor")) return Response.json(catalogPage(rows, "pageoffset50"));
+        controller.abort();
+        return new Promise<Response>(() => {});
+      });
+      let watchdog: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const outcome = await Promise.race([
+          client(fake.request)[method](PROJECT, controller.signal).then(
+            () => "resolved", () => "rejected"),
+          new Promise<string>(resolve => { watchdog = setTimeout(() => resolve("stalled"), 1000); }),
+        ]);
+        expect(outcome).toBe("rejected");
+      } finally {
+        clearTimeout(watchdog);
+      }
+      expect(fake.calls).toHaveLength(2);
+      expect(fake.calls[1]?.init?.signal?.aborted).toBe(true);
+      expect(fake.calls[1]?.init?.signal?.reason).toMatchObject({ name: "AbortError" });
+    }
   });
 
   it("refuses invalid IDs before sending a request", async () => {
     const fake = fakeService(() => Response.json([]));
     const api = client(fake.request);
     await expect(api.clips("../another-project")).rejects.toThrow("Research project ID must be a UUID");
+    await expect(api.countCandidates("../another-project")).rejects.toThrow("Research project ID must be a UUID");
     await expect(api.clip(PROJECT, "not-a-uuid")).rejects.toThrow("Research project and clip IDs");
     await expect(api.clip("bad-id", CLIP)).rejects.toThrow("Research project and clip IDs");
     expect(fake.calls).toHaveLength(0);
@@ -332,11 +652,11 @@ describe("Research GET-only transport", () => {
       { ...valid, selection: { ...valid.selection, transcriptVersion: 0 } },
       { ...valid, englishText: undefined },
     ]) {
-      await expect(client(fakeService(() => Response.json([malformed])).request).clips(PROJECT))
+      await expect(client(fakeService(() => Response.json(catalogPage([malformed]))).request).clips(PROJECT))
         .rejects.toThrow("Research returned an invalid logged clip.");
     }
     const wrongProject = { ...valid, projectId: researchId(710020) };
-    await expect(client(fakeService(() => Response.json([wrongProject])).request).clips(PROJECT))
+    await expect(client(fakeService(() => Response.json(catalogPage([wrongProject]))).request).clips(PROJECT))
       .rejects.toThrow("Research returned a clip from another project.");
     await expect(client(fakeService(() => Response.json(wrongProject)).request).clip(PROJECT, CLIP))
       .rejects.toThrow("Research returned a different clip identity.");
@@ -724,6 +1044,27 @@ describe("verified Research #83 Audio selections", () => {
       return Response.json(options.asset ?? manifest);
     });
   }
+
+  it("refuses audio playback above the byte limit in headers or in a streamed body", async () => {
+    const entry = { ...item, content: { ...content, role: "music" } };
+    expect(MAX_RESEARCH_AUDIO_BYTES).toBe(50 * 1024 * 1024);
+    const advertised = fixture({ entry, playback: () => new Response(bytes, {
+      headers: { "Content-Type": manifest.mimeType, "Content-Length": String(MAX_RESEARCH_AUDIO_BYTES + 1) },
+    }) });
+    await expect(client(advertised.request).audioSelection(PROJECT, itemId)).rejects.toMatchObject({ status: 422,
+      message: "Invalid kept Research audio headers." });
+    // Reuse one chunk so the test does not allocate an oversized media fixture.
+    const chunk = new Uint8Array(1024 * 1024);
+    let remaining = MAX_RESEARCH_AUDIO_BYTES / chunk.length + 1;
+    const streamed = fixture({ entry, playback: () => new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (remaining-- > 0) controller.enqueue(chunk);
+        else controller.close();
+      },
+    }), { headers: { "Content-Type": manifest.mimeType } }) });
+    await expect(client(streamed.request).audioSelection(PROJECT, itemId)).rejects.toMatchObject({ status: 422,
+      message: "Kept Research audio exceeds its size limit." });
+  });
 
   it.each(["sound_effect", "ambience", "music", "speech"] as const)("verifies a saved %s range and original", async (role) => {
     const fake = fixture({ entry: { ...item, content: { ...content, role } } });

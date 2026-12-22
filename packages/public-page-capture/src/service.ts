@@ -1316,8 +1316,11 @@ export class CaptureService {
         context: request.context,
         decision: request.decision,
       } as unknown as JsonValue);
-      const decisionId = this.id();
-      await client.query(
+      const proposedDecisionId = this.id();
+      // A warning acknowledgment belongs to the exact immutable revision and
+      // context, not to an individual selection attempt. A new authorized
+      // command may reuse it, but still needs its own idempotency audit receipt.
+      const inserted = await client.query<{ decision_id: string }>(
         `INSERT INTO capture_revision_use_decisions (
             project_id, decision_id, capture_id, revision_id, decision,
             context_kind, context_resource_id, context_version_digest,
@@ -1325,10 +1328,12 @@ export class CaptureService {
             authorization_decision_id, warning_set_digest, effect_digest,
             recorded_at
           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-                    $12, $13, $14, $15)`,
+                    $12, $13, $14, $15)
+          ON CONFLICT DO NOTHING
+          RETURNING decision_id`,
         [
           request.projectId,
-          decisionId,
+          proposedDecisionId,
           row.capture_id,
           request.revisionId,
           request.decision,
@@ -1344,6 +1349,20 @@ export class CaptureService {
           now,
         ],
       );
+      const decisionId = inserted.rows[0]?.decision_id ?? (await client.query<{ decision_id: string }>(
+        `SELECT decision_id FROM capture_revision_use_decisions
+          WHERE project_id = $1 AND revision_id = $2 AND decision = $3
+            AND context_kind = $4 AND context_resource_id = $5
+            AND context_version_digest = $6
+            AND context_occurrence_id IS NOT DISTINCT FROM $7
+            AND warning_set_digest = $8 AND effect_digest = $9`,
+        [request.projectId, request.revisionId, request.decision, request.context.kind,
+          request.context.resourceId, digestBytes(referenceVersion(request.context)),
+          referenceOccurrence(request.context), digestBytes(warningSetDigest), digestBytes(effectDigest)],
+      )).rows[0]?.decision_id;
+      if (!decisionId) {
+        throw new CaptureServiceError("version_conflict", "The capture use decision changed.");
+      }
       await this.appendAudit(
         client,
         {
@@ -1828,6 +1847,74 @@ export class CaptureService {
         duplicateDelivery: false,
         recordedAt: now.toISOString(),
       };
+    });
+  }
+
+  /** Preview a completed acquisition without selecting it or acknowledging warnings.
+   * Only its requesting principal, with current preview permission and a valid
+   * authored occurrence, may read the candidate. The job/revision link is checked
+   * again by the artifact query. This is not a durable selection grant.
+   */
+  async readAuthoringCandidate(projectId: string, jobId: string, reference: DraftOccurrenceReference,
+    principal: PrincipalRef): Promise<{ revision: CaptureRevisionView; raster: CaptureArtifactRead; provenance: CaptureArtifactRead }> {
+    await this.dependencies.authorization.authorize(projectId, principal, "capture_use_preview");
+    if (reference.projectId !== projectId || reference.kind !== "draft_occurrence") this.notFound();
+    const { job } = await this.getJob(projectId, jobId, principal);
+    if (job.initiatingAuthorization.principal.principalId !== principal.principalId ||
+        job.initiatingAuthorization.principal.principalKind !== principal.principalKind ||
+        job.trigger.kind !== "now" || !job.outputRevisionId ||
+        !["committed_ready", "committed_review_required"].includes(job.state)) this.notFound();
+    const { revision } = await this.getRevision(projectId, job.outputRevisionId, principal);
+    const raster = await this.readRevisionArtifact(projectId, revision.revisionId, reference, principal,
+      this.id(), "capture_raster", jobId);
+    const provenance = await this.readRevisionArtifact(projectId, revision.revisionId, reference, principal,
+      this.id(), "capture_provenance", jobId);
+    return { revision, raster, provenance };
+  }
+
+  /** The saved decision can precede the current document head, but cannot be
+   * borrowed from a different occurrence or revision. Current read authority
+   * and the immutable raster reference are independently checked at use.
+   */
+  async verifyAuthoringUseDecision(projectId: string, revisionId: string, decisionId: string,
+    reference: DraftOccurrenceReference, principal: PrincipalRef): Promise<void> {
+    await this.dependencies.authorization.authorize(projectId, principal, "capture_read");
+    if (reference.projectId !== projectId || reference.kind !== "draft_occurrence") this.notFound();
+    await this.dependencies.references.validate(projectId, reference, "read");
+    const found = await this.dependencies.database.transaction(async client => {
+      return await client.query(
+        `SELECT 1 FROM capture_revision_use_decisions
+          WHERE project_id = $1 AND revision_id = $2 AND decision_id = $3
+            AND context_kind = 'draft_occurrence' AND context_resource_id = $4
+            AND context_occurrence_id = $5 AND decision = 'preview_acknowledged'`,
+        [projectId, revisionId, decisionId, reference.resourceId, reference.occurrenceId],
+      );
+    });
+    if (!found.rows.length) throw new CaptureServiceError("revision_requires_review", "The required use decision does not authorize this occurrence.");
+  }
+
+  /** Reauthorize the current saved occurrence before reading a historical
+   * selection reference. Both references still pass the normal read boundary. */
+  async validateAuthoringReference(projectId: string, reference: DraftOccurrenceReference,
+    principal: PrincipalRef): Promise<void> {
+    await this.dependencies.authorization.authorize(projectId, principal, "capture_read");
+    if (reference.projectId !== projectId || reference.kind !== "draft_occurrence") this.notFound();
+    await this.dependencies.references.validate(projectId, reference, "read");
+  }
+
+  /** Candidate comparison supplies the exact previous selection CAS, not a
+   * latest raster fallback. The selection command checks it again. */
+  async getAuthoringSelectionHead(projectId: string, reference: DraftOccurrenceReference,
+    principal: PrincipalRef): Promise<string | null> {
+    await this.validateAuthoringReference(projectId, reference, principal);
+    return this.dependencies.database.transaction(async client => {
+      const result = await client.query<{ selection_id: string }>(
+        `SELECT selection_id FROM capture_revision_selections
+           WHERE project_id=$1 AND target_kind='draft_occurrence' AND target_resource_id=$2
+             AND target_version_digest=$3 AND target_occurrence_id=$4
+           ORDER BY target_sequence DESC LIMIT 1`,
+        [projectId, reference.resourceId, digestBytes(referenceVersion(reference)), reference.occurrenceId]);
+      return result.rows[0]?.selection_id ?? null;
     });
   }
 
@@ -4464,6 +4551,7 @@ export class CaptureService {
     principal: PrincipalRef,
     requestId: string,
     kind: "capture_provenance" | "capture_raster",
+    candidateJobId?: string,
   ): Promise<CaptureArtifactRead> {
     const authorization = await this.dependencies.authorization.authorize(
       projectId,
@@ -4496,7 +4584,13 @@ export class CaptureService {
             WHERE r.project_id = $1 AND r.revision_id = $2
               AND a.kind = $3
               AND (
-                EXISTS (
+                ($8::uuid IS NOT NULL AND EXISTS (
+                  SELECT 1 FROM capture_jobs j
+                   WHERE j.project_id = r.project_id AND j.job_id = $8
+                     AND j.job_id = r.job_id AND j.initiating_principal_id = $9
+                     AND j.state IN ('committed_ready', 'committed_review_required')
+                ))
+                OR EXISTS (
                   SELECT 1
                     FROM capture_revision_protections p
                    WHERE p.project_id = r.project_id
@@ -4540,6 +4634,8 @@ export class CaptureService {
             reference.resourceId,
             digestBytes(referenceVersion(reference)),
             referenceOccurrence(reference),
+            candidateJobId ?? null,
+            principal.principalId,
           ],
         );
         const row = result.rows[0];

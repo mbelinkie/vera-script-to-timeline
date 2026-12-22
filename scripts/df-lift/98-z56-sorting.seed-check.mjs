@@ -1,6 +1,9 @@
 /* global document, getComputedStyle -- the evaluate callbacks run in the page. */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { withViewerSession, recordNextRequests } from "./measure-seed.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
+import { setupPending, verifyPending, restorePending } from "./z56-pending-fixture.mjs";
 
 // DF-56 (#1163): Sort rows opens the Sorting list, built from the saved script.
 const body = "#next-sort-body";
@@ -22,9 +25,31 @@ const savedSections = page => page.evaluate(async () => {
 });
 
 async function assertSorting(page, viewport) {
+  await page.locator('#next-sort-toolbar[data-df-variant="' + viewport + '"]').waitFor();
   const list = page.locator(body);
+  // setViewportSize returns before the media-query change handler has rebuilt
+  // the shell and Sorting panel. Wait for the requested variant, not the old
+  // panel (whose script element can be detached before evaluate runs).
+  await list.locator(`[data-ohead][data-df-variant="${viewport}"]`).first().waitFor();
   assert.equal(await list.count(), 1);
   assert.equal(await page.locator("#next-script-panel").evaluate(node => getComputedStyle(node).display), "none");
+  assert.equal(await page.locator("#next-sort-toolbar").count(), 1);
+  assert.equal(await page.locator("#next-sort-status").count(), 1);
+  assert.equal(await page.locator("#next-footer").evaluate(node => getComputedStyle(node).display), "none");
+  assert.equal(await page.locator("#next-footer").boundingBox(), null);
+  assert.equal(await page.locator("#next-sort-status").evaluate(node => getComputedStyle(node).boxShadow), "none");
+  assert.match(await page.locator("#next-z11-row2 [data-oback]").innerText(), /Back to script/u);
+  // r36 positions within the window, independent of its gallery origin.
+  const top = (await page.locator("#next-frame").boundingBox()).y;
+  assert.equal((await page.locator("#next-sort-toolbar").boundingBox()).y - top, 134);
+  assert.equal((await page.locator("#next-z11-row2 [data-oback]").boundingBox()).y - top,
+    viewport === "1280x800" ? 94.5 : 95.5);
+  assert.match(await page.locator("#next-sort-toolbar").innerText(), /No changes yet/u);
+  const listButtons = list.locator("button[data-ogutter], button[data-ohandle], button[data-osechandle]");
+  assert.ok(await listButtons.count() > 0);
+  assert.equal(await listButtons.evaluateAll(nodes => nodes.every(node =>
+    !node.disabled && !node.hasAttribute("aria-disabled"))), true,
+    "enabled native list buttons keep lifted rest markup");
   const sections = await savedSections(page);
   const heads = list.locator("[data-ohead]");
   assert.equal(await heads.count(), sections.length);
@@ -59,8 +84,7 @@ async function assertCollapse(page) {
   assert.equal(await list.locator('[data-orow][data-z56-section-index="0"]').count(), rows);
 }
 
-// Moving, selecting and expanding rows are not wired yet: r36's look, nothing
-// happens, and "Not available yet" only on hover or keyboard focus.
+// Expansion and Stash remain honestly unavailable in this slice.
 async function assertInert(page) {
   const list = page.locator(body);
   const url = page.url();
@@ -68,7 +92,7 @@ async function assertInert(page) {
   const controls = list.locator("[data-z56-unwired]");
   assert.ok(await controls.count() > 0);
   await page.mouse.move(0, 0);
-  for (const marker of ["[data-ohandle]", "[data-ogutter]", "[data-osechandle]", "[data-obody]"]) {
+  for (const marker of ["[data-obody]"]) {
     const control = list.locator(marker).first();
     assert.equal(await note(control), null, marker + " note hidden at rest");
     await control.hover();
@@ -80,15 +104,92 @@ async function assertInert(page) {
   assert.equal(page.url(), url);
 }
 
+// Compare like interaction states as well as the complete return to rest.
+async function assertChromeInert(page, requests, frames, saved, pending = false) {
+  const toolbar = page.locator("#next-sort-toolbar");
+  const status = page.locator("#next-sort-status");
+  const receipt = () => page.evaluate(async () => (await import("/next/app.js")).currentProject().head);
+  const settle = () => page.evaluate(() => new Promise(resolve =>
+    globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
+  await page.waitForLoadState("networkidle");
+  await settle();
+  const before = await receipt();
+  assert.deepEqual(before, saved);
+  const address = page.url();
+  const controls = toolbar.locator("[data-omoveto], [data-ostashsel], [data-oundo], [data-odiscard]");
+  assert.equal(await controls.count(), 4);
+  const statusUndo = status.locator("[data-ostatusundo]");
+  assert.equal(await statusUndo.count(), Number(pending));
+  assert.equal(await toolbar.locator("[data-oundo]").getAttribute("aria-disabled"), String(!pending));
+  for (const control of pending ? [...await controls.all(), ...await statusUndo.all()] : await toolbar.locator("[data-ostashsel]").all()) {
+    await page.mouse.move(0, 0);
+    await control.evaluate(node => node.blur());
+    assert.equal(await note(control), null);
+    assert.equal(await control.getAttribute("aria-description"), null);
+    const count = [requests.length, frames.length];
+    const chrome = [await toolbar.innerHTML(), await status.innerHTML()];
+    await control.hover();
+    assert.equal(await note(control), '"Not available yet"');
+    assert.equal(await control.getAttribute("aria-description"), "Not available yet");
+    const described = [await toolbar.innerHTML(), await status.innerHTML()];
+    await control.click({ force: true });
+    assert.deepEqual([await toolbar.innerHTML(), await status.innerHTML()], described);
+    await page.mouse.move(0, 0);
+    await control.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await control.evaluate(node => document.activeElement === node), true);
+    assert.equal(await note(control), '"Not available yet"');
+    assert.equal(await control.getAttribute("aria-description"), "Not available yet");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await settle();
+    await page.waitForTimeout(100);
+    assert.deepEqual([requests.length, frames.length], count);
+    assert.equal(page.url(), address);
+    assert.deepEqual(await receipt(), before);
+    assert.deepEqual([await toolbar.innerHTML(), await status.innerHTML()], described);
+    await control.evaluate(node => node.blur());
+    assert.equal(await control.getAttribute("aria-description"), null);
+    assert.deepEqual([await toolbar.innerHTML(), await status.innerHTML()], chrome);
+  }
+}
+
+async function assertPending(page, viewport, requests, frames, saved) {
+  await page.waitForLoadState("networkidle");
+  const count = [requests.length, frames.length];
+  const args = { page, viewport };
+  try {
+    const projection = await setupPending(args);
+    assert.ok(projection.changedId);
+    assert.match(projection.status, /^Checked /u);
+    await verifyPending(args);
+    await assertChromeInert(page, requests, frames, saved, true);
+    await verifyPending(args);
+  } finally { await restorePending(args); }
+  await assertSorting(page, viewport);
+  assert.deepEqual([requests.length, frames.length], count, "pending projection, controls and restoration make no requests");
+}
+
+async function assertScript(page, url, frame, saved) {
+  await page.waitForURL(url);
+  await ready(page, frame);
+  assert.equal(await page.locator("#next-sort-toolbar, #next-sort-status, " + body).count(), 0);
+  assert.notEqual(await page.locator("#next-footer").evaluate(node => getComputedStyle(node).display), "none");
+  assert.notEqual(await page.locator("#next-script-panel").evaluate(node => getComputedStyle(node).display), "none");
+  assert.deepEqual(await page.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
+}
+
 export default {
   id: "z56-sorting",
   async afterLoad({ next }) {
     assert.equal(await next.locator(body).count(), 0, "the script page shows by default");
+    assert.equal(await next.locator("#next-sort-toolbar, #next-sort-status").count(), 0);
     const sort = next.locator("#next-z11-row2 [data-otosort]");
     assert.equal(await sort.getAttribute("data-z11-unwired"), null);
     assert.equal(await sort.getAttribute("data-z56-sort"), "");
   },
-  async afterAllViewports({ next, url, frame }) {
+  async afterAllViewports({ next, url, frame, requests, frames, saved, page, origin, projectId, browser, viewer }) {
     try {
       for (const [viewport, size] of Object.entries(VIEWPORTS)) {
         await next.setViewportSize(size);
@@ -100,10 +201,16 @@ export default {
         await assertSorting(next, viewport);
         const initialExcerpts = await next.locator(body).locator("[data-otext]").allTextContents();
         await assertCollapse(next);
+        await next.waitForLoadState("networkidle");
+        const beforeInert = [requests.length, frames.length];
         await assertInert(next);
+        await assertChromeInert(next, requests, frames, saved);
+        assert.deepEqual([requests.length, frames.length], beforeInert, "all inert controls make no requests");
+        await assertPending(next, viewport, requests, frames, saved);
         const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
         await next.setViewportSize(VIEWPORTS[alternate]);
         await assertSorting(next, alternate);
+        await assertPending(next, alternate, requests, frames, saved);
         // A resize with every section closed has no text column to measure.
         const list = next.locator(body);
         const excerpts = () => list.locator("[data-otext]").allTextContents();
@@ -121,18 +228,368 @@ export default {
         await toggleAll();
         await assertSorting(next, viewport);
         assert.deepEqual(await excerpts(), initialExcerpts);
-        // Back returns to the script page.
+        // A dismissed beforeunload must not leave Back latched or a stale
+        // focus intent. This is a transient synthetic guard, not an edit.
+        await next.evaluate(() => globalThis.addEventListener("beforeunload", event => {
+          event.preventDefault();
+          event.returnValue = "";
+        }, { once: true }));
+        const dismissed = next.waitForEvent("dialog").then(async dialog => {
+          assert.equal(dialog.type(), "beforeunload");
+          await dialog.dismiss();
+        });
+        await Promise.all([dismissed, next.locator("#next-z11-row2 [data-oback]").click({ noWaitAfter: true })]);
+        assert.match(next.url(), /z56-state=sorting/u);
+        await next.waitForFunction(() => !globalThis.sessionStorage.getItem("vera.next.sort-back-focus"));
+        await assertSorting(next, viewport);
+        // Explicit Back leaves Sorting, restores the footer and focus.
+        await next.locator("#next-z11-row2 [data-oback]").click();
+        await assertScript(next, url, frame, saved);
+        assert.equal(await next.evaluate(() => document.activeElement?.hasAttribute("data-otosort")), true);
+        await next.locator("#next-z11-row2 [data-otosort]").click();
+        await next.waitForURL(/z56-state=sorting/u);
+        await ready(next, frame);
+        // Browser Back independently returns to the script page.
         await next.goBack();
         await ready(next, frame);
         assert.equal(await next.locator(body).count(), 0);
         assert.notEqual(await next.locator("#next-script-panel").evaluate(node => getComputedStyle(node).display), "none");
+        // Direct entry preserves the selected sidebar and ignores two rapid activations.
+        const script = new globalThis.URL(url);
+        script.searchParams.set("panel", "stash");
+        const direct = new globalThis.URL(script);
+        direct.searchParams.set("z56-state", "sorting");
+        await next.goto(direct.href);
+        await ready(next, frame);
+        await assertSorting(next, viewport);
+        await next.locator("#next-z11-row2 [data-oback]").evaluate(button => { button.click(); button.click(); });
+        await assertScript(next, script.href, frame, saved);
+        assert.equal(await next.evaluate(() => document.activeElement?.hasAttribute("data-otosort")), true);
       }
     } finally {
       await next.goto(url);
       await ready(next, frame);
     }
+    // Mutating acceptance is isolated from the shared fidelity seed.
+    await assertRealActions({ next, page, origin, saved, frame });
+    await assertViewer({ browser, viewer, origin, projectId, saved, frame });
   },
   async denied({ denied }) {
-    assert.equal(await denied.locator(body).count(), 0);
+    assert.equal(await denied.locator(body + ", #next-sort-toolbar, #next-sort-status, [data-otosort], [data-oback]").count(), 0);
+  },
+  async deniedVariants({ denied, url, frame, assertDenied }) {
+    const direct = new globalThis.URL(url);
+    direct.searchParams.set("z56-state", "sorting");
+    await denied.goto(direct.href);
+    await denied.locator(frame + '[data-state="error"]').waitFor();
+    await assertDenied(denied);
   },
 };
+
+// Use the enrolled synthetic fixture API, not intercepted responses or a
+// product test switch. Every viewport gets its own project and receipt.
+async function fixture(page, pathname, method = "GET", body) {
+  const result = await page.evaluate(async ({ pathname, method, body }) => {
+    const headers = { "X-VERA-Authoring": "1",
+      "X-VERA-Session": globalThis.localStorage.getItem("vera.authoring.sessionProof") ?? "" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const response = await globalThis.fetch(pathname, { method, headers,
+      body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  }, { pathname, method, body });
+  assert.ok(result.status >= 200 && result.status < 300, method + " " + pathname + ": " + result.status);
+  return result.body;
+}
+
+const rowOrder = document => document.activeDraft.blocks.filter(block =>
+  ["narration", "direction", "visual_only"].includes(block.type)).map(block => block.id);
+const rowSelector = id => `[data-orow="${id}"]`;
+const waitOrder = (page, ids) => page.waitForFunction(expected => {
+  const nodes = [...document.querySelectorAll("#next-sort-body [data-orow]")];
+  return JSON.stringify(nodes.map(node => node.getAttribute("data-orow"))) === JSON.stringify(expected);
+}, ids);
+const waitEnabled = (page, marker) => page.locator('#next-sort-toolbar [' + marker + '][aria-disabled="false"]').waitFor();
+const waitClean = page => page.locator('#next-sort-toolbar [data-oundo][aria-disabled="true"]').waitFor();
+
+// Six same-section rows with valid, independent entity IDs; never assume the
+// shared fidelity seed has enough consecutive rows for the anchor regression.
+function appendAnchorRows(document) {
+  const heading = { type: "section", id: randomUUID(), orderKey: "sorting-anchor-section", title: "Keyboard range fixture", version: 1 };
+  const rows = Array.from({ length: 6 }, (_, i) => {
+    const text = "Range row " + (i + 1);
+    return { type: "narration", id: randomUUID(), orderKey: "sorting-anchor-" + i, text, version: 1,
+      tokens: [...text.matchAll(/\S+/gu)].map(match => ({ id: randomUUID(), value: match[0],
+        startOffset: match.index, endOffset: match.index + match[0].length })),
+      primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
+        id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
+        boundaryBefore: { kind: "row_start" }, payload: { kind: "on_camera", presenterChoiceId: null },
+        playoutPolicy: "match_structural_interval",
+      }] }, overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [] };
+  });
+  document.activeDraft.blocks.push(heading, ...rows);
+  return rows.map(row => row.id);
+}
+
+async function assertRealActions({ next, page, origin, saved, frame }) {
+  for (const [viewport, size] of Object.entries(VIEWPORTS)) {
+    const copyId = randomUUID();
+    const copy = JSON.parse(JSON.stringify(saved.document).replaceAll(saved.document.projectId, copyId));
+    copy.id = randomUUID();
+    const anchorRows = appendAnchorRows(copy);
+    const path = "/authoring/projects/" + copyId;
+    await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
+      clientRequestId: randomUUID(), document: copy });
+    const original = await fixture(page, path + "/document");
+    const expected = rowOrder(original.document);
+    const groups = [];
+    for (const block of original.document.activeDraft.blocks) {
+      if (block.type === "section") groups.push({ id: block.id, rows: [] });
+      else if (groups.length && expected.includes(block.id)) groups.at(-1).rows.push(block.id);
+    }
+    const source = groups.find(section => section.rows.length >= 2);
+    const destination = groups.find(section => section !== source && section.rows.length > 0);
+    assert.ok(source && destination, "seed contains a contiguous run and a different destination");
+    const moved = source.rows.slice(0, 2);
+    const before = destination.rows[0];
+    const projected = expected.filter(id => !moved.includes(id));
+    projected.splice(projected.indexOf(before), 0, ...moved);
+    const script = origin + "/next/?project=" + copyId;
+    const trialPage = await next.context().newPage();
+    const traffic = recordNextRequests(trialPage, origin);
+    const actions = [];
+    trialPage.on("request", request => {
+      if (request.url() === origin + path + "/sorting-trial" && request.method() === "POST")
+        actions.push(request.postDataJSON().action);
+    });
+    const writes = () => traffic.requests.filter(request => request.method === "PUT");
+    const unchanged = async () => {
+      assert.deepEqual(await fixture(page, path + "/document"), original);
+      assert.deepEqual(await trialPage.evaluate(async () => (await import("/next/app.js")).currentProject().head), original);
+      assert.equal(writes().length, 0);
+    };
+    try {
+      await trialPage.setViewportSize(size);
+      await trialPage.goto(script + "&z56-state=sorting");
+      await ready(trialPage, frame);
+      await waitOrder(trialPage, expected);
+      const list = trialPage.locator(body);
+      const selectedIds = () => list.locator("[data-orow]").evaluateAll(rows => rows
+        .filter(row => row.querySelector("[data-ogutter]")?.getAttribute("aria-pressed") === "true")
+        .map(row => row.getAttribute("data-orow")));
+      const focusedId = () => trialPage.evaluate(() => document.activeElement?.getAttribute("data-orow"));
+      await list.locator(rowSelector(anchorRows[1])).focus();
+      await trialPage.keyboard.press("Space");
+      assert.deepEqual(await selectedIds(), [anchorRows[1]]);
+      for (let i = 0; i < 3; i++) await trialPage.keyboard.press("ArrowDown");
+      assert.equal(await focusedId(), anchorRows[4]);
+      assert.deepEqual(await selectedIds(), [anchorRows[1]]);
+      await trialPage.keyboard.press("Shift+ArrowDown");
+      assert.deepEqual(await selectedIds(), anchorRows.slice(4));
+      assert.equal(await focusedId(), anchorRows[5]);
+      assert.match(await trialPage.locator("[data-oseltext]").innerText(), /2 rows selected/u);
+      await trialPage.keyboard.press("Shift+ArrowUp");
+      assert.deepEqual(await selectedIds(), [anchorRows[4]]);
+      await trialPage.keyboard.press("Escape");
+      assert.deepEqual(await selectedIds(), []);
+      // Plain arrows followed by a real text click must not leave an old
+      // range origin behind, even when there was no selected run.
+      await list.locator(rowSelector(anchorRows[1])).focus();
+      await trialPage.keyboard.press("ArrowDown");
+      assert.equal(await focusedId(), anchorRows[2]);
+      await list.locator(rowSelector(anchorRows[4])).locator("[data-otext]").click();
+      assert.equal(await focusedId(), anchorRows[4]);
+      await trialPage.keyboard.press("Shift+ArrowDown");
+      assert.deepEqual(await selectedIds(), anchorRows.slice(4));
+      await trialPage.keyboard.press("Shift+ArrowUp");
+      assert.deepEqual(await selectedIds(), [anchorRows[4]]);
+      await trialPage.keyboard.press("Escape");
+      assert.deepEqual(await selectedIds(), []);
+      assert.deepEqual(actions, [], "keyboard selection never previews or saves");
+      await unchanged();
+
+      const first = list.locator(rowSelector(moved[0]));
+      const second = list.locator(rowSelector(moved[1]));
+      await first.focus();
+      await trialPage.keyboard.press("Space");
+      assert.equal(await first.locator("[data-ogutter]").getAttribute("aria-pressed"), "true");
+      await trialPage.keyboard.press("Shift+ArrowDown");
+      assert.equal(await second.locator("[data-ogutter]").getAttribute("aria-pressed"), "true");
+      assert.match(await trialPage.locator("[data-oseltext]").innerText(), /2 rows selected/u);
+      await waitEnabled(trialPage, "data-omoveto");
+      await first.locator("[data-ohandle]").dragTo(list.locator(rowSelector(before)), { targetPosition: { x: 8, y: 2 } });
+      await waitOrder(trialPage, projected);
+      await waitEnabled(trialPage, "data-oundo");
+      await unchanged();
+      assert.equal(actions.at(-1), "preview");
+      // Selection and trial order survive the actual compact shell rebuild.
+      const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+      await trialPage.setViewportSize(VIEWPORTS[alternate]);
+      await trialPage.locator('#next-sort-toolbar[data-df-variant="' + alternate + '"]').waitFor();
+      await waitOrder(trialPage, projected);
+      assert.equal(await first.locator("[data-ogutter]").getAttribute("aria-pressed"), "true");
+      await trialPage.setViewportSize(size);
+      await trialPage.locator('#next-sort-toolbar[data-df-variant="' + viewport + '"]').waitFor();
+      await first.focus();
+      await trialPage.keyboard.press("Control+z");
+      await waitOrder(trialPage, expected);
+      await waitClean(trialPage);
+      await unchanged();
+
+      const move = async () => {
+        await waitEnabled(trialPage, "data-omoveto");
+        await trialPage.locator("[data-omoveto]").click();
+        const choice = trialPage.locator(`[data-z56-destination][data-section-id="${destination.id}"][data-before-row-id="${before}"]`);
+        await choice.click();
+        await waitOrder(trialPage, projected);
+        await waitEnabled(trialPage, "data-oundo");
+        await unchanged();
+      };
+      await move();
+      await trialPage.locator("[data-oback]").click();
+      await trialPage.locator("[data-oreturn]").click();
+      await waitOrder(trialPage, projected);
+      await unchanged();
+      // Explicit discard restores baseline without a PUT, then returns to script.
+      await trialPage.locator("[data-oback]").click();
+      const confirmation = trialPage.waitForEvent("dialog").then(dialog => dialog.accept());
+      await Promise.all([confirmation, trialPage.locator("[data-odiscardall]").click()]);
+      await assertScript(trialPage, script, frame, original);
+      assert.equal(actions.at(-1), "discard");
+      assert.equal(writes().length, 0);
+      await trialPage.locator("[data-otosort]").click();
+      await ready(trialPage, frame);
+      await waitOrder(trialPage, expected);
+      await first.locator("[data-ogutter]").click();
+      await second.locator("[data-ogutter]").click();
+      await move();
+      await trialPage.locator("[data-oback]").click();
+      await trialPage.locator("[data-oaccept]").click();
+      await trialPage.waitForURL(script);
+      await ready(trialPage, frame);
+      assert.equal(actions.at(-1), "accept");
+      assert.equal(writes().length, 1);
+      assert.equal(writes()[0].url, origin + path + "/document");
+      const committed = await fixture(page, path + "/document");
+      assert.equal(committed.revision, original.revision + 1);
+      assert.notEqual(committed.digest, original.digest);
+      assert.deepEqual(rowOrder(committed.document), projected);
+      await assertScript(trialPage, script, frame, committed);
+      await trialPage.reload();
+      await assertScript(trialPage, script, frame, committed);
+
+      // Another authorized synthetic writer advances the exact saved head
+      // after the modal is already open. The actual replay must refuse, with
+      // the reason and safe choices remaining on that same native dialog.
+      await trialPage.locator("[data-otosort]").click();
+      await ready(trialPage, frame);
+      await waitOrder(trialPage, projected);
+      const staleRows = anchorRows.slice(0, 2);
+      await list.locator(rowSelector(staleRows[0])).focus();
+      await trialPage.keyboard.press("Space");
+      await trialPage.keyboard.press("Shift+ArrowDown");
+      await waitEnabled(trialPage, "data-omoveto");
+      await trialPage.locator("[data-omoveto]").click();
+      await trialPage.locator(`[data-z56-destination][data-section-id="${destination.id}"][data-before-row-id="${before}"]`).click();
+      const staleProjection = projected.filter(id => !staleRows.includes(id));
+      staleProjection.splice(staleProjection.indexOf(before), 0, ...staleRows);
+      await waitOrder(trialPage, staleProjection);
+      await waitEnabled(trialPage, "data-oundo");
+      await trialPage.locator("[data-oback]").click();
+      const modal = trialPage.locator("[data-z56-dialog]");
+      await modal.waitFor();
+      const opened = await modal.elementHandle();
+      const changed = { ...committed.document, title: "Synthetic second writer advanced the head" };
+      await fixture(page, path + "/document", "PUT", {
+        expectedRevision: committed.revision, clientMutationId: randomUUID(), document: changed,
+      });
+      const newer = await fixture(page, path + "/document");
+      assert.equal(newer.revision, committed.revision + 1);
+      assert.equal(newer.document.title, changed.title);
+      const beforeWrites = writes().length;
+      const refusal = trialPage.waitForResponse(response => response.url() === origin + path + "/sorting-trial" &&
+        response.request().method() === "POST" && response.request().postDataJSON().action === "accept");
+      await modal.locator("[data-oaccept]").click();
+      const response = await refusal;
+      assert.equal(response.status(), 409);
+      const reason = (await response.json()).diagnostics[0].message;
+      assert.equal(reason, "The saved script changed. Discard this trial and reload before sorting again.");
+      await trialPage.waitForFunction(text =>
+        document.querySelector("[data-z56-dialog] [role=status]")?.textContent === text, reason);
+      assert.equal(await modal.evaluate((node, previous) => node === previous && node.open, opened), true);
+      assert.equal(await modal.locator("[data-oaccept]").count(), 0);
+      assert.equal(await modal.locator("[data-odiscardall]").innerText(), "Abandon and reload");
+      assert.equal(await modal.locator("[data-odiscardall]").isEnabled(), true);
+      assert.equal(await modal.locator("[data-oreturn]").isEnabled(), true);
+      assert.equal(await trialPage.evaluate(() => document.activeElement?.hasAttribute("data-oreturn")), true);
+      assert.match(trialPage.url(), /z56-state=sorting/u);
+      await waitOrder(trialPage, staleProjection);
+      assert.equal(writes().length, beforeWrites, "refused replay never reaches PUT");
+      assert.deepEqual(await fixture(page, path + "/document"), newer);
+      await opened.dispose();
+      const abandon = trialPage.waitForEvent("dialog").then(dialog => dialog.accept());
+      await Promise.all([abandon, modal.locator("[data-odiscardall]").click()]);
+      await assertScript(trialPage, script, frame, newer);
+      assert.equal(writes().length, beforeWrites);
+    } finally {
+      await trialPage.close({ runBeforeUnload: false });
+    }
+  }
+}
+
+async function assertViewer({ browser, viewer, origin, projectId, saved, frame }) {
+  await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
+    const page = await session.context.newPage();
+    const traffic = recordNextRequests(page, session.origin);
+    try {
+      for (const size of Object.values(VIEWPORTS)) {
+        const requestStart = traffic.requests.length;
+        await page.setViewportSize(size);
+        await page.goto(session.origin + "/next/?project=" + projectId + "&z56-state=sorting");
+        await ready(page, frame);
+        assert.equal(await page.locator(body + ", #next-sort-toolbar, #next-sort-status, [data-otosort], [data-oback]").count(), 0);
+        assert.deepEqual(await page.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
+        assert.ok(traffic.requests.slice(requestStart).every(request => request.method === "GET"));
+        // Direct authenticated requests with a real legal move are refused too;
+        // hiding the control alone is not permission enforcement.
+        const statuses = await page.evaluate(async ({ projectId, revision, digest }) => {
+          const { readProjectSession } = await import("/next/read-project.js");
+          const { sortingView } = await import("/next/z56-sort-model.js");
+          const { moveRowGaps, moveRowsCommand } = await import("/next/z56-sort-actions.js");
+          const { savedProject } = await readProjectSession(projectId, "", globalThis.fetch,
+            { includePictureHeaders: true, includeHeaderContext: true });
+          if (savedProject.headerContext.role !== "viewer") throw Error("Expected verified Viewer");
+          const sections = sortingView(savedProject.head.document).sections;
+          const source = sections.find(section => section.rows.length > 0);
+          const ids = [source.rows[0].id];
+          const gap = moveRowGaps(sections, ids).find(item => item.sectionId !== source.id);
+          const command = moveRowsCommand(sections, ids, gap);
+          if (!command) throw Error("Viewer test needs a legal cross-section move");
+          const path = "/authoring/projects/" + projectId;
+          const send = async (suffix, method, body) => (await globalThis.fetch(path + suffix, {
+            method, credentials: "same-origin", headers: { ...savedProject.pictureHeaders, "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          })).status;
+          const statuses = [];
+          for (const action of ["preview", "accept", "discard"]) {
+            statuses.push(await send("/sorting-trial", "POST", { expectedRevision: revision, expectedDigest: digest,
+              operations: [{ kind: "command", command }], action, ...(action === "accept" ? { outcome: "all" } : {}) }));
+          }
+          const proposed = globalThis.structuredClone(savedProject.head.document);
+          proposed.activeDraft.blocks = proposed.activeDraft.blocks.filter(block => block.id !== ids[0]);
+          const moved = savedProject.head.document.activeDraft.blocks.find(block => block.id === ids[0]);
+          const index = gap.beforeRowId ? proposed.activeDraft.blocks.findIndex(block => block.id === gap.beforeRowId) :
+            proposed.activeDraft.blocks.findIndex(block => block.id === (gap.afterRowId ?? gap.sectionId)) + 1;
+          proposed.activeDraft.blocks.splice(index, 0, moved);
+          statuses.push(await send("/document", "PUT", { expectedRevision: revision,
+            clientMutationId: globalThis.crypto.randomUUID(), document: proposed }));
+          return statuses;
+        }, { projectId, revision: saved.revision, digest: saved.digest });
+        assert.deepEqual(statuses, [403, 403, 403, 403]);
+        assert.equal(traffic.requests.slice(requestStart).filter(request => request.method !== "GET").length, 4);
+        await page.reload();
+        await ready(page, frame);
+        assert.deepEqual(await page.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
+      }
+    } finally { await page.close(); }
+  });
+}
