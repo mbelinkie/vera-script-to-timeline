@@ -893,3 +893,16 @@ test("each role sees the checkpoint controls the design gives it, in its order",
     }
   }
 });
+
+test("a live notification that changes nothing here leaves the open panel alone; a real change draws it", async () => {
+  const f = fixture(), change = writerFixture(f);
+  await openWith(f, async () => available);
+  const root = f.root();
+  assert.equal(root.attrs["data-z62-history"], "available");
+  for (let i = 0; i < 3; i++) change({ message: "Someone moved their caret " + i });
+  assert.equal(f.root(), root, "not redrawn");
+  change({ writable: false });
+  assert.notEqual(f.root(), root);
+  assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled, "");
+  f.dispose();
+});
