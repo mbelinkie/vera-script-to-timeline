@@ -161,6 +161,19 @@ These differ on purpose: yellow for comments, gold and dotted lines for logged p
 
 **Doesn’t match (rule 6):** Topic, Export status, Logger and Text size. [Research #733](https://github.com/mbelinkie/vera-research-video-clips/issues/733) already covers the wasted space around some of them.
 
+## The word “stash”
+
+**Doesn’t match (rule 24).** Checked in Authoring’s code at main `7110b7fa`. Research has not been checked.
+
+| Label | Where | Should be |
+| --- | --- | --- |
+| Show in Stash | Button on a comment whose row was stashed; screen-reader name of the picker in Stash | Show in stash |
+| Row in Stash | Tag on a comment | Row in stash |
+| Top of Stash | Screen-reader name of the first group in Stash | Top of stash |
+| Add quote to Stash, Add still to Stash, Add audio to Stash, Add audio only to Stash, Close Stash | Older panels | …to stash, Close stash |
+
+The first three are drawn this way in approved designs, but Matthew’s decision covers all buttons and labels. These already match: “Return to stash”, “Stash row”, “Stash words”, “Stash group”, “Stash selected” and the Stash tab. So do sentences such as “The original stays in Stash.”
+
 ## For later passes
 
 | Area | What to fix | Pass |
@@ -168,7 +181,8 @@ These differ on purpose: yellow for comments, gold and dotted lines for logged p
 | Authoring header and settings | White Project settings, blue sliders | #1935 |
 | Authoring script page | Selected words, row menu, Add a visual text, Delete row box | #1936 |
 | Authoring Library | No message when a search finds nothing | #1937 |
-| Authoring History, loading | 16 px loading text, empty window while loading | #1939 |
+| Authoring Stash | “Stash” in labels | #1938 |
+| Authoring Comments, History, loading | “Stash” in labels, 16 px loading text, empty window while loading | #1939 |
 | Authoring Sorting | Browser box for discarding changes | #1940 |
 | Research Project settings, home | One-sided gold edge, “Coming later”, browser boxes for members | [Research #770](https://github.com/mbelinkie/vera-research-video-clips/issues/770) |
 | Research Sources | 16 px filters, bar instead of box after Hide | [Research #768](https://github.com/mbelinkie/vera-research-video-clips/issues/768) |

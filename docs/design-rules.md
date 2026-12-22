@@ -9,7 +9,7 @@ One set of rules for both apps, Authoring and Research. Every fresh-eyes pass ([
 
 Numbers like 74, R5-5 or S17 are entries in the design decision logs. [S03][s03] has 1 to 193. The [full log][log] and the [shell][shell] log are inside the ZIP files those links describe.
 
-The approved values are in [the shared style file](prototypes/issue-140/issue32-shared-system-v1.0.0.css). Use its names (`--gold`), not copied values.
+The approved values are in [the shared style file](prototypes/issue-140/issue32-shared-system-v1.0.0.css). Use its names (`--gold`), not copied values. Each pull request’s **Zodex DF draft guard** job lists new colors, text sizes and corners that aren’t in these files. The list is for the reviewer and never blocks a merge.
 
 ## Color
 
@@ -58,6 +58,7 @@ The approved values are in [the shared style file](prototypes/issue-140/issue32-
 | Buttons and fields | 13, 12.5 or 12 px |
 | Notes under something | 11.5 or 11 px |
 | Small capital labels, tags | 10.5 or 10 px |
+| Smallest caption | 9.5 px |
 | Inside a numbered dot | 9 px |
 
 <img src="design-rules/pictures/r-filters.webp" width="560" alt="Research filters: one row at 12 px, the row below at 16 px">
@@ -68,7 +69,7 @@ The approved values are in [the shared style file](prototypes/issue-140/issue32-
 <br><img src="design-rules/pictures/r-row.webp" width="480" alt="Serif quote row above an Inter clip row in Research">
 <br>*Why:* times line up and don’t jump as they change. Serif shows the words belong to someone else. The two fonts are **settled** (#21); serif is **current practice**.
 
-**8. Space things in the approved steps:** 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 17 and 24 px. Keep related things closer together than unrelated ones.
+**8. Space things in the approved steps:** 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 17 and 24 px. Side margins and the gaps between columns or header items may also be 9, 11, 13 or 15 px; most of these come in pairs, the larger at 1280 px wide and the smaller at 1024. Keep related things closer together than unrelated ones.
 <br><img src="design-rules/pictures/a-rowmenu.webp" width="300" alt="Row menu with small gaps inside an item and larger gaps between items">
 <br>*Why:* even gaps show what belongs together. The steps are **settled** (#21).
 
@@ -141,6 +142,14 @@ The approved values are in [the shared style file](prototypes/issue-140/issue32-
 ## Wording
 
 **24. Sentence case and American spelling.** “Add section”, “color”. Small labels such as ON CAMERA may be in capitals.
+
+The word “stash” depends on where it is:
+
+| Where | Write | Examples |
+| --- | --- | --- |
+| Button, menu item, tab, heading, tag, or a control’s name for screen readers | **stash**, like any other word. Capital only as the first word | “Return to stash”, “Show stash”, “Stash words”, “Stash” |
+| The name of the place, in a sentence: a message, a tip, the line under a menu item | **Stash** | “The note stays in Stash”, “Nothing in Stash” |
+
 <br><img src="design-rules/pictures/a-stashmenu.webp" width="330" alt="Stash menu in sentence case">
 <br>*Why:* it reads like normal writing. **Settled** ([104][s03], [#1106](prototypes/issue-1106/README.md)).
 
@@ -160,7 +169,7 @@ The approved values are in [the shared style file](prototypes/issue-140/issue32-
 <br><img src="design-rules/pictures/r-firstrun.webp" width="490" alt="When a Producer adds you to a project, it appears here">
 <br>*Why:* it stays true when people change. **Settled** for the presenter ([#1531](https://github.com/mbelinkie/vera-script-to-timeline/issues/1531#issuecomment-7938637556)). **Current practice** for everyone else.
 
-**29. Use VERA’s own names.** Research and Authoring are two sides of one VERA, so never “VERA Research” or “Script to Timeline” on screen. Stash, not Extras. New, not Unread. “Approved” is only for checkpoints.
+**29. Use VERA’s own names.** Research and Authoring are two sides of one VERA, so never “VERA Research” or “Script to Timeline” on screen. Stash, not Extras ([rule 24](#wording) says when it has a capital). New, not Unread. “Approved” is only for checkpoints.
 <br><img src="design-rules/pictures/a-mode.webp" width="175" alt="Research and Authoring switch">
 <br>*Why:* two names for one thing look like two things. **Settled** ([shell][shell]; Extras P59-10, New CD-027, Approved #1278).
 

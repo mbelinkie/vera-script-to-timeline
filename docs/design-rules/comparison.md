@@ -112,7 +112,7 @@ Mostly the light script page and the colors for kinds of visual, which were desi
 | `#fff8e7` | `--kind-camera-surface` | On Camera card | S03 r36 | Authoring: z30-oc-base, z35-return-base, z35-visual-chrome |
 | `#fbfbfa` | `--page-dialog` | Comments sidebar and light dialogs | S03 r36 | Authoring: z45-comments, z57-place-dialog |
 
-Three of the light “caution” colors and one graphic color are decided but not in the running apps yet:
+Three of the light “caution” colors, one graphic color and the colors for citations and open production notes are decided but not in the running apps yet:
 
 | Color | Name | Used for | Decided |
 | --- | --- | --- | --- |
@@ -120,6 +120,11 @@ Three of the light “caution” colors and one graphic color are decided but no
 | `#c9a35a` | `--page-caution-border` | Caution edge on light | Matthew, S17 warning colors 2026-12-03 |
 | `#6b4508` | `--page-caution-text` | Caution text on light | Matthew, S17 warning colors 2026-12-03 |
 | `#9a3f7c` | `--graphic-berry` | Lower third and other word-anchored graphics | Matthew, S17 graphics 2026-12-03 |
+| `#56609a` | `--citation` | Double underline of a citation | Matthew, [#1278](../prototypes/issue-1278/README.md) 2026-12-09 |
+| `#e6e7f0` | `--citation-surface` | Words with a citation, and its pill | Matthew, [#1278](../prototypes/issue-1278/README.md) 2026-12-09 |
+| `#d3d6e5` | `--citation-surface-open` | Words with a citation while it is open | The approved #1278 r2 design |
+| `#353d6e` | `--citation-text` | Text of the Citation pill, and the underline while it is open | The approved #1278 r2 design |
+| `#dcefe0` | `--page-ok-surface-open` | Words with a production note while it is open | Matthew, [#1278](../prototypes/issue-1278/README.md) 2026-12-09 |
 
 ## Colors that are exceptions
 
@@ -472,5 +477,5 @@ Measured on the screens photographed for this ticket (buttons, fields and drop-d
 
 ## Spacing
 
-The approved steps are 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 17 and 24 px. #1952 asks for colors, sizes and corners, so spacing wasn’t sorted value by value. Use the steps in the rules.
+The approved steps are 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 17 and 24 px, plus 9, 11, 13 and 15 px for side margins and gaps (`--gutter-*`, `--table-gap-*`, `--header-gap-*` and similar). #1952 asks for colors, sizes and corners, so spacing wasn’t sorted value by value. Use the steps in the rules.
 
