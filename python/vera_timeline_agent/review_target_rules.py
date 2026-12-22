@@ -377,12 +377,14 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
 
     # T3, T5, T6, T10-T12: clips the editor added.
     added: list[Json] = []
+    unplaced: list[str] = []
     for row in observation:
         for item in row["items"]:
             if "added" not in item["status"]:
                 continue
             if item.get("startFrame") is None or item.get("durationFrames") is None:
-                raise ValueError("Cannot place added clip without readable timing")
+                unplaced.append(item["resolveItemId"])
+                continue
             start, end = item["startFrame"], item["startFrame"] + item["durationFrames"]
             covered = [
                 r for r in now_order if spans[r][0] < end and start < spans[r][1]
@@ -408,22 +410,21 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
             added.append(entry)
 
     # Track enumeration is not chronological. Reserve existing IDs too.
-    # Clips that overlap in one gap (such as linked video and audio) are one row.
+    # Clips that overlap or touch end to end in one gap are one row (#1895).
     occupied = set(order)
-    named: list[tuple[str, int, int, str]] = []
+    named: list[list[Any]] = []
     added.sort(key=lambda e: (e["item"]["startFrame"], e["item"]["resolveItemId"]))
     for entry in added:
         if entry["kind"] != "new-row":
             continue
         item = entry["item"]
         start, end = item["startFrame"], item["startFrame"] + item["durationFrames"]
-        same = [
-            name
-            for gap_of, lo, hi, name in named
-            if gap_of == entry["owner"] and lo < end and start < hi
-        ]
+        # Clips come in start order, so a row grows until a clip leaves a space.
+        same = next(
+            (row for row in named if row[0] == entry["owner"] and start <= row[1]), None
+        )
         if same:
-            entry["owner"] = same[0]
+            entry["owner"], same[1] = same[2], max(same[1], end)
             continue
         base = entry["owner"]
         stem = entry["owner"][:-1]
@@ -436,7 +437,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
                 letters = chr(ord("a") + digit) + letters
             entry["owner"] = stem + letters
         occupied.add(entry["owner"])
-        named.append((base, start, end, entry["owner"]))
+        named.append([base, end, entry["owner"]])
 
     for item_id in future.get("framing", {}):
         owner, item = base_items[item_id]
@@ -451,6 +452,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "edited": edited,
         "music": music,
         "added": added,
+        "unplaced": sorted(unplaced),
         "sections": sections,
     }
 
@@ -635,11 +637,15 @@ def inbound_review(
         decisions.append(card["decision"])
     if pending:
         raise ValueError(f"No decidable card for {sorted(pending)}")
+    unplaced = resolve_changes(case, history or {})["unplaced"]
     return {
         "cards": cards,
         "offline": offline,
+        # Added clips whose timing Resolve could not report. They have no card,
+        # so reconciling now would silently leave them out of the script.
+        "cannotTell": unplaced,
         # Blocked cards never hold Reconcile back (I01 has only those).
-        "canReconcile": bool(cards) and "Undecided" not in decisions,
+        "canReconcile": bool(cards) and "Undecided" not in decisions and not unplaced,
     }
 
 
@@ -758,6 +764,8 @@ def _newer_rows(opened: Mapping[str, Any], latest: Mapping[str, Any]) -> set[str
 def outbound_resolve_rows(fixture: Mapping[str, Any]) -> set[str]:
     # Framing read back from Resolve belongs to the inbound review only.
     resolve = resolve_changes(fixture, {})
+    if resolve["unplaced"]:
+        raise ValueError("Cannot place added clip without readable timing")
     resolve_rows = (
         set(resolve["edited"]) | set(resolve["removed"]) | set(resolve["moved"])
     )

@@ -158,4 +158,29 @@ describe("#945 relink a moved local file by content hash", () => {
       if (result.ok) expect({ ...result.document.activeDraft.blocks[0], version: note.version }).toEqual(note);
     }
   });
+
+  it("#1016 keeps two trims of one source apart in a valid note", () => {
+    const { doc } = researchStashFixture();
+    const note = researchMirroredNote(94640);
+    delete note.stashOrigin;
+    const clip = note.attachedFootage!.clip;
+    const slot = note.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected a primary picture");
+    const source = { kind: "media_reference" as const, mediaReferenceId: id(94641) };
+    for (const owner of [clip, slot.payload]) { delete owner.researchClip; delete owner.frameBinding; }
+    Object.assign(clip.payload, { pictureKind: "clip", source });
+    clip.visualOnlyTiming = { kind: "visual_only", selectedSourceRange: { startFrame: 24, durationFrames: 36 } }; // 24-59
+    Object.assign(slot.payload, { pictureKind: "clip", source, sourceUsage: { sourceInFrame: 100 },
+      selectedSourceRange: { startFrame: 100, durationFrames: 15 } }); // 100-114
+    doc.activeDraft.blocks = [note];
+    expect(validateScriptDocumentV2(doc)).toMatchObject({ valid: true });
+    for (const payload of [slot.payload, clip.payload]) {
+      const result = relinkLocalFileV2(doc, ...request(note.id, note.version, payload.payloadId, source.mediaReferenceId));
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (!result.ok) continue;
+      // Neither clip's source nor trim follows the other.
+      expect({ ...result.document.activeDraft.blocks[0], version: note.version }).toEqual(note);
+      expect(validateScriptDocumentV2(result.document)).toMatchObject({ valid: true });
+    }
+  });
 });

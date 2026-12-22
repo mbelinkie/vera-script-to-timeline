@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 import { PGlite } from "@electric-sql/pglite";
 import type { PrincipalRef } from "@vera/contracts";
@@ -8,6 +9,8 @@ import {
   applyProjectAuthorizationMigration,
   MIGRATION_DIGEST,
   MIGRATION_NAME,
+  RESEARCHER_ROLE_MIGRATION,
+  RESEARCHER_ROLE_MIGRATION_DIGEST,
 } from "../src/migration.js";
 import { canPerformProjectAction } from "../src/policy.js";
 import {
@@ -91,7 +94,7 @@ describe("trusted identity display names", () => {
 
 describe("closed project permissions", () => {
   it("never grants Research read through STT membership or a link", () => {
-    for (const role of ["producer","editor","viewer","owner",null]) {
+    for (const role of ["producer","editor","researcher","viewer","owner","administrator",null]) {
       expect(canPerformProjectAction(role, "read_research")).toBe(false);
       expect(canPerformProjectAction(role, "*")).toBe(false);
     }
@@ -105,6 +108,43 @@ describe("closed project permissions", () => {
     expect(canPerformProjectAction("producer", "read_research")).toBe(false);
     expect(canPerformProjectAction(42, "view_document")).toBe(false);
     expect(canPerformProjectAction("viewer", 42)).toBe(false);
+  });
+
+  it("grants Researcher only the Authoring read/comment actions", () => {
+    for (const action of ["view_document", "view_history", "view_comments", "view_build_results", "comment", "capture_read"]) {
+      expect(canPerformProjectAction("researcher", action)).toBe(true);
+    }
+    for (const action of ["edit_document", "create_checkpoint", "preview_build", "approve_checkpoint",
+      "release_build", "manage_members", "manage_settings", "link_research", "choose_release_destination",
+      "apply_regeneration_plan", "capture_create", "capture_configure", "capture_request_now",
+      "capture_request_on_build", "capture_commit", "capture_select", "capture_use_preview",
+      "capture_use_release", "capture_pin", "read_research"]) {
+      expect(canPerformProjectAction("researcher", action)).toBe(false);
+    }
+  });
+
+  it("authorizes Researcher reads and comments but revokes editor leases permanently on demotion", async () => {
+    const { auth, admin, editor } = await harness();
+    await auth.changeMembership(PROJECT, admin, editor.principalId, "editor");
+    const session = await auth.openWriteSession(PROJECT, editor);
+    const version = await auth.changeMembership(PROJECT, admin, editor.principalId, "researcher");
+    expect(version).toBe(2);
+    for (const action of ["view_document", "view_history", "view_comments", "comment"]) {
+      await expect(auth.authorizeRequest(PROJECT, editor, action))
+        .resolves.toMatchObject({ role: "researcher", membershipVersion: version });
+    }
+    for (const action of ["edit_document", "manage_members", "create_checkpoint"]) {
+      await expect(auth.authorizeRequest(PROJECT, editor, action))
+        .rejects.toMatchObject({ status: 403 });
+    }
+    await expect(auth.listActiveProjectMembers(PROJECT, editor)).rejects.toMatchObject({ status: 403 });
+    await expect(auth.openWriteSession(PROJECT, editor)).rejects.toMatchObject({ status: 403 });
+    await expect(auth.authorizeRequest(PROJECT, editor, "view_document", session)).rejects.toMatchObject({ status: 403 });
+    expect(await auth.listActiveProjectMembers(PROJECT, admin)).toContainEqual({
+      actorId: editor.principalId, role: "researcher", membershipVersion: version,
+    });
+    await auth.changeMembership(PROJECT, admin, editor.principalId, "editor");
+    await expect(auth.authorizeRequest(PROJECT, editor, "edit_document", session)).rejects.toMatchObject({ status: 403 });
   });
 
   it("reuses stable actor IDs but never infers membership", async () => {
@@ -403,6 +443,44 @@ describe("identity lifecycle", () => {
 });
 
 describe("migration", () => {
+  it("upgrades populated 001 without rewriting membership, sessions, audit or its receipt", async () => {
+    const db = new PGlite();
+    clients.push(db);
+    await db.waitReady;
+    expect(MIGRATION_DIGEST).toBe("dc6523dd55b28dc70034abefafb2d3d1e2ae93b82632af4bb2bb3cdf2739aef8");
+    await db.exec(readFileSync(new URL("../migrations/001_identity_membership.sql", import.meta.url), "utf8"));
+    await db.exec("CREATE TABLE vera_schema_migrations (migration_name text PRIMARY KEY, schema_version integer NOT NULL, checksum bytea NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())");
+    await db.query("INSERT INTO vera_schema_migrations (migration_name,schema_version,checksum) VALUES ($1,1,decode($2,'hex'))", [MIGRATION_NAME, MIGRATION_DIGEST]);
+    const auth = new ProjectAuthorizationService({ connect: async () => db });
+    const admin = await auth.resolveActor({ issuer: "https://upgrade.example.test", subject: "producer" });
+    const editor = await auth.resolveActor({ issuer: "https://upgrade.example.test", subject: "editor" });
+    await db.query("BEGIN");
+    await auth.provisionFirstProducerInProjectTransaction(db, PROJECT, admin);
+    await db.query("COMMIT");
+    await auth.changeMembership(PROJECT, admin, editor.principalId, "editor");
+    const session = await auth.openWriteSession(PROJECT, editor);
+    const snapshot = async () => ({
+      members: (await db.query("SELECT * FROM vera_project_members ORDER BY actor_id")).rows,
+      sessions: (await db.query("SELECT * FROM vera_project_write_sessions ORDER BY id")).rows,
+      audit: (await db.query("SELECT * FROM vera_project_membership_audit ORDER BY id")).rows,
+      originalReceipt: (await db.query("SELECT * FROM vera_schema_migrations WHERE migration_name=$1", [MIGRATION_NAME])).rows,
+    });
+    const before = await snapshot();
+    await applyProjectAuthorizationMigration(db);
+    await applyProjectAuthorizationMigration(db);
+    expect(await snapshot()).toEqual(before);
+    expect((await db.query("SELECT schema_version, encode(checksum,'hex') AS checksum FROM vera_schema_migrations WHERE migration_name=$1", [RESEARCHER_ROLE_MIGRATION])).rows)
+      .toEqual([{ schema_version: 2, checksum: RESEARCHER_ROLE_MIGRATION_DIGEST }]);
+    await expect(auth.authorizeRequest(PROJECT, editor, "edit_document", session)).resolves.toMatchObject({ role: "editor" });
+    await auth.changeMembership(PROJECT, admin, editor.principalId, "researcher");
+    await expect(auth.authorizeRequest(PROJECT, editor, "comment")).resolves.toMatchObject({ role: "researcher" });
+    await expect(db.query("UPDATE vera_project_members SET role='administrator' WHERE project_id=$1", [PROJECT])).rejects.toThrow();
+    await expect(db.query("UPDATE vera_project_membership_audit SET new_role='editor'")).rejects.toThrow(/append-only/u);
+    await db.query("UPDATE vera_schema_migrations SET checksum=decode($1,'hex') WHERE migration_name=$2", ["00".repeat(32), RESEARCHER_ROLE_MIGRATION]);
+    await expect(applyProjectAuthorizationMigration(db)).rejects.toThrow(/checksum mismatch/u);
+    await expect(auth.authorizeRequest(PROJECT, editor, "view_document")).resolves.toMatchObject({ role: "researcher" });
+  });
+
   it("is repeatable, digest-checked, and refuses a tampered record", async () => {
     const db = new PGlite();
     clients.push(db);

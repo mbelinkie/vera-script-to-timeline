@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
+import type { NarrationBlockV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ProjectDocumentService, type LocalFileRelinkSave, type LocalFileRelinkVerifier } from "../src/service.js";
@@ -94,6 +95,39 @@ describe("#945 relink a local file in the saved document", () => {
       .rejects.toMatchObject({ code: "idempotency_conflict" });
     const undone = await save({ kind: "undo", originalRevision: before.revision, relink });
     expect(undone.document).toEqual(before.document);
+  });
+
+  it("#1016 saves, reopens and undoes a trimmed Stash clip", async () => {
+    const golden = JSON.parse(readFileSync(new URL(
+      "../../../tests/data/authoring_v2/issue_173/compiler/visual-only-image-still-25fps-default.input.golden.json", import.meta.url,
+    ), "utf8")) as { document: ScriptDocumentV2 };
+    projectId = randomUUID(); // head() and save() now use this project
+    const draft = { ...golden.document, id: randomUUID(), projectId };
+    const row = draft.activeDraft.blocks[0] as VisualOnlyBlockV2;
+    const trim = { startFrame: 288, durationFrames: 192 };
+    row.payload.pictureKind = "clip";
+    row.visualOnlyTiming = { kind: "visual_only", selectedSourceRange: trim };
+    const stashed = applyRowEditV2(draft, draft.rowEditRevision ?? 0,
+      { kind: "stash_rows", rowIds: [row.id], bundleId: randomUUID() });
+    if (!stashed.ok) throw new Error(JSON.stringify(stashed.diagnostics));
+    await service.createProject(h.owner,
+      { projectId, title: "Stash relink", clientRequestId: randomUUID(), document: stashed.document });
+    const before = await head();
+    const clip = (document: ScriptDocumentV2) => document.stash![0]!.rows[0] as VisualOnlyBlockV2;
+    const original = clip(before.document);
+    if (original.payload.source.kind !== "media_reference") throw new Error("Expected a local clip");
+    expect(original.visualOnlyTiming.selectedSourceRange).toEqual(trim);
+    const stashRelink = { target: { rowId: original.id, rowVersion: original.version, payloadId: original.payload.payloadId },
+      mediaReferenceId: original.payload.source.mediaReferenceId };
+
+    const saved = await save({ kind: "relink", relink: stashRelink }, picked());
+    expect(saved.revision).toBe(before.revision + 1);
+    expect(clip(saved.document)).toEqual({ ...original, version: original.version + 1 });
+    // Reopen: a fresh service reads the saved revision back, and can still undo it.
+    service = new ProjectDocumentService(h.pool, h.auth, undefined, undefined, undefined, proofs);
+    expect((await head()).document).toEqual(saved.document);
+    await save({ kind: "undo", originalRevision: before.revision, relink: stashRelink });
+    expect((await head()).document).toEqual(before.document);
   });
 
   it("undoes successive relinks in order", async () => {
