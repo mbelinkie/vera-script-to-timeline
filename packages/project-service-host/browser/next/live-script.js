@@ -220,6 +220,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // own ID, so the authors in the shared tree cannot answer this later.
   const peerRows = new Set();
   let known = shown;
+  // A renewed connection reads the same script as a new object; that is not a change.
+  let sameAsDrawn = null;
   let movedTo = null, behind = false, restoring = false, drawnWritable = false;
   let pointer = false, composing = false, timer, dueAt = 0, quietSince = 0, waitingSince = 0, redrawn = 0;
   const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Set(), unsentRows = new Set();
@@ -280,6 +282,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     }
     unsentRows.clear();
     known = binding.readDocument() ?? known;
+    if (shown === mounted()?.head.document && JSON.stringify(shown) === JSON.stringify(known)) shown = sameAsDrawn = known;
     behind = true;
     changed();
     later(0);
@@ -616,7 +619,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // Someone who may now write needs editable rows. Someone who no longer may keeps
   // the page as it is, and the writer refuses their keys.
   const drawnFor = () => drawnWritable || !writable();
-  const upToDate = () => mounted()?.head.document === binding.readDocument() && drawnFor();
+  const upToDate = () => [mounted()?.head.document, sameAsDrawn].includes(binding.readDocument()) && drawnFor();
   // The earliest request stands: steady typing must not keep putting a redraw off.
   function later(ms) {
     const at = view.performance.now() + ms;
