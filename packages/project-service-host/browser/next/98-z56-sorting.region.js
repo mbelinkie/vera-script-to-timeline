@@ -109,6 +109,15 @@ export default {
     // Replace chrome immediately; the controller survives every redraw.
     render();
     ctx.onResize(render);
+    // Refit the rows when a window change alters the list's width without changing the layout.
+    const view = document.defaultView;
+    let queued = 0;
+    const refit = () => {
+      if (queued) return;
+      queued = view.requestAnimationFrame(() => { queued = 0; if (mounted?.stale()) render(); });
+    };
+    view?.addEventListener("resize", refit);
+    ctx.defer(() => { view?.removeEventListener("resize", refit); if (queued) view.cancelAnimationFrame(queued); });
     // Text is measured in Inter; wait for every face it uses (r36 srtMeasure does the same).
     const fonts = Promise.all(measuredFonts.map(font => ctx.document.fonts.load(font + " Inter").catch(() => [])));
     // The list needs only the fonts. Pictures can be slow, so they fill in as they arrive (#1856);
