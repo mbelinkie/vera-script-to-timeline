@@ -166,17 +166,108 @@ it("warns when the changed range is shorter than its narration", async () => {
   }, f => f.change({ ...changedRange, selection: { ...changedRange.selection, exportEndMs: 136_000, transcriptEndMs: 136_000 } }));
 });
 
-it("lets a Viewer compare and preview but not choose", async () => {
+it.each(["researcher", "viewer"] as const)("lets a %s compare and preview but not choose, by keyboard", async role => {
   await opened(sizes[1]!, async (page, f) => {
     const before = await f.head();
-    await compare(page, f);
+    const writes: string[] = [];
+    page.on("request", request => { if (request.method() !== "GET") writes.push(new URL(request.url()).pathname); });
+    // The page says it is read-only, as it does for every read-only role.
+    expect(await page.locator("[data-r32ro-note]").innerText()).toContain("You can browse, preview and comment.");
+    await card(page, f).locator(flag).focus();
+    await page.keyboard.press("Enter");
+    await page.locator(dialog).waitFor();
     expect(await page.locator("[data-z36-choice]").count()).toBe(0);
-    await page.locator('[data-z36-preview="changed"]').click();
+    const stops: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      await page.keyboard.press("Tab");
+      stops.push(await page.evaluate(() => document.activeElement!.getAttribute("aria-label")!));
+    }
+    expect(stops).toEqual(["Close without changes", "Preview saved in this script range, 00:26–00:30",
+      "Preview changed in research range, 02:14–02:22", "Close without changes"]);
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Enter");
     await page.locator("[data-z36-label]", { hasText: "Playing: Changed in Research" }).waitFor();
-    await page.locator("[data-z36-close]").click();
-    expect(await focused(page)).toBe("flag");
+    await page.keyboard.press("Escape");
+    expect([await page.locator(dialog).count(), await focused(page)]).toEqual([0, "flag"]);
+    // Previewing is the only request that is not a plain read, and nothing is saved.
+    expect(writes).toEqual([`${f.path}/${f.occurrenceId}/preview`]);
     expect(await f.head()).toEqual(before);
-  }, f => f.makeViewer());
+  }, f => f.setRole(role));
+});
+
+it("names its controls, keeps the page behind out of reach, and never strands the keyboard", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const opener = card(page, f).getByRole("button", { name: "Update available for this clip. Research has a changed range.", exact: true });
+    const ring = () => page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement!);
+      return [document.activeElement!.matches(":focus-visible"), style.outlineStyle, style.outlineWidth];
+    });
+    // Reached by a real key press from the control before it, not only by script.
+    await card(page, f).locator("[data-vmore]").focus();
+    await page.keyboard.press("Tab");
+    expect(await opener.evaluate(element => element === document.activeElement)).toBe(true);
+    expect(await ring()).toEqual([true, "solid", "2px"]);
+    await page.keyboard.press("Space");
+    const box = page.getByRole("dialog", { name: "Which range should this clip use?", exact: true });
+    await box.waitFor();
+    expect(await box.getAttribute("aria-modal")).toBe("true");
+    expect(await page.getByRole("heading", { name: "Which range should this clip use?" }).evaluate(element => element === document.activeElement)).toBe(true);
+    // Everything else on the page is gone for a screen reader too.
+    expect(await page.locator("#next-frame > :not([data-z36-overlay])").evaluateAll(nodes => nodes.filter(node => !(node as HTMLElement).inert).length)).toBe(0);
+    const cdp = await page.context().newCDPSession(page);
+    const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+    const buttons = nodes.filter(item => !item.ignored && item.role?.value === "button").map(item => item.name?.value as string);
+    expect(buttons).toEqual(["Close without changes", "Preview saved in this script range, 00:26–00:30", "Keep this range",
+      "Preview changed in research range, 02:14–02:22", "Use this range"]);
+    for (const name of ["Saved in this script", "Changed in Research"]) expect(await box.getByRole("group", { name, exact: true }).count()).toBe(1);
+
+    // A preview that can't load is said aloud, and its button keeps the keyboard while it tries again.
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let tries = 0;
+    await page.route("**/preview", async route => {
+      if (++tries > 1) await held;
+      await route.fulfill({ status: 422, json: { error: "research_media_unavailable" } });
+    });
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    const said = box.getByRole("status");
+    await said.getByText("Preview unavailable: Saved in this script · 00:26–00:30").waitFor();
+    const toggle = page.locator("[data-z36-toggle]");
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    await said.getByText("Loading: Saved in this script").waitFor();
+    expect(await toggle.evaluate(element => [element === document.activeElement, element.getAttribute("aria-disabled")])).toEqual([true, "true"]);
+    await page.keyboard.press("Enter");
+    release();
+    await said.getByText("Preview unavailable").waitFor();
+    expect(tries).toBe(2);
+    await page.unroute("**/preview");
+
+    // Playing says one thing once, not again on every frame.
+    await page.keyboard.press("Enter");
+    await said.getByText("Playing: Saved in this script").waitFor();
+    expect(await said.evaluate(async element => {
+      let changes = 0;
+      const observer = new MutationObserver(records => { changes += records.length; });
+      observer.observe(element, { childList: true, characterData: true, subtree: true });
+      await new Promise(resolve => setTimeout(resolve, 500));
+      observer.disconnect();
+      return changes;
+    })).toBe(0);
+
+    // A click on plain text, then Tab or Escape, still belongs to the dialog.
+    await page.locator("#z36-clip").click();
+    await page.keyboard.press("Tab");
+    expect(await focused(page)).toBe("");
+    expect(await page.evaluate(() => document.activeElement?.hasAttribute("data-z36-close"))).toBe(true);
+    await page.locator("[data-z36-overlay]").click({ position: { x: 5, y: 5 } });
+    await page.keyboard.press("Escape");
+    expect([await page.locator(dialog).count(), await focused(page)]).toEqual([0, "flag"]);
+    expect(await ring()).toEqual([true, "solid", "2px"]);
+    expect(await page.locator("#next-frame > *").evaluateAll(nodes => nodes.filter(node => (node as HTMLElement).inert).length)).toBe(0);
+  });
 });
 
 it("flags a range changed while the script is open, when the writer returns to the page", async () => {

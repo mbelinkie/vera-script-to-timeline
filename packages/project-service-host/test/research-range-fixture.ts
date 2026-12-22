@@ -113,7 +113,9 @@ export async function researchRangeFixture(options: { rows?: string[] } = {}) {
     change(next: ResearchLoggedCandidateInputV2 = changedRange) { current = next; },
     allow(value: boolean) { allowed = value; },
     media: (mode: "ok" | "missing" | "sound-first") => writeFile(join(mediaRoot, "mode"), mode),
-    makeViewer: () => host.auth.changeMembership(host.projectId, owner, host.actors.editor!.principalId, "viewer"),
+    /** Changes the enrolled browser's own saved role, so every check sees the real membership. */
+    setRole: (role: "editor" | "researcher" | "viewer") =>
+      host.auth.changeMembership(host.projectId, owner, host.actors.editor!.principalId, role),
     head: () => host.documents.getDocument(host.projectId, owner),
     /** A request exactly as the enrolled local browser sends it. */
     async browser(path: string, body?: unknown) {

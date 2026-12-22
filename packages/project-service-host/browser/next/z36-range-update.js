@@ -1,3 +1,4 @@
+import { canEditAuthoring } from "./authoring-role.js";
 import { footageOccurrences } from "./z31-footage-model.js";
 import { dismissOverlay } from "./z64-overlays.js";
 import { cardForUse, mediaFailed, mediaUnbuildable, messages, playedRange, playedText, rangeFailure, rangePair, rangeText,
@@ -36,7 +37,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   });
   // The script being drawn; a choice elsewhere can only follow a redraw.
   const script = () => mounted.saved.head.document;
-  const canChoose = () => ["editor", "producer"].includes(mounted?.saved.headerContext?.role) && !!mounted.edits?.writable;
+  const canChoose = () => canEditAuthoring(mounted?.saved.headerContext?.role) && !!mounted.edits?.writable;
   const announce = text => { live.textContent = ""; window.setTimeout(() => { live.textContent = text; }, 80); };
 
   const signature = () => footageOccurrences(script()).filter(card => card.clipId)
@@ -180,8 +181,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     }
     paint();
     dialog = createDialog(id, card, use, view);
-    frame.append(dialog.node);
-    dialog.title.focus({ preventScroll: true });
+    dialog.show();
   }
   function close(restore = true) {
     const old = dialog;
@@ -239,7 +239,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     const ranges = { saved: played, changed: view.changed };
     const choices = canChoose();
     const panels = {}, buttons = {};
-    let player = null, url = null, loading = null, tick = 0, busy = false, side = null;
+    let player = null, url = null, loading = null, tick = 0, busy = false, side = null, drawn = "";
     const title = el("h2", { id: "z36-title", tabindex: "-1" }, "Which range should this clip use?");
     const shut = el("button", { type: "button", "data-z36-close": "", "aria-label": "Close without changes" }, "✕");
     shut.addEventListener("click", () => close());
@@ -265,10 +265,10 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       body.append(panels[key]);
     }
     const node = el("div", { "data-z36-overlay": "" },
-      el("div", { "data-z36-dialog": "", role: "dialog", "aria-modal": "true", "aria-labelledby": "z36-title", "aria-describedby": "z36-clip" },
+      el("div", { "data-z36-dialog": "", tabindex: "-1", role: "dialog", "aria-modal": "true", "aria-labelledby": "z36-title", "aria-describedby": "z36-clip" },
         el("div", { "data-z36-head": "" }, el("div", {}, title, el("span", { id: "z36-clip" }, view.saved.title + " · Research")), shut), body));
 
-    const label = el("span", { "data-z36-label": "" }), time = el("span", { "data-z36-clock": "" });
+    const label = el("span", { "data-z36-label": "", role: "status" }), time = el("span", { "data-z36-clock": "" });
     const video = el("video", { playsinline: "", preload: "auto" });
     const toggle = el("button", { type: "button", "data-z36-toggle": "" });
     const bar = el("span");
@@ -283,13 +283,18 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       if (!side || !player) return;
       const status = state(), range = ranges[side], length = range.endMs - range.startMs;
       const at = status === "Finished" ? length : Math.min(length, Math.max(0, (video.currentTime || 0) * 1000));
-      label.textContent = status + ": " + names[side] + " · " + text[side];
       time.textContent = rangeText({ startMs: range.startMs + at, endMs: 0 }, text[side].includes(".")).split("–")[0] + " of " + text[side];
+      bar.style.width = (length ? at / length * 100 : 0) + "%";
+      // The rest is said once per change: this runs on every frame of a playing
+      // preview, and the label is what a screen reader hears.
+      if (drawn === side + status) return;
+      drawn = side + status;
+      label.textContent = status + ": " + names[side] + " · " + text[side];
       const active = status === "Playing" || status === "Loading";
       toggle.replaceChildren(el("span", { "aria-hidden": "true" }, status === "Playing" ? "❚❚" : "▶"),
         status === "Playing" ? "Pause" : status === "Finished" ? "Play again" : status === "Preview unavailable" ? "Try again" : "Play");
-      toggle.toggleAttribute("disabled", status === "Loading");
-      bar.style.width = (length ? at / length * 100 : 0) + "%";
+      // Not natively disabled: that would drop the keyboard focus this button may hold.
+      toggle.setAttribute("aria-disabled", String(status === "Loading"));
       for (const key of ["saved", "changed"]) {
         const on = key === side;
         panels[key].toggleAttribute("data-z36-on", on);
@@ -338,10 +343,22 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       if (blob) { url = objectUrl(blob); video.src = url; play(); }
       draw();
     }
-    node.addEventListener("keydown", event => {
-      // Script shortcuts (Undo, typing) belong to the page behind this dialog.
-      event.stopPropagation();
-      if (event.key === "Escape") { event.preventDefault(); close(); return; }
+    // As in Stash's placement dialog, the page behind takes no focus, pointer or
+    // screen reader, including anything a redraw adds while this is open.
+    const behind = new Map();
+    const hold = () => {
+      for (const child of frame.children) {
+        if (child === node || behind.has(child)) continue;
+        behind.set(child, child.inert);
+        child.inert = true;
+      }
+    };
+    const added = new window.MutationObserver(hold);
+    // On the window, so the keys still work after a click on plain text drops focus,
+    // and the page's own Undo (document capture) never sees them.
+    const keys = event => {
+      if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); close(); return; }
+      if ((event.metaKey || event.ctrlKey) && /^[zy]$/iu.test(event.key)) { event.preventDefault(); event.stopPropagation(); return; }
       if (event.key !== "Tab") return;
       const stops = [...node.querySelectorAll("button:not([disabled])")];
       const active = document.activeElement, edge = event.shiftKey ? stops[0] : stops.at(-1);
@@ -349,15 +366,23 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
         event.preventDefault();
         (event.shiftKey ? stops.at(-1) : stops[0]).focus();
       }
-    });
-    // The page takes Undo on the document's capture phase; the script must not
-    // change behind an open comparison.
-    const holdUndo = event => {
-      if ((event.metaKey || event.ctrlKey) && /^[zy]$/iu.test(event.key)) { event.preventDefault(); event.stopPropagation(); }
     };
-    window.addEventListener("keydown", holdUndo, true);
-    const dispose = () => { window.removeEventListener("keydown", holdUndo, true); stop(); };
-    return { id, node, title, dispose, get busy() { return busy; },
+    // Other script shortcuts belong to the page behind this dialog.
+    node.addEventListener("keydown", event => event.stopPropagation());
+    const show = () => {
+      frame.append(node);
+      hold();
+      added.observe(frame, { childList: true });
+      window.addEventListener("keydown", keys, true);
+      title.focus({ preventScroll: true });
+    };
+    const dispose = () => {
+      window.removeEventListener("keydown", keys, true);
+      added.disconnect();
+      for (const [child, was] of behind) child.inert = was;
+      stop();
+    };
+    return { id, node, show, dispose, get busy() { return busy; },
       setBusy(value) {
         busy = value;
         for (const button of node.querySelectorAll("[data-z36-choice]")) button.setAttribute("aria-disabled", String(value));

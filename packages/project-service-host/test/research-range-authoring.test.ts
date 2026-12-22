@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -106,17 +106,38 @@ describe("changed Research range routes", () => {
     }
     f.allow(true);
     expect(await f.head()).toEqual(before);
+  });
 
-    await f.makeViewer();
-    expect(await json(await f.browser(other))).toMatchObject({ kind: "update_available" });
-    expect((await f.browser(other + "/preview", previewBody("saved", view))).status).toBe(200);
-    const reads = f.reads;
-    await json(await f.browser(other, choice("update", before.revision)), 403);
-    await json(await f.browser(other, choice("keep", before.revision)), 403);
-    await json(await f.browser(other + "/prepare", { clipVersion: 4 }), 403);
-    // A Viewer's choice never even reaches Research.
-    expect(f.reads).toBe(reads);
-    expect(await f.head()).toEqual(before);
+  it("lets a Researcher and a Viewer compare and preview, and refuses every write, even a signed Undo", async () => {
+    const other = `${f.path}/${f.otherId}`;
+    f.change();
+    // The Editor's own Use, whose Undo is valid until the role changes.
+    const { revision } = await f.head();
+    const used = await json<{ revision: number; digest: string; undoProof: string }>(await f.browser(other, choice("update", revision)));
+    const undo = { expectedRevision: used.revision, expectedDigest: used.digest, originalRevision: revision,
+      undoProof: used.undoProof, clientMutationId: randomUUID() };
+    f.change({ ...changedRange, version: 5 });
+    await copyFile(join(f.mediaRoot, "v4.mp4"), join(f.mediaRoot, "v5.mp4"));
+    const next = (kind: "keep" | "update") => ({ ...choice(kind, used.revision, 5), expectedClipVersion: 4 });
+    const before = await f.head();
+    for (const role of ["researcher", "viewer"] as const) {
+      await f.setRole(role);
+      expect(await json(await f.browser(f.path))).toMatchObject({ available: true });
+      const view = await json<Compare>(await f.browser(other));
+      expect(view.kind).toBe("update_available");
+      expect((await f.browser(other + "/preview", { ...previewBody("changed", view), savedVersion: 4, changedVersion: 5 })).status).toBe(200);
+      const reads = f.reads;
+      for (const [path, body] of [[other, next("update")], [other, next("keep")],
+        [other + "/prepare", { clipVersion: 4 }], [`${f.path}/undo`, undo]] as const) {
+        expect(await json(await f.browser(path, body), 403), `${role} ${path}`).toEqual({ error: "action_not_allowed" });
+      }
+      // None of them even reaches Research.
+      expect(f.reads, role).toBe(reads);
+      expect(await f.head(), role).toEqual(before);
+    }
+    // The same Undo is accepted once the role allows it, so the refusals were about the role.
+    await f.setRole("editor");
+    await json(await f.browser(`${f.path}/undo`, undo));
   });
 });
 
@@ -132,6 +153,36 @@ it("reports an unread Research as unknown and keeps account sessions read-only",
     const refused = await h.request(`${path}/${randomUUID()}`, "editor", { method: "POST",
       headers: { "content-type": "application/json" }, body: "{}" });
     expect([refused.status, await refused.json()]).toEqual([403, { error: "write_session_required" }]);
+  } finally { await h.stop(); }
+});
+
+it("refuses a signed-in Researcher or Viewer every range write, directly and with an Editor's open lease", async () => {
+  let reads = 0;
+  const h = await accountFixture(false, undefined, { readCurrentClip: () => { reads++; return Promise.reject(new Error("synthetic")); } });
+  try {
+    await h.addResearcher();
+    const id = randomUUID(), path = `/projects/${h.projectId}/research-choices`;
+    const body = { choice: "update", researchProjectId: loggedRange.projectId, clipId: loggedRange.id, expectedRevision: 0,
+      expectedClipVersion: 3, expectedLatestVersion: 4, clientMutationId: randomUUID() };
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const direct = (who: string) => fetch(`${h.origin}/v1${path}/choice`, { method: "POST",
+      headers: { authorization: h.bearers[who]!, "content-type": "application/json" }, body: JSON.stringify({ ...body, occurrenceId: id }) });
+    for (const who of ["researcher", "viewer"]) {
+      expect((await direct(who)).status, who).toBe(403);
+      for (const suffix of [`/${id}`, `/${id}/prepare`, "/undo"]) {
+        for (const held of [undefined, lease]) {
+          const response = await h.request(`/authoring${path}${suffix}`, who, { method: "POST", body: JSON.stringify(body),
+            headers: { "content-type": "application/json", ...(held && { "x-vera-write-session": held }) } });
+          expect(response.status, `${who} ${suffix} ${held ? "with" : "without"} a lease`).toBe(403);
+        }
+      }
+    }
+    expect(reads).toBe(0);
+    // An Editor gets past the permission check, as far as asking Research.
+    expect((await direct("editor")).status).toBe(503);
+    expect(reads).toBe(1);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
   } finally { await h.stop(); }
 });
 
