@@ -819,6 +819,9 @@ def test_only_a_wholly_unbound_narrated_use_waits_for_its_first_binding() -> Non
         "sourceUsage": None,
     }
     clip = {"researchClip": snapshot, "visualOnlyTiming": {}}
+    # Rows without any Research clip are none of this check's business.
+    _check_narrated_research(_narrated({"kind": "on_camera"}))
+    _check_narrated_research(_narrated({"kind": "visual", "pictureKind": "image"}))
     _check_narrated_research(_narrated(unbound))
     _check_narrated_research(_narrated(unbound, attachedFootage={"clip": clip}))
 

@@ -164,12 +164,14 @@ def _awaits_first_binding(payload: Json) -> bool:
 
 def _attachment_mirrors(row: Json, payload: Json) -> bool:
     """Whether this slot is the compiled copy of the row's unbound attached clip."""
-    clip = (row.get("attachedFootage") or {}).get("clip") or {}
+    clip = (row.get("attachedFootage") or {}).get("clip")
+    if clip is None or clip.get("researchClip") is None:
+        return False
     slots = (row.get("primaryVisualSequence") or {}).get("slots", [])
     return (
         len(slots) == 1
         and slots[0].get("payload") is payload
-        and clip.get("researchClip") == payload.get("researchClip")
+        and clip["researchClip"] == payload.get("researchClip")
         and clip.get("frameBinding") is None
         and clip["visualOnlyTiming"].get("selectedSourceRange") is None
         and _awaits_first_binding(payload)
@@ -185,12 +187,14 @@ def _check_narrated_research(document: Json) -> None:
         payloads = [slot.get("payload", {}) for slot in sequence.get("slots", [])]
         for visual in (attached, *payloads):
             snapshot = visual.get("researchClip")
+            if not snapshot or visual.get("frameBinding"):
+                continue
             bindable = (
                 any(_attachment_mirrors(row, payload) for payload in payloads)
                 if visual is attached
                 else _awaits_first_binding(visual)
             )
-            if snapshot and not visual.get("frameBinding") and not bindable:
+            if not bindable:
                 raise ValueError(
                     f"RESEARCH_MEDIA_UNRESOLVED: {_label(snapshot)} on narration "
                     f"row {row['id']} needs a verified source binding"
@@ -559,8 +563,8 @@ def prepare_project(
         status = "reused"
         unbound = _awaits_first_binding(payload)
         if cut is None and unbound:
-            # The exact pinned revision or nothing: a narration use never gets a
-            # slate or an earlier cut in its place.
+            # Fetch the exact pinned revision or nothing: a narration use never
+            # gets a slate or an earlier range in its place.
             candidate = acquire(snapshot)
             if candidate is not None:
                 cut = copy_cut(candidate, snapshot, directory, require_revision=True)
