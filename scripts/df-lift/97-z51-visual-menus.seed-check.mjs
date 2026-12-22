@@ -5,6 +5,7 @@ import { selectText } from "./select-text.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { randomUUID } from "node:crypto";
 import { waitForAsync } from "./wait-async.mjs";
+import { assertNamedFocus } from "./z81-focus-order.mjs";
 
 // DF-51 (#1158): the visual menus on the seeded /next/ page, as an enrolled local Producer.
 const frame = "#next-frame";
@@ -464,6 +465,35 @@ export default {
     // r36's + Visual carries no aria-expanded, closed or open (the locked Z35 add zone's markup).
     assert.equal(await add.getAttribute("aria-expanded"), null);
 
+    // Native menu-button activation, wrap, unavailable no-op and same-trigger Escape.
+    // Keep the separate pointer checks below; keyboard focus reveals pseudo-copy.
+    const keyboardReceipt = () => next.evaluate(async () => {
+      const { document, undo, revision, save } = (await import("/next/app.js")).currentEdits();
+      return { document, undo, revision, save };
+    });
+    const beforeKeyboard = await keyboardReceipt();
+    assert.equal(beforeKeyboard.save, "saved");
+    // The trigger names only the three actions in the mounted On Camera menu.
+    const actionName = "Visual actions: Change type, Comment, Delete";
+    assert.equal(await trigger.getAttribute("aria-label"), actionName);
+    await trigger.scrollIntoViewIfNeeded();
+    await trigger.press("Enter");
+    const first = next.locator(menu + " [role=menuitem]").first();
+    const last = next.locator(menu + " [role=menuitem]").last();
+    assert.equal(await first.evaluate(el => document.activeElement === el), true);
+    assert.match(await first.innerText(), /Change type/u);
+    await next.keyboard.press("ArrowUp");
+    assert.equal(await last.evaluate(el => document.activeElement === el), true);
+    assert.equal(await last.getAttribute("data-z51-unwired"), "");
+    await next.keyboard.press("Space");
+    assert.equal(await next.locator(menu).count(), 1);
+    await next.keyboard.press("Home");
+    assert.equal(await first.evaluate(el => document.activeElement === el), true);
+    await next.keyboard.press("Escape");
+    await assertNamedFocus(next, { locator: trigger, role: "button", name: actionName }, "Z51 card menu Escape");
+    assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
+    console.log("DF-81 Z51: Enter, ArrowUp wrap, Space on unavailable Delete, Home, Escape to original card");
+
     // On Camera: the model neither changes nor deletes it, so r36's items are shown unwired.
     await trigger.click();
     assert.equal(await trigger.getAttribute("aria-expanded"), "true");
@@ -518,6 +548,29 @@ export default {
     await next.waitForFunction(selector => !document.querySelector(selector), menu);
     await next.evaluate(() => document.getElementById("next-page-scroller").scrollTo(0, 0));
     await toolbarFocusAndNote(next, row);
+    // Place a native caret, then select actual words with the keyboard.
+    // The caret is at the start of the first spoken word; no Tab in unselected prose.
+    const words = spoken(row);
+    await selectText(next, proseOf(next, row), words[0].startOffset, words[0].startOffset);
+    await next.keyboard.press("Shift+ArrowRight");
+    const visual = next.locator(toolbar + ' [data-cmt-selbtn="visual"]');
+    // The bad-selection status uses the same toolbar shell but has no button.
+    // Do not send D114's write-capable Tab unless a valid selection owns it.
+    await visual.waitFor();
+    assert.equal(await proseOf(next, row).evaluate(el => {
+      const selection = el.ownerDocument.getSelection();
+      return el === el.ownerDocument.activeElement && !!selection && !selection.isCollapsed &&
+        el.contains(selection.anchorNode) && el.contains(selection.focusNode);
+    }), true, "native Tab is safe only while narration has a real noncollapsed selection");
+    await next.keyboard.press("Tab");
+    await assertNamedFocus(next, { locator: visual, role: "button", name: "Add visual" }, "Z51 native keyboard selection");
+    await next.keyboard.press("Enter");
+    await next.locator(menu).waitFor();
+    assert.equal(await next.locator(menu + " [role=menuitem]").first().evaluate(el => document.activeElement === el), true);
+    await next.keyboard.press("Escape");
+    assert.equal(await proseOf(next, row).evaluate(el => document.activeElement === el), true);
+    assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
+    console.log("DF-81 Z51: native Shift+Arrow selection, Tab, Enter, Escape to same prose");
     // The native gesture selects actual model words, not fabricated UI state.
     await selectWords(next, row, 1, 2);
     assert.deepEqual(await toolbarKeys(next), ["visual", "comment", "stash"]);

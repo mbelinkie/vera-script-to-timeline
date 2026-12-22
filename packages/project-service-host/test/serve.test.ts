@@ -1279,7 +1279,7 @@ function fakeResearchCatalog() {
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
     selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
     transcriptOverride: undefined as unknown, extraClips: [] as unknown[], members: [] as unknown, membersStatus: 0, membersOffline: false, membersMalformedJson: false,
-    clipStatus: 0, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1 };
+    clipStatus: 0, lateClipStatus: 0, olderResearch: false, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1 };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -1301,7 +1301,7 @@ function fakeResearchCatalog() {
       if (state.membersMalformedJson) return Promise.resolve(new Response("not JSON"));
       return Promise.resolve(Response.json(state.members));
     }
-    if (state.clipStatus && (pathname === `${project}/clips` || pathname === `${project}/clips/${RESEARCH_CLIP}`)) {
+    if (state.clipStatus && (pathname === `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog` || pathname === `${project}/clips/${RESEARCH_CLIP}`)) {
       return Promise.resolve(new Response(null, { status: state.clipStatus }));
     }
     const quote = { kind: "quote", id: RESEARCH_QUOTE, projectId: state.quoteProject,
@@ -1418,11 +1418,26 @@ function fakeResearchCatalog() {
     const clip = { ...candidate, ...state.clipExtras, createdByName: RESEARCH_SECRET, hiddenBearer: RESEARCH_SECRET,
       video: { ...candidate.video, hiddenBearer: RESEARCH_SECRET },
       selection: { ...candidate.selection, hiddenBearer: RESEARCH_SECRET } };
-    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([
-      ...(state.extraClipsFirst ? state.extraClips : []),
-      ...(state.clipIncluded ? [clip] : []),
-      ...(!state.extraClipsFirst ? state.extraClips : []),
-    ]));
+    // Research before the compact catalog: no such route, and a list silently capped at 500.
+    if (state.olderResearch && pathname.endsWith("/clip-catalog")) {
+      return Promise.resolve(Response.json({ message: "Route not found" }, { status: 404 }));
+    }
+    if (state.olderResearch && pathname === `${project}/clips`) {
+      return Promise.resolve(Response.json([clip, ...state.extraClips].slice(0, 500)));
+    }
+    if (pathname === `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog`) {
+      const rows = [
+        ...(state.extraClipsFirst ? state.extraClips : []),
+        ...(state.clipIncluded ? [clip] : []),
+        ...(!state.extraClipsFirst ? state.extraClips : []),
+      ];
+      const cursor = searchParams.get("cursor");
+      const offset = cursor ? Number(cursor.slice("pageoffset".length)) : 0;
+      if (cursor && state.lateClipStatus) return Promise.resolve(new Response(null, { status: state.lateClipStatus }));
+      if (searchParams.get("limit") !== "50") return Promise.resolve(new Response(null, { status: 400 }));
+      return Promise.resolve(Response.json({ projectId: RESEARCH_PROJECT, clips: rows.slice(offset, offset + 50),
+        nextCursor: offset + 50 < rows.length ? "pageoffset" + (offset + 50) : null, syncCursor: "123" }));
+    }
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) return Promise.resolve(Response.json(clip));
     if (state.playerDetail && pathname === `${project}/clips/${state.playerDetail.id}`) {
       return Promise.resolve(Response.json(state.playerDetail));
@@ -1540,6 +1555,64 @@ describe("Library badge counts", () => {
     }
     expect(head).toEqual(before);
     expect(h.projects).not.toHaveBeenCalled();
+  });
+
+  it("returns exact badge and oldest identity after 500 supported clips, refusing late pages atomically", async () => {
+    const { h } = await setupCounts();
+    const oldest = { ...researchCandidate(), id: researchId(990001), version: 9,
+      englishText: "Unique oldest testimony" };
+    h.fake.state.extraClips = [
+      ...Array.from({ length: 500 }, (_, i) => ({ ...researchCandidate(), id: researchId(991000 + i) })),
+      playerResearchCandidate(), oldest,
+    ];
+    const list = await h.read(`${catalog}/clips`);
+    expect(list.status).toBe(200);
+    const { clips } = await list.json() as { clips: unknown[] };
+    expect(clips).toHaveLength(502);
+    expect(clips.at(-1)).toEqual(oldest);
+    expect(await (await h.read(path)).json()).toEqual({ quotes: 1, clips: 502 });
+    expect(h.fake.calls.filter(call => call.pathname.endsWith("/clip-catalog"))).toHaveLength(22);
+    h.fake.state.lateClipStatus = 403;
+    expect((await h.read(`${catalog}/clips`)).status).toBe(503);
+    expect(await (await h.read(path)).json()).toEqual({ error: "library_counts_unavailable" });
+  });
+
+  it("reports footage unavailable, never a capped list or count, while Research is older than the compact catalog", async () => {
+    const { h } = await setupCounts();
+    h.fake.state.extraClips = Array.from({ length: 501 }, (_, i) => ({ ...researchCandidate(), id: researchId(991000 + i) }));
+    h.fake.state.olderResearch = true;
+    const list = await h.read(`${catalog}/clips`);
+    expect(list.status).toBe(503);
+    expect(await list.json()).toEqual({ error: "research_unavailable" });
+    const count = await h.read(path);
+    expect(count.status).toBe(503);
+    expect(await count.json()).toEqual({ error: "library_counts_unavailable" });
+    expect(h.fake.calls.map(call => call.pathname)).not.toContain(`/api/projects/${RESEARCH_PROJECT}/clips`);
+    // Already placed footage reads one exact clip, which older Research still serves.
+    expect((await h.read(`${catalog}/clips/${RESEARCH_CLIP}`)).status).toBe(200);
+    // Once Research is updated, the next read is complete without restarting Authoring.
+    h.fake.state.olderResearch = false;
+    expect(await (await h.read(path)).json()).toEqual({ quotes: 1, clips: 502 });
+  });
+
+  it("rechecks Research and Timeline access after complete catalog pagination", async () => {
+    const { h } = await setupCounts();
+    const read = h.fake.catalog.clips.bind(h.fake.catalog);
+    h.fake.catalog.clips = async (...args) => {
+      const clips = await read(...args);
+      h.fake.state.visible = false;
+      return clips;
+    };
+    expect((await h.read(`${catalog}/clips`)).status).toBe(403);
+    h.fake.state.visible = true;
+    h.fake.catalog.clips = async (...args) => {
+      const clips = await read(...args);
+      h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+      return clips;
+    };
+    const denied = await h.read(`${catalog}/clips`);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "action_not_allowed" });
   });
 
   it("refuses malformed or foreign player-marked rows in both catalog and badge", async () => {
@@ -1793,7 +1866,7 @@ describe("same-origin, independently authorized Research catalog", () => {
       former, invalid, missing,
     ] });
     expect(h.fake.calls.map(call => call.pathname)).toEqual([
-      "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips`, memberPath,
+      "/api/projects", `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog`, memberPath, "/api/projects",
     ]);
     // Current membership is fetched afresh rather than cached from the list.
     h.fake.state.members = [member(creator, "Renamed logger")];
@@ -1902,10 +1975,10 @@ describe("same-origin, independently authorized Research catalog", () => {
     const one = await h.read(detail);
     expect(one.status).toBe(200);
     expect(await one.json()).toEqual({ clip: researchCandidate() });
-    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(3);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(4);
     expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT);
     expect(h.fake.calls.map((call) => call.pathname)).toEqual([
-      "/api/projects", "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips`, memberPath,
+      "/api/projects", "/api/projects", `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog`, memberPath, "/api/projects",
       "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`, memberPath,
     ]);
     expect(h.fake.calls.every((call) => call.method === "GET" && call.redirect === "manual" &&
@@ -1986,7 +2059,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     expect((await h.read(detail)).status).toBe(403);
     expect((await h.read(`research/${TIMELINE_PROJECT}/projects/${researchId(900082)}/clips`)).status)
       .toBe(403);
-    expect(h.fake.calls.filter((call) => call.pathname.endsWith("/clips"))).toHaveLength(1);
+    expect(h.fake.calls.filter((call) => call.pathname.endsWith("/clip-catalog"))).toHaveLength(1);
     expect(h.fake.calls.filter((call) => call.pathname.endsWith(`/${RESEARCH_CLIP}`))).toHaveLength(0);
     expect(h.fake.calls.filter((call) => call.pathname === memberPath)).toHaveLength(1);
   });

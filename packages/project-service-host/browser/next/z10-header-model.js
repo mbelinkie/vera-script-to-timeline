@@ -1,5 +1,6 @@
+import { isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
+
 // A saved snapshot, not a live synchronization or presence feed.
-const receiptRoles = new Set(["producer", "editor", "researcher", "viewer"]);
 const roles = {
   producer: ["Producer", "Your role: Producer"],
   editor: ["Editor", "Your role: Editor"],
@@ -19,8 +20,8 @@ export function accountSignOutHeaders(receipt) {
 
 export function headerModel(receipt) {
   const context = receipt.headerContext;
-  // Only the verified access receipt supplies a role.
-  const role = receiptRoles.has(context?.role) ? context.role : null;
+  // Never infer a role or grant membership from presentation data.
+  const role = isAuthoringRole(context?.role) ? context.role : null;
   return {
     title: receipt.project.title,
     role,
@@ -29,7 +30,7 @@ export function headerModel(receipt) {
     account: context?.mode === "local" ? "Local browser" : context?.mode === "account" ? "Account" : "Account unavailable",
     accountInitials: context?.mode === "local" ? "LB" : context?.mode === "account" ? "A" : "?",
     canSignOut: accountSignOutHeaders(receipt) !== null,
-    saveStatus: ["viewer", "researcher"].includes(role) || role === null ? "" : "Saved",
+    saveStatus: isAuthoringReadOnly(role) ? "" : "Saved",
     presence: null,
   };
 }

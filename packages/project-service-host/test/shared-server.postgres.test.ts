@@ -19,6 +19,7 @@ import type { QaConfig, SharedCatalogConfig } from "../src/qa-config.js";
 import { digestAuthoringRecords, relocateAuthoringArchive } from "../src/relocate-archive.js";
 import { startSharedCatalogServer, type QaRunningServer } from "../src/serve.js";
 import { SharedAdmissionGate } from "../src/shared-admission-fence.js";
+import { browserCommands, projectWrites } from "./project-writes.js";
 import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from "./disposable-postgres.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 import { migrateShared, ownAuthoringSchema, provisionCatalog, seedPerson } from "./shared-postgres-fixture.js";
@@ -36,7 +37,7 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
   const ids = {} as Record<Person, string>;
   const sessions = new Map<string, { sessionId: string; authorization: string; csrfToken: string }>();
   const bearers = new Map<string, string>();
-  const projectId = randomUUID(), otherId = randomUUID();
+  const projectId = randomUUID(), otherId = randomUUID(), rolesId = randomUUID();
   let generation = 100;
 
   const member = async (project: string, who: Person, role: string) => {
@@ -53,18 +54,18 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const response = await call(who, `/projects/${project}/write-session`, "POST", {});
     return { status: response.status, id: (await response.json() as { writeSessionId?: string }).writeSessionId ?? "" };
   };
-  const live = async (who: Person) => {
-    const access = await (await call(who, `/projects/${projectId}/access`)).json() as Record<string, unknown>;
-    const issued = await call(who, `/projects/${projectId}/collaboration-ticket`, "POST", {
+  const live = async (who: Person, project = projectId) => {
+    const access = await (await call(who, `/projects/${project}/access`)).json() as Record<string, unknown>;
+    const issued = await call(who, `/projects/${project}/collaboration-ticket`, "POST", {
       actorId: access.actorId, membershipVersion: access.membershipVersion, admissionGeneration: access.admissionGeneration });
     expect(issued.status).toBe(200);
     const { ticket } = await issued.json() as { ticket: string };
-    const connect = () => new WebSocket(origin.replace("http", "ws") + `/authoring/projects/${projectId}/collaboration`,
+    const connect = () => new WebSocket(origin.replace("http", "ws") + `/authoring/projects/${project}/collaboration`,
       [BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX + ticket], { headers: { cookie: "s=" + who, origin } });
     return { ticket, connect };
   };
-  const join_ = async (who: Person) => {
-    const { connect } = await live(who);
+  const join_ = async (who: Person, project = projectId) => {
+    const { connect } = await live(who, project);
     const socket = connect();
     const client = new CollaborationClient();
     const frames: Message[] = [];
@@ -130,11 +131,12 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     }
     // A catalog person whose id happens to equal an old actor's.
     await admin.query("INSERT INTO public.users(id,handle) VALUES($1,'collision')", [legacyActor]);
-    for (const id of [projectId, otherId, legacyProject]) await admin.query("INSERT INTO public.projects VALUES($1,'Synthetic')", [id]);
+    for (const id of [projectId, otherId, rolesId, legacyProject]) await admin.query("INSERT INTO public.projects VALUES($1,'Synthetic')", [id]);
     await member(projectId, "owner", "owner");
     for (const who of ["administrator", "editor", "researcher", "viewer"] as const) await member(projectId, who, who);
     await member(projectId, "second", "editor");
     await member(otherId, "outsider", "owner");
+    for (const who of ["owner", "editor", "researcher", "viewer"] as const) await member(rolesId, who, who);
     await member(legacyProject, "editor", "editor");
     await admin.query("INSERT INTO public.project_members VALUES($1,$2,'editor',$3)", [projectId, legacyActor, generation++]);
 
@@ -144,7 +146,7 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     // F3's first open of a script, through the same restricted login.
     const db = await runtime.connect();
     try {
-      for (const [id, who] of [[projectId, "owner"], [otherId, "outsider"]] as const) {
+      for (const [id, who] of [[projectId, "owner"], [otherId, "outsider"], [rolesId, "owner"]] as const) {
         const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
         await shared.resolveActor({ issuer: "vera-catalog", subject: ids[who] });
         const checked = checkedDocument(extrasDocumentFor(id).document, id), create = randomUUID();
@@ -194,6 +196,61 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     // The catalog is the only writer: Authoring's own grant command refuses.
     expect((await call("owner", `/projects/${projectId}/members/${ids.viewer}`, "PATCH", { role: "editor" })).status).toBe(403);
     expect((await admin.query("SELECT 1 FROM stt_authoring.vera_project_members WHERE project_id=ANY($1)", [[projectId, otherId]])).rows).toEqual([]);
+  });
+
+  it("refuses every write from a catalog Researcher or Viewer and stores nothing", async () => {
+    const auth = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, auth);
+    const owner = { principalKind: "user" as const, principalId: ids.owner };
+    const { document } = await documents.getDocument(rolesId, owner);
+    const attempts = await projectWrites({ documents, projectId: rolesId, document, owner, outsiderId: ids.outsider });
+    const stored = async () => {
+      const { rows: tables } = await admin.query<{ name: string }>(
+        "SELECT tablename AS name FROM pg_tables WHERE schemaname='stt_authoring' ORDER BY 1");
+      const contents: Record<string, string[]> = {};
+      for (const { name } of tables) {
+        contents[name] = (await admin.query<{ row: string }>(`SELECT t::text AS row FROM stt_authoring.${name} t ORDER BY 1`)).rows.map(r => r.row);
+      }
+      contents.members = (await admin.query<{ row: string }>("SELECT t::text AS row FROM public.project_members t ORDER BY 1")).rows.map(r => r.row);
+      return contents;
+    };
+    // The first request of each person records their catalog actor.
+    for (const who of ["editor", "researcher", "viewer"] as const) expect((await call(who, `/projects/${rolesId}/access`)).status).toBe(200);
+    // A real, open Editor lease must be worthless to anybody else.
+    const held = await lease("editor", rolesId);
+    expect(held.status).toBe(200);
+    // Opening a script live for the first time starts its live copy, whoever opens it.
+    const editor = await join_("editor", rolesId);
+    const before = await stored();
+    for (const who of ["researcher", "viewer"] as const) {
+      for (const extra of [{}, { "x-vera-write-session": held.id }]) {
+        for (const { method, path, body } of attempts) {
+          expect((await call(who, `/projects/${rolesId}${path}`, method, body, extra)).status, `${who} ${method} ${path || "/"}`).toBe(403);
+        }
+        for (const path of browserCommands) {
+          expect((await call(who, path, "POST", { timelineProjectId: rolesId, document }, extra)).status, `${who} ${path}`).toBe(403);
+        }
+      }
+      const reader = await join_(who, rolesId);
+      expect(reader.client.canEdit).toBe(false);
+      type(reader.client, " Refused change.");
+      await vi.waitFor(() => { expect(reader.client.failure).toBe("action_not_allowed"); }, 5000);
+      reader.socket.close();
+      await reader.closed;
+    }
+    expect(await stored()).toEqual(before);
+    expect(JSON.stringify(editor.client.read())).not.toContain("Refused change.");
+    editor.socket.close();
+    await editor.closed;
+    // A Producer passes the same permission checks, except that nobody changes members here.
+    // The browser gateway offers Ideas to nobody; its two requests stop at the route.
+    const own = await lease("owner", rolesId);
+    for (const { method, path, body } of attempts) {
+      const { status } = await call("owner", `/projects/${rolesId}${path}`, method, body, { "x-vera-write-session": own.id });
+      if (path.startsWith("/members/")) expect(status).toBe(403);
+      else if (path.startsWith("/ideas")) expect(status).toBe(404);
+      else expect([400, 401, 403, 404, 503], `owner ${method} ${path}`).not.toContain(status);
+    }
   });
 
   it("stops a removed member's save and live updates at the removal commit, for good", async () => {

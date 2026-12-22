@@ -422,10 +422,8 @@ def test_logged_cut_legacy_clock_maps_zero_offset(tmp_path: Path) -> None:
 @pytest.mark.slow
 @pytest.mark.parametrize("audio_seconds", [3.12, 3.125], ids=["short", "boundary"])
 def test_logged_cut_audio_timestamp_tail(tmp_path: Path, audio_seconds: float) -> None:
-    from vera_timeline_agent.media_preparation import (
-        MediaTools,
-        inspect_logged_cut_audio,
-    )
+    from vera_timeline_agent.logged_clip_audio import inspect_logged_cut_audio
+    from vera_timeline_agent.media_preparation import MediaTools
 
     snapshot = _snapshot()
     cut = _generated_audio_cut(
