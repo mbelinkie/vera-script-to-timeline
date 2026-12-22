@@ -165,6 +165,9 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
   assert.ok(region && ["pending", "locked"].includes(region.status));
   await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
     const page = await session.context.newPage();
+    // An open page reads new comments every few seconds while it is visible (#1075). Hold that here,
+    // so any request counted below really comes from a control.
+    await page.addInitScript(() => { Object.defineProperty(globalThis.document, "hidden", { get: () => true }); });
     const traffic = recordNextRequests(page, session.origin);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));

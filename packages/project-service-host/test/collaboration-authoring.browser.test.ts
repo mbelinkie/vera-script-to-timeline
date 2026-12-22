@@ -889,6 +889,8 @@ it("refreshes /next/ presence and Producer-only settings authority on promotion 
     const gear = page.locator("[data-topline1] [data-gear]");
     const panel = page.locator("#highlight-appearance-dialog");
     const dim = panel.getByLabel("Dim (%)");
+    const background = panel.locator('[data-sub="bg"]');
+    const blur = background.getByRole("radio", { name: "Blurred copy of the image", exact: true });
     const change = (role: "producer" | "viewer") => h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
       method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role }),
     });
@@ -897,12 +899,16 @@ it("refreshes /next/ presence and Producer-only settings authority on promotion 
     await expect.poll(() => panel.textContent()).toContain("Read only");
     await expect.poll(() => dim.inputValue()).not.toBe("");
     expect(await dim.isDisabled()).toBe(true);
+    await expect.poll(() => background.getAttribute("data-phase")).toBe("ready");
+    expect(await blur.isDisabled()).toBe(true);
     expect((await change("producer")).status).toBe(200);
     await expect.poll(() => ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 }]);
     await expect.poll(() => roleChip.getAttribute("aria-label")).toBe("Your role: Producer");
     await expect.poll(() => serverSockets.size).toBe(1);
     await gear.click();
     await expect.poll(() => dim.isEnabled()).toBe(true);
+    await expect.poll(() => background.getAttribute("data-phase")).toBe("ready");
+    expect(await blur.isEnabled()).toBe(true);
     // Leave the producer panel open: demotion must retire its writable controller.
     expect((await change("viewer")).status).toBe(200);
     await expect.poll(() => ticketBodies).toEqual([
@@ -914,6 +920,8 @@ it("refreshes /next/ presence and Producer-only settings authority on promotion 
     await expect.poll(() => panel.textContent()).toContain("Read only");
     await expect.poll(() => dim.inputValue()).not.toBe("");
     expect(await dim.isDisabled()).toBe(true);
+    await expect.poll(() => background.getAttribute("data-phase")).toBe("ready");
+    expect(await blur.isDisabled()).toBe(true);
     expect(await panel.getByRole("button", { name: "Save", exact: true }).isDisabled()).toBe(true);
     expect(await page.evaluate("import('/next/app.js').then(app => app.currentProject().headerContext)")).toMatchObject({ role: "viewer", memberCount: null });
     expect(editor.opened()).toBe(3);
