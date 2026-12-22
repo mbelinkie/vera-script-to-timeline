@@ -170,17 +170,17 @@ async function startAppHost({ clipBreaker = false } = {}) {
  * callback hands the gate the origin, the project and the enrolled browser storage, then holds the
  * host open until stop().
  */
-export async function startSeededApp(seedRun, { viewer: wantViewer = false } = {}) {
+export async function startSeededApp(seedRun, { viewer: wantViewer = false, editor: wantEditor = false } = {}) {
   const run = seedRun ?? (await import("./df-lift/measure-seed.mjs")).withSeed;
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   let opened;
   const ready = new Promise((resolve, reject) => { opened = { resolve, reject }; });
-  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer, readSaved }) => {
+  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer, editor, readSaved }) => {
     const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
-    opened.resolve({ origin, projectId, account, viewer, saved, revision: saved.revision, selectFixture, storageState: await page.context().storageState() });
+    opened.resolve({ origin, projectId, account, viewer, editor, saved, revision: saved.revision, selectFixture, storageState: await page.context().storageState() });
     await held;
-  }, { viewer: wantViewer })).then(() => opened.reject(new Error("the seed finished without opening the project")),
+  }, { viewer: wantViewer, ...(wantEditor ? { editor: true } : {}) })).then(() => opened.reject(new Error("the seed finished without opening the project")),
     (error) => opened.reject(error));
   const app = await ready;
   return { ...app, stop: async () => { release(); await finished; } };
@@ -383,11 +383,12 @@ function cropFromScreen(screenPng, screenClip, clip) {
 /**
  * The page clock is paused (plan 5.2: a fixed clock). Run it forward so
  * timed toasts, measuring passes and transitions finish the same way every
- * time, then wait until the region paints the same twice running.
+ * time, then wait until the region paints the same twice running. A page that
+ * keeps reading from its host supplies its own `advance`.
  */
-export async function settle(page, selector, options) {
+export async function settle(page, selector, { advance = (ms) => page.clock.runFor(ms), ...options } = {}) {
   await page.evaluate(() => document.fonts.ready);
-  if (!frozenDesigns.has(page)) await page.clock.runFor(SETTLE_CLOCK_MS);
+  if (!frozenDesigns.has(page)) await advance(SETTLE_CLOCK_MS);
   let previous = await screenshotRegion(page, selector, options);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
@@ -463,10 +464,10 @@ async function ariaSnapshot(page, selector) {
 }
 
 /** One side (design or app) in the requested state: base capture, then each interaction route. */
-async function captureSide(page, region, side, viewport) {
+async function captureSide(page, region, side, viewport, advance) {
   const selector = side === "design" ? region.design.selector ?? null : region.app.selector ?? null;
   await pauseClock(page);
-  const options = { alignPageY: region.alignPageY === true };
+  const options = { alignPageY: region.alignPageY === true, ...(advance ? { advance } : {}) };
   const settled = await settle(page, selector, options);
   const base = {
     stable: settled.stable,
@@ -627,13 +628,19 @@ export async function selectNextCaptureApp(app, plan) {
 // Probe the real account before resolving a Viewer state. The actual capture
 // opens a fresh isolated context with that same storage and verifies again.
 export async function viewerCaptureSession(browser, app, region) {
-  const { needsViewer, withViewerSession } = await import("./df-lift/measure-seed.mjs");
+  const { needsEditor, needsViewer, withEditorSession, withViewerSession } = await import("./df-lift/measure-seed.mjs");
+  if (needsEditor(region) && app.editor) return withEditorSession(browser, app, ({ role }) => ({ role }));
   if (!needsViewer(region) || !app.viewer) return undefined;
   return withViewerSession(browser, app, ({ role }) => ({ role }));
 }
 
 export async function captureAccount(app, region, plan) {
-  const { needsViewer } = await import("./df-lift/measure-seed.mjs");
+  const { needsEditor, needsViewer } = await import("./df-lift/measure-seed.mjs");
+  if (needsEditor(region)) {
+    if (!app.editor?.storageState || !app.editor.actorId || app.editor.origin === app.origin)
+      throw new Error("Editor capture needs a separate seeded account");
+    return app.editor;
+  }
   if (needsViewer(region)) {
     if (!app.viewer?.storageState || !app.viewer.actorId || app.viewer.origin === app.origin)
       throw new Error("Viewer capture needs a separate seeded account");
@@ -1089,8 +1096,9 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       appStorage = await enrollAppStorage(browser, app);
     }
     if (verification.pass && hosts.next) {
-      const { needsViewer } = await import("./df-lift/measure-seed.mjs");
-      nextApp = await startSeededApp(undefined, { viewer: work.some(({ groups }) => groups.some(group => group.regions.some(needsViewer))) });
+      const { needsEditor, needsViewer } = await import("./df-lift/measure-seed.mjs");
+      const wants = needs => work.some(({ groups }) => groups.some(group => group.regions.some(needs)));
+      nextApp = await startSeededApp(undefined, { viewer: wants(needsViewer), editor: wants(needsEditor) });
       nextStorage = await enrollAppStorage(browser, nextApp);
       // Z23's audio over a visuals-only row needs the separate two-bed project.
       const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
@@ -1267,9 +1275,10 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         let appCapture;
         try {
           opened = await openApp(browser, regionStorage, regionApp, region, viewportName, plan);
-          const { needsViewer, assertReceipt } = await import("./df-lift/measure-seed.mjs");
-          if (needsViewer(region)) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
-          appCapture = await captureSide(opened.page, region, "app", viewportName);
+          const { needsEditor, needsViewer, assertReceipt } = await import("./df-lift/measure-seed.mjs");
+          const member = needsViewer(region) || needsEditor(region);
+          if (member) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
+          appCapture = await captureSide(opened.page, region, "app", viewportName, opened.clipBreaker?.advance);
           await opened.clipBreaker?.verify();
           if (opened.selected) {
             await assertReceipt(opened.page, opened.selected.projectId, opened.selected.saved);
@@ -1277,7 +1286,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
               "selected capture loads only same-origin GETs");
             await opened.selected.verifySaved();
           }
-          if (needsViewer(region)) {
+          if (member) {
             await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
             await plan.verify({ page: opened.page, viewport: viewportName });
           }

@@ -1,5 +1,41 @@
 {
   "recordVersion": "issue-174-installed-tool-qualification/v1",
+  "tools": {
+    "adapterSourceHash": "sha256:35f9b8407452e5b862845d4db12f09b490f887082c48259b6d27111bf74e2b02",
+    "versionsAndCapabilities": [
+      "ffmpeg version 8.1.2 Copyright (c) 2000-2026 the FFmpeg developers\nbuilt with Apple clang version 16.0.0 (clang-1600.0.26.6)\nconfiguration: --prefix=/usr/local/Cellar/ffmpeg/8.1.2_1 --enable-shared --enable-pthreads --enable-version3 --cc=clang --host-cflags= --host-ldflags= --enable-ffplay --enable-gpl --enable-libsvtav1 --enable-libopus --enable-libx264 --enable-libmp3lame --enable-libdav1d --enable-libvmaf --enable-libvpx --enable-libx265 --enable-openssl --enable-videotoolbox --enable-audiotoolbox\nlibavutil      60. 26.102 / 60. 26.102\nlibavcodec     62. 28.102 / 62. 28.102\nlibavformat    62. 12.102 / 62. 12.102\nlibavdevice    62.  3.102 / 62.  3.102\nlibavfilter    11. 14.102 / 11. 14.102\nlibswscale      9.  5.102 /  9.  5.102\nlibswresample   6.  3.102 /  6.  3.102\n\nExiting with exit code 0\n",
+      "ffprobe version 8.1.2 Copyright (c) 2007-2026 the FFmpeg developers\nbuilt with Apple clang version 16.0.0 (clang-1600.0.26.6)\nconfiguration: --prefix=/usr/local/Cellar/ffmpeg/8.1.2_1 --enable-shared --enable-pthreads --enable-version3 --cc=clang --host-cflags= --host-ldflags= --enable-ffplay --enable-gpl --enable-libsvtav1 --enable-libopus --enable-libx264 --enable-libmp3lame --enable-libdav1d --enable-libvmaf --enable-libvpx --enable-libx265 --enable-openssl --enable-videotoolbox --enable-audiotoolbox\nlibavutil      60. 26.102 / 60. 26.102\nlibavcodec     62. 28.102 / 62. 28.102\nlibavformat    62. 12.102 / 62. 12.102\nlibavdevice    62.  3.102 / 62.  3.102\nlibavfilter    11. 14.102 / 11. 14.102\nlibswscale      9.  5.102 /  9.  5.102\nlibswresample   6.  3.102 /  6.  3.102\n",
+      "Encoders:\n V..... = Video\n A..... = Audio\n S..... = Subtitle\n .F.... = Frame-level multithreading\n ..S... = Slice-level multithreading\n ...X.. = Codec is experimental\n ....B. = Supports draw_horiz_band\n .....D = Supports direct rendering method 1\n ------\n V....D a64multi             Multicolor charset for Commodore 64 (codec a64_multi)\n V....D a64multi5            Multicolor charset for Commodore 64, extended with 5th color (colram) (codec a64_multi5)\n V....D alias_pix            Alias/Wavefront PIX image\n V....D amv                  AMV Video\n V....D apng                 APNG (Animated Portable Network Graphics) image\n V....D asv1                 ASUS V1\n V....D asv2                 ASUS V2\n V..... libsvtav1            SVT-AV1(Scalable Video Technology for AV1) encoder (codec av1)\n V....D avrp                 Avid 1:1 10-bit RGB Packer\n V..X.D avui                 Avid Meridien Uncompressed\n VF...D bitpacked            Bitpacked\n V....D bmp                  BMP (Windows and OS/2 bitmap)\n VF...D cfhd                 GoPro CineForm HD\n V....D cinepak              Cinepak\n V....D cljr                 Cirrus Logic AccuPak\n V.S..D vc2                  SMPTE VC-2 (codec dirac)\n VFS..D dnxhd                VC3/DNxHD\n V....D dpx                  DPX (Digital Picture Exchange) image\n VFS..D dvvideo              DV (Digital Video)\n VFS..D dxv                  Resolume DXV\n VF...D exr                  OpenEXR image\n V.S..D ffv1                 FFmpeg video codec #1\n VF...D ffvhuff              Huffyuv FFmpeg variant\n V....D fits                 Flexible Image Transport System\n V....D flashsv              Flash Screen Video\n V....D flashsv2             Flash Screen Video Version 2\n V....D flv                  FLV / Sorenson Spark / Sorenson H.263 (Flash Video) (codec flv1)\n V....D gif                  GIF (Graphics Interchange Format)\n V....D h261                 H.261\n V....D h263                 H.263 / H.263-1996\n V.S..D h263p                H.263+ / H.263-1998 / H.263 version 2\n V....D libx264              libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)\n V....D libx264rgb           libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 RGB (codec h264)\n V....D h264_videotoolbox    VideoToolbox H.264 Encoder (codec h264)\n VF...D hdr                  HDR (Radiance RGBE format) image\n V....D libx265              libx265 H.265 / HEVC (codec hevc)\n V....D hevc_videotoolbox    VideoToolbox H.265 Encoder (codec hevc)\n VF...D huffyuv              Huffyuv / HuffYUV\n VF...D jpeg2000             JPEG 2000\n VF...D jpegls               JPEG-LS\n VF...D ljpeg                Lossless JPEG\n VFS..D magicyuv             MagicYUV video\n VFS..D mjpeg                MJPEG (Motion JPEG)\n V.S..D mpeg1video           MPEG-1 video\n V.S..D mpeg2video           MPEG-2 video\n V.S..D mpeg4                MPEG-4 part 2\n V....D msmpeg4v2            MPEG-4 part 2 Microsoft variant version 2\n V....D msmpeg4              MPEG-4 part 2 Microsoft variant version 3 (codec msmpeg4v3)\n V....D msrle                Microsoft RLE\n V..... msvideo1             Microsoft Video-1\n V....D pam                  PAM (Portable AnyMap) image\n V....D pbm                  PBM (Portable BitMap) image\n V....D pcx                  PC Paintbrush PCX image\n V....D pfm                  PFM (Portable FloatMap) image\n V....D pgm                  PGM (Portable GrayMap) image\n V....D pgmyuv               PGMYUV (Portable GrayMap YUV) image\n V....D phm                  PHM (Portable HalfFloatMap) image\n VF...D png                  PNG (Portable Network Graphics) image\n V....D ppm                  PPM (Portable PixelMap) image\n VF...D prores               Apple ProRes\n VF...D prores_aw            Apple ProRes (codec prores)\n VFS... prores_ks            Apple ProRes (iCodec Pro) (codec prores)\n V....D prores_videotoolbox  VideoToolbox ProRes Encoder (codec prores)\n VF...D qoi                  QOI (Quite OK Image format) image\n V....D qtrle                QuickTime Animation (RLE) video\n V....D r10k                 AJA Kona 10-bit RGB Codec\n V....D r210                 Uncompressed RGB 10-bit\n VF...D rawvideo             raw video\n V....D roqvideo             id RoQ video (codec roq)\n V....D rpza                 QuickTime video (RPZA)\n V....D rv10                 RealVideo 1.0\n V....D rv20                 RealVideo 2.0\n V....D sgi                  SGI image\n V....D smc                  QuickTime Graphics (SMC)\n V....D snow                 Snow\n V....D speedhq              NewTek SpeedHQ\n V....D sunrast              Sun Rasterfile image\n V....D svq1                 Sorenson Vector Quantizer 1 / Sorenson Video 1 / SVQ1\n V....D targa                Truevision Targa image\n VF...D tiff                 TIFF image\n VF...D utvideo              Ut Video\n VF...D v210                 Uncompressed 4:2:2 10-bit\n V....D v308                 Uncompressed packed 4:4:4\n V....D v408                 Uncompressed packed QT 4:4:4:4\n V....D v410                 Uncompressed 4:4:4 10-bit\n V.S..D vbn                  Vizrt Binary Image\n V..... vnull                null video\n V....D libvpx               libvpx VP8 (codec vp8)\n V....D libvpx-vp9           libvpx VP9 (codec vp9)\n VF...D wbmp                 WBMP (Wireless Application Protocol Bitmap) image\n V....D wmv1                 Windows Media Video 7\n V....D wmv2                 Windows Media Video 8\n V..... wrapped_avframe      AVFrame to AVPacket passthrough\n V....D xbm                  XBM (X BitMap) image\n V....D xface                X-face image\n V....D xwd                  XWD (X Window Dump) image\n V....D y41p                 Uncompressed YUV 4:1:1 12-bit\n V....D yuv4                 Uncompressed packed 4:2:0\n VF...D zlib                 LCL (LossLess Codec Library) ZLIB\n V....D zmbv                 Zip Motion Blocks Video\n A....D aac                  AAC (Advanced Audio Coding)\n A..... aac_at               aac (AudioToolbox) (codec aac)\n A....D ac3                  ATSC A/52A (AC-3)\n A....D ac3_fixed            ATSC A/52A (AC-3) (codec ac3)\n A....D adpcm_adx            SEGA CRI ADX ADPCM\n A....D adpcm_argo           ADPCM Argonaut Games\n A....D g722                 G.722 ADPCM (codec adpcm_g722)\n A....D g726                 G.726 ADPCM (codec adpcm_g726)\n A....D g726le               G.726 little endian ADPCM (\"right-justified\") (codec adpcm_g726le)\n A....D adpcm_ima_alp        ADPCM IMA High Voltage Software ALP\n A....D adpcm_ima_amv        ADPCM IMA AMV\n A....D adpcm_ima_apm        ADPCM IMA Ubisoft APM\n A....D adpcm_ima_qt         ADPCM IMA QuickTime\n A....D adpcm_ima_ssi        ADPCM IMA Simon & Schuster Interactive\n A....D adpcm_ima_wav        ADPCM IMA WAV\n A....D adpcm_ima_ws         ADPCM IMA Westwood\n A....D adpcm_ms             ADPCM Microsoft\n A....D adpcm_swf            ADPCM Shockwave Flash\n A....D adpcm_yamaha         ADPCM Yamaha\n A....D alac                 ALAC (Apple Lossless Audio Codec)\n A..... alac_at              alac (AudioToolbox) (codec alac)\n A..... anull                null audio\n A....D aptx                 aptX (Audio Processing Technology for Bluetooth)\n A....D aptx_hd              aptX HD (Audio Processing Technology for Bluetooth)\n A....D comfortnoise         RFC 3389 comfort noise generator\n A....D dfpwm                DFPWM1a audio\n A..X.D dca                  DCA (DTS Coherent Acoustics) (codec dts)\n A....D eac3                 ATSC A/52 E-AC-3\n A....D flac                 FLAC (Free Lossless Audio Codec)\n A....D g723_1               G.723.1\n A..... ilbc_at              ilbc (AudioToolbox) (codec ilbc)\n A..X.D mlp                  MLP (Meridian Lossless Packing)\n A....D mp2                  MP2 (MPEG audio layer 2)\n A....D mp2fixed             MP2 fixed point (MPEG audio layer 2) (codec mp2)\n A....D libmp3lame           libmp3lame MP3 (MPEG audio layer 3) (codec mp3)\n A....D nellymoser           Nellymoser Asao\n A..X.D opus                 Opus\n A....D libopus              libopus Opus (codec opus)\n A....D pcm_alaw             PCM A-law / G.711 A-law\n A..... pcm_alaw_at          pcm_alaw (AudioToolbox) (codec pcm_alaw)\n A....D pcm_bluray           PCM signed 16|20|24-bit big-endian for Blu-ray media\n A....D pcm_dvd              PCM signed 16|20|24-bit big-endian for DVD media\n A....D pcm_f32be            PCM 32-bit floating point big-endian\n A....D pcm_f32le            PCM 32-bit floating point little-endian\n A....D pcm_f64be            PCM 64-bit floating point big-endian\n A....D pcm_f64le            PCM 64-bit floating point little-endian\n A....D pcm_mulaw            PCM mu-law / G.711 mu-law\n A..... pcm_mulaw_at         pcm_mulaw (AudioToolbox) (codec pcm_mulaw)\n A....D pcm_s16be            PCM signed 16-bit big-endian\n A....D pcm_s16be_planar     PCM signed 16-bit big-endian planar\n A....D pcm_s16le            PCM signed 16-bit little-endian\n A....D pcm_s16le_planar     PCM signed 16-bit little-endian planar\n A....D pcm_s24be            PCM signed 24-bit big-endian\n A....D pcm_s24daud          PCM D-Cinema audio signed 24-bit\n A....D pcm_s24le            PCM signed 24-bit little-endian\n A....D pcm_s24le_planar     PCM signed 24-bit little-endian planar\n A....D pcm_s32be            PCM signed 32-bit big-endian\n A....D pcm_s32le            PCM signed 32-bit little-endian\n A....D pcm_s32le_planar     PCM signed 32-bit little-endian planar\n A....D pcm_s64be            PCM signed 64-bit big-endian\n A....D pcm_s64le            PCM signed 64-bit little-endian\n A....D pcm_s8               PCM signed 8-bit\n A....D pcm_s8_planar        PCM signed 8-bit planar\n A....D pcm_u16be            PCM unsigned 16-bit big-endian\n A....D pcm_u16le            PCM unsigned 16-bit little-endian\n A....D pcm_u24be            PCM unsigned 24-bit big-endian\n A....D pcm_u24le            PCM unsigned 24-bit little-endian\n A....D pcm_u32be            PCM unsigned 32-bit big-endian\n A....D pcm_u32le            PCM unsigned 32-bit little-endian\n A....D pcm_u8               PCM unsigned 8-bit\n A....D pcm_vidc             PCM Archimedes VIDC\n A....D real_144             RealAudio 1.0 (14.4K) (codec ra_144)\n A....D roq_dpcm             id RoQ DPCM\n A..X.D s302m                SMPTE 302M\n A....D sbc                  SBC (low-complexity subband codec)\n A..X.D truehd               TrueHD\n A....D tta                  TTA (True Audio)\n A..X.D vorbis               Vorbis\n A....D wavpack              WavPack\n A....D wmav1                Windows Media Audio 1\n A....D wmav2                Windows Media Audio 2\n S..... ssa                  ASS (Advanced SubStation Alpha) subtitle (codec ass)\n S..... ass                  ASS (Advanced SubStation Alpha) subtitle\n S..... dvbsub               DVB subtitles (codec dvb_subtitle)\n S..... dvdsub               DVD subtitles (codec dvd_subtitle)\n S..... mov_text             3GPP Timed Text subtitle\n S..... srt                  SubRip subtitle (codec subrip)\n S..... subrip               SubRip subtitle\n S..... text                 Raw text subtitle\n S..... ttml                 TTML subtitle\n S..... webvtt               WebVTT subtitle\n S..... xsub                 DivX subtitles (XSUB)\n",
+      "Filters:\n  T.. = Timeline support\n  .S. = Slice threading\n  A = Audio input/output\n  V = Video input/output\n  N = Dynamic number and/or type of input/output\n  | = Source or sink filter\n  ------\n TS aap               AA->A      Apply Affine Projection algorithm to first audio stream.\n .. abench            A->A       Benchmark part of a filtergraph.\n .. acompressor       A->A       Audio compressor.\n .. acontrast         A->A       Simple audio dynamic range compression/expansion filter.\n .. acopy             A->A       Copy the input audio unchanged to the output.\n .. acue              A->A       Delay filtering to match a cue.\n .. acrossfade        N->A       Cross fade two input audio streams.\n .S acrossover        A->N       Split audio into per-bands streams.\n T. acrusher          A->A       Reduce audio bit resolution.\n TS adeclick          A->A       Remove impulsive noise from input audio.\n TS adeclip           A->A       Remove clipping from input audio.\n TS adecorrelate      A->A       Apply decorrelation to input audio.\n T. adelay            A->A       Delay one or more audio channels.\n TS adenorm           A->A       Remedy denormals by adding extremely low-level noise.\n T. aderivative       A->A       Compute derivative of input audio.\n TS adrc              A->A       Audio Spectral Dynamic Range Controller.\n TS adynamicequalizer A->A       Apply Dynamic Equalization of input audio.\n T. adynamicsmooth    A->A       Apply Dynamic Smoothing of input audio.\n .. aecho             A->A       Add echoing to the audio.\n TS aemphasis         A->A       Audio emphasis.\n T. aeval             A->A       Filter audio signal according to a specified expression.\n T. aexciter          A->A       Enhance high frequency part of audio.\n T. afade             A->A       Fade in/out input audio.\n TS afftdn            A->A       Denoise audio samples using FFT.\n TS afftfilt          A->A       Apply arbitrary expressions to samples in frequency domain.\n TS afir              N->A       Apply Finite Impulse Response filter with supplied coefficients in additional stream(s).\n .. aformat           A->A       Convert the input audio to one of the specified formats.\n TS afreqshift        A->A       Apply frequency shifting to input audio.\n TS afwtdn            A->A       Denoise audio stream using Wavelets.\n T. agate             A->A       Audio gate.\n .S aiir              A->N       Apply Infinite Impulse Response filter with supplied coefficients.\n T. aintegral         A->A       Compute integral of input audio.\n .. ainterleave       N->A       Temporally interleave audio inputs.\n T. alatency          A->A       Report audio filtering latency.\n T. alimiter          A->A       Audio lookahead limiter.\n TS allpass           A->A       Apply a two-pole all-pass filter.\n .. aloop             A->A       Loop audio samples.\n .. amerge            N->A       Merge two or more audio streams into a single multi-channel stream.\n T. ametadata         A->A       Manipulate audio frame metadata.\n .. amix              N->A       Audio mixing.\n .. amultiply         AA->A      Multiply two audio streams.\n TS anequalizer       A->N       Apply high-order audio parametric multi band equalizer.\n TS anlmdn            A->A       Reduce broadband noise from stream using Non-Local Means.\n TS anlmf             AA->A      Apply Normalized Least-Mean-Fourth algorithm to first audio stream.\n TS anlms             AA->A      Apply Normalized Least-Mean-Squares algorithm to first audio stream.\n .. anull             A->A       Pass the source unchanged to the output.\n T. apad              A->A       Pad audio with silence.\n T. aperms            A->A       Set permissions for the output audio frame.\n .. aphaser           A->A       Add a phasing effect to the audio.\n TS aphaseshift       A->A       Apply phase shifting to input audio.\n TS apsnr             AA->A      Measure Audio Peak Signal-to-Noise Ratio.\n TS apsyclip          A->A       Audio Psychoacoustic Clipper.\n .. apulsator         A->A       Audio pulsator.\n .. arealtime         A->A       Slow down filtering to match realtime.\n .. aresample         A->A       Resample audio data.\n .. areverse          A->A       Reverse an audio clip.\n TS arls              AA->A      Apply Recursive Least Squares algorithm to first audio stream.\n TS arnndn            A->A       Reduce noise from speech using Recurrent Neural Networks.\n TS asdr              AA->A      Measure Audio Signal-to-Distortion Ratio.\n .. asegment          A->N       Segment audio stream.\n .. aselect           A->N       Select audio frames to pass in output.\n .. asendcmd          A->A       Send commands to filters.\n T. asetnsamples      A->A       Set the number of samples for each output audio frames.\n .. asetpts           A->A       Set PTS for the output audio frame.\n .. asetrate          A->A       Change the sample rate without altering the data.\n .. asettb            A->A       Set timebase for the audio output link.\n .. ashowinfo         A->A       Show textual information for each audio frame.\n T. asidedata         A->A       Manipulate audio frame side data.\n TS asisdr            AA->A      Measure Audio Scale-Invariant Signal-to-Distortion Ratio.\n TS asoftclip         A->A       Audio Soft Clipper.\n .S aspectralstats    A->A       Show frequency domain statistics about audio frames.\n .. asplit            A->N       Pass on the audio input to N audio outputs.\n .S astats            A->A       Show time domain statistics about audio frames.\n .. astreamselect     N->N       Select audio streams\n TS asubboost         A->A       Boost subwoofer frequencies.\n TS asubcut           A->A       Cut subwoofer frequencies.\n TS asupercut         A->A       Cut super frequencies.\n TS asuperpass        A->A       Apply high order Butterworth band-pass filter.\n TS asuperstop        A->A       Apply high order Butterworth band-stop filter.\n .. atempo            A->A       Adjust audio tempo.\n TS atilt             A->A       Apply spectral tilt to audio.\n .. atrim             A->A       Pick one continuous section from the input, drop the rest.\n .. axcorrelate       AA->A      Cross-correlate two audio streams.\n TS bandpass          A->A       Apply a two-pole Butterworth band-pass filter.\n TS bandreject        A->A       Apply a two-pole Butterworth band-reject filter.\n TS bass              A->A       Boost or cut lower frequencies.\n TS biquad            A->A       Apply a biquad IIR filter with the given coefficients.\n .. channelmap        A->A       Remap audio channels.\n .. channelsplit      A->N       Split audio into per-channel streams.\n .. chorus            A->A       Add a chorus effect to the audio.\n .. compand           A->A       Compress or expand audio dynamic range.\n T. compensationdelay A->A       Audio Compensation Delay Line.\n T. crossfeed         A->A       Apply headphone crossfeed filter.\n TS crystalizer       A->A       Simple audio noise sharpening filter.\n T. dcshift           A->A       Apply a DC shift to the audio.\n T. deesser           A->A       Apply de-essing to the audio.\n T. dialoguenhance    A->A       Audio Dialogue Enhancement.\n .. drmeter           A->A       Measure audio dynamic range.\n TS dynaudnorm        A->A       Dynamic Audio Normalizer.\n .. earwax            A->A       Widen the stereo image.\n .. ebur128           A->N       EBU R128 scanner.\n TS equalizer         A->A       Apply two-pole peaking equalization (EQ) filter.\n T. extrastereo       A->A       Increase difference between stereo audio channels.\n .. firequalizer      A->A       Finite Impulse Response Equalizer.\n .. flanger           A->A       Apply a flanging effect to the audio.\n .. haas              A->A       Apply Haas Stereo Enhancer.\n .. hdcd              A->A       Apply High Definition Compatible Digital (HDCD) decoding.\n .S headphone         N->A       Apply headphone binaural spatialization with HRTFs in additional streams.\n TS highpass          A->A       Apply a high-pass filter with 3dB point frequency.\n TS highshelf         A->A       Apply a high shelf filter.\n .. join              N->A       Join multiple audio streams into multi-channel output.\n .. loudnorm          A->A       EBU R128 loudness normalization\n TS lowpass           A->A       Apply a low-pass filter with 3dB point frequency.\n TS lowshelf          A->A       Apply a low shelf filter.\n .. mcompand          A->A       Multiband Compress or expand audio dynamic range.\n .. pan               A->A       Remix channels with coefficients (panning).\n .. replaygain        A->A       ReplayGain scanner.\n .. sidechaincompress AA->A      Sidechain compressor.\n T. sidechaingate     AA->A      Audio sidechain gate.\n .. silencedetect     A->A       Detect silence.\n T. silenceremove     A->A       Remove silence.\n T. speechnorm        A->A       Speech Normalizer.\n T. stereotools       A->A       Apply various stereo tools.\n T. stereowiden       A->A       Apply stereo widening effect.\n .. superequalizer    A->A       Apply 18 band equalization filter.\n .S surround          A->A       Apply audio surround upmix filter.\n TS tiltshelf         A->A       Apply a tilt shelf filter.\n TS treble            A->A       Boost or cut upper frequencies.\n T. tremolo           A->A       Apply tremolo effect.\n T. vibrato           A->A       Apply vibrato effect.\n T. virtualbass       A->A       Audio Virtual Bass.\n T. volume            A->A       Change input volume.\n .. volumedetect      A->A       Detect audio volume.\n .. aevalsrc          |->A       Generate an audio signal generated by an expression.\n .. afdelaysrc        |->A       Generate a Fractional delay FIR coefficients.\n .. afireqsrc         |->A       Generate a FIR equalizer coefficients audio stream.\n .. afirsrc           |->A       Generate a FIR coefficients audio stream.\n .. anoisesrc         |->A       Generate a noise audio signal.\n .. anullsrc          |->A       Null audio source, return empty audio frames.\n .. hilbert           |->A       Generate a Hilbert transform FIR coefficients.\n .. sinc              |->A       Generate a sinc kaiser-windowed low-pass, high-pass, band-pass, or band-reject FIR coefficients.\n .. sine              |->A       Generate sine wave audio signal.\n .. anullsink         A->|       Do absolutely nothing with the input audio.\n .. addroi            V->V       Add region of interest to frame.\n .. alphaextract      V->V       Extract an alpha channel as a grayscale image component.\n T. alphamerge        VV->V      Copy the luma value of the second input into the alpha channel of the first input.\n TS amplify           V->V       Amplify changes between successive video frames.\n TS atadenoise        V->V       Apply an Adaptive Temporal Averaging Denoiser.\n T. avgblur           V->V       Apply Average Blur filter.\n TS backgroundkey     V->V       Turns a static background into transparency.\n T. bbox              V->V       Compute bounding box for each frame.\n .. bench             V->V       Benchmark part of a filtergraph.\n TS bilateral         V->V       Apply Bilateral filter.\n T. bitplanenoise     V->V       Measure bit plane noise.\n .S blackdetect       V->V       Detect video intervals that are (almost) black.\n .S blackframe        V->V       Detect frames that are (almost) black.\n TS blend             VV->V      Blend two video frames into each other.\n .. blockdetect       V->V       Blockdetect filter.\n .. blurdetect        V->V       Blurdetect filter.\n TS bm3d              N->V       Block-Matching 3D denoiser.\n T. boxblur           V->V       Blur the input.\n TS bwdif             V->V       Deinterlace the input image.\n TS cas               V->V       Contrast Adaptive Sharpen.\n .. ccrepack          V->V       Repack CEA-708 closed caption metadata\n TS chromahold        V->V       Turns a certain color range into gray.\n TS chromakey         V->V       Turns a certain color into transparency. Operates on YUV colors.\n TS chromanr          V->V       Reduce chrominance noise.\n TS chromashift       V->V       Shift chroma.\n .. ciescope          V->V       Video CIE scope.\n T. codecview         V->V       Visualize information about some codecs.\n TS colorbalance      V->V       Adjust the color balance.\n TS colorchannelmixer V->V       Adjust colors by mixing color channels.\n TS colorcontrast     V->V       Adjust color contrast between RGB components.\n TS colorcorrect      V->V       Adjust color white balance selectively for blacks and whites.\n .S colordetect       V->V       Detect video color properties.\n TS colorize          V->V       Overlay a solid color on the video stream.\n TS colorkey          V->V       Turns a certain color into transparency. Operates on RGB colors.\n TS colorhold         V->V       Turns a certain color range into gray. Operates on RGB colors.\n TS colorlevels       V->V       Adjust the color levels.\n TS colormap          VVV->V     Apply custom Color Maps to video stream.\n TS colormatrix       V->V       Convert color matrix.\n TS colorspace        V->V       Convert between colorspaces.\n TS colortemperature  V->V       Adjust color temperature of video.\n TS convolution       V->V       Apply convolution filter.\n TS convolve          VV->V      Convolve first video stream with second video stream.\n .. copy              V->V       Copy the input video unchanged to the output.\n .. coreimage         V->V       Video filtering using CoreImage API.\n TS corr              VV->V      Calculate the correlation between two video streams.\n .. cover_rect        V->V       Find and cover a user specified object.\n .. crop              V->V       Crop the input video.\n T. cropdetect        V->V       Auto-detect crop size.\n .. cue               V->V       Delay filtering to match a cue.\n TS curves            V->V       Adjust components curves.\n .S datascope         V->V       Video data analysis.\n T. dblur             V->V       Apply Directional Blur filter.\n TS dctdnoiz          V->V       Denoise frames using 2D DCT.\n TS deband            V->V       Debands video.\n T. deblock           V->V       Deblock video.\n .. decimate          N->V       Decimate frames (post field matching filter).\n TS deconvolve        VV->V      Deconvolve first video stream with second video stream.\n TS dedot             V->V       Reduce cross-luminance and cross-color.\n TS deflate           V->V       Apply deflate effect.\n .. deflicker         V->V       Remove temporal frame luminance variations.\n .. dejudder          V->V       Remove judder produced by pullup.\n T. delogo            V->V       Remove logo from input video.\n .. deshake           V->V       Stabilize shaky video.\n TS despill           V->V       Despill video.\n .. detelecine        V->V       Apply an inverse telecine pattern.\n TS dilation          V->V       Apply dilation effect.\n TS displace          VVV->V     Displace pixels.\n .S doubleweave       V->V       Weave input video fields into double number of frames.\n T. drawbox           V->V       Draw a colored box on the input video.\n .. drawgraph         V->V       Draw a graph using input video metadata.\n T. drawgrid          V->V       Draw a colored grid on the input video.\n T. edgedetect        V->V       Detect and draw edge.\n .. elbg              V->V       Apply posterize effect, using the ELBG algorithm.\n T. entropy           V->V       Measure video frames entropy.\n .S epx               V->V       Scale the input using EPX algorithm.\n T. eq                V->V       Adjust brightness, contrast, gamma, and saturation.\n TS erosion           V->V       Apply erosion effect.\n TS estdif            V->V       Apply Edge Slope Tracing deinterlace.\n TS exposure          V->V       Adjust exposure of the video stream.\n .. extractplanes     V->N       Extract planes as grayscale frames.\n TS fade              V->V       Fade in/out input video.\n T. feedback          VV->VV     Apply feedback video filter.\n TS fftdnoiz          V->V       Denoise frames using 3D FFT.\n TS fftfilt           V->V       Apply arbitrary expressions to pixels in frequency domain.\n .. field             V->V       Extract a field from the input video.\n .. fieldhint         V->V       Field matching using hints.\n .. fieldmatch        N->V       Field matching for inverse telecine.\n T. fieldorder        V->V       Set the field order.\n T. fillborders       V->V       Fill borders of the input video.\n .. find_rect         V->V       Find a user specified object.\n T. floodfill         V->V       Fill area with same color with another color.\n .. format            V->V       Convert the input video to one of the specified pixel formats.\n .. fps               V->V       Force constant framerate.\n .. framepack         VV->V      Generate a frame packed stereoscopic video.\n .S framerate         V->V       Upsamples or downsamples progressive source between specified frame rates.\n T. framestep         V->V       Select one frame every N frames.\n .. freezedetect      V->V       Detects frozen video input.\n .. freezeframes      VV->V      Freeze video frames.\n T. fspp              V->V       Apply Fast Simple Post-processing filter.\n .. fsync             V->V       Synchronize video frames from external source.\n TS gblur             V->V       Apply Gaussian Blur filter.\n TS geq               V->V       Apply generic equation to each pixel.\n T. gradfun           V->V       Debands video quickly using gradients.\n .. graphmonitor      V->V       Show various filtergraph stats.\n TS grayworld         V->V       Adjust white balance using LAB gray world algorithm\n TS greyedge          V->V       Estimates scene illumination by grey edge assumption.\n TS guided            N->V       Apply Guided filter.\n TS haldclut          VV->V      Adjust colors using a Hald CLUT.\n TS hflip             V->V       Horizontally flip the input video.\n T. histeq            V->V       Apply global color histogram equalization.\n .. histogram         V->V       Compute and draw a histogram.\n TS hqdn3d            V->V       Apply a High Quality 3D Denoiser.\n .S hqx               V->V       Scale the input by 2, 3 or 4 using the hq*x magnification algorithm.\n .S hstack            N->V       Stack video inputs horizontally.\n TS hsvhold           V->V       Turns a certain HSV range into gray.\n TS hsvkey            V->V       Turns a certain HSV range into transparency. Operates on YUV colors.\n T. hue               V->V       Adjust the hue and saturation of the input video.\n TS huesaturation     V->V       Apply hue-saturation-intensity adjustments.\n .. hwdownload        V->V       Download a hardware frame to a normal frame\n .. hwmap             V->V       Map hardware frames\n .. hwupload          V->V       Upload a normal frame to a hardware frame\n T. hysteresis        VV->V      Grow first stream into second stream by connecting components.\n TS identity          VV->V      Calculate the Identity between two video streams.\n .. idet              V->V       Interlace detect Filter.\n T. il                V->V       Deinterleave or interleave fields.\n TS inflate           V->V       Apply inflate effect.\n .. interlace         V->V       Convert progressive video into interlaced.\n .. interleave        N->V       Temporally interleave video inputs.\n .. kerndeint         V->V       Apply kernel deinterlacing to the input.\n TS kirsch            V->V       Apply kirsch operator.\n TS lagfun            V->V       Slowly update darker pixels.\n T. latency           V->V       Report video filtering latency.\n TS lenscorrection    V->V       Rectify the image by correcting for lens distortion.\n .. libvmaf           VV->V      Calculate the VMAF between two video streams.\n TS limitdiff         N->V       Apply filtering with limiting difference.\n TS limiter           V->V       Limit pixels components to the specified range.\n .. loop              V->V       Loop video frames.\n TS lumakey           V->V       Turns a certain luma into transparency.\n TS lut               V->V       Compute and apply a lookup table to the RGB/YUV input video.\n TS lut1d             V->V       Adjust colors using a 1D LUT.\n TS lut2              VV->V      Compute and apply a lookup table from two video inputs.\n TS lut3d             V->V       Adjust colors using a 3D LUT.\n TS lutrgb            V->V       Compute and apply a lookup table to the RGB input video.\n TS lutyuv            V->V       Compute and apply a lookup table to the YUV input video.\n TS maskedclamp       VVV->V     Clamp first stream with second stream and third stream.\n TS maskedmax         VVV->V     Apply filtering with maximum difference of two streams.\n TS maskedmerge       VVV->V     Merge first stream with second stream using third stream as mask.\n TS maskedmin         VVV->V     Apply filtering with minimum difference of two streams.\n TS maskedthreshold   VV->V      Pick pixels comparing absolute difference of two streams with threshold.\n TS maskfun           V->V       Create Mask.\n .. mcdeint           V->V       Apply motion compensating deinterlacing.\n TS median            V->V       Apply Median filter.\n .. mergeplanes       N->V       Merge planes.\n .. mestimate         V->V       Generate motion vectors.\n T. metadata          V->V       Manipulate video frame metadata.\n T. midequalizer      VV->V      Apply Midway Equalization.\n .. minterpolate      V->V       Frame rate conversion using Motion Interpolation.\n TS mix               N->V       Mix video inputs.\n TS monochrome        V->V       Convert video to gray using custom color filter.\n TS morpho            VV->V      Apply Morphological filter.\n .. mpdecimate        V->V       Remove near-duplicate frames.\n TS msad              VV->V      Calculate the MSAD between two video streams.\n TS multiply          VV->V      Multiply first video stream with second video stream.\n TS negate            V->V       Negate input video.\n TS nlmeans           V->V       Non-local means denoiser.\n TS nnedi             V->V       Apply neural network edge directed interpolation intra-only deinterlacer.\n .. noformat          V->V       Force libavfilter not to use any of the specified pixel formats for the input to the next filter.\n TS noise             V->V       Add noise.\n T. normalize         V->V       Normalize RGB video.\n .. null              V->V       Pass the source unchanged to the output.\n T. oscilloscope      V->V       2D Video Oscilloscope.\n TS overlay           VV->V      Overlay a video source on top of the input.\n T. owdenoise         V->V       Denoise using wavelets.\n .. pad               V->V       Pad the input video.\n .. palettegen        V->V       Find the optimal palette for a given stream.\n .. paletteuse        VV->V      Use a palette to downsample an input video stream.\n T. perms             V->V       Set permissions for the output video frame.\n TS perspective       V->V       Correct the perspective of video.\n T. phase             V->V       Phase shift fields.\n .. photosensitivity  V->V       Filter out photosensitive epilepsy seizure-inducing flashes.\n .. pixdesctest       V->V       Test pixel format definitions.\n TS pixelize          V->V       Pixelize video.\n T. pixscope          V->V       Pixel data analysis.\n T. pp7               V->V       Apply Postprocessing 7 filter.\n TS premultiply       N->V       PreMultiply first stream with first plane of second stream.\n .S premultiply_dynamic V->V       Premultiply or unpremultiply an image in-place, as needed.\n TS prewitt           V->V       Apply prewitt operator.\n TS pseudocolor       V->V       Make pseudocolored video frames.\n TS psnr              VV->V      Calculate the PSNR between two video streams.\n .. pullup            V->V       Pullup from field sequence to frames.\n T. qp                V->V       Change video quantization parameters.\n .. random            V->V       Return random frames.\n TS readeia608        V->V       Read EIA-608 Closed Caption codes from input video and write them to frame metadata.\n .. readvitc          V->V       Read vertical interval timecode and write it to frame metadata.\n .. realtime          V->V       Slow down filtering to match realtime.\n .S remap             VVV->V     Remap pixels.\n TS removegrain       V->V       Remove grain.\n T. removelogo        V->V       Remove a TV logo based on a mask image.\n .. repeatfields      V->V       Hard repeat fields based on MPEG repeat field flag.\n .. reverse           V->V       Reverse a clip.\n TS rgbashift         V->V       Shift RGBA.\n TS roberts           V->V       Apply roberts cross operator.\n TS rotate            V->V       Rotate the input image.\n T. sab               V->V       Apply shape adaptive blur.\n .. scale             V->V       Scale the input video size and/or convert the image format.\n .. scale_vt          V->V       Scale Videotoolbox frames\n .. scale2ref         VV->VV     Scale the input video size and/or convert the image format to the given reference.\n .. scdet             V->V       Detect video scene change\n TS scharr            V->V       Apply scharr operator.\n TS scroll            V->V       Scroll input video.\n .. segment           V->N       Segment video stream.\n .. select            V->N       Select video frames to pass in output.\n TS selectivecolor    V->V       Apply CMYK adjustments to specific color ranges.\n .. sendcmd           V->V       Send commands to filters.\n .. separatefields    V->V       Split input video frames into fields.\n .. setdar            V->V       Set the frame display aspect ratio.\n .. setfield          V->V       Force field for the output video frame.\n .. setparams         V->V       Force field, or color property for the output video frame.\n .. setpts            V->V       Set PTS for the output video frame.\n .. setrange          V->V       Force color range for the output video frame.\n .. setsar            V->V       Set the pixel sample aspect ratio.\n .. settb             V->V       Set timebase for the video output link.\n TS shear             V->V       Shear transform the input image.\n .. showinfo          V->V       Show textual information for each video frame.\n .. showpalette       V->V       Display frame palette.\n T. shuffleframes     V->V       Shuffle video frames.\n TS shufflepixels     V->V       Shuffle video pixels.\n T. shuffleplanes     V->V       Shuffle video planes.\n T. sidedata          V->V       Manipulate video frame side data.\n .S signalstats       V->V       Generate statistics from video analysis.\n .. signature         N->V       Calculate the MPEG-7 video signature\n .. siti              V->V       Calculate spatial information (SI) and temporal information (TI).\n T. smartblur         V->V       Blur the input video without impacting the outlines.\n TS sobel             V->V       Apply sobel operator.\n .. split             V->N       Pass on the input to N video outputs.\n T. spp               V->V       Apply a simple post processing filter.\n TS ssim              VV->V      Calculate the SSIM between two video streams.\n .. ssim360           VV->V      Calculate the SSIM between two 360 video streams.\n .S stereo3d          V->V       Convert video stereoscopic 3D view.\n .. streamselect      N->N       Select video streams\n .S super2xsai        V->V       Scale the input by 2x using the Super2xSaI pixel art algorithm.\n T. swaprect          V->V       Swap 2 rectangular objects in video.\n T. swapuv            V->V       Swap U and V components.\n TS tblend            V->V       Blend successive frames.\n .. telecine          V->V       Apply a telecine pattern.\n .. thistogram        V->V       Compute and draw a temporal histogram.\n TS threshold         VVVV->V    Threshold first video stream using other video streams.\n TS thumbnail         V->V       Select the most representative frame in a given sequence of consecutive frames.\n .. tile              V->V       Tile several successive frames together.\n .. tiltandshift      V->V       Generate a tilt-and-shift'd video.\n .. tinterlace        V->V       Perform temporal field interlacing.\n TS tlut2             V->V       Compute and apply a lookup table from two successive frames.\n TS tmedian           V->V       Pick median pixels from successive frames.\n T. tmidequalizer     V->V       Apply Temporal Midway Equalization.\n TS tmix              V->V       Mix successive video frames.\n .S tonemap           V->V       Conversion to/from different dynamic ranges.\n .. tpad              V->V       Temporarily pad video frames.\n .S transpose         V->V       Transpose input video.\n .. transpose_vt      V->V       Transpose Videotoolbox frames\n .. trim              V->V       Pick one continuous section from the input, drop the rest.\n TS unpremultiply     N->V       UnPreMultiply first stream with first plane of second stream.\n TS unsharp           V->V       Sharpen or blur the input video.\n .. untile            V->V       Untile a frame into a sequence of frames.\n TS uspp              V->V       Apply Ultra Simple / Slow Post-processing filter.\n .S v360              V->V       Convert 360 projection of video.\n T. vaguedenoiser     V->V       Apply a Wavelet based Denoiser.\n TS varblur           VV->V      Apply Variable Blur filter.\n .. vectorscope       V->V       Video vectorscope.\n T. vflip             V->V       Flip the input video vertically.\n .. vfrdet            V->V       Variable frame rate detect filter.\n TS vibrance          V->V       Boost or alter saturation.\n TS vif               VV->V      Calculate the VIF between two video streams.\n T. vignette          V->V       Make or reverse a vignette effect.\n .. vmafmotion        V->V       Calculate the VMAF Motion score.\n .S vstack            N->V       Stack video inputs vertically.\n TS w3fdif            V->V       Apply Martin Weston three field deinterlace.\n .S waveform          V->V       Video waveform monitor.\n .S weave             V->V       Weave input video fields into frames.\n .S xbr               V->V       Scale the input using xBR algorithm.\n TS xcorrelate        VV->V      Cross-correlate first video stream with second video stream.\n .S xfade             VV->V      Cross fade one video with another video.\n TS xmedian           N->V       Pick median pixels from several video inputs.\n T. xpsnr             VV->V      Calculate the extended perceptually weighted peak signal-to-noise ratio (XPSNR) between two video streams.\n .S xstack            N->V       Stack video inputs into custom layout.\n TS yadif             V->V       Deinterlace the input image.\n T. yadif_videotoolbox V->V       YADIF for VideoToolbox frames using Metal compute\n TS yaepblur          V->V       Yet another edge preserving blur filter.\n .. zoompan           V->V       Apply Zoom & Pan effect.\n .. allrgb            |->V       Generate all RGB colors.\n .. allyuv            |->V       Generate all yuv colors.\n .. cellauto          |->V       Create pattern generated by an elementary cellular automaton.\n .. color             |->V       Provide an uniformly colored input.\n .. colorchart        |->V       Generate color checker chart.\n .. colorspectrum     |->V       Generate colors spectrum.\n .. coreimagesrc      |->V       Video source using image generators of CoreImage API.\n .S gradients         |->V       Draw a gradients.\n .. haldclutsrc       |->V       Provide an identity Hald CLUT.\n .. life              |->V       Create life.\n .. mandelbrot        |->V       Render a Mandelbrot fractal.\n .. mptestsrc         |->V       Generate various test pattern.\n .. nullsrc           |->V       Null video source, return unprocessed video frames.\n .. pal75bars         |->V       Generate PAL 75% color bars.\n .. pal100bars        |->V       Generate PAL 100% color bars.\n .. perlin            |->V       Generate Perlin noise\n .. rgbtestsrc        |->V       Generate RGB test pattern.\n .S sierpinski        |->V       Render a Sierpinski fractal.\n .. smptebars         |->V       Generate SMPTE color bars.\n .. smptehdbars       |->V       Generate SMPTE HD color bars.\n .. testsrc           |->V       Generate test pattern.\n .. testsrc2          |->V       Generate another test pattern.\n .. yuvtestsrc        |->V       Generate YUV test pattern.\n .S zoneplate         |->V       Generate zone-plate.\n .. nullsink          V->|       Do absolutely nothing with the input video.\n .. a3dscope          A->V       Convert input audio to 3d scope video output.\n .. abitscope         A->V       Convert input audio to audio bit scope video output.\n .. adrawgraph        A->V       Draw a graph using input audio metadata.\n .. agraphmonitor     A->V       Show various filtergraph stats.\n .. ahistogram        A->V       Convert input audio to histogram video output.\n .. aphasemeter       A->N       Convert input audio to phase meter video output.\n .S avectorscope      A->V       Convert input audio to vectorscope video output.\n .. concat            N->N       Concatenate audio and video streams.\n .. showcqt           A->V       Convert input audio to a CQT (Constant/Clamped Q Transform) spectrum video output.\n .S showcwt           A->V       Convert input audio to a CWT (Continuous Wavelet Transform) spectrum video output.\n .. showfreqs         A->V       Convert input audio to a frequencies video output.\n .S showspatial       A->V       Convert input audio to a spatial video output.\n .S showspectrum      A->V       Convert input audio to a spectrum video output.\n .S showspectrumpic   A->V       Convert input audio to a spectrum video output single picture.\n .. showvolume        A->V       Convert input audio volume to video output.\n .. showwaves         A->V       Convert input audio to a video output.\n .. showwavespic      A->V       Convert input audio to a video output single picture.\n .. spectrumsynth     VV->A      Convert input spectrum videos to audio output.\n .. avsynctest        |->AV      Generate an Audio Video Sync Test.\n .. amovie            |->N       Read audio from a movie source.\n .. movie             |->N       Read from a movie source.\n .. abuffer           |->A       Buffer audio frames, and make them accessible to the filterchain.\n .. buffer            |->V       Buffer video frames, and make them accessible to the filterchain.\n .. abuffersink       A->|       Buffer audio frames, and make them available to the end of the filter graph.\n .. buffersink        V->|       Buffer video frames, and make them available to the end of the filter graph.\n"
+    ],
+    "binaryHashes": [
+      "sha256:284023fbfa0480733ac83087f3afdb9ddb0bcdfe75191c20c8cefc034255e65c",
+      "sha256:e5c6567171b5af525de016d1a7907553bbdc86a81b7d25d91046c0aa25361eb2"
+    ],
+    "platform": "macOS-15.1-x86_64-i386-64bit",
+    "machine": "x86_64",
+    "processor": "i386",
+    "linkedLibraryHashes": {
+      "/usr/local/Cellar/x265/4.2/lib/libx265.216.dylib": "sha256:82f56bffe19805b2d03c202a29180eb2225861042ee423cc44c54de32c2cc66a",
+      "/usr/local/Cellar/x264/r3222/lib/libx264.165.dylib": "sha256:e76bcecd2c3d9df037e3a8ff43b9817d21f5c2ddb2f77746f638bba1461c6371",
+      "/usr/local/Cellar/svt-av1/4.2.0/lib/libSvtAv1Enc.4.2.0.dylib": "sha256:df508e8333887aa7635993d0c9093ddd9e7d49a6f446de836ca3355e0f5eac5a",
+      "/usr/local/Cellar/opus/1.6.1/lib/libopus.0.dylib": "sha256:37052f9d1727c7b175709c26d915f2fa7e38d7024df33387fd10e46c657aafc9",
+      "/usr/local/Cellar/lame/4.0/lib/libmp3lame.0.dylib": "sha256:5d4c47d92c867186b7e2688f5dd0b766f7bdcbecd834a5e2b66613f4013baec3",
+      "/usr/local/Cellar/mpg123/1.33.6/lib/libmpg123.0.dylib": "sha256:2e8cd20d25df7f14f55c7fa92fdb728c757d108402591a302e1d5d15714dafae",
+      "/usr/local/Cellar/dav1d/1.5.4/lib/libdav1d.7.dylib": "sha256:ffeab1cec4ab7bca6de249725458765f380ebbd06118da19c28ca69f5cfe34f0",
+      "/usr/local/Cellar/libvpx/1.16.0/lib/libvpx.12.dylib": "sha256:0da5eff01fc8e8546cc045932090acc1291cb6350d3bdd883a949c95286c25e4",
+      "/usr/local/Cellar/openssl@3/3.6.3/lib/libcrypto.3.dylib": "sha256:0263d35c5752fcf696ba5ff84ca6c3b270ff4f7c64b80aedd9dac761081b92d2",
+      "/usr/local/Cellar/openssl@3/3.6.3/lib/libssl.3.dylib": "sha256:ee08f38e118bfabe3b3fa7856b25e6bfb3b28f85c683d6ac49347dd90a38e25e",
+      "/usr/local/Cellar/libvmaf/3.2.0/lib/libvmaf.3.dylib": "sha256:f40615d4e32815825734a7918856e804ad7f1757c343481375939aca12680704",
+      "/usr/local/Cellar/ffmpeg/8.1.2_1/lib/libavutil.60.26.102.dylib": "sha256:cbfc6a09192dc290dffda92ab38fa3d2c5e230a0792ba892696352bee428021d",
+      "/usr/local/Cellar/ffmpeg/8.1.2_1/lib/libswscale.9.5.102.dylib": "sha256:71a1e28f37d6141fbf7a1142e958f7a0350494e546bd1e069f7a750343dde6cb",
+      "/usr/local/Cellar/ffmpeg/8.1.2_1/lib/libswresample.6.3.102.dylib": "sha256:dafc2368fd36f854d8ff8dcbd886f15e6a3e0cf518e92c9feb639aec7c32d726",
+      "/usr/local/Cellar/ffmpeg/8.1.2_1/lib/libavcodec.62.28.102.dylib": "sha256:e8d1e4068d07beed8d10d0aa4e3b2d764baf91e254aa8f7d4e61e6dd31d168bc",
+      "/usr/local/Cellar/ffmpeg/8.1.2_1/lib/libavformat.62.12.102.dylib": "sha256:329ba8d478caa22a4f2665743950abc209ebcba366d32c0beae878faf96e95fd",
+      "/usr/local/Cellar/ffmpeg/8.1.2_1/lib/libavfilter.11.14.102.dylib": "sha256:ac9909647082d00a105c6582fa26f5df9f41e9e1d6d29fde63ea10f7b8b895cf",
+      "/usr/local/Cellar/ffmpeg/8.1.2_1/lib/libavdevice.62.3.102.dylib": "sha256:b71aa66a7398ac5f33663f5fbbed65a1c82bf64bdc1ca09a14fcb5c037954341"
+    }
+  },
   "cases": [
     {
       "case": "23976-reuse",
@@ -23,7 +59,7 @@
             "-framerate",
             "24000/1001",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-un38ii36/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-9z5rnf4x/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/24000,setpts=N*1001+48000,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -63,7 +99,7 @@
             "100",
             "-video_track_timescale",
             "24000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-un38ii36/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-9z5rnf4x/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -74,7 +110,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-un38ii36/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-9z5rnf4x/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -84,12 +120,12 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -150,8 +186,8 @@
           "denominator": 1
         }
       },
-      "receipt": "23976-reuse/prepared/published/fbd08a29540774d8eaad3cd8b1f36d4e89ef07f2d9ce9e55776c920acf3616a0/receipt.json",
-      "receiptHash": "sha256:8bc6d4f9b72c861e7be248f4313113b1a75d061f158d493561fcf78dd27fb156",
+      "receipt": "23976-reuse/prepared/published/4d1b1974736b12378392c2221cdeeb306231c2128d5eeabc4e09187ce578c852/receipt.json",
+      "receiptHash": "sha256:93ab2a8bc7bb01c74328675671974894fd6bdf1ccf28fe946d31dbc98e8d75f5",
       "video": "23976-reuse/source.mp4",
       "videoHash": "sha256:b0cc4d0cb495af276757f1f21727dad0ff08a75e1c316ddf2b48c4918d83d25b",
       "expectedSelectedOrdinals": [
@@ -489,7 +525,7 @@
             "-framerate",
             "24/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-jcekcoqm/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s0f6ev8a/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/24,setpts=N*1+48,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -529,7 +565,7 @@
             "100",
             "-video_track_timescale",
             "24000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-jcekcoqm/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s0f6ev8a/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -540,7 +576,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-jcekcoqm/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s0f6ev8a/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -550,12 +586,12 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -616,9 +652,9 @@
           "denominator": 1
         }
       },
-      "receipt": "24-convert/prepared/published/eb3390aff4babada6e20036eb41217742c32a841c05124cfe63deba8dcb3d5de/receipt.json",
-      "receiptHash": "sha256:941a6e4b83f5c5953514c164c6179893651c5d0b6fb89d51bff6d8bca71eb1ff",
-      "video": "24-convert/prepared/published/eb3390aff4babada6e20036eb41217742c32a841c05124cfe63deba8dcb3d5de/picture.mp4",
+      "receipt": "24-convert/prepared/published/2d477d0910bce061fc65c30d81c29ed2b6c1842c42c5266635223efc5d5dad99/receipt.json",
+      "receiptHash": "sha256:d055136be22672d4aeb02648f2d9320c7a99b99afc62a24247ee224a04b613bc",
+      "video": "24-convert/prepared/published/2d477d0910bce061fc65c30d81c29ed2b6c1842c42c5266635223efc5d5dad99/picture.mp4",
       "videoHash": "sha256:f841f4f7b6260f8067ca0233e971f11e45a60cf975ee6aafb3634c10e8706dea",
       "expectedSelectedOrdinals": [
         3,
@@ -915,7 +951,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ly3t6zyf/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-dtxgjw7u/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -955,7 +991,7 @@
             "100",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ly3t6zyf/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-dtxgjw7u/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -966,7 +1002,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ly3t6zyf/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-dtxgjw7u/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -976,12 +1012,12 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -1042,9 +1078,9 @@
           "denominator": 1
         }
       },
-      "receipt": "25-convert/prepared/published/a956dd4dc1a2c58eb94340eaae94d5a65c9b2f0be3f7703b7fefcd57005a09ea/receipt.json",
-      "receiptHash": "sha256:dcbe2ac0d705d4c41480a2cac2ca62e3dea4fc1d022f30ecd267f3ed7445098a",
-      "video": "25-convert/prepared/published/a956dd4dc1a2c58eb94340eaae94d5a65c9b2f0be3f7703b7fefcd57005a09ea/picture.mp4",
+      "receipt": "25-convert/prepared/published/fe635769eb7842ae050089a121ddc3bcce59c30366d065d1406deb8835ec6162/receipt.json",
+      "receiptHash": "sha256:aa5b0b8f2410445b6960a1e8a4ff2496f63e0ecfbfda0bbff3c1597b75f39cb5",
+      "video": "25-convert/prepared/published/fe635769eb7842ae050089a121ddc3bcce59c30366d065d1406deb8835ec6162/picture.mp4",
       "videoHash": "sha256:34eef6c4464f09e6b478776ea0dd9df100a061fef1e7e3fe5e44d19776de8a97",
       "expectedSelectedOrdinals": [
         3,
@@ -1341,7 +1377,7 @@
             "-framerate",
             "30000/1001",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6lu8h5l9/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6v_aphbl/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/30000,setpts=N*1001+60000,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -1381,7 +1417,7 @@
             "100",
             "-video_track_timescale",
             "30000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6lu8h5l9/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6v_aphbl/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -1392,7 +1428,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6lu8h5l9/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6v_aphbl/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -1402,12 +1438,12 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -1468,9 +1504,9 @@
           "denominator": 1
         }
       },
-      "receipt": "2997-convert/prepared/published/91c789a18f8fb8722903cf892dd9116e52738b6ba0f4cb54df17266ac748a861/receipt.json",
-      "receiptHash": "sha256:61984909e08b776d99ac242e14eceba533bb0eabca8167896c9c404d55f2e31d",
-      "video": "2997-convert/prepared/published/91c789a18f8fb8722903cf892dd9116e52738b6ba0f4cb54df17266ac748a861/picture.mp4",
+      "receipt": "2997-convert/prepared/published/e3e79d57a7faa16da4a7a3f7bbd5174860d3bb817cfa79cef776e254218f174f/receipt.json",
+      "receiptHash": "sha256:77bf6839639899c3fe7d80e0b68cb9e8fdac4f2159dbf92a397bd9e92f1fc4e8",
+      "video": "2997-convert/prepared/published/e3e79d57a7faa16da4a7a3f7bbd5174860d3bb817cfa79cef776e254218f174f/picture.mp4",
       "videoHash": "sha256:be077c3b4e31e610b07cea702c4ddd8f980bcadc8be999ec35b3dba0998077c6",
       "expectedSelectedOrdinals": [
         3,
@@ -1767,7 +1803,7 @@
             "-framerate",
             "30/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-b413gmj6/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-xkk28xmj/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/30,setpts=N*1+60,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -1807,7 +1843,7 @@
             "100",
             "-video_track_timescale",
             "30000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-b413gmj6/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-xkk28xmj/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -1818,7 +1854,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-b413gmj6/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-xkk28xmj/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -1828,12 +1864,12 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -1894,9 +1930,9 @@
           "denominator": 1
         }
       },
-      "receipt": "30-convert/prepared/published/809cfef6e7f93cab66fbcc086a90512ecab0b4e1f3e0afe831f8f1fd678ef1ae/receipt.json",
-      "receiptHash": "sha256:c5ba7f059f2787b76429d4d2606fb2297f4e3c88a00041f92ca140380eb07623",
-      "video": "30-convert/prepared/published/809cfef6e7f93cab66fbcc086a90512ecab0b4e1f3e0afe831f8f1fd678ef1ae/picture.mp4",
+      "receipt": "30-convert/prepared/published/6935d360da46b8690c921a62f4285b4744174b98923d75eedfed3ff99c313b34/receipt.json",
+      "receiptHash": "sha256:90e671a88ff160f9db292b5c87a4b8650c6d001d56466b715a8f06d3723ab8cd",
+      "video": "30-convert/prepared/published/6935d360da46b8690c921a62f4285b4744174b98923d75eedfed3ff99c313b34/picture.mp4",
       "videoHash": "sha256:be077c3b4e31e610b07cea702c4ddd8f980bcadc8be999ec35b3dba0998077c6",
       "expectedSelectedOrdinals": [
         3,
@@ -2193,7 +2229,7 @@
             "-framerate",
             "24/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lifi0gp9/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2trqb04b/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/24,setpts=N*1+48,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -2233,7 +2269,7 @@
             "330",
             "-video_track_timescale",
             "24000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lifi0gp9/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2trqb04b/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -2244,7 +2280,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lifi0gp9/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2trqb04b/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -2254,12 +2290,12 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -2320,9 +2356,9 @@
           "denominator": 24000
         }
       },
-      "receipt": "24-convert-handles/prepared/published/9d6ed7b4e5e85813fef47657e1ab6fbd1a69651ccc6be3d293dd586f8cb38b3d/receipt.json",
-      "receiptHash": "sha256:ae7bb257da67ff98d1713e03230cf22aee982b826edf1a0c9261db3f3f162379",
-      "video": "24-convert-handles/prepared/published/9d6ed7b4e5e85813fef47657e1ab6fbd1a69651ccc6be3d293dd586f8cb38b3d/picture.mp4",
+      "receipt": "24-convert-handles/prepared/published/e7e5ffae04a8c54092f151e5f8310032ea20850af983ad0783b3072cad318a9e/receipt.json",
+      "receiptHash": "sha256:406c0acc16e1d6a6901745a666fd9d69d5e4e0e74d780cb95d48f3d9f4f59ff6",
+      "video": "24-convert-handles/prepared/published/e7e5ffae04a8c54092f151e5f8310032ea20850af983ad0783b3072cad318a9e/picture.mp4",
       "videoHash": "sha256:0f39294f64b91a648e385b035acb2042e451696962806ffea0f7335a03e94f12",
       "expectedSelectedOrdinals": [
         8,
@@ -2789,7 +2825,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-dcjeuiyw/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8r2e9vfg/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -2829,7 +2865,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-dcjeuiyw/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8r2e9vfg/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -2840,7 +2876,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-dcjeuiyw/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8r2e9vfg/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -2850,12 +2886,12 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -2916,9 +2952,9 @@
           "denominator": 24000
         }
       },
-      "receipt": "25-convert-handles/prepared/published/123370a81b116013d8a3c2ec93b550d4dfe9f56dc7a0d4a17587a2e9bbad12f7/receipt.json",
-      "receiptHash": "sha256:523b044a815829059c4c3c183958b9b54ed2deeeb250dd998699b9f9c78faf32",
-      "video": "25-convert-handles/prepared/published/123370a81b116013d8a3c2ec93b550d4dfe9f56dc7a0d4a17587a2e9bbad12f7/picture.mp4",
+      "receipt": "25-convert-handles/prepared/published/4b4f9824a86f9350d52f59336bc4a613f148f3387d0bc3ac78a95a40906426a8/receipt.json",
+      "receiptHash": "sha256:276d1c7e0b0cd3822d3d20fa573c56577ff8ae3a57bb074ec699ee005e415401",
+      "video": "25-convert-handles/prepared/published/4b4f9824a86f9350d52f59336bc4a613f148f3387d0bc3ac78a95a40906426a8/picture.mp4",
       "videoHash": "sha256:35115f7776ca6b22d47f694865ae3cee8c827b1232c24ce8b17eea3f0f69ef26",
       "expectedSelectedOrdinals": [
         8,
@@ -3385,7 +3421,7 @@
             "-framerate",
             "30000/1001",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-gpcbt8lc/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-n6ps8qld/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/30000,setpts=N*1001+60000,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -3425,7 +3461,7 @@
             "330",
             "-video_track_timescale",
             "30000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-gpcbt8lc/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-n6ps8qld/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -3436,7 +3472,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-gpcbt8lc/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-n6ps8qld/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -3446,12 +3482,12 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -3512,9 +3548,9 @@
           "denominator": 24000
         }
       },
-      "receipt": "2997-convert-handles/prepared/published/b62aec00d10f430c74bf78dc39ab343b7232ed15024b1e9e61178cd6a23cfa32/receipt.json",
-      "receiptHash": "sha256:38fe01bef37e7cf094b1cec50801a0dac6daa5a6e3d292514aa2670c8a7a1e2f",
-      "video": "2997-convert-handles/prepared/published/b62aec00d10f430c74bf78dc39ab343b7232ed15024b1e9e61178cd6a23cfa32/picture.mp4",
+      "receipt": "2997-convert-handles/prepared/published/2d456e1ea280164869255ff8f2421b45e8c2c2e4a08a1bd6a3d960fdc4b24aa3/receipt.json",
+      "receiptHash": "sha256:c11db24dacaed1bd35068a8b9febda0e89369735ebbab5e81b029fb5a9f3b323",
+      "video": "2997-convert-handles/prepared/published/2d456e1ea280164869255ff8f2421b45e8c2c2e4a08a1bd6a3d960fdc4b24aa3/picture.mp4",
       "videoHash": "sha256:e8f719560c710113e764bf53933a2e199fed41f440c4d4a03f4b519aeebe6f26",
       "expectedSelectedOrdinals": [
         8,
@@ -3981,7 +4017,7 @@
             "-framerate",
             "30/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-58yi28f0/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6oq4ifg1/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/30,setpts=N*1+60,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -4021,7 +4057,7 @@
             "330",
             "-video_track_timescale",
             "30000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-58yi28f0/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6oq4ifg1/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -4032,7 +4068,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-58yi28f0/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6oq4ifg1/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -4042,12 +4078,12 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -4108,9 +4144,9 @@
           "denominator": 24000
         }
       },
-      "receipt": "30-convert-handles/prepared/published/b0ab8845bf4c8dbcadf3e2f9009836e4cb2081d7ac1c22780bd3fd24f9f38d3f/receipt.json",
-      "receiptHash": "sha256:b24ac01c27d515ed3a2c65e6faee96ffc458ca761e69621c9bceb9cafcaf141f",
-      "video": "30-convert-handles/prepared/published/b0ab8845bf4c8dbcadf3e2f9009836e4cb2081d7ac1c22780bd3fd24f9f38d3f/picture.mp4",
+      "receipt": "30-convert-handles/prepared/published/81fe6689786d5736ba24e6b808177a30cd0ef4edf44b5aef8c2aaee2680b2116/receipt.json",
+      "receiptHash": "sha256:9c45437d43e68c9238d8c66f4a07d5bd495db17b07afe817a4c52e03ba3d1ea5",
+      "video": "30-convert-handles/prepared/published/81fe6689786d5736ba24e6b808177a30cd0ef4edf44b5aef8c2aaee2680b2116/picture.mp4",
       "videoHash": "sha256:e8f719560c710113e764bf53933a2e199fed41f440c4d4a03f4b519aeebe6f26",
       "expectedSelectedOrdinals": [
         8,
@@ -4577,7 +4613,7 @@
             "-framerate",
             "50/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-rtq_h5e9/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-sfs39gce/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/50,setpts=N*1+100,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -4617,7 +4653,7 @@
             "100",
             "-video_track_timescale",
             "50000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-rtq_h5e9/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-sfs39gce/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -4628,7 +4664,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-rtq_h5e9/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-sfs39gce/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -4638,12 +4674,12 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -4704,8 +4740,8 @@
           "denominator": 1
         }
       },
-      "receipt": "50-reuse/prepared/published/c03054da83beab99985db0d0ef3a15cb14496836a2ec87fae3e2e8c71c727735/receipt.json",
-      "receiptHash": "sha256:3d5327c999f965424a25ab413cd5505e86b584249cefd5b64e2c23cd6105e844",
+      "receipt": "50-reuse/prepared/published/516dcf9eb3ee21001745161904e8509b11881765ea6f9389e19a0f60988968dd/receipt.json",
+      "receiptHash": "sha256:0032d58ccf27a8ef84f78bfa9b8640d9c5111ff3cc26c0c55f10131f3ff7c6bb",
       "video": "50-reuse/source.mp4",
       "videoHash": "sha256:0762961c8da702782eb3556eb0f5b3d9a620c08b63b80ddfd71837db46666cad",
       "expectedSelectedOrdinals": [
@@ -5013,7 +5049,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8lpps9tk/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -5053,7 +5089,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8lpps9tk/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -5064,7 +5100,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8lpps9tk/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/source.mp4"
           ],
           [
             "ffmpeg",
@@ -5075,11 +5111,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8lpps9tk/issue174-media/source.mp4",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/source.mp4",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8lpps9tk/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -5092,7 +5128,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8lpps9tk/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/source-aac.mp4"
           ],
           [
             "ffprobe",
@@ -5103,7 +5139,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-8lpps9tk/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tyg8a71b/issue174-media/source-aac.mp4"
           ]
         ],
         "generatorHashes": {
@@ -5122,12 +5158,12 @@
           455112
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -5203,9 +5239,9 @@
           "denominator": 1
         }
       },
-      "receipt": "aac-44100-1-convert/prepared/published/696aa8a41104182fc00bb8ee11504159e408ba231bc877f3349ffa22115902dc/receipt.json",
-      "receiptHash": "sha256:4d8ef32599df1ef85978464425e8309df12f89cb84cd54ed3de9908a35e244de",
-      "video": "aac-44100-1-convert/prepared/published/696aa8a41104182fc00bb8ee11504159e408ba231bc877f3349ffa22115902dc/picture.mp4",
+      "receipt": "aac-44100-1-convert/prepared/published/3978e49645f71b4487df4dcba8a6e843d2a0f661cbd2e0a7045902a5cb4d0c08/receipt.json",
+      "receiptHash": "sha256:66831237548f71b9d8d1ca75148199295fe7d88b1980c2ba5417d2245d1af583",
+      "video": "aac-44100-1-convert/prepared/published/3978e49645f71b4487df4dcba8a6e843d2a0f661cbd2e0a7045902a5cb4d0c08/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -6281,8 +6317,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-44100-1-convert/source.mp4",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-44100-1-convert/prepared/published/696aa8a41104182fc00bb8ee11504159e408ba231bc877f3349ffa22115902dc/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-1-convert/source.mp4",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-1-convert/prepared/published/3978e49645f71b4487df4dcba8a6e843d2a0f661cbd2e0a7045902a5cb4d0c08/audio.wav",
         "outputHash": "sha256:151de5d3dec5d702c6fae39cc1cb035d0780bb6e9adfbac96f44d9dc85fbcb0d",
         "sourcePeaks": [
           22194,
@@ -6349,10 +6385,10 @@
         120,
         238
       ],
-      "audioPath": "aac-44100-1-convert/prepared/published/696aa8a41104182fc00bb8ee11504159e408ba231bc877f3349ffa22115902dc/audio.wav",
+      "audioPath": "aac-44100-1-convert/prepared/published/3978e49645f71b4487df4dcba8a6e843d2a0f661cbd2e0a7045902a5cb4d0c08/audio.wav",
       "audioHash": "sha256:151de5d3dec5d702c6fae39cc1cb035d0780bb6e9adfbac96f44d9dc85fbcb0d",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -6363,7 +6399,7 @@
         }
       },
       "operatorPair": "aac-44100-1-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:852882c250f183b0e229f1b6a3a4479a91d7a43856aa039ea6c142c08de50053",
+      "operatorPairHash": "sha256:f3349de4b2f88a8ec8309f42be765a0154c6b2629fd658b46a3de9f7bdbd9939",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -6371,16 +6407,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-44100-1-convert/prepared/published/696aa8a41104182fc00bb8ee11504159e408ba231bc877f3349ffa22115902dc/picture.mp4",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-1-convert/prepared/published/3978e49645f71b4487df4dcba8a6e843d2a0f661cbd2e0a7045902a5cb4d0c08/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-44100-1-convert/prepared/published/696aa8a41104182fc00bb8ee11504159e408ba231bc877f3349ffa22115902dc/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-1-convert/prepared/published/3978e49645f71b4487df4dcba8a6e843d2a0f661cbd2e0a7045902a5cb4d0c08/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-44100-1-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-1-convert/operator-pair.mkv"
       ]
     },
     {
@@ -6405,7 +6441,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ed12k65b/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -6445,7 +6481,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ed12k65b/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -6456,7 +6492,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ed12k65b/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/source.mp4"
           ],
           [
             "ffmpeg",
@@ -6467,11 +6503,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ed12k65b/issue174-media/source.mp4",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/source.mp4",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ed12k65b/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -6484,7 +6520,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ed12k65b/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/source-aac.mp4"
           ],
           [
             "ffprobe",
@@ -6495,7 +6531,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ed12k65b/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-qsasd1f8/issue174-media/source-aac.mp4"
           ]
         ],
         "generatorHashes": {
@@ -6514,12 +6550,12 @@
           455112
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -6595,9 +6631,9 @@
           "denominator": 1
         }
       },
-      "receipt": "aac-44100-2-convert/prepared/published/6b2974302014aadde83a9dfd8caaf7425907fc6ce5dced97008fe49a13ae2222/receipt.json",
-      "receiptHash": "sha256:acc0bc2f49b6c3280091d38f5dc029beda5ed79ee148196738c9e2410d1f6864",
-      "video": "aac-44100-2-convert/prepared/published/6b2974302014aadde83a9dfd8caaf7425907fc6ce5dced97008fe49a13ae2222/picture.mp4",
+      "receipt": "aac-44100-2-convert/prepared/published/d1cb970acce890164b45b7e3ccfc384d8ed6930e6d238f71823f93bc3c341bad/receipt.json",
+      "receiptHash": "sha256:a84d231973be43b3ea01f62cf5d44f08f26967326f51080f1df4abe843fbe9b0",
+      "video": "aac-44100-2-convert/prepared/published/d1cb970acce890164b45b7e3ccfc384d8ed6930e6d238f71823f93bc3c341bad/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -7673,8 +7709,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-44100-2-convert/source.mp4",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-44100-2-convert/prepared/published/6b2974302014aadde83a9dfd8caaf7425907fc6ce5dced97008fe49a13ae2222/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-2-convert/source.mp4",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-2-convert/prepared/published/d1cb970acce890164b45b7e3ccfc384d8ed6930e6d238f71823f93bc3c341bad/audio.wav",
         "outputHash": "sha256:66556f874111d37d7b8d7b17ee112f756d65093127ea7212dbf641d76d21600a",
         "sourcePeaks": [
           22192,
@@ -7741,10 +7777,10 @@
         120,
         238
       ],
-      "audioPath": "aac-44100-2-convert/prepared/published/6b2974302014aadde83a9dfd8caaf7425907fc6ce5dced97008fe49a13ae2222/audio.wav",
+      "audioPath": "aac-44100-2-convert/prepared/published/d1cb970acce890164b45b7e3ccfc384d8ed6930e6d238f71823f93bc3c341bad/audio.wav",
       "audioHash": "sha256:66556f874111d37d7b8d7b17ee112f756d65093127ea7212dbf641d76d21600a",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -7755,7 +7791,7 @@
         }
       },
       "operatorPair": "aac-44100-2-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:3db4041060908a0a69af10449cdc93b2332a32a37ce3f95d7bf9af40badd83a0",
+      "operatorPairHash": "sha256:c4625b89bc041f06cb4ebb8bd223887c6bffa30b100b3a5f2bcc648a762e840f",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -7763,16 +7799,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-44100-2-convert/prepared/published/6b2974302014aadde83a9dfd8caaf7425907fc6ce5dced97008fe49a13ae2222/picture.mp4",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-2-convert/prepared/published/d1cb970acce890164b45b7e3ccfc384d8ed6930e6d238f71823f93bc3c341bad/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-44100-2-convert/prepared/published/6b2974302014aadde83a9dfd8caaf7425907fc6ce5dced97008fe49a13ae2222/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-2-convert/prepared/published/d1cb970acce890164b45b7e3ccfc384d8ed6930e6d238f71823f93bc3c341bad/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-44100-2-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-44100-2-convert/operator-pair.mkv"
       ]
     },
     {
@@ -7797,7 +7833,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-kwuua7_c/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -7837,7 +7873,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-kwuua7_c/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -7848,7 +7884,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-kwuua7_c/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/source.mp4"
           ],
           [
             "ffmpeg",
@@ -7859,11 +7895,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-kwuua7_c/issue174-media/source.mp4",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/source.mp4",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-kwuua7_c/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -7876,7 +7912,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-kwuua7_c/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/source-aac.mp4"
           ],
           [
             "ffprobe",
@@ -7887,7 +7923,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-kwuua7_c/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-mqp5131v/issue174-media/source-aac.mp4"
           ]
         ],
         "generatorHashes": {
@@ -7906,12 +7942,12 @@
           495360
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -7987,9 +8023,9 @@
           "denominator": 1
         }
       },
-      "receipt": "aac-48000-1-convert/prepared/published/d69e7a97c3c5fe5def2905548f416dcc0312dca309502d3c85c804a571e94e5a/receipt.json",
-      "receiptHash": "sha256:5fca01f20baab6e041762c847451322d829c6a8b920675964b29680fb1f3671c",
-      "video": "aac-48000-1-convert/prepared/published/d69e7a97c3c5fe5def2905548f416dcc0312dca309502d3c85c804a571e94e5a/picture.mp4",
+      "receipt": "aac-48000-1-convert/prepared/published/70985b0e100de6d99f9fb338922d6efdcb6ddceb900de0b7c015d0921556acef/receipt.json",
+      "receiptHash": "sha256:1a9bb2d14ed1deb3737a84c97bbf8fd9e744043975af3654dbeac9e9f90aa33e",
+      "video": "aac-48000-1-convert/prepared/published/70985b0e100de6d99f9fb338922d6efdcb6ddceb900de0b7c015d0921556acef/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -9065,8 +9101,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-convert/source.mp4",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-convert/prepared/published/d69e7a97c3c5fe5def2905548f416dcc0312dca309502d3c85c804a571e94e5a/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-convert/source.mp4",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-convert/prepared/published/70985b0e100de6d99f9fb338922d6efdcb6ddceb900de0b7c015d0921556acef/audio.wav",
         "outputHash": "sha256:e92fa93479d7ce051b64e5dde2795ee30717e6a61b652fc75c14c6aa771700bc",
         "sourcePeaks": [
           24064,
@@ -9133,10 +9169,10 @@
         120,
         238
       ],
-      "audioPath": "aac-48000-1-convert/prepared/published/d69e7a97c3c5fe5def2905548f416dcc0312dca309502d3c85c804a571e94e5a/audio.wav",
+      "audioPath": "aac-48000-1-convert/prepared/published/70985b0e100de6d99f9fb338922d6efdcb6ddceb900de0b7c015d0921556acef/audio.wav",
       "audioHash": "sha256:e92fa93479d7ce051b64e5dde2795ee30717e6a61b652fc75c14c6aa771700bc",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -9147,7 +9183,7 @@
         }
       },
       "operatorPair": "aac-48000-1-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:35b3cc0f188d91af51d0cf47f5b2879688da8f8d2faa08c06a408174a831ec57",
+      "operatorPairHash": "sha256:a44096513b660db62f7eec53004234b1b9a4683e1aa3ac2ca0f30aa065ab6691",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -9155,16 +9191,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-convert/prepared/published/d69e7a97c3c5fe5def2905548f416dcc0312dca309502d3c85c804a571e94e5a/picture.mp4",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-convert/prepared/published/70985b0e100de6d99f9fb338922d6efdcb6ddceb900de0b7c015d0921556acef/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-convert/prepared/published/d69e7a97c3c5fe5def2905548f416dcc0312dca309502d3c85c804a571e94e5a/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-convert/prepared/published/70985b0e100de6d99f9fb338922d6efdcb6ddceb900de0b7c015d0921556acef/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-convert/operator-pair.mkv"
       ]
     },
     {
@@ -9189,7 +9225,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-x60go03p/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -9229,7 +9265,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-x60go03p/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -9240,7 +9276,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-x60go03p/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/source.mp4"
           ],
           [
             "ffmpeg",
@@ -9251,11 +9287,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-x60go03p/issue174-media/source.mp4",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/source.mp4",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-x60go03p/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -9268,7 +9304,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-x60go03p/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/source-aac.mp4"
           ],
           [
             "ffprobe",
@@ -9279,7 +9315,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-x60go03p/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t8os9tpl/issue174-media/source-aac.mp4"
           ]
         ],
         "generatorHashes": {
@@ -9298,12 +9334,12 @@
           495360
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -9379,9 +9415,9 @@
           "denominator": 1
         }
       },
-      "receipt": "aac-48000-2-convert/prepared/published/036da974cec2d61dcb8a6cc88c0b92275de79b48a80427c4670770ccd9fc46b8/receipt.json",
-      "receiptHash": "sha256:c6a1e6fe1b461fe799bf7f818957abc98ec31618a72403b6e526268fea1bd569",
-      "video": "aac-48000-2-convert/prepared/published/036da974cec2d61dcb8a6cc88c0b92275de79b48a80427c4670770ccd9fc46b8/picture.mp4",
+      "receipt": "aac-48000-2-convert/prepared/published/ff6a3433467a174088448bc105b12fa752613a00ea72da48a0430121ab630a6c/receipt.json",
+      "receiptHash": "sha256:100166c229902117ec777baab08c245fb2736fd3e850d0b3df18ce8c841effc5",
+      "video": "aac-48000-2-convert/prepared/published/ff6a3433467a174088448bc105b12fa752613a00ea72da48a0430121ab630a6c/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -10457,8 +10493,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-2-convert/source.mp4",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-2-convert/prepared/published/036da974cec2d61dcb8a6cc88c0b92275de79b48a80427c4670770ccd9fc46b8/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-2-convert/source.mp4",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-2-convert/prepared/published/ff6a3433467a174088448bc105b12fa752613a00ea72da48a0430121ab630a6c/audio.wav",
         "outputHash": "sha256:4598fda656912d9abd4ac9c614b196b3c362510a9e22f6fb0dcc7c01b16d0439",
         "sourcePeaks": [
           24067,
@@ -10525,10 +10561,10 @@
         120,
         238
       ],
-      "audioPath": "aac-48000-2-convert/prepared/published/036da974cec2d61dcb8a6cc88c0b92275de79b48a80427c4670770ccd9fc46b8/audio.wav",
+      "audioPath": "aac-48000-2-convert/prepared/published/ff6a3433467a174088448bc105b12fa752613a00ea72da48a0430121ab630a6c/audio.wav",
       "audioHash": "sha256:4598fda656912d9abd4ac9c614b196b3c362510a9e22f6fb0dcc7c01b16d0439",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -10539,7 +10575,7 @@
         }
       },
       "operatorPair": "aac-48000-2-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:e3e81c42758d44caa4c02009d4c02699631d2ff96abb745bd033ffed1218898e",
+      "operatorPairHash": "sha256:fc2b50e9fd921f501381d25e2ab910cff6831dd20d2d31b5db8e1e24c381b1ef",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -10547,16 +10583,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-2-convert/prepared/published/036da974cec2d61dcb8a6cc88c0b92275de79b48a80427c4670770ccd9fc46b8/picture.mp4",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-2-convert/prepared/published/ff6a3433467a174088448bc105b12fa752613a00ea72da48a0430121ab630a6c/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-2-convert/prepared/published/036da974cec2d61dcb8a6cc88c0b92275de79b48a80427c4670770ccd9fc46b8/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-2-convert/prepared/published/ff6a3433467a174088448bc105b12fa752613a00ea72da48a0430121ab630a6c/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-2-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-2-convert/operator-pair.mkv"
       ]
     },
     {
@@ -10581,7 +10617,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cvsogawf/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -10621,7 +10657,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cvsogawf/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -10632,7 +10668,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cvsogawf/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -10643,11 +10679,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cvsogawf/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cvsogawf/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -10658,7 +10694,7 @@
             "pcm_s24le",
             "-avoid_negative_ts",
             "disabled",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cvsogawf/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/source-pcm_s24le.mov"
           ],
           [
             "ffprobe",
@@ -10669,7 +10705,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-cvsogawf/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-pg0967sy/issue174-media/source-pcm_s24le.mov"
           ]
         ],
         "generatorHashes": {
@@ -10688,12 +10724,12 @@
           455112
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -10769,9 +10805,9 @@
           "denominator": 1
         }
       },
-      "receipt": "pcm_s24le-44100-1-convert/prepared/published/6c0ea9b766fbbcc197d9ae17cc6f9c8cdafc02f4fa84af49be750d434e838735/receipt.json",
-      "receiptHash": "sha256:1f0c1ca426cfcd76f04e445f3594407779b9222dc25fadfe1e3a147bcb795199",
-      "video": "pcm_s24le-44100-1-convert/prepared/published/6c0ea9b766fbbcc197d9ae17cc6f9c8cdafc02f4fa84af49be750d434e838735/picture.mp4",
+      "receipt": "pcm_s24le-44100-1-convert/prepared/published/7aa8f9a9dbad871f5e2d255f633ae9d5ec2f742a1839448d38d6d0c376302344/receipt.json",
+      "receiptHash": "sha256:fa0676cff6420bd68b3886ff3b4c25cb5a6c798be7142d6cd5de73ce9c540927",
+      "video": "pcm_s24le-44100-1-convert/prepared/published/7aa8f9a9dbad871f5e2d255f633ae9d5ec2f742a1839448d38d6d0c376302344/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -11847,8 +11883,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-44100-1-convert/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-44100-1-convert/prepared/published/6c0ea9b766fbbcc197d9ae17cc6f9c8cdafc02f4fa84af49be750d434e838735/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-1-convert/source.mov",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-1-convert/prepared/published/7aa8f9a9dbad871f5e2d255f633ae9d5ec2f742a1839448d38d6d0c376302344/audio.wav",
         "outputHash": "sha256:85dd6881751008c79dfc27ef2b1e550975ef2834c2269db0d895b91cd036f131",
         "sourcePeaks": [
           21168,
@@ -11915,10 +11951,10 @@
         120,
         238
       ],
-      "audioPath": "pcm_s24le-44100-1-convert/prepared/published/6c0ea9b766fbbcc197d9ae17cc6f9c8cdafc02f4fa84af49be750d434e838735/audio.wav",
+      "audioPath": "pcm_s24le-44100-1-convert/prepared/published/7aa8f9a9dbad871f5e2d255f633ae9d5ec2f742a1839448d38d6d0c376302344/audio.wav",
       "audioHash": "sha256:85dd6881751008c79dfc27ef2b1e550975ef2834c2269db0d895b91cd036f131",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -11929,7 +11965,7 @@
         }
       },
       "operatorPair": "pcm_s24le-44100-1-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:b63afe4e434c331b90e9a9fee2e97c7ec1c41e8bd099737e884491af2329983a",
+      "operatorPairHash": "sha256:922ed3dc29edf89762859e1cbec9e661994436876c22495c6c33484b5b5c91f1",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -11937,16 +11973,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-44100-1-convert/prepared/published/6c0ea9b766fbbcc197d9ae17cc6f9c8cdafc02f4fa84af49be750d434e838735/picture.mp4",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-1-convert/prepared/published/7aa8f9a9dbad871f5e2d255f633ae9d5ec2f742a1839448d38d6d0c376302344/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-44100-1-convert/prepared/published/6c0ea9b766fbbcc197d9ae17cc6f9c8cdafc02f4fa84af49be750d434e838735/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-1-convert/prepared/published/7aa8f9a9dbad871f5e2d255f633ae9d5ec2f742a1839448d38d6d0c376302344/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-44100-1-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-1-convert/operator-pair.mkv"
       ]
     },
     {
@@ -11971,7 +12007,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t7dlij4r/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -12011,7 +12047,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t7dlij4r/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -12022,7 +12058,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t7dlij4r/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -12033,11 +12069,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t7dlij4r/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t7dlij4r/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -12048,7 +12084,7 @@
             "pcm_s24le",
             "-avoid_negative_ts",
             "disabled",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t7dlij4r/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/source-pcm_s24le.mov"
           ],
           [
             "ffprobe",
@@ -12059,7 +12095,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-t7dlij4r/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lmq23o0l/issue174-media/source-pcm_s24le.mov"
           ]
         ],
         "generatorHashes": {
@@ -12078,12 +12114,12 @@
           455112
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -12159,9 +12195,9 @@
           "denominator": 1
         }
       },
-      "receipt": "pcm_s24le-44100-2-convert/prepared/published/0229fdbfbbee7edfaa9d2975f3b4dcc2512730ff2b5328f4dea506d1b6670c68/receipt.json",
-      "receiptHash": "sha256:cd8426331a6053b79f5e56ccdc66b204ab1d19c7925efdfa18b3c9aac9e8b410",
-      "video": "pcm_s24le-44100-2-convert/prepared/published/0229fdbfbbee7edfaa9d2975f3b4dcc2512730ff2b5328f4dea506d1b6670c68/picture.mp4",
+      "receipt": "pcm_s24le-44100-2-convert/prepared/published/29636c32e3d5ded9638f2596d05d6062b36648eaa16ed32a30ecfef3b393d74b/receipt.json",
+      "receiptHash": "sha256:9e00b0a9ccb2c96d20f0d6a1d7d951e98e77538c67c6f5ca85d9777608883867",
+      "video": "pcm_s24le-44100-2-convert/prepared/published/29636c32e3d5ded9638f2596d05d6062b36648eaa16ed32a30ecfef3b393d74b/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -13237,8 +13273,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-44100-2-convert/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-44100-2-convert/prepared/published/0229fdbfbbee7edfaa9d2975f3b4dcc2512730ff2b5328f4dea506d1b6670c68/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-2-convert/source.mov",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-2-convert/prepared/published/29636c32e3d5ded9638f2596d05d6062b36648eaa16ed32a30ecfef3b393d74b/audio.wav",
         "outputHash": "sha256:ead70d204db77a1a0905f1747451cccced0616c1891ab359cee5b2007008181a",
         "sourcePeaks": [
           21168,
@@ -13305,10 +13341,10 @@
         120,
         238
       ],
-      "audioPath": "pcm_s24le-44100-2-convert/prepared/published/0229fdbfbbee7edfaa9d2975f3b4dcc2512730ff2b5328f4dea506d1b6670c68/audio.wav",
+      "audioPath": "pcm_s24le-44100-2-convert/prepared/published/29636c32e3d5ded9638f2596d05d6062b36648eaa16ed32a30ecfef3b393d74b/audio.wav",
       "audioHash": "sha256:ead70d204db77a1a0905f1747451cccced0616c1891ab359cee5b2007008181a",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -13319,7 +13355,7 @@
         }
       },
       "operatorPair": "pcm_s24le-44100-2-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:4b062f61e8023cd9e30a68002a10b88aac7cf7bbbd703a8f4b9c7755ecc40b96",
+      "operatorPairHash": "sha256:cd68882319ca066124a44373e28cc265b23bbf2d4ce125c52196914d9c9ae762",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -13327,16 +13363,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-44100-2-convert/prepared/published/0229fdbfbbee7edfaa9d2975f3b4dcc2512730ff2b5328f4dea506d1b6670c68/picture.mp4",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-2-convert/prepared/published/29636c32e3d5ded9638f2596d05d6062b36648eaa16ed32a30ecfef3b393d74b/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-44100-2-convert/prepared/published/0229fdbfbbee7edfaa9d2975f3b4dcc2512730ff2b5328f4dea506d1b6670c68/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-2-convert/prepared/published/29636c32e3d5ded9638f2596d05d6062b36648eaa16ed32a30ecfef3b393d74b/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-44100-2-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-44100-2-convert/operator-pair.mkv"
       ]
     },
     {
@@ -13361,7 +13397,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tjipvkzw/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -13401,7 +13437,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tjipvkzw/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -13412,7 +13448,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tjipvkzw/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -13423,11 +13459,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tjipvkzw/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tjipvkzw/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -13438,7 +13474,7 @@
             "pcm_s24le",
             "-avoid_negative_ts",
             "disabled",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tjipvkzw/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/source-pcm_s24le.mov"
           ],
           [
             "ffprobe",
@@ -13449,7 +13485,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-tjipvkzw/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-amyfjxmw/issue174-media/source-pcm_s24le.mov"
           ]
         ],
         "generatorHashes": {
@@ -13468,12 +13504,12 @@
           495360
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -13549,9 +13585,9 @@
           "denominator": 1
         }
       },
-      "receipt": "pcm_s24le-48000-1-convert/prepared/published/3864c4e5b4905c6e99f6412dfb76da62ee09793502b6865fe342827b241e2990/receipt.json",
-      "receiptHash": "sha256:2da917b1323b6a052d7c8c28e21fa33b7650573ad83b829daa93162d5bc8cca0",
-      "video": "pcm_s24le-48000-1-convert/prepared/published/3864c4e5b4905c6e99f6412dfb76da62ee09793502b6865fe342827b241e2990/picture.mp4",
+      "receipt": "pcm_s24le-48000-1-convert/prepared/published/9d913f79632dff731f49ff630143f855f7076332b843ccd10737422cdf32d053/receipt.json",
+      "receiptHash": "sha256:d2cb8579ab56e6868998b5a6e0de5ba87ad26cf5f6c9a8ca5e410e55053bab1f",
+      "video": "pcm_s24le-48000-1-convert/prepared/published/9d913f79632dff731f49ff630143f855f7076332b843ccd10737422cdf32d053/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -14627,8 +14663,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-48000-1-convert/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-48000-1-convert/prepared/published/3864c4e5b4905c6e99f6412dfb76da62ee09793502b6865fe342827b241e2990/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-1-convert/source.mov",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-1-convert/prepared/published/9d913f79632dff731f49ff630143f855f7076332b843ccd10737422cdf32d053/audio.wav",
         "outputHash": "sha256:236aeb888c690b8f7016f926afb7ad8c5a96d0fd57aacb0544888c2e7f013076",
         "sourcePeaks": [
           23040,
@@ -14695,10 +14731,10 @@
         120,
         238
       ],
-      "audioPath": "pcm_s24le-48000-1-convert/prepared/published/3864c4e5b4905c6e99f6412dfb76da62ee09793502b6865fe342827b241e2990/audio.wav",
+      "audioPath": "pcm_s24le-48000-1-convert/prepared/published/9d913f79632dff731f49ff630143f855f7076332b843ccd10737422cdf32d053/audio.wav",
       "audioHash": "sha256:236aeb888c690b8f7016f926afb7ad8c5a96d0fd57aacb0544888c2e7f013076",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -14709,7 +14745,7 @@
         }
       },
       "operatorPair": "pcm_s24le-48000-1-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:794eb9a2fa429600211ffb831a785192ef4c29a883752e717c3846cfeba98ae5",
+      "operatorPairHash": "sha256:71a454e93150a8acf292966ff6dd19409c644f1e79cc2fdd7148e26d75529638",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -14717,16 +14753,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-48000-1-convert/prepared/published/3864c4e5b4905c6e99f6412dfb76da62ee09793502b6865fe342827b241e2990/picture.mp4",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-1-convert/prepared/published/9d913f79632dff731f49ff630143f855f7076332b843ccd10737422cdf32d053/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-48000-1-convert/prepared/published/3864c4e5b4905c6e99f6412dfb76da62ee09793502b6865fe342827b241e2990/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-1-convert/prepared/published/9d913f79632dff731f49ff630143f855f7076332b843ccd10737422cdf32d053/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-48000-1-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-1-convert/operator-pair.mkv"
       ]
     },
     {
@@ -14751,7 +14787,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6vwzdvel/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -14791,7 +14827,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6vwzdvel/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -14802,7 +14838,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6vwzdvel/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -14813,11 +14849,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6vwzdvel/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6vwzdvel/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -14828,7 +14864,7 @@
             "pcm_s24le",
             "-avoid_negative_ts",
             "disabled",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6vwzdvel/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/source-pcm_s24le.mov"
           ],
           [
             "ffprobe",
@@ -14839,7 +14875,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-6vwzdvel/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-s3bokjwq/issue174-media/source-pcm_s24le.mov"
           ]
         ],
         "generatorHashes": {
@@ -14858,12 +14894,12 @@
           495360
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -14939,9 +14975,9 @@
           "denominator": 1
         }
       },
-      "receipt": "pcm_s24le-48000-2-convert/prepared/published/a57bd975520ba410cfdde01aa3f09e0517804c33199b724ef11ecff210aa5bb5/receipt.json",
-      "receiptHash": "sha256:05208cbe9fbaddce7c15730b8d27d2dea4e576bd0c24d1d8774c753542e9d3f9",
-      "video": "pcm_s24le-48000-2-convert/prepared/published/a57bd975520ba410cfdde01aa3f09e0517804c33199b724ef11ecff210aa5bb5/picture.mp4",
+      "receipt": "pcm_s24le-48000-2-convert/prepared/published/8a7b1faa5e3607a6624c2da05af320de56064c8357c11208eb15f6269b23aeee/receipt.json",
+      "receiptHash": "sha256:11d70c09f0b12abbee140befe809bfd7a4a71fda827b7e583f5f7560a58d4e11",
+      "video": "pcm_s24le-48000-2-convert/prepared/published/8a7b1faa5e3607a6624c2da05af320de56064c8357c11208eb15f6269b23aeee/picture.mp4",
       "videoHash": "sha256:cd2ecc254a6378bb0154ec2979a15bb37577250b4c9468271977e311bac80878",
       "expectedSelectedOrdinals": [
         10,
@@ -16017,8 +16053,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-48000-2-convert/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-48000-2-convert/prepared/published/a57bd975520ba410cfdde01aa3f09e0517804c33199b724ef11ecff210aa5bb5/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-2-convert/source.mov",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-2-convert/prepared/published/8a7b1faa5e3607a6624c2da05af320de56064c8357c11208eb15f6269b23aeee/audio.wav",
         "outputHash": "sha256:8757b4c26f3d3e92f0507b4770ac3a42a8fd307abaf8edeecd85278168065695",
         "sourcePeaks": [
           23040,
@@ -16085,10 +16121,10 @@
         120,
         238
       ],
-      "audioPath": "pcm_s24le-48000-2-convert/prepared/published/a57bd975520ba410cfdde01aa3f09e0517804c33199b724ef11ecff210aa5bb5/audio.wav",
+      "audioPath": "pcm_s24le-48000-2-convert/prepared/published/8a7b1faa5e3607a6624c2da05af320de56064c8357c11208eb15f6269b23aeee/audio.wav",
       "audioHash": "sha256:8757b4c26f3d3e92f0507b4770ac3a42a8fd307abaf8edeecd85278168065695",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 240,
@@ -16099,7 +16135,7 @@
         }
       },
       "operatorPair": "pcm_s24le-48000-2-convert/operator-pair.mkv",
-      "operatorPairHash": "sha256:674bd1be1651dfbe38f320493a628bb896b9458d149e96684e2719279d48ec29",
+      "operatorPairHash": "sha256:dceaed3acf983ba00337d75a2f2a64de83683ddd9684b15d59cc9a96fe96f225",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -16107,16 +16143,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-48000-2-convert/prepared/published/a57bd975520ba410cfdde01aa3f09e0517804c33199b724ef11ecff210aa5bb5/picture.mp4",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-2-convert/prepared/published/8a7b1faa5e3607a6624c2da05af320de56064c8357c11208eb15f6269b23aeee/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-48000-2-convert/prepared/published/a57bd975520ba410cfdde01aa3f09e0517804c33199b724ef11ecff210aa5bb5/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-2-convert/prepared/published/8a7b1faa5e3607a6624c2da05af320de56064c8357c11208eb15f6269b23aeee/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/pcm_s24le-48000-2-convert/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/pcm_s24le-48000-2-convert/operator-pair.mkv"
       ]
     },
     {
@@ -16141,7 +16177,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lei01qnf/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -16181,7 +16217,7 @@
             "330",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lei01qnf/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -16192,7 +16228,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lei01qnf/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -16203,11 +16239,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lei01qnf/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lei01qnf/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -16220,7 +16256,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lei01qnf/issue174-media/source-aac.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/source-aac.mov"
           ],
           [
             "ffprobe",
@@ -16231,7 +16267,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-lei01qnf/issue174-media/source-aac.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-68rz8ohe/issue174-media/source-aac.mov"
           ]
         ],
         "generatorHashes": {
@@ -16250,12 +16286,12 @@
           209280
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -16331,9 +16367,9 @@
           "denominator": 1
         }
       },
-      "receipt": "aac-48000-1-mov/prepared/published/5eabdf91e61b8bbbfa13265b6b41afe95b40182768aa6374aee6858504cbf025/receipt.json",
-      "receiptHash": "sha256:0dfe51e553fb376a8b203f0c9822997e89740d2c53661b2deb9c9a8ef82fe594",
-      "video": "aac-48000-1-mov/prepared/published/5eabdf91e61b8bbbfa13265b6b41afe95b40182768aa6374aee6858504cbf025/picture.mp4",
+      "receipt": "aac-48000-1-mov/prepared/published/3940583fa5abcf62a11e9e240e7c1cc72d76e902cd668c7c5fdb9ad541a8fa0d/receipt.json",
+      "receiptHash": "sha256:3e2d573340fdbc45f9efd76bdb5ec9ee2af799afc8a8e615e04999b28218cce4",
+      "video": "aac-48000-1-mov/prepared/published/3940583fa5abcf62a11e9e240e7c1cc72d76e902cd668c7c5fdb9ad541a8fa0d/picture.mp4",
       "videoHash": "sha256:3fa44b0120db8c5bb3bdaffea6ef61a0ccfce53592c9633a7b1d60717ca7a27f",
       "expectedSelectedOrdinals": [
         10,
@@ -16849,8 +16885,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-mov/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-mov/prepared/published/5eabdf91e61b8bbbfa13265b6b41afe95b40182768aa6374aee6858504cbf025/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mov/source.mov",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mov/prepared/published/3940583fa5abcf62a11e9e240e7c1cc72d76e902cd668c7c5fdb9ad541a8fa0d/audio.wav",
         "outputHash": "sha256:72d0c356f2153ac6998bc911a95fe7a0bb46ad869e6ba36a9e27c9e87e6060c1",
         "sourcePeaks": [
           24064,
@@ -16917,10 +16953,10 @@
         48,
         95
       ],
-      "audioPath": "aac-48000-1-mov/prepared/published/5eabdf91e61b8bbbfa13265b6b41afe95b40182768aa6374aee6858504cbf025/audio.wav",
+      "audioPath": "aac-48000-1-mov/prepared/published/3940583fa5abcf62a11e9e240e7c1cc72d76e902cd668c7c5fdb9ad541a8fa0d/audio.wav",
       "audioHash": "sha256:72d0c356f2153ac6998bc911a95fe7a0bb46ad869e6ba36a9e27c9e87e6060c1",
       "operatorPair": "aac-48000-1-mov/operator-pair.mkv",
-      "operatorPairHash": "sha256:5bbdae84a6480ef8915df87445982e291b31d63b2c363efb8a00492f628852e4",
+      "operatorPairHash": "sha256:52694d5e4082a2e50974a4c08c570a5f0a179c603b7b706fd79a19ab1a9dee28",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -16928,22 +16964,22 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-mov/prepared/published/5eabdf91e61b8bbbfa13265b6b41afe95b40182768aa6374aee6858504cbf025/picture.mp4",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mov/prepared/published/3940583fa5abcf62a11e9e240e7c1cc72d76e902cd668c7c5fdb9ad541a8fa0d/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-mov/prepared/published/5eabdf91e61b8bbbfa13265b6b41afe95b40182768aa6374aee6858504cbf025/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mov/prepared/published/3940583fa5abcf62a11e9e240e7c1cc72d76e902cd668c7c5fdb9ad541a8fa0d/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-mov/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mov/operator-pair.mkv"
       ]
     },
     {
       "case": "aac-48000-1-mkv",
       "source": "aac-48000-1-mkv/source.mkv",
-      "sourceHash": "sha256:1ed3ff11701c3fe8bc58de3850ca6f64e1d6f883943eef03a997de72ada73b7f",
+      "sourceHash": "sha256:2c18afb791535ed7fb393953b00fa4ce31ecd813533c9bef367f0f42d0467839",
       "generation": {
         "commands": [
           [
@@ -16962,7 +16998,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-762jltfx/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -17000,7 +17036,7 @@
             "0.000000000000",
             "-frames:v",
             "330",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-762jltfx/issue174-media/source.mkv"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/source.mkv"
           ],
           [
             "ffprobe",
@@ -17011,7 +17047,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-762jltfx/issue174-media/source.mkv"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/source.mkv"
           ],
           [
             "ffmpeg",
@@ -17022,11 +17058,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-762jltfx/issue174-media/source.mkv",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/source.mkv",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-762jltfx/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -17039,7 +17075,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-762jltfx/issue174-media/source-aac.mkv"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/source-aac.mkv"
           ],
           [
             "ffprobe",
@@ -17050,13 +17086,13 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-762jltfx/issue174-media/source-aac.mkv"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-fd1yo77d/issue174-media/source-aac.mkv"
           ]
         ],
         "generatorHashes": {
-          "video": "sha256:60614d1445be8d393fe936a6eb82b79eb222a033b4dfa058c922d0f6e3e749a2",
+          "video": "sha256:11a1c09cb6eba2818097952506a2afe121c0567ece96f04f349b4d5100e4facc",
           "audio": "sha256:d52c7cb92210aec0eaaf99430c4f5b11151cc5d611bc6aebed6554d63b45b152",
-          "muxed": "sha256:1ed3ff11701c3fe8bc58de3850ca6f64e1d6f883943eef03a997de72ada73b7f"
+          "muxed": "sha256:2c18afb791535ed7fb393953b00fa4ce31ecd813533c9bef367f0f42d0467839"
         },
         "flashFrames": [
           12,
@@ -17069,12 +17105,12 @@
           209280
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -17082,7 +17118,7 @@
           "snapshotId": "00000000-0000-4000-8000-000000000174",
           "version": 1,
           "packageId": "00000000-0000-4000-8000-000000000175",
-          "contentHash": "sha256:1ed3ff11701c3fe8bc58de3850ca6f64e1d6f883943eef03a997de72ada73b7f",
+          "contentHash": "sha256:2c18afb791535ed7fb393953b00fa4ce31ecd813533c9bef367f0f42d0467839",
           "probeHash": "sha256:d6ce4b9865914a9eef62d9c6ffbb9428687c56ad16b0a0ae4e0b1ff797f1a713"
         },
         "logicalSourceBounds": {
@@ -17150,9 +17186,9 @@
           "denominator": 1
         }
       },
-      "receipt": "aac-48000-1-mkv/prepared/published/423c29faf36ba333031dee93272aed7928e5c20de236abed5934f4f77972eeb8/receipt.json",
-      "receiptHash": "sha256:1a6ac96ba4e77d96bd80bd02875fee55b5243f53af713a0139908c6703942fb9",
-      "video": "aac-48000-1-mkv/prepared/published/423c29faf36ba333031dee93272aed7928e5c20de236abed5934f4f77972eeb8/picture.mp4",
+      "receipt": "aac-48000-1-mkv/prepared/published/138b016bcb19bdfa97428bb8b517a5e8cf946816c7b53fddd79744cb27f84ca6/receipt.json",
+      "receiptHash": "sha256:25573b8634f924b8782e5829c4cc8919b757a06bf5c80c5f6a07f09e908b6d59",
+      "video": "aac-48000-1-mkv/prepared/published/138b016bcb19bdfa97428bb8b517a5e8cf946816c7b53fddd79744cb27f84ca6/picture.mp4",
       "videoHash": "sha256:3fa44b0120db8c5bb3bdaffea6ef61a0ccfce53592c9633a7b1d60717ca7a27f",
       "expectedSelectedOrdinals": [
         10,
@@ -17668,8 +17704,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-mkv/source.mkv",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-mkv/prepared/published/423c29faf36ba333031dee93272aed7928e5c20de236abed5934f4f77972eeb8/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mkv/source.mkv",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mkv/prepared/published/138b016bcb19bdfa97428bb8b517a5e8cf946816c7b53fddd79744cb27f84ca6/audio.wav",
         "outputHash": "sha256:0a8b77b4c15c6d994122650079500fc83e2926de8ce0bbd2f8900f4edccb6f2a",
         "sourcePeaks": [
           23040,
@@ -17729,17 +17765,17 @@
         "sourceTruthDriftMilliseconds": 0.041666666666666664,
         "outputTruthMaxResidualMilliseconds": 0.041666666666666664,
         "outputTruthDriftMilliseconds": 0.041666666666666664,
-        "sourceHash": "sha256:1ed3ff11701c3fe8bc58de3850ca6f64e1d6f883943eef03a997de72ada73b7f"
+        "sourceHash": "sha256:2c18afb791535ed7fb393953b00fa4ce31ecd813533c9bef367f0f42d0467839"
       },
       "decodedFlashIndices": [
         2,
         48,
         95
       ],
-      "audioPath": "aac-48000-1-mkv/prepared/published/423c29faf36ba333031dee93272aed7928e5c20de236abed5934f4f77972eeb8/audio.wav",
+      "audioPath": "aac-48000-1-mkv/prepared/published/138b016bcb19bdfa97428bb8b517a5e8cf946816c7b53fddd79744cb27f84ca6/audio.wav",
       "audioHash": "sha256:0a8b77b4c15c6d994122650079500fc83e2926de8ce0bbd2f8900f4edccb6f2a",
       "operatorPair": "aac-48000-1-mkv/operator-pair.mkv",
-      "operatorPairHash": "sha256:b8fd6069cafde81d815480877c82514fd72e56a394921f33c89c22cc3298e1b7",
+      "operatorPairHash": "sha256:4d5a299fc832e06e5cabec8169fa8fe1b48b0c58e936e2bf54514826f18f6cb5",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -17747,16 +17783,16 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-mkv/prepared/published/423c29faf36ba333031dee93272aed7928e5c20de236abed5934f4f77972eeb8/picture.mp4",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mkv/prepared/published/138b016bcb19bdfa97428bb8b517a5e8cf946816c7b53fddd79744cb27f84ca6/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-mkv/prepared/published/423c29faf36ba333031dee93272aed7928e5c20de236abed5934f4f77972eeb8/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mkv/prepared/published/138b016bcb19bdfa97428bb8b517a5e8cf946816c7b53fddd79744cb27f84ca6/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/aac-48000-1-mkv/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/aac-48000-1-mkv/operator-pair.mkv"
       ]
     },
     {
@@ -17781,7 +17817,7 @@
             "-framerate",
             "24000/1001",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-nsvxn6o7/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/24000,setpts=N*1001+48000,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -17821,7 +17857,7 @@
             "330",
             "-video_track_timescale",
             "24000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-nsvxn6o7/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -17832,7 +17868,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-nsvxn6o7/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/source.mp4"
           ],
           [
             "ffmpeg",
@@ -17843,11 +17879,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-nsvxn6o7/issue174-media/source.mp4",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/source.mp4",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-nsvxn6o7/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -17860,7 +17896,7 @@
             "disabled",
             "-b:a",
             "192k",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-nsvxn6o7/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/source-aac.mp4"
           ],
           [
             "ffprobe",
@@ -17871,7 +17907,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-nsvxn6o7/issue174-media/source-aac.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-2g2_325x/issue174-media/source-aac.mp4"
           ]
         ],
         "generatorHashes": {
@@ -17890,12 +17926,12 @@
           218218
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -17971,8 +18007,8 @@
           "denominator": 1
         }
       },
-      "receipt": "target-reuse-aac/prepared/published/19b6cc9dda4cc393add951429536b9a2212cb78c561f85c30203516796c19063/receipt.json",
-      "receiptHash": "sha256:d0d9db669334c811a7239172395a73472c3640dbd61954b3bcb485cd2a454d62",
+      "receipt": "target-reuse-aac/prepared/published/afed9e5d1bb1576a8c2f7a3d0710594cba5263ff21d4da2a94f7aeb6440aa46b/receipt.json",
+      "receiptHash": "sha256:9a2b579f1e2ca62a887de98323f61e0ce9fa51775e9e74ea834097f17addccb1",
       "video": "target-reuse-aac/source.mp4",
       "videoHash": "sha256:a12435b7e56de6b394472392b97f08e2deb2074ecf463ab48dfdfddba3be6560",
       "expectedSelectedOrdinals": [
@@ -18721,8 +18757,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/target-reuse-aac/source.mp4",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/target-reuse-aac/prepared/published/19b6cc9dda4cc393add951429536b9a2212cb78c561f85c30203516796c19063/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-aac/source.mp4",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-aac/prepared/published/afed9e5d1bb1576a8c2f7a3d0710594cba5263ff21d4da2a94f7aeb6440aa46b/audio.wav",
         "outputHash": "sha256:2cf0d8ec38bf9cd53dede4c229bef0a6fdd27c9357f04770d733ac0b92e829b3",
         "sourcePeaks": [
           25050,
@@ -18789,10 +18825,10 @@
         60,
         109
       ],
-      "audioPath": "target-reuse-aac/prepared/published/19b6cc9dda4cc393add951429536b9a2212cb78c561f85c30203516796c19063/audio.wav",
+      "audioPath": "target-reuse-aac/prepared/published/afed9e5d1bb1576a8c2f7a3d0710594cba5263ff21d4da2a94f7aeb6440aa46b/audio.wav",
       "audioHash": "sha256:2cf0d8ec38bf9cd53dede4c229bef0a6fdd27c9357f04770d733ac0b92e829b3",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 100,
@@ -18803,7 +18839,7 @@
         }
       },
       "operatorPair": "target-reuse-aac/operator-pair.mkv",
-      "operatorPairHash": "sha256:2e7f9d31a117c116c61c75fc7f96adb14ff33717821c7c9108647acfeca6c399",
+      "operatorPairHash": "sha256:89d4ed16aa84e751b85b301649d7f734a064ad107864d377e492075d3e480c88",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -18811,18 +18847,18 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/target-reuse-aac/source.mp4",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-aac/source.mp4",
         "-itsoffset",
         "0.4170833333333333",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/target-reuse-aac/prepared/published/19b6cc9dda4cc393add951429536b9a2212cb78c561f85c30203516796c19063/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-aac/prepared/published/afed9e5d1bb1576a8c2f7a3d0710594cba5263ff21d4da2a94f7aeb6440aa46b/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/target-reuse-aac/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-aac/operator-pair.mkv"
       ]
     },
     {
@@ -18847,7 +18883,7 @@
             "-framerate",
             "24000/1001",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ivl61omi/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/24000,setpts=N*1001+48000,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -18887,7 +18923,7 @@
             "330",
             "-video_track_timescale",
             "24000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ivl61omi/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -18898,7 +18934,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ivl61omi/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -18909,11 +18945,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ivl61omi/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ivl61omi/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -18924,7 +18960,7 @@
             "pcm_s24le",
             "-avoid_negative_ts",
             "disabled",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ivl61omi/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/source-pcm_s24le.mov"
           ],
           [
             "ffprobe",
@@ -18935,7 +18971,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ivl61omi/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-ahy71920/issue174-media/source-pcm_s24le.mov"
           ]
         ],
         "generatorHashes": {
@@ -18954,12 +18990,12 @@
           218218
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -19035,8 +19071,8 @@
           "denominator": 1
         }
       },
-      "receipt": "target-reuse-pcm_s24le/prepared/published/8e9bea63c2ce705977ab5627552143c40d91faf31c5d76877da9c2db6c26888b/receipt.json",
-      "receiptHash": "sha256:f0ddce686d8a291338f74745c025c0278f356aeaf04ebb6e7d353af88549e2d5",
+      "receipt": "target-reuse-pcm_s24le/prepared/published/81aed052f0ab56fcdd469a1e7fdd4824c489b953653c3464a326229bfa6dfb33/receipt.json",
+      "receiptHash": "sha256:141809afac5245e34341a4657066b265616c77822a59ccd1bc10c0c206b819c9",
       "video": "target-reuse-pcm_s24le/source.mov",
       "videoHash": "sha256:c0e721f3dd11b047869c49908add97ceb7eb53cabc1f34c892e12aed404006a5",
       "expectedSelectedOrdinals": [
@@ -19785,8 +19821,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/target-reuse-pcm_s24le/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/target-reuse-pcm_s24le/prepared/published/8e9bea63c2ce705977ab5627552143c40d91faf31c5d76877da9c2db6c26888b/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-pcm_s24le/source.mov",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-pcm_s24le/prepared/published/81aed052f0ab56fcdd469a1e7fdd4824c489b953653c3464a326229bfa6dfb33/audio.wav",
         "outputHash": "sha256:64e98280ec3c61832519af5424364b3957b03fd38ca9d0b1eb4d1950af55bed7",
         "sourcePeaks": [
           24024,
@@ -19853,10 +19889,10 @@
         60,
         109
       ],
-      "audioPath": "target-reuse-pcm_s24le/prepared/published/8e9bea63c2ce705977ab5627552143c40d91faf31c5d76877da9c2db6c26888b/audio.wav",
+      "audioPath": "target-reuse-pcm_s24le/prepared/published/81aed052f0ab56fcdd469a1e7fdd4824c489b953653c3464a326229bfa6dfb33/audio.wav",
       "audioHash": "sha256:64e98280ec3c61832519af5424364b3957b03fd38ca9d0b1eb4d1950af55bed7",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 100,
@@ -19867,7 +19903,7 @@
         }
       },
       "operatorPair": "target-reuse-pcm_s24le/operator-pair.mkv",
-      "operatorPairHash": "sha256:925c7efe2bf36b0bda7b5e3ac42bd163214799e5137311fc81b4c3b1faadf4c3",
+      "operatorPairHash": "sha256:ec113ad6c4d54b4539a6b28bc4cd906d306096997bb65abdc9e302647d8c27ac",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -19875,18 +19911,18 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/target-reuse-pcm_s24le/source.mov",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-pcm_s24le/source.mov",
         "-itsoffset",
         "0.4170833333333333",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/target-reuse-pcm_s24le/prepared/published/8e9bea63c2ce705977ab5627552143c40d91faf31c5d76877da9c2db6c26888b/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-pcm_s24le/prepared/published/81aed052f0ab56fcdd469a1e7fdd4824c489b953653c3464a326229bfa6dfb33/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/target-reuse-pcm_s24le/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/target-reuse-pcm_s24le/operator-pair.mkv"
       ]
     },
     {
@@ -19911,7 +19947,7 @@
             "-framerate",
             "24000/1001",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-vdb543f7/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-o0fdoae9/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/24000,setpts=N*1001+48000,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -19951,7 +19987,7 @@
             "330",
             "-video_track_timescale",
             "24000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-vdb543f7/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-o0fdoae9/issue174-media/source.mp4"
           ],
           [
             "ffprobe",
@@ -19962,7 +19998,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-vdb543f7/issue174-media/source.mp4"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-o0fdoae9/issue174-media/source.mp4"
           ]
         ],
         "generatorHashes": {
@@ -19972,12 +20008,12 @@
         "flashFrames": [],
         "clickSamples": []
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -20038,8 +20074,8 @@
           "denominator": 24000
         }
       },
-      "receipt": "target-reuse-handles/prepared/published/c5232538bf8c68484a4f57c8d55bbabdc8213bf0f402940f51831a43e1cab97a/receipt.json",
-      "receiptHash": "sha256:7236f77a063ff8f97ebb4236709162bad626199a59cd18fe3cb39c731c11ca5a",
+      "receipt": "target-reuse-handles/prepared/published/98a718571f171c394fe1309a69781aec9975d0469dcf31955d1cf51b42517aa9/receipt.json",
+      "receiptHash": "sha256:955a2e3ffffb7f955663ccb5857480ea88aedeef68fb6a18fa63cbbbbb8aeb2a",
       "video": "target-reuse-handles/source.mp4",
       "videoHash": "sha256:74f9c99d99bb2fe5a534c5b6fbdcfae22f2e1dc28f91bd1637b3565e432cc99c",
       "expectedSelectedOrdinals": [
@@ -20735,7 +20771,7 @@
             "-framerate",
             "25/1",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-_jbi3x1o/issue174-media/frames.rgb24",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/frames.rgb24",
             "-vf",
             "settb=1/25,setpts=N*1+50,setsar=1/1,format=yuv420p",
             "-copyts",
@@ -20775,7 +20811,7 @@
             "2003",
             "-video_track_timescale",
             "25000",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-_jbi3x1o/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/source.mov"
           ],
           [
             "ffprobe",
@@ -20786,7 +20822,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-_jbi3x1o/issue174-media/source.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/source.mov"
           ],
           [
             "ffmpeg",
@@ -20797,11 +20833,11 @@
             "-y",
             "-copyts",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-_jbi3x1o/issue174-media/source.mov",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/source.mov",
             "-itsoffset",
             "2.000000000000",
             "-i",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-_jbi3x1o/issue174-media/source.pcm24.wav",
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/source.pcm24.wav",
             "-map",
             "0:v:0",
             "-map",
@@ -20812,7 +20848,7 @@
             "pcm_s24le",
             "-avoid_negative_ts",
             "disabled",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-_jbi3x1o/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/source-pcm_s24le.mov"
           ],
           [
             "ffprobe",
@@ -20823,7 +20859,7 @@
             "-show_format",
             "-of",
             "json",
-            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-_jbi3x1o/issue174-media/source-pcm_s24le.mov"
+            "/private/var/folders/j8/dqmyr6_56t372cwn6c9z991r0000gn/T/issue174-synthetic-j0_eicty/issue174-media/source-pcm_s24le.mov"
           ]
         ],
         "generatorHashes": {
@@ -20842,12 +20878,12 @@
           3843840
         ]
       },
-      "toolHash": "sha256:b8add4fd429a93b2bd7b1191a433b993eaf16a70a418e7f5e94ee0844630c320",
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
       "descriptor": {
         "payloadId": "00000000-0000-4000-8000-000000000174",
         "owner": {
           "kind": "visual_only_block",
-          "blockId": "00000000-0000-4000-8000-000000000174"
+          "blockId": "00000000-0000-4000-8000-000000000176"
         },
         "mediaReferenceId": "00000000-0000-4000-8000-000000000174",
         "sourceSnapshot": {
@@ -20923,9 +20959,9 @@
           "denominator": 1
         }
       },
-      "receipt": "sync-grid/prepared/published/3f3f7a15e60203f22f7adcb93949c690d114f43cde083d430d163575050c07ed/receipt.json",
-      "receiptHash": "sha256:e7c0e6a9cf871fd6c32dad840969aeebe2b16fb59bf82daba0867b98d3b2aa2d",
-      "video": "sync-grid/prepared/published/3f3f7a15e60203f22f7adcb93949c690d114f43cde083d430d163575050c07ed/picture.mp4",
+      "receipt": "sync-grid/prepared/published/40ee50d3075347ad25676ceeaf642fa39441e26b65aac7ebb1ef0a988ef7eb42/receipt.json",
+      "receiptHash": "sha256:2cb975acccc1cefe7aeab244f38943bb9597b873e9aa84319bb2f49d8a675063",
+      "video": "sync-grid/prepared/published/40ee50d3075347ad25676ceeaf642fa39441e26b65aac7ebb1ef0a988ef7eb42/picture.mp4",
       "videoHash": "sha256:a24993000d7f173b64d20dcb0cf1063f64bf2c8e7f20c0ef066eca2823cfb867",
       "expectedSelectedOrdinals": [
         0,
@@ -28725,8 +28761,8 @@
         }
       },
       "syncMeasurements": {
-        "sourcePath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/sync-grid/source.mov",
-        "outputPath": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/sync-grid/prepared/published/3f3f7a15e60203f22f7adcb93949c690d114f43cde083d430d163575050c07ed/audio.wav",
+        "sourcePath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/sync-grid/source.mov",
+        "outputPath": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/sync-grid/prepared/published/40ee50d3075347ad25676ceeaf642fa39441e26b65aac7ebb1ef0a988ef7eb42/audio.wav",
         "outputHash": "sha256:a1c85d42c9cf5d1e54f33ae963d32e405ec2209f4cd2fc1caa8fc8076263f06c",
         "sourcePeaks": [
           0,
@@ -28793,10 +28829,10 @@
         960,
         1920
       ],
-      "audioPath": "sync-grid/prepared/published/3f3f7a15e60203f22f7adcb93949c690d114f43cde083d430d163575050c07ed/audio.wav",
+      "audioPath": "sync-grid/prepared/published/40ee50d3075347ad25676ceeaf642fa39441e26b65aac7ebb1ef0a988ef7eb42/audio.wav",
       "audioHash": "sha256:a1c85d42c9cf5d1e54f33ae963d32e405ec2209f4cd2fc1caa8fc8076263f06c",
       "compilerBindingProbe": {
-        "compilerSource": "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/packages/contracts/src/compiler-core-v2.ts",
+        "compilerSource": "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/packages/contracts/src/compiler-core-v2.ts",
         "requirementsPassed": true,
         "bindingAccepted": true,
         "durationFrames": 1921,
@@ -28807,7 +28843,7 @@
         }
       },
       "operatorPair": "sync-grid/operator-pair.mkv",
-      "operatorPairHash": "sha256:dd763627268bfc0294b061d2551ffacaa2e2ffe95b9dff98a1e5b3c09f922af4",
+      "operatorPairHash": "sha256:19c205290e7ff8f9b8915a4ba4813ca3c959059fe5c5c7a7e8c3b75ebc1cc2a0",
       "operatorPairCommand": [
         "ffmpeg",
         "-v",
@@ -28815,49 +28851,49 @@
         "-nostdin",
         "-n",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/sync-grid/prepared/published/3f3f7a15e60203f22f7adcb93949c690d114f43cde083d430d163575050c07ed/picture.mp4",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/sync-grid/prepared/published/40ee50d3075347ad25676ceeaf642fa39441e26b65aac7ebb1ef0a988ef7eb42/picture.mp4",
         "-i",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/sync-grid/prepared/published/3f3f7a15e60203f22f7adcb93949c690d114f43cde083d430d163575050c07ed/audio.wav",
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/sync-grid/prepared/published/40ee50d3075347ad25676ceeaf642fa39441e26b65aac7ebb1ef0a988ef7eb42/audio.wav",
         "-map",
         "0:v",
         "-map",
         "1:a",
         "-c",
         "copy",
-        "/Users/matthewbelinkie/.codex/worktrees/488c/VERA Script to Timeline/out/issue174/r7/qualification/sync-grid/operator-pair.mkv"
+        "/Users/matthewbelinkie/.local/share/vera/issue-1909/wt/out/issue174/qualify-20261221-222138/sync-grid/operator-pair.mkv"
       ]
     }
   ],
   "caseRecordHashes": {
-    "23976-reuse": "sha256:6850f95ede65726d58b357c5a121b0d1b510bb1c38f419f6d4501873b28076af",
-    "24-convert": "sha256:7ea2f85769f6c61b9ad88de39aa94964cbd3384590d700f7b6316edf46bf9012",
-    "25-convert": "sha256:2432a423551b575ba87565327fad5ed5bb9879849fc25c2f78494ac7d5a7b03f",
-    "2997-convert": "sha256:0f82e34470467a08d1ab568a264f5f5978f492e540793cc256fb81a9157f9281",
-    "30-convert": "sha256:4bf50fe20a789bda319d58879f59afad7d5ba74a7d902c4a1a432722452109ea",
-    "24-convert-handles": "sha256:1202a68d80a87e8c1f83cedf5eff6872ba8eef83fcd87814b90a2dd75c7b0be8",
-    "25-convert-handles": "sha256:35ed15059375daf6ed7d84422d3f34c3b424a6ec2d5cf4303452428c5a2be3e7",
-    "2997-convert-handles": "sha256:4d4e3211e8cb709067a1c5060dab97568631435bc06c30be0bc9dbafb27a7667",
-    "30-convert-handles": "sha256:6c0801c62adb1ddcb516f9ff8212d861776d199fdd373eb7e45f674a4c5e1dd9",
-    "50-reuse": "sha256:d1f516e71a3af16b5821ec0916b4ac594059ba99f86a46e52603af7e65c65f60",
-    "aac-44100-1-convert": "sha256:9fba07d1055de65aced53a5f1db6a7828ce1353b8f2467ec9a10a958efdcf581",
-    "aac-44100-2-convert": "sha256:b50cf341c7125e2d335f936597d2cc743906e04971f66fe031641ecde8ed18cf",
-    "aac-48000-1-convert": "sha256:86494f5980d5a231e8304d1f05c384f16e7ceeeaea1f2621069f1f628e0b1224",
-    "aac-48000-2-convert": "sha256:b0cf68b172b297a14494503001b57ec61562770684966f30d0ba106bf14d8a95",
-    "pcm_s24le-44100-1-convert": "sha256:8b2e929219db1b411743f4121e311a2b9ba138ab63443aad4a4dd71ca73a3fcf",
-    "pcm_s24le-44100-2-convert": "sha256:8f71f402410632ba96e23fc557a346e5d1bb15df56627eda29703229b8de74cb",
-    "pcm_s24le-48000-1-convert": "sha256:390bc84eda7c9cf66d32d3ba311c90318b550c8b06bfb86857b62b0de2fac17d",
-    "pcm_s24le-48000-2-convert": "sha256:f6c436a8f50c634f9b43bcebc89f654733c53c1780e7649e18320123728e2410",
-    "aac-48000-1-mov": "sha256:c2c6d91edf08e018aa146245859473733fc79677256c3c028e2038812c12f8a7",
-    "aac-48000-1-mkv": "sha256:61b860acb960935157f89e1958ae7b5cebd13904e61021cd362b96d8275de25b",
-    "target-reuse-aac": "sha256:82c18620a564588fd7993da1429be8e60d5228737825ed226faf371599ed6110",
-    "target-reuse-pcm_s24le": "sha256:1b728580439acf00530a16d36cfdb9d2d65b56f85cdd8cd4dcebd0396442cf70",
-    "target-reuse-handles": "sha256:2c7a1943e2ce2379d2fd906ba7450c1593dfba303f878c750c0544967c8d04a3",
-    "sync-grid": "sha256:dc7aec78be68a82800395246e49b964d6710d3c4bd4aeaaeff3751d91b6dc3fb"
+    "23976-reuse": "sha256:14a7096f8a55241baa3ee2ddfa4e158ea6003a01faa859ef2b39cd7079b9acce",
+    "24-convert": "sha256:6ecb9f481fb3fbe48c4d1d8a3108dc1c9503da1bf2b8c533579725c50cbb103d",
+    "25-convert": "sha256:71c23c03dff10116a5a066ad037fee4557cac233c7e4ad48c915d4c9675e184a",
+    "2997-convert": "sha256:510675a132148765a97e24aa0143fd6cba793fbc535590ed62feb852ef5b831c",
+    "30-convert": "sha256:553ffc98708f73ba8229c1b148c6f862e2bb71bd32c38ca7ef9b66adce3d2086",
+    "24-convert-handles": "sha256:0a55a853566074b6524e5269f788c3b78f3959b0a9c9c3efc4b301a6dea7515c",
+    "25-convert-handles": "sha256:282d061db21d46f369ab91af449a7d3797fffec9d331f96e736d9281f62dfe63",
+    "2997-convert-handles": "sha256:f093e1362883e46d25d65d3219970447b925b10d096a950637ea7c1baf21f256",
+    "30-convert-handles": "sha256:b4f109aeaee02bc0b21f0a9c4f35d7519105a5a00538c6f441a18dafe3150c5c",
+    "50-reuse": "sha256:565919ade93097ef578893347464fe3057ad7e9ae41f45ed54212a3a5caea150",
+    "aac-44100-1-convert": "sha256:733074ddc3be6fa46fa2ac97cdd62943bb9cc97ce61b1b71f744101bf86dfa1e",
+    "aac-44100-2-convert": "sha256:66573eb1d86f0c95866a47f7bbf3febd3891744afc2a7b1e09d3feb96a4bd380",
+    "aac-48000-1-convert": "sha256:b65fe5a488371ea3c6e90dbe31c8cf11ba6f094b29f6a40184b614864fcf436b",
+    "aac-48000-2-convert": "sha256:5e4d6100cff178b62a0c56d2cef63434045828eb08effcc45a4af432dddde119",
+    "pcm_s24le-44100-1-convert": "sha256:016c06bfc9a9b3f22aff457281b8e5269bee0c6aefa8094ac521071898489c2e",
+    "pcm_s24le-44100-2-convert": "sha256:fb6b2a3df540d553278add27978a5127852477f863a8c96225deae4fc4f3c6f5",
+    "pcm_s24le-48000-1-convert": "sha256:c48d7db45961ce44e4d73467b6da91f10f3be22a07cb64d6d26f007d9b7fc1e4",
+    "pcm_s24le-48000-2-convert": "sha256:651af74d1c6ae1e22eaacfd1258488c413a866af85d8915e02c158ad053353ce",
+    "aac-48000-1-mov": "sha256:2a37978fdb503afd49e3d4584e50d1eb3e97c5f1640b5d6ccf5687c445be5055",
+    "aac-48000-1-mkv": "sha256:e37cf4641aa321551972534af0f3a9faff1c7bd3676edefd81168992a224d597",
+    "target-reuse-aac": "sha256:7115a789eb20c131ef71001c8b925e57182397c39b38ee1282a168d4b6e26fcb",
+    "target-reuse-pcm_s24le": "sha256:058b2ab632019a96c8841818fd819972fc6727630ab86159936aeab0c82aff54",
+    "target-reuse-handles": "sha256:396728fef1d534e6704e094ad7a96aa868a823531fa5e90456205d9e4b5afd2a",
+    "sync-grid": "sha256:c4890e59a2f39a816fe9be95fa99ac4c28bda17c80392a92d16fe36ff804fa46"
   },
-  "implementationSourceHash": "sha256:60c09d800a7137cbb5d896541dd318819616f414468db39c340af477e6904802",
+  "implementationSourceHash": "sha256:35f9b8407452e5b862845d4db12f09b490f887082c48259b6d27111bf74e2b02",
   "fixtureSourceHash": "sha256:4d84c7142ed1e4f202f2fda65286dac7448871c72251c9a0221be1ba1b88438b",
-  "qualifierSourceHash": "sha256:e15d1e4456ca1e6cc9ea19e73c1ea4b3cac48789cee7fbd3ae0d8d96c72316aa",
-  "matrixSourceHash": "sha256:0a9a522d186f102d9ad2d8726a3c02bb068ac53f994e8181a8d232422de613d5",
+  "qualifierSourceHash": "sha256:82004209539e0aaf1e8d8d06da9a284fae85db01394fb7321bb9579055a4a18d",
+  "matrixSourceHash": "sha256:e2f58d65f88263cefb1633a0d219d414f22e5976f5a1f024c74c37fd4d3d43bc",
   "compilerProbeHash": "sha256:3060e629d20242dba09d95ebeb3328467bc3204d596da1823cd955438550a355",
   "humanVisualAudibleAcceptance": "pending"
 }

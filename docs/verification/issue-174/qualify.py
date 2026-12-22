@@ -1,17 +1,29 @@
-"""Create new, hash-pinned synthetic qualification artifacts; never read originals."""
+"""Measure this Mac's media preparation and record the qualification.
+
+Every source is generated here; no original media is read. Artifacts go to a new
+directory under out/. Only after every case and the independent verifier pass are
+qualification.json and qualified-tools.json beside this script replaced.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import platform
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal, cast
 
-REPOSITORY = Path(__file__).resolve().parents[3]
+HERE = Path(__file__).resolve().parent
+REPOSITORY = HERE.parents[2]
+QUALIFICATION = HERE / "qualification.json"
+REGISTRY = HERE / "qualified-tools.json"
 sys.path.insert(0, str(REPOSITORY))
 sys.path.insert(0, str(REPOSITORY / "tests"))
 
@@ -59,6 +71,7 @@ def make_case(
     extension: str | None = None,
     interior_marker_indices: tuple[int, ...] | None = None,
 ) -> dict[str, Any]:
+    print(f"{time.strftime('%H:%M:%S')} {name}", flush=True)
     case = root / name
     case.mkdir()
     with tempfile.TemporaryDirectory(prefix="issue174-synthetic-") as scratch:
@@ -315,9 +328,26 @@ def make_case(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--output", required=True, type=Path, help="new directory; must not exist"
+        "--output",
+        type=Path,
+        default=REPOSITORY / time.strftime("out/issue174/qualify-%Y%m%d-%H%M%S"),
+        help="new directory; must not exist (default: out/issue174/qualify-<time>)",
     )
-    output = parser.parse_args().output.resolve()
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="measure and verify, but leave the two checked-in records alone",
+    )
+    arguments = parser.parse_args()
+    if platform.system() != "Darwin" and not arguments.dry_run:
+        parser.error("record only on the Producer's Mac; use --dry-run elsewhere")
+    for command in ("ffmpeg", "ffprobe", "node"):
+        located = shutil.which(command)
+        if located is None:
+            parser.error(f"{command} is not on PATH")
+        print(f"{command}: {located}")
+    fingerprint = MediaTools().fingerprint()
+    output = arguments.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     cases = [
         make_case(output, name, rate=rate)
@@ -430,10 +460,14 @@ def main() -> None:
             audio_rate=48000,
         )
     )
+    tool_hash = identity_hash(fingerprint)
+    if {case["toolHash"] for case in cases} != {tool_hash}:
+        raise SystemExit("The tools or source changed during the run; nothing recorded")
     with (output / "qualification.json").open("x") as stream:
         json.dump(
             {
                 "recordVersion": "issue-174-installed-tool-qualification/v1",
+                "tools": fingerprint,
                 "cases": cases,
                 "caseRecordHashes": {
                     case["case"]: file_hash(output / case["case"] / "case.json")
@@ -458,50 +492,49 @@ def main() -> None:
             indent=2,
         )
         stream.write("\n")
-    canonical_qualification = (
-        REPOSITORY / "docs/verification/issue-174/qualification.json"
-    )
-    shutil.copyfile(output / "qualification.json", canonical_qualification)
-    qualification_hash = file_hash(canonical_qualification)
-    registry_path = REPOSITORY / "docs/verification/issue-174/qualified-tools.json"
-    try:
-        registry = cast(dict[str, Any], json.loads(registry_path.read_bytes()))
-    except (FileNotFoundError, json.JSONDecodeError):
-        registry = {
-            "recordVersion": "issue-174-qualified-tools/v1",
-            "qualifiedTools": [],
-        }
-    entries = [
-        entry
-        for entry in registry.get("qualifiedTools", [])
-        if not (
-            entry.get("toolHash") == cases[0]["toolHash"]
-            and entry.get("profileHash") == PROFILE_HASH
-            and entry.get("policyHash") == POLICY_HASH
-        )
-    ]
-    entries.append(
-        {
-            "toolHash": cases[0]["toolHash"],
-            "profileHash": PROFILE_HASH,
-            "policyHash": POLICY_HASH,
-            "qualificationRecordHash": qualification_hash,
-        }
-    )
-    registry_path.write_text(
-        json.dumps(
-            {
-                "recordVersion": "issue-174-qualified-tools/v1",
-                "qualifiedTools": entries,
-            },
-            indent=2,
-        )
-        + "\n"
+    subprocess.run(
+        [sys.executable, str(HERE / "verify_retained.py"), str(output)], check=True
     )
     print(
         f"Measured {len(cases)} synthetic cases in {output}; "
         "visual/audible operator review pending."
     )
+    if arguments.dry_run:
+        print("Dry run: no qualification recorded.")
+        return
+    record(output / "qualification.json", tool_hash)
+    subprocess.run(
+        [sys.executable, str(REPOSITORY / "scripts/check_media_qualification.py")],
+        check=True,
+    )
+    print("Commit both records together:")
+    for path in (QUALIFICATION, REGISTRY):
+        print(f"  {path.relative_to(REPOSITORY)}")
+
+
+def record(measured: Path, tool_hash: str) -> None:
+    """Replace the checked-in proof and list its tool hash in the registry."""
+    registry = json.loads(REGISTRY.read_bytes())
+    entry = {
+        "toolHash": tool_hash,
+        "profileHash": PROFILE_HASH,
+        "policyHash": POLICY_HASH,
+        "qualificationRecordHash": file_hash(measured),
+    }
+    keys = ("toolHash", "profileHash", "policyHash")
+    registry["qualifiedTools"] = [
+        kept
+        for kept in registry["qualifiedTools"]
+        if any(kept[key] != entry[key] for key in keys)
+    ] + [entry]
+    replace(QUALIFICATION, measured.read_bytes())
+    replace(REGISTRY, (json.dumps(registry, indent=2) + "\n").encode())
+
+
+def replace(path: Path, content: bytes) -> None:
+    temporary = path.with_name(path.name + ".new")
+    temporary.write_bytes(content)
+    os.replace(temporary, path)
 
 
 if __name__ == "__main__":

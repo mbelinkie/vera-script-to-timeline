@@ -55,6 +55,13 @@
   outline: 2px solid #f4e1b9;
   outline-offset: 2px;
 }
+.collaboration-panel__restore-notice {
+  margin-top: 4px;
+  color: #f4e1b9;
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 .collaboration-panel [hidden] { display: none; }
 .collaboration-panel__live {
   position: absolute;
