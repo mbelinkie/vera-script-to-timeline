@@ -2947,8 +2947,13 @@ describe("protected Research quote placement", () => {
       picture.original.sha256);
     expect(await readFile(path)).toEqual(thumbnailBytes);
     expect(await readRetainedResearchQuotePicture(picture, home)).toEqual(thumbnailBytes);
+    const replacement = { ...picture, revisionId: randomUUID() };
+    await retainResearchQuotePicture(replacement, thumbnailBytes, home);
+    expect(await readRetainedResearchQuotePicture(replacement, home)).toEqual(thumbnailBytes);
+    expect(await readRetainedResearchQuotePicture(picture, home)).toEqual(thumbnailBytes);
     await writeFile(path, Buffer.alloc(thumbnailBytes.length));
     expect(await readRetainedResearchQuotePicture(picture, home)).toBeNull();
+    expect(await readRetainedResearchQuotePicture(replacement, home)).toEqual(thumbnailBytes);
   });
 });
 
