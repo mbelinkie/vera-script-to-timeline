@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import sys
 import tempfile
 import unicodedata
@@ -16,7 +17,11 @@ from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .build_timeline_once import _companion
 from .media_preparation import MediaPreparationError, MediaTools
-from .music_input import resolve_music_bindings
+from .music_input import (
+    DEFAULT_ROW_AUDIO_TREATMENT,
+    freeze_row_audio_treatment,
+    resolve_music_bindings,
+)
 from .narration.cache import NarrationCache
 from .narration.cli import _validate_script
 from .narration.configuration import DEFAULT_PROFILE_ID, provider_for
@@ -573,9 +578,15 @@ def prepare_project(
             (stage / filename).write_bytes(canonical_json(value))
         # Use the shipping compiler to preserve its refusal for all other
         # unbound input and check the final, reusable handoff before publishing.
-        built = invoke_bridge(
-            "compile", prepared_script, stage / "compiler-dependencies.json"
-        )
+        checked_dependencies = stage / "compiler-dependencies.json"
+        if document.get("rowAudioSpans"):
+            # Check with the sound defaults a Build will freeze, but publish the
+            # inputs without them so an Update keeps its finished Build's own.
+            treated = copy.deepcopy(dependencies)
+            freeze_row_audio_treatment(treated, DEFAULT_ROW_AUDIO_TREATMENT)
+            checked_dependencies = Path(attempt) / "checked-dependencies.json"
+            checked_dependencies.write_bytes(canonical_json(treated))
+        built = invoke_bridge("compile", prepared_script, checked_dependencies)
         manifest = built.result["manifest"]
         delivered = {}
         for source in manifest["sources"]:

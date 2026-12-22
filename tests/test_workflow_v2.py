@@ -6032,11 +6032,10 @@ def test_row_audio_alone_reaches_only_a_new_project_on_the_qualified_build(
             object(),
             attestation,
             sha256(attestation),
-            action="build",
             authorize_new_nonproduction=True,
             external_scripting="None",
             adapter_factory=lambda _resolve: adapter,
-            **extra,
+            **{"action": "build", **extra},
         )
         return result, adapter
 
@@ -6050,9 +6049,17 @@ def test_row_audio_alone_reaches_only_a_new_project_on_the_qualified_build(
     assert old["refusal"] == workflow_v2._ROW_AUDIO_BUILD_REFUSAL
     assert adapter.calls == ["connected_facts"]
 
-    existing, adapter = run(("21.2.0", "6"), existing_project="Existing")
-    assert existing["refusal"] == workflow_v2._ROW_AUDIO_PROJECT_REFUSAL
-    assert adapter.calls == []
+    # A Build runs the preflight first, so it must give the same reasons.
+    for action in ("build", "preflight"):
+        existing, adapter = run(
+            ("21.2.0", "6"), existing_project="Existing", action=action
+        )
+        assert existing["refusal"] == workflow_v2._ROW_AUDIO_PROJECT_REFUSAL
+        assert adapter.calls == []
+    early, _ = run(("21.1.1", "10"), action="preflight")
+    assert early["refusal"] == workflow_v2._ROW_AUDIO_BUILD_REFUSAL
+    ready, _ = run(("21.2.0", "6"), action="preflight")
+    assert ready["status"] == "preflight_passed", ready
 
 
 @pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])

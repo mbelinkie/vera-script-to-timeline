@@ -32,7 +32,6 @@ from .build_timeline_once import (
 )
 from .observe_timeline_cli import observe_current
 from .package_cache import default_cache_root
-from .readback_timeline_cli import _load_readback_package
 from .row_timeline_map import (
     make_row_timeline_map,
     observe_item_details,
@@ -43,6 +42,7 @@ from .timeline_baseline import (
     RECORD_SCHEMA,
     Baseline,
     compose,
+    finished_row_audio_treatment,
     load_baseline,
 )
 from .transition_delivery_v2 import is_edge_wipe
@@ -69,20 +69,12 @@ class UpdateOptions:
 
 def prepare_current(options: UpdateOptions, timings: StageTimings) -> VerifiedPackageV2:
     """Compile and package the current script. Never contacts Resolve."""
-    # Default fades that changed since the finished build are not script edits.
-    earlier = _load_readback_package(options.baseline_output.absolute())
-    frozen = _read_json(
-        earlier.root
-        / "Builds"
-        / earlier.manifest["buildId"]
-        / "compiler-dependencies.json"
-    )
     compiled = compile_prepared(
         BuildOptions(
             script=options.script,
             output=options.output,
             inputs=options.inputs,
-            row_audio_treatment=frozen.get("rowAudioTreatment"),
+            row_audio_treatment=finished_row_audio_treatment(options.baseline_output),
         ),
         timings=timings,
     )

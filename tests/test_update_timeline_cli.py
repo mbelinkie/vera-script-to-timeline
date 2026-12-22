@@ -1542,13 +1542,13 @@ def test_update_keeps_the_sound_defaults_of_the_finished_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen: dict[str, Any] | None
 ) -> None:
     """New default fades must not look like edits to an older finished timeline."""
-    package = tmp_path / "finished/package"
+    package = (tmp_path / "finished/package").resolve()
     (package / "Builds/build-1").mkdir(parents=True)
     (package / "Builds/build-1/compiler-dependencies.json").write_text(
         json.dumps({} if frozen is None else {"rowAudioTreatment": frozen})
     )
     monkeypatch.setattr(
-        cli,
+        timeline_baseline,
         "_load_readback_package",
         lambda _root: SimpleNamespace(root=package, manifest={"buildId": "build-1"}),
     )

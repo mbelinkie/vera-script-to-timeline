@@ -307,6 +307,17 @@ describe("outbound music, markers and presentation", () => {
       .toEqual([card(["r1"], "music")]);
   });
 
+  it("#646 treats ambience, effects and speech like a bed", () => {
+    const rows = ["r1", "r2"];
+    const sound = (...range: Parameters<typeof bed>) => ({ ...bed(...range), kind: "row_audio", trackId: "A6", trackRole: "ambience" });
+    const baseline = [event("a", "r1", 10), event("b", "r2", 30), sound(12, 40)];
+    const ripple = [event("a", "r1", 20), event("b", "r2", 55), sound(22, 65)];
+    expect(buildOutboundReviewCards(synthetic(rows, rows, baseline, ripple)).cards).toEqual([]);
+    const quieter = { ...sound(12, 40), music: { ...sound(12, 40).music, gainDb: -20 } };
+    expect(buildOutboundReviewCards(synthetic(rows, rows, baseline, [baseline[0]!, baseline[1]!, quieter])).cards)
+      .toEqual([card(["r1"], "music")]);
+  });
+
   it("merges bed and row edits, keeps baseline ownership, and counts one card", () => {
     const baseline = [event("a", "r1", 10), event("b", "r2", 30), bed(12, 40)];
     const moved = { ...bed(30, 40), music: { ...bed(30, 40).music, startRowId: "r2" } };

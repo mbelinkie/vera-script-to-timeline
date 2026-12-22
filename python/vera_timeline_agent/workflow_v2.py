@@ -4560,7 +4560,7 @@ def run_workflow_delivery_v2(
         has_row_audio = any(
             event.get("kind") == "row_audio" for event in view["events"]
         )
-        if action == "build" and has_row_audio:
+        if has_row_audio:
             if _frame_rate(cast(Mapping[str, Any], manifest["timeline"])) != (24, 1):
                 raise WorkflowV2Error(_ROW_AUDIO_RATE_REFUSAL)
             if existing_project is not None:
@@ -4788,11 +4788,7 @@ def run_workflow_delivery_v2(
         result["barRemovalNativeQualified"] = (
             has_bar_removal_candidate and bar_removal_runtime_reason is None
         )
-        if (
-            action == "build"
-            and has_row_audio
-            and connected_identity != _ROW_AUDIO_BUILD
-        ):
+        if has_row_audio and connected_identity != _ROW_AUDIO_BUILD:
             raise WorkflowV2Error(_ROW_AUDIO_BUILD_REFUSAL)
         if (
             action == "build"

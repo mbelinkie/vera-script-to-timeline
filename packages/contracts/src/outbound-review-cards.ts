@@ -119,8 +119,9 @@ function runs(wanted: ReadonlySet<string>, order: readonly string[]): string[][]
   return result;
 }
 
-function isBed(event: ReviewEvent): boolean {
-  return event.kind === "music" || (event.kind === "resolve_clip" && event.trackRole === "music");
+/** A placed sound (A5-A8) can span rows and never sets a row's own shape. */
+export function isBed(event: Pick<ReviewEvent, "kind" | "trackRole">): boolean {
+  return event.kind === "music" || event.kind === "row_audio" || (event.kind === "resolve_clip" && event.trackRole === "music");
 }
 
 function eventsByRow(manifest: ManifestSnapshot): Map<string, ReviewEvent[]> {

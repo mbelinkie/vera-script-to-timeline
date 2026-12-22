@@ -218,9 +218,8 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
                 timing["timelineOut"] = anchor(end // 24 - 1, "after")
             if role != "ambience":
                 timing["sourceOutFrame"] = end - start
+            # Speech saves no acknowledgment: Prep Media and the Build both warn.
             settings = {"gainDb": gain}
-            if role == "dialogue":
-                settings["narrationOverlapAcknowledged"] = True
             span = {
                 "id": occurrence_id,
                 "startRowId": row["id"],
@@ -264,6 +263,8 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     frozen = json.loads((handoff / "compiler-dependencies.json").read_bytes())
     prepared_paths = json.loads((handoff / "media-paths.json").read_bytes())
     assert frozen["musicBindings"][0]["source"] == source
+    # Only a Build freezes the sound defaults, so an Update can keep older ones.
+    assert "rowAudioTreatment" not in frozen
     assert prepared_paths[locator] == paths[locator]
     compiled = compile_prepared(
         BuildOptions(handoff / "script.json", tmp_path / "build", handoff)
