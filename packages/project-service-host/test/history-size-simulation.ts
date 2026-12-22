@@ -166,6 +166,7 @@ if (mode === "live") {
     if ((at + 100) % REPORT_EVERY_MS === 0) await report(`${(at + 100) / 60_000} min`, keys());
   }
   await hub.close();
+  for (const client of clients) client.destroy(); // Each keeps a presence timer alive.
 } else {
   let document = initial, revision = 0;
   for (let at = 0; at < end; at += 100) {
