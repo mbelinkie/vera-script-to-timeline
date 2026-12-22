@@ -307,8 +307,8 @@ export async function handleResearchFootageOverlap(
     if (!matches(head)) return stale();
     if (!(await visible())) return response(403, { error: "research_project_forbidden" });
     const entries: ResearchCountCandidate[] = research.catalog.countCandidates
-      ? await research.catalog.countCandidates(researchProjectId)
-      : (await research.catalog.clips(researchProjectId)).map(candidate => ({ kind: "transcript" as const, candidate }));
+      ? await research.catalog.countCandidates(researchProjectId, request.signal)
+      : (await research.catalog.clips(researchProjectId, request.signal)).map(candidate => ({ kind: "transcript" as const, candidate }));
     const results = await computeResearchFootageOverlap(head.document, entries, research, config,
       timelineProjectId, researchProjectId, request.signal);
     // Recheck Research first, then make the authorized saved-head read the LAST awaited step: a save

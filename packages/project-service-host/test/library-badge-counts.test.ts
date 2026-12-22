@@ -69,7 +69,7 @@ it("counts full selected catalogs independently across Timeline projects, includ
     const h = fixture(timeline, selected);
     const before = structuredClone(h.head);
     await exact(await h.run(), 200, counts);
-    expect(h.catalog.clips.mock.calls).toEqual([[selected]]);
+    expect(h.catalog.clips.mock.calls).toEqual([[selected, expect.any(AbortSignal)]]);
     expect(h.catalog.quotes.mock.calls).toEqual(offsets.map(offset => [selected, offset]));
     expect(h.catalog.projects).toHaveBeenCalledTimes(2);
     expect(h.authorizeTimelineProject).toHaveBeenCalledExactlyOnceWith(timeline.toUpperCase());
