@@ -333,6 +333,7 @@
     "scripts/clip-breaker-fidelity-state.test.mjs",
     "scripts/design-seed-app.test.mjs",
     "scripts/design-seed.test.mjs",
+    "scripts/design-values-report.test.mjs",
     "scripts/df-draft-guard.test.mjs",
     "scripts/df-lift/authoring-constructs.test.mjs",
     "scripts/df-lift/authoring-role.test.mjs",
