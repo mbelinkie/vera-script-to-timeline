@@ -219,8 +219,11 @@ it("stops the speech engines on cancel, and carries on after a restart without r
     const done = t.named(await t.until({ "A001.mov": "done" }), "A001.mov");
     expect(t.runs()).toBe(1);
 
-    await t.hang(true);
+    // With a clip in the list it might be that clip's sound, so VERA asks first.
     await t.pick("pickups.wav");
+    const asked = t.named(await t.until({ "pickups.wav": "unused_sound" }), "pickups.wav");
+    await t.hang(true);
+    await t.act(`files/${asked.fileId}/use-as-recording`);
     const cancelled = await t.engine();
     await t.until({ "pickups.wav": "finding_takes" });
     const { fileId } = t.named(await t.view(), "pickups.wav");
@@ -260,6 +263,33 @@ it("stops the speech engines on cancel, and carries on after a restart without r
     await rename(join(t.originals, "A001.mov"), join(t.originals, "elsewhere.mov"));
     expect(t.named(await t.view(), "A001.mov").available).toBe(false);
     expect((await t.catalogue()).recordings).toHaveLength(2);
+  } finally { await t.stop(); }
+});
+
+it("never settles for the camera's sound when the sound chosen with it was lost, late or already listed", async () => {
+  const t = await importHost();
+  try {
+    await writeFile(join(t.originals, "ZOOM0001.wav"), "still copying");
+    await t.pick("A001.mov", "ZOOM0001.wav");
+    let view = await t.until({ "A001.mov": "check_sync", "ZOOM0001.wav": "cant_read" });
+    expect(t.named(view, "A001.mov").reason).toBe("sound_unavailable");
+    expect((await t.catalogue()).recordings).toEqual([]);
+
+    // The sound arrives on its own, and is not taken for a recording.
+    await copyFile(join(media, "ZOOM0001.wav"), join(t.originals, "ZOOM0001.wav"));
+    expect((await t.pick("ZOOM0001.wav")).chosen).toEqual({ added: 0, alreadyListed: ["ZOOM0001.wav"] });
+    await t.until({ "ZOOM0001.wav": "waiting" });
+    await expect.poll(async () => t.named(await t.view(), "ZOOM0001.wav").kind).toBe("sound");
+    await t.act(`files/${t.named(view, "A001.mov").fileId}/retry`);
+    await t.until({ "A001.mov": "done", "ZOOM0001.wav": "done" });
+
+    // One sound file serves another clip chosen with it later.
+    ffmpeg("-i", join(media, "A001.mov"), "-t", "16", ...encoded, join(t.originals, "A002.mov"));
+    expect((await t.pick("A002.mov", "ZOOM0001.wav")).chosen).toEqual({ added: 1, alreadyListed: ["ZOOM0001.wav"] });
+    view = await t.until({ "A002.mov": "done" });
+    expect(t.named(view, "A002.mov").sync).toMatchObject({ state: "paired", soundName: "ZOOM0001.wav" });
+    expect((await t.catalogue()).recordings.map(({ file, sync }) => [file.name, sync.state]))
+      .toEqual([["A001.mov", "paired"], ["A002.mov", "paired"]]);
   } finally { await t.stop(); }
 });
 

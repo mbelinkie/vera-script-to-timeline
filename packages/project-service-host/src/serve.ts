@@ -150,6 +150,9 @@ export async function startQaServer(
   let idleFailed = false;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
+      // First, so nothing new starts here while open connections are waited for.
+      // The current step runs again on the next start.
+      const importsClosed = imports?.close().catch(() => undefined);
       if (server?.listening) {
         await new Promise<void>((resolve) => {
           // Bound shutdown even if a client stops reading an active response.
@@ -163,8 +166,7 @@ export async function startQaServer(
           }
         });
       }
-      // Its current step runs again on the next start.
-      await imports?.close().catch(() => undefined);
+      await importsClosed;
       // Disconnect live editors and write any pending merged text before the pool closes.
       await hub?.close().catch(() => undefined);
       await pool?.close();

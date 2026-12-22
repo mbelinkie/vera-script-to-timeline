@@ -240,14 +240,16 @@ def _clip_previews(path: Path, request: Json, cache: Path, reply: Reply) -> Json
     )
     if source.inspection.content_hash != request["sha256"]:
         raise Refused("changed")
-    previews = {}
+    previews: Json = {}
     for number, stage in enumerate(REVIEW_STAGES, 2):
         reply({**progress, "step": number})
         done = run_review_stage(
             source,
             stage,
             cache_root=cache,
-            output_path=Path(request["folder"]) / f"preview-{stage}.json",
+            # Named by content: the maker refuses to replace another file's record.
+            output_path=Path(request["folder"])
+            / f"preview-{request['sha256'][7:23]}-{stage}.json",
         )
         artifact = done.artifact_path
         previews[stage] = artifact and str(artifact.relative_to(cache.resolve()))
@@ -270,9 +272,6 @@ def pair(request: Json, reply: Reply) -> Json:
         if chosen is None or chosen.offset_s is None
         else chosen.offset_s * 1000,
         "reason": chosen and chosen.problem,
-        "coversMs": None
-        if chosen is None or chosen.covers is None
-        else [edge * 1000 for edge in chosen.covers],
         "frameRate": f"{pairing.fps[0]}/{pairing.fps[1]}",
         "unreadableSoundIds": [
             sounds[str(file.path)]

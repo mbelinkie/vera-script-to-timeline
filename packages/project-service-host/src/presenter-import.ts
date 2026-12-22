@@ -80,7 +80,6 @@ interface Sync {
   soundId: string | null;
   offsetMs: number | null;
   reason: string | null;
-  coversMs: [number, number] | null;
   frameRate: string;
   confirmed: boolean;
   useCameraSound: boolean;
@@ -90,8 +89,8 @@ interface Sync {
 
 interface ImportFile {
   fileId: string;
-  /** Files chosen together are compared with each other. */
-  pickId: string;
+  /** Every time it was chosen. Files chosen together are compared with each other. */
+  pickIds: string[];
   path: string;
   name: string;
   size: number;
@@ -108,8 +107,9 @@ interface ImportFile {
   role: "separate_sound" | "recording" | null;
   sync: Sync | null;
   allSounds: boolean;
-  /** The sound the saved analysis was made from, and the nudge it already includes. */
-  analysed: { soundId: string | null; nudgeFrames: number } | null;
+  /** The sound the saved analysis was made from, where it was measured, the nudge
+   * already included, and the part of the clip it reached there. */
+  analysed: { soundId: string | null; measuredMs: number | null; nudgeFrames: number; coversMs: [number, number] | null } | null;
   published: { analysisId: string; recordingId: string; takes: number } | null;
   workMs: number;
 }
@@ -124,6 +124,9 @@ const conflict = (code: string) => new PresenterImportError(code, 409);
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 /** The catalogue's rule for a bare file name. */
 const FILE_NAME = /^(?!\.{1,2}$)(?![A-Za-z]:)[^/\\\p{Cc}]{1,255}$/u;
+const RETRYABLE: readonly HoldState[] = ["cancelled", "cant_read", "failed"];
+/** For a file too damaged to say what it is. */
+const SOUND_NAME = /\.(?:aac|aiff?|bwf|caf|flac|m4a|mp3|ogg|opus|wav|wma)$/iu;
 const CANT_READ = new Set(["missing", "unreadable", "not_media", "no_sound", "file_name"]);
 const MAX_FILES = 1_000;
 const MAX_NUDGE_FRAMES = 100_000;
@@ -223,7 +226,9 @@ function runWorker(
       !/TOKEN|BEARER|SECRET|PASSWORD|DATABASE_URL|^PG/u.test(key)));
     const errors = openSync(log, "w", 0o600);
     const child = spawn(config.python, [...(config.worker ?? ["-m", "vera_timeline_agent.presenter_import"])],
-      { cwd: config.cwd, env: { ...env, PYTHONPATH: join(config.cwd, "python") + delimiter + config.cwd }, stdio: ["pipe", "pipe", errors] }) as ChildProcessByStdio<Writable, Readable, null>;
+      // A group of its own: Ctrl-C in the Terminal must reach this service only, which
+      // then stops the step properly and knows to run it again.
+      { cwd: config.cwd, detached: true, env: { ...env, PYTHONPATH: join(config.cwd, "python") + delimiter + config.cwd }, stdio: ["pipe", "pipe", errors] }) as ChildProcessByStdio<Writable, Readable, null>;
     closeSync(errors);
     let last: WorkerReply | undefined, limit: NodeJS.Timeout | undefined;
     const stop = () => {
@@ -320,14 +325,16 @@ export class PresenterImport {
     let added = 0;
     for (const path of new Set(chosen.map(resolved))) {
       const { size, mtimeMs } = sizeAndTime(path) ?? { size: 0, mtimeMs: 0 };
-      const listed = list.files.find((file) => file.path === path && file.size === size && file.mtimeMs === mtimeMs);
+      const listed = list.files.find((file) => file.path === path &&
+        (file.size === size && file.mtimeMs === mtimeMs || (file.hold && RETRYABLE.includes(file.hold.state))));
       if (listed) {
         alreadyListed.push(listed.name);
-        if (listed.hold && ["cancelled", "cant_read", "failed"].includes(listed.hold.state)) this.restart(listed, principal);
+        listed.pickIds.push(pickId); // It may be the sound for a clip chosen with it now.
+        if (listed.hold && RETRYABLE.includes(listed.hold.state)) this.restart(listed, principal);
         continue;
       }
       added++;
-      list.files.push({ fileId: randomUUID(), pickId, path, name: basename(path), size, mtimeMs, by: principal,
+      list.files.push({ fileId: randomUUID(), pickIds: [pickId], path, name: basename(path), size, mtimeMs, by: principal,
         stage: "check", hold: null, facts: null, previews: null, previewProblem: null, role: null, sync: null, allSounds: false,
         analysed: null, published: null, workMs: 0 });
     }
@@ -373,13 +380,13 @@ export class PresenterImport {
   setSync(projectId: string, fileId: string, principal: PrincipalRef,
     { sound, nudgeFrames }: { sound: "separate" | "camera"; nudgeFrames: number }): void {
     const file = this.file(projectId, fileId), sync = file.sync;
-    if (!sync?.soundId) throw conflict("no_separate_sound");
+    if (!sync || (sound === "separate" && !sync.soundId)) throw conflict("no_separate_sound");
     if (["check", "prepare"].includes(file.stage) || file.stage === "pair" && file.hold?.state !== "check_sync") throw conflict("not_ready");
     if (!Number.isSafeInteger(nudgeFrames) || Math.abs(nudgeFrames) > MAX_NUDGE_FRAMES) throw new PresenterImportError("invalid_request", 400);
     if (sound === "separate" && sync.offsetMs === null) throw conflict("no_measured_offset");
     const next: Sync = { ...sync, confirmed: true, useCameraSound: sound === "camera", nudgeFrames };
     const analysed = file.analysed?.soundId === soundInUse(next) ? file.analysed : null;
-    if (analysed?.soundId && !nudgedAnalysis(this.analysis(projectId, file), nudgeFrames - analysed.nudgeFrames, sync.coversMs)) {
+    if (analysed?.soundId && !nudgedAnalysis(this.analysis(projectId, file), nudgeFrames - analysed.nudgeFrames, analysed.coversMs)) {
       throw conflict("nudge_out_of_range");
     }
     file.sync = next;
@@ -518,16 +525,17 @@ export class PresenterImport {
     let changed = false;
     for (const sound of files) {
       if (sound.facts?.kind !== "sound" || sound.stage !== "pair" || (sound.hold && sound.hold.state !== "unused_sound")) continue;
-      const others = files.filter((file) => file.pickId === sound.pickId && file.facts?.kind !== "sound");
+      const others = files.filter((file) => file.facts?.kind !== "sound" && chosenTogether(file, sound));
       if (files.some((file) => file.sync && soundInUse(file.sync) === sound.fileId)) {
         Object.assign(sound, { role: "separate_sound", stage: "done", hold: null });
       } else if (sound.hold || others.some((file) => file.hold?.state === "check_sync" ||
           (!file.hold && ["check", "prepare", "pair"].includes(file.stage)))) {
         continue;
-      } else if (others.length === 0) {
+      } else if (files.every((file) => file.facts?.kind === "sound")) {
         Object.assign(sound, { role: "recording", stage: "find" });
       } else {
-        // Reading it as a recording could list a clip's own takes a second time.
+        // It may be the sound of a clip already here, chosen late. Reading it as a
+        // recording could then list that clip's takes a second time.
         sound.hold = { state: "unused_sound", reason: null };
       }
       changed = true;
@@ -581,7 +589,8 @@ export class PresenterImport {
       // The same bytes are one recording, whatever the copy is called. Use the copy
       // that is there now, and list it once.
       if (sizeAndTime(same.path) === null) Object.assign(same, { path: file.path, size: before!.size, mtimeMs: before!.mtimeMs });
-      if (same.hold && ["cancelled", "cant_read", "failed"].includes(same.hold.state)) this.restart(same, file.by);
+      same.pickIds.push(...file.pickIds);
+      if (same.hold && RETRYABLE.includes(same.hold.state)) this.restart(same, file.by);
       list.files.splice(list.files.indexOf(file), 1);
       rmSync(join(this.root, projectId, file.fileId), { recursive: true, force: true }); // Only our own notes.
       return;
@@ -599,23 +608,37 @@ export class PresenterImport {
 
   private async pair(projectId: string, file: ImportFile): Promise<void> {
     const { files } = this.list(projectId);
-    const sounds = files.filter((other) => other.facts?.kind === "sound" && other.role !== "recording" &&
-      (file.allSounds || other.pickId === file.pickId) && !["cancelled", "cant_read"].includes(other.hold?.state ?? ""));
+    const gone = (other: ImportFile) => ["cancelled", "cant_read"].includes(other.hold?.state ?? "");
+    const sounds = files.filter((other) => other.facts?.kind === "sound" && !gone(other) &&
+      (file.allSounds || chosenTogether(other, file)));
     const found = await this.step<Omit<Sync, "confirmed" | "useCameraSound" | "nudgeFrames"> & { unreadableSoundIds: string[] }>(
       projectId, file, { action: "pair", sounds: sounds.map(({ fileId, path }) => ({ fileId, path })) });
     for (const sound of sounds) {
       if (found.unreadableSoundIds.includes(sound.fileId)) sound.hold = { state: "cant_read", reason: "unreadable" };
     }
     file.sync = { state: found.state, soundId: found.soundId, offsetMs: found.offsetMs, reason: found.reason,
-      coversMs: found.coversMs, frameRate: found.frameRate, confirmed: false, useCameraSound: false, nudgeFrames: 0 };
-    if (found.state === "unsure") file.hold = { state: "check_sync", reason: found.reason };
-    else file.stage = file.analysed && file.analysed.soundId === soundInUse(file.sync) ? "publish" : "find";
+      frameRate: found.frameRate, confirmed: false, useCameraSound: false, nudgeFrames: 0 };
+    if (found.state === "not_needed" && files.some((other) => gone(other) && chosenTogether(other, file) &&
+        (other.facts ? other.facts.kind === "sound" : SOUND_NAME.test(other.name)))) {
+      // Sound was chosen with this clip but could not be compared. Never settle for
+      // the camera's sound without saying so.
+      file.sync.state = "unsure";
+      found.reason = "sound_unavailable";
+    }
+    if (file.sync.state === "unsure") file.hold = { state: "check_sync", reason: found.reason };
+    else {
+      file.stage = file.analysed && file.analysed.soundId === soundInUse(file.sync) &&
+        file.analysed.measuredMs === file.sync.offsetMs ? "publish" : "find";
+    }
   }
 
   private async find(projectId: string, file: ImportFile): Promise<void> {
     const { sha256, kind, shotOn, shotAt } = file.facts!, folder = this.folder(projectId, file);
     const soundId = file.sync && soundInUse(file.sync), nudgeFrames = file.sync?.nudgeFrames ?? 0;
     const separate = soundId === null ? undefined : this.file(projectId, soundId);
+    const offsetMs = separate ? offsetInUse(file.sync!) : 0, measuredMs = file.sync?.offsetMs ?? null;
+    const coversMs = separate ? [Math.max(0, -offsetMs),
+      Math.min(file.facts!.durationMs, separate.facts!.durationMs - offsetMs)] as [number, number] : null;
     let script: ReturnType<typeof presenterScriptInput>;
     const head = await this.services.readScript(projectId, file.by);
     try { script = presenterScriptInput(head); } catch { throw new StepRefused("script_unreadable"); }
@@ -624,11 +647,13 @@ export class PresenterImport {
     const { takes } = await this.step<{ takes: number }>(projectId, file, { action: "find", sha256, folder,
       script: join(folder, "script.json"), shotOn, shotAt,
       frameRate: kind === "sound" ? await this.frameRateForSound(projectId, file) : null,
-      sound: separate ? { path: separate.path, sha256: separate.facts!.sha256, offsetMs: offsetInUse(file.sync!) } : null });
+      sound: separate ? { path: separate.path, sha256: separate.facts!.sha256, offsetMs } : null });
     if (takes === 0) {
-      // Nothing to list. The script may simply not be the one that was read.
-      Object.assign(file, { analysed: null, hold: { state: "not_matched", reason: null } });
-    } else Object.assign(file, { analysed: { soundId, nudgeFrames }, stage: "publish" });
+      // Nothing to list. The script may simply not be the one that was read. If the
+      // sound was changed meanwhile, that one has not been listened to yet.
+      file.analysed = null;
+      if ((file.sync && soundInUse(file.sync)) === soundId) file.hold = { state: "not_matched", reason: null };
+    } else Object.assign(file, { analysed: { soundId, measuredMs, nudgeFrames, coversMs }, stage: "publish" });
   }
 
   /** Cuts in a sound-only recording are counted on the project's frames, for good. */
@@ -647,7 +672,7 @@ export class PresenterImport {
     if (!analysed || analysed.soundId !== soundId) { file.stage = "find"; return; } // The sound was changed meanwhile.
     let analysis = this.analysis(projectId, file);
     if (sync && soundId !== null) {
-      const nudged = nudgedAnalysis(analysis, sync.nudgeFrames - analysed.nudgeFrames, sync.coversMs);
+      const nudged = nudgedAnalysis(analysis, sync.nudgeFrames - analysed.nudgeFrames, analysed.coversMs);
       if (!nudged) throw new StepRefused("nudge_out_of_range");
       analysis = withFacts(nudged, { sync: { state: "paired", offsetMs: offsetInUse(sync) } });
     } else if (sync?.useCameraSound && sync.state === "paired") {
@@ -678,6 +703,8 @@ export class PresenterImport {
 class StepRefused extends Error {
   constructor(readonly code: string) { super(code); }
 }
+
+const chosenTogether = (a: ImportFile, b: ImportFile) => a.pickIds.some((pickId) => b.pickIds.includes(pickId));
 
 /** The separate sound this clip plays, or null for its own. */
 const soundInUse = (sync: Sync): string | null =>

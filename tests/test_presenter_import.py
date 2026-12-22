@@ -35,7 +35,8 @@ def _clip(path: Path, *extra: str) -> Path:
     _ffmpeg(
         *("-f", "lavfi", "-i", picture, "-f", "lavfi", "-i", NOISE),
         *("-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"),
-        *(*extra, path),
+        *extra,
+        path,
     )
     return path
 

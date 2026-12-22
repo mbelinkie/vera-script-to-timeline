@@ -498,11 +498,13 @@ be used, importing is unavailable and writing still works.
 while other files carry on:
 
 - `cant_read`: missing, damaged, not a recording, or without sound. Retry.
-- `check_sync`: no sound file could be trusted. Set the sync, use the camera
-  sound, or add the right file and retry. Nothing is listed until then.
+- `check_sync`: no sound file could be trusted, or one chosen with the clip could
+  not be read. Set the sync, use the camera sound, or add the right file and
+  retry the clip. Nothing is listed until then.
 - `not_matched`: nobody says any of this script. It is not listed. Retry.
-- `unused_sound`: chosen with clips, but no clip uses it. It is not read as a
-  recording by itself, because that could list the same takes twice.
+- `unused_sound`: there are clips in the list and none uses it. It is not read as
+  a recording by itself, because that could list the same takes twice. Pair it
+  with its clip, or use it as a recording.
 - `failed`, with a reason such as `engine_missing`, `uneven_frame_rate`,
   `changed` or `not_allowed`; and `cancelled`. Retry.
 
