@@ -33,7 +33,9 @@ import { compileTimelineV2 } from './packages/contracts/src/compiler-core-v2.ts'
 import { readFileSync } from 'node:fs';
 const {document, dependencies} = JSON.parse(readFileSync(0, 'utf8'));
 const r = compileTimelineV2(document, dependencies);
-console.log(JSON.stringify(r.ok ? r.manifest : r.diagnostics));
+const all = r.ok ? r.report.diagnostics : r.diagnostics;
+const bad = all.filter(d => !r.ok || ['blocking', 'error'].includes(d.severity));
+console.log(JSON.stringify(bad.length ? bad : r.manifest));
 """,
         ],
         input=json.dumps(inputs),
@@ -100,6 +102,46 @@ def lengths(manifest: Json, row: str) -> dict[str, tuple[int, int, int, int]]:
         for e in events
         if e["kind"] == "resolve_clip"
     }
+
+
+def native_items(manifest: Json) -> list[Json]:
+    """What Resolve would report for a finished build of this manifest."""
+    tracks = {t["id"]: t for t in manifest["tracks"]}
+    items = []
+    for e in manifest["events"]:
+        if e["kind"] == "script_marker":
+            continue
+        clip = e.get("resolveClip", {})
+        start = e["recordRange"]["startFrame"]
+        length = e["recordRange"]["endFrame"] - start
+        first = (e["sourceRange"] or {"startFrame": 0})["startFrame"]
+        items.append(
+            {
+                "eventId": e["eventId"],
+                "resolveItemId": "native-" + e["eventId"],
+                "name": clip.get("name", e["kind"]),
+                "mediaId": clip.get("mediaId", "media-" + e["eventId"]),
+                "trackId": e["trackId"],
+                "trackKind": tracks[e["trackId"]]["kind"],
+                "trackIndex": tracks[e["trackId"]]["index"],
+                "startFrame": start,
+                "durationFrames": length,
+                "sourceStartFrame": first,
+                "sourceEndFrame": first + length,
+            }
+        )
+    return items
+
+
+def unchanged(items: list[Json]) -> list[Json]:
+    return [
+        {
+            "eventId": i["eventId"],
+            "resolveItemId": i["resolveItemId"],
+            "status": ["unchanged"],
+        }
+        for i in items
+    ]
 
 
 def script_shortens_graphic_2(case: Json) -> None:
@@ -184,3 +226,297 @@ def test_c03a_overlay_trim_keeps_the_earlier_narration_cut(tmp_path: Path) -> No
     span = narration["recordRange"]
     assert span["endFrame"] - span["startFrame"] == 300
     assert lengths(manifest, row)["sensor-opening_0817"] == (0, 186, 0, 186)
+
+
+def test_c03a_repeat_trim_on_the_next_build(tmp_path: Path) -> None:
+    """Accept a narration slip, build it, trim only the overlay, accept again."""
+    case, history = example("C03a")
+    # The first edit is the narration alone.
+    seen_item(case, "r6-v2-sensor-opening_0817").pop("changes")
+    seen_item(case, "r6-a1-vo-r6").update(
+        status=["cannot tell"],
+        changes={
+            "sourceStartFrame": {"before": 0, "after": 12},
+            "sourceEndFrame": {"before": 300, "after": 312},
+        },
+    )
+    sources = expand(case, history)
+    row = uid("r6")
+    original = json.dumps(case["currentDocument"]).encode()
+    first = save_and_reload(
+        reconcile_script(original, case, {row: "Accept Resolve"}, history), tmp_path
+    )
+    built = compile_inputs(bind(first, sources))
+
+    rows: dict[str, list[Json]] = {}
+    owner = {e["eventId"]: e["provenance"].get("blockId") for e in built["events"]}
+    for item in native_items(built):
+        rows.setdefault(owner[item["eventId"]], []).append(item)
+    document = json.loads(first)
+    again = {
+        "baselineDocument": document,
+        "currentDocument": document,
+        "baselineManifest": built,
+        "currentManifest": built,
+        "baselineMap": {
+            "rows": [
+                {
+                    "rowId": key,
+                    "startFrame": min(i["startFrame"] for i in items),
+                    "items": items,
+                }
+                for key, items in rows.items()
+            ]
+        },
+        "observation": {
+            "rows": [
+                {"rowId": key, "items": unchanged(items)} for key, items in rows.items()
+            ]
+        },
+    }
+    overlay = next(i for i in rows[row] if i["name"] == "sensor-opening_0817")
+    seen_item(again, overlay["eventId"]).update(
+        status=["trimmed"],
+        changes={
+            "durationFrames": {"before": 230, "after": 186},
+            "sourceEndFrame": {"before": 230, "after": 186},
+        },
+    )
+    second = save_and_reload(
+        reconcile_script(first, again, {row: "Accept Resolve"}), tmp_path
+    )
+    manifest = compile_inputs(bind(second, sources))
+    narration = next(
+        e
+        for e in manifest["events"]
+        if e["kind"] == "narration" and e["provenance"]["blockId"] == row
+    )
+    assert narration["sourceRange"] == {"startFrame": 12, "endFrame": 312}
+    span = narration["recordRange"]
+    assert span["endFrame"] - span["startFrame"] == 300
+    assert lengths(manifest, row)["sensor-opening_0817"] == (0, 186, 0, 186)
+
+
+def test_narration_tail_trim_keeps_the_accepted_in_point() -> None:
+    case, history = example("C03a")
+    narration_cut_already_built(case)
+    seen_item(case, "r6-a1-vo-r6").update(
+        status=["trimmed"],
+        changes={
+            "durationFrames": {"before": 300, "after": 290},
+            "sourceEndFrame": {"before": 312, "after": 302},
+        },
+    )
+    original = json.dumps(case["currentDocument"]).encode()
+    cut = cut_of(
+        reconcile_script(original, case, {"r6": "Accept Resolve"}, history), "r6"
+    )
+    assert cut["narrationSourceStartFrame"] == 12
+    assert cut["narrationFrames"] == 290
+
+
+def test_resolve_can_restore_the_narration_head() -> None:
+    case, history = example("C03a")
+    narration_cut_already_built(case)
+    seen_item(case, "r6-a1-vo-r6").update(
+        status=["trimmed"],
+        changes={
+            "durationFrames": {"before": 300, "after": 312},
+            "sourceStartFrame": {"before": 12, "after": 0},
+        },
+    )
+    original = json.dumps(case["currentDocument"]).encode()
+    cut = cut_of(
+        reconcile_script(original, case, {"r6": "Accept Resolve"}, history), "r6"
+    )
+    assert (cut["narrationSourceStartFrame"], cut["narrationFrames"]) == (0, 312)
+
+
+def test_unrelated_accept_does_not_freeze_untouched_narration() -> None:
+    case, history = example("C03a")
+    original = json.dumps(case["currentDocument"]).encode()
+    cut = cut_of(
+        reconcile_script(original, case, {"r6": "Accept Resolve"}, history), "r6"
+    )
+    assert cut.keys() == {"clips"}
+
+
+def c17a_with_script_timing() -> tuple[Json, Json, bytes]:
+    case, history = example("C17a")
+    script_shortens_graphic_2(case)
+    return case, history, json.dumps(case["currentDocument"]).encode()
+
+
+def test_accept_resolve_still_takes_only_resolves_timing() -> None:
+    case, history, original = c17a_with_script_timing()
+    script = reconcile_script(original, case, {"r15": "Accept Resolve"}, history)
+    clips = {c["name"]: c for c in cut_of(script, "r15")["clips"]}
+    assert clips["gfx-slow-then-sudden"]["durationFrames"] == 170
+    assert clips["gfx-recorded-signal"]["durationFrames"] == 100
+
+
+def test_combine_applies_script_timing_after_a_ripple() -> None:
+    """The row slid in Resolve; the script's change stays relative to the row."""
+    case, history, original = c17a_with_script_timing()
+    graphic = event(case, "currentManifest", GRAPHIC_2)
+    graphic["recordRange"]["startFrame"] += 10
+    graphic["sourceRange"]["startFrame"] += 10
+    row = next(r for r in case["observation"]["rows"] if r["rowId"] == "r15")
+    for item in row["items"]:
+        start = saved_item(case, item["eventId"])["startFrame"]
+        item.setdefault("changes", {})["startFrame"] = {
+            "before": start,
+            "after": start - 44,
+        }
+    clips = {
+        c["name"]: c
+        for c in cut_of(
+            reconcile_script(original, case, {"r15": COMBINE}, history), "r15"
+        )["clips"]
+    }
+    graphic_2 = clips["gfx-recorded-signal"]
+    assert (graphic_2["offset"], graphic_2["durationFrames"]) == (210, 70)
+    assert (graphic_2["sourceStartFrame"], graphic_2["sourceEndFrame"]) == (10, 80)
+    assert clips["gfx-slow-then-sudden"]["offset"] == 0
+
+
+def test_combine_drops_a_clip_the_script_removed() -> None:
+    case, history, original = c17a_with_script_timing()
+    case["currentManifest"]["events"].remove(event(case, "currentManifest", GRAPHIC_2))
+    script = reconcile_script(original, case, {"r15": COMBINE}, history)
+    names = {c["name"] for c in cut_of(script, "r15")["clips"]}
+    assert names == {"signal-trace_0824", "gfx-slow-then-sudden"}
+
+
+@pytest.mark.parametrize(
+    ("problem", "message"),
+    [
+        ("shared", "share one identity"),
+        ("added", "added a clip"),
+        ("restyled", "more than a clip's timing"),
+        ("earlier", "before its Resolve media"),
+    ],
+)
+def test_combine_refuses_what_it_cannot_identify(problem: str, message: str) -> None:
+    case, history, original = c17a_with_script_timing()
+    graphic = event(case, "currentManifest", GRAPHIC_2)
+    if problem == "shared":
+        case["currentManifest"]["events"].append(deepcopy(graphic))
+    elif problem == "added":
+        case["currentManifest"]["events"].append(dict(graphic, eventId="new-graphic"))
+    elif problem == "restyled":
+        graphic["pictureTreatment"] = {"kind": "slate"}
+    else:
+        base = event(case, "baselineManifest", GRAPHIC_2)
+        rate = {"numerator": 24, "denominator": 1}
+        for side, seconds in ((base, 2), (graphic, 1)):
+            side["sourceTimeMapping"] = {
+                "sourceOrigin": {"numerator": seconds, "denominator": 1},
+                "deliveredRate": rate,
+            }
+    with pytest.raises(ValueError, match=message):
+        reconcile_script(original, case, {"r15": COMBINE}, history)
+    # The other answers still work.
+    reconcile_script(original, case, {"r15": "Accept Resolve"}, history)
+
+
+def test_combine_keeps_a_music_span_the_script_changed() -> None:
+    case, history, _ = c17a_with_script_timing()
+    span = {"id": "bed-1", "startRowId": "r15", "endRowId": "r15"}
+    case["currentDocument"]["rowAudioSpans"] = [span]
+    music = {"spanId": "bed-1", "startRowId": "r15", "endRowId": "r15"}
+    bed: Json = {
+        "eventId": "r15-bed",
+        "kind": "music",
+        "trackId": "a3",
+        "provenance": {"blockId": "r15", "deliveredSourceHash": "sha256:bed"},
+        "recordRange": {"startFrame": 4200, "endFrame": 4500},
+        "sourceRange": {"startFrame": 0, "endFrame": 300},
+        "music": dict(music, gainDb=-18, requestedEndFrame=4500),
+    }
+    quieter = deepcopy(bed)
+    quieter["music"]["gainDb"] = -24
+    case["baselineManifest"]["events"].append(bed)
+    case["currentManifest"]["events"].append(quieter)
+    item = {
+        **saved_item(case, "r15-a1-vo-r15"),
+        "eventId": "r15-bed",
+        "resolveItemId": "res-bed",
+        "name": "bed",
+        "mediaId": "media-bed",
+        "trackIndex": 3,
+    }
+    next(r for r in case["baselineMap"]["rows"] if r["rowId"] == "r15")["items"].append(
+        item
+    )
+    next(r for r in case["observation"]["rows"] if r["rowId"] == "r15")["items"].append(
+        {"eventId": "r15-bed", "resolveItemId": "res-bed", "status": ["unchanged"]}
+    )
+    original = json.dumps(case["currentDocument"]).encode()
+    script = reconcile_script(original, case, {"r15": COMBINE}, history)
+    # The authored bed plays once, at the script's level.
+    assert json.loads(script)["rowAudioSpans"] == [span]
+    assert "bed" not in {c["name"] for c in cut_of(script, "r15")["clips"]}
+
+
+def test_combine_with_compiler_made_event_ids(tmp_path: Path) -> None:
+    """The same case from two real compiles, not hand-written event IDs."""
+    frozen = json.loads(
+        (COMPILER / "root-child-overlay-return.input.golden.json").read_text()
+    )
+    baseline = compile_inputs(frozen)
+    current = deepcopy(frozen)
+    block = current["document"]["activeDraft"]["blocks"][0]
+    # The script starts the clip half a second later in its source and shortens
+    # it to 2 s, so preparation makes a new file that Resolve has never seen.
+    overlay = block["overlayEvents"][0]
+    overlay["timing"]["durationMs"] = 2000
+    overlay["payload"]["sourceUsage"]["sourceInFrame"] = 75
+    current["dependencies"]["occurrenceResolutions"][1]["occurrenceSourceInFrame"] = 75
+    prepared = current["dependencies"]["preparedMedia"][1]
+    prepared["requestedRange"].update(
+        sourceInFrame=75, duration={"numerator": 2, "denominator": 1}
+    )
+    prepared["timeMapping"]["sourceOrigin"] = {"numerator": 5, "denominator": 2}
+    prepared["verification"].update(
+        deliveredHash="sha256:" + "a" * 64, decodedFrameCount=48
+    )
+    prepared["derivation"]["outputHash"] = "sha256:" + "a" * 64
+    row = block["id"]
+    after = compile_inputs(current)
+    items = native_items(baseline)
+    seen = unchanged(items)
+    root = next(i for i, item in enumerate(items) if item["name"] == "primary_visual")
+    seen[root].update(
+        status=["trimmed"],
+        changes={
+            "durationFrames": {"before": 96, "after": 80},
+            "sourceEndFrame": {"before": 96, "after": 80},
+        },
+    )
+    case = {
+        "baselineDocument": frozen["document"],
+        "currentDocument": current["document"],
+        "baselineManifest": baseline,
+        "currentManifest": after,
+        "baselineMap": {"rows": [{"rowId": row, "startFrame": 0, "items": items}]},
+        "observation": {"rows": [{"rowId": row, "items": seen}]},
+    }
+    script = save_and_reload(
+        reconcile_script(
+            json.dumps(current["document"]).encode(), case, {row: COMBINE}
+        ),
+        tmp_path,
+    )
+    document = json.loads(script)
+    dependencies = deepcopy(current["dependencies"])
+    dependencies["document"]["contentHash"] = document["liveContentHash"]
+    # Native clips need no prepared media.
+    dependencies["occurrenceResolutions"] = dependencies["preparedMedia"] = []
+    clips = lengths(
+        compile_inputs({"document": document, "dependencies": dependencies}), row
+    )
+    assert clips["primary_visual"] == (0, 80, 0, 80)
+    # Half a second is 12 frames of the file Resolve already has.
+    assert clips["overlay_visual"] == (24, 48, 12, 60)
+    assert clips["placeholder"] == (24, 24, 0, 24)
