@@ -86,6 +86,38 @@ note there which locked version it grew from.
 Two entries have no file to lock: `footage-jump-695` is covered by the S03
 designs, and `research-producer-controls` has not been found.
 
+## Making an approved improvement the locked look
+
+For a deliberate improvement from the fresh-eyes passes (#1933), when the app
+should now look better than the locked design (#1934). Ordinary work still
+matches the design. Use one entry per PR, not one per tweak.
+
+1. **Copy, then edit the copy.** Copy the design file that the region renders
+   (`reference`) under a new name and change only the improved part. Commit it
+   in `docs/prototypes/issue-<n>/` with every file it loads. Zip large ones.
+2. **Add it to `references.json`** as a new `feature` entry with a new id.
+   `authority` names only the improved part. `accepted.link` is the decision on
+   #1933. Anything on its "Ask Matthew first" list needs his own comment
+   instead. Never describe an improvement as seen by him if it wasn't.
+3. **Point the region at it:** set `authority` and `reference.design` to the new
+   id. Keep it `locked`, or lock it. If the region names a `state`, or its styles
+   are lifted, add a copy of that state for the new entry in `states.json`.
+   Do the same for every other region that shows the improved part.
+4. **Change the app.** For generated styles, point the recipe in
+   `scripts/df-lift/regions/` at the new entry and regenerate. Don't edit
+   generated files, because the next run overwrites them.
+5. **Prove it both ways.** `fidelity:verify` and the region's gate pass at both
+   sizes. Put the old look back in the app, and the same gate must fail.
+6. **Record it** in `docs/prototypes/issue-<n>/README.md`: before and after
+   pictures, the rule it follows or the exception it adds
+   (`docs/design-rules.md`, #1952), and the decision link. The PR's independent
+   reviewer checks the record.
+
+Don't add or widen a mask, size or ignored property to make an improvement pass,
+and don't set a locked region back to `pending`. The old entry stays, because
+other regions still use it. A later improvement to the same part starts from the
+newest entry. Example: [the row menu](../../docs/prototypes/issue-1934/README.md).
+
 ## Formats
 
 A state (`states.json`, DF-02): one named state of one locked design, and how to
