@@ -1,0 +1,731 @@
+// Plays a script preview plan (`preview-plan/v2`). Web Audio is the only clock: every picture follows the sound that is
+// being heard. No interface lives here; the panel calls play, pause and seek and is told what happened.
+// See script-preview-player.d.ts for the contract.
+
+/** Seconds of picture and sound prepared ahead of the playhead. */
+const AHEAD = 5;
+const VIDEO_ELEMENTS = 4;
+const IMAGE_ELEMENTS = 4;
+/** A parked clip is set playing this long before its cut, behind the current picture. */
+const PREROLL = 0.5;
+/** How long Play waits for its picture and sound before it starts without them. */
+const START_WAIT_MS = 1200;
+const AUDIO_START_WAIT_MS = 1000;
+/** A late picture leaves the previous one up this long before its card appears. */
+const LATE_MS = 200;
+const STALLED_MS = 1000;
+/** Beyond this the clip is moved, because a gentle rate change would take too long. */
+const LOST_SECONDS = 0.5;
+const RETRY_MS = 2000;
+const RETRIES = 3;
+/** Sound files with byte ranges are read in pieces of this many seconds, so a long file costs no more than a short one. */
+const PIECE_SECONDS = 4;
+const WAV_HEAD_BYTES = 65536;
+const SAMPLE_RATE = 48000;
+const IDLE_SUSPEND_MS = 10000;
+const EPSILON = 1e-6;
+
+const fps = plan => plan.frameRate.numerator / plan.frameRate.denominator;
+const playable = item => item.status === "available" || item.status === "unchecked";
+const stopped = () => new DOMException("Stopped", "AbortError");
+
+/** The plan's shots as pictures to put on screen, in seconds. Shots that carry straight on become one. */
+export function previewSegments(plan) {
+  const rate = fps(plan), pictures = new Map(plan.pictures.map(picture => [picture.id, picture]));
+  const segments = [];
+  for (const shot of plan.shots) {
+    const picture = shot.pictureId === null ? null : pictures.get(shot.pictureId) ?? null;
+    const start = shot.startFrame / rate, end = shot.endFrame / rate;
+    const out = picture?.runsOutAtFrame === undefined ? end : Math.max(start, Math.min(end, picture.runsOutAtFrame / rate));
+    const previous = segments.at(-1);
+    if (shot.continuesPrevious && previous && previous.kind !== "card" && previous.end === start && out > start) previous.end = out;
+    else if (out > start) segments.push({ start, end: out, picture, ...look(picture, shot, rate) });
+    if (out < end) segments.push({ start: out, end, picture, kind: "card", text: `Clip ends here: ${picture.name}`, key: `end:${picture.id}` });
+  }
+  return segments;
+}
+
+function look(picture, shot, rate) {
+  if (!picture) return { kind: "card", text: "No picture chosen yet", key: "none" };
+  if (picture.kind === "on_camera") return { kind: "on_camera", text: picture.name, key: `on_camera:${picture.onCamera?.framing}` };
+  if (!playable(picture) || picture.kind === "wall_of_text") {
+    const text = picture.card ?? picture.name;
+    return { kind: "card", text, key: `card:${text}` };
+  }
+  const offset = shot.pictureOffsetFrames / rate;
+  return { kind: picture.kind === "clip" ? "video" : "image", text: picture.name, offset,
+    key: JSON.stringify([picture.kind, picture.source, picture.mediaReferenceId, picture.framingPolicy ?? null]), inPoint: clipInPoint(picture, rate) };
+}
+
+/** Seconds into the source where the picture begins. With the clip's own rate unknown, its frames are read at the project rate. */
+function clipInPoint(picture, rate) {
+  if (!picture?.clip) return 0;
+  const own = picture.clip.frameRate;
+  return picture.clip.sourceInFrame / (own ? own.numerator / own.denominator : rate);
+}
+
+/** Narration and clip sound, in seconds. Music, ambience, effects and Resolve-only sound are left to Resolve. */
+export function previewSounds(plan, quietGainDb = -18) {
+  const rate = fps(plan), pictures = new Map(plan.pictures.map(picture => [picture.id, picture]));
+  return plan.sounds.filter(sound => (sound.kind === "narration" || sound.kind === "clip") && playable(sound)).map(sound => {
+    const picture = sound.kind === "clip" ? pictures.get(sound.pictureId) ?? null : null;
+    const end = Math.min(sound.endFrame, picture?.runsOutAtFrame ?? Infinity) / rate;
+    return { start: sound.startFrame / rate, end, sound, picture,
+      key: JSON.stringify(picture ? [picture.source, picture.mediaReferenceId, picture.clip?.sourceInFrame ?? 0] : [sound.voice, sound.audioId, sound.sourceStartFrame ?? 0]),
+      inPoint: picture ? clipInPoint(picture, rate) : (sound.sourceStartFrame ?? 0) / rate,
+      gain: sound.kind === "clip" && sound.level === "quiet" ? 10 ** (quietGainDb / 20) : 1 };
+  }).filter(item => item.end > item.start);
+}
+
+/** The same place in a replaced plan: same row, same distance into it. A deleted row gives way to the next one that is left. */
+export function samePlace(before, after, seconds, rowId) {
+  const from = fps(before), to = fps(after);
+  const at = before.rows.findIndex(row => row.rowId === rowId);
+  if (at < 0) return { seconds: 0, rowId: after.rows[0]?.rowId ?? null };
+  const rows = new Map(after.rows.map(row => [row.rowId, row]));
+  const same = rows.get(rowId);
+  if (same) {
+    const length = (same.endFrame - same.startFrame) / to;
+    return { seconds: same.startFrame / to + Math.min(length, Math.max(0, seconds - before.rows[at].startFrame / from)), rowId };
+  }
+  const next = before.rows.slice(at + 1).find(row => rows.has(row.rowId));
+  if (next) return { seconds: rows.get(next.rowId).startFrame / to, rowId: next.rowId };
+  const previous = before.rows.slice(0, at).findLast(row => rows.has(row.rowId));
+  return previous ? { seconds: rows.get(previous.rowId).endFrame / to, rowId: previous.rowId } : { seconds: 0, rowId: after.rows[0]?.rowId ?? null };
+}
+
+/** The layout of a PCM WAV file from its first bytes, or null for anything else. */
+export function readWavHead(bytes) {
+  const view = new DataView(bytes);
+  const tag = at => String.fromCharCode(...new Uint8Array(bytes, at, 4));
+  if (view.byteLength < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+  let format = null;
+  for (let at = 12; at + 8 <= view.byteLength;) {
+    const name = tag(at), size = view.getUint32(at + 4, true);
+    if (name === "fmt " && at + 24 <= view.byteLength) {
+      let code = view.getUint16(at + 8, true);
+      if (code === 0xfffe && size >= 40 && at + 34 <= view.byteLength) code = view.getUint16(at + 32, true);
+      format = { code, channels: view.getUint16(at + 10, true), sampleRate: view.getUint32(at + 12, true), frameBytes: view.getUint16(at + 20, true), bits: view.getUint16(at + 22, true) };
+    }
+    if (name === "data") {
+      const known = format && format.channels > 0 && format.sampleRate > 0 && format.frameBytes === format.channels * format.bits / 8 &&
+        (format.code === 1 && [16, 24, 32].includes(format.bits) || format.code === 3 && format.bits === 32);
+      return known ? { ...format, dataAt: at + 8, dataBytes: size } : null;
+    }
+    at += 8 + size + size % 2;
+  }
+  return null;
+}
+
+/** Interleaved PCM as one Float32Array per channel. */
+export function readWavSamples(bytes, { code, channels, bits, frameBytes }) {
+  const view = new DataView(bytes), frames = Math.floor(view.byteLength / frameBytes), width = bits / 8;
+  return Array.from({ length: channels }, (_, channel) => {
+    const samples = new Float32Array(frames);
+    for (let i = 0, at = channel * width; i < frames; i += 1, at += frameBytes) {
+      samples[i] = code === 3 ? view.getFloat32(at, true) : bits === 16 ? view.getInt16(at, true) / 0x8000
+        : bits === 32 ? view.getInt32(at, true) / 0x80000000 : (view.getInt8(at + 2) * 65536 + view.getUint16(at, true)) / 0x800000;
+    }
+    return samples;
+  });
+}
+
+export function createPreviewPlayer({ host, media, onChange = () => {}, quietGainDb = -18, fetchSound = (url, init) => fetch(url, init),
+  createContext = () => new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: "interactive" }), output = context => context.destination }) {
+  const doc = host.ownerDocument, win = doc.defaultView;
+  let plan = null, segments = [], sounds = [];
+  let status = "paused";
+  let destroyed = false;
+  /** Every play, pause and seek gets a new number, so work begun for an earlier one can tell it is out of date. */
+  let run = 0;
+  /** While paused, `base` is the position. While playing, `base` is heard at context time `origin`. */
+  let base = 0, origin = 0, latest = 0;
+  let until = null;
+  /** Row just played to its end: the playhead sits on the boundary but its last picture stays up. */
+  let heldRowId = null;
+  let context = null, master = null, idleTimer = null, clockSeen = 0, clockMoved = 0;
+  let animation = null, interval = null, corrected = 0;
+  let shown = null, waitingSince = null, reported = "";
+
+  const stage = doc.createElement("div");
+  style(stage, { position: "relative", width: "100%", height: "100%", overflow: "hidden", background: "#000", isolation: "isolate" });
+  stage.className = "script-preview-stage";
+  const layer = tag => {
+    const element = doc.createElement(tag);
+    style(element, { position: "absolute", inset: "0", width: "100%", height: "100%", zIndex: "0", background: "#000" });
+    return element;
+  };
+  const videos = Array.from({ length: VIDEO_ELEMENTS }, () => {
+    const video = layer("video");
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.disablePictureInPicture = true;
+    video.setAttribute("aria-hidden", "true");
+    return video;
+  });
+  const images = Array.from({ length: IMAGE_ELEMENTS }, () => { const image = layer("img"); image.alt = ""; return image; });
+  const card = layer("div");
+  card.className = "script-preview-card";
+  style(card, { display: "flex", alignItems: "center", justifyContent: "center", boxSizing: "border-box", padding: "6%", background: "#2a2f36", color: "#e8eaed",
+    font: "600 15px/1.35 Inter, system-ui, sans-serif", textAlign: "center", overflowWrap: "anywhere" });
+  const onCamera = silhouette(doc);
+  stage.append(...videos, ...images, card, onCamera.element);
+  show(card, "");
+  host.append(stage);
+
+  /** Pictures being prepared or shown, by segment; sounds likewise, by sound item. */
+  const surfaces = new Map(), voices = new Map();
+
+  // ---- the clock
+
+  /** Context time of the sound leaving the speakers now, which trails `currentTime` by the output delay. */
+  function heardContextTime() {
+    const now = context.currentTime, stamp = context.getOutputTimestamp?.();
+    if (stamp?.performanceTime > 0) {
+      const heard = stamp.contextTime + (win.performance.now() - stamp.performanceTime) / 1000;
+      if (heard > now - 1 && heard < now + 0.05) return Math.min(heard, now);
+    }
+    return now - (context.outputLatency || context.baseLatency || 0);
+  }
+  function position() {
+    if (status !== "playing") return base;
+    latest = Math.max(latest, Math.min(base + Math.max(0, heardContextTime() - origin), limit()));
+    return latest;
+  }
+  const duration = () => plan ? plan.durationFrames / fps(plan) : 0;
+  const limit = () => until?.seconds ?? duration();
+  const contextTimeAt = seconds => origin + seconds - base;
+  const rowAt = seconds => plan?.rows.find(row => row.startFrame / fps(plan) <= seconds + EPSILON && seconds + EPSILON < row.endFrame / fps(plan)) ?? null;
+  const rowEnd = row => row.endFrame / fps(plan);
+  const segmentAt = seconds => {
+    const at = heldRowId === null ? seconds : seconds - 0.5 / fps(plan);
+    return segments.find(segment => segment.start <= at + EPSILON && at + EPSILON < segment.end) ?? null;
+  };
+
+  // ---- pictures
+
+  function begin(kind, item) {
+    return { kind, item, state: "loading", controller: new AbortController(), file: null, attempts: 0, retryAt: 0 };
+  }
+  /** Ask the panel for a file. It may answer late, with null, or with an error. */
+  async function locate(entry, request) {
+    const { signal } = entry.controller;
+    const file = await request({ signal });
+    if (signal.aborted) { file?.release?.(); throw stopped(); }
+    if (!file?.url) throw new Error("No media");
+    entry.file = file;
+    return file;
+  }
+  function fail(entry, error) {
+    if (entry.controller.signal.aborted) return;
+    entry.controller.abort();
+    entry.file?.release?.();
+    entry.file = null;
+    entry.state = "failed";
+    entry.error = error;
+    entry.attempts += 1;
+    entry.retryAt = win.performance.now() + RETRY_MS;
+    schedule();
+  }
+
+  function openSurface(segment, element) {
+    const surface = { ...begin(segment.kind, segment), element, running: false, margin: 0.15, parking: 0 };
+    surfaces.set(segment, surface);
+    loadSurface(surface);
+  }
+  function loadSurface(surface) {
+    const { item: segment, element } = surface;
+    surface.state = "loading";
+    surface.running = false;
+    element.style.objectFit = segment.picture.framingPolicy === "cover" ? "cover" : "contain";
+    const signal = surface.controller.signal;
+    void (async () => {
+      const file = await locate(surface, options => media.picture({ picture: segment.picture, offsetSeconds: segment.offset, durationSeconds: segment.end - segment.start, ...options }));
+      if (segment.kind === "image") {
+        element.src = file.url;
+        await element.decode();
+        if (signal.aborted) return;
+        surface.state = "ready";
+        tick();
+        return;
+      }
+      element.addEventListener("error", () => fail(surface, new Error(element.error?.message || "This clip could not be played")), { signal });
+      element.addEventListener("ended", () => { surface.ended = true; schedule(); }, { signal });
+      element.src = file.url;
+      element.playbackRate = 1;
+      await once(element, "loadedmetadata", signal);
+      // Where the plan's source clock starts in this file. It holds for any later segment of the same picture.
+      surface.shift = (file.startSeconds ?? segment.inPoint) - segment.inPoint;
+      park(surface);
+    })().catch(error => fail(surface, error));
+  }
+  const zeroOf = ({ shift, item }) => shift + item.inPoint + item.offset;
+  const sourceAt = (surface, seconds) => zeroOf(surface) + seconds - surface.item.start;
+  /** Where a clip should wait: a little before its cut, or at the playhead when its cut has passed. */
+  function parkingPlace(surface) {
+    const now = position();
+    if (now < surface.item.start - EPSILON) return Math.max(0, zeroOf(surface) - PREROLL);
+    return Math.max(0, sourceAt(surface, now) + (status === "playing" ? surface.margin : 0));
+  }
+  function park(surface) {
+    const { element } = surface, signal = surface.controller.signal, turn = ++surface.parking;
+    const place = parkingPlace(surface);
+    surface.state = "loading";
+    surface.running = false;
+    element.pause();
+    element.playbackRate = 1;
+    surface.ended = place > element.duration + 0.05;
+    if (surface.ended) { surface.state = "ready"; tick(); return; }
+    // Frames begin on exact multiples of the frame length; a hair later avoids showing the one before.
+    element.currentTime = Math.min(place + 0.001, Math.max(0, element.duration - 0.01));
+    void (async () => {
+      await once(element, "seeked", signal);
+      while (element.readyState < 3 && turn === surface.parking) await once(element, "canplay", signal);
+      if (turn !== surface.parking) return;
+      surface.state = "ready";
+      tick();
+    })().catch(error => fail(surface, error));
+  }
+  function closeSurface(segment) {
+    const surface = surfaces.get(segment);
+    surfaces.delete(segment);
+    surface.controller.abort();
+    if (surface.kind === "video") surface.element.pause();
+    surface.element.removeAttribute("src");
+    if (surface.kind === "video") surface.element.load();
+    surface.file?.release?.();
+    if (shown === surface.element) show(card, "");
+  }
+
+  function preparePictures(now) {
+    const current = segmentAt(now);
+    const wanted = segments.filter(segment => (segment.kind === "video" || segment.kind === "image") && (segment === current || segment.start < now + AHEAD && segment.end > now + EPSILON));
+    const keep = new Set([...wanted.filter(item => item.kind === "video").slice(0, VIDEO_ELEMENTS), ...wanted.filter(item => item.kind === "image").slice(0, IMAGE_ELEMENTS)]);
+    // The last picture stays until its successor is up, unless its element is needed.
+    for (const kind of ["video", "image"]) {
+      const missing = [...keep].filter(segment => segment.kind === kind && !surfaces.has(segment));
+      for (const [segment, surface] of [...surfaces]) {
+        if (surface.kind === kind && !keep.has(segment) && surface.element !== shown) closeSurface(segment);
+      }
+      for (const segment of missing) {
+        const free = () => (kind === "video" ? videos : images).find(element => ![...surfaces.values()].some(surface => surface.element === element));
+        if (!free()) { const old = [...surfaces.keys()].find(item => !keep.has(item) && item.kind === kind); if (old) closeSurface(old); }
+        openSurface(segment, free());
+      }
+    }
+    for (const surface of surfaces.values()) if (keep.has(surface.item)) retry(surface, loadSurface);
+  }
+  function retry(entry, load) {
+    if (entry.state !== "failed" || entry.attempts > RETRIES || win.performance.now() < entry.retryAt) return;
+    entry.controller = new AbortController();
+    load(entry);
+  }
+
+  function movePictures(now) {
+    const current = segmentAt(now);
+    for (const surface of surfaces.values()) {
+      if (surface.kind !== "video" || surface.state !== "ready" || surface.ended || status !== "playing" || surface.running) continue;
+      if (sourceAt(surface, now) + 0.02 < surface.element.currentTime) continue;
+      if (now >= surface.item.end) continue;
+      surface.running = true;
+      surface.element.play().catch(error => { if (surface.running && error.name !== "AbortError") fail(surface, error); });
+    }
+    const surface = surfaces.get(current);
+    if (surface?.kind !== "video" || surface.state !== "ready" || !surface.running || status !== "playing" || surface.ended) return;
+    const { element } = surface;
+    // A browser may stop a muted clip by itself in a hidden tab.
+    if (element.paused) { surface.running = false; return; }
+    if (win.performance.now() - corrected < 200) return;
+    corrected = win.performance.now();
+    // Only the clip being watched is ever corrected.
+    const ahead = element.currentTime - sourceAt(surface, now);
+    if (Math.abs(ahead) > LOST_SECONDS) {
+      surface.margin = Math.min(1, surface.margin * 2);
+      park(surface);
+      return;
+    }
+    const strength = Math.abs(ahead) > 0.12 ? 0.25 : 0.06;
+    const rate = Math.abs(ahead) < 0.012 ? 1 : 1 - Math.max(-strength, Math.min(strength, ahead));
+    if (Math.abs(element.playbackRate - rate) > 0.004) element.playbackRate = rate;
+  }
+
+  function show(element, text) {
+    if (element === card && card.textContent !== text) card.textContent = text;
+    if (shown === element) return;
+    if (shown) shown.style.zIndex = "0";
+    element.style.zIndex = "1";
+    shown = element;
+  }
+  function showPicture(now) {
+    const segment = segmentAt(now);
+    if (!segment) { waitingSince = null; show(card, ""); return; }
+    if (segment.kind === "card") { waitingSince = null; show(card, segment.text); return; }
+    if (segment.kind === "on_camera") { waitingSince = null; onCamera.frame(segment.picture.onCamera?.framing); show(onCamera.element, ""); return; }
+    const surface = surfaces.get(segment);
+    // A clip may finish a moment before its cut; only a real gap is worth a card.
+    const over = surface?.ended && surface.state === "ready" && sourceAt(surface, now) > surface.element.duration + 0.1;
+    const isUp = surface && surface.state === "ready" && !over && (surface.ended || segment.kind === "image" || surface.running || status !== "playing");
+    if (isUp) { waitingSince = null; surface.margin = 0.15; show(surface.element, ""); return; }
+    if (over) { waitingSince = null; show(card, `Clip ends here: ${segment.text}`); return; }
+    if (surface?.state === "failed") { waitingSince = null; show(card, `Could not load: ${segment.text}`); return; }
+    waitingSince ??= win.performance.now();
+    const patience = surface && shown === surface.element ? STALLED_MS : LATE_MS;
+    if (win.performance.now() - waitingSince >= patience) show(card, `Loading: ${segment.text}`);
+  }
+
+  // ---- sound
+
+  function prepareSounds(now) {
+    const horizon = Math.min(now + AHEAD, limit());
+    const wanted = new Set(sounds.filter(item => item.start < horizon && item.end > now + EPSILON));
+    for (const item of [...voices.keys()]) if (!wanted.has(item)) closeVoice(item);
+    for (const item of wanted) {
+      let voice = voices.get(item);
+      if (!voice) { voice = { ...begin("sound", item), pieces: new Map(), nodes: new Map() }; voices.set(item, voice); loadVoice(voice); }
+      retry(voice, loadVoice);
+      if (voice.state === "ready") feed(voice, now, horizon);
+    }
+  }
+  function loadVoice(voice) {
+    voice.state = "loading";
+    const { item } = voice, { signal } = voice.controller;
+    void (async () => {
+      const file = await locate(voice, options => media.sound({ sound: item.sound, picture: item.picture, durationSeconds: item.end - item.start, ...options }));
+      voice.zero = file.startSeconds ?? item.inPoint;
+      const response = await fetchSound(file.url, { signal, headers: { Range: `bytes=0-${WAV_HEAD_BYTES - 1}` } });
+      if (!response.ok) throw new Error(`Sound could not be read (${response.status})`);
+      let bytes = await response.arrayBuffer();
+      const total = response.status === 206 ? Number(/\/(\d+)$/u.exec(response.headers.get("Content-Range") ?? "")?.[1]) : NaN;
+      const wav = Number.isFinite(total) ? readWavHead(bytes) : null;
+      if (wav && wav.sampleRate === audio().sampleRate) {
+        // A streamed WAV may not know its own length.
+        voice.wav = { ...wav, frames: Math.floor(Math.min(wav.dataBytes || Infinity, total - wav.dataAt) / wav.frameBytes) };
+      } else {
+        if (response.status === 206 && !(bytes.byteLength >= total)) {
+          const whole = await fetchSound(file.url, { signal });
+          if (!whole.ok) throw new Error(`Sound could not be read (${whole.status})`);
+          bytes = await whole.arrayBuffer();
+        }
+        const buffer = await audio().decodeAudioData(bytes);
+        if (signal.aborted) return;
+        voice.pieces.set(0, { at: 0, buffer });
+      }
+      if (signal.aborted) return;
+      voice.state = "ready";
+      tick();
+    })().catch(error => fail(voice, error));
+  }
+  function pieceNumbers(voice, from, to) {
+    if (!voice.wav) return [0];
+    const last = Math.ceil(voice.wav.frames / voice.wav.sampleRate / PIECE_SECONDS) - 1;
+    const first = Math.max(0, Math.floor((voice.zero + from - voice.item.start) / PIECE_SECONDS + EPSILON));
+    const numbers = [];
+    for (let n = first; n <= last && n * PIECE_SECONDS < voice.zero + to - voice.item.start - EPSILON; n += 1) numbers.push(n);
+    return numbers;
+  }
+  function feed(voice, now, horizon) {
+    const needed = pieceNumbers(voice, Math.max(now, voice.item.start), Math.min(horizon, voice.item.end));
+    for (const number of voice.pieces.keys()) if (!needed.includes(number)) voice.pieces.delete(number);
+    for (const number of needed) {
+      const piece = voice.pieces.get(number);
+      if (!piece) loadPiece(voice, number);
+      else if (piece.buffer && status === "playing" && !voice.nodes.has(number)) sound(voice, number, piece);
+    }
+  }
+  function loadPiece(voice, number) {
+    const { wav, file } = voice, { signal } = voice.controller;
+    const first = number * PIECE_SECONDS * wav.sampleRate, count = Math.min(wav.frames - first, PIECE_SECONDS * wav.sampleRate);
+    const piece = { at: number * PIECE_SECONDS, buffer: null };
+    voice.pieces.set(number, piece);
+    void (async () => {
+      const from = wav.dataAt + first * wav.frameBytes;
+      const response = await fetchSound(file.url, { signal, headers: { Range: `bytes=${from}-${from + count * wav.frameBytes - 1}` } });
+      if (response.status !== 206) throw new Error(`Sound could not be read (${response.status})`);
+      const samples = readWavSamples(await response.arrayBuffer(), wav);
+      if (signal.aborted) throw stopped();
+      const buffer = audio().createBuffer(wav.channels, samples[0].length, wav.sampleRate);
+      samples.forEach((channel, index) => buffer.copyToChannel(channel, index));
+      piece.buffer = buffer;
+      tick();
+    })().catch(error => { voice.pieces.delete(number); fail(voice, error); });
+  }
+  /** Put one piece on the clock. Its end is set now too, so a row's sound stops on time without a timer. */
+  function sound(voice, number, piece) {
+    const { item } = voice;
+    const starts = item.start + piece.at - voice.zero;
+    const soonest = base + context.currentTime - origin + 0.005;
+    const from = Math.max(starts, item.start, base, soonest), to = Math.min(starts + piece.buffer.duration, item.end, limit());
+    if (to - from <= 0.001) return;
+    const node = context.createBufferSource(), gain = context.createGain();
+    node.buffer = piece.buffer;
+    gain.gain.value = item.gain;
+    node.connect(gain).connect(master);
+    // Whole samples, so neighbouring pieces meet without a click.
+    const whole = seconds => Math.round(seconds * context.sampleRate) / context.sampleRate;
+    const entry = { node, gain, zeroAt: contextTimeAt(starts), endsAt: contextTimeAt(to) };
+    voice.nodes.set(number, entry);
+    node.onended = () => { node.disconnect(); gain.disconnect(); if (voice.nodes.get(number) === entry) voice.nodes.delete(number); };
+    node.start(whole(contextTimeAt(from)), whole(from - starts), whole(to - from));
+  }
+  function silence(voice) {
+    for (const { node, gain } of voice.nodes.values()) {
+      node.onended = null;
+      node.stop();
+      node.disconnect();
+      gain.disconnect();
+    }
+    voice.nodes.clear();
+  }
+  function closeVoice(item) {
+    const voice = voices.get(item);
+    voices.delete(item);
+    voice.controller.abort();
+    silence(voice);
+    voice.file?.release?.();
+  }
+  function audio() {
+    if (context) return context;
+    context = createContext();
+    master = context.createGain();
+    master.connect(output(context));
+    // The device went away or the system took the sound: stop, and let the panel ask for another press.
+    context.addEventListener("statechange", () => { if (status === "playing" && context.state !== "running") stop("blocked"); });
+    return context;
+  }
+
+  // ---- running
+
+  /** One pass: finish, load, start, correct, show. Safe to call at any time and as often as wanted. */
+  function tick() {
+    if (destroyed || !plan) return;
+    let now = position();
+    if (status === "playing") {
+      if (now >= limit() - EPSILON) {
+        const row = until ? until.rowId : plan.rows.findLast(item => item.endFrame > item.startFrame)?.rowId ?? null;
+        now = limit();
+        stop("paused");
+        base = latest = now;
+        heldRowId = row;
+      } else if (context.currentTime !== clockSeen) { clockSeen = context.currentTime; clockMoved = win.performance.now(); }
+      else if (win.performance.now() - clockMoved > STALLED_MS) stop("blocked");
+    }
+    preparePictures(now);
+    prepareSounds(now);
+    movePictures(now);
+    showPicture(now);
+    report(now);
+    schedule();
+  }
+  /** Animation frames place the cuts; the interval keeps sound fed when the tab is hidden and frames stop. */
+  function schedule() {
+    const busy = !destroyed && plan && (status !== "paused" && status !== "blocked" || waitingSince !== null || [...surfaces.values(), ...voices.values()].some(item => item.state === "failed" && item.attempts <= RETRIES));
+    if (busy) {
+      animation ??= win.requestAnimationFrame(() => { animation = null; tick(); });
+      interval ??= win.setInterval(tick, 100);
+      return;
+    }
+    if (animation !== null) win.cancelAnimationFrame(animation);
+    if (interval !== null) win.clearInterval(interval);
+    animation = interval = null;
+  }
+  function state(now = position()) {
+    const row = heldRowId ?? rowAt(now)?.rowId ?? null;
+    const quiet = [...voices.values()].find(voice => voice.state === "failed" && voice.item.start <= now + EPSILON && now < voice.item.end);
+    return { status, seconds: now, frame: plan ? Math.min(plan.durationFrames, Math.floor(now * fps(plan) + 1e-4)) : 0, durationFrames: plan?.durationFrames ?? 0, rowId: row,
+      card: shown === card ? card.textContent : null, soundProblem: quiet ? `Could not load the sound: ${quiet.item.sound.name}` : null };
+  }
+  function report(now) {
+    const next = state(now), mark = JSON.stringify([next.status, next.rowId, next.card, next.soundProblem, next.durationFrames]);
+    if (mark === reported) return;
+    reported = mark;
+    onChange(next);
+  }
+  function stop(next) {
+    const now = position();
+    run += 1;
+    status = next;
+    base = latest = now;
+    until = null;
+    for (const voice of voices.values()) silence(voice);
+    for (const surface of surfaces.values()) if (surface.kind === "video") { surface.running = false; surface.element.pause(); }
+    win.clearTimeout(idleTimer);
+    if (context) idleTimer = win.setTimeout(() => { if (status === "paused" || status === "blocked") void context.suspend(); }, IDLE_SUSPEND_MS);
+  }
+  function moveTo(seconds) {
+    base = latest = Math.max(0, Math.min(seconds, duration()));
+    heldRowId = null;
+    replace();
+  }
+  /** After a jump, send clips that are already loaded to their new places. */
+  function replace() {
+    for (const surface of surfaces.values()) {
+      if (surface.kind !== "video" || surface.shift === undefined || surface.controller.signal.aborted || surface.item.end <= base) continue;
+      const parked = !surface.running && surface.state === "ready" && Math.abs(surface.element.currentTime - parkingPlace(surface)) < 0.05;
+      if (!parked) park(surface);
+    }
+  }
+  function secondsOf(place) {
+    if (typeof place === "number") return place / fps(plan);
+    const row = plan.rows.find(item => item.rowId === place.rowId);
+    return row ? row.startFrame / fps(plan) : null;
+  }
+  function readyToStart(now) {
+    const segment = segmentAt(now), surface = surfaces.get(segment);
+    if (segment && (segment.kind === "video" || segment.kind === "image") && (!surface || surface.state === "loading")) return false;
+    return sounds.filter(item => item.start < now + 0.3 && item.end > now + EPSILON && item.start < limit()).every(item => {
+      const voice = voices.get(item);
+      if (!voice || voice.state === "loading") return false;
+      return voice.state === "failed" || pieceNumbers(voice, Math.max(now, item.start), Math.min(now + 0.3, item.end, limit())).every(number => voice.pieces.get(number)?.buffer);
+    });
+  }
+
+  async function play({ from, rowOnly = false } = {}) {
+    if (destroyed || !plan || !plan.durationFrames) return "nothing_to_play";
+    let start = from === undefined ? position() : secondsOf(from);
+    if (start === null) return "nothing_to_play";
+    let row = null;
+    if (rowOnly) {
+      const wanted = typeof from === "object" ? from.rowId : heldRowId ?? rowAt(start)?.rowId;
+      row = plan.rows.find(item => item.rowId === wanted) ?? null;
+      if (!row || row.endFrame === row.startFrame) return "nothing_to_play";
+      if (start >= rowEnd(row) - EPSILON) start = row.startFrame / fps(plan);
+    } else if (start >= duration() - EPSILON) start = 0;
+    stop("loading");
+    const mine = run;
+    until = row ? { rowId: row.rowId, seconds: rowEnd(row) } : null;
+    // Must happen inside the press itself, or the browser refuses to make sound.
+    win.clearTimeout(idleTimer);
+    let resumed;
+    try { resumed = audio().state === "running" ? Promise.resolve() : audio().resume().catch(() => {}); } catch { stop("blocked"); tick(); return "blocked"; }
+    for (const entry of [...surfaces.values(), ...voices.values()]) entry.attempts = entry.retryAt = 0;
+    moveTo(start);
+    tick();
+    const asked = win.performance.now();
+    await Promise.race([resumed, pause(AUDIO_START_WAIT_MS)]);
+    if (mine !== run) return "replaced";
+    if (context.state !== "running") { stop("blocked"); tick(); return "blocked"; }
+    while (!readyToStart(base) && win.performance.now() - asked < START_WAIT_MS) {
+      await pause(10);
+      if (mine !== run) return "replaced";
+    }
+    origin = context.currentTime + 0.03;
+    latest = base;
+    clockSeen = context.currentTime;
+    clockMoved = win.performance.now();
+    status = "playing";
+    tick();
+    return "playing";
+  }
+  const pause = ms => new Promise(resolve => { win.setTimeout(resolve, ms); });
+
+  /** Take a new plan without stopping. Pictures and sounds that did not change carry on untouched. */
+  function load(next) {
+    if (destroyed) return;
+    const old = plan, now = position(), wasPlaying = status === "playing";
+    const place = old ? samePlace(old, next, now, heldRowId ?? rowAt(now)?.rowId ?? old.rows.at(-1)?.rowId ?? null) : { seconds: 0, rowId: null };
+    const finished = heldRowId !== null && place.rowId === heldRowId;
+    const oldSurfaces = [...surfaces.values()], oldVoices = [...voices.values()];
+    if (wasPlaying) origin = contextTimeAt(now);
+    plan = next;
+    segments = previewSegments(next);
+    sounds = previewSounds(next, quietGainDb);
+    base = latest = Math.min(place.seconds, duration());
+    if (!finished) heldRowId = null;
+    if (until) {
+      const row = next.rows.find(item => item.rowId === until.rowId);
+      if (row) until = { rowId: row.rowId, seconds: rowEnd(row) };
+      else stop("paused");
+    }
+    if (!next.durationFrames && status !== "paused") stop("paused");
+
+    surfaces.clear();
+    for (const surface of oldSurfaces) {
+      const was = surface.item;
+      const same = segments.find(item => !surfaces.has(item) && item.key === was.key && (item.kind === "image" ? (item.start <= base) === (was.start <= now)
+        : Math.abs(item.inPoint + item.offset + base - item.start - (was.inPoint + was.offset + now - was.start)) < 0.02) && item.end > base);
+      surfaces.set(same ?? was, surface);
+      if (same) surface.item = same;
+    }
+    voices.clear();
+    for (const voice of oldVoices) {
+      const same = sounds.find(item => !voices.has(item) && item.key === voice.item.key && item.end > base);
+      voices.set(same ?? voice.item, voice);
+      if (!same) continue;
+      const aligned = same.gain === voice.item.gain && [...voice.nodes].every(([number, entry]) => {
+        const starts = same.start + number * PIECE_SECONDS - voice.zero, end = Math.min(starts + entry.node.buffer.duration, same.end, limit());
+        return Math.abs(contextTimeAt(starts) - entry.zeroAt) < 0.002 && Math.abs(contextTimeAt(end) - entry.endsAt) < 0.002;
+      });
+      voice.item = same;
+      if (!aligned) silence(voice);
+    }
+    waitingSince = null;
+    tick();
+  }
+
+  function release() {
+    if (status !== "paused") stop("paused");
+    for (const item of [...voices.keys()]) closeVoice(item);
+    for (const segment of [...surfaces.keys()]) closeSurface(segment);
+    schedule();
+  }
+  // The page may be kept for the Back button; it must not keep sounding or hold media there.
+  win.addEventListener("pagehide", release);
+
+  return {
+    load,
+    play,
+    playRow: rowId => play({ from: { rowId }, rowOnly: true }),
+    pause() { if (destroyed || status === "paused") return; stop("paused"); tick(); },
+    /** Keeps playing if it was playing. */
+    seek(to) {
+      if (destroyed || !plan) return Promise.resolve("nothing_to_play");
+      if (status === "playing" || status === "loading") return play({ from: to });
+      const seconds = secondsOf(to);
+      if (seconds === null) return Promise.resolve("nothing_to_play");
+      run += 1;
+      moveTo(seconds);
+      waitingSince = null;
+      tick();
+      return Promise.resolve(status);
+    },
+    state: () => state(),
+    destroy() {
+      if (destroyed) return;
+      release();
+      destroyed = true;
+      schedule();
+      win.clearTimeout(idleTimer);
+      win.removeEventListener("pagehide", release);
+      stage.remove();
+      if (context && context.state !== "closed") void context.close();
+    },
+  };
+}
+
+function style(element, values) { Object.assign(element.style, values); }
+
+function once(target, type, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(stopped()); return; }
+    const done = () => { signal.removeEventListener("abort", abort); resolve(); };
+    const abort = () => { target.removeEventListener(type, done); reject(stopped()); };
+    target.addEventListener(type, done, { once: true });
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
+function silhouette(doc) {
+  const svg = (tag, values) => {
+    const element = doc.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(values)) element.setAttribute(name, value);
+    return element;
+  };
+  const element = svg("svg", { viewBox: "0 0 160 90", role: "img", "aria-label": "On Camera", class: "script-preview-on-camera" });
+  style(element, { position: "absolute", inset: "0", width: "100%", height: "100%", zIndex: "0", background: "#3b414a" });
+  const person = svg("g", { fill: "#8b929c" });
+  person.append(svg("circle", { cx: 80, cy: 37, r: 14 }), svg("path", { d: "M50 90c0-20 12-32 30-32s30 12 30 32z" }));
+  element.append(person);
+  return { element, frame: framing => person.setAttribute("transform", framing === "tight" ? "translate(-48 -14) scale(1.6)" : "") };
+}
