@@ -17,11 +17,15 @@ const modulePath = "packages/project-service-host/browser/next/z62-history-data.
 const baseModule = execFileSync("git", ["show", baseline + ":" + modulePath]);
 const candidateModule = readFileSync(new URL("../browser/next/z62-history-data.js", import.meta.url));
 const candidate = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-const samples = 5;
+// A diagnostic smoke reproduces the failed 500-revision/50ms condition in a
+// single pair; acceptance always uses the default full matrix below.
+assert.ok(process.argv.length === 2 || (process.argv.length === 3 && process.argv[2] === "--smoke"));
+const smoke = process.argv[2] === "--smoke";
+const samples = smoke ? 1 : 5;
 const wait = { timeout: 30_000 };
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 type Mode = "main-reader" | "candidate-reader";
-type Read = { path: string; bytes: number; status: number; body: Record<string, unknown> };
+type Read = { path: string; bytes: number; status: number; responseAt: number; body: Record<string, unknown> };
 const percentile = (values: number[], p: number) => Math.round([...values].sort((a, b) => a - b)[Math.ceil(values.length * p) - 1]!);
 const stats = (reads: Read[]) => ({ requests: reads.length, bytes: reads.reduce((n, read) => n + read.bytes, 0) });
 const stamp = (n: number) => "cut" + String(n).padStart(4, "0");
@@ -68,46 +72,86 @@ type Seed = Awaited<ReturnType<typeof seed>>;
 
 async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, latency: number) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  let stage = "setup";
+  const pendingReads: Promise<Read | null>[] = [];
+  const requests: { path: string; startedAt: number }[] = [];
+  const instrumentationErrors: unknown[] = [];
   try {
     await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11),
       url: h.origin, httpOnly: true, sameSite: "Strict" }]);
     const page = await context.newPage();
     const errors: string[] = [];
-    const reads: Read[] = [];
     let assetLoads = 0;
     const path = "/authoring/projects/" + h.projectId;
     const head = fixture.head.revision;
     const cp = fixture.checkpoints.at(-1)!;
     page.on("pageerror", error => errors.push(error.message));
     await page.route(h.origin + "/next/z62-history-data.js", async route => {
-      const real = await route.fetch();
-      assert.equal(real.status(), 200);
-      assert.deepEqual(await real.body(), candidateModule, "candidate asset matches tracked checkout");
-      assetLoads++;
-      await route.fulfill({ status: 200, contentType: "text/javascript; charset=utf-8",
-        body: mode === "main-reader" ? baseModule : candidateModule });
+      try {
+        const real = await route.fetch();
+        try {
+          assert.equal(real.status(), 200);
+          assert.deepEqual(await real.body(), candidateModule, "candidate asset matches tracked checkout");
+          assetLoads++;
+          await route.fulfill({ status: 200, contentType: "text/javascript; charset=utf-8",
+            body: mode === "main-reader" ? baseModule : candidateModule });
+        } finally { await real.dispose(); }
+      } catch (error) {
+        instrumentationErrors.push(error);
+        await route.abort().catch(() => {});
+      }
     });
-    await page.route(url => url.origin === h.origin && (url.pathname === path + "/history" ||
+    const isHistory = (url: URL) => url.origin === h.origin && (url.pathname === path + "/history" ||
       url.pathname.startsWith(path + "/history/") || url.pathname === path + "/checkpoints" ||
-      url.pathname.startsWith(path + "/checkpoints/")), async route => {
-      const request = route.request();
-      assert.equal(request.method(), "GET");
-      if (latency) await delay(latency);
-      // Real fixture authorization and DB reads; route.fetch is not Chromium's
-      // Fetch Metadata implementation, so forward the verified same-origin context.
-      const response = await route.fetch({ headers: { ...await request.allHeaders(), "sec-fetch-site": "same-origin" } });
-      const body = await response.body();
+      url.pathname.startsWith(path + "/checkpoints/"));
+    const relative = (url: URL) => url.pathname.slice(path.length) + url.search;
+    page.on("request", request => {
       const url = new URL(request.url());
-      reads.push({ path: url.pathname.slice(path.length) + url.search, bytes: body.length,
-        status: response.status(), body: JSON.parse(body.toString("utf8")) as Record<string, unknown> });
-      await route.fulfill({ response, body });
+      if (isHistory(url)) requests.push({ path: relative(url), startedAt: performance.now() });
     });
+    page.on("requestfailed", request => {
+      if (isHistory(new URL(request.url()))) instrumentationErrors.push(new Error(request.failure()?.errorText ?? "History GET failed"));
+    });
+    await page.route(isHistory, async route => {
+      try {
+        assert.equal(route.request().method(), "GET");
+        if (latency) await delay(latency);
+        // Keep the real Chromium request, including native Fetch Metadata.
+        // Do not replay each GET through Playwright's APIRequestContext.
+        await route.continue();
+      } catch (error) {
+        instrumentationErrors.push(error);
+        await route.abort().catch(() => {});
+      }
+    });
+    page.on("response", response => {
+      const url = new URL(response.url());
+      if (!isHistory(url)) return;
+      // Record arrival order synchronously; await each decoded body before
+      // checking that stage. A rejected observer must never crash the process
+      // during context teardown or hide the original assertion/timeout.
+      const responseAt = performance.now();
+      pendingReads.push(response.body().then(body => ({ path: relative(url), responseAt,
+        bytes: body.length, status: response.status(), body: JSON.parse(body.toString("utf8")) as Record<string, unknown> }))
+        .catch((error: unknown) => { instrumentationErrors.push(error); return null; }));
+    });
+    const drainReads = async () => {
+      const batch = await Promise.all(pendingReads.splice(0));
+      assert.deepEqual(instrumentationErrors, [], "browser measurement instrumentation");
+      const reads = batch.filter((read): read is Read => read !== null);
+      assert.deepEqual(reads.map(read => read.path).sort(), requests.splice(0).map(request => request.path).sort(),
+        "every issued History GET has exactly one observed response");
+      return reads;
+    };
+    stage = "page ready";
     await page.goto(h.origin + "/next/?project=" + h.projectId);
     await page.locator('#next-frame[data-state="ready"]').waitFor(wait);
-    assert.equal(reads.length, 0, "closed History does not read");
+    assert.equal(pendingReads.length, 0, "closed History does not read");
+    assert.equal(requests.length, 0, "closed History does not issue requests");
     const root = page.locator('[data-z62-history="available"]');
     const revisionRows = root.locator("[data-z62-revision]");
     const checkpointRows = root.locator("[data-r32cp]");
+    stage = "open History";
     const start = performance.now();
     await page.locator("button[data-r32hist-btn]").click(wait);
     await root.waitFor(wait);
@@ -120,7 +164,8 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
     assert.deepEqual(await checkpointRows.evaluateAll(rows => rows.map(row => row.getAttribute("data-r32cp"))),
       fixture.checkpoints.map(row => row.checkpointId));
     assert.ok(assetLoads > 0, "actual reader module loaded");
-    const opening = reads.splice(0);
+    const openRequests = [...requests];
+    const opening = await drainReads();
     assert.equal(opening.length, 7);
     const historyReads = opening.filter(read => read.path.startsWith("/history?"));
     assert.deepEqual(historyReads.map(read => read.path), Array.from({ length: 5 }, (_, i) =>
@@ -136,14 +181,25 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
       [row.checkpointId, row.sourceRevision, row.sourceDigest])),
     fixture.checkpoints.map(row => [row.checkpointId, row.sourceRevision, row.sourceDigest]));
     assert.ok(checkpointReads.every(read => read.status === 200 && read.body.projectId === h.projectId));
+    const lastRevisionResponse = historyReads.at(-1)!.responseAt;
+    const firstCheckpointStart = openRequests.find(request => request.path === "/checkpoints?limit=20")!.startedAt;
+    // Separate navigation/render cost from the actual request interval. This
+    // is diagnostic evidence, not a replacement for the visible-open metric.
+    const openBeforeFirstRequestMs = Math.min(...openRequests.map(request => request.startedAt)) - start;
+    const openRequestSpanMs = Math.max(...opening.map(read => read.responseAt)) - start - openBeforeFirstRequestMs;
+    const openAfterLastResponseMs = openMs - openBeforeFirstRequestMs - openRequestSpanMs;
+    const checkpointLeadMs = lastRevisionResponse - firstCheckpointStart;
+    assert.equal(checkpointLeadMs > 0, mode === "candidate-reader",
+      "only the candidate starts checkpoint reads before the last opening revision response");
 
+    stage = "continue revisions";
     const nextCount = Math.min(head + 1, 120);
     const moreStart = performance.now();
     await root.locator('[data-z62-more="revisions"]').click(wait);
     await root.locator('[data-z62-revision="' + (head - nextCount + 1) + '"]').waitFor({ ...wait, state: "attached" });
     const continuationMs = performance.now() - moreStart;
     await checkRevisions(nextCount);
-    const continuation = reads.splice(0);
+    const continuation = await drainReads();
     assert.deepEqual(continuation.map(read => read.path), ["/history?limit=20&beforeRevision=" + (head - 99)]);
     assert.equal(continuation[0]!.status, 200);
     assert.equal(continuation[0]!.body.projectId, h.projectId);
@@ -152,10 +208,12 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
 
     // The supported /next/ checkpoint selection is Compare with now. Measure
     // immutable detail arrival separately from the completed rendered comparison.
-    const detailResponse = page.waitForResponse(response => response.url() === h.origin + path + "/checkpoints/" + cp.checkpointId, wait);
+    stage = "select checkpoint and compare";
     const compareStart = performance.now();
-    await root.locator('[data-r32cp="' + cp.checkpointId + '"] [data-r32cp-compare]').click(wait);
-    const detail = await detailResponse;
+    const [detail] = await Promise.all([
+      page.waitForResponse(response => response.url() === h.origin + path + "/checkpoints/" + cp.checkpointId, wait),
+      root.locator('[data-r32cp="' + cp.checkpointId + '"] [data-r32cp-compare]').click(wait),
+    ]);
     assert.equal(detail.status(), 200);
     const selected = await detail.json() as CheckpointCreateReceipt;
     const selectionMs = performance.now() - compareStart;
@@ -167,7 +225,7 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
     await comparison.getByText("Before: " + stamp(cp.sourceRevision), { exact: false }).waitFor(wait);
     await comparison.getByText("After: " + stamp(head), { exact: false }).waitFor(wait);
     const comparisonMs = performance.now() - compareStart;
-    const compared = reads.splice(0);
+    const compared = await drainReads();
     const selectedReads = compared.filter(read => read.path === "/checkpoints/" + cp.checkpointId);
     const comparisonReads = compared.filter(read => read.path !== "/checkpoints/" + cp.checkpointId);
     assert.equal(selectedReads.length, 1);
@@ -179,25 +237,35 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
     assert.deepEqual([diff.body.from, diff.body.to].map(value => {
       const item = value as { revision: number; digest: string }; return [item.revision, item.digest];
     }), [[cp.sourceRevision, cp.sourceDigest], [head, fixture.head.digest]]);
-    assert.equal(reads.length, 0);
+    assert.equal(pendingReads.length, 0);
+    assert.equal(requests.length, 0);
     assert.deepEqual(errors, []);
     assert.deepEqual(await h.documents.getDocument(h.projectId, h.actors.owner!), fixture.head);
-    return { openMs, continuationMs, selectionMs, comparisonMs, opening: stats(opening),
+    return { openMs, continuationMs, selectionMs, comparisonMs, openBeforeFirstRequestMs, openRequestSpanMs,
+      openAfterLastResponseMs, checkpointLeadMs, opening: stats(opening),
       continuation: stats(continuation), selection: stats(selectedReads), comparison: stats(compared),
       latest: head, oldestVisible: head - nextCount + 1, headDigest: fixture.head.digest,
       checkpointId: cp.checkpointId, checkpointRevision: cp.sourceRevision, checkpointDigest: cp.sourceDigest };
-  } finally { await context.close(); }
+  } catch (error) {
+    console.error("HISTORY_BENCH_FAILURE", { count: fixture.head.revision, mode, latency, stage, instrumentationErrors, error });
+    throw error;
+  } finally {
+    // Let in-flight route callbacks finish before disposing their context.
+    // Observer promises always settle, including on cancellation.
+    try { await Promise.all(context.pages().map(page => page.unrouteAll({ behavior: "wait" }))); }
+    finally { await context.close(); await Promise.all(pendingReads); }
+  }
 }
 
 const browser = await chromium.launch();
 try {
-  console.log("HISTORY_BENCH_CONFIG", JSON.stringify({ baseline, candidate, samples, words: 600,
-    method: "pinned main reader vs actual candidate reader, same service, same saved DB, alternating fresh Chromium contexts; decoded JSON bytes" }));
-  for (const count of [100, 500]) {
+  console.log("HISTORY_BENCH_CONFIG", JSON.stringify({ baseline, candidate, samples, smoke, words: 600,
+    method: "pinned main reader vs actual candidate reader, same service, same saved DB, alternating fresh Chromium contexts; native Chromium GETs and decoded JSON bytes" }));
+  for (const count of smoke ? [500] : [100, 500]) {
     const h = await accountFixture();
     try {
       const fixture = await seed(h, count);
-      for (const latency of [0, 50, 150]) {
+      for (const latency of smoke ? [50] : [0, 50, 150]) {
         const results = { "main-reader": [] as Awaited<ReturnType<typeof measure>>[],
           "candidate-reader": [] as Awaited<ReturnType<typeof measure>>[] };
         for (let i = 0; i < samples; i++) {
@@ -216,7 +284,8 @@ try {
           assert.deepEqual(evidence(row), expected, "same requests, decoded response bytes and immutable identities in every sample");
         for (const mode of ["main-reader", "candidate-reader"] as const) {
           const rows = results[mode];
-          const timings = Object.fromEntries((["openMs", "continuationMs", "selectionMs", "comparisonMs"] as const)
+          const timings = Object.fromEntries((["openMs", "continuationMs", "selectionMs", "comparisonMs",
+            "openBeforeFirstRequestMs", "openRequestSpanMs", "openAfterLastResponseMs", "checkpointLeadMs"] as const)
             .map(key => [key, { p50: percentile(rows.map(row => row[key]), .5), p95: percentile(rows.map(row => row[key]), .95) }]));
           console.log("HISTORY_BENCH_REPORT", JSON.stringify({ count, latency, mode, samples, timings,
             requestCountsAndBytes: rows.map(row => [row.opening, row.continuation, row.selection, row.comparison]) }));
