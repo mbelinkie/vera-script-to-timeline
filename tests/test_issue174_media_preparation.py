@@ -3,11 +3,11 @@ from pathlib import Path
 
 import pytest
 from issue174_media_fixture import generate_synthetic_media
+from vera_timeline_agent.logged_clip_audio import logged_audio_timestamp_end
 from vera_timeline_agent.media_preparation import (
     MediaPreparationError,
     MediaTools,
     inspect_media,
-    logged_audio_timestamp_end,
     preparation_geometry,
     verify_video_cadence,
 )
