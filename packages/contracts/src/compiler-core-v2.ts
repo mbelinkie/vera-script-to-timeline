@@ -289,9 +289,9 @@ function musicSettingsSupported(settings: Record<string, unknown>): boolean {
 
 function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependenciesV2, rows: ProgramRow[], anchorReviews: ReadonlyMap<string, string>): {
   sources: TimelineManifestV2["sources"]; events: TimelineEventV2[]; diagnostics: BuildDiagnosticV2[];
-  markers: { event: TimelineEventV2; short: boolean }[];
+  markers: { event: TimelineEventV2; short: boolean; overlap: boolean }[];
 } {
-  const markers: { event: TimelineEventV2; short: boolean }[] = [];
+  const markers: { event: TimelineEventV2; short: boolean; overlap: boolean }[] = [];
   const sources: TimelineManifestV2["sources"] = [];
   const events: TimelineEventV2[] = [];
   const diagnostics: BuildDiagnosticV2[] = [];
@@ -348,7 +348,7 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
       diagnostics.push(diagnostic(code, message, target, { kind: "details", message }, ["none"], "warning"));
       const trackId = deps.roles.markerTrackId;
       if (frame === undefined || frame < 0 || frame >= (bounds.at(-1)?.endFrame ?? 0) || !deps.tracks.some((track) => track.id === trackId)) return;
-      markers.push({ short: code === "MUSIC_SOURCE_SHORTER", event: { eventId: stableId(`music-warning:${document.id}:${span.id}:${code}`), kind: "script_marker", trackId, trackRole: "marker",
+      markers.push({ short: code === "MUSIC_SOURCE_SHORTER", overlap: code === "SPEECH_OVER_NARRATION", event: { eventId: stableId(`music-warning:${document.id}:${span.id}:${code}`), kind: "script_marker", trackId, trackRole: "marker",
         recordRange: { startFrame: frame, endFrame: frame + 1 },
         provenance: { documentId: document.id, blockId: span.startRowId, sequenceId: null, slotId: null, payloadId: null, overlayEventId: null, sourceId: null,
           originalSourceHash: null, deliveredSourceHash: null, timingMapHash: null, compilerVersion: deps.compiler.version },
@@ -3027,7 +3027,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     // Resolve supports one timeline marker per frame. Keep authored notes and
     // prefer short-cue markers over other music warnings at the same frame.
     const markerFrames = new Set(supporting.events.filter((event) => event.kind === "script_marker").map((event) => event.recordRange.startFrame));
-    for (const { event: marker } of music.markers.sort((a, b) =>
+    for (const { event: marker } of music.markers.filter((item) => !item.overlap).sort((a, b) =>
       Number(b.short) - Number(a.short) || compareText(a.event.eventId, b.event.eventId))) {
       const frame = marker.recordRange.startFrame;
       if (markerFrames.has(frame)) continue;
@@ -3039,6 +3039,14 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     const sections = compileSectionMarkers(document, dependencies, resolved.timedRows, resolved.events);
     resolved.events.push(...sections.events);
     resolved.diagnostics.push(...sections.diagnostics);
+    // Speech often starts with its section. Its overlap marker takes only a free
+    // frame, so a warning can never block the section marker and the Build.
+    const taken = new Set(resolved.events.filter((event) => event.kind === "script_marker").map((event) => event.recordRange.startFrame));
+    for (const { event: marker } of music.markers.filter((item) => item.overlap)) {
+      if (taken.has(marker.recordRange.startFrame)) continue;
+      taken.add(marker.recordRange.startFrame);
+      resolved.events.push(marker);
+    }
     for (const event of resolved.events) {
       const descriptor = dependencies.occurrenceResolutions.find((item) => item.payloadId === event.provenance.payloadId);
       if (descriptor?.graphicContentClass === "derived" && descriptor.graphicContentBinding) {

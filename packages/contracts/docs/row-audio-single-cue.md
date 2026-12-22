@@ -128,7 +128,8 @@ December 21 sound defaults. A build without it compiles exactly as before.
   by a longer saved fade on the other edge. It never blocks a Build.
 - `speechOverNarration: "warn"` builds speech with no saved acknowledgment and
   reports `SPEECH_OVER_NARRATION` once for each speech cue whose placed range
-  meets a placed narration clip, with a timeline marker. Neither sound is
+  meets a placed narration clip, with a timeline marker when that frame has no
+  other marker. Neither sound is
   muted. The warning also appears for acknowledged cues. Contradictory overlap
   fields are still refused.
 
