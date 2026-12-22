@@ -1134,3 +1134,114 @@ def test_remounted_drive_keeps_the_link(
     assert _reverify(approval, state) == approval.project_relative_locator
     (project / "Media").rename(project.parent / "Media-aside")
     assert _relink(found, state) == "relinked"
+
+
+# --- #1016: rare relink robustness -----------------------------------------
+
+
+def _relink_with(
+    found: LocalRelinkApproval, state: Path, **kwargs: Any
+) -> engine.ImportExecution:
+    return relink_local_file(
+        found,
+        relink_id=kwargs.pop("relink_id", RELINK),
+        state_root=state,
+        authorize=lambda _: True,
+        decoder=kwargs.pop("decoder", FakeDecoder()),
+        clone=lambda _src, _dst: False,
+        **kwargs,
+    )
+
+
+def _crash_before_publishing(
+    found: LocalRelinkApproval, state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rename = engine._rename_exclusive
+
+    def crash(directory: int, src: str, dst: str) -> None:
+        if dst.endswith(".json"):
+            return rename(directory, src, dst)
+        raise OSError(errno.EIO, "interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "_rename_exclusive", crash)
+        _refuse("io_failure", _relink_with, found, state)
+
+
+@pytest.mark.parametrize("retry_id", [RELINK, _uuid(1016)])
+def test_retry_publishes_the_journaled_stage_on_a_full_volume(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch, retry_id: str
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    _crash_before_publishing(found, state, monkeypatch)
+    target = _dest(approval, project)
+    (stage,) = target.parent.glob("*.partial")
+    inode = stage.stat().st_ino
+
+    # The stranded copy used the last of the space.
+    execution = _relink_with(found, state, relink_id=retry_id, free_bytes=lambda _fd: 0)
+    assert execution.status == "relinked"
+    assert [p.name for p in target.parent.iterdir()] == [target.name]
+    assert target.stat().st_ino == inode
+    assert _reverify(approval, state) == approval.project_relative_locator
+    assert any(retry_id in p.name for p in (state / "relinks").iterdir())
+
+
+@pytest.mark.parametrize("damage", ["changed", "unjournaled", "same_identity"])
+def test_retry_never_publishes_a_stage_it_cannot_vouch_for(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    _crash_before_publishing(found, state, monkeypatch)
+    target = _dest(approval, project)
+    (stage,) = target.parent.glob("*.partial")
+    before = stage.stat()
+    if damage == "unjournaled":
+        (state / "relinks").rename(state.parent / "relinks-aside")
+    else:
+        stage.write_bytes(DATA[:-1] + b"?")
+        if damage == "same_identity":  # only the hash can tell
+            os.utime(stage, ns=(before.st_atime_ns, before.st_mtime_ns))
+    left = stage.read_bytes()
+    _refuse("insufficient_space", _relink_with, found, state, free_bytes=lambda _fd: 0)
+    # With room for a fresh copy the retry succeeds and leaves the old one alone.
+    assert _relink_with(found, state).status == "relinked"
+    assert target.read_bytes() == DATA
+    assert target.stat().st_ino != before.st_ino
+    assert stage.read_bytes() == left
+
+
+@pytest.mark.parametrize("recreated", [True, False])
+@pytest.mark.parametrize("present", [True, False])
+@pytest.mark.parametrize("level", [0, 1, 2])
+def test_folder_renamed_during_decoding_is_not_reported_as_relinked(
+    fixture: Fixture, recreated: bool, present: bool, level: int
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    if present:  # an earlier relink's copy is being reused
+        assert _relink_with(found, state).status == "relinked"
+    target = _dest(approval, project)
+    # The asset folder, its category folder, or the whole Media folder.
+    folder = [target.parent, target.parents[1], target.parents[2]][level]
+
+    class Renaming(FakeDecoder):
+        def decode(self, fd: int, kind: str) -> DecodedMediaFacts:
+            folder.rename(project.parent / "renamed-folder")
+            if recreated:
+                target.parent.mkdir(parents=True, mode=0o700)
+            return super().decode(fd, kind)
+
+    _refuse("needs_inspection", _relink_with, found, state, decoder=Renaming())
+    assert not target.exists()
+    # Picking the file again restores it where the receipt says it belongs.
+    assert _relink_with(found, state, relink_id=_uuid(1016)).status == "relinked"
+    assert _reverify(approval, state) == approval.project_relative_locator

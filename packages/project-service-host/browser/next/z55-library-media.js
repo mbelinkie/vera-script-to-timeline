@@ -1,3 +1,5 @@
+import { isAuthoringRole } from "./authoring-role.js";
+
 // The only capability used here is the existing authenticated session. Never
 // accept a URL, media path, pin or binding from a card or from preferences.
 export function createLibraryMediaRead({ requestHeaders, actorId, role, projectId, card, request = fetch }) {
@@ -10,7 +12,7 @@ export function createLibraryMediaRead({ requestHeaders, actorId, role, projectI
     const response = await request("/authoring/projects/" + projectId + "/access", { ...options(signal), method: "GET" });
     if (!response.ok) throw new Error("Library access unavailable.");
     const access = await response.json();
-    if (access?.actorId !== actorId || !["producer", "editor", "viewer"].includes(access.role) || access.role !== role ||
+    if (access?.actorId !== actorId || !isAuthoringRole(access.role) || access.role !== role ||
         !Number.isSafeInteger(access.membershipVersion) || access.membershipVersion < 1) throw new Error("Library access changed.");
     signal.throwIfAborted();
   }

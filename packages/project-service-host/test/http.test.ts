@@ -440,6 +440,11 @@ describe("restricted Node HTTP to Web Request bridge", () => {
       ["PUT", "/authoring/command"], ["POST", documentPath], ["PATCH", documentPath],
       ["PUT", documentPath + "/extras"], ["PUT", documentPath + "?x=1"], ["PUT", documentPath + "/"],
       ["PUT", "/authoring/projects/not-a-uuid/document"],
+      ...["", "/analyses/", "/analyses?x=1", "/analyses/" + projectId, "/readings"].map((end) =>
+        ["POST", "/v1/projects/" + projectId + "/presenter-recordings" + end]),
+      ["PUT", "/v1/projects/" + projectId + "/presenter-recordings/analyses"],
+      ["POST", "/authoring/projects/" + projectId + "/presenter-recordings/analyses"],
+      ["POST", "/v1/projects/not-a-uuid/presenter-recordings/analyses"],
       ["PUT", "/authoring/projects/" + projectId.toUpperCase() + "/document"],
     ];
     for (const [method, path] of cases) {
