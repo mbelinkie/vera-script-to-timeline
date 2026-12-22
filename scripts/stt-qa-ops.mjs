@@ -130,11 +130,15 @@ function connectionArgs(db) {
   return ["--host", "127.0.0.1", "--port", db.port, "--username", db.user, "--dbname", db.name];
 }
 
-function run(tool, args, db, outputFd) {
+const TOOL_TIMEOUT_MS = 120_000;
+/** Kept history only grows, so a dump or restore gets extra time for its size (at 2 MB a second, #540). */
+const timeoutFor = (bytes) => TOOL_TIMEOUT_MS + Math.ceil(bytes / 2_000);
+
+function run(tool, args, db, outputFd, timeout = TOOL_TIMEOUT_MS) {
   const result = spawnSync(tool, args, {
     env: pgEnv(db), encoding: outputFd === undefined ? "utf8" : undefined,
     stdio: ["ignore", outputFd ?? "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024,
-    timeout: 120_000,
+    timeout,
   });
   // Never echo child stderr: libpq may include host, usernames or SQL.
   refuse(result.status !== 0 || result.error);
@@ -265,6 +269,8 @@ async function backup(env) {
   const db = parseDb(env.VERA_STT_QA_DATABASE_URL, false);
   // All non-archive checks before creating a private directory.
   const before = await inventory(db);
+  const databaseBytes = Number(query(db, "SELECT pg_database_size(current_database())"));
+  refuse(!Number.isSafeInteger(databaseBytes));
   const dir = privateDirectory(env, true);
   const file = join(dir, "qa.dump");
   const fd = openSync(file, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
@@ -272,7 +278,7 @@ async function backup(env) {
     refuse((fstatSync(fd).mode & 0o777) !== 0o600);
     // Omitting --file sends bytes to our already-open exclusive 0600 fd.
     // --file=- means a *literal file named -* to pg_dump; never use it.
-    run("pg_dump", [...connectionArgs(db), "--format=custom", "--no-owner", "--no-acl"], db, fd);
+    run("pg_dump", [...connectionArgs(db), "--format=custom", "--no-owner", "--no-acl"], db, fd, timeoutFor(databaseBytes));
   } finally { closeSync(fd); }
   refuse(statSync(file).size === 0);
   run("pg_restore", ["--list", file], db);
@@ -305,7 +311,7 @@ async function restore(env) {
   targetGuard(db, true);
   // No --create, --clean or role/ACL restores. Any failure rolls back ALL changes.
   run("pg_restore", ["--exit-on-error", "--single-transaction", "--no-owner", "--no-acl",
-    ...connectionArgs(db), file], db);
+    ...connectionArgs(db), file], db, undefined, timeoutFor(manifest.archiveBytes));
   const actual = await inventory(db);
   refuse(JSON.stringify(actual) !== JSON.stringify(manifest.inventory));
   process.stdout.write("STT development-QA fresh-database restore verified\n");

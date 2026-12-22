@@ -126,6 +126,7 @@ case "$sql" in
       if [[ "$db" == *rogue* ]]; then unlisted=$((unlisted + 1)); fi
       echo "$unlisted"
     else echo 0; fi;;
+  *'pg_database_size'*) echo 1500000000;;
   *'pg_total_relation_size'*)
     if [[ "$db" == *unsized* ]]; then exit 1; elif [[ "$db" == *large* ]]; then echo 50000000000; else echo 1200000000; fi;;
   *) exit 9;;
