@@ -109,6 +109,11 @@ const anchorConflict = (): ProjectDocumentError =>
   new ProjectDocumentError("version_conflict", 409, { commentAnchor: "selection_changed" });
 const reused = (): ProjectDocumentError => new ProjectDocumentError("idempotency_conflict", 409);
 
+/** Shared catalog only: an edit adds these mentions, and their membership was not locked with the author's. */
+class UncheckedMentions extends Error {
+  constructor(readonly actorIds: readonly string[]) { super("Comment mentions are not checked yet."); }
+}
+
 function safeInt(value: string): number {
   const number = Number(value);
   if (!Number.isSafeInteger(number) || number < 0) throw unavailable();
@@ -125,7 +130,8 @@ async function retry<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work();
     } catch (error) {
-      if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError) throw error;
+      if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError ||
+          error instanceof UncheckedMentions) throw error;
       if (error instanceof ProjectSerializationConflictError ||
           pgCode(error) === "40001" || pgCode(error) === "40P01") {
         if (attempt < 2) continue;
@@ -403,8 +409,9 @@ export class ProjectCommentService {
       throw new ProjectAuthError("action_not_allowed", 403);
     }
     const sessionId = discussion ? undefined : input.writeSessionId;
+    let checkedMentions: readonly string[] = parsed.kind === "create" || parsed.kind === "reply" ? parsed.mentionActorIds : [];
     // Stamp the actor from the authorization callback within the committing transaction.
-    return await retry(async () => await this.auth.withAuthorizedMutation(
+    const attempt = async () => await retry(async () => await this.auth.withAuthorizedMutation(
       projectId, principal, discussion ? "comment" : "edit_document", async (db, actor) => {
         const operation = { ...parsed, actorId: requireUuid(actor) };
         const requestDigest = fingerprint({ expectedCommentRevision: expected, operation });
@@ -469,7 +476,10 @@ export class ProjectCommentService {
           }
           if (operation.kind === "edit") {
             // Someone already mentioned may have left since; only a newly added mention must be a member.
-            await verifyMentions(db, projectId, operation.mentionActorIds.filter(id => !own?.mentionActorIds.includes(id)));
+            const added = operation.mentionActorIds.filter(id => !own?.mentionActorIds.includes(id));
+            if (!this.auth.sharedCatalog) await verifyMentions(db, projectId, added);
+            // The catalog locks everyone involved in one step, before the saved message can be read.
+            else if (added.some(id => !checkedMentions.includes(id))) throw new UncheckedMentions(added);
           }
           const result = applyCommentOperationV2(state, expected, operation);
           if (!result.ok) throw new ProjectDocumentInputError(result.error);
@@ -486,14 +496,22 @@ export class ProjectCommentService {
           return { projectId, clientMutationId: mutationId, commentRevision: result.state.revision,
             digest, duplicateDelivery: false };
         } catch (error) {
-          if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError) throw error;
+          if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError ||
+              error instanceof UncheckedMentions) throw error;
           // Never swallow PostgreSQL's serialization/deadlock signal here:
           // the bounded retry must obtain a fresh authorized snapshot.
           if (error instanceof ProjectSerializationConflictError ||
               pgCode(error) === "40001" || pgCode(error) === "40P01") throw error;
           throw unavailable();
         }
-      }, sessionId, discussion ? parsed.mentionActorIds : [],
+      }, sessionId, checkedMentions,
     ));
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!(error instanceof UncheckedMentions)) throw error;
+      checkedMentions = error.actorIds;
+      return await attempt();
+    }
   }
 }
