@@ -71,6 +71,14 @@ mode-`0600` identity file outside the checkout. The file uses version `1` and a
 The raw token is 32 random bytes encoded as hex. The host command uses
 `127.0.0.1:38429` by default and needs a clean checkout.
 
+To compare a script's clips with later Research changes, set
+`VERA_RESEARCH_READERS_FILE` to another private mode-`0600` file outside the
+checkout: `{"version": 1, "readers": [{"issuer", "subject", "bearer"}]}`. Each entry
+pairs one person in the identity file with that person's own Research credential,
+sent to `VERA_RESEARCH_URL`. Research checks it on every read. Without the file, or
+for a person not listed in it, Compare, Keep and Update are refused;
+`VERA_RESEARCH_BEARER` is never used in its place.
+
 Project countdown PNG sequences are copied into a private, persistent directory
 named `countdowns-<database name>` beside the QA identity file. The host creates
 it with mode `0700` if needed. Keep this directory with the database when backing
