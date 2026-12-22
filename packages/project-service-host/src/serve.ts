@@ -22,6 +22,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, 
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { chooseFilesOnMac, createPresenterImportHandler, PresenterImport, type PresenterImportConfig } from "./presenter-import.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
@@ -86,6 +87,8 @@ export interface QaHostInfrastructure {
   historyAuthorNames?: HistoryAuthorNames;
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
+  /** Presenter recordings on this Mac. Left out, nothing local can be started. */
+  presenterImport?: Omit<PresenterImportConfig, "root"> & { root?: string };
 }
 
 /**
@@ -143,6 +146,7 @@ export async function startQaServer(
   let server: Server | undefined;
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
+  let imports: PresenterImport | undefined;
   let idleFailed = false;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
@@ -159,6 +163,8 @@ export async function startQaServer(
           }
         });
       }
+      // Its current step runs again on the next start.
+      await imports?.close().catch(() => undefined);
       // Disconnect live editors and write any pending merged text before the pool closes.
       await hub?.close().catch(() => undefined);
       await pool?.close();
@@ -225,12 +231,28 @@ export async function startQaServer(
     const researchChoices = infrastructure.researchChoiceReadPort
       ? new ResearchChoiceReadService(documents, infrastructure.researchChoiceReadPort) : undefined;
     const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
+    const recordings = new PresenterRecordingsService(auth);
+    if (infrastructure.presenterImport) {
+      try {
+        const root = infrastructure.presenterImport.root ??
+          resolve(dirname(realpathSync(config.identityFile)), "presenter-imports-" + config.databaseName);
+        if (infrastructure.presenterImport.root === undefined) mkdirSync(root, { recursive: true, mode: 0o700 });
+        imports = new PresenterImport({ ...infrastructure.presenterImport, root }, { auth, documents, recordings,
+          readScript: async (projectId, principal) => {
+            if (collaboration.hasPending(projectId)) await collaboration.flush(projectId);
+            return await documents.getDocument(projectId, principal);
+          } }, checkoutRoots);
+      } catch {
+        // An unplugged import disk must not prevent writing; the routes say it is unavailable.
+      }
+    }
+    const presenterImport = createPresenterImportHandler(auth, identity, imports);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(researchChoices && { researchChoices }),
       ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
-      presenterRecordings: new PresenterRecordingsService(auth),
+      presenterRecordings: recordings,
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
@@ -238,6 +260,8 @@ export async function startQaServer(
       const path = new URL(request.url).pathname;
       const countdownResponse = await countdown(request);
       if (countdownResponse) return countdownResponse;
+      const presenterImportResponse = await presenterImport(request);
+      if (presenterImportResponse) return presenterImportResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
       if (path === "/v1/agent-pairing/consume" ||
           /^\/v1\/agent\/projects\/[^/]+\/(jobs|heartbeat)$/u.test(path) ||
@@ -287,6 +311,7 @@ export async function startQaServer(
         ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }),
       accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody);
     if (idleFailed) throw new QaStartupRefusal();
+    imports?.resume();
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
     await stop().catch(() => undefined);
@@ -377,8 +402,13 @@ export async function serveQaFromEnvironment(
       researchMedia = { projectId, mediaRoot, python, cwd: REPOSITORY_ROOT,
         ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
     }
+    const presenterRoot = env.VERA_PRESENTER_IMPORT_ROOT;
+    if (presenterRoot !== undefined && !isAbsolute(presenterRoot)) throw new QaStartupRefusal();
     return await startQaServer({ ...config, authoringToken }, {
       problemReports,
+      presenterImport: { python: resolve(REPOSITORY_ROOT, ".venv/bin/python"), cwd: REPOSITORY_ROOT,
+        ...(presenterRoot !== undefined && { root: presenterRoot }),
+        ...(process.platform === "darwin" && { chooseFiles: chooseFilesOnMac }) },
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),

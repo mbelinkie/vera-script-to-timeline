@@ -1,0 +1,760 @@
+import { type ChildProcessByStdio, execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
+  rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { createInterface } from "node:readline";
+import type { Readable, Writable } from "node:stream";
+
+import type { PrincipalRef } from "@vera/contracts";
+import { projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
+import { presenterScript } from "@vera/contracts/presenter-sentences";
+import type { MediaFile, PresenterAnalysisSubmissionV1, ReadingEvidence } from "@vera/contracts/v2";
+import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
+import { ProjectDocumentError, SAME_READING_FRAMES, videoFormatTimeline, type DocumentView, type PresenterRecordingsService,
+  type ProjectDocumentService } from "@vera/project-documents";
+
+/**
+ * Importing presenter recordings on this Mac (#1966).
+ *
+ * This keeps the list of chosen files and what each needs next, and runs one
+ * step of one file at a time in `presenter_import.py`. The list is saved after
+ * every step, so a restart carries on from the last finished one. Where the
+ * files are stays in that private list: no reply and nothing published holds a
+ * path. Originals are only read.
+ */
+
+export type ChooseFiles = (signal: AbortSignal) => Promise<string[]>;
+
+export interface PresenterImportConfig {
+  /** Private folder for the list, previews and analyses, outside every checkout. */
+  root: string;
+  python: string;
+  cwd: string;
+  /** Opens this computer's own file chooser. Absent where there is none. */
+  chooseFiles?: ChooseFiles;
+  /** Stand-in worker for tests; arguments for `python`. */
+  worker?: readonly string[];
+}
+
+/**
+ * The Mac's own file chooser, opened by the local service because a web page is
+ * never told where a dropped file is. Unproven until it is run on a Mac; see
+ * "Mac checks" in docs/presenter-takes.md.
+ */
+export const chooseFilesOnMac: ChooseFiles = (signal) => new Promise((resolve, reject) => {
+  const script = `const app = Application.currentApplication();
+app.includeStandardAdditions = true;
+app.activate();
+const chosen = app.chooseFile({ withPrompt: "Choose presenter recordings and any separate sound", multipleSelectionsAllowed: true });
+JSON.stringify(chosen.map(String));`;
+  execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], { signal, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+    if (error) {
+      if (stderr.includes("-128")) resolve([]); // Cancel was pressed.
+      else reject(new Error("The file chooser could not be opened", { cause: error }));
+      return;
+    }
+    try { resolve(JSON.parse(stdout) as string[]); }
+    catch (cause) { reject(new Error("The file chooser's answer could not be read", { cause })); }
+  });
+});
+
+type Stage = "check" | "prepare" | "pair" | "find" | "publish" | "done";
+/** Why a file is not moving. Every one of them has a way on. */
+type HoldState = "cancelled" | "cant_read" | "failed" | "check_sync" | "unused_sound" | "not_matched";
+
+interface Facts {
+  sha256: string;
+  byteSize: number;
+  kind: "clip" | "sound";
+  durationMs: number;
+  videoStream: number | null;
+  audioStream: number;
+  shotOn: string | null;
+  shotAt: string | null;
+}
+
+interface Sync {
+  /** What was measured. A person's choice is kept beside it. */
+  state: "not_needed" | "paired" | "unsure";
+  soundId: string | null;
+  offsetMs: number | null;
+  reason: string | null;
+  coversMs: [number, number] | null;
+  frameRate: string;
+  confirmed: boolean;
+  useCameraSound: boolean;
+  /** Whole frames of the clip; positive plays the separate sound later. */
+  nudgeFrames: number;
+}
+
+interface ImportFile {
+  fileId: string;
+  /** Files chosen together are compared with each other. */
+  pickId: string;
+  path: string;
+  name: string;
+  size: number;
+  mtimeMs: number;
+  /** Whose access every step and the publishing are checked against. */
+  by: PrincipalRef;
+  stage: Stage;
+  hold: { state: HoldState; reason: string | null } | null;
+  facts: Facts | null;
+  previews: Record<string, string | null> | null;
+  /** A sound file is either separate sound for a clip or a recording of its own. */
+  role: "separate_sound" | "recording" | null;
+  sync: Sync | null;
+  allSounds: boolean;
+  /** The sound the saved analysis was made from, and the nudge it already includes. */
+  analysed: { soundId: string | null; nudgeFrames: number } | null;
+  published: { analysisId: string; recordingId: string; takes: number } | null;
+  workMs: number;
+}
+
+interface ImportList { schemaVersion: "presenter-import/v1"; files: ImportFile[] }
+
+export class PresenterImportError extends Error {
+  constructor(readonly code: string, readonly status: number) { super(code); }
+}
+const conflict = (code: string) => new PresenterImportError(code, 409);
+
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+/** The catalogue's rule for a bare file name. */
+const FILE_NAME = /^(?!\.{1,2}$)(?![A-Za-z]:)[^/\\\p{Cc}]{1,255}$/u;
+const CANT_READ = new Set(["missing", "unreadable", "not_media", "no_sound", "file_name"]);
+const MAX_FILES = 1_000;
+const MAX_NUDGE_FRAMES = 100_000;
+/** Finder time per second of recording when nothing has been timed here yet: #45
+ * took 5 to 6 minutes for a 4-minute recording. */
+const EARLIER_RATE = 1.5;
+const STOP_LIMIT_MS = 15_000;
+
+const frameMs = (rate: string): number => {
+  const [numerator, denominator] = rate.split("/").map(Number) as [number, number];
+  return denominator * 1000 / numerator;
+};
+
+/** The take finder's `presenter-script/v1`: every spoken word of the active rows,
+ * VERA's own sentences, and what the script asks to see at each word. */
+export function presenterScriptInput({ projectId, revision, digest, document }: DocumentView) {
+  const rows = document.activeDraft.blocks.flatMap((block) =>
+    block.type === "narration" && block.state === "active" ? [block] : []);
+  const camera = new Map(projectPrimarySequenceV2(document).rows.flatMap((row) => row.tokens.map((token) =>
+    [token.tokenId, token.hostState === "on_camera" ? "on" : token.hostState === "voiceover" ? "off" : "unknown"] as const)));
+  const written = new Map(rows.flatMap((row) => row.tokens.map((token) => [token.id, token.value] as const)));
+  const { sentences } = presenterScript(rows);
+  return {
+    schemaVersion: "presenter-script/v1" as const, projectId,
+    script: { documentId: document.id, revision, digest },
+    rows: rows.flatMap((row) => {
+      const own = sentences.filter((sentence) => sentence.rowId === row.id);
+      if (!own.length) return [];
+      return [{
+        rowId: row.id,
+        // The catalogue holds words exactly as saved, without punctuation set beside them.
+        words: own.flatMap((sentence) => sentence.words.map(({ wordId }) =>
+          ({ id: wordId, text: written.get(wordId)!, camera: camera.get(wordId) ?? "unknown" }))),
+        sentences: own.map(({ startWord, endWordExclusive }) => ({ from: startWord, to: endWordExclusive })),
+      }];
+    }),
+  };
+}
+
+/**
+ * The same analysis with the separate sound moved by whole frames.
+ *
+ * Every word was heard in that sound, so its takes, cuts, times and gaps move
+ * with it and nothing is recognised again. The catalogue compares positions on
+ * the sound's own clock, so readings keep their IDs and saved choices still
+ * hold. Takes heard on the camera's sound, where the other did not reach, stay.
+ * Null when something said would fall outside the recording.
+ */
+export function nudgedAnalysis(
+  analysis: PresenterAnalysisSubmissionV1, frames: number, coversMs: readonly [number, number] | null,
+): PresenterAnalysisSubmissionV1 | null {
+  const recording = analysis.recordings[0];
+  const frame = frameMs(recording.frameRate), by = frames * frame;
+  const lastFrame = Math.ceil((recording.durationMs - 1e-3) / frame);
+  let outside = false;
+  const at = (ms: number) => {
+    const moved = ms + by;
+    if (moved < -1e-6 || moved > recording.durationMs) outside = true;
+    return Math.max(0, moved);
+  };
+  const moveReading = (reading: ReadingEvidence): ReadingEvidence => {
+    let cut = reading.cut && { startFrame: reading.cut.startFrame + frames, endFrame: reading.cut.endFrame + frames };
+    let noCutReason = reading.noCutReason;
+    if (cut) {
+      const lost = Math.max(-cut.startFrame, cut.endFrame - lastFrame, 0);
+      // The spare frames around a cut may run off the end. Trimming more than the
+      // catalogue's allowance would make this a different reading; no cut does not.
+      if (lost > SAME_READING_FRAMES) { cut = null; noCutReason = "recording_edge"; }
+      else cut = { startFrame: Math.max(0, cut.startFrame), endFrame: Math.min(lastFrame, cut.endFrame) };
+    }
+    return { ...reading, cut, noCutReason,
+      words: reading.words.map((word) => word.timing === "missing" ? word
+        : { ...word, startMs: at(word.startMs), endMs: at(word.endMs) }) as ReadingEvidence["words"],
+      quietGaps: reading.quietGaps.map(({ startMs, endMs }) => ({ startMs: at(startMs), endMs: at(endMs) })) };
+  };
+  const takes = analysis.takes.map((take) => {
+    const { startFrame, endFrame } = take.span;
+    if (coversMs && (endFrame * frame <= coversMs[0] || startFrame * frame >= coversMs[1])) return take;
+    const span = { startFrame: Math.max(0, startFrame + frames), endFrame: Math.min(lastFrame, endFrame + frames) };
+    if (span.endFrame <= span.startFrame) outside = true;
+    return { ...take, span, readings: take.readings.map(moveReading) };
+  }).sort((a, b) => a.span.startFrame - b.span.startFrame || a.order - b.order)
+    .map((take, index) => ({ ...take, order: index + 1 }));
+  return outside ? null : { ...analysis, takes };
+}
+
+type WorkerReply = { event: string; [key: string]: unknown };
+
+/** One step in its own process. Closing its input stops it and the speech engines. */
+function runWorker(
+  config: PresenterImportConfig, request: object, log: string, signal: AbortSignal, onProgress: (event: WorkerReply) => void,
+): Promise<WorkerReply> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    // Speech engines need their own settings from here, never this service's credentials.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      !/TOKEN|BEARER|SECRET|PASSWORD|DATABASE_URL|^PG/u.test(key)));
+    const errors = openSync(log, "w", 0o600);
+    const child = spawn(config.python, [...(config.worker ?? ["-m", "vera_timeline_agent.presenter_import"])],
+      { cwd: config.cwd, env: { ...env, PYTHONPATH: join(config.cwd, "python") }, stdio: ["pipe", "pipe", errors] }) as ChildProcessByStdio<Writable, Readable, null>;
+    closeSync(errors);
+    let last: WorkerReply | undefined, limit: NodeJS.Timeout | undefined;
+    const stop = () => {
+      child.stdin.end();
+      limit = setTimeout(() => child.kill("SIGKILL"), STOP_LIMIT_MS);
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    child.stdin.on("error", () => undefined); // It already stopped; its exit says so.
+    child.stdin.write(JSON.stringify(request) + "\n");
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      try {
+        const event = JSON.parse(line) as WorkerReply;
+        if (event.event === "progress") onProgress(event);
+        else last = event;
+      } catch { /* Not one of ours. */ }
+    });
+    child.once("error", () => { last = { event: "refused", code: "tools_missing" }; });
+    // "close" also waits for its output, so nothing of this step is still running.
+    child.once("close", () => {
+      clearTimeout(limit);
+      signal.removeEventListener("abort", stop);
+      if (signal.aborted) reject(new Error("stopped"));
+      else resolve(last ?? { event: "refused", code: "stopped" });
+    });
+  });
+}
+
+export interface PresenterImportServices {
+  auth: Pick<ProjectAuthorizationService, "authorizeRequest">;
+  /** The current script, with any live edits saved first. */
+  readScript: (projectId: string, principal: PrincipalRef) => Promise<DocumentView>;
+  documents: Pick<ProjectDocumentService, "getSettings">;
+  recordings: Pick<PresenterRecordingsService, "list" | "publish">;
+}
+
+export class PresenterImport {
+  private readonly root: string;
+  private readonly lists = new Map<string, ImportList>();
+  private readonly damaged = new Set<string>();
+  private running: { projectId: string; file: ImportFile; stop: AbortController; startedAt: number;
+    step: { stage: string; step: number; steps: number } | null } | undefined;
+  private working: Promise<void> | undefined;
+  private choosing = false;
+  private closed = false;
+
+  constructor(private readonly config: PresenterImportConfig, private readonly services: PresenterImportServices,
+    protectedRoots: readonly string[] = []) {
+    const stat = lstatSync(config.root);
+    this.root = realpathSync(config.root);
+    if (!stat.isDirectory() || (stat.mode & 0o077) !== 0 || protectedRoots.some((checkout) => {
+      const inside = relative(realpathSync(checkout), this.root);
+      return inside === "" || (inside !== ".." && !inside.startsWith(".." + sep) && !isAbsolute(inside));
+    })) throw new Error("The presenter import folder must be private and outside the checkout");
+    for (const projectId of readdirSync(this.root).filter((name) => UUID.test(name))) {
+      try {
+        const list = JSON.parse(readFileSync(join(this.root, projectId, "import.json"), "utf8")) as ImportList;
+        if (list.schemaVersion !== "presenter-import/v1" || !Array.isArray(list.files)) throw new Error("unknown list");
+        this.lists.set(projectId, list);
+      } catch (error) {
+        // Never start a new list over one that could not be read.
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.damaged.add(projectId);
+      }
+    }
+  }
+
+  /** Carry on with whatever a restart interrupted. */
+  resume(): void { this.start(); }
+
+  /** Stops the current step. It runs again next time; nothing finished is lost. */
+  async close(): Promise<void> {
+    this.closed = true;
+    this.running?.stop.abort();
+    await this.working;
+  }
+
+  /** For tests: when nothing is left that can go on by itself. */
+  async idle(): Promise<void> { while (this.working) await this.working; }
+
+  // --- What a person can do -------------------------------------------------
+
+  async choose(projectId: string, principal: PrincipalRef, signal: AbortSignal,
+    stillAllowed: () => Promise<unknown>): Promise<{ added: number; alreadyListed: string[] }> {
+    const list = this.list(projectId);
+    if (!this.config.chooseFiles) throw new PresenterImportError("file_chooser_unavailable", 503);
+    if (this.choosing) throw conflict("file_chooser_open");
+    this.choosing = true;
+    let chosen: string[];
+    try { chosen = await this.config.chooseFiles(signal); }
+    catch { throw new PresenterImportError("file_chooser_unavailable", 503); }
+    finally { this.choosing = false; }
+    await stillAllowed(); // The chooser may have been open for a long time.
+    if (list.files.length + chosen.length > MAX_FILES) throw conflict("too_many_files");
+    const pickId = randomUUID(), alreadyListed: string[] = [];
+    let added = 0;
+    for (const path of new Set(chosen.map(resolved))) {
+      const { size, mtimeMs } = sizeAndTime(path) ?? { size: 0, mtimeMs: 0 };
+      const listed = list.files.find((file) => file.path === path && file.size === size && file.mtimeMs === mtimeMs);
+      if (listed) {
+        alreadyListed.push(listed.name);
+        if (listed.hold && ["cancelled", "cant_read", "failed"].includes(listed.hold.state)) this.restart(listed, principal);
+        continue;
+      }
+      added++;
+      list.files.push({ fileId: randomUUID(), pickId, path, name: basename(path), size, mtimeMs, by: principal,
+        stage: "check", hold: null, facts: null, previews: null, role: null, sync: null, allSounds: false,
+        analysed: null, published: null, workMs: 0 });
+    }
+    this.save(projectId);
+    this.start();
+    return { added, alreadyListed };
+  }
+
+  /** One file, or everything unfinished. A result already being published stays. */
+  cancel(projectId: string, fileId?: string): void {
+    const files = fileId === undefined ? this.list(projectId).files : [this.file(projectId, fileId)];
+    for (const file of files) {
+      if (file.hold || file.stage === "done" || file.stage === "publish") {
+        if (fileId !== undefined) throw conflict("nothing_to_cancel");
+        continue;
+      }
+      file.hold = { state: "cancelled", reason: null };
+      if (this.running?.file === file) this.running.stop.abort();
+    }
+    this.save(projectId);
+    this.start();
+  }
+
+  retry(projectId: string, fileId: string, principal: PrincipalRef): void {
+    const file = this.file(projectId, fileId);
+    if (!file.hold || file.hold.state === "unused_sound") throw conflict("nothing_to_retry");
+    if (file.hold.state === "check_sync") { this.pairAgain(projectId, fileId, principal); return; }
+    this.restart(file, principal);
+    this.save(projectId);
+    this.start();
+  }
+
+  /** Compare a clip with every sound file listed, such as one added since. */
+  pairAgain(projectId: string, fileId: string, principal: PrincipalRef): void {
+    const file = this.file(projectId, fileId);
+    if (file.facts?.kind !== "clip" || !file.sync || this.running?.file === file) throw conflict("not_ready");
+    Object.assign(file, { stage: "pair", hold: null, allSounds: true, by: principal });
+    this.save(projectId);
+    this.start();
+  }
+
+  /** Settle which sound a clip uses. `nudgeFrames` is the whole nudge, not a step. */
+  setSync(projectId: string, fileId: string, principal: PrincipalRef,
+    { sound, nudgeFrames }: { sound: "separate" | "camera"; nudgeFrames: number }): void {
+    const file = this.file(projectId, fileId), sync = file.sync;
+    if (!sync?.soundId) throw conflict("no_separate_sound");
+    if (["check", "prepare"].includes(file.stage) || file.stage === "pair" && file.hold?.state !== "check_sync") throw conflict("not_ready");
+    if (!Number.isSafeInteger(nudgeFrames) || Math.abs(nudgeFrames) > MAX_NUDGE_FRAMES) throw new PresenterImportError("invalid_request", 400);
+    if (sound === "separate" && sync.offsetMs === null) throw conflict("no_measured_offset");
+    const next: Sync = { ...sync, confirmed: true, useCameraSound: sound === "camera", nudgeFrames };
+    const analysed = file.analysed?.soundId === soundInUse(next) ? file.analysed : null;
+    if (analysed?.soundId && !nudgedAnalysis(this.analysis(projectId, file), nudgeFrames - analysed.nudgeFrames, sync.coversMs)) {
+      throw conflict("nudge_out_of_range");
+    }
+    file.sync = next;
+    file.by = principal;
+    // A step already running notices the change when it finishes, so no work is lost.
+    if (this.running?.file !== file) {
+      file.stage = analysed ? "publish" : "find";
+      file.hold = null;
+    }
+    this.save(projectId);
+    this.start();
+  }
+
+  /** A sound file no clip uses may be a recording in its own right. */
+  useAsRecording(projectId: string, fileId: string, principal: PrincipalRef): void {
+    const file = this.file(projectId, fileId);
+    if (file.hold?.state !== "unused_sound") throw conflict("not_an_unused_sound");
+    Object.assign(file, { role: "recording", stage: "find", hold: null, by: principal });
+    this.save(projectId);
+    this.start();
+  }
+
+  /** What the page may know: names and progress, never where a file is. */
+  view(projectId: string) {
+    const { files } = this.list(projectId);
+    const running = this.running?.projectId === projectId ? this.running : undefined;
+    const finds = (file: ImportFile) => file.facts?.kind === "clip" || file.role === "recording";
+    const timed = files.filter((file) => file.stage === "done" && finds(file) && file.facts && file.workMs > 0);
+    const rate = timed.length
+      ? timed.reduce((sum, file) => sum + file.workMs, 0) / timed.reduce((sum, file) => sum + file.facts!.durationMs, 0)
+      : EARLIER_RATE;
+    const remaining = (file: ImportFile) => {
+      if (file.hold || file.stage === "done" || file.stage === "publish" || !file.facts || !finds(file)) return null;
+      const spent = file.workMs + (running?.file === file ? Date.now() - running.startedAt : 0);
+      return Math.max(0, Math.round(file.facts.durationMs * rate - spent));
+    };
+    const estimates = files.map(remaining);
+    return {
+      schemaVersion: "presenter-import-view/v1" as const,
+      canChooseFiles: this.config.chooseFiles !== undefined,
+      /** Recordings still being checked are not counted yet, so this can grow. */
+      remainingMs: estimates.reduce<number>((sum, value) => sum + (value ?? 0), 0),
+      remainingBasis: timed.length ? "this_project" as const : "earlier_measurement" as const,
+      files: files.map((file, index) => {
+        const now = sizeAndTime(file.path);
+        const active = running?.file === file && !file.hold;
+        return {
+          fileId: file.fileId, name: file.name, kind: file.facts?.kind ?? null, role: file.role,
+          status: file.hold?.state ?? (active ? ({ check: "checking", prepare: "preparing", pair: "lining_up_sound",
+            find: "finding_takes", publish: "publishing", done: "done" } as const)[file.stage]
+            : file.stage === "done" ? "done" : "waiting"),
+          reason: file.hold?.reason ?? null,
+          progress: active ? running.step : null,
+          remainingMs: estimates[index]!,
+          durationMs: file.facts?.durationMs ?? null, shotOn: file.facts?.shotOn ?? null, shotAt: file.facts?.shotAt ?? null,
+          /** The original is where it was and looks untouched. */
+          available: now !== null && now.size === file.size && now.mtimeMs === file.mtimeMs,
+          sync: file.sync && { state: file.sync.state, confirmed: file.sync.confirmed, useCameraSound: file.sync.useCameraSound,
+            soundFileId: file.sync.soundId, soundName: files.find((other) => other.fileId === file.sync!.soundId)?.name ?? null,
+            offsetMs: file.sync.offsetMs, nudgeFrames: file.sync.nudgeFrames, frameRate: file.sync.frameRate },
+          published: file.published,
+        };
+      }),
+    };
+  }
+
+  // --- The list -------------------------------------------------------------
+
+  private list(projectId: string): ImportList {
+    if (this.damaged.has(projectId)) throw new PresenterImportError("import_list_unreadable", 503);
+    const list = this.lists.get(projectId) ?? { schemaVersion: "presenter-import/v1", files: [] };
+    this.lists.set(projectId, list);
+    return list;
+  }
+
+  private file(projectId: string, fileId: string): ImportFile {
+    const found = this.list(projectId).files.find((file) => file.fileId === fileId);
+    if (!found) throw new PresenterImportError("not_found", 404);
+    return found;
+  }
+
+  private folder(projectId: string, file: ImportFile): string {
+    const folder = join(this.root, projectId, file.fileId);
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    return folder;
+  }
+
+  private analysis(projectId: string, file: ImportFile): PresenterAnalysisSubmissionV1 {
+    return JSON.parse(readFileSync(join(this.folder(projectId, file), "presenter-analysis.json"), "utf8")) as PresenterAnalysisSubmissionV1;
+  }
+
+  /** Written aside and moved into place, so a crash leaves the old list or the new one. */
+  private save(projectId: string): void {
+    const folder = join(this.root, projectId);
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const pending = join(folder, "import.json.pending");
+    writeFileSync(pending, JSON.stringify(this.list(projectId), null, 1), { mode: 0o600 });
+    const written = openSync(pending, "r");
+    try { fsyncSync(written); } finally { closeSync(written); }
+    renameSync(pending, join(folder, "import.json"));
+  }
+
+  /** From where it stopped, or from the start when the file is not the one that was read. */
+  private restart(file: ImportFile, principal: PrincipalRef): void {
+    const now = sizeAndTime(file.path);
+    file.hold = null;
+    file.by = principal;
+    if (!file.facts || (now && (now.size !== file.size || now.mtimeMs !== file.mtimeMs))) file.stage = "check";
+  }
+
+  // --- The work -------------------------------------------------------------
+
+  private start(): void {
+    if (this.working || this.closed) return;
+    this.working = (async () => {
+      for (let next = this.next(); next && !this.closed; next = this.next()) await this.work(next.projectId, next.file);
+    })().finally(() => {
+      this.working = undefined;
+      // Something may have been asked for between the last look and now.
+      if (this.next()) this.start();
+    });
+  }
+
+  /** Every file is looked at first, so sounds and clips are known; then file by file. */
+  private next(): { projectId: string; file: ImportFile } | undefined {
+    for (const projectId of this.lists.keys()) this.settleSounds(projectId);
+    const ready = [...this.lists].flatMap(([projectId, { files }]) => files
+      .filter((file) => !file.hold && file.stage !== "done" && !(file.stage === "pair" && file.facts?.kind === "sound"))
+      .map((file) => ({ projectId, file })));
+    return ready.find(({ file }) => file.stage === "check") ?? ready[0];
+  }
+
+  /** Decide what each sound file is, once the clips chosen with it have settled. */
+  private settleSounds(projectId: string): void {
+    const { files } = this.list(projectId);
+    let changed = false;
+    for (const sound of files) {
+      if (sound.facts?.kind !== "sound" || sound.stage !== "pair" || (sound.hold && sound.hold.state !== "unused_sound")) continue;
+      const others = files.filter((file) => file.pickId === sound.pickId && file.facts?.kind !== "sound");
+      if (files.some((file) => file.sync && soundInUse(file.sync) === sound.fileId)) {
+        Object.assign(sound, { role: "separate_sound", stage: "done", hold: null });
+      } else if (sound.hold || others.some((file) => file.hold?.state === "check_sync" ||
+          (!file.hold && ["check", "prepare", "pair"].includes(file.stage)))) {
+        continue;
+      } else if (others.length === 0) {
+        Object.assign(sound, { role: "recording", stage: "find" });
+      } else {
+        // Reading it as a recording could list a clip's own takes a second time.
+        sound.hold = { state: "unused_sound", reason: null };
+      }
+      changed = true;
+    }
+    if (!changed) return;
+    try { this.save(projectId); } catch { /* Worked out again next time; the next step saves too. */ }
+  }
+
+  /** One step of one file. Whatever goes wrong stays with that file. */
+  private async work(projectId: string, file: ImportFile): Promise<void> {
+    const running = { projectId, file, stop: new AbortController(), startedAt: Date.now(), step: null };
+    this.running = running;
+    const { stage } = file;
+    try {
+      await this.services.auth.authorizeRequest(projectId, file.by, "edit_document");
+      if (running.stop.signal.aborted) return;
+      await ({ check: () => this.check(projectId, file), prepare: () => this.prepare(projectId, file),
+        pair: () => this.pair(projectId, file), find: () => this.find(projectId, file),
+        publish: () => this.publish(projectId, file), done: () => Promise.resolve() })[stage]();
+    } catch (error) {
+      if (running.stop.signal.aborted) return; // Cancelled, or carried on after a restart.
+      const code = error instanceof StepRefused ? error.code
+        : error instanceof ProjectAuthError ? (error.status >= 500 ? "unavailable" : "not_allowed")
+        : error instanceof ProjectDocumentError ? (error.status >= 500 ? "unavailable" : "refused_by_catalogue") : "failed";
+      file.hold = { state: CANT_READ.has(code) ? "cant_read" : "failed", reason: code };
+    } finally {
+      if (stage === "prepare" || stage === "find") file.workMs += Date.now() - running.startedAt;
+      this.running = undefined;
+      try { this.save(projectId); }
+      catch { file.hold ??= { state: "failed", reason: "disk_unavailable" }; } // Never spin on a full disk.
+    }
+  }
+
+  private async step<T>(projectId: string, file: ImportFile, request: object): Promise<T> {
+    const running = this.running!, folder = this.folder(projectId, file);
+    const reply = await runWorker(this.config, { path: file.path, ...request }, join(folder, "worker.log"), running.stop.signal,
+      ({ stage, step, steps }) => { running.step = { stage: String(stage), step: Number(step), steps: Number(steps) }; });
+    if (reply.event !== "result") throw new StepRefused(typeof reply.code === "string" ? reply.code : "stopped");
+    return reply as T;
+  }
+
+  private async check(projectId: string, file: ImportFile): Promise<void> {
+    if (!FILE_NAME.test(file.name)) throw new StepRefused("file_name");
+    const before = sizeAndTime(file.path);
+    const { sha256, byteSize, kind, durationMs, videoStream, audioStream, shotOn, shotAt } =
+      await this.step<Facts>(projectId, file, { action: "check" });
+    const facts: Facts = { sha256, byteSize, kind, durationMs, videoStream, audioStream, shotOn, shotAt };
+    const list = this.list(projectId);
+    const same = list.files.find((other) => other !== file && other.facts?.sha256 === sha256);
+    if (same) {
+      // The same bytes are one recording, whatever the copy is called. Use the copy
+      // that is there now, and list it once.
+      if (sizeAndTime(same.path) === null) Object.assign(same, { path: file.path, size: before!.size, mtimeMs: before!.mtimeMs });
+      if (same.hold && ["cancelled", "cant_read", "failed"].includes(same.hold.state)) this.restart(same, file.by);
+      list.files.splice(list.files.indexOf(file), 1);
+      rmSync(join(this.root, projectId, file.fileId), { recursive: true, force: true }); // Only our own notes.
+      return;
+    }
+    Object.assign(file, { size: before!.size, mtimeMs: before!.mtimeMs, facts, stage: "prepare",
+      previews: null, role: null, sync: null, analysed: null, published: null, workMs: 0 });
+  }
+
+  private async prepare(projectId: string, file: ImportFile): Promise<void> {
+    const { sha256, kind, videoStream, audioStream } = file.facts!;
+    const { previews } = await this.step<{ previews: Record<string, string | null> }>(projectId, file, { action: "prepare",
+      sha256, kind, videoStream, audioStream, cache: join(this.root, projectId, "previews"), folder: this.folder(projectId, file) });
+    Object.assign(file, { previews, stage: "pair" });
+  }
+
+  private async pair(projectId: string, file: ImportFile): Promise<void> {
+    const { files } = this.list(projectId);
+    const sounds = files.filter((other) => other.facts?.kind === "sound" && other.role !== "recording" &&
+      (file.allSounds || other.pickId === file.pickId) && !["cancelled", "cant_read"].includes(other.hold?.state ?? ""));
+    const found = await this.step<Omit<Sync, "confirmed" | "useCameraSound" | "nudgeFrames"> & { unreadableSoundIds: string[] }>(
+      projectId, file, { action: "pair", sounds: sounds.map(({ fileId, path }) => ({ fileId, path })) });
+    for (const sound of sounds) {
+      if (found.unreadableSoundIds.includes(sound.fileId)) sound.hold = { state: "cant_read", reason: "unreadable" };
+    }
+    file.sync = { state: found.state, soundId: found.soundId, offsetMs: found.offsetMs, reason: found.reason,
+      coversMs: found.coversMs, frameRate: found.frameRate, confirmed: false, useCameraSound: false, nudgeFrames: 0 };
+    if (found.state === "unsure") file.hold = { state: "check_sync", reason: found.reason };
+    else file.stage = file.analysed && file.analysed.soundId === soundInUse(file.sync) ? "publish" : "find";
+  }
+
+  private async find(projectId: string, file: ImportFile): Promise<void> {
+    const { sha256, kind, shotOn, shotAt } = file.facts!, folder = this.folder(projectId, file);
+    const soundId = file.sync && soundInUse(file.sync), nudgeFrames = file.sync?.nudgeFrames ?? 0;
+    const separate = soundId === null ? undefined : this.file(projectId, soundId);
+    let script: ReturnType<typeof presenterScriptInput>;
+    const head = await this.services.readScript(projectId, file.by);
+    try { script = presenterScriptInput(head); } catch { throw new StepRefused("script_unreadable"); }
+    if (!script.rows.length) throw new StepRefused("script_empty");
+    writeFileSync(join(folder, "script.json"), JSON.stringify(script), { mode: 0o600 });
+    const { takes } = await this.step<{ takes: number }>(projectId, file, { action: "find", sha256, folder,
+      script: join(folder, "script.json"), shotOn, shotAt,
+      frameRate: kind === "sound" ? await this.frameRateForSound(projectId, file) : null,
+      sound: separate ? { path: separate.path, sha256: separate.facts!.sha256, offsetMs: offsetInUse(file.sync!) } : null });
+    if (takes === 0) {
+      // Nothing to list. The script may simply not be the one that was read.
+      Object.assign(file, { analysed: null, hold: { state: "not_matched", reason: null } });
+    } else Object.assign(file, { analysed: { soundId, nudgeFrames }, stage: "publish" });
+  }
+
+  /** Cuts in a sound-only recording are counted on the project's frames, for good. */
+  private async frameRateForSound(projectId: string, file: ImportFile): Promise<string> {
+    const known = (await this.services.recordings.list(projectId, file.by)).recordings
+      .find((recording) => recording.file.sha256 === file.facts!.sha256);
+    if (known) return known.frameRate;
+    const { effective } = await this.services.documents.getSettings(projectId, file.by);
+    const { numerator, denominator } = videoFormatTimeline(effective.videoFormat).frameRate;
+    return `${numerator}/${denominator}`;
+  }
+
+  private async publish(projectId: string, file: ImportFile): Promise<void> {
+    const { sync, analysed } = file;
+    const soundId = sync && soundInUse(sync);
+    if (!analysed || analysed.soundId !== soundId) { file.stage = "find"; return; } // The sound was changed meanwhile.
+    let analysis = this.analysis(projectId, file);
+    if (sync && soundId !== null) {
+      const nudged = nudgedAnalysis(analysis, sync.nudgeFrames - analysed.nudgeFrames, sync.coversMs);
+      if (!nudged) throw new StepRefused("nudge_out_of_range");
+      analysis = withFacts(nudged, { sync: { state: "paired", offsetMs: offsetInUse(sync) } });
+    } else if (sync?.useCameraSound && sync.state === "paired") {
+      const { name, facts } = this.file(projectId, sync.soundId!);
+      const separateSound: MediaFile = { name, sha256: facts!.sha256, byteSize: facts!.byteSize };
+      analysis = withFacts(analysis, { separateSound, sync: { state: "own_sound", offsetMs: null } });
+    }
+    const { durationMs } = analysis.recordings[0];
+    for (let copy = 0; ; copy++) {
+      // The catalogue treats content it has seen as already published, so going back
+      // to an earlier sync would leave the later one in force. A microsecond on the
+      // stated length makes it a new analysis and moves nothing.
+      const { duplicateDelivery, analysis: saved } = await this.services.recordings.publish(projectId, file.by,
+        copy ? withFacts(analysis, { durationMs: durationMs + copy / 1000 }) : analysis);
+      const [recording] = saved.recordings;
+      if (duplicateDelivery) {
+        const listed = (await this.services.recordings.list(projectId, file.by)).recordings
+          .find(({ recordingId }) => recordingId === recording.recordingId);
+        if (listed?.latestAnalysisId !== saved.analysisId) continue;
+      }
+      file.published = { analysisId: saved.analysisId, recordingId: recording.recordingId, takes: saved.takes.length };
+      if (file.sync === sync) file.stage = "done"; // Otherwise it was nudged again meanwhile.
+      return;
+    }
+  }
+}
+
+class StepRefused extends Error {
+  constructor(readonly code: string) { super(code); }
+}
+
+/** The separate sound this clip plays, or null for its own. */
+const soundInUse = (sync: Sync): string | null =>
+  !sync.useCameraSound && (sync.state === "paired" || sync.confirmed) ? sync.soundId : null;
+const offsetInUse = (sync: Sync): number => sync.offsetMs! - sync.nudgeFrames * frameMs(sync.frameRate);
+
+function withFacts(analysis: PresenterAnalysisSubmissionV1,
+  facts: Partial<PresenterAnalysisSubmissionV1["recordings"][0]>): PresenterAnalysisSubmissionV1 {
+  return { ...analysis, recordings: [{ ...analysis.recordings[0], ...facts }] };
+}
+
+function resolved(path: string): string {
+  try { return realpathSync(path); } catch { return path; }
+}
+
+function sizeAndTime(path: string): { size: number; mtimeMs: number } | null {
+  try {
+    const { size, mtimeMs } = statSync(path);
+    return { size, mtimeMs };
+  } catch { return null; }
+}
+
+// --- Routes ------------------------------------------------------------------
+
+const ID = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
+const ROUTE = new RegExp(`^/projects/(${ID})/presenter-import(?:/(choose|cancel)|/files/(${ID})/(retry|cancel|pair|sync|use-as-recording))?$`, "u");
+
+function route(path: string, method: string) {
+  const match = ROUTE.exec(path);
+  if (!match) return null;
+  const [, projectId, all, fileId, one] = match;
+  const action = all ?? one;
+  return method === (action === undefined ? "GET" : "POST") ? { projectId: projectId!, fileId, action } : null;
+}
+
+/** Shared exact route and method rule for the browser gate. */
+export function isPresenterImportRoute(path: string, method: string): boolean {
+  return route(path, method) !== null;
+}
+
+const reply = (status: number, body: unknown) =>
+  Response.json(body, { status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+
+async function syncBody(request: Request): Promise<{ sound: "separate" | "camera"; nudgeFrames: number }> {
+  const body: unknown = await request.json().catch(() => null);
+  if (body && typeof body === "object" && Object.keys(body).sort().join() === "nudgeFrames,sound") {
+    const { sound, nudgeFrames } = body as Record<string, unknown>;
+    if ((sound === "separate" || sound === "camera") && typeof nudgeFrames === "number") return { sound, nudgeFrames };
+  }
+  throw new PresenterImportError("invalid_request", 400);
+}
+
+/** Editors and producers only, for reading too. A request can never name a path. */
+export function createPresenterImportHandler(auth: ProjectAuthorizationService, identity: SuiteIdentityPort, imports?: PresenterImport) {
+  return async (request: Request): Promise<Response | undefined> => {
+    const url = new URL(request.url);
+    const match = url.pathname.startsWith("/v1/") ? route(url.pathname.slice(3), request.method) : null;
+    if (!match) return undefined;
+    const { projectId, fileId, action } = match;
+    try {
+      const principal = await auth.authenticateRequest(request, identity);
+      const allowed = () => auth.authorizeRequest(projectId, principal, "edit_document");
+      await allowed();
+      if (!imports) return reply(503, { error: "presenter_import_unavailable" });
+      if (url.search || (action !== "sync" && request.body !== null && await request.text() !== "")) {
+        throw new PresenterImportError("invalid_request", 400);
+      }
+      let chosen: Awaited<ReturnType<PresenterImport["choose"]>> | undefined;
+      if (action === "choose") chosen = await imports.choose(projectId, principal, request.signal, allowed);
+      else if (action === "cancel") imports.cancel(projectId, fileId);
+      else if (action === "retry") imports.retry(projectId, fileId!, principal);
+      else if (action === "pair") imports.pairAgain(projectId, fileId!, principal);
+      else if (action === "sync") imports.setSync(projectId, fileId!, principal, await syncBody(request));
+      else if (action === "use-as-recording") imports.useAsRecording(projectId, fileId!, principal);
+      return reply(200, { ...imports.view(projectId), ...(chosen && { chosen }) });
+    } catch (error) {
+      if (error instanceof PresenterImportError || error instanceof ProjectAuthError) return reply(error.status, { error: error.code });
+      return reply(503, { error: "presenter_import_unavailable" });
+    }
+  };
+}
+
