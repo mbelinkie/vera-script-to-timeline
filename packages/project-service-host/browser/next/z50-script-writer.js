@@ -165,13 +165,19 @@ function matchesGapReceipt(prior, next, command) {
 // would then discard a completed save (#1876). So at the deadline, first run
 // what is already queued: reading an answer takes a few turns of the event loop,
 // not time. A host that has not answered is still aborted at the deadline.
+// Messages, not timers: a background tab delays each chained timer by a second.
 const unreadTurns = 8;
 function answerDeadline(timeout) {
   const controller = new AbortController();
-  let turns = 0;
   const expire = () => {
-    if (turns++ < unreadTurns) setTimeout(expire);
-    else controller.abort(new DOMException("The host did not answer in time.", "TimeoutError"));
+    const { port1, port2 } = new MessageChannel();
+    let turns = 0;
+    port1.onmessage = () => {
+      if (++turns < unreadTurns) { port2.postMessage(null); return; }
+      port1.close();
+      controller.abort(new DOMException("The host did not answer in time.", "TimeoutError"));
+    };
+    port2.postMessage(null);
   };
   // As with AbortSignal.timeout, a pending deadline never keeps a test process alive.
   setTimeout(expire, timeout).unref?.();
