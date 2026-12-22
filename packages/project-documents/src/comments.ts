@@ -77,9 +77,13 @@ export interface CommentView {
 }
 
 type CommentHistoryEntry = Pick<Extract<CommentOperationV2, { threadId: string }>, "kind" | "actorId">;
-export type CommentMessageView = CommentMessageV2 & {
-  /** When the server saved it. Taken from its event, so it is never client-supplied. */
+/** Times are when the server saved each text. They come from its events, so they are never client-supplied. */
+export interface CommentVersionView { body: string; postedAt?: string }
+export type CommentMessageView = Omit<CommentMessageV2, "versions"> & {
   postedAt?: string;
+  editedAt?: string;
+  /** Earlier texts, newest first, for everyone who can see the thread. */
+  versions?: CommentVersionView[];
 };
 export type CommentThreadView = Omit<CommentThreadV2, "messages"> & {
   messages: CommentMessageView[]; history: CommentHistoryEntry[];
@@ -293,6 +297,12 @@ async function eventTimes(db: SqlClient, projectId: string): Promise<Map<number,
   return new Map(rows.map(row => [safeInt(row.comment_revision), new Date(row.created_at).toISOString()]));
 }
 
+function messageView({ versions, ...message }: CommentMessageV2, times: (string | undefined)[]): CommentMessageView {
+  const at = (key: "postedAt" | "editedAt", value: string | undefined) => value === undefined ? {} : { [key]: value };
+  return { ...message, ...at("postedAt", times[0]), ...(versions && { ...at("editedAt", times[versions.length]),
+    versions: versions.map(({ body }, index) => ({ body, ...at("postedAt", times[index]) })).reverse() }) };
+}
+
 /** Authenticated, SERIALIZABLE comment reads and mutations; no build-visible state. */
 export class ProjectCommentService {
   constructor(
@@ -309,19 +319,22 @@ export class ProjectCommentService {
           const live = await this.resolveAnchors?.(db, projectId) ?? null;
           const head = await checkedDocumentHead(db, projectId, "FOR SHARE");
           const { state } = await readCommentState(db, projectId, head.document, head.revision, "FOR SHARE");
-          const threads: CommentThreadView[] = structuredClone(state.threads)
-            .map(thread => ({ ...thread, history: [] }));
           const savedAt = await eventTimes(db, projectId);
-          const messages = new Map(threads.flatMap(thread => thread.messages.map(message => [message.id, message] as const)));
+          // Each message's save times in order: posted, then every edit.
+          const times = new Map<string, (string | undefined)[]>();
           state.history.forEach((operation, index) => {
-            if (operation.kind !== "create" && operation.kind !== "reply") return;
-            const message = messages.get(operation.messageId), at = savedAt.get(index + 1);
-            if (message && at) message.postedAt = at;
+            if (!("messageId" in operation)) return;
+            const list = times.get(operation.messageId) ?? [];
+            list.push(savedAt.get(index + 1));
+            times.set(operation.messageId, list);
           });
+          const threads: CommentThreadView[] = structuredClone(state.threads).map(thread => ({ ...thread, history: [],
+            messages: thread.messages.map(message => messageView(message, times.get(message.id) ?? [])) }));
           const historyByThread = new Map(threads.map(thread => [thread.id, thread.history]));
           // Project the replayed log without exposing document edits or selection evidence.
           for (const operation of state.history) {
-            if ("threadId" in operation) {
+            // An edit is shown with its message, as its earlier versions.
+            if ("threadId" in operation && operation.kind !== "edit") {
               historyByThread.get(operation.threadId)?.push({ kind: operation.kind, actorId: operation.actorId });
             }
           }
@@ -375,7 +388,8 @@ export class ProjectCommentService {
     if (principal.principalKind !== "user") throw new ProjectDocumentInputError("Expected suite user actor.");
     // Snapshot the normalized input before selecting the permission and awaiting the transaction.
     const parsed = trustedCommentOperation(principal.principalId, mutationId, input.operation);
-    const discussion = parsed.kind === "create" || parsed.kind === "reply";
+    // Every role may write and change its own words. Whose words they are is checked below, under the lock.
+    const discussion = parsed.kind === "create" || parsed.kind === "reply" || parsed.kind === "edit";
     if (!discussion && this.resolveAnchors && input.writeSessionId === undefined) {
       throw new ProjectAuthError("action_not_allowed", 403);
     }
@@ -414,6 +428,10 @@ export class ProjectCommentService {
             return { projectId, clientMutationId: mutationId, commentRevision: revision,
               digest: sha256(historicJson), duplicateDelivery: true };
           }
+          const own = operation.kind === "edit" ? state.threads.find(({ id }) => id === operation.threadId)
+            ?.messages.find(({ id }) => id === operation.messageId) : undefined;
+          // No role, Producer included, changes someone else's words.
+          if (own && own.actorId !== actor) throw new ProjectAuthError("action_not_allowed", 403);
           if (state.revision !== expected) {
             throw new ProjectDocumentError("version_conflict", 409, { currentCommentRevision: state.revision });
           }
@@ -440,6 +458,10 @@ export class ProjectCommentService {
           if (operation.kind === "create" || operation.kind === "reply") {
             await verifyMentions(db, projectId, operation.mentionActorIds);
           }
+          if (operation.kind === "edit") {
+            // Someone already mentioned may have left since; only a newly added mention must be a member.
+            await verifyMentions(db, projectId, operation.mentionActorIds.filter(id => !own?.mentionActorIds.includes(id)));
+          }
           const result = applyCommentOperationV2(state, expected, operation);
           if (!result.ok) throw new ProjectDocumentInputError(result.error);
           const digest = await persistCommentState(
@@ -455,7 +477,7 @@ export class ProjectCommentService {
           return { projectId, clientMutationId: mutationId, commentRevision: result.state.revision,
             digest, duplicateDelivery: false };
         } catch (error) {
-          if (error instanceof ProjectDocumentError) throw error;
+          if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError) throw error;
           // Never swallow PostgreSQL's serialization/deadlock signal here:
           // the bounded retry must obtain a fresh authorized snapshot.
           if (error instanceof ProjectSerializationConflictError ||
