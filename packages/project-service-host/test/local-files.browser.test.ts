@@ -137,17 +137,19 @@ it("adds a checked file from this Mac to the Library, places it, undoes it, and 
     expect(await page.content()).not.toContain(temp);
     expect(errors).toEqual([]);
 
-    // A Viewer sees no button, and the host refuses the request itself.
+    // A Researcher or Viewer sees no button, and the host refuses the request itself.
     const proof = await page.evaluate(() => localStorage.getItem("vera.authoring.sessionProof"));
     const choose = (headers: Record<string, string> = {}) => fetch(h.origin + "/authoring/projects/" + h.projectId + "/local-files/choose", {
       method: "POST", body: "{}", headers: { "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", "X-VERA-Authoring": "1",
         "X-VERA-Session": proof!, ...headers } });
     expect((await choose({ "Sec-Fetch-Site": "cross-site" })).status).toBe(403);
     expect((await choose({ "X-VERA-Session": "0".repeat(64) })).status).toBe(401);
-    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
-    expect((await choose()).status).toBe(403);
-    await open();
-    expect(await add.count()).toBe(0);
+    for (const role of ["researcher", "viewer"] as const) {
+      await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, role);
+      expect((await choose()).status, role).toBe(403);
+      await open();
+      expect(await add.count(), role).toBe(0);
+    }
   } finally {
     await browser?.close();
     await h.stop();

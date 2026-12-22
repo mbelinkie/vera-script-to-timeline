@@ -245,7 +245,9 @@ async function checkVideo(open: Opener, tools: LocalFileTools, signal: AbortSign
       "-t", String(Math.min(PREVIEW_MS - 100, durationMs) / 1000), "-r", "15", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
       "-b:v", "260k", "-maxrate", "300k", "-bufsize", "300k", "-c:a", "aac", "-b:a", "24k", "-ac", "1", "-ar", "16000",
       "-movflags", "+faststart", "-fs", String(MAX_VIDEO_PREVIEW_BYTES), join(folder, "preview.mp4"),
-      "-map", "0:V:0", "-map_metadata", "-1", "-vf", scale, "-frames:v", "1", "-c:v", "png", join(folder, "thumbnail.png")],
+      "-map", "0:V:0", "-map_metadata", "-1", "-vf", scale, "-frames:v", "1",
+      // A phone's 10-bit video would otherwise make a 16-bit PNG, too big for the Library.
+      "-c:v", "png", "-pix_fmt", "rgb24", join(folder, "thumbnail.png")],
     outputs: [["preview.mp4", MAX_VIDEO_PREVIEW_BYTES], ["thumbnail.png", MAX_THUMBNAIL_BYTES]],
   })));
   return { kind: "video" as const, format: extension.slice(1), width: turned ? video.height : width,

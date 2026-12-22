@@ -12,6 +12,7 @@ import { checkLocalFile, type CheckedLocalFile } from "../src/local-file-check.j
 import { createLocalFileAuthoring, isLocalFileRoute, localFilesFromEnvironment, type LocalFilesAccess } from "../src/local-file-authoring.js";
 import { createLocalFileRegistrar } from "../src/local-file-research.js";
 import { LocalFileStore } from "../src/local-file-store.js";
+import { accountFixture } from "./account-fixture.js";
 
 const tools = { ffmpeg: "ffmpeg", ffprobe: "ffprobe" };
 const never = new AbortController().signal;
@@ -77,6 +78,15 @@ describe("checking the chosen file", () => {
     expect(seen).toContain("320,180,1:1");
     // Research allows a preview at most a tenth of a second longer than its original.
     expect(Number(seen.trim().split(",")[3])).toBeLessThanOrEqual(facts.durationMs! / 1000 + 0.1);
+  });
+
+  it("takes a phone's 10-bit video and makes an ordinary 8-bit thumbnail", async () => {
+    make("-f", "lavfi", "-i", "testsrc2=size=720x720:rate=25:duration=1,noise=alls=40:allf=t",
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", at("ten-bit.mov"));
+    const { facts, derivatives } = await checkLocalFile(at("ten-bit.mov"), tools, never);
+    expect(facts).toMatchObject({ kind: "video", width: 720, height: 720 });
+    // PNG header: bit depth, then colour type 2 (RGB).
+    expect([...derivatives.thumbnail!.subarray(24, 26)]).toEqual([8, 2]);
   });
 
   it("refuses files that are not usable media, and links", async () => {
@@ -208,6 +218,33 @@ describe("adding a file", () => {
     // A host restart reads the same record.
     expect(await new LocalFileStore(h.folder).get(h.projectId, fileId)).toMatchObject({ path: expect.stringContaining("renamed") as string });
   });
+
+  it("offers Find original when the file is still named but can no longer be read", async () => {
+    const h = await harness();
+    const original = at("emptied.png");
+    await copyFile(at("still.png"), original);
+    await h.add(original);
+    await truncate(original, 0);
+    await expect.poll(async () => (await h.call("")).body.files[0]!.original).toBe("missing");
+  });
+
+  it("stays out of the account pilot, even on a computer that has it", async () => {
+    let opened = 0;
+    const root = await mkdtemp(join(media, "pilot-"));
+    const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false, undefined, {
+      store: new LocalFileStore(root), tools, choose: () => { opened += 1; return Promise.resolve(at("still.png")); },
+      registrar: { requireWriter: () => Promise.resolve(), register: () => Promise.resolve({ sourceId: randomUUID() }) },
+    });
+    try {
+      const base = `/authoring/projects/${h.projectId}`;
+      // The same request shape is accepted for the script itself, so the refusals below are about local files.
+      expect((await h.request(base + "/document", "editor")).status).toBe(200);
+      const answers = await Promise.all([h.request(base + "/local-files", "editor"),
+        h.request(base + "/local-files/choose", "editor", { method: "POST", body: "{}", headers: { "content-type": "application/json" } })]);
+      for (const answer of answers) expect(answer.status).toBeGreaterThanOrEqual(400);
+      expect(opened).toBe(0);
+    } finally { await h.stop(); }
+  }, 30_000);
 
   it("says it is switched off without a Mac install", async () => {
     const handler = createLocalFileAuthoring(undefined, undefined);

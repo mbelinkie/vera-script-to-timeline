@@ -78,7 +78,12 @@ export function createLocalFileAuthoring(config: LocalFilesConfig | undefined, a
         const latest = await store.get(record.projectId, record.fileId);
         if (latest?.path === record.path) await store.save({ ...latest, statKey });
         entry.status = "available";
-      })().catch(() => { measuring.delete(known); });
+      })().catch((error: unknown) => {
+        // Still being written: look again. A file that can't be read at all won't get better by
+        // asking, and only "missing" offers Find original.
+        if (error instanceof LocalFileRefusal && error.code !== "file_changed") entry.status = "missing";
+        else measuring.delete(known);
+      });
     }
     return found.status;
   }
