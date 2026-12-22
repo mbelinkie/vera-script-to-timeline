@@ -7,3 +7,14 @@
   margin-block: 0;
   flex: 0 0 var(--titlebar-h);
 }
+
+/* #1879: the lifted foundation records only the two approved window sizes.
+   Between them, let the existing flex shell use the actual viewport instead
+   of clipping the right panel and footer behind the fixed 1280x800 frame.
+   Keep the locked endpoints and their generated styles untouched. */
+@media (1024px < width < 1280px) {
+  #next-frame {
+    width: 100%;
+    height: min(800px, 100vh);
+  }
+}
