@@ -62,7 +62,7 @@ function fixture(trailing = "", role = "viewer", prepareRow = () => {}) {
   prepareRow(row);
   document.activeDraft.blocks = [row];
   const root = new Node("div");
-  const prose = createNarrationRow(dom,row,"1280x800",undefined,{viewer:role==="viewer",editable:role==="editor"});
+  const prose = createNarrationRow(dom,row,"1280x800",undefined,{viewer:!["producer","editor"].includes(role),editable:role==="editor"});
   root.append(prose);
   const tokens = row.tokens.slice(0,2).map(({id,value}) => ({id,value}));
   const thread = {id:"thread",resolved:false,attachment:{status:"attached",anchor:{kind:"text",blockId:row.id,
@@ -115,7 +115,7 @@ function cameraCutaway(row, pictureKind, relation = "cutaway") {
 }
 
 test("Viewer clip cutaway keeps both saved endpoints but omits only its opening glyph",()=>{
-  for (const role of ["viewer","editor","producer","unknown"]) {
+  for (const role of ["viewer","researcher","editor","producer","unknown",null]) {
     const {root,prose,row,saved} = fixture("",role,row=>cameraCutaway(row,"clip"));
     const child = row.primaryVisualSequence.slots[1];
     const savedBefore = JSON.stringify(saved);
@@ -127,7 +127,7 @@ test("Viewer clip cutaway keeps both saved endpoints but omits only its opening 
     const mounted = mountAnnotations(root,saved,"1280x800");
     const caps = root.querySelectorAll("[data-z22-cap]");
     assert.deepEqual(caps.map(node=>[node.dataset.z22Cap,node.dataset.z22Slot,node.dataset.z22Token,node.dataset.z22Ordinal,node.dataset.z22Glyph]),
-      [["start",child.id,row.tokens[1].id,"1",role==="viewer"?"":"⟦1"],
+      [["start",child.id,row.tokens[1].id,"1",!["producer","editor"].includes(role)?"":"⟦1"],
        ["end",child.id,row.tokens[1].id,"1","1⟧"]],role);
     assert.ok(caps.every(node=>node.tag==="span" && !node.attrs.has("tabindex")));
     assert.equal(prose.textContent,row.text);
@@ -136,7 +136,7 @@ test("Viewer clip cutaway keeps both saved endpoints but omits only its opening 
     assert.deepEqual(root.querySelectorAll("[data-w]").map(node=>node.dataset.w),row.tokens.slice(0,2).map(t=>t.id));
     mounted.resize("1024x768");
     assert.ok(caps.every(node=>node.dataset.dfVariant==="1024x768"));
-    assert.deepEqual(caps.map(node=>node.dataset.z22Glyph),[role==="viewer"?"":"⟦1","1⟧"]);
+    assert.deepEqual(caps.map(node=>node.dataset.z22Glyph),[!["producer","editor"].includes(role)?"":"⟦1","1⟧"]);
     mounted.dispose();
     assert.equal(root.querySelectorAll("[data-z22-cap]").length,0);
     assert.equal(root.querySelectorAll("[data-z22-highlight]").length,0);

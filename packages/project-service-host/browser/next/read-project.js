@@ -1,7 +1,9 @@
+import { isAuthoringRole } from "./authoring-role.js";
+
 const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 const validMember = (member) => typeof member?.actorId === "string" &&
-  projectIdPattern.test(member.actorId) && ["producer", "editor", "viewer"].includes(member.role) &&
+  projectIdPattern.test(member.actorId) && isAuthoringRole(member.role) &&
   Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0;
 
 // A refresh retry belongs to its caller's lifetime, not to a global poller.

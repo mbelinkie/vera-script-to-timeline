@@ -2298,6 +2298,14 @@ function sourceMappingProblem(descriptor: OccurrenceMediaResolutionV2): string |
     const loggedTimeOrigin = fromWire(map.loggedTimeAtPackageFrameZero);
     if (!packagePtsOrigin || !loggedTimeOrigin || packagePtsOrigin.n < 0n || loggedTimeOrigin.n < 0n) return "Package and logged PTS origins must be exact non-negative rational times.";
     rateFraction(map.packageVideoTimeBase);
+    // Sound may open up to one source frame early: Research cuts sound at the exact
+    // millisecond and picture at the next frame. Events below trim it to the picture.
+    // Measured evidence: sound_starts_too_early in media_preparation_support.py.
+    const rate = rateFraction(frameRate);
+    for (const stream of map.sourceAudioStreamMappings) {
+      const audioOrigin = fromWire(stream.loggedTimeAtPackageOrigin);
+      if (audioOrigin && audioOrigin.n < 0n && compare(sub(loggedTimeOrigin, audioOrigin), frac(rate.d, rate.n)) > 0) return "The source sound starts more than one source frame before the first picture.";
+    }
     if (!/^sha256:[0-9a-f]{64}$/.test(map.descriptorHash) || !/^sha256:[0-9a-f]{64}$/.test(map.probeHash) || map.probeHash !== descriptor.sourceSnapshot.probeHash) return "The source frame map does not bind the inspected source descriptor and probe.";
     return null;
   } catch (error) {

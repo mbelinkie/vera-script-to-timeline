@@ -274,29 +274,22 @@ def test_repeated_saved_cue_identity_and_pin_recheck(tmp_path: Path) -> None:
     assert wav.name not in str(error.value)
 
 
-@pytest.mark.parametrize(
-    ("rate", "frozen"),
-    [((24, 1), True), ((24000, 1001), False), ((25, 1), False), ((30, 1), False)],
-)
-def test_sound_defaults_are_frozen_only_at_24_fps(
-    rate: tuple[int, int], frozen: bool
-) -> None:
+@pytest.mark.parametrize("rate", [(24, 1), (24000, 1001), (25, 1), (30, 1)])
+def test_sound_defaults_are_frozen_at_every_rate(rate: tuple[int, int]) -> None:
     dependencies: dict[str, Any] = {
         "timeline": {"frameRate": {"numerator": rate[0], "denominator": rate[1]}}
     }
     freeze_row_audio_treatment(dependencies, None)
     assert "rowAudioTreatment" not in dependencies
     freeze_row_audio_treatment(dependencies, DEFAULT_ROW_AUDIO_TREATMENT)
-    assert ("rowAudioTreatment" in dependencies) is frozen
-    if frozen:
-        assert dependencies["rowAudioTreatment"]["defaultFadeMs"] == {
-            "music": 1000,
-            "ambience": 500,
-            "effects": 0,
-            "dialogue": 0,
-        }
-        # A value frozen earlier is never replaced.
-        dependencies["rowAudioTreatment"]["defaultFadeMs"]["music"] = 250
-        freeze_row_audio_treatment(dependencies, DEFAULT_ROW_AUDIO_TREATMENT)
-        assert dependencies["rowAudioTreatment"]["defaultFadeMs"]["music"] == 250
-        assert DEFAULT_ROW_AUDIO_TREATMENT["defaultFadeMs"]["music"] == 1000
+    assert dependencies["rowAudioTreatment"]["defaultFadeMs"] == {
+        "music": 1000,
+        "ambience": 500,
+        "effects": 0,
+        "dialogue": 0,
+    }
+    # A value frozen earlier is never replaced.
+    dependencies["rowAudioTreatment"]["defaultFadeMs"]["music"] = 250
+    freeze_row_audio_treatment(dependencies, DEFAULT_ROW_AUDIO_TREATMENT)
+    assert dependencies["rowAudioTreatment"]["defaultFadeMs"]["music"] == 250
+    assert DEFAULT_ROW_AUDIO_TREATMENT["defaultFadeMs"]["music"] == 1000

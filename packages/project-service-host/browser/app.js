@@ -960,6 +960,7 @@ const musicWarningLabels = {
   MUSIC_FILE_MISSING: "Music file missing",
   MUSIC_SPAN_INVALID: "Music cue can’t be placed",
   MUSIC_SETTINGS_UNSUPPORTED: "Music settings aren’t supported",
+  SPEECH_OVER_NARRATION: "Speech over narration",
   MORE_MUSIC_WARNINGS: "Additional warnings",
 };
 let musicWarningRequest = 0;
@@ -4735,6 +4736,10 @@ openForm.addEventListener("submit", (event) => {
   if (id) void openScript(id);
   else homeStatus.textContent = "Enter a saved script link or project ID.";
 });
+
+// The page shows these buttons before this module runs. Until both handlers exist, a click would
+// submit the form natively, which the page's form-action policy blocks: nothing would happen.
+for (const form of [newForm, openForm]) form.querySelector("button[type=submit]").disabled = false;
 
 function setSaveStatus(message = "Saved") {
   // A failure belongs to its outstanding mutation, not the last UI event.

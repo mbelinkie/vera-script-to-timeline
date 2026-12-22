@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import sys
 import tempfile
 import unicodedata
@@ -426,6 +425,10 @@ def prepare_project(
     # Builds frozen here retain readable citation text in their report. Builds
     # frozen earlier carry no marker and keep their original report rules.
     dependencies["compiler"].setdefault("reportCitationText", "report-citation-text/v1")
+    # The sound rules work the same way: inputs prepared earlier carry none, so
+    # building them again gives the same fades.
+    if raw_document.get("rowAudioSpans"):
+        freeze_row_audio_treatment(dependencies, DEFAULT_ROW_AUDIO_TREATMENT)
     frozen = dependencies["document"]
     for document_key, frozen_key in (
         ("id", "documentId"),
@@ -647,15 +650,9 @@ def prepare_project(
             (stage / filename).write_bytes(canonical_json(value))
         # Use the shipping compiler to preserve its refusal for all other
         # unbound input and check the final, reusable handoff before publishing.
-        checked_dependencies = stage / "compiler-dependencies.json"
-        if document.get("rowAudioSpans"):
-            # Check with the sound defaults a Build will freeze, but publish the
-            # inputs without them so an Update keeps its finished Build's own.
-            treated = copy.deepcopy(dependencies)
-            freeze_row_audio_treatment(treated, DEFAULT_ROW_AUDIO_TREATMENT)
-            checked_dependencies = Path(attempt) / "checked-dependencies.json"
-            checked_dependencies.write_bytes(canonical_json(treated))
-        built = invoke_bridge("compile", prepared_script, checked_dependencies)
+        built = invoke_bridge(
+            "compile", prepared_script, stage / "compiler-dependencies.json"
+        )
         manifest = built.result["manifest"]
         delivered = {}
         for source in manifest["sources"]:

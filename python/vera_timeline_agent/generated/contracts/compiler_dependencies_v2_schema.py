@@ -343,7 +343,7 @@ class SourceAudioStreamMappingV1(TypedDict):
     streamIndex: NonNegativeSafeInteger
     sampleRate: PositiveSafeInteger
     packagePtsOrigin: NonNegativeRationalTime
-    loggedTimeAtPackageOrigin: NonNegativeRationalTime
+    loggedTimeAtPackageOrigin: RationalTime
     audioHash: ContentHash
     probeHash: ContentHash
 

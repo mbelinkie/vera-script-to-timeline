@@ -1,3 +1,4 @@
+import { isAuthoringReadOnly } from "./authoring-role.js";
 import { verifyWords, wordElement } from "./narration-region.js";
 import { isFootage, visualOrdinals } from "./z20-card-order.js";
 import { bracketEndpoints, commentRanges, joinedBracketSlots } from "./z22-data.js";
@@ -13,7 +14,7 @@ import * as viewerClipClose from "./z22-clip-cap-close-viewer.generated.js";
 import * as headTemplate from "./z22-highlight-head.generated.js";
 import * as continuation from "./z22-highlight-continuation.generated.js";
 
-export const capTemplates = role => role === "viewer"
+export const capTemplates = role => isAuthoringReadOnly(role)
   ? [viewerOpen, viewerClose, viewerClipOpen, viewerClipClose]
   : [open, close, clipOpen, clipClose];
 
@@ -139,7 +140,7 @@ export function mountAnnotations(root, saved, size) {
           // start provenance. Viewer-only display fallback for primary clip
           // cutaways: retain the inert shell, true anchor and accessible label.
           // This is presentation policy, not an inferred timing estimate.
-          if (saved.headerContext?.role === "viewer" && edge === "start" &&
+          if (isAuthoringReadOnly(saved.headerContext?.role) && edge === "start" &&
               slot?.kind === "content" && slot.relation?.kind === "cutaway" &&
               slot.payload?.kind === "visual" && slot.payload.pictureKind === "clip") node.dataset.z22Glyph = "";
           if (edge === "start" && joined.has(bracket.slotId)) node.dataset.z22Join = "";

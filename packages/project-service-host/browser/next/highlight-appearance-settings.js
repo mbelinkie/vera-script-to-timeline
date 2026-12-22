@@ -1,3 +1,4 @@
+import { mountImageBackgroundCard } from "./image-background-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 // The browser runs unbundled JS. Keep these input constraints in sync with
 // @vera/contracts/highlight-appearance (covered by the controller tests).
@@ -143,23 +144,23 @@ export function createAppearanceSettings({ projectId, headers, role, request = f
 const appearanceViews = new WeakMap();
 
 /** Only mounted on a verified live receipt; measurement fixtures stay inert. */
-export function attachAppearanceGear(wrap, controller, countdown) {
+export function attachAppearanceGear(wrap, controller, countdown, background) {
   let view = appearanceViews.get(controller);
   if (!view) {
-    view = createAppearanceView(wrap.ownerDocument, controller, countdown);
+    view = createAppearanceView(wrap.ownerDocument, controller, countdown, background);
     appearanceViews.set(controller, view);
   }
   return view.attach(wrap);
 }
 
-function createAppearanceView(document, controller, countdown) {
+function createAppearanceView(document, controller, countdown, background) {
   let wrap, gear, unsubscribe, heldFocus;
   const create = (tag, text) => {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
     return node;
   };
-  let releaseCountdown;
+  let releaseCountdown, releaseBackground;
   let panel, inputs, save, reset, retry, retrySave, keep, useCurrent, currentText, status;
   const button = (text, action) => {
     const node = create("button", text); node.type = "button";
@@ -172,16 +173,19 @@ function createAppearanceView(document, controller, countdown) {
     panel.setAttribute("role", "dialog");
     panel.tabIndex = -1;
     panel.setAttribute("aria-labelledby", "highlight-appearance-title");
-    const title = create("h2", countdown ? "Project settings" : "Highlight appearance"); title.id = "highlight-appearance-title";
-    panel.append(title);
-    if (countdown) panel.append(create("h3", "Highlight appearance"));
-    panel.append(create("p", "Shared by YouTube highlights and article Spotlight."));
+    // The frame keeps its background and corners; everything in it scrolls together.
+    const body = create("div"); body.className = "highlight-appearance-body";
+    panel.append(body);
+    const title = create("h2", countdown || background ? "Project settings" : "Highlight appearance"); title.id = "highlight-appearance-title";
+    body.append(title);
+    if (countdown || background) body.append(create("h3", "Highlight appearance"));
+    body.append(create("p", "Shared by YouTube highlights and article Spotlight."));
     inputs = {};
     for (const [key, labelText] of [["dimPercent", "Dim (%)"], ["featherPageUnits", "Feather (page units)"]]) {
       const label = create("label", labelText);
       const input = create("input"); input.type = "number"; input.min = "0"; input.max = String(appearanceLimits[key]); input.step = "1";
       input.addEventListener("input", () => controller.edit(key, input.valueAsNumber));
-      label.append(input); panel.append(label); inputs[key] = input;
+      label.append(input); body.append(label); inputs[key] = input;
     }
     currentText = create("p");
     status = create("p"); status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite");
@@ -193,12 +197,13 @@ function createAppearanceView(document, controller, countdown) {
     keep = button("Keep my draft", () => controller.resolveConflict(true));
     useCurrent = button("Use current values", () => controller.resolveConflict(false));
     actions.append(save, reset, retry, retrySave, keep, useCurrent, button("Close", close));
-    panel.append(currentText, status, actions);
-    if (countdown) releaseCountdown = mountCountdownRow(panel, countdown);
+    body.append(currentText, status, actions);
+    if (countdown) releaseCountdown = mountCountdownRow(body, countdown);
+    if (background) releaseBackground = mountImageBackgroundCard(body, background);
   }
   function draw(s) {
     gear.setAttribute("aria-expanded", String(s.open));
-    if (!s.open) { releaseCountdown?.(); releaseCountdown = undefined; panel?.remove(); panel = null; heldFocus = undefined; return; }
+    if (!s.open) { releaseCountdown?.(); releaseCountdown = undefined; releaseBackground?.(); releaseBackground = undefined; panel?.remove(); panel = null; heldFocus = undefined; return; }
     if (!panel) build();
     if (panel.parentNode !== wrap) wrap.append(panel);
     const ready = s.phase === "ready";
@@ -225,7 +230,7 @@ function createAppearanceView(document, controller, countdown) {
   }
   function keydown(event) {
     if (event.key === "Escape" && controller.state().open) { event.preventDefault(); close(); }
-    if (event.key === "Enter" && panel?.contains(event.target) && event.target.matches("input") && !event.target.closest(".countdown-settings")) {
+    if (event.key === "Enter" && panel && Object.values(inputs).includes(event.target)) {
       event.preventDefault(); void controller.save();
     }
   }

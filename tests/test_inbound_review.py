@@ -5,9 +5,14 @@ from itertools import combinations, permutations
 from typing import Any
 
 import pytest
+from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.observe_timeline_cli import _item_change
 from vera_timeline_agent.review_target_cli import DEFAULT_ROOT
-from vera_timeline_agent.review_target_rules import _stable_order, inbound_review
+from vera_timeline_agent.review_target_rules import (
+    _stable_order,
+    inbound_review,
+    outbound_resolve_rows,
+)
 from vera_timeline_agent.row_timeline_map import observe_item_details
 
 
@@ -122,6 +127,39 @@ def test_two_clips_in_a_gap_have_distinct_row_ids() -> None:
     gap.insert(0, dict(gap[0], resolveItemId="copy", startFrame=1338))
     cards = inbound_review(data)["cards"]
     assert [c["rows"] for c in cards] == [["r4b"], ["r4c"]]
+
+
+def test_chained_clips_in_a_gap_are_one_new_row() -> None:
+    # B touches only C, which joins it to A.
+    data = case("C04")
+    gap = data["observation"]["rows"][-1]["items"]
+    start = gap[0]["startFrame"]
+    gap[0]["durationFrames"] = 40
+    for uid, offset in (("c", 30), ("b", 60)):
+        gap.append(dict(gap[0], resolveItemId=uid, startFrame=start + offset))
+    assert [c["rows"] for c in inbound_review(data)["cards"]] == [["r4b"]]
+
+
+@pytest.mark.parametrize("field", ["startFrame", "durationFrames"])
+def test_unreadable_added_clip_keeps_the_other_cards(field: str) -> None:
+    data = case("C04")
+    clean = inbound_review(data)
+    assert clean["cannotTell"] == []
+    gap = data["observation"]["rows"][-1]["items"]
+    gap.append(dict(gap[0], resolveItemId="unreadable", **{field: None}))
+    result = inbound_review(data)
+    assert result["cards"] == clean["cards"]
+    assert result["cannotTell"] == ["unreadable"]
+    # Reconciling now would leave the editor's clip out of the script.
+    answers = {c["rows"][0]: c["choices"][0] for c in result["cards"]}
+    assert inbound_review(case("C04"), {}, answers)["canReconcile"]
+    assert not inbound_review(data, {}, answers)["canReconcile"]
+    script = json.dumps(data["currentDocument"]).encode()
+    with pytest.raises(ValueError, match="timing Resolve could not read"):
+        reconcile_script(script, data, answers)
+    # An outbound update could still land on a clip nobody can place.
+    with pytest.raises(ValueError, match="readable timing"):
+        outbound_resolve_rows(data)
 
 
 def test_visual_inside_section_merges_at_first_row() -> None:
