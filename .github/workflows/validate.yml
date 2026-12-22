@@ -498,6 +498,19 @@ jobs:
           guard="$PWD/trusted/scripts/df-draft-guard.mjs"
           [ -f "$guard" ] || guard="$PWD/candidate/scripts/df-draft-guard.mjs"
           cd candidate && node "$guard"
+      # Tells the reviewer which values the design rules don't have (#1952). It
+      # never fails the job. Like the guard, the script comes from the base branch.
+      - name: List new colors, text sizes and corners
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          VERA_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          VERA_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          report="$PWD/trusted/scripts/design-values-report.mjs"
+          [ -f "$report" ] || report="$PWD/candidate/scripts/design-values-report.mjs"
+          cd candidate && node "$report"
 
   result:
     # The required check. Its name must stay "TypeScript and Python".
