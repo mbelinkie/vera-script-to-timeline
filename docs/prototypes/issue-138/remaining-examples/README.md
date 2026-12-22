@@ -110,6 +110,7 @@ The name comes only from what the script already saves:
 | Any other Graphic | Nothing to use | Stays "Graphic" |
 
 So most sample Graphics still say "Graphic". The two sample web addresses are made up, because r14 gives none.
+The earlier C05 and C07 pictures were taken before this and still show blank Web Capture cards.
 
 ## Missing data
 
@@ -128,4 +129,4 @@ The script does save how much of a music file plays, but the script page shows a
 
 - The scripts are hand-written valid samples, not output from the review backend.
 - r14 no longer has I04, I05, O04 or O06, so they aren't built. A row split in two, a new heading, and rows both added and
-  removed at once are refused.
+  removed at once are refused. So is a change to sound that isn't music, because the script page doesn't draw it.
