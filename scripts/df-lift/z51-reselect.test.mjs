@@ -361,7 +361,10 @@ test("cancelled or stale async preview cannot reopen review or confirm; read-onl
     assert.equal(f.viewEvents.size, 0);
   }
   const viewer = mountedReselect({ writable: false });
-  assert.equal(await viewer.owner.begin(viewer.row.id, viewer.parent.id, viewer.more), false);
+  const opening = viewer.owner.begin(viewer.row.id, viewer.parent.id, viewer.more);
+  assert.equal(viewer.panel(), null, "read-only cannot even transiently mount a selection panel");
+  assert.equal(viewer.holds, 0);
+  assert.equal(await opening, false);
   assert.equal(viewer.holds, 0);
   viewer.owner.dispose();
 });
