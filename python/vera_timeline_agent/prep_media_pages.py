@@ -41,7 +41,7 @@ _ENTRY_KEYS = {
     "revisionId",
     "rasterPath",
     "rasterDigest",
-    "authoredSource",
+    "authoredSourceDigest",
 }
 
 
@@ -327,7 +327,7 @@ def prepare_page_captures(
             row = {"payloadId": payload_id, "status": "reused", "reason": None}
         else:
             row = {key: entry[key] for key in ("payloadId", "status", "reason")}
-            if entry["authoredSource"] != payload["source"] or (
+            if entry["authoredSourceDigest"] != identity_hash(payload["source"]) or (
                 page is not None
                 and (
                     entry["status"] not in {"ready", "reused"}

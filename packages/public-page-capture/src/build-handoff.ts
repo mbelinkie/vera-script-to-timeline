@@ -11,7 +11,7 @@ export const PAGE_CAPTURE_HANDOFF_FILE = "page-captures.json";
 
 /**
  * Every pinned Page is reauthorized and reread at its exact saved revision; there
- * is no latest-revision fallback. Each entry repeats the visual's saved source, so
+ * is no latest-revision fallback. Each entry pins the visual's saved source, so
  * Prep Media refuses it after the script or that visual's selection changes.
  * Supplied pictures keep their own path and are not accepted here.
  */
@@ -35,7 +35,7 @@ export async function writePageCaptureHandoff(
     captures: captures.map(capture => ({
       payloadId: capture.payloadId, label: capture.label, status: capture.status, reason: capture.reason,
       captureId: capture.captureId, revisionId: capture.revisionId, rasterPath: capture.rasterPath,
-      rasterDigest: capture.artifactDigest, authoredSource: capture.authoredSource,
+      rasterDigest: capture.artifactDigest, authoredSourceDigest: capture.authoredSourceDigest,
     })),
   };
   const staging = join(inputDirectory, `.${PAGE_CAPTURE_HANDOFF_FILE}.${randomUUID()}`);

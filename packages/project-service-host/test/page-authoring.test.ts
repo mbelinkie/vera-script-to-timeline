@@ -105,7 +105,7 @@ it("routes strict Page commands through authenticated account host and verifies 
       const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
       await prepare(head, h.actors.editor!);
       expect(readHandoff().captures).toMatchObject([{ payloadId: occurrenceId, status: "ready",
-        rasterDigest: revision.capture.rasterDigest, authoredSource: { revision: revision.revision } }]);
+        rasterDigest: revision.capture.rasterDigest }]);
       await expect(prepare(before, h.actors.editor!)).rejects.toMatchObject({ status: 409 });
       await expect(prepare(head, h.actors.outsider!)).rejects.toMatchObject({ status: 403 });
       read.mockResolvedValueOnce({ revision, bytes: Buffer.from("forged") });

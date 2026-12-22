@@ -391,7 +391,8 @@ describe("#319 page capture handoff for Prep Media", () => {
       contentHash: document.liveContentHash,
       captures: [{ payloadId: block.payload.payloadId, label: capture!.label, status: "ready", reason: null,
         captureId: CAPTURE, revisionId: REVISION, rasterPath: capture!.rasterPath, rasterDigest: hash(raster),
-        authoredSource: { kind: "url", url: PAGE_URL } }],
+        // The same literal is checked against Prep Media's hash in tests/test_issue319_page_delivery.py.
+        authoredSourceDigest: "sha256:4c27542a2b2582289ad58d45823603d5ea10198c5a85b8cf90be58ee6c315b91" }],
     });
   });
 

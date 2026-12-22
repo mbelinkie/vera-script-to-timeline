@@ -30,7 +30,7 @@ from vera_timeline_agent.build_timeline_once import (
     package_compiled,
 )
 from vera_timeline_agent.media_preparation import MediaTools
-from vera_timeline_agent.narration.models import canonical_json_bytes
+from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.native_image_motion import DEFAULT_IMAGE_MOTION
 from vera_timeline_agent.prep_media_pages import page_occurrences, resolve_page_motion
 
@@ -112,7 +112,7 @@ class _Case:
             "revisionId": identity["revisionId"],
             "rasterPath": str(path),
             "rasterDigest": digest,
-            "authoredSource": copy.deepcopy(self.payload["source"]),
+            "authoredSourceDigest": identity_hash(self.payload["source"]),
         }
         return identity
 
@@ -340,6 +340,17 @@ def test_a_stale_or_different_capture_is_refused(case: _Case) -> None:
     assert not (case.project / "Media" / "Build Inputs").exists()
 
 
+def test_saved_source_digest_matches_the_capture_service() -> None:
+    # The same literal is written by packages/public-page-capture (prep-media.test.ts).
+    source = {
+        "kind": "url",
+        "url": "https://www.example.org/articles/vera?edition=1",
+    }
+    assert identity_hash(source) == (
+        "sha256:4c27542a2b2582289ad58d45823603d5ea10198c5a85b8cf90be58ee6c315b91"
+    )
+
+
 def test_missing_or_altered_capture_bytes_are_refused(case: _Case) -> None:
     case.capture(1)
     outside = case.root / "outside.png"
@@ -387,7 +398,7 @@ def test_a_page_address_builds_its_capture_or_a_labelled_slate(
     case.entry.update(
         label="https://example.org/story",
         status=status,
-        authoredSource=case.payload["source"],
+        authoredSourceDigest=identity_hash(case.payload["source"]),
     )
     if status != "ready":
         case.entry.update(

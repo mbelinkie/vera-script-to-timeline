@@ -48,8 +48,8 @@ export interface WebpageCaptureResult {
   readonly highlightRects?: readonly PictureRect[];
   readonly owner?: OccurrenceMediaResolutionV2["owner"];
   readonly selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
-  /** The saved source this capture was verified for, before any projection. */
-  readonly authoredSource?: VisualPayload["source"];
+  /** Digest of the saved source this was verified for; a refused address can hold a credential. */
+  readonly authoredSourceDigest?: string;
 }
 
 export interface WebpagePrepMediaOptions {
@@ -343,6 +343,7 @@ export async function preparePublicWebpageVisuals(
   const preparePayload = async (payload: VisualPayload, owner: OccurrenceMediaResolutionV2["owner"]): Promise<void> => {
     if (payload.pictureKind !== "capture") return;
     const source = payload.source;
+    const sourceDigest = digest(canonicalJson(source as unknown as JsonValue));
     if (source.kind === "research_page_revision" || (source.kind === "capture_revision" && source.identity)) {
       const problem = pagePlacementProblem(payload, options.projectId);
       if (problem) throw new Error(problem);
@@ -371,7 +372,7 @@ export async function preparePublicWebpageVisuals(
       captures.push({ payloadId: payload.payloadId, label: "Pinned Page", status: still.reused ? "reused" : "ready",
         reason: null, rasterPath: still.path, captureId: identity.captureId,
         revisionId: "revisionId" in identity ? identity.revisionId : null, artifactDigest: identity.rasterDigest,
-        selectedPage: identity, owner, authoredSource: source });
+        selectedPage: identity, owner, authoredSourceDigest: sourceDigest });
       return;
     }
     if (source.kind === "capture_revision" && options.suppliedPictures?.captureIds.has(source.captureId)) {
@@ -392,7 +393,7 @@ export async function preparePublicWebpageVisuals(
     // occurrence already requested this URL. #39 deduplicates capture jobs;
     // the verified disk cache deduplicates bytes.
     const result = await prepareUrl(payload as VisualPayload & { source: CaptureUrl }, options, store);
-    captures.push({ ...result, owner, authoredSource: source });
+    captures.push({ ...result, owner, authoredSourceDigest: sourceDigest });
     if ((result.status === "ready" || result.status === "reused") && result.captureId && result.revisionId) {
       payload.source = { kind: "capture_revision", captureId: result.captureId, revisionId: result.revisionId };
     } else {
