@@ -320,6 +320,8 @@ def _assert_sync(case: Case, build: Path) -> None:
             1 / rate <= on_screen < len(shown) / NTSC - 1 / rate
         ):
             continue
+        if lead_in + on_screen + 1 / rate > Fraction(len(cut_pcm), 48000):
+            continue  # The cut's own sound ended before this picture's click.
         # Research's cutter rounds pictures to whole frames, so inside the cut a
         # click can sit up to half a frame off its flash. Delivery must keep that.
         in_cut = _click(cut_pcm, lead_in + on_screen, 3 / rate / 4)
