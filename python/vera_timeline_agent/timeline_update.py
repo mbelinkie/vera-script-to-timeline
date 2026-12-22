@@ -17,6 +17,17 @@ import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
+from .timeline_rows import (
+    ROUTE_PLACE,
+    ROUTE_REMOVE,
+    RowChanges,
+    added_row_edits,
+    removed_row_edits,
+    resolve_first,
+    row_changes,
+    slides,
+)
+
 ROUTE_REPLACE = "replace_in_place"
 ROUTE_RETIME = "retime"
 ROUTE_TRANSITION = "transition"
@@ -31,6 +42,10 @@ _NO_MOVE = (
     "Resolve 21.1.1 cannot move or trim existing clips from a script. "
     "Doing this would mean deleting and recreating clips and losing the "
     "finishing on them. Make this change by hand on a copy, or upgrade Resolve."
+)
+NOTHING_TO_UPDATE = (
+    "The script change to this row does not alter any clip VERA placed, so "
+    "there is nothing to update in Resolve."
 )
 _EVENT_IDENTITY_FIELDS = frozenset(
     {
@@ -172,15 +187,27 @@ def _retime_row(
     saved_items: Mapping[str, Mapping[str, Any]],
     observed: Mapping[str, Mapping[str, Any]],
     takes: Mapping[str, int | None],
+    saved_map: Mapping[str, Any],
+    observation: Mapping[str, Any],
+    kind_of_change: str | None,
 ) -> tuple[str | None, list[dict[str, Any]], list[str]]:
     """Per-clip moves, resizes and replacements for one row on 21.2."""
     row_id = row["rowId"]
-    if row["scriptChange"] in {"added", "removed"} or row["reordered"]:
+    if row["scriptChange"] == "added":
+        refusal, placed = added_row_edits(row_id, current_view)
+        return refusal, placed, []
+    if row["scriptChange"] == "removed" or kind_of_change == "moved":
+        refusal = resolve_first(row, observation)
+        if refusal is not None:
+            return refusal, [], []
+    if row["scriptChange"] == "removed":
         return (
-            "Adding, removing or reordering rows is not done in place yet. "
-            "Make this change by hand, or build the timeline afresh.",
-            [],
-            [],
+            None,
+            removed_row_edits(row_id, saved_map),
+            [
+                "Its clips are removed from this timeline, with any grade or "
+                "effect on them. The archive copy keeps them."
+            ],
         )
     before, after = _sequence(baseline_view, row_id), _sequence(current_view, row_id)
     if {k: len(v) for k, v in before.items()} != {k: len(v) for k, v in after.items()}:
@@ -201,6 +228,14 @@ def _retime_row(
             saved = saved_items[old["id"]]
             uid = saved["resolveItemId"]
             seen = observed.get(uid)
+            if slides(old, new):
+                # Any clip can slide as it stands, hand work and all.
+                edit, problem = _slide(old, new, saved, seen)
+                if problem is not None:
+                    return problem, [], []
+                if edit is not None:
+                    edits.append(edit)
+                continue
             source, old_source = sources[new["sourceId"]], old_sources[old["sourceId"]]
             kind = new["v2Event"]["kind"]
             same_media = source["contentHash"] == old_source["contentHash"] and (
@@ -364,13 +399,49 @@ def _retime_row(
             "it is lost."
         )
     if not edits:
-        return (
-            "The script change to this row does not alter any clip VERA "
-            "placed, so there is nothing to update in Resolve.",
-            [],
-            [],
-        )
+        if row["scriptChange"] in {"unchanged", "reordered"}:
+            return None, [], []  # Its clips are all gone from Resolve already.
+        return NOTHING_TO_UPDATE, [], []
     return None, edits, warnings
+
+
+def _slide(
+    old: Mapping[str, Any],
+    new: Mapping[str, Any],
+    saved: Mapping[str, Any],
+    seen: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Move one clip as it stands in Resolve now, by as much as its row moves."""
+    if seen is None or {"startFrame", "durationFrames"} & set(
+        seen.get("cannotRead", ())
+    ):
+        return None, "The position of a clip in this row could not be read."
+    if "removed" in seen["status"]:
+        return None, None  # He deleted it; there is nothing to move.
+    changes = seen.get("changes") or {}
+
+    def live(field: str) -> int:
+        return int(changes.get(field, {}).get("after", saved[field]))
+
+    start, length = live("startFrame"), live("durationFrames")
+    return {
+        "route": ROUTE_RETIME,
+        "slide": True,
+        "eventId": new["id"],
+        "previousEventId": old["id"],
+        "resolveItemId": saved["resolveItemId"],
+        "trackKind": new["trackKind"],
+        "trackId": new["trackId"],
+        "startFrame": start
+        + new["recordRange"]["startFrame"]
+        - old["recordRange"]["startFrame"],
+        "durationFrames": length,
+        "previousStartFrame": start,
+        "previousDurationFrames": length,
+        "sourceId": new["sourceId"],
+        "swapPicture": False,
+        "replaceAudio": False,
+    }, None
 
 
 def _music_settings(event: Mapping[str, Any]) -> Any:
@@ -455,6 +526,7 @@ def plan_rows(
     observation: Mapping[str, Any],
     takes: Mapping[str, int | None],
     can_retime: bool = False,
+    changes: RowChanges | None = None,
 ) -> list[dict[str, Any]]:
     """One entry per row the script change affects, in script order.
 
@@ -464,8 +536,11 @@ def plan_rows(
     ``can_retime`` is true on a Resolve that moves and trims clips in place
     (measured on Studio 21.2.0 build 6): rows may then change length and
     later rows move. Whether a length change can be chosen on its own is
-    decided per selection by ``analyze_selection``.
+    decided per selection by ``analyze_selection``. ``changes`` names the rows
+    added, removed and moved, worked out from the two scripts when left out.
     """
+    if changes is None:
+        changes = row_changes(baseline_document, current_document)
     saved_items = {
         item["eventId"]: item for row in saved_map["rows"] for item in row["items"]
     }
@@ -515,6 +590,9 @@ def plan_rows(
                 saved_items=saved_items,
                 observed=observed,
                 takes=takes,
+                saved_map=saved_map,
+                observation=observation,
+                kind_of_change=changes.kind(row_id),
             )
         elif row["scriptChange"] == "added":
             refusal = f"This row is new in the script. {_NO_MOVE}"
@@ -615,10 +693,7 @@ def plan_rows(
                         }
                     )
             if refusal is None and not edits:
-                refusal = (
-                    "The script change to this row does not alter any clip "
-                    "VERA placed, so there is nothing to update in Resolve."
-                )
+                refusal = NOTHING_TO_UPDATE
             if refusal is None and any(
                 plan["disposition"] == "apply" for plan in new_transitions.values()
             ):
@@ -644,6 +719,13 @@ def plan_rows(
             # he added over or beside it. They travel with the rows they sit
             # over, and the precheck refuses if any two would then collide.
             conflict = False
+        if edits and all(
+            edit.get("slide") or edit["route"] in {ROUTE_PLACE, ROUTE_REMOVE}
+            for edit in edits
+        ):
+            # Whole clips slide, leave or arrive. Where each one ends up is
+            # checked against every live clip before anything is written.
+            conflict = False
         plans.append(
             {
                 "rowId": row_id,
@@ -657,14 +739,21 @@ def plan_rows(
                 "edits": edits,
                 "warnings": warnings,
                 "group": group,
-                "own": row["scriptChange"] != "unchanged" or transition_changed,
+                "own": row["scriptChange"] not in {"unchanged", "reordered"}
+                or changes.kind(row_id) is not None
+                or transition_changed,
                 "transitionChanged": transition_changed,
-                "structure": bool(
-                    row["scriptChange"] in {"added", "removed"} or row["reordered"]
-                ),
+                "structure": changes.kind(row_id),
                 "lengthDelta": new_length - old_length,
                 "summary": (
-                    f"{old_length} to {new_length} frames"
+                    f"new row, {new_length} frames"
+                    if row["scriptChange"] == "added"
+                    else f"removed, {old_length} frames"
+                    if row["scriptChange"] == "removed"
+                    else f"moved in the script, {abs(row['shiftFrames'])} frames "
+                    f"{'later' if row['shiftFrames'] > 0 else 'earlier'}"
+                    if changes.kind(row_id) == "moved"
+                    else f"{old_length} to {new_length} frames"
                     if old_length != new_length
                     else f"moves {abs(row['shiftFrames'])} frames "
                     f"{'later' if row['shiftFrames'] > 0 else 'earlier'}"
@@ -725,16 +814,19 @@ def analyze_selection(
     evaluate: Evaluate,
     *,
     together_reason: str | None,
+    units: Mapping[str, tuple[tuple[str, ...], str]] | None = None,
 ) -> None:
     """Say, for each changed row, how it can be chosen. Nothing is written.
 
     ``evaluate`` plans one set of chosen rows against the live timeline.
     A row is *independent* when choosing it alone works, with the rows that
-    only have to move along disclosed. It must travel *together* with every
-    other changed row when something placed by frame, such as a timeline
-    marker, follows the whole timeline's length (``together_reason``). A row
-    whose only change is a consequence of another row's length *follows* it.
-    A row is *refused* with the reason when choosing it alone cannot work.
+    only have to move along disclosed. ``units`` are rows that are one change,
+    such as a moved passage, and must be chosen *together*. So must every
+    changed row when something placed by frame follows the whole timeline's
+    length (``together_reason``). A row whose only change is a consequence of
+    another row's length *follows* it. A row is *refused* with the reason when
+    choosing it alone cannot work; ``layout`` marks a refusal that comes from
+    where other clips would end up, which choosing more rows may cure.
     """
     by_id = {plan["rowId"]: plan for plan in plans}
     for plan in plans:
@@ -747,22 +839,38 @@ def analyze_selection(
         }
     changing = [plan for plan in plans if plan["own"]]
     together = bool(together_reason) and any(
-        plan["lengthDelta"] for plan in changing if plan["refusal"] is None
+        plan["lengthDelta"] or plan["structure"]
+        for plan in changing
+        if plan["refusal"] is None
     )
+    unit_of: dict[str, tuple[tuple[str, ...], str]] = {
+        plan["rowId"]: ((plan["rowId"],), "") for plan in changing
+    }
+    for row, (members, reason) in (units or {}).items():
+        present = tuple(member for member in members if member in unit_of)
+        if row in unit_of and len(present) > 1:
+            unit_of[row] = present, reason
     # A refusal against the whole script's layout does not stop a row that
     # works in its own layout, so a refused row is tried alone too, unless the
-    # script adds, removes or reorders it or changes a transition on its cut
-    # (a transition sits on two rows and is never applied by one of them).
+    # script changes a transition on its cut (a transition sits on two rows
+    # and is never applied by one of them).
     alone = [
         plan
         for plan in changing
-        if not plan["structure"]
-        and not (together and plan["lengthDelta"])
-        and not (plan["refusal"] and plan["transitionChanged"])
+        if not (together and (plan["lengthDelta"] or plan["structure"]))
+        and not (
+            plan["refusal"] and plan["transitionChanged"] and not plan["structure"]
+        )
     ]
-    singles = {plan["rowId"]: evaluate(frozenset({plan["rowId"]})) for plan in alone}
+    singles: dict[str, Evaluation] = {}
+    for plan in alone:
+        if plan["rowId"] not in singles:
+            members = unit_of[plan["rowId"]][0]
+            result = evaluate(frozenset(members))
+            singles.update(dict.fromkeys(members, result))
     for row, result in singles.items():
         plan = by_id[row]
+        members, reason = unit_of[row]
         refused_before = plan["refusal"] is not None
         mine = next((p for p in result.plans if p["rowId"] == row), None)
         if mine is not None and mine["refusal"] is not None:
@@ -770,6 +878,24 @@ def analyze_selection(
             if not refused_before:
                 plan["refusal"], plan["edits"] = mine["refusal"], []
             plan["selection"] = {"kind": "refused"}
+            continue
+        own_refusals = [
+            p for p in result.plans if p["rowId"] in members and p["refusal"]
+        ]
+        if len(members) > 1 and (own_refusals or result.blockers):
+            plan["refusal"] = (
+                f"{own_refusals[0]['label']} goes with it ({reason}) and cannot "
+                f"be updated: {own_refusals[0]['refusal']}"
+                if own_refusals
+                else result.blockers[0]
+            )
+            plan["edits"] = []
+            plan["selection"] = {"kind": "refused", "layout": not own_refusals}
+            continue
+        if result.blockers and (plan["structure"] or (mine and mine["edits"])):
+            if not refused_before or plan["structure"]:
+                plan["refusal"], plan["edits"] = result.blockers[0], []
+            plan["selection"] = {"kind": "refused", "layout": True}
             continue
         if mine is None or not mine["edits"]:
             if not refused_before:
@@ -781,20 +907,22 @@ def analyze_selection(
                 ]
                 plan["selection"] = {"kind": "follows", "with": drivers}
             continue
-        if result.blockers:
-            if not refused_before:
-                plan["refusal"], plan["edits"] = result.blockers[0], []
-                plan["selection"] = {"kind": "refused"}
-            continue
         # Conflicts depend on where the row's neighbours end up, so they are
         # taken from the plan for this row chosen alone.
         for key in ("state", "conflict", "conflictReason", "hazards", "warnings"):
             plan[key] = mine[key]
         plan["refusal"], plan["edits"] = None, mine["edits"]
-        plan["selection"] = {
-            "kind": "independent",
-            "moves": [m for m in result.moved_along if m["rowId"] != row],
-        }
+        moves = [m for m in result.moved_along if m["rowId"] not in members]
+        plan["selection"] = (
+            {
+                "kind": "together",
+                "with": [member for member in members if member != row],
+                "reason": reason,
+                "moves": moves if row == members[0] else [],
+            }
+            if len(members) > 1
+            else {"kind": "independent", "moves": moves}
+        )
     if not together:
         return
     # Everything placed by frame follows the whole timeline, so the rows that
@@ -812,7 +940,9 @@ def analyze_selection(
     if not reasons:
         reasons = evaluate(frozenset(everyone)).blockers[:1]
     for plan in group:
-        if not plan["lengthDelta"] or plan["refusal"] is not None:
+        if plan["refusal"] is not None or not (
+            plan["lengthDelta"] or plan["structure"]
+        ):
             continue
         if reasons:
             plan["refusal"] = (
@@ -827,6 +957,45 @@ def analyze_selection(
                 "with": [row for row in everyone if row != plan["rowId"]],
                 "reason": together_reason,
             }
+
+
+def _name(plan: Mapping[str, Any]) -> str:
+    """What to type to choose a row: its number, or ``was3`` for a removed one."""
+    number = str(plan["label"]).split("“")[0].strip()
+    if number.startswith("Removed row"):
+        # Its old number, because the current script no longer counts it.
+        return "was" + number.rpartition(" ")[2].rstrip(")")
+    return number.removeprefix("Row ")
+
+
+def settle_safe(
+    plans: Sequence[Mapping[str, Any]], evaluate: Evaluate
+) -> tuple[list[str], dict[str, str]]:
+    """The safe rows that work together, and why each other one is left out.
+
+    Rows that are fine alone can still get in each other's way. Everything is
+    tried first; if that fails, changes are added in script order and one that
+    does not fit is left out, so it never blocks the rest.
+    """
+    wanted = choose_rows(plans, "safe")
+    if not wanted or not evaluate(frozenset(wanted)).blockers:
+        return wanted, {}
+    by_id = {plan["rowId"]: plan for plan in plans}
+    kept: list[str] = []
+    left_out: dict[str, str] = {}
+    for row in wanted:
+        if row in kept or row in left_out:
+            continue
+        selection = by_id[row].get("selection", {})
+        unit = [row]
+        if selection.get("kind") == "together":
+            unit += selection["with"]
+        blockers = evaluate(frozenset([*kept, *unit])).blockers
+        if blockers:
+            left_out.update(dict.fromkeys(unit, blockers[0]))
+        else:
+            kept += unit
+    return [row for row in wanted if row in kept], left_out
 
 
 def choose_rows(
@@ -864,13 +1033,16 @@ def choose_rows(
     by_name: dict[str, Mapping[str, Any]] = {}
     for plan in plans:
         by_name[plan["rowId"]] = plan
-        by_name[plan["label"].split("“")[0].strip().removeprefix("Row ")] = plan
+        by_name[_name(plan)] = plan
     chosen: list[str] = []
     for name in choice:
         found = by_name.get(name.strip().removeprefix("Row ").strip())
         if found is None:
             raise UpdatePlanError(f"row {name!r} is not in the update plan")
-        if found["refusal"] is not None:
+        # Rows whose lengths cancel out can work together when neither works
+        # alone. The whole choice is checked before anything is written.
+        several = len(choice) > 1 and found.get("selection", {}).get("layout")
+        if found["refusal"] is not None and not several:
             raise UpdatePlanError(
                 f"{found['label']} cannot be updated: {found['refusal']}"
             )
@@ -907,7 +1079,7 @@ def choose_rows(
 def is_structural(evaluation: Evaluation | None) -> bool:
     """True when a selection moves or resizes clips, not only swaps pictures."""
     return evaluation is not None and any(
-        edit["route"] in {ROUTE_RETIME, ROUTE_TRANSITION}
+        edit["route"] in {ROUTE_RETIME, ROUTE_TRANSITION, ROUTE_PLACE, ROUTE_REMOVE}
         for plan in evaluation.plans
         for edit in plan["edits"]
     )
@@ -1105,6 +1277,26 @@ def record_outcome(
     }
 
 
+def _moves(moves: Sequence[Mapping[str, str]]) -> list[str]:
+    """Rows that slide, with a long stretch that moves alike on one line."""
+    groups: list[list[Mapping[str, str]]] = []
+    for item in moves:
+        if groups and groups[-1][0]["summary"] == item["summary"]:
+            groups[-1].append(item)
+        else:
+            groups.append([item])
+    lines = []
+    for group in groups:
+        if len(group) < 4:
+            lines += [f"{item['label']} ({item['summary']})" for item in group]
+        else:
+            first, last = (group[i]["label"].split("“")[0].strip() for i in (0, -1))
+            lines.append(
+                f"{first} to {last}, {len(group)} rows ({group[0]['summary']})"
+            )
+    return lines
+
+
 def render_plan(plans: Sequence[Mapping[str, Any]], gaps: Sequence[str]) -> str:
     """The plain-language plan shown before anything is changed."""
     if not plans and not gaps:
@@ -1135,6 +1327,8 @@ def render_plan(plans: Sequence[Mapping[str, Any]], gaps: Sequence[str]) -> str:
         )
         for plan in safe:
             detail = f": {plan['summary']}" if lengthy else ""
+            if plan.get("structure") == "removed":
+                detail += f" (to name it, use {_name(plan)})"
             lines.append(f"  {plan['label']}{detail}")
             selection = plan.get("selection", {})
             if selection.get("kind") == "together":
@@ -1146,8 +1340,7 @@ def render_plan(plans: Sequence[Mapping[str, Any]], gaps: Sequence[str]) -> str:
                     f"    Must be chosen together with {names}: {selection['reason']}."
                 )
             lines.extend(
-                f"    Also moves: {item['label']} ({item['summary']})"
-                for item in selection.get("moves", ())
+                f"    Also moves: {line}" for line in _moves(selection.get("moves", ()))
             )
             lines.extend(f"    Note: {warning}" for warning in plan["warnings"])
     if conflict:
@@ -1158,6 +1351,12 @@ def render_plan(plans: Sequence[Mapping[str, Any]], gaps: Sequence[str]) -> str:
     if refused:
         lines.append("Refused (VERA will not change these):")
         lines.extend(f"  {plan['label']}: {plan['refusal']}" for plan in refused)
+    waiting = [plan for plan in plans if plan.get("leftOut")]
+    if waiting:
+        lines.append(
+            "All safe rows leaves these out, because they do not fit with the others:"
+        )
+        lines.extend(f"  {plan['label']}: {plan['leftOut']}" for plan in waiting)
     lines.extend(f"Not updated: {gap}" for gap in gaps)
     return "\n".join(lines)
 
@@ -1219,6 +1418,8 @@ def build_report(
                 if outcome == "unattempted"
                 else "In conflict and not named."
                 if plan["conflict"]
+                else f"Left out: {plan['leftOut']}."
+                if plan.get("leftOut")
                 else "Not chosen for this update."
                 + (
                     " It moved to make room for the rows that were."

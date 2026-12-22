@@ -1336,24 +1336,22 @@ def test_hand_made_transition_between_rows_that_move_together_goes_along(
     assert (dissolve.start, dissolve.duration) == (22, 4)
 
 
-def test_reorder_and_hand_moved_later_clip_block_the_whole_length_change(
+def test_a_reordered_row_and_a_hand_changed_later_clip_no_longer_block_the_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case = Case(
         tmp_path, monkeypatch, {}, version=V212, order=("row-2", "row-1", "row-3")
     )
     report = case.run("safe")
-    assert report["status"] == "unchanged"
-    assert any("reordering rows" in row["reason"] for row in report["rowsRefused"])
+    assert report["status"] == "updated" and not report["rowsRefused"]
+    assert [case.clip(row).start for row in ROWS] == [10, 0, 20]
 
     moved = Case(tmp_path / "moved", monkeypatch, LONGER, version=V212)
-    moved.clip("row-3").source_start = 3
+    moved.clip("row-3").source_start = 3  # Slides as it stands.
     report = moved.run("safe")
-    assert report["status"] == "unchanged"
-    reasons = {row["rowId"]: row["reason"] for row in report["rowsRefused"]}
-    assert "by hand in Resolve" in reasons["row-3"]
-    assert "Row 3" in reasons["row-2"] and "would have to move" in reasons["row-2"]
-    assert len(moved.project.timelines) == 1
+    assert report["status"] == "updated"
+    assert _places(moved) == [(0, 10), (10, 14), (24, 10)]
+    assert moved.clip("row-3").source_start == 3
 
 
 def test_same_length_swap_still_works_alone_on_the_newer_resolve(
@@ -1672,18 +1670,17 @@ def test_a_row_that_follows_another_cannot_be_chosen_on_its_own(
     assert len(case.project.timelines) == 1
 
 
-def test_a_row_that_must_move_but_was_trimmed_by_hand_refuses_the_choice_in_the_plan(
+def test_a_later_row_trimmed_by_hand_slides_and_stays_his(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case = Case(tmp_path, monkeypatch, {"row-1": ("clip-row-1", 14)}, version=V212)
-    case.clip("row-3").source_start = 3  # Hand-trimmed: it cannot be moved.
+    case.clip("row-3").source_start = 3
     report = case.run("safe")
-    assert report["status"] == "unchanged" and len(case.project.timelines) == 1
-    reason = next(r["reason"] for r in report["rowsRefused"] if r["rowId"] == "row-1")
-    assert "Row 3" in reason and "would have to move" in reason
-    assert "by hand in Resolve" in reason
-    assert "Refused" in case.said[0]  # He reads it in the plan, before agreeing.
-    assert _places(case) == [(0, 10), (10, 10), (20, 10)]
+    assert report["status"] == "updated" and not report["rowsRefused"]
+    assert _places(case) == [(0, 14), (14, 10), (24, 10)]
+    after = timeline_baseline.load_baseline(case.output)
+    seen = observe_current(case.resolve, after.saved, after.view)
+    assert seen["differenceCount"] == 1  # Still reported as a change he made.
 
 
 def test_a_refused_row_does_not_stop_a_change_that_does_not_depend_on_it(
@@ -1701,33 +1698,39 @@ def test_a_refused_row_does_not_stop_a_change_that_does_not_depend_on_it(
     assert _places(case) == [(0, 10), (10, 10), (20, 14)]
 
 
-def test_markers_tie_the_length_changes_together_and_say_why(
+def test_a_script_marker_follows_its_row_and_ties_nothing_together(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case = Case(tmp_path, monkeypatch, TWO, version=V212, bed="theme", short_bed=True)
-    baseline_marker = _attach_music_warning_marker(
-        case.package.manifest, case.package.view, 26, "Music ends at frame 26"
-    )
-    _attach_music_warning_marker(case.manifest, case.view, 30, "Music ends at frame 30")
-    case.timeline.markers[26] = {
-        "color": "Yellow",
-        "name": baseline_marker["name"],
-        "note": baseline_marker["note"],
-        "duration": 1,
-        "customData": _marker_stamp(baseline_marker),
+    _markers(case)
+    assert case.run(["1"])["status"] == "updated"
+    assert _places(case) == [(0, 14), (14, 10), (24, 10)]
+    # Row 3 kept its earlier clips and slid 4 frames, so its warning did too.
+    assert {f: m["note"] for f, m in case.timeline.markers.items()} == {
+        30: "Music ends at frame 30"
     }
+
+
+def test_a_marker_that_belongs_to_nothing_ties_the_length_changes_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def loose(case: Case) -> Case:
+        for manifest, view in (
+            (case.package.manifest, case.package.view),
+            (case.manifest, case.view),
+        ):
+            _attach_music_warning_marker(manifest, view, 26, "Loose")
+            manifest["events"][-1]["provenance"]["blockId"] = None
+        return case
+
+    case = loose(Case(tmp_path, monkeypatch, TWO, version=V212))
     with pytest.raises(NeedsAction, match="must be updated together"):
         case.run(["1"])
     assert len(case.project.timelines) == 1
     assert "Must be chosen together with" in case.said[0]
     assert "follow the whole timeline" in case.said[0]
-    case = Case(
-        tmp_path / "all", monkeypatch, TWO, version=V212, bed="theme", short_bed=True
-    )
-    for manifest, view in ((case.package.manifest, case.package.view),):
-        _attach_music_warning_marker(manifest, view, 26, "Music ends at frame 26")
-    _attach_music_warning_marker(case.manifest, case.view, 30, "Music ends at frame 30")
     # "All safe rows" chooses them together, and they are applied together.
+    case = loose(Case(tmp_path / "all", monkeypatch, TWO, version=V212))
     assert case.run("safe")["status"] == "updated"
     assert _places(case) == [(0, 14), (14, 10), (24, 6)]
 
@@ -1821,14 +1824,13 @@ def test_a_picture_swap_with_a_hand_trimmed_narration_is_chosen_without_moving_i
         version=V212,
         voices=voices,
     )
-    case.clip("row-2", "voice").source_start = 3  # Trimmed by hand: it cannot move.
+    case.clip("row-2", "voice").source_start = 3  # Trimmed by hand.
     report = case.run(["2"])  # Hand work on the row itself: he names it.
     assert report["status"] == "updated"
     assert [row["rowId"] for row in report["rowsUpdated"]] == ["row-2"]
     assert case.clip("row-2").media.name == "new-picture"  # type: ignore[union-attr]
     assert (case.clip("row-2").start, case.clip("row-2", "voice").start) == (10, 10)
-    reason = next(r["reason"] for r in report["rowsRefused"] if r["rowId"] == "row-1")
-    assert "Row 2" in reason and "would have to move" in reason
+    assert not report["rowsRefused"]  # Row 1 could still slide it.
     assert "In conflict" in case.said[0]  # Offered, and not by "all safe rows".
 
 
@@ -1846,16 +1848,16 @@ def _markers(case: Case) -> None:
     }
 
 
-def test_a_marker_group_that_would_be_refused_is_shown_refused_in_the_plan(
+def test_a_marker_does_not_spread_one_rows_refusal_to_another(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case = Case(tmp_path, monkeypatch, TWO, version=V212, bed="theme", short_bed=True)
     _markers(case)
     _hand_clip(case, "over-the-cut", 8, 4)  # Rows 1|2 would move by different amounts.
     report = case.run("safe")
-    assert report["status"] == "unchanged" and len(case.project.timelines) == 1
-    assert {r["rowId"] for r in report["rowsRefused"]} == {"row-1", "row-3"}
-    assert all("different amounts" in r["reason"] for r in report["rowsRefused"])
+    assert [r["rowId"] for r in report["rowsUpdated"]] == ["row-3"]
+    assert [r["rowId"] for r in report["rowsRefused"]] == ["row-1"]
+    assert "different amounts" in report["rowsRefused"][0]["reason"]
     assert "Must be chosen together" not in case.said[0]
     assert "Refused" in case.said[0]  # Before he chooses anything.
 

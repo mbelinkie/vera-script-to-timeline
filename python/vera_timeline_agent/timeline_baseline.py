@@ -17,6 +17,7 @@ from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import _document_rows
 from .timeline_mixed import MixedLayoutError, project_mixed
+from .timeline_rows import mixed_document
 from .workflow_v2 import _read_regular, _regular_absolute, _strict_object
 
 RECORD_NAME = "timeline-update.json"
@@ -121,6 +122,20 @@ def read_record(root: Path) -> dict[str, Any] | None:
     return record
 
 
+def _script_document(package: Any) -> dict[str, Any]:
+    return _strict_object(
+        _read_regular(
+            package.root
+            / "Builds"
+            / package.manifest["buildId"]
+            / "script-document.json",
+            "attested original script",
+            max_bytes=_MAX_JSON,
+        ),
+        "attested original script",
+    )
+
+
 def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
     """Verify and load a build or update folder as a comparison baseline."""
     if _depth > _MAX_CHAIN:
@@ -146,17 +161,7 @@ def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
             raise ValueError("baseline timeline name differs from the verified build")
         if record is not None and saved.get("timelineId") != record.get("timelineId"):
             raise ValueError("update baseline is for a different Resolve timeline")
-        document = _strict_object(
-            _read_regular(
-                package.root
-                / "Builds"
-                / package.manifest["buildId"]
-                / "script-document.json",
-                "attested original script",
-                max_bytes=_MAX_JSON,
-            ),
-            "attested original script",
-        )
+        document = _script_document(package)
         return Baseline(
             root, package.manifest, package.view, saved, document, record is not None
         )
@@ -166,8 +171,11 @@ def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
         raise ValueError(
             f"the earlier baseline this update builds on is unusable ({error})"
         ) from error
+    document = earlier.document
     if record.get("mode") == MIXED_MODE:
         try:
+            current = _script_document(package)
+            document = mixed_document(earlier.document, current, record["updatedRows"])
             manifest, view = project_mixed(
                 earlier.manifest,
                 earlier.view,
@@ -175,6 +183,8 @@ def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
                 package.view,
                 record["updatedRows"],
                 _document_rows(earlier.document),
+                current_order=_document_rows(current),
+                blocks=[block["id"] for block in document["activeDraft"]["blocks"]],
             )
         except (MixedLayoutError, KeyError) as error:
             raise ValueError(
@@ -194,4 +204,4 @@ def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
         for key in ("timelineId", "timelineName", "resolveProjectId", "projectName")
     ):
         raise ValueError("update baseline is for a different Resolve timeline")
-    return Baseline(root, manifest, view, saved, earlier.document, True)
+    return Baseline(root, manifest, view, saved, document, True)

@@ -1,0 +1,745 @@
+"""#593: add, remove, move and slide rows of a finished timeline, on a fake Resolve.
+
+The scenario tests run the approved review examples (TL#1403) through the whole
+update command. The fake encodes what VERA assumes about Resolve; nothing here
+is a native result.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from test_update_timeline_cli import (
+    DOCUMENT,
+    ROWS,
+    V212,
+    Case,
+    Item,
+    Media,
+    Project,
+    Resolve,
+    Timeline,
+    _hand_clip,
+    _places,
+)
+from vera_timeline_agent import timeline_baseline
+from vera_timeline_agent import update_timeline_cli as cli
+from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
+from vera_timeline_agent.build_timeline_once import exclusive_resolve_build
+from vera_timeline_agent.observe_timeline_cli import observe_current
+from vera_timeline_agent.row_timeline_map import (
+    make_row_timeline_map,
+    observe_item_details,
+)
+from vera_timeline_agent.timeline_rows import mixed_document, row_changes
+from vera_timeline_agent.workflow_v2 import _MARKER_COLORS, _marker_stamp, _stamp
+
+SCENARIOS = Path(__file__).parent / "data" / "review_scenarios"
+
+
+class RowMedia(Media):
+    """An imported Media Pool item: its own entry, and usable as a still."""
+
+    def GetUniqueId(self) -> str:
+        return f"pool-import-{self.name}"
+
+    def GetClipProperty(self, key: str) -> Any:
+        return "24" if key == "FPS" else None
+
+    def SetMarkInOut(self, _first: int, _last: int, kind: str) -> bool:
+        return kind == "video"
+
+    def ClearMarkInOut(self, kind: str) -> bool:
+        return kind == "video"
+
+
+class RowItem(Item):
+    def SetProperties(self, values: dict[str, Any]) -> bool:
+        self.properties.update(values)
+        return True
+
+    def SelectTakeByIndex(self, index: int) -> bool:
+        super().SelectTakeByIndex(index)
+        self.media = copy.copy(self.takes[index - 1]["mediaPoolItem"])
+        return True
+
+
+class RowTimeline(Timeline):
+    """Records the calls that change it; the end follows the last clip."""
+
+    def __init__(self, *args: Any) -> None:
+        super().__init__(*args)
+        self.calls: list[tuple[str, int]] = []
+
+    def MoveItems(
+        self, items: list[Item], position: dict[str, float], linked: bool = True
+    ) -> bool:
+        self.calls.append(("move", len(items)))
+        return super().MoveItems(items, position, linked)
+
+    def DeleteClips(self, items: list[Item], ripple: bool) -> bool:
+        self.calls.append(("delete", len(items)))
+        done = super().DeleteClips(items, ripple)
+        self.length = max(
+            (i.GetEnd() for members in self.tracks.values() for i in members),
+            default=0,
+        )
+        return done
+
+
+class RowProject(Project):
+    place_ok = True
+
+    def AppendToTimeline(self, infos: list[dict[str, Any]]) -> list[Item]:
+        assert self.current is not None
+        if not self.place_ok:
+            return []
+        info = infos[0]
+        kind = {1: "video", 2: "audio"}[info["mediaType"]]
+        start, length = info["recordFrame"], info["endFrame"] - info["startFrame"]
+        track = self.current.tracks[kind, info["trackIndex"]]
+        assert not any(i.start < start + length and start < i.GetEnd() for i in track)
+        name = info["mediaPoolItem"].name
+        item = RowItem(f"new-{kind}-{name}-{start}", start, length, Media(name))
+        item.source_start = info["startFrame"]
+        item.timeline = self.current
+        track.append(item)
+        return [item]
+
+    def ImportMedia(self, paths: list[str]) -> list[Media]:
+        self.imported.extend(paths)
+        self.handles = [
+            *getattr(self, "handles", []),
+            *(RowMedia(Path(path).stem) for path in paths),
+        ]
+        return self.handles[-len(paths) :]
+
+
+class RowResolve(Resolve):
+    SCALE_FIT = 2
+    COMPOSITE_NORMAL = 0
+
+
+def _as_built(view: dict[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:
+    """Give a scenario's view the fields a real delivery view has."""
+    view = copy.deepcopy(view)
+    view["timeline"]["frameRate"] = {"numerator": 24, "denominator": 1}
+    for source in view["sources"]:
+        source["kind"] = "still" if source["kind"] == "image" else source["kind"]
+    events = {event["eventId"]: event for event in manifest["events"]}
+    view["markers"] = [
+        {
+            "id": marker["id"],
+            "frame": marker["frame"],
+            "color": "BLUE",
+            "name": "Section",
+            "note": marker["text"],
+            "provenance": events[marker["id"]],
+        }
+        for marker in view["markers"]
+    ]
+    return view
+
+
+class Finished(Case):
+    """A finished timeline built from two compiled scripts, not from ``_build``."""
+
+    def __init__(  # pylint: disable=super-init-not-called
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        baseline: tuple[Any, Any, Any],
+        current: tuple[Any, Any, Any],
+    ) -> None:
+        document, manifest, view = baseline
+        self.document, self.manifest, self.view = current
+        self.old_view = view
+        self.project = RowProject()
+        length = view["timeline"]["durationFrames"]
+        self.timeline = RowTimeline(self.project, "T", "t-uid", length)
+        self.project.timelines.append(self.timeline)
+        self.project.current = self.timeline
+        slots = {t["id"]: (t["kind"], t["index"]) for t in view["tracks"]}
+        for slot in slots.values():
+            self.timeline.tracks.setdefault(slot, [])
+        paths = {source["id"]: source["path"] for source in view["sources"]}
+        observed = []
+        for event in view["events"]:
+            record = event["recordRange"]
+            item = RowItem(
+                f"native-{event['id']}",
+                record["startFrame"],
+                record["durationFrames"],
+                Media(Path(paths[event["sourceId"]]).stem),
+                _stamp(event),
+            )
+            item.source_start = (event.get("sourceRange") or {}).get("startFrame", 0)
+            item.handle = 10_000
+            item.timeline = self.timeline
+            slot = slots[event["trackId"]]
+            self.timeline.tracks[slot].append(item)
+            observed.append(
+                {
+                    "eventId": event["id"],
+                    "resolveItemId": item.uid,
+                    "trackId": event["trackId"],
+                    "trackKind": slot[0],
+                    "trackIndex": slot[1],
+                    "startFrame": item.start,
+                    "durationFrames": item.duration,
+                    **observe_item_details(item),
+                }
+            )
+        for marker in view["markers"]:
+            self.timeline.AddMarker(
+                marker["frame"],
+                _MARKER_COLORS[marker["color"]],
+                marker["name"],
+                marker["note"],
+                1,
+                _marker_stamp(marker),
+            )
+        self.resolve = RowResolve(self.project)
+        self.resolve.version = [*V212, ""]
+        self.baseline = tmp_path / "baseline"
+        build = manifest["buildId"]
+        (self.baseline / "Builds" / build).mkdir(parents=True)
+        (self.baseline / "Builds" / build / "script-document.json").write_text(
+            json.dumps(document)
+        )
+        saved = make_row_timeline_map(
+            manifest,
+            view,
+            observed,
+            project_name="P",
+            resolve_project_id="p-uid",
+            timeline_name="T",
+            timeline_id="t-uid",
+            version=2,
+        )
+        (self.baseline / "row-timeline-map.json").write_text(json.dumps(saved))
+        self.output = tmp_path / "update"
+        self.script = tmp_path / "script.json"
+        self.script.write_text(json.dumps(self.document))
+        self.package = SimpleNamespace(
+            root=self.baseline,
+            manifest=manifest,
+            view=view,
+            attestation={"timelineName": "T", "buildId": build},
+        )
+        self.packages = {self.baseline: self.package}
+        monkeypatch.setattr(
+            timeline_baseline,
+            "_load_readback_package",
+            lambda root: self.packages[root],
+        )
+        monkeypatch.setattr(
+            cli,
+            "exclusive_resolve_build",
+            lambda: exclusive_resolve_build(tmp_path / "resolve.lock"),
+        )
+
+    def prepare(self, options: cli.UpdateOptions, _timings: Any) -> Any:
+        root, build = options.output / "package", self.manifest["buildId"]
+        script = root / "Builds" / build / "script-document.json"
+        for path in [script, *(root / s["path"] for s in self.view["sources"])]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"picture")
+        script.write_text(json.dumps(self.document))
+        current = SimpleNamespace(
+            root=root,
+            manifest=self.manifest,
+            view=self.view,
+            attestation={"timelineName": "new name", "buildId": build},
+        )
+        self.packages[options.output] = current
+        return current
+
+    def item(self, event: str) -> Item:
+        return next(
+            item
+            for members in self.timeline.tracks.values()
+            for item in members
+            if item.uid == f"native-{event}"
+        )
+
+    def again(self, output: Path) -> None:
+        """Run the next update from the folder the last one left."""
+        self.baseline, self.output = self.output, output
+        self.manifest = {**self.manifest, "buildId": f"{self.manifest['buildId']}-b"}
+
+
+def _scenario(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Finished:
+    base = json.loads((SCENARIOS / name / "outbound.json").read_text())
+    views = json.loads((SCENARIOS / name / "outbound.delivery.json").read_text())
+    old, new = base["baselineManifest"], base["currentManifest"]
+    return Finished(
+        tmp_path,
+        monkeypatch,
+        (base["baselineDocument"], old, _as_built(views["baselineView"], old)),
+        (base["currentDocument"], new, _as_built(views["currentView"], new)),
+    )
+
+
+def _holds(timeline: Timeline, view: dict[str, Any]) -> None:
+    """The timeline holds exactly the clips and markers this view describes."""
+    slots = {track["id"]: (track["kind"], track["index"]) for track in view["tracks"]}
+    names = {source["id"]: Path(source["path"]).stem for source in view["sources"]}
+    wanted = sorted(
+        (
+            *slots[event["trackId"]],
+            event["recordRange"]["startFrame"],
+            event["recordRange"]["durationFrames"],
+            names[event["sourceId"]],
+        )
+        for event in view["events"]
+    )
+    held = sorted(
+        (*slot, item.start, item.duration, item.media.name)
+        for slot, members in timeline.tracks.items()
+        for item in members
+        if item.media is not None
+    )
+    assert held == wanted
+    assert {frame: marker["note"] for frame, marker in timeline.markers.items()} == {
+        marker["frame"]: marker["note"] for marker in view["markers"]
+    }
+
+
+@pytest.mark.parametrize("name", ["C04", "C05", "C06", "C07", "O05"])
+def test_an_approved_row_change_is_carried_out_in_place(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row added (C04, O05), rows removed (C05), a passage moved (C06, C07)."""
+    case = _scenario(name, tmp_path, monkeypatch)
+    before = {i.uid for members in case.timeline.tracks.values() for i in members}
+    report = case.run("safe")
+    assert report["status"] == "updated" and not report["rowsRefused"], case.said
+    assert report["baselineComplete"], report
+    _holds(case.timeline, case.view)
+    _holds(case.project.timelines[1], case.old_view)  # The archive came first.
+    after = {i.uid for members in case.timeline.tracks.values() for i in members}
+    kept = {f"native-{e['id']}" for e in case.view["events"]} & before
+    assert kept <= after  # Every clip that stays is the same Resolve clip.
+    saved = timeline_baseline.load_baseline(case.output)
+    assert (
+        observe_current(case.resolve, saved.saved, saved.view)["differenceCount"] == 0
+    )
+    # Running the same script again finds nothing left to do.
+    case.again(tmp_path / "second")
+    assert case.run("safe")["status"] == "unchanged"
+    assert case.said[0] == "The script change does not affect any row of this timeline."
+
+
+def test_a_later_row_with_hand_work_slides_and_never_blocks_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _scenario("C05", tmp_path, monkeypatch)
+    row = [
+        e["id"]
+        for e in case.old_view["events"]
+        if e["v2Event"]["provenance"]["blockId"] == "r16"
+    ]
+    trimmed, voice = (case.item(event) for event in row)
+    trimmed.duration -= 40
+    trimmed.color, trimmed.nodes = "Orange", 4
+    gone = next(
+        e["id"]
+        for e in case.old_view["events"]
+        if e["v2Event"]["provenance"]["blockId"] == "r18"
+    )
+    for members in case.timeline.tracks.values():
+        members[:] = [item for item in members if item.uid != f"native-{gone}"]
+    was = trimmed.start, voice.start
+    overlay = _hand_clip(case, "b-roll", trimmed.start + 10, 20, track=4)
+    report = case.run("safe")
+    assert report["status"] == "updated", case.said
+    assert (was[0] - trimmed.start, was[1] - voice.start) == (900, 900)
+    assert overlay.start == trimmed.start + 10
+    assert (trimmed.duration, trimmed.color, trimmed.nodes) == (260, "Orange", 4)
+    # The next baseline still knows which work is his.
+    saved = timeline_baseline.load_baseline(case.output)
+    seen = observe_current(case.resolve, saved.saved, saved.view)
+    changed = {
+        item.get("eventId", item["resolveItemId"]): item["status"]
+        for found in seen["rows"]
+        for item in found["items"]
+        if item["status"] != ["unchanged"]
+    }
+    assert changed.keys() == {row[0], gone, "b-roll"}
+    assert changed[gone] == ["removed"] and changed["b-roll"] == ["added"]
+
+
+def test_one_row_change_is_applied_while_another_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CR-O removes r11-r13 and also adds a clip inside r5, which is refused."""
+    case = _scenario("CR-O", tmp_path, monkeypatch)
+    report = case.run("safe")
+    assert report["status"] == "updated", case.said
+    assert {"r11", "r12", "r13"} <= {row["rowId"] for row in report["rowsUpdated"]}
+    refused = {row["rowId"]: row["reason"] for row in report["rowsRefused"]}
+    assert "adds or removes clips inside this row" in refused["r5"]
+    assert "Refused" in case.said[0] and "Row 5" in case.said[0]
+    assert not report["baselineComplete"]
+    # The next update still sees r5 waiting, and none of the removed rows.
+    case.again(tmp_path / "second")
+    report = case.run("safe")
+    assert "r5" in {row["rowId"] for row in report["rowsRefused"]}
+    assert "Removed row" not in case.said[0]
+
+
+# Smaller cases, on three ten-frame rows.
+
+
+def _script(
+    build: str,
+    rows: list[tuple[str, str, int]],
+    *,
+    sections: dict[str, str] | None = None,
+) -> tuple[Any, Any, Any]:
+    """Rows of (id, picture, frames). ``sections`` puts a heading before a row."""
+    sections = sections or {}
+    events, view_events, markers, blocks, sources, start = [], [], [], [], {}, 0
+    for row, picture, length in rows:
+        if row in sections:
+            heading = sections[row]
+            blocks.append({"type": "section", "id": heading, "title": heading})
+            marker = {
+                "eventId": f"marker-{heading}",
+                "kind": "script_marker",
+                "trackId": "mk",
+                "trackRole": "marker",
+                "provenance": {"documentId": DOCUMENT, "blockId": heading},
+                "recordRange": {"startFrame": start, "endFrame": start + 1},
+                "marker": {"supportingItemId": heading, "text": heading},
+            }
+            events.append(marker)
+            markers.append(
+                {
+                    "id": marker["eventId"],
+                    "frame": start,
+                    "color": "BLUE",
+                    "name": "Section",
+                    "note": heading,
+                    "provenance": marker,
+                }
+            )
+        blocks.append({"type": "visual_only", "id": row, "text": f"About {row}"})
+        event = {
+            "eventId": f"event-{row}",
+            "kind": "primary_visual",
+            "trackId": "v",
+            "provenance": {
+                "documentId": DOCUMENT,
+                "blockId": row,
+                "sourceId": f"src-{picture}",
+                "deliveredSourceHash": f"sha256:{picture}",
+            },
+            "recordRange": {"startFrame": start, "endFrame": start + length},
+            "sourceRange": {"startFrame": 0, "endFrame": length},
+        }
+        events.append(event)
+        view_events.append(
+            {
+                "id": event["eventId"],
+                "sourceId": f"src-{picture}",
+                "kind": "primary_visual",
+                "trackId": "v",
+                "trackKind": "video",
+                "recordRange": {"startFrame": start, "durationFrames": length},
+                "sourceRange": {"startFrame": 0, "durationFrames": length},
+                "v2Event": event,
+            }
+        )
+        sources[f"src-{picture}"] = {
+            "id": f"src-{picture}",
+            "kind": "video",
+            "path": f"Media/Resolved/{picture}.mp4",
+            "contentHash": f"sha256:{picture}",
+        }
+        start += length
+    document = {
+        "schemaVersion": "script-document/v2",
+        "id": DOCUMENT,
+        "projectId": "project-1",
+        "activeDraft": {"blocks": blocks},
+    }
+    manifest = {
+        "schemaVersion": "timeline-manifest/v2",
+        "id": f"manifest-{build}",
+        "buildId": build,
+        "document": {
+            "documentId": DOCUMENT,
+            "projectId": "project-1",
+            "revision": 1,
+            "contentHash": f"sha256:{build}",
+        },
+        "tracks": [{"id": "v"}, {"id": "mk"}],
+        "events": events,
+        "transitions": [],
+    }
+    view = {
+        "timeline": {
+            "startFrame": 0,
+            "durationFrames": start,
+            "frameRate": {"numerator": 24, "denominator": 1},
+        },
+        "tracks": [{"id": "v", "kind": "video", "index": 1, "name": "Video"}],
+        "events": view_events,
+        "sources": list(sources.values()),
+        "markers": markers,
+    }
+    return document, manifest, view
+
+
+A, B, C, D = (("a", "a", 10), ("b", "b", 10), ("c", "c", 10), ("d", "d", 10))
+
+
+def _finished(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    old: list[tuple[str, str, int]],
+    new: list[tuple[str, str, int]],
+    **headings: Any,
+) -> Finished:
+    return Finished(
+        tmp_path,
+        monkeypatch,
+        _script("build-1", old, sections=headings.get("before")),
+        _script("build-2", new, sections=headings.get("after")),
+    )
+
+
+def _calls(case: Case) -> list[tuple[str, int]]:
+    assert isinstance(case.timeline, RowTimeline)
+    return case.timeline.calls
+
+
+def _names(case: Case) -> list[tuple[str, int]]:
+    items = sorted(case.timeline.tracks["video", 1], key=lambda item: item.start)
+    return [(item.media.name, item.start) for item in items if item.media]
+
+
+def test_an_added_row_alone_leaves_the_other_changes_for_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    longer = ("c", "c", 16)
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [A, D, B, longer])
+    report = case.run(["d"])
+    assert _names(case) == [("a", 0), ("d", 10), ("b", 20), ("c", 30)]
+    assert case.item("event-c").duration == 10
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["d"]
+    assert [row["rowId"] for row in report["rowsOutOfSync"]] == ["c"]
+    case.again(tmp_path / "second")
+    assert case.run("safe")["baselineComplete"]
+    _holds(case.timeline, case.view)
+
+
+def test_a_removed_row_is_named_by_its_old_number_and_the_plan_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [A, C])
+    report = case.run(["was2"])
+    assert "to name it, use was2" in case.said[0]
+    assert "The archive copy keeps them" in case.said[0]
+    assert "Also moves: Row 2 “About c” (moves 10 frames earlier)" in case.said[0]
+    assert report["status"] == "updated"
+    assert _names(case) == [("a", 0), ("c", 10)]
+    assert len(case.project.timelines[1].tracks["video", 1]) == 3
+
+
+def test_a_moved_passage_must_be_chosen_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = ("e", "e", 10)
+    f = ("f", "f", 10)
+    case = _finished(tmp_path, monkeypatch, [A, B, C, D, e, f], [A, D, e, f, B, C])
+    with pytest.raises(NeedsAction, match="moved as one passage"):
+        case.run(["b"])
+    assert len(case.project.timelines) == 1
+    case.output = tmp_path / "whole"
+    assert case.run(["b", "c"])["status"] == "updated"
+    _holds(case.timeline, case.view)
+    # Two clips step aside, three move up, two come back.
+    assert _calls(case) == [("move", 2), ("move", 3), ("move", 2)]
+
+
+def test_a_merged_row_goes_with_the_row_that_took_its_words() -> None:
+    def document(rows: dict[str, str]) -> dict[str, Any]:
+        value, _, _ = _script("x", [(row, row, 10) for row in rows])
+        for block in value["activeDraft"]["blocks"]:
+            block["text"] = rows[block["id"]]
+        return dict(value)
+
+    before = document({"a": "one", "b": "two", "c": "three", "d": "four"})
+    changes = row_changes(before, document({"a": "one two three", "d": "four"}))
+    assert changes.removed == {"b", "c"}
+    assert {row: set(unit[0]) for row, unit in changes.units.items()} == {
+        row: {"a", "b", "c"} for row in "abc"
+    }
+    assert not row_changes(before, document({"a": "one", "d": "four"})).units
+
+
+def test_a_row_resolve_changed_too_is_not_removed_or_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for number, new in enumerate(([A, C, D], [A, C, D, B])):
+        folder = tmp_path / str(number)
+        case = _finished(folder, monkeypatch, [A, B, C, D], new)
+        _hand_clip(case, "his", 12, 4)
+        report = case.run("safe")
+        assert report["status"] == "unchanged" and len(case.project.timelines) == 1
+        assert [row["reason"] for row in report["rowsRefused"]] == [
+            "Resolve changed this row too. Review Resolve changes first."
+        ]
+        assert not _calls(case)
+
+
+def test_a_clip_he_laid_across_the_cut_refuses_only_the_row_that_opens_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [A, D, B, ("e", "e", 10), C])
+    _hand_clip(case, "across", 8, 4)
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["e"]
+    refused = {row["rowId"]: row["reason"] for row in report["rowsRefused"]}
+    assert refused.keys() == {"d"} and "different amounts" in refused["d"]
+    assert _names(case) == [("a", 0), ("b", 10), ("e", 20), ("c", 30)]
+
+
+def test_rows_that_only_work_together_can_be_named_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review finding on #990: +4 and -4 frames leave the later rows in place."""
+    new = [("a", "a", 14), ("b", "b", 6), C, D]
+    heading = {"c": "two"}
+    case = _finished(
+        tmp_path, monkeypatch, [A, B, C, D], new, before=heading, after=heading
+    )
+    for frame in (16, 24):  # His own markers, where c's heading would land.
+        case.timeline.AddMarker(frame, "Red", "his", "his", 1, "")
+    with pytest.raises(NeedsAction, match="your own marker at frame 24"):
+        case.run(["a"])
+    case.output = tmp_path / "both"
+    report = case.run(["a", "b"])
+    assert report["status"] == "updated" and not report["rowsRefused"]
+    assert _names(case) == [("a", 0), ("b", 14), ("c", 20), ("d", 30)]
+    assert {20, 16, 24} == case.timeline.markers.keys()
+
+
+def test_safe_rows_that_get_in_each_others_way_leave_only_one_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new = [("a", "a", 14), B, ("c", "c", 14), D]
+    case = _finished(tmp_path, monkeypatch, [A, B, C, D], new)
+    # His clip over b slides 4 with it, and 4 more would reach the next one.
+    real = cli.planning.settle_safe
+
+    def crowded(plans: Any, evaluate: Any) -> Any:
+        def judged(chosen: frozenset[str]) -> Any:
+            result = evaluate(chosen)
+            if {"a", "c"} <= chosen:
+                result.blockers.append("they collide")
+            return result
+
+        return real(plans, judged)
+
+    monkeypatch.setattr(cli.planning, "settle_safe", crowded)
+    report = case.run("safe")
+    assert "All safe rows leaves these out" in case.said[0]
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["a"]
+    waiting = {row["rowId"]: row["reason"] for row in report["rowsOutOfSync"]}
+    assert waiting.keys() == {"c"} and "they collide" in waiting["c"]
+
+
+@pytest.mark.parametrize(
+    ("chosen", "frames"),
+    [(["d"], {"one": 0, "two": 20}), (["c"], {"one": 0, "two": 10})],
+)
+def test_headings_follow_the_row_they_open(
+    chosen: list[str],
+    frames: dict[str, int],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headings = {"before": {"a": "one", "b": "two"}, "after": {"a": "one", "b": "two"}}
+    new = [A, D, B, ("c", "c", 14)]
+    case = _finished(tmp_path, monkeypatch, [A, B, C], new, **headings)
+    assert case.run(chosen)["status"] == "updated"
+    assert {m["note"]: f for f, m in case.timeline.markers.items()} == frames
+
+
+def test_a_new_row_that_opens_a_section_takes_the_heading() -> None:
+    before, _, _ = _script("1", [A, B, C], sections={"b": "two"})
+    after, _, _ = _script("2", [A, D, B, C], sections={"d": "two"})
+    mixed = mixed_document(before, after, {"d"})
+    order = [block["id"] for block in mixed["activeDraft"]["blocks"]]
+    assert order == ["a", "two", "d", "b", "c"]
+
+
+def test_a_new_row_goes_after_the_nearest_row_that_is_really_there() -> None:
+    before, _, _ = _script("1", [A, B, C, D])
+    e, f = ("e", "e", 10), ("f", "f", 10)
+    after, _, _ = _script("2", [A, C, D, B, e, f])  # b moves later, e and f are new.
+
+    def order(chosen: set[str]) -> list[str]:
+        mixed = mixed_document(before, after, chosen)
+        return [block["id"] for block in mixed["activeDraft"]["blocks"]]
+
+    assert order({"f"}) == ["a", "b", "c", "d", "f"]
+    assert order({"e", "f"}) == ["a", "b", "c", "d", "e", "f"]
+    assert order({"b", "e", "f"}) == ["a", "c", "d", "b", "e", "f"]
+    assert order(set()) == ["a", "b", "c", "d"]
+
+
+def test_a_new_row_that_does_not_arrive_is_uncertain_and_leaves_no_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [A, D, B, C])
+    case.project.place_ok = False  # type: ignore[attr-defined]
+    with pytest.raises(UncertainResult, match="archive copy is"):
+        case.run("safe")
+    assert not (case.output / "row-timeline-map.json").exists()
+    assert case.read("update-report.json")["status"] == "uncertain"
+
+
+def test_a_removed_clip_that_comes_back_after_reopen_is_uncertain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [A, B])
+    last = case.item("event-c")
+    reopen = case.resolve.LoadProject
+
+    def undo(name: str) -> Project:
+        case.timeline.tracks["video", 1].append(last)
+        return reopen(name)
+
+    case.resolve.LoadProject = undo  # type: ignore[assignment]
+    with pytest.raises(UncertainResult):
+        case.run("safe")
+    assert not (case.output / "timeline-update.json").exists()
+
+
+def test_choosing_only_a_swap_records_a_usable_baseline_beside_a_length_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review finding on #990: the swap's record used the wrong positions."""
+    case = Case(
+        tmp_path,
+        monkeypatch,
+        {"row-1": ("clip-row-1", 14), "row-2": ("new-picture", 10)},
+        version=V212,
+    )
+    report = case.run(["2"])
+    assert report["status"] == "updated" and not report["notUpdated"]
+    saved = timeline_baseline.load_baseline(case.output)
+    assert (
+        observe_current(case.resolve, saved.saved, saved.view)["differenceCount"] == 0
+    )
+    assert _places(case) == [(0, 10), (10, 10), (20, 10)] and len(ROWS) == 3

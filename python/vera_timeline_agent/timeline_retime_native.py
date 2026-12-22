@@ -6,12 +6,16 @@ probes (``docs/investigations/issue-104``): later clips move with
 its tail with ``SetRightOffset``, a picture is swapped through the take
 selector, and a narration clip that becomes a different file is placed anew
 with its settings copied across. Nothing is retried.
+
+Removing a row's clips, placing a new row's clips and taking rows past each
+other (#593) are built from the same calls but are NOT measured on Resolve.
+``docs/investigations/issue-593`` lists what to check on the Mac.
 """
 
 from __future__ import annotations
 
 import itertools
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from .timeline_update_native import (
@@ -47,6 +51,9 @@ def precheck(
     transition_edits: Sequence[Mapping[str, Any]],
     new_markers: Sequence[Mapping[str, Any]] = (),
     old_markers: Sequence[Mapping[str, Any]] = (),
+    *,
+    removed: Sequence[Mapping[str, Any]] = (),
+    placed: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Read-only checks before the first write. Returns what to expect after.
 
@@ -54,7 +61,8 @@ def precheck(
     frames later, a new ``duration``, a picture ``swap``, a new VERA marker
     (``restamp``) or removal (``gone``). ``bonds`` are pairs of clips that
     share a transition and must travel in one move. ``end`` is the last frame
-    any clip will reach.
+    any clip will reach. ``removed`` clips leave and ``placed`` ones arrive;
+    a placed clip's track is given as ``slot``.
     """
     items = live_items(timeline)
     by_uid = {op["resolveItemId"]: op for op in ops}
@@ -87,17 +95,31 @@ def precheck(
         if uid not in items:
             raise RetimePrecheckError("a clip you added is no longer there")
         expect[uid] = {"delta": delta}
+    leaving = {edit["resolveItemId"] for edit in removed}
+    if leaving - items.keys():
+        raise RetimePrecheckError("a clip the update removes is no longer there")
+    expect.update({uid: {"gone": True} for uid in leaving})
 
     # Where every clip ends up. Nothing may land on top of anything else.
     final: dict[tuple[str, int], list[tuple[int, int]]] = {}
     end = 0
     for uid, (kind, index, item) in items.items():
-        if kind == "video" and item.GetType() == "transition":
+        if uid in leaving or (kind == "video" and item.GetType() == "transition"):
             continue
         change = expect.get(uid, {})
         start = item.GetStart(False) + change.get("delta", 0)
         stop = start + change.get("duration", item.GetDuration(False))
         final.setdefault((kind, index), []).append((start, stop))
+        end = max(end, stop)
+    for edit in placed:
+        kind, index = edit["slot"]
+        if not 1 <= index <= timeline.GetTrackCount(kind):
+            raise RetimePrecheckError(
+                f"the new row needs {kind} track {index}, which this timeline "
+                "does not have"
+            )
+        stop = edit["startFrame"] + edit["durationFrames"]
+        final.setdefault((kind, index), []).append((edit["startFrame"], stop))
         end = max(end, stop)
     for spans in final.values():
         spans.sort()
@@ -153,6 +175,11 @@ def precheck(
         if left is None and right is None:
             raise RetimePrecheckError(
                 f"a transition at frame {start} is not on a cut VERA can find"
+            )
+        if left in leaving or right in leaving:
+            raise RetimePrecheckError(
+                f"a transition you made by hand at frame {start} sits on a clip "
+                "this change removes"
             )
         deltas = set()
         safe = True
@@ -230,6 +257,76 @@ def _runs(
     return sorted(groups.values(), key=lambda run: run[2])
 
 
+def _route(
+    runs: Sequence[tuple[int, list[Any], int]],
+    timeline: Any,
+) -> list[tuple[int, list[Any]]]:
+    """The order to move the runs in, so that none ever lands on another clip.
+
+    Clips going later are taken from the end of the timeline backwards, clips
+    going earlier from the start forwards. When rows change places that alone
+    cannot work, so the run in the way first steps aside past the end of the
+    timeline and comes back when its place is free.
+    """
+    spans: dict[str, tuple[tuple[str, int], int, int]] = {}
+    for uid, (kind, index, item) in live_items(timeline).items():
+        if not (kind == "video" and item.GetType() == "transition"):
+            start = item.GetStart(False)
+            spans[uid] = (kind, index), start, start + item.GetDuration(False)
+    beyond = max((stop for _, _, stop in spans.values()), default=0)
+    beyond = max(
+        [beyond]
+        + [
+            spans[member.GetUniqueId()][2] + delta
+            for delta, members, _ in runs
+            for member in members
+        ]
+    )
+
+    def free(members: Sequence[Any], delta: int) -> bool:
+        moving = {member.GetUniqueId() for member in members}
+        return not any(
+            slot == other_slot
+            and start + delta < other_stop
+            and other_start < stop + delta
+            for slot, start, stop in (spans[uid] for uid in moving)
+            for uid, (other_slot, other_start, other_stop) in spans.items()
+            if uid not in moving
+        )
+
+    def move(members: list[Any], delta: int) -> None:
+        steps.append((delta, members))
+        for member in members:
+            slot, start, stop = spans[member.GetUniqueId()]
+            spans[member.GetUniqueId()] = slot, start + delta, stop + delta
+
+    steps: list[tuple[int, list[Any]]] = []
+    waiting = [(delta, members) for delta, members, _ in reversed(runs) if delta > 0]
+    waiting += [(delta, members) for delta, members, _ in runs if delta < 0]
+    parked: set[int] = set()
+    while waiting:
+        ready = next(
+            (i for i, (delta, run) in enumerate(waiting) if free(run, delta)), None
+        )
+        if ready is not None:
+            delta, members = waiting.pop(ready)
+            move(members, delta)
+            continue
+        aside = next(
+            (i for i, (_, run) in enumerate(waiting) if id(run) not in parked), None
+        )
+        _require(aside is not None, "the rows cannot be put in their new order")
+        assert aside is not None
+        delta, members = waiting[aside]
+        first = min(spans[member.GetUniqueId()][1] for member in members)
+        parked.add(id(members))
+        move(members, beyond - first)
+        # From out there it has further to come back.
+        waiting[aside] = (delta - (beyond - first), members)
+        beyond = max(spans[member.GetUniqueId()][2] for member in members)
+    return steps
+
+
 def apply(
     project: Any,
     timeline: Any,
@@ -243,8 +340,14 @@ def apply(
     old_markers: Sequence[Mapping[str, Any]],
     new_markers: Sequence[Mapping[str, Any]],
     bonds: Sequence[tuple[str, str]] = (),
+    removed: Sequence[Mapping[str, Any]] = (),
+    placed: Sequence[Mapping[str, Any]] = (),
+    place: Callable[[Mapping[str, Any]], Any] | None = None,
 ) -> dict[str, Any]:
-    """Carry out a prechecked retime. Returns the new clips it had to create."""
+    """Carry out a prechecked retime. Returns the new clips it had to create.
+
+    ``place`` puts one new clip on the timeline and stamps it.
+    """
     items = {uid: item for uid, (_, _, item) in live_items(timeline).items()}
     slots = {
         uid: (kind, index) for uid, (kind, index, _) in live_items(timeline).items()
@@ -259,6 +362,16 @@ def apply(
             "Resolve did not resize a clip as asked",
         )
 
+    # 0. A removed row's clips leave first, so the others have room.
+    if removed:
+        leaving = [items[edit["resolveItemId"]] for edit in removed]
+        _require(timeline.DeleteClips(leaving, False), "could not remove a row's clips")
+        left = live_items(timeline)
+        _require(
+            not any(edit["resolveItemId"] in left for edit in removed),
+            "a removed row's clips are still there",
+        )
+
     # 1. Shorten first, so that nothing ever has to overlap.
     for op in ops:
         item = items[op["resolveItemId"]]
@@ -268,8 +381,7 @@ def apply(
         if op["swapPicture"]:
             swap_picture(item, media[op["sourceId"]], op["sourceStartFrame"], short)
 
-    # 2. Move. Clips going later are taken from the end of the timeline
-    # backwards, clips going earlier from the start forwards.
+    # 2. Move everything that travels.
     moving = [
         (
             op["resolveItemId"],
@@ -285,12 +397,12 @@ def apply(
         for uid, delta in editor.items()
     ]
     runs = _runs(moving, slots, bonds)
-    ordered = [run for run in reversed(runs) if run[0] > 0]
-    ordered += [run for run in runs if run[0] < 0]
-    for delta, members, start in ordered:
+    for delta, members in _route(runs, timeline):
         before = [member.GetStart(False) for member in members]
         _require(
-            timeline.MoveItems(members, {"startFrame": float(start + delta)}, False),
+            timeline.MoveItems(
+                members, {"startFrame": float(min(before) + delta)}, False
+            ),
             "Resolve did not move the later clips",
         )
         _require(
@@ -315,7 +427,7 @@ def apply(
         old = items[op["resolveItemId"]]
         _require(timeline.AddTrack("audio"), "could not add a spare audio track")
         spare = timeline.GetTrackCount("audio")
-        placed = pool.AppendToTimeline(
+        appended = pool.AppendToTimeline(
             [
                 {
                     "mediaPoolItem": media[op["sourceId"]],
@@ -328,10 +440,10 @@ def apply(
             ]
         )
         _require(
-            isinstance(placed, (list, tuple)) and len(placed) == 1,
+            isinstance(appended, (list, tuple)) and len(appended) == 1,
             "Resolve did not place the new narration",
         )
-        new = placed[0]
+        new = appended[0]
         _require(
             old.CopyAttributes(
                 [new], {"allAudioAttributes": True, "allClipAttributes": True}
@@ -365,6 +477,19 @@ def apply(
         )
         created[op["resolveItemId"]] = new.GetUniqueId()
         items[op["resolveItemId"]] = new
+
+    # A new row's clips go into the room the moves made.
+    arrived: dict[str, str] = {}
+    for arrival in placed:
+        _require(place is not None, "no way to place a new clip was given")
+        assert place is not None
+        new_item = place(arrival)
+        _require(
+            new_item.GetStart(False) == arrival["startFrame"]
+            and new_item.GetDuration(False) == arrival["durationFrames"],
+            "a new row's clip is not where the script puts it",
+        )
+        arrived[arrival["eventId"]] = new_item.GetUniqueId()
 
     # 5. Put back the script's own transitions that Resolve dropped.
     restored: list[str] = []
@@ -422,7 +547,7 @@ def apply(
             ),
             "could not add a script marker",
         )
-    return {"created": created, "transitions": restored}
+    return {"created": created, "transitions": restored, "placed": arrived}
 
 
 def _vera_free(markers: Any) -> Any:
@@ -438,9 +563,14 @@ def check(
     transitions: Sequence[str],
     bounds: Sequence[int],
     required_transitions: Sequence[tuple[int, int]] = (),
+    placed: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[str]:
-    """Differences from the expected result. Empty means hand work was kept."""
+    """Differences from the expected result. Empty means hand work was kept.
+
+    ``placed`` maps each new row's clip, by Resolve ID, to the edit it came from.
+    """
     problems: list[str] = []
+    placed = placed or {}
     spans = {
         (row["start"], row["start"] + row["duration"])
         for row in after["items"]
@@ -454,7 +584,17 @@ def check(
         problems.append("your timeline markers changed")
     old = {row["id"]: row for row in before["items"]}
     new = {row["id"]: row for row in after["items"]}
-    allowed = set(created.values()) | set(transitions)
+    allowed = set(created.values()) | set(transitions) | set(placed)
+    for uid, edit in placed.items():
+        found = new.get(uid)
+        if found is None or (
+            (found["kind"], found["track"]),
+            found["start"],
+            found["duration"],
+        ) != (tuple(edit["slot"]), edit["startFrame"], edit["durationFrames"]):
+            problems.append(
+                f"the new clip at frame {edit['startFrame']} did not read back"
+            )
     if set(new) - set(old) - allowed:
         problems.append("clips or transitions appeared that the update did not make")
     for uid, row in old.items():
@@ -465,7 +605,7 @@ def check(
             continue  # Resolve dropped it; the script's plan put one back.
         if change.get("gone") and uid not in created:
             if uid in new:
-                problems.append(f"transition on {where} should have been replaced")
+                problems.append(f"clip on {where} should have been removed")
             continue
         if now is None:
             problems.append(f"clip on {where} is gone")

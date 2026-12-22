@@ -3,9 +3,10 @@
 Pure and SDK-free. When some changed rows are applied and others are not, the
 finished timeline is neither the earlier build nor the current script: the
 chosen rows have their new clips, every other row keeps its earlier clips, and
-the rows after a changed length are laid out again by the chosen length
-changes alone. This module builds that "mixed" manifest and delivery view from
-the earlier baseline, the current build and the chosen rows.
+the rows after a changed length are laid out again by the chosen changes
+alone. Rows can also be added, removed or moved. This module builds that
+"mixed" manifest and delivery view from the earlier baseline, the current build
+and the chosen rows.
 
 The same function plans the update and reloads the baseline the update leaves,
 so a later update compares against what Resolve actually holds.
@@ -14,6 +15,7 @@ so a later update compares against what Resolve actually holds.
 from __future__ import annotations
 
 import copy
+import re
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
@@ -24,6 +26,10 @@ Extents = Mapping[str, tuple[int, int]]
 
 class MixedLayoutError(ValueError):
     """The mixed timeline cannot be described exactly. Nothing is guessed."""
+
+
+class FixedFrameError(MixedLayoutError):
+    """Something placed by frame belongs to no row, so it cannot follow one."""
 
 
 def _row_of(event: Mapping[str, Any]) -> Any:
@@ -52,9 +58,13 @@ def row_extents(manifest: Mapping[str, Any]) -> dict[str, tuple[int, int]]:
 
 
 def timeline_wide(manifest: Mapping[str, Any], view: Mapping[str, Any]) -> bool:
-    """True when something here is placed by frame and belongs to no one row."""
-    return bool(view.get("markers")) or any(
-        not _owned(event) for event in manifest["events"]
+    """True when something here is placed by frame and belongs to no one row.
+
+    A script marker belongs to the row it sits in, so it can follow that row.
+    """
+    known = {event["eventId"] for event in manifest["events"]}
+    return any(_row_of(event) is None for event in manifest["events"]) or any(
+        marker.get("id") not in known for marker in view.get("markers") or ()
     )
 
 
@@ -63,11 +73,19 @@ def same_timeline(
     view: Mapping[str, Any],
     other_manifest: Mapping[str, Any],
     other_view: Mapping[str, Any],
+    *,
+    markers: bool = True,
 ) -> bool:
-    """True when two descriptions place exactly the same clips and transitions."""
+    """True when two descriptions place exactly the same clips and transitions.
+
+    ``markers=False`` leaves the script's own markers out of the comparison.
+    """
 
     def key(items: Sequence[Mapping[str, Any]], name: str) -> list[Any]:
-        return sorted(items, key=lambda item: str(item[name]))
+        return sorted(
+            (item for item in items if markers or item.get("kind") != MARKER_KIND),
+            key=lambda item: str(item[name]),
+        )
 
     return (
         key(manifest["events"], "eventId") == key(other_manifest["events"], "eventId")
@@ -75,7 +93,32 @@ def same_timeline(
         and key(manifest.get("transitions", []), "id")
         == key(other_manifest.get("transitions", []), "id")
         and view["timeline"] == other_view["timeline"]
+        and (
+            not markers
+            or key(view.get("markers") or [], "id")
+            == key(other_view.get("markers") or [], "id")
+        )
     )
+
+
+def _gap(extents: Extents, order: Sequence[str], left: str, right: str) -> int | None:
+    """The space between two rows, or None when they are not neighbours here."""
+    rows = [row for row in order if row in extents]
+    if left not in extents or right not in extents:
+        return None
+    if rows.index(right) != rows.index(left) + 1:
+        return None
+    return extents[right][0] - extents[left][1]
+
+
+def _open_side(extents: Extents, order: Sequence[str], row: str, step: int) -> int:
+    """The space on one side of a row, which is nothing at either end."""
+    rows = [value for value in order if value in extents]
+    other = rows.index(row) + step
+    if not 0 <= other < len(rows):
+        return 0
+    left, right = (rows[other], row) if step < 0 else (row, rows[other])
+    return extents[right][0] - extents[left][1]
 
 
 def layout(
@@ -83,27 +126,53 @@ def layout(
     current: Mapping[str, Any],
     selected: Collection[str],
     order: Sequence[str],
+    mixed_order: Sequence[str],
+    current_order: Sequence[str],
 ) -> tuple[dict[str, int], dict[str, int]]:
-    """Where each row starts and ends once only the chosen rows take their new length.
+    """Where each row starts and ends once only the chosen changes are made.
 
-    Rows keep the gaps they had between them. A row's length is the span of its
-    own clips; a chosen row has the current build's, every other row its
-    earlier one.
+    A row's length is the span of its own clips; a chosen row has the current
+    build's, every other row its earlier one. Neighbours keep the space they
+    had. Rows that were never neighbours must have had none on those sides.
     """
     old, new = row_extents(base), row_extents(current)
     for row in selected:
-        if row not in old or row not in new:
+        if (row in mixed_order and row not in new) or (
+            row not in old and row not in new
+        ):
             raise MixedLayoutError(f"row {row} is not in both builds")
-    rows = [row for row in order if row in old]
+    rows = [row for row in mixed_order if row in (new if row in selected else old)]
     starts: dict[str, int] = {}
     ends: dict[str, int] = {}
+    first = min((start for start, _ in old.values()), default=0)
     for index, row in enumerate(rows):
         source = new if row in selected else old
-        starts[row] = (
-            old[row][0]
-            if index == 0
-            else ends[rows[index - 1]] + old[row][0] - old[rows[index - 1]][1]
-        )
+        if index == 0:
+            starts[row] = first
+        else:
+            left = rows[index - 1]
+            gap = _gap(old, order, left, row)
+            if gap is None:
+                gap = _gap(new, current_order, left, row)
+            if gap is None:
+                left_new, right_new = left in selected, row in selected
+                gap = 0
+                if _open_side(
+                    new if left_new else old,
+                    current_order if left_new else order,
+                    left,
+                    1,
+                ) or _open_side(
+                    new if right_new else old,
+                    current_order if right_new else order,
+                    row,
+                    -1,
+                ):
+                    raise MixedLayoutError(
+                        "there is space or an overlap between these rows, so "
+                        "it is not clear where they meet"
+                    )
+            starts[row] = ends[left] + gap
         ends[row] = starts[row] + source[row][1] - source[row][0]
     return starts, ends
 
@@ -115,24 +184,16 @@ def _check_gaps(
     order: Sequence[str],
     current_order: Sequence[str],
 ) -> None:
-    """A chosen row's space to the row after it must be the same in both scripts."""
+    """A row that changes length must keep the same space after it."""
     old, new = row_extents(base), row_extents(current)
-    both = old.keys() & new.keys()
-    before = [row for row in order if row in both]
-    after = [row for row in current_order if row in both]
     for row in selected:
-        if row not in both or new[row][1] - new[row][0] == old[row][1] - old[row][0]:
+        if row not in old or row not in new:
+            continue
+        if new[row][1] - new[row][0] == old[row][1] - old[row][0]:
             continue  # Only a chosen row that changes length moves what follows.
-        index, other = before.index(row), after.index(row)
-        following = before[index + 1] if index + 1 < len(before) else None
-        later = after[other + 1] if other + 1 < len(after) else None
-        if following != later or (
-            following is not None
-            and new[following][0] - new[row][1] != old[following][0] - old[row][1]
-        ):
+        if _open_side(old, order, row, 1) != _open_side(new, current_order, row, 1):
             raise MixedLayoutError(
-                "the rows after this one, or the space between them, changed "
-                "in the script"
+                "the space between this row and the row after it changed in the script"
             )
 
 
@@ -174,8 +235,13 @@ def _place(
         return record["startFrame"] + shift, record["endFrame"] + shift, None
     music = event["music"]
     first, last = music["startRowId"], music["endRowId"]
-    if first not in origin or last not in origin or first not in starts:
-        raise MixedLayoutError("a music span covers a row that is not here")
+    if not {first, last} <= origin.keys() or not {first, last} <= starts.keys():
+        raise MixedLayoutError(
+            "music starts or ends on a row this change removes. Changing where "
+            "music starts or ends is not done in place yet"
+        )
+    if starts[last] < starts[first]:
+        raise MixedLayoutError("music would end before the row it starts in")
     start = record["startFrame"] + starts[first] - origin[first][0]
     requested = music["requestedEndFrame"] + ends[last] - origin[last][1]
     length = requested - start
@@ -191,6 +257,91 @@ def _place(
     )
 
 
+def _markers(
+    base: Mapping[str, Any],
+    current: Mapping[str, Any],
+    chosen: set[str],
+    starts: Mapping[str, int],
+    old: Extents,
+    new: Extents,
+    blocks: Sequence[str],
+) -> list[dict[str, Any]]:
+    """The script's own markers, each following the row it sits in.
+
+    A heading's marker opens the next row that has clips. Any other marker
+    keeps its place inside its row; a chosen row takes the current script's.
+    """
+    result: list[dict[str, Any]] = []
+    placed: set[str] = set()
+    following: dict[str, str] = {}
+    upcoming: str | None = None
+    for block in reversed(blocks):
+        if block in starts:
+            upcoming = block
+        elif upcoming is not None:
+            following[block] = upcoming
+
+    def home(event: Mapping[str, Any], extents: Extents) -> str | None:
+        frame, own = event["recordRange"]["startFrame"], _row_of(event)
+        candidates = [own, *extents] if own in extents else list(extents)
+        return next(
+            (row for row in candidates if extents[row][0] <= frame < extents[row][1]),
+            None,
+        )
+
+    for manifest, extents, mine in ((base, old, False), (current, new, True)):
+        for event in manifest["events"]:
+            row = _row_of(event)
+            if event["kind"] != MARKER_KIND or row is None:
+                continue
+            if event["eventId"] in placed:
+                continue
+            if row not in old and row not in new:  # A heading, not a row.
+                if mine or row not in following:
+                    continue
+                frame = starts[following[row]]
+            else:
+                inside = home(event, extents)
+                if inside is None:
+                    if not mine:
+                        raise MixedLayoutError("a script marker is outside every row")
+                    continue
+                if (inside in chosen) != mine or inside not in starts:
+                    continue
+                frame = (
+                    starts[inside]
+                    + event["recordRange"]["startFrame"]
+                    - extents[inside][0]
+                )
+            placed.add(event["eventId"])
+            result.append(_retarget_marker(event, frame))
+    frames = [event["recordRange"]["startFrame"] for event in result]
+    if len(set(frames)) != len(frames):
+        raise MixedLayoutError("two script markers would land on the same frame")
+    return result
+
+
+def _at_frame(text: Any, before: int, after: int) -> Any:
+    """A music warning names the frame it sits on; keep that true."""
+    if not isinstance(text, str):
+        return text
+    return re.sub(rf"\bframe {before}\b", f"frame {after}", text)
+
+
+def _retarget_marker(event: Mapping[str, Any], frame: int) -> dict[str, Any]:
+    before = event["recordRange"]["startFrame"]
+    value = copy.deepcopy(dict(event))
+    value["recordRange"] = {
+        **event["recordRange"],
+        "startFrame": frame,
+        "endFrame": frame + event["recordRange"]["endFrame"] - before,
+    }
+    marker = value.get("marker")
+    if isinstance(marker, dict) and "text" in marker:
+        marker["text"] = _at_frame(marker["text"], before, frame)
+    return value
+
+
 def project_mixed(
     base_manifest: Mapping[str, Any],
     base_view: Mapping[str, Any],
@@ -200,34 +351,34 @@ def project_mixed(
     order: Sequence[str],
     *,
     current_order: Sequence[str] | None = None,
+    blocks: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The earlier manifest and view with the chosen rows brought to the script.
 
     A chosen row takes its clips from the current build, every other row keeps
-    its earlier clips, and rows follow one another from the chosen rows' length
-    changes alone. Spanning music keeps its settings and is stretched or cut to
-    the rows it covers. When no chosen row changes length nothing moves and
-    this is the earlier timeline with those clips swapped in.
+    its earlier clips, and rows follow one another in ``blocks``, the mixed
+    script's block order. Spanning music keeps its settings and is stretched
+    or cut to the rows it covers. When no chosen row changes length or place
+    nothing moves and this is the earlier timeline with those clips swapped in.
 
-    ``current_order`` is the current script's row order; the planner passes it
-    so a chosen row whose neighbours changed is refused, and a reload leaves it
-    out because the update was planned with it.
+    ``order`` and ``current_order`` are the two scripts' row orders.
     """
     chosen = set(selected)
-    if current_order is not None:
-        _check_gaps(base_manifest, current_manifest, chosen, order, current_order)
-    starts, ends = layout(base_manifest, current_manifest, chosen, order)
-    old, new = row_extents(base_manifest), row_extents(current_manifest)
-    rows = [row for row in order if row in old]
-    changed_length = any(
-        starts[row] != old[row][0] or ends[row] != old[row][1] for row in rows
+    blocks = order if blocks is None else blocks
+    current_order = order if current_order is None else current_order
+    _check_gaps(base_manifest, current_manifest, chosen, order, current_order)
+    starts, ends = layout(
+        base_manifest, current_manifest, chosen, order, blocks, current_order
     )
+    old, new = row_extents(base_manifest), row_extents(current_manifest)
+    rows = list(starts)
+    changed_length = {row: (starts[row], ends[row]) for row in rows} != old
     if changed_length and (
         timeline_wide(base_manifest, base_view)
         or timeline_wide(current_manifest, current_view)
     ):
-        raise MixedLayoutError(
-            "script markers or clips that belong to no row sit at fixed frames, "
+        raise FixedFrameError(
+            "markers or clips that belong to no row sit at fixed frames, "
             "so a change of length is applied with every changed row together"
         )
 
@@ -243,12 +394,23 @@ def project_mixed(
     events = from_build(base_manifest, old, False) + from_build(
         current_manifest, new, True
     )
-    # Anything the rows do not own stays exactly as it was in the earlier build.
+    # Anything no row owns stays exactly as it was in the earlier build.
     events += [
         copy.deepcopy(dict(event))
         for event in base_manifest["events"]
-        if not _owned(event)
+        if _row_of(event) is None
     ]
+    # A swap that moves nothing leaves the timeline's markers alone too.
+    markers = (
+        _markers(base_manifest, current_manifest, chosen, starts, old, new, blocks)
+        if changed_length
+        else [
+            copy.deepcopy(dict(event))
+            for event in base_manifest["events"]
+            if event["kind"] == MARKER_KIND and _row_of(event) is not None
+        ]
+    )
+    events += markers
     events.sort(key=lambda e: (e["recordRange"]["startFrame"], e["eventId"]))
     by_id = {event["eventId"]: event for event in events}
     if len(by_id) != len(events):
@@ -281,10 +443,11 @@ def project_mixed(
     view_events += [
         copy.deepcopy(event)
         for event in base_view["events"]
-        if not _owned(event["v2Event"])
+        if _row_of(event["v2Event"]) is None
     ]
     view_events.sort(key=lambda e: (e["recordRange"]["startFrame"], e["id"]))
-    if {event["id"] for event in view_events} != set(by_id):
+    clips = {key for key, event in by_id.items() if event["kind"] != MARKER_KIND}
+    if {event["id"] for event in view_events} != clips:
         raise MixedLayoutError("the mixed timeline's clip lists disagree")
     tracks = {track["id"] for track in base_view["tracks"]}
     if any(event["trackId"] not in tracks for event in view_events):
@@ -294,15 +457,40 @@ def project_mixed(
 
     window = dict(base_view["timeline"])
     if changed_length:
+        if not rows:
+            raise MixedLayoutError("the timeline would be left with no rows")
         last = rows[-1]
         reference, origin = (current_view, new) if last in chosen else (base_view, old)
+        # Keep whatever follows the last row, such as a trailing gap.
         edge = (
             reference["timeline"]["startFrame"]
             + reference["timeline"]["durationFrames"]
         )
-        window["durationFrames"] = (
-            edge + ends[last] - origin[last][1] - window["startFrame"]
-        )
+        tail = edge - max(end for _, end in origin.values())
+        window["durationFrames"] = ends[last] + tail - window["startFrame"]
+
+    view_markers = {
+        marker.get("id"): marker
+        for build in (current_view, base_view)
+        for marker in build.get("markers") or ()
+    }
+    shown_markers = []
+    for event in markers:
+        marker = view_markers.get(event["eventId"])
+        if marker is None:
+            continue
+        frame = event["recordRange"]["startFrame"]
+        moved = {**marker, "frame": frame}
+        if "provenance" in marker:
+            moved["provenance"] = event
+        if "note" in marker:
+            moved["note"] = _at_frame(marker["note"], marker["frame"], frame)
+        shown_markers.append(moved)
+    shown_markers += [
+        dict(marker)
+        for marker in base_view.get("markers") or ()
+        if marker.get("id") not in {e["eventId"] for e in base_manifest["events"]}
+    ]
 
     sources = {source["id"]: source for source in base_view["sources"]}
     sources.update({source["id"]: source for source in current_view["sources"]})
@@ -311,6 +499,23 @@ def project_mixed(
     if "transitions" in base_manifest:
         manifest["transitions"] = _mixed_transitions(
             base_manifest, current_manifest, chosen, events, starts, old, new
+        )
+    known = {plan["id"] for plan in base_manifest.get("transitions", [])}
+    placed = {row for row in chosen if row not in old} | {
+        row
+        for row in chosen & old.keys()
+        if row in new
+        and _neighbours(row, rows) != _neighbours(row, [r for r in order if r in old])
+    }
+    if any(
+        plan["disposition"] == "apply"
+        and plan["id"] not in known
+        and placed & {plan.get("fromRowId"), plan["toRowId"]}
+        for plan in current_manifest.get("transitions", [])
+    ):
+        raise MixedLayoutError(
+            "the script puts a transition on this row's cut. Adding a "
+            "transition in place is not done yet"
         )
     if "sources" in base_manifest:
         pool = {source["id"]: source for source in base_manifest["sources"]}
@@ -322,7 +527,17 @@ def project_mixed(
         "events": view_events,
         "sources": [sources[key] for key in sorted(used)],
     }
+    if "markers" in base_view:
+        view["markers"] = sorted(shown_markers, key=lambda marker: marker["frame"])
     return manifest, view
+
+
+def _neighbours(row: str, order: Sequence[str]) -> tuple[str | None, str | None]:
+    index = order.index(row)
+    return (
+        order[index - 1] if index else None,
+        order[index + 1] if index + 1 < len(order) else None,
+    )
 
 
 def _counterpart(
@@ -371,6 +586,13 @@ def _mixed_transitions(
         right = plan["toRowId"]
         left = plan.get("fromRowId", right)
         both = left in chosen and right in chosen
+        if left != right and (
+            left not in starts or _neighbours(left, list(starts))[1] != right
+        ):
+            raise MixedLayoutError(
+                "a script transition sits on a cut this change opens. Changing "
+                "a transition in place is not done yet"
+            )
         if both and plan["id"] not in replacements:
             raise MixedLayoutError("a chosen row lost its transition plan")
         source = replacements[plan["id"]] if both else plan
