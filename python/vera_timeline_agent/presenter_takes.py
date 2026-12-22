@@ -350,8 +350,8 @@ def probe_video(path: Path) -> tuple[float, list[int]]:
     return duration, [rate.numerator, rate.denominator]
 
 
-def decode_audio(path: Path) -> Samples:
-    """The file's first audio stream as mono float samples at RATE."""
+def decode_audio(path: Path, track: int = 0) -> Samples:
+    """One of the file's audio streams (the first) as mono float samples at RATE."""
     raw = run_tool(
         [
             "ffmpeg",
@@ -360,7 +360,7 @@ def decode_audio(path: Path) -> Samples:
             "-i",
             str(path),
             "-map",
-            "0:a:0",
+            f"0:a:{track}",
             "-af",
             "aresample=async=1:first_pts=0",
             "-ac",
