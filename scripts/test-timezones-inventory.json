@@ -424,6 +424,7 @@
     "scripts/df-lift/z44-stash.test.mjs",
     "scripts/df-lift/z45-accepted.test.mjs",
     "scripts/df-lift/z45-comments.test.mjs",
+    "scripts/df-lift/z50-history-pointer.test.mjs",
     "scripts/df-lift/z50-script-writer.test.mjs",
     "scripts/df-lift/z50-structural.test.mjs",
     "scripts/df-lift/z50-typing.test.mjs",
