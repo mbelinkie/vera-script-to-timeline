@@ -301,6 +301,12 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     render();
     return result.status === "available";
   }
+  /** Everything a live notification can change in this panel. */
+  const drawable = () => {
+    const writer = state();
+    return [activeBasis, resultBasis, result, pendingRead, waiting, writer?.save, writer?.writable,
+      writer?.revision, writer?.digest, ctx.edits?.live];
+  };
   function sync() {
     if (!current()) { cancelRead(); clear(); return; }
     const writer = state();
@@ -331,10 +337,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     // The shared script also reports what other people do, such as moving their
     // caret. Drawing puts focus back on its control, which tells them in turn, so
     // open panels would redraw each other without end. Draw only for a change here.
-    const shown = [activeBasis, resultBasis, result, pendingRead, waiting, writer?.save, writer?.writable,
-      writer?.revision, writer?.digest, ctx.edits?.live];
-    if (anchor && anchor.isConnected !== false && drawn?.every((value, i) => Object.is(value, shown[i]))) return;
-    drawn = shown;
+    if (anchor && anchor.isConnected !== false && drawn && drawable().every((value, i) => Object.is(value, drawn[i]))) return;
     render();
   }
   async function loadMore(kind, saved, epoch) {
@@ -390,6 +393,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     const scrollTop = desiredScroll ?? oldRoot?.scrollTop;
     clear();
     if (!current()) return;
+    drawn = drawable();
     const saved = activeBasis ?? basis, epoch = basisEpoch;
     const actionCurrent = () => exact(saved, epoch);
     const available = () => actionCurrent() && !pendingRead && !pendingPage && resultBasis === saved && result.status === "available";
