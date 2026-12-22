@@ -218,6 +218,54 @@ it("undoes only this person's own edits, and never a row someone else has writte
   });
 }, 90_000);
 
+it("never removes the other person's words with Undo or Redo, however the row came back", async () => {
+  await studio(["first row", "second row"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    a.on("dialog", dialog => { void dialog.accept(); });
+    const undo = (page: Page) => page.locator("[data-undo]").click();
+    const settled = () => expect.poll(() => a.evaluate(() => document.activeElement?.hasAttribute("data-undo"))).toBe(true);
+    const refused = (action: string) => expect.poll(() => status(a))
+      .toBe(action + " could not be applied because the affected edit changed.");
+
+    // A deletes a row and undoes it. B writes in it. A's Redo would delete it again.
+    await prose(a, rows[1]!).hover();
+    await a.locator(`[data-rowmenu="${rows[1]!}"]`).click();
+    await a.locator('[data-cmt-rm-item="delete"]').click();
+    await shows(b, ["first row"]);
+    await settled();
+    await undo(a);
+    await shows(b, ["first row", "second row"]);
+    await caret(b, rows[1]!, 10);
+    await b.keyboard.type(" by B");
+    await shows(a, ["first row", "second row by B"]);
+    await a.keyboard.press("ControlOrMeta+Shift+z");
+    await refused("Redo Delete row");
+    await shows(a, ["first row", "second row by B"]);
+
+    // A splits a row, B writes in the new one, A deletes that and undoes twice.
+    await caret(a, rows[0]!, 5);
+    await a.keyboard.press("Tab");
+    await shows(b, ["first", "row", "second row by B"]);
+    const created = (await b.locator("#z20-script [data-prose]").nth(1).getAttribute("data-prose"))!;
+    await caret(b, created, 3);
+    await b.keyboard.type(" also B");
+    const kept = ["first", "row also B", "second row by B"];
+    await shows(a, kept);
+    await prose(a, created).hover();
+    await a.locator(`[data-rowmenu="${created}"]`).click();
+    await a.locator('[data-cmt-rm-item="delete"]').click();
+    await shows(b, ["first", "second row by B"]);
+    await settled();
+    await undo(a);
+    await shows(b, kept);
+    await undo(a);
+    await refused("Undo Split into new row");
+    await shows(a, kept);
+    await shows(b, kept);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(kept);
+  });
+}, 90_000);
+
 it("keeps typing made while disconnected and ends with the same script on both pages", async () => {
   await studio(["one two", "three four", "five six"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
@@ -418,6 +466,6 @@ it("stops an Editor who becomes a Viewer, and leaves their words on screen to co
     expect(await texts(b)).toEqual(["one two three"]);
     await a.waitForTimeout(500);
     expect(await texts(a)).toEqual(["one two three"]);
-    expect(await savedTexts(h)).toEqual(["one two three"]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["one two three"]);
   });
 }, 90_000);

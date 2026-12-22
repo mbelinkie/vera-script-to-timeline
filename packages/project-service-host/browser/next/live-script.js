@@ -6,7 +6,6 @@
 // over the result. This module's own job is the screen: showing a collaborator's
 // change without disturbing what the person here is in the middle of doing.
 import { textEdit } from "./z50-script-writer.js";
-import { readScriptPresenceAccess } from "./read-project.js";
 import { overlayOpen } from "./z64-overlays.js";
 import { matchingCommentView } from "./z22-data.js";
 import { commentPanelView } from "./z45-comments-model.js";
@@ -22,6 +21,7 @@ const acknowledgeMs = 12_000;
 const quietMs = 400;
 const longestQuietMs = 1_500;
 const retryMs = 150;
+const renewMs = 5_000;
 // Room to type between the redraws of someone else's row edits.
 const betweenRedrawsMs = 700;
 
@@ -77,7 +77,9 @@ export function wordsMovedTo(shown, next, rowId, text, offset) {
   if (!text) return null;
   const own = rows.find(row => row.id === rowId);
   if (!own) {
-    const joined = rows.filter(row => row.text.includes(text));
+    // Only a row that gained the words took them; another may have said the same all along.
+    const joined = rows.filter(row => row.text.includes(text) &&
+      !shown.activeDraft.blocks.find(was => was.id === row.id)?.text?.includes(text));
     return joined.length === 1 ? { rowId: joined[0].id, offset: joined[0].text.indexOf(text) + offset } : null;
   }
   const known = new Set(shown.activeDraft.blocks.map(row => row.id));
@@ -205,7 +207,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   const { openLiveAuthoring } = await import("/live-authoring.js");
   const view = document.defaultView;
   const lifetime = new AbortController(), { signal } = lifetime;
-  let binding, writer, ended = false, lease = null;
+  let binding, writer, ended = false, lease = null, presenceEnded = null, renewing = false;
   let head = { revision: project.head.revision, digest: project.head.digest };
   let applying = false, connected = false;
   // What the page shows, which can be ahead of the document it was drawn from.
@@ -213,35 +215,74 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // `behind`: someone else's change still needs a redraw. `drawnWritable`: a page
   // drawn before the shared script arrived has no editable rows yet.
   // `movedTo`: the row that took the caret's words in someone else's split or join.
+  // `known` and `peerRows`: rows someone else has worked in, which this person's
+  // Undo or Redo must not remove. Yjs re-creates undone words under the undoer's
+  // own ID, so the authors in the shared tree cannot answer this later.
+  const peerRows = new Set();
+  let known = shown;
   let movedTo = null, behind = false, restoring = false, drawnWritable = false;
   let pointer = false, composing = false, timer, dueAt = 0, quietSince = 0, waitingSince = 0, redrawn = 0;
-  const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Map();
+  const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Set(), unsentRows = new Set();
   let lastCommit = null;
 
   // ---- connection ------------------------------------------------------------
 
+  // One connection per page. The header's presence owns its lifetime and the
+  // verified access behind it (z10-presence.js); the script owns the document.
   async function connect() {
-    binding = await openLiveAuthoring(access, 0, { signal, onAccessEnded: terminal => { void accessChanged(terminal); } });
+    const own = await openLiveAuthoring(access, 0, { signal, onAccessEnded: terminal => {
+      if (own !== binding && binding !== undefined) return;
+      // The header re-reads the membership and hands it back; only if it cannot is the session over.
+      renewing = !terminal && presenceEnded !== null;
+      if (renewing) view.setTimeout(() => { renewing = false; if (!signal.aborted) writer?.refresh(); }, renewMs);
+      writer?.refresh();
+      presenceEnded?.(terminal);
+    } });
+    binding = own;
     binding.subscribe(changed);
   }
-  async function accessChanged(terminal) {
+  async function openPresence(fresh, _generation, { signal: presenceSignal, onAccessEnded }) {
+    if (binding.readState().held || fresh.membershipVersion !== access.membershipVersion) await renew(fresh);
+    else binding.resume();
+    presenceSignal.throwIfAborted();
+    const own = binding;
+    presenceEnded = onAccessEnded;
+    presenceSignal.addEventListener("abort", () => {
+      if (presenceEnded !== onAccessEnded) return;
+      presenceEnded = null;
+      own.pause();
+    }, { once: true });
+    return { readPresence: () => own.readPresence(), subscribe: listener => own.subscribe(listener),
+      setPresence: presence => own.setPresence(presence) };
+  }
+  // A changed membership ends the old client for good. What it never sent is kept to copy.
+  async function renew(fresh) {
     const previous = binding, unsentEdits = previous.readState().hasUnsyncedChanges;
-    const fresh = terminal || unsentEdits ? null :
-      await readScriptPresenceAccess(access.projectId, access.actorId, request, signal).catch(() => null);
-    if (signal.aborted || previous !== binding) return;
-    if (!fresh || editors.has(fresh.role) !== editors.has(access.role)) {
-      // Keep what is on screen, unsent words included, but accept nothing more.
-      ended = true;
-      writer?.refresh();
-      return;
-    }
+    const before = previous.readDocument();
+    if (unsentEdits || editors.has(access.role) && !editors.has(fresh.role)) ended = true;
     access = { ...access, ...fresh };
     headers = { ...headers, "X-VERA-CSRF": fresh.csrfToken };
     lease = null;
     releaseFollows();
-    previous.close();
+    movedTo = null;
+    peerRows.clear();
+    connected = false;
     await connect();
+    previous.close();
+    await until(() => ready() && binding.readState().status, firstHeadMs);
+    connected = true;
+    if (unsentEdits && before) {
+      const now = new Map((binding.readDocument() ?? shown).activeDraft.blocks.map(row => [row.id, row.text]));
+      for (const id of unsentRows) {
+        const words = rowOf(before, id)?.text;
+        if (words && now.get(id) !== words) edits.retain(words);
+      }
+    }
+    unsentRows.clear();
+    known = binding.readDocument() ?? known;
+    behind = true;
     changed();
+    later(0);
   }
 
   // A command is prepared by the host under this person's own write session.
@@ -276,7 +317,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const live = binding.readState();
     const status = { ...head, writable: writable(), save: "saved", message: "" };
     if (live.keptOfflineRestoreDraft) status.message = keptDraft;
-    if (ended || live.held) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
+    if (ended || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
     if (live.failure !== undefined || live.hasUnsyncedChanges && ["offline", "sync failed"].includes(live.state))
       return { ...status, save: "failed", message: unsent };
     if (live.status?.materialization === "unstorable") return { ...status, save: "failed", message: unstorable };
@@ -360,16 +401,20 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         if (!binding.change(basis, next, { label: entry.label, draftEdit: typing.draftEdit,
           continueUndo: typing.continueUndo, groupTyping: typing.groupTyping })) return false;
       } finally { applying = false; }
-      lastCommit = binding.readDocument();
+      known = lastCommit = binding.readDocument();
       const action = binding.history("undo").at(-1);
       if (action && action !== previous) {
-        const had = new Set(basis.activeDraft.blocks.map(row => row.id));
+        const kinds = doc => new Map(doc.activeDraft.blocks.map(row => [row.id, row.type]));
+        const had = kinds(basis), has = kinds(next);
         entries.set(action, { focus: entry.focus, reverseFocus: entry.reverseFocus, split: entry.split,
-          created: next.activeDraft.blocks.filter(row => !had.has(row.id)).map(row => row.id) });
+          // Also a cleared row typed into again: its words are new even if the row is not.
+          created: [...has.keys()].filter(id => had.get(id) !== has.get(id)),
+          removed: [...had.keys()].filter(id => had.get(id) !== has.get(id)) });
       }
       const rowId = typing.rowId;
       if (rowId !== undefined) {
-        typedRows.set(rowId, rowOf(lastCommit, rowId)?.text ?? "");
+        typedRows.add(rowId);
+        unsentRows.add(rowId);
         // A page still missing someone else's row must not count as shown because of this key.
         if (typing.shown && shown === basis) { shown = lastCommit; followPlace(); }
         else paint(typing.shown ? undefined : { rowId, offset: typing.caret });
@@ -388,8 +433,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         const action = binding.history(direction).at(-1);
         if (!action) break;
         const entry = entries.get(action), before = binding.readDocument();
-        // Undoing "Add row" or a split removes the row. Someone else's words in it are not ours to remove.
-        const theirs = undoing && entry?.created.some(id => binding.rowHasPeerContent(id));
+        // Undoing "Add row" or a split, or redoing a deletion, removes a row.
+        // Someone else's work in it is not this person's to remove.
+        const theirs = (undoing ? entry?.created : entry?.removed)?.some(id => peerRows.has(id) && rowOf(before, id));
         applying = true;
         try {
           if (theirs || !binding[direction]()) {
@@ -398,7 +444,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           }
         } finally { applying = false; }
         done++;
-        const after = binding.readDocument();
+        batches.delete(action);
+        const after = known = binding.readDocument();
         focus = (undoing ? entry?.focus : entry?.reverseFocus ?? entry?.focus) ?? null;
         if (focus?.rowId !== undefined) {
           const row = rowOf(after, focus.rowId);
@@ -418,6 +465,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     },
     retry: () => binding.retry(),
     redrawSoon() { behind = true; later(0); },
+    openPresence,
     close,
   };
 
@@ -480,7 +528,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (ownCaret && !ids.includes(ownCaret.rowId)) ids.push(ownCaret.rowId);
     const place = selectionIn(document);
     if (!rows && !ownCaret && place?.focused && place.anchor === place.focus)
-      movedTo = wordsMovedTo(shown, next, place.rowId, proseOf(document, place.rowId).textContent, place.focus) ?? movedTo;
+    {
+      const to = wordsMovedTo(shown, next, place.rowId, proseOf(document, place.rowId).textContent, place.focus);
+      if (to) movedTo = { ...to, from: place.rowId };
+    }
     let restoreScroll;
     for (const id of ids) {
       const prose = proseOf(document, id), text = rowOf(next, id).text ?? "";
@@ -520,6 +571,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   }
   async function redraw() {
     drawing = true;
+    if (movedTo && movedTo.from !== selectionIn(document)?.rowId) movedTo = null;
     const place = selectionIn(document), holdPlace = place && follows.get(place.rowId);
     const basis = place && proseOf(document, place.rowId)?.textContent;
     // Followed separately: painting moves on from the current one.
@@ -561,7 +613,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     restoreScroll();
     paint();
   }
-  const upToDate = () => mounted()?.head.document === binding.readDocument() && drawnWritable === writable();
+  // Someone who may now write needs editable rows. Someone who no longer may keeps
+  // the page as it is, and the writer refuses their keys.
+  const drawnFor = () => drawnWritable || !writable();
+  const upToDate = () => mounted()?.head.document === binding.readDocument() && drawnFor();
   // The earliest request stands: steady typing must not keep putting a redraw off.
   function later(ms) {
     const at = view.performance.now() + ms;
@@ -574,9 +629,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (signal.aborted || !connected || !ready() || !behind) return;
     if (!mounted() || writer.busy() || inTheMiddle()) { later(retryMs); return; }
     paint();
-    if (upToDate()) { behind = false; waitingSince = 0; return; }
+    if (upToDate()) { behind = false; waitingSince = 0; movedTo = null; return; }
     const now = view.performance.now();
-    const wordsOnly = drawnWritable === writable() && changedTextRows(shown, binding.readDocument()) !== null;
+    const wordsOnly = drawnFor() && changedTextRows(shown, binding.readDocument()) !== null;
     waitingSince ||= now;
     if (!movedTo && selectionIn(document)?.focused && now - redrawn < betweenRedrawsMs) { later(betweenRedrawsMs - (now - redrawn)); return; }
     if (wordsOnly) {
@@ -599,8 +654,16 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (!connected) return;
     writer?.refresh();
     if (!ready()) return;
+    if (!binding.readState().hasUnsyncedChanges) unsentRows.clear();
     takeSavedHead();
-    if (binding.readDocument() === shown && drawnWritable === writable()) return;
+    const next = binding.readDocument();
+    if (next !== known) {
+      const was = new Map(known.activeDraft.blocks.map(row => [row.id, JSON.stringify(row, followsText)]));
+      for (const row of next.activeDraft.blocks)
+        if (was.has(row.id) && was.get(row.id) !== JSON.stringify(row, followsText)) peerRows.add(row.id);
+      known = next;
+    }
+    if (next === shown && drawnFor()) return;
     behind = true;
     quietSince = view.performance.now();
     paint();
@@ -644,7 +707,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // The page has not been drawn yet: draw it from the shared script, at its saved revision.
   const first = binding.readState();
   if (first.ready) {
-    shown = drawnFrom = binding.readDocument();
+    shown = drawnFrom = known = binding.readDocument();
     if (first.status?.materialization === "current" && typeof first.status.documentDigest === "string")
       head = { revision: first.status.documentRevision, digest: first.status.documentDigest };
     project.head = { ...project.head, document: shown, ...head };

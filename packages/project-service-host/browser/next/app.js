@@ -66,8 +66,9 @@ function finishLoad(load, mounted) {
   });
 }
 
+let mountedReceipt;
 function regionReceipt(project) {
-  const receipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion,
+  const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion,
     appearanceSettings, countdownSettings, backgroundSettings, sortTrial, commentAccount, openComment,
     refreshPresenceAccess(fresh) {
       // Only the guarded, same-actor presence refresh reaches this callback.
@@ -93,7 +94,8 @@ function regionReceipt(project) {
       }
       membershipVersion = fresh.membershipVersion;
       requestHeaders = headers;
-      Object.assign(receipt, { membershipVersion, requestHeaders, appearanceSettings, countdownSettings, backgroundSettings });
+      // The header keeps its first receipt; a redraw since then mounted the script with another.
+      for (const mounted of new Set([receipt, mountedReceipt])) Object.assign(mounted, { membershipVersion, requestHeaders, appearanceSettings, countdownSettings, backgroundSettings });
       if (changed) {
         context.role = fresh.role;
         // This lightweight refresh does not read the producer roster.

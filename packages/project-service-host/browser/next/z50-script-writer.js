@@ -538,7 +538,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const text = cleared ? "" : block?.text;
     const edit = relocated ? relocated.edit : typed && (typable || cleared) ? text === before ? typed : live.rebase(rowId, before, typed) : null;
     // The row itself is still on every page: keep just the words that could not go in.
-    if (!edit) return { ...refused("This text changed before the edit was saved."), unsaved: typed?.insertedText ?? "" };
+    // A row that is gone from the script takes the rest of its words along.
+    if (!edit) return { ...refused("This text changed before the edit was saved."),
+      unsaved: block || (basis.stash ?? []).some(bundle => bundle.rows.some(item => item.id === rowId)) ? typed?.insertedText ?? "" : after };
     const result = live.applyRow(basis, { kind: "edit_narration_text", rowId, ...edit, editId: newId() });
     if (!result.ok) return refused(result.diagnostics?.[0]?.message || "Edit could not be applied.");
     const row = result.document.activeDraft.blocks.find(item => item.id === rowId);
@@ -595,6 +597,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   return {
     read,
     live: !!live,
+    openPresence: live?.openPresence,
     busy: () => queued > 0,
     redrawSoon: () => live?.redrawSoon(),
     presentationHistoryAvailable(card, direction) {

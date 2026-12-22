@@ -7,6 +7,9 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const client = new module.CollaborationClient({ restoreDraftStore: module.browserRestoreDraftStore(access) });
   const lifetime = new AbortController();
   const socketSignal = AbortSignal.any([signal, lifetime.signal]);
+  // Set while the page needs no connection. The client keeps its edits and Undo.
+  let paused = false;
+  let pause = new AbortController();
   const subscribers = new Set();
   let reconnect;
   let connectionClosed = Promise.resolve();
@@ -123,7 +126,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     canRedo: client.undoManager.canRedo() || extrasRedo.length > 0,
   });
   const retryLater = () => {
-    if (reconnect === undefined && !socketSignal.aborted && !held) {
+    if (reconnect === undefined && !socketSignal.aborted && !held && !paused) {
       const delay = Math.random() * retryWindow;
       retryWindow = Math.min(retryWindow * 2, 30_000);
       reconnect = setTimeout(() => { reconnect = undefined; void connect(); }, delay);
@@ -141,10 +144,11 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     notify();
   };
   async function connect() {
-    if (connecting || socketSignal.aborted || held || client.state !== "offline") return;
+    if (connecting || socketSignal.aborted || held || paused || client.state !== "offline") return;
     connecting = true;
     try {
-      const connection = await module.connectBrowserCollaboration(client, access, socketSignal);
+      const connection = await module.connectBrowserCollaboration(client, access,
+        AbortSignal.any([socketSignal, pause.signal]));
       connectionRefused = false;
       connectionClosed = connection.closed.then(({ code }) => {
         if (code === module.CLOSE_ACCESS_REMOVED || code === module.CLOSE_ACCOUNT_SESSION_ENDED) endAccess(true);
@@ -158,7 +162,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
         // A browser WebSocket upgrade failure does not expose its HTTP status.
         // Only a typed ticket refusal identifies the limit; an opaque failed
         // upgrade still means synchronization failed, not that access ended.
-        if (!socketSignal.aborted && !held) {
+        if (!socketSignal.aborted && !held && !paused) {
           const refused = error.status === 503 && error.message === "collaboration_unavailable" ||
             error.message === "collaboration_connection_failed";
           if (connectionRefused !== refused) {
@@ -221,7 +225,6 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       hasUnsyncedChanges: client.hasUnsyncedChanges, acknowledged: client.hasAcknowledgedDocument,
       keptOfflineRestoreDraft: client.hasKeptOfflineRestoreDraft,
     }),
-    rowHasPeerContent: rowId => module.draftRowHasPeerContent(client, rowId),
     // Presence-only consumers need neither a document projection nor undo history.
     readPresence: () => ({ actorId: access.actorId, roster: held ? [] : client.roster, presence: presence() }),
     editRow: module.applyRowEditV2,
@@ -290,6 +293,20 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     },
     undo() { return replayLive("undo"); },
     redo() { return replayLive("redo"); },
+    /** Close the connection but keep the client; `resume` opens it again with a new ticket. */
+    pause() {
+      if (paused || closed) return;
+      paused = true;
+      clearTimeout(reconnect);
+      reconnect = undefined;
+      pause.abort();
+    },
+    resume() {
+      if (!paused || closed) return;
+      paused = false;
+      pause = new AbortController();
+      reconnectNow();
+    },
     setPresence(state) { if (!socketSignal.aborted && !held) client.setPresence(state); },
     close,
   };

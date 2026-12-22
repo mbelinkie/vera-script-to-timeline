@@ -87,22 +87,3 @@ export function watchDraftRowText(client: CollaborationClient, rowId: string, ba
     close() { text.unobserve(observe); },
   };
 }
-
-/**
- * #1979: true when someone else's surviving change is inside this Draft row.
- * Undo of "Add row" or a split removes the row this person created, and with it
- * anything a collaborator has written there since.
- */
-export function draftRowHasPeerContent(client: CollaborationClient, rowId: string): boolean {
-  const text = findDraftRowText(client.doc, rowId);
-  const mine = client.doc.clientID;
-  interface Item { id: { client: number }; deleted: boolean; right: Item | null; content: { type?: Shared } }
-  interface Shared { _start: Item | null; _map: Map<string, Item> }
-  const visit = (shared: Shared): boolean => {
-    const items = [...shared._map.values()];
-    for (let item = shared._start; item; item = item.right) items.push(item);
-    return items.some((item) => !item.deleted &&
-      (item.id.client !== mine || item.content.type !== undefined && visit(item.content.type)));
-  };
-  return text?.parent ? visit(text.parent as unknown as Shared) : false;
-}

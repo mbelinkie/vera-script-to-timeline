@@ -120,7 +120,8 @@ export function createPresenceStatus(host) {
   return { update, clear };
 }
 
-export function mountScriptPresence(host, receipt, media, refreshHeaderAccess) {
+// `openPresence` (#1979) lends the connection the page's live script already has.
+export function mountScriptPresence(host, receipt, media, refreshHeaderAccess, openPresence) {
   if (receipt.headerContext?.mode !== "account" || !receipt.actorId || !receipt.membershipVersion) return () => {};
   const doc = host.ownerDocument, win = doc.defaultView;
   const status = createPresenceStatus(host);
@@ -157,9 +158,9 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess) {
         if (!current()) return;
         access = fresh;
       }
-      const { openLiveAuthoring } = await import("/live-authoring.js");
+      const open = openPresence ?? (await import("/live-authoring.js")).openLiveAuthoring;
       if (!current()) return;
-      const binding = await openLiveAuthoring(access, 0, { signal, onAccessEnded: terminal => {
+      const binding = await open(access, 0, { signal, onAccessEnded: terminal => {
         if (!current()) return;
         if (terminal) denied = true;
         else invalidatedVersion = access.membershipVersion;
