@@ -31,6 +31,7 @@ import { loadQaIdentity } from "./qa-identity.js";
 import { parseQaConfig, type QaConfig } from "./qa-config.js";
 import { applyQaMigrations } from "./migrate.js";
 import { createQaPgPool, type QaPgPool } from "./pg-pool.js";
+import { createHistorySizeWatch, databaseDisk, readHistorySize } from "./history-size.js";
 import { createAuthoringHandler, DEFAULT_AUTHORING_PORT,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
@@ -89,6 +90,8 @@ export interface QaHostInfrastructure {
   historyAuthorNames?: HistoryAuthorNames;
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
+  /** Where the size of saved history is reported; absent means it is not checked. */
+  historySize?: { diskPath: string; write: (line: string) => void };
 }
 
 /**
@@ -146,6 +149,7 @@ export async function startQaServer(
   let server: Server | undefined;
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
+  let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
   let idleFailed = false;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
@@ -164,6 +168,7 @@ export async function startQaServer(
       }
       // Disconnect live editors and write any pending merged text before the pool closes.
       await hub?.close().catch(() => undefined);
+      await historyWatch?.settled();
       await pool?.close();
     })();
     return closing;
@@ -285,12 +290,20 @@ export async function startQaServer(
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
     );
+    const historySize = infrastructure.historySize;
+    const sizePool = pool;
+    historyWatch = historySize && createHistorySizeWatch(
+      () => readHistorySize(sizePool, historySize.diskPath), historySize.write);
     server = await listenQaHttp(config.bindHost, config.port,
-      async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),
+      async (request) => {
+        historyWatch?.check();
+        return await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request);
+      },
       createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
         ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }),
       accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody);
     if (idleFailed) throw new QaStartupRefusal();
+    historyWatch?.check();
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
     await stop().catch(() => undefined);
@@ -324,6 +337,7 @@ export async function serveQaFromEnvironment(
 ): Promise<QaRunningServer> {
   const problemReports = problemReportsFromEnvironment(env);
   const countdownRoot = env.VERA_STT_COUNTDOWN_ROOT;
+  const historySize = { diskPath: databaseDisk(env), write: (line: string) => { process.stderr.write(`${line}\n`); } };
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
@@ -339,7 +353,7 @@ export async function serveQaFromEnvironment(
       readers: await loadResearchReaders(readersFile, protectedCheckoutRoots()),
       ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }),
     };
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports,
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports, historySize,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}), ...(researchReaders ? { researchReaders } : {}) });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
@@ -391,6 +405,7 @@ export async function serveQaFromEnvironment(
     }
     return await startQaServer({ ...config, authoringToken }, {
       problemReports,
+      historySize,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),

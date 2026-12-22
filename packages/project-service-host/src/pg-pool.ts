@@ -10,7 +10,7 @@ export interface QaPgPool extends SqlPool {
 }
 
 export function createQaPgPool(
-  config: QaConfig,
+  config: Pick<QaConfig, "databaseUrl">,
   onIdleError: () => void = () => undefined,
 ): QaPgPool {
   const backend = new pg.Pool({

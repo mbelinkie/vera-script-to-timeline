@@ -27,7 +27,7 @@ const QA_DB = /^vera_stt_qa_[a-z0-9][a-z0-9_]{2,50}$/u;
 const SAFE_USER = /^[a-z_][a-z0-9_]{0,62}$/u;
 const PORT = /^[1-9][0-9]{3,4}$/u;
 
-function parseDatabaseUrl(value: string | undefined): {
+export function parseDatabaseUrl(value: string | undefined): {
   databaseUrl: string;
   databaseName: string;
   databaseUser: string;
