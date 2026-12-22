@@ -187,3 +187,21 @@ it("flags a range changed while the script is open, when the writer returns to t
     await card(page, f).locator(flag).waitFor();
   }, async f => { f.change((await import("./research-range-fixture.js")).loggedRange); });
 });
+
+it("asks Research nothing in Sorting, which has no clip cards, and flags again on the script", async () => {
+  await opened(sizes[1]!, async (page, f) => {
+    const asked: string[] = [];
+    page.on("request", request => { if (request.url().includes("/research-choices")) asked.push(request.url()); });
+    await page.locator("#next-z11-row2 [data-otosort]").click();
+    await page.waitForURL(/z56-state=sorting/u);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await page.locator("#next-sort-body").waitFor();
+    // Tabbing out to the browser and back also fires focus on the window.
+    await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 6000; window.dispatchEvent(new Event("focus")); });
+    await page.waitForLoadState("networkidle");
+    expect(asked).toEqual([]);
+    await page.locator("#next-z11-row2 [data-oback]").click();
+    await card(page, f).locator(flag).waitFor();
+    expect(asked).toHaveLength(1);
+  });
+});
