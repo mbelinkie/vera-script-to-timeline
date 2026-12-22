@@ -11,6 +11,7 @@ import { accountFixture, isPresenceTicket } from "./account-fixture.js";
 it("lists saved threads as r36 does at both sizes, without writes", async () => {
   const h = await accountFixture();
   try {
+    await h.addResearcher();
     const row = h.document.activeDraft.blocks[0];
     if (row?.type !== "narration" || !row.tokens[0]) throw new Error("Expected saved narration");
     const token = row.tokens[0];
@@ -120,6 +121,30 @@ it("lists saved threads as r36 does at both sizes, without writes", async () => 
       expect(errors).toEqual([]);
       expect(requests.every(request => request.method === "GET" && new URL(request.url).origin === h.origin)).toBe(true);
       await context.close();
+      for (const who of ["researcher", "viewer"] as const) {
+        const reader = await browser.newContext();
+        try {
+          await reader.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
+            url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+          const readPage = await reader.newPage();
+          const writes: string[] = [];
+          readPage.on("request", request => {
+            if (request.method() !== "GET" && !isPresenceTicket(request, h, who)) writes.push(request.url());
+          });
+          for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+            await readPage.setViewportSize(size);
+            await readPage.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");
+            await readPage.locator('#next-frame[data-state="ready"]').waitFor();
+            const list = readPage.locator("[data-z45-comments-panel]");
+            expect(await list.locator("[data-cmt-item]").evaluateAll(nodes =>
+              nodes.map(node => node.getAttribute("data-cmt-item")))).toEqual([text, whole]);
+            await list.locator('[data-cmt-grp="res"]').click();
+            expect(await list.locator("[data-cmt-item]").evaluateAll(nodes =>
+              nodes.map(node => node.getAttribute("data-cmt-item")))).toEqual([text, whole, done]);
+          }
+          expect(writes).toEqual([]);
+        } finally { await reader.close(); }
+      }
     } finally { await browser.close(); }
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
     expect(await (await h.request(commentPath)).json()).toEqual(savedComments);

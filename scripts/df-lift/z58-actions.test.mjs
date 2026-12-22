@@ -55,7 +55,7 @@ test("lease is lazy and only exact verified account authority can submit", async
   assert.ok(writes[0].path.endsWith("/write-session"));
   assert.equal(writes[1].options.headers["X-VERA-Write-Session"], lease);
   assert.deepEqual(JSON.parse(writes[1].options.body), statusRequest(view(), "thread", "resolve", makeId));
-  for (const options of [{mode:"local"}, {initialAccess:{...access,role:"viewer"}},
+  for (const options of [{mode:"local"}, {initialAccess:{...access,role:"viewer"}}, {initialAccess:{...access,role:"researcher"}},
     {fresh:{...access,actorId:lease}}, {fresh:{...access,membershipVersion:3}}, {fresh:{...access,role:"viewer"}}, {leaseId:"bad"}]) {
     const f = fixture(options);
     assert.equal((await postStatus(f.saved,"thread","resolve",{makeId})).changed,false);
@@ -154,7 +154,7 @@ test("an authority disposed during a lease request cannot submit", async () => {
   assert.ok(!calls.some(path=>path.endsWith("/operations")));
 });
 
-test("create uses exact frozen live capture and no editing lease, including Viewer", async () => {
+test("create uses exact frozen live capture and no editing lease, including Researcher and Viewer", async () => {
   const {createRequest} = await import("../../packages/project-service-host/browser/next/z58-discussion-model.js");
   const capture = {projectId, documentRevision:4, liveSequence:7,
     anchor:{kind:"text",blockId:"row",startTokenId:"a",endTokenId:"a"},
@@ -164,13 +164,18 @@ test("create uses exact frozen live capture and no editing lease, including View
   assert.deepEqual(input.operation.anchorCapture,capture);
   assert.equal(createRequest(view(),{...capture,documentRevision:5},"hello",makeId),null);
   assert.equal(createRequest(view(),{...capture,liveText:null},"hello",makeId),null);
-  for (const role of ["producer","viewer"]) {
+  for (const role of ["producer","editor","researcher","viewer"]) {
     const f = fixture({initialAccess:{...access,role},fresh:{...access,role}});
     await f.capability.create(input);
     assert.equal(f.calls.filter(c=>c.path.endsWith("/operations")).length,1);
     assert.ok(!f.calls.some(c=>c.path.endsWith("/write-session")));
     assert.deepEqual(JSON.parse(f.calls.find(c=>c.path.endsWith("/operations")).options.body),input);
-    if (role==="viewer") await assert.rejects(f.capability.status(statusRequest(view(),"thread","resolve",makeId)));
+    if (role==="viewer" || role==="researcher") {
+      assert.equal(f.capability.canStatus,false);
+      const before = f.calls.length;
+      await assert.rejects(f.capability.status(statusRequest(view(),"thread","resolve",makeId)));
+      assert.equal(f.calls.length,before);
+    }
   }
 });
 
@@ -273,4 +278,26 @@ test("account seed read uses the signed-in session's CSRF proof, never a local e
     return new Response(JSON.stringify({mode:"local"}),{status:404});
   }),/Comment seed account unavailable/);
   assert.equal(attempts,1);
+});
+
+test("Researcher comment authority rechecks the exact actor, role and generation and never revives", async () => {
+  const researcher = {...access,role:"researcher"};
+  const input = {operation:{kind:"create"}, clientMutationId:mutation, expectedCommentRevision:9};
+  for (const fresh of [{...researcher,actorId:lease},{...researcher,role:"viewer"},
+    {...researcher,membershipVersion:3}]) {
+    const f = fixture({initialAccess:researcher,fresh});
+    assert.ok(f.capability);
+    await assert.rejects(f.capability.create(input), {status:403});
+    assert.equal(f.capability.active,false);
+    const count=f.calls.length;
+    await assert.rejects(f.capability.create(input), {status:403});
+    assert.equal(f.calls.length,count);
+    assert.ok(f.calls.every(c=>c.options.method==="GET"));
+  }
+  for (const role of ["owner","administrator","Researcher",null,undefined]) {
+    assert.equal(fixture({initialAccess:{...researcher,role}}).capability,null);
+  }
+  for (const membershipVersion of [0,-1,1.5,undefined]) {
+    assert.equal(fixture({initialAccess:{...researcher,membershipVersion}}).capability,null);
+  }
 });
