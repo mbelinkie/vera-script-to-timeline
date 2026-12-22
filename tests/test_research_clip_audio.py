@@ -326,8 +326,38 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     assert [
         {key: event[key] for key in unchanged_fields}
         for event in package.manifest["events"]
-        if event["kind"] not in {"row_audio", "music"}
+        if event["kind"] not in {"row_audio", "music", "script_marker"}
     ] == [{key: event[key] for key in unchanged_fields} for event in baseline["events"]]
+
+    # Every logged clip here plays over narration: warned and marked, not muted.
+    speech = {
+        event["music"]["spanId"] for event in audio if event["trackRole"] == "dialogue"
+    }
+    markers = [e for e in package.manifest["events"] if e["kind"] == "script_marker"]
+    assert {marker["marker"]["supportingItemId"] for marker in markers} == speech
+    report = json.loads(compiled.report.read_bytes())
+    assert report["status"] == "ready"
+    warned = [
+        item["entity"]["id"]
+        for item in report["diagnostics"]
+        if item["code"] == "SPEECH_OVER_NARRATION"
+    ]
+    assert sorted(warned) == sorted(speech)
+    fades = {
+        event["music"]["spanId"]: (
+            event["music"]["fadeInFrames"],
+            event["music"]["fadeOutFrames"],
+        )
+        for event in audio
+    }
+    defaults = {"music": 24, "ambience": 12, "effects": 0, "dialogue": 0}
+    for span in document["rowAudioSpans"]:
+        default = defaults[span.get("role", "music")]
+        by_hand = span["settings"]
+        assert fades[span["id"]] == (
+            by_hand.get("fadeInMs", default * 1000 // 24) * 24 // 1000,
+            by_hand.get("fadeOutMs", default * 1000 // 24) * 24 // 1000,
+        )
 
     if mixed:
         # The attested package above admits Ambience on A6. Exercise the
