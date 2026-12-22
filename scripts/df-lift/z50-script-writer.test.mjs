@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { setImmediate, setTimeout, clearTimeout } from "node:timers";
 import { createScriptWriter, textEdit, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibraryCard, captureWordDrop } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
+import { captureRowRange, rowActionFor, staleRangeMessage } from "../../packages/project-service-host/browser/next/z57-row-range.js";
 import { captureSavedPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
 import { captureGap } from "../../packages/project-service-host/browser/next/z20-gap-model.js";
@@ -24,6 +25,15 @@ function host({ failSave = 0, conflict = false, refuse = false, failureStatus = 
     if (path === "/authoring/command") {
       if (refuse) return { ok: false, json: async () => ({ ok: false, diagnostics: [{ message: "Refused." }] }) };
       const { document, command } = body;
+      if (["delete_rows", "stash_group_rows"].includes(command.kind)) {
+        const rows = document.activeDraft.blocks.filter(item => command.rowIds.includes(item.id));
+        const blocks = document.activeDraft.blocks.filter(item => !command.rowIds.includes(item.id));
+        return { ok: true, json: async () => ({ ok: true, document: { ...document,
+          activeDraft: { ...document.activeDraft, blocks },
+          ...(command.kind === "stash_group_rows" ? { stash: [...(document.stash ?? []), { id: command.bundleId, rows }],
+            stashGroups: [{ id: command.groupId, rowIds: command.rowIds }] } : {}),
+        } }) };
+      }
       const blocks = document.activeDraft.blocks.map(item => {
         if (item.id !== command.rowId) return item;
         const before = item.text ?? "";
@@ -1715,6 +1725,107 @@ test("camera authored history preserves highlights, pins and sibling occurrence"
   assert.equal((await w.presentationHistory(c, await w.presentation(c), "redo", w.read().undoEpoch)).ok, true);
   assert.deepEqual(state("v1"), { ...authoredInitial, frames });
   assert.equal(calls.filter(x => x.method === "PUT").length, 0);
+});
+
+test("guarded Draft delete and group Stash require intent and exact ordered IDs", async () => {
+  const { w, fake } = writer();
+  const intent = captureRowRange(w.read().document, "r1", "r2");
+  const { command, label } = rowActionFor(intent, "delete");
+  const group = rowActionFor(intent, "stash-group", (() => { let i = 0; return () => "group-" + ++i; })());
+  for (const [cmd, captured] of [[command, undefined], [command, null],
+    [{ ...command, rowIds: ["r2", "r1"] }, intent], [{ ...command, stashBranch: {} }, intent],
+    [group.command, undefined], [{ ...group.command, rowIds: ["r2", "r1"] }, intent]]) {
+    assert.deepEqual(await w.action(cmd, label, null, null, captured), { ok: false, message: staleRangeMessage });
+  }
+  await w.settled();
+  assert.deepEqual(fake.calls, []);
+  assert.deepEqual(w.read().undo, []);
+  assert.equal(w.read().revision, 4);
+});
+
+for (const action of ["delete", "stash-group"]) {
+  test(`queued ${action} refuses a captured basis changed by an earlier edit`, async () => {
+    const { w, fake } = writer();
+    const intent = captureRowRange(w.read().document, "r1", "r2");
+    const { command, label } = rowActionFor(intent, action, (() => { let i = 0; return () => "group-" + ++i; })());
+    const typing = w.edit("r2", "is green.", "is greener.");
+    const pending = w.action(command, label, null, null, intent);
+    assert.equal((await typing).ok, true);
+    assert.deepEqual(await pending, { ok: false, message: staleRangeMessage });
+    await w.settled();
+    assert.deepEqual(fake.calls.map(call => call.path), ["/authoring/command", `/authoring/projects/${projectId}/document`]);
+    assert.equal(fake.calls[0].body.command.kind, "edit_narration_text");
+    assert.deepEqual(w.read().document.activeDraft.blocks.map(block => block.id), ["r1", "r2"]);
+    assert.equal(w.read().document.activeDraft.blocks[1].text, "is greener.");
+    assert.equal(w.read().undo.length, 1);
+    assert.equal(w.read().revision, 5);
+  });
+
+  test(`guarded ${action} commits one exact command and Undo/Redo with directional focus`, async () => {
+    const original = doc(row("r1", "One"), row("r2", "Two"), row("r3", "Keep"));
+    const { w, fake } = writer({}, original);
+    const intent = captureRowRange(original, "r1", "r2");
+    const { command, label } = rowActionFor(intent, action, (() => { let i = 0; return () => "group-" + ++i; })());
+    const beforeFocus = { selector: "#rm-r1" }, afterFocus = { selector: "[data-undo]" };
+    const expected = structuredClone(command);
+    const pending = w.action(command, label, beforeFocus, afterFocus, intent);
+    command.rowIds.splice(0, 2, "r3");
+    assert.equal((await pending).ok, true);
+    await w.settled();
+    assert.deepEqual(fake.calls.map(call => call.method), ["POST", "PUT"]);
+    assert.deepEqual(fake.calls[0].body.command, expected);
+    const saved = w.read().document;
+    assert.deepEqual(saved.activeDraft.blocks.map(block => block.id), ["r3"]);
+    if (action === "stash-group") assert.deepEqual(saved.stash[0].rows.map(block => block.id), ["r1", "r2"]);
+    else assert.equal(saved.stash, undefined);
+    assert.deepEqual(w.read().undo, [{ label }]);
+    assert.equal(w.read().revision, 5);
+    assert.deepEqual(fake.calls[1].body.document, saved);
+    const undone = await w.undo();
+    assert.deepEqual(undone.document, original);
+    assert.deepEqual(undone.focus, beforeFocus);
+    await w.settled();
+    const redone = await w.redo();
+    assert.deepEqual(redone.document, saved);
+    assert.deepEqual(redone.focus, afterFocus);
+    await w.settled();
+    assert.deepEqual(fake.calls.map(call => call.method), ["POST", "PUT", "PUT", "PUT"]);
+    assert.deepEqual(w.read().undo, [{ label }]);
+  });
+}
+
+test("a guarded command rejected by the contract does not save or add history", async () => {
+  const { w, fake } = writer({ refuse: true });
+  const original = w.read().document;
+  const intent = captureRowRange(original, "r1", "r1");
+  const { command, label } = rowActionFor(intent, "delete");
+  assert.deepEqual(await w.action(command, label, null, null, intent), { ok: false, message: "Refused." });
+  await w.settled();
+  assert.deepEqual(fake.calls.map(call => call.method), ["POST"]);
+  assert.equal(w.read().document, original);
+  assert.deepEqual(w.read().undo, []);
+  assert.equal(w.read().revision, 4);
+  assert.equal(w.read().message, "Refused.");
+});
+
+test("edits.action forwards guarded intent and publishes only a saved receipt", async () => {
+  const { w, fake } = writer();
+  const mounted = [], receipts = [];
+  const edits = createEdits({ document: {}, status: {}, remount: model => { mounted.push(model); } });
+  edits.attach(w);
+  edits.subscribeReceipt(receipt => receipts.push(receipt));
+  const intent = captureRowRange(w.read().document, "r1", "r1");
+  const { command, label } = rowActionFor(intent, "delete");
+  assert.deepEqual(await edits.action(command, label), { ok: false, message: staleRangeMessage });
+  assert.deepEqual(receipts, [{ kind: "refusal", message: staleRangeMessage }]);
+  assert.deepEqual(mounted, []);
+  assert.deepEqual(fake.calls, []);
+  const result = await edits.action(command, label, { rowIntent: intent });
+  assert.equal(result.ok, true);
+  assert.deepEqual(receipts.at(-1), { kind: "action", message: "Delete row completed.", undoToken: result.undoToken });
+  assert.equal(w.read().save, "saved");
+  assert.deepEqual(mounted, [w.read().document]);
+  assert.deepEqual(fake.calls.map(call => call.method), ["POST", "PUT"]);
 });
 
 const gapClip = (id, version = 1) => ({ id, version, type: "visual_only",

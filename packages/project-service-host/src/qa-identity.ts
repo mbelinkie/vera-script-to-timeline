@@ -35,7 +35,7 @@ function record(value: unknown): Record<string, unknown> | null {
 }
 
 /** Open without following the final symlink; verify the same file before reading. */
-async function readPrivateFile(path: string, repositoryRoots?: string | readonly string[]): Promise<string> {
+export async function readPrivateFile(path: string, repositoryRoots?: string | readonly string[]): Promise<string> {
   try {
     const roots = typeof repositoryRoots === "string" ? [repositoryRoots] : repositoryRoots ?? [];
     for (const repositoryRoot of roots) {

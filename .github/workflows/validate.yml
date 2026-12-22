@@ -139,6 +139,28 @@ jobs:
       - name: Lockfiles unchanged
         run: git diff --exit-code -- package-lock.json uv.lock
 
+  media-qualification:
+    # #1909: the Producer's Mac refuses new stills and picture clips when
+    # media_preparation.py changes without a new qualification. Red means rerun
+    # it on that Mac (docs/verification/issue-174/qualify.py); never edit the
+    # records or skip this job.
+    name: Media preparation qualification
+    needs: classify
+    if: ${{ needs.classify.outputs.route == 'full' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: 0.12.5
+          python-version: 3.12.14
+          enable-cache: true
+      - name: Checked-in source matches a recorded qualification
+        run: uv run --frozen python scripts/check_media_qualification.py
+
   service-host:
     name: Service host tests (${{ matrix.shard }}/2)
     needs: classify
@@ -245,9 +267,10 @@ jobs:
     # DF-03 and the /next/ seeded acceptance (#1220), split out of the first
     # fidelity shard so it no longer sets the PR's wall time (GitHub Pro,
     # 2026-12-15). Part "app" is the design-seed inventory plus DF-80's
-    # long-script budgets; parts 1-4 each run a quarter of the /next/ seed
-    # checks (DF_NEXT_SEED_SHARD, round-robin by check). Locally,
-    # `npm run fidelity:seed` still runs everything in one go.
+    # long-script budgets; the numbered parts split the /next/ seed checks
+    # (DF_NEXT_SEED_SHARD) evenly by the seconds recorded in
+    # scripts/df-lift/seed-durations.json. Locally, `npm run fidelity:seed`
+    # still runs everything in one go.
     name: Design seed (${{ matrix.part }})
     needs: classify
     if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
@@ -256,7 +279,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [app, 1/4, 2/4, 3/4, 4/4]
+        part: [app, 1/8, 2/8, 3/8, 4/8, 5/8, 6/8, 7/8, 8/8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -296,6 +319,16 @@ jobs:
         env:
           DF_NEXT_SEED_SHARD: ${{ matrix.part }}
         run: node --test --test-concurrency=1 scripts/df-lift/next-seed.test.mjs
+      # The Harbor Lights #1857 regression captures the actual editor, not a
+      # locked design reference. Only the shard owning Z22 creates these files.
+      - name: Upload Harbor Lights range evidence
+        if: ${{ always() && matrix.part != 'app' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harbor-lights-ranges-${{ strategy.job-index }}
+          path: out/df-lift/next-seeded/1857-*.png
+          if-no-files-found: ignore
+          retention-days: 30
 
   df-lift-drift:
     # DF-05 (#1136): every checked-in df-lift output (browser/next/*.generated.*)
@@ -449,7 +482,7 @@ jobs:
   result:
     # The required check. Its name must stay "TypeScript and Python".
     name: TypeScript and Python
-    needs: [classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed]
+    needs: [classify, docs-only, checks, media-qualification, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
@@ -463,6 +496,7 @@ jobs:
           CLASSIFY: ${{ needs.classify.result }}
           DOCS: ${{ needs.docs-only.result }}
           CHECKS: ${{ needs.checks.result }}
+          MEDIA_QUALIFICATION: ${{ needs.media-qualification.result }}
           SERVICE_HOST: ${{ needs.service-host.result }}
           PYTHON: ${{ needs.python.result }}
           FIDELITY: ${{ needs.fidelity.result }}
@@ -473,7 +507,7 @@ jobs:
           SEED: ${{ needs.seed.result }}
         run: |
           echo "route=$ROUTE areas: python=$RUN_PYTHON service_host=$RUN_SERVICE_HOST design=$RUN_DESIGN"
-          echo "classify=$CLASSIFY docs=$DOCS checks=$CHECKS service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0 df_draft_guard=$DF_GUARD lift=$LIFT seed=$SEED"
+          echo "classify=$CLASSIFY docs=$DOCS checks=$CHECKS media_qualification=$MEDIA_QUALIFICATION service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0 df_draft_guard=$DF_GUARD lift=$LIFT seed=$SEED"
           [ "$CLASSIFY" = success ] || exit 1
           # The draft guard runs on pull requests only: skipped on push is fine.
           case "$DF_GUARD" in
@@ -496,6 +530,7 @@ jobs:
           case "$ROUTE" in
             docs) [ "$DOCS" = success ] ;;
             full) [ "$CHECKS" = success ] &&
+                  [ "$MEDIA_QUALIFICATION" = success ] &&
                   expect "$RUN_SERVICE_HOST" "$SERVICE_HOST" &&
                   expect "$RUN_PYTHON" "$PYTHON" &&
                   expect "$RUN_DESIGN" "$FIDELITY" &&
