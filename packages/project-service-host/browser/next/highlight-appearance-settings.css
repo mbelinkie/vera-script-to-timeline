@@ -17,7 +17,7 @@
   box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
   font: 14px/1.4 Inter, sans-serif;
 }
-@media (max-width: 1024px) {
+@media (max-width: 1151px) {
   .highlight-appearance-dialog { width: min(780px, calc(100vw - 32px)); }
 }
 .highlight-appearance-body { flex: 1 1 auto; min-width: 0; box-sizing: border-box; padding: 16px; overflow-y: auto; }
