@@ -40,6 +40,34 @@ describe("countdown authoring gateway", () => {
     } finally { await h.stop(); }
   }, 30_000);
 
+  it("answers an over-limit frame with the size refusal and drops the upload", async () => {
+    const root = mkdtempSync(join(tmpdir(), "countdown-limit-"));
+    try {
+      const projectId = randomUUID(), actorId = randomUUID();
+      const auth = {
+        authenticateRequest: () => Promise.resolve({ principalKind: "user", principalId: actorId }),
+        authorizeRequest: () => Promise.resolve(),
+        withAuthorizedMutation: (_id: string, _p: unknown, _action: string,
+          operation: (db: unknown, actor: string) => Promise<Response>) => operation(null, actorId),
+      };
+      const route = createCountdownAuthoringHandler(auth as unknown as ProjectAuthorizationService,
+        { authenticate: () => Promise.resolve({ issuer: "test", subject: "test" }) },
+        {} as unknown as ProjectDocumentService, new CountdownStore(root, [], 10));
+      const uploads = "http://127.0.0.1:3000/v1/projects/" + projectId + "/countdown/uploads";
+      const started = await route(new Request(uploads, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ folderName: "frames", frameCount: 2 }) }));
+      const { assetId } = await started!.json() as { assetId: string };
+      const put = (ordinal: number, size: number) => route(new Request(uploads + "/" + assetId + "/frames/" + ordinal, {
+        method: "PUT", body: new Uint8Array(size), headers: { "content-type": "application/octet-stream",
+          "x-vera-frame-name": "f" + ordinal + ".png", "x-vera-frame-length": String(size), "x-vera-frame-offset": "0" } }));
+      expect((await put(1, 5))?.status).toBe(200);
+      const refused = await put(2, 6);
+      expect(refused?.status).toBe(422);
+      expect(await refused!.json()).toMatchObject({ error: "too_large" });
+      expect((await put(2, 5))?.status).toBe(404);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it("requires the current role on every operation, preserves the ordinary body boundary, and scopes previews", async () => {
     const root = mkdtempSync(join(tmpdir(), "countdown-route-"));
     try {

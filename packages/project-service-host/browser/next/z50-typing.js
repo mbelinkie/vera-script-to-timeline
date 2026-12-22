@@ -4,17 +4,35 @@
 // touched while a row has focus. When focus leaves the script's text, or on
 // Undo outside the mounted text snapshot, redraw from the writer’s document.
 import { matchesPresentationProjection } from "./youtube-presentation-model.js";
+import { row2Markers } from "./sidebar-navigation.js";
 import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
-// Only the transient selected-words controls may defer a typing redraw.
+// The transient selected-words controls have their own blur deferral.
 export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu]");
+const historyControl = target => target?.closest?.("[data-z62-history]");
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const editableProse = (target) => {
   const prose = target?.closest?.("[data-prose]");
   return prose?.isContentEditable ? prose : null;
 };
+
+// The control the writer is on, found again after a redraw: in the script by its place among
+// its row's controls and its name, in the toolbar (History, once closed) by its marker.
+function sameControl(document) {
+  const active = document.activeElement;
+  const marker = active?.closest?.("#next-z11-row2") && row2Markers.find(name => active.hasAttribute(name));
+  if (marker) return { ifActive: active, find: () => document.querySelector(`#next-z11-row2 [${marker}]`) };
+  const id = active?.closest?.("[data-z20-block]")?.getAttribute("data-z20-block");
+  if (!id) return null;
+  const controls = () => [...document.querySelectorAll(`[data-z20-block="${CSS.escape(id)}"] :is(button, [tabindex="0"])`)];
+  const index = controls().indexOf(active), name = active.getAttribute("aria-label");
+  return { ifActive: active, find: () => {
+    const next = controls()[index];
+    return next?.getAttribute("aria-label") === name ? next : null;
+  } };
+}
 
 /** The caret's offset in the row's saved text. Caps and other non-text marks have no text. */
 export function caretOffset(prose, selection) {
@@ -216,14 +234,16 @@ export function createEdits({ document, status, remount }) {
     }
   };
   const activeRow = () => editableProse(document.activeElement)?.getAttribute("data-prose");
-  const redraw = (focus, focusOptions) => {
+  const redraw = (focus, focusOptions, owner = writer) => {
     pendingBlur = null;
     blurHolds.clear();
     restoreTyping = undefined;
     redraws++;
     remounting = remounting.catch(() => undefined).then(async () => {
+      if (writer !== owner) return;
       const handoff = writing;
       await handoff?.composition?.promise;
+      if (writer !== owner) return;
       // Keep a real input target alive while the script DOM is absent.
       if (handoff && !handoff.cancelled && handoff.owner === writer && document.createElement &&
           (document.activeElement === handoff.source || document.activeElement === handoff.target)) {
@@ -236,8 +256,11 @@ export function createEdits({ document, status, remount }) {
       }
       if (handoff && !handoff.sink && document.activeElement !== handoff.source &&
           document.activeElement !== handoff.target) handoff.cancelled = true;
-      await remount(writer.read().document, async () => {
+      // A redraw with no target of its own keeps the script control that has focus now.
+      const target = focus ?? sameControl(document);
+      await remount(owner.read().document, async () => {
         await handoff?.composition?.promise;
+        if (writer !== owner) return;
         if (handoff && (handoff.cancelled || handoff.owner !== writer || !writer.read().writable ||
             handoff.sink && document.activeElement !== handoff.sink)) return;
         if (focus?.rowId !== undefined) {
@@ -247,12 +270,20 @@ export function createEdits({ document, status, remount }) {
             prose.focus(focusOptions); placeCaret(prose, focus.offset); return;
           }
         }
-        if (focus?.selector) document.querySelector(focus.selector)?.focus(focusOptions);
+        // A control taking focus back never takes it from where the writer has gone since.
+        const active = document.activeElement;
+        if (target?.ifActive && active && active !== target.ifActive && active !== document.body) return;
+        if (target?.find) { target.find()?.focus?.({ preventScroll: true }); return; }
+        if (focus?.selector) (document.querySelector(focus.selector) ??
+          (focus.fallbackSelector && document.querySelector(focus.fallbackSelector)))?.focus?.(focus.options ?? focusOptions);
       });
       handoff?.sink?.remove();
       if (handoff) handoff.sink = null;
-    }).finally(() => { redraws--; });
+    }).finally(() => { redraws--; notify(); });
     typedSinceMount = false;
+    // The newly mounted Footage controls must not accept a gesture until
+    // every region has settled and the redraw has finished restoring focus.
+    notify();
     return remounting;
   };
   // Only the blur refresh waits for a menu gesture. Explicit model redraws
@@ -262,7 +293,7 @@ export function createEdits({ document, status, remount }) {
     if (!pending) return;
     await writer.settled();
     if (pending !== pendingBlur || writing || blurHolds.size || footage || editableProse(document.activeElement) ||
-        selectionControl(document.activeElement) || writer.read().restoreLocked) return;
+        selectionControl(document.activeElement) || historyControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
     if (typedSinceMount) {
       const focus = pending.focus;
@@ -280,7 +311,7 @@ export function createEdits({ document, status, remount }) {
   };
   const edits = {
     onTypingUndo(restore) { restoreTyping = restore; },
-    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; receiptSequence += 1; if (footage) footage.trimReceipt = null; writer = next; notify(); },
+    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; writer = next; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
     writingTarget(target) {
       return writing && (target === writing.sink ||
@@ -311,6 +342,7 @@ export function createEdits({ document, status, remount }) {
       return true;
     },
     get writable() { return !!writer && writer.read().writable; },
+    get redrawing() { return redraws > 0; },
     state: () => writer?.read(),
     retrySave() {
       const owner = writer;
@@ -438,6 +470,8 @@ export function createEdits({ document, status, remount }) {
         return drainBlur();
       };
     },
+    /** Retry an existing blur when the History dialog loses focus or closes. */
+    drainBlur,
     /** Focus left the script's text: once the queue settles, redraw the other regions. */
     async leave(focus) {
       if (!writer || writing || !typedSinceMount) return;
@@ -455,10 +489,10 @@ export function createEdits({ document, status, remount }) {
       });
     },
     /** A whole-row action (DF-57): redraw every region, then focus `after`. */
-    async action(command, label, { undoFocus = null, after = null } = {}) {
+    async action(command, label, { undoFocus = null, after = null, rowIntent } = {}) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.action(command, label, undoFocus, after);
+      const result = await owner.action(command, label, undoFocus, after, rowIntent);
       if (owner !== writer) return result;
       if (result.ok) await redraw(after);
       const message = command.kind === "stash_rows" && label.startsWith("Stash ")
@@ -478,6 +512,28 @@ export function createEdits({ document, status, remount }) {
       if (result.ok || result.committed) await redraw(result.focus);
       await actionReceipt(owner, sequence, result, target?.kind === "selected_words" ? "Quote attached." : "Quote inserted.");
       return result;
+    },
+    /** #1853: mount-owned exact divider actions; blur must not remount the
+     * old rows before the queued command has a chance to resolve. */
+    async gapAction(capture, kind, options = {}) {
+      const owner = writer, sequence = ++receiptSequence;
+      const current = () => writer === owner && (options.current?.() ?? true);
+      if (!edits.writable || composing || writing || !current()) {
+        const message = "Finish editing the current script before using this divider.";
+        publish({ kind: "refusal", message });
+        return { ok: false, message };
+      }
+      const release = edits.holdBlurRefresh();
+      try {
+        const result = await owner.gapAction(capture, kind, { current });
+        if (writer !== owner) return result;
+        if ((result.ok || result.committed) && current()) await redraw(result.focus, undefined, owner);
+        if (writer === owner) await actionReceipt(owner, sequence, result,
+          kind === "create_row" ? "Row added." : kind === "add_row_transition" ? "Transition added." : "Transition removed.");
+        return result;
+      } finally {
+        if (writer === owner) await release();
+      }
     },
     /** DF-57: one verified saved placement, with separate Undo and Redo focus. */
     async placement(intent, label, { undoFocus = null, after = null } = {}) {
@@ -567,6 +623,20 @@ export function decorateUndo(root, edits) {
   button.setAttribute("aria-disabled", state.undo.length && state.writable ? "false" : "true");
   button.setAttribute("title", title);
   button.setAttribute("aria-label", title);
+}
+
+// r36 r11ProseKey (decision 140): Escape leaves the narration for the row's first
+// visual, or its ⋯, so Tab continues through that row. The page may redraw once
+// the typing settles; the same control in the new page then takes focus.
+function leaveForVisual(prose, edits) {
+  const row = `[data-z20-block="${CSS.escape(prose.getAttribute("data-prose"))}"]`;
+  const selector = row + " [data-slot]", fallbackSelector = row + " [data-rowmenu]";
+  const document = prose.ownerDocument;
+  const release = edits.holdBlurRefresh();
+  prose.blur();
+  const target = document.querySelector(selector) ?? document.querySelector(fallbackSelector);
+  target?.focus({ preventScroll: true });
+  void release(target && { selector, fallbackSelector, ifActive: target, options: { preventScroll: true } });
 }
 
 /** Native typing in the script's narration rows. */
@@ -671,7 +741,7 @@ export function mountTyping(root, edits, footer) {
   const keydown = (event) => {
     const prose = editableProse(event.target);
     if (event.defaultPrevented || event.isComposing || composing) return;
-    if (prose && event.key === "Escape") { event.preventDefault(); prose.blur(); return; }
+    if (prose && event.key === "Escape") { event.preventDefault(); leaveForVisual(prose, edits); return; }
     if (prose && !edits.writable && ["Tab", "Backspace", "Delete", "Enter"].includes(event.key)) { event.preventDefault(); return; }
     const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.isComposing && !composing;
     const range = prose && plain && (event.key === "Tab" || event.key === "Backspace") ? selectionOffsets(prose, document.getSelection()) : null;
@@ -715,6 +785,60 @@ export function mountTyping(root, edits, footer) {
     edits.composition(false);
     for (const [name, listener] of Object.entries(listeners)) root.removeEventListener(name, listener);
     note.remove();
+  };
+}
+
+// Page-owned: a native press can move focus out of prose before the browser
+// delivers its click. Hold only History gestures (including a gesture leaving
+// the dialog), then let the normal blur reconciliation run when focus departs.
+export function mountHistoryBlur(document, edits) {
+  const view = document.defaultView;
+  let gesture = null, focusTimer;
+  const release = (held) => {
+    if (!held || gesture !== held) return;
+    gesture = null;
+    view.clearTimeout(held.timer);
+    void held.release();
+  };
+  const afterGesture = held => {
+    if (!held || gesture !== held) return;
+    view.clearTimeout(held.timer);
+    // Native click normally follows pointerup in the same dispatch. A task
+    // also releases a gesture that ends without a click (e.g. a scrollbar drag).
+    held.timer = view.setTimeout(() => release(held), 0);
+  };
+  const pointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    release(gesture);
+    if (!historyControl(event.target) && !historyControl(document.activeElement) &&
+        !event.target?.closest?.("[data-r32hist-btn]")) return;
+    gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
+  };
+  const pointerup = event => {
+    if (gesture?.id === event.pointerId) afterGesture(gesture);
+  };
+  const pointercancel = event => {
+    if (gesture?.id === event.pointerId) release(gesture);
+  };
+  const click = event => {
+    if (gesture && (event.pointerId === undefined || event.pointerId === gesture.id)) afterGesture(gesture);
+  };
+  const focusout = event => {
+    if (!historyControl(event.target) || historyControl(event.relatedTarget)) return;
+    view.clearTimeout(focusTimer);
+    // History can replace its focused control synchronously during render.
+    // Check the actual focus after that transfer, not the intermediate body.
+    focusTimer = view.setTimeout(() => { void edits.drainBlur(); }, 0);
+  };
+  const blur = () => release(gesture);
+  const listeners = { pointerdown, pointerup, pointercancel, click, focusout };
+  for (const [name, listener] of Object.entries(listeners)) document.addEventListener(name, listener, true);
+  view.addEventListener("blur", blur);
+  return () => {
+    for (const [name, listener] of Object.entries(listeners)) document.removeEventListener(name, listener, true);
+    view.removeEventListener("blur", blur);
+    view.clearTimeout(focusTimer);
+    release(gesture);
   };
 }
 

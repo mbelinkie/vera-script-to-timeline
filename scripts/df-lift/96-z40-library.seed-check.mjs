@@ -1,6 +1,8 @@
-/* global document, getComputedStyle */
+/* global document, getComputedStyle, URL */
 import assert from "node:assert/strict";
 import { stateHook } from "./z40-library.measure-state.mjs";
+import { assertNamedFocus } from "./z81-focus-order.mjs";
+import { resolveState, withMeasurementState } from "./measure-region.mjs";
 
 const library = "#next-side-panel > [data-fpanel]";
 const controls = '[data-df-family="z40-library-controls"]';
@@ -158,7 +160,25 @@ async function assertBehaviour(next, requests) {
   assert.deepEqual(lists.quotes, all.quotesAll.filter(card => card.used).map(card => card.id));
   assert.equal(await panel.locator('[data-fp-use="used"]').evaluate(node => getComputedStyle(node).backgroundColor), "rgb(43, 47, 54)");
   assert.equal(await panel.locator('[data-fp-use="all"]').evaluate(node => getComputedStyle(node).backgroundColor), "rgb(255, 255, 255)");
-  await click('[data-fp-use="all"]');
+  // Usage is a roving radio group. Home and End move both selection and focus.
+  await next.keyboard.press("Home");
+  await assertNamedFocus(next, { locator: panel.locator('[data-fp-use="all"]'), role: "radio", name: "All" }, "Z40 Usage Home");
+  assert.deepEqual((await shown(panel)).footage, all.footage);
+  await next.keyboard.press("End");
+  await assertNamedFocus(next, { locator: panel.locator('[data-fp-use="used"]'), role: "radio", name: "Used" }, "Z40 Usage End");
+  assert.deepEqual((await shown(panel)).footage, all.footageAll.filter(card => card.used).map(card => card.id));
+  await next.keyboard.press("Home");
+  // The group has one Tab stop, with native reverse traversal back to it.
+  const use = panel.locator('[data-fp-use="all"]');
+  await next.keyboard.press("Shift+Tab");
+  await assertNamedFocus(next, { locator: panel.locator("[data-fp-sort]"), role: "combobox", name: "Sort footage" }, "Z40 reverse Tab to Sort");
+  await next.keyboard.press("Tab");
+  await assertNamedFocus(next, { locator: use, role: "radio", name: "All" }, "Z40 forward Tab to Usage");
+  await next.keyboard.press("Tab");
+  assert.equal(await panel.locator("[data-fp-thumb]").evaluate(node => node === document.activeElement), true);
+  await next.keyboard.press("Shift+Tab");
+  await assertNamedFocus(next, { locator: use, role: "radio", name: "All" }, "Z40 reverse Tab to Usage");
+  console.log("DF-81 Z40: Usage Home, End, Sort footage → checked All → Thumbnails and reverse");
 
   await panel.locator("[data-fp-sort]").selectOption("title");
   lists = await shown(panel);
@@ -168,6 +188,10 @@ async function assertBehaviour(next, requests) {
   assert.deepEqual((await shown(panel)).footage, all.footage);
 
   // Unwired: the designed value stays; hover or focus shows the note.
+  await panel.locator("[data-fp-shortcb]").press("Space");
+  assert.equal(await panel.locator("[data-fp-shortcb]").isChecked(), false);
+  await panel.locator("[data-fp-thumb]").press("ArrowRight");
+  assert.equal(await panel.locator("[data-fp-thumb]").inputValue(), "40");
   await click("[data-fp-shortcb]");
   assert.equal(await panel.locator("[data-fp-shortcb]").isChecked(), false);
   await panel.locator("[data-fp-logger]").hover();
@@ -187,6 +211,7 @@ async function assertBehaviour(next, requests) {
 
   const { count, ...state } = await controlState(panel);
   assert.deepEqual(state, defaults);
+  assert.equal(count, expectedCount("all", all, all.footage.length));
   assert.deepEqual(await shown(panel), all);
   assert.equal(next.url(), url);
   assert.equal(requests.length, before, "Library filters perform no request");
@@ -202,10 +227,13 @@ export default {
     const regions = inputs.regions.regions.filter(region => region.id.startsWith("s03.dfz-z40-library."));
     assert.deepEqual(regions.map(region => region.id), states.map(state => "s03.dfz-z40-library." + state));
     for (const region of regions) {
-      assert.equal(region.status, "pending");
+      if (region.state === "s03.default") assert.equal(region.status, "pending");
+      else assert.ok(["pending", "locked"].includes(region.status), region.id);
+      assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
       assert.equal(region.design.selector, "[data-cmt-sidebar]");
       assert.equal(region.app.selector, "#next-side-panel");
-      assert.equal(Boolean(stateHook.plan(region)), region.state === "s03.default");
+      assert.ok(resolveState(region, [stateHook]), region.id);
+      assert.equal(Object.hasOwn(region.app, "unreachable"), false);
     }
   },
   async afterLoad({ next, viewport, receipt, saved, requests, origin }) {
@@ -230,9 +258,17 @@ export default {
   async afterResize(_context, _state, handles) {
     for (const handle of handles) await handle.dispose();
   },
-  async perViewportStates({ next, viewport, inputs }) {
-    const region = inputs.regions.regions.find(region => stateHook.matches(region) && region.state === "s03.default");
-    await stateHook.plan(region).verify({ page: next, viewport });
+  async perViewportStates({ next, viewport, inputs, saved, requests, origin }) {
+    const regions = inputs.regions.regions.filter(region =>
+      region.id.startsWith("s03.dfz-z40-library."));
+    for (const region of regions) {
+      await withMeasurementState(resolveState(region, [stateHook]), { page: next, viewport, saved }, async () => {});
+      await assertFrame(next, viewport);
+      const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+      assert.deepEqual(receipt.head, saved);
+      assert.equal(receipt.libraryStatus, null);
+      assertReads(requests, origin);
+    }
   },
   async empty({ next, emptySaved, viewport, requests, origin }) {
     // An authorized empty Script still gets the read-only chrome, not a fabricated empty Library.

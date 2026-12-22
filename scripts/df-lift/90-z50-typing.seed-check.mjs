@@ -5,6 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { setTimeout, clearTimeout } from "node:timers";
 import path from "node:path";
 import { waitForAsync } from "./wait-async.mjs";
+import { assertFocusRoute, assertNamedFocus } from "./z81-focus-order.mjs";
 
 const frame = "#next-frame";
 const hint = "Return: paragraph · Tab: split row · Esc: leave text";
@@ -29,7 +30,10 @@ const undoState = next => next.locator("#next-z11-row2 [data-undo]").evaluate(bu
 const footNote = next => next.locator('#next-footer [data-zone="2"] [role="status"] .z50-foot-note').count();
 // Settled: the writer is idle and its saved row holds the expected text.
 const settledAs = async (next, rowId, text) => {
-  await next.evaluate(async () => { globalThis.z50Edits = (await import("/next/app.js")).currentEdits; });
+  await next.evaluate(async () => {
+    globalThis.z50App = await import("/next/app.js");
+    globalThis.z50Edits = globalThis.z50App.currentEdits;
+  });
   await next.waitForFunction(({ rowId, text }) => {
     const state = globalThis.z50Edits();
     return state?.save === "saved" && state.document.activeDraft.blocks.find(block => block.id === rowId)?.text === text;
@@ -62,6 +66,20 @@ const caretAt = (next, rowId, offset) => next.evaluate(async ([rowId, offset]) =
 }, [rowId, offset]);
 const focusedRow = next => next.evaluate(() => document.activeElement?.getAttribute("data-prose"));
 const rowIds = head => head.document.activeDraft.blocks.map(block => block.id);
+
+// A saved writer receipt and newly rendered text can precede completion of the
+// asynchronous region remount (including restoration of the Undo caret).
+// Starting the next independent gesture before that point lets the remount
+// steal the focus/caret we just set up for Tab.
+export function restoredProseReady({ rowId, text }, app = globalThis.z50App, root = document) {
+  const state = app.currentEdits();
+  const prose = root.querySelector(`[data-prose="${rowId}"]`);
+  return state?.save === "saved" && app.currentProject()?.head.document === state.document &&
+    prose?.isContentEditable === true && prose.textContent === text && root.activeElement === prose;
+}
+async function waitForRestoredProse(next, rowId, text) {
+  await next.waitForFunction(restoredProseReady, { rowId, text }, { timeout: 15_000 });
+}
 
 async function drainHeldRoutes(next, pattern, handler, handlers) {
   const results = await Promise.allSettled(handlers);
@@ -240,7 +258,8 @@ async function replacementRanges(next, page, copyId, row, original) {
     original.document.activeDraft.blocks.filter(block => block.id !== row.id));
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, row.id, row.text);
-  await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [row.id, row.text]);
+  // The next gesture is a Tab: wait until the redraw after this Undo has put the caret back too.
+  await waitForRestoredProse(next, row.id, row.text);
   head = await headOf(page, copyId);
   assert.deepEqual(head.document, original.document);
 }
@@ -745,12 +764,45 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
 
 export default {
   id: "z50-typing",
-  async afterLoad({ next }) {
+  async afterLoad({ next, saved, viewport, readSaved, reload }) {
     // The seeded session is an enrolled local Producer: Undo is wired and starts empty.
     assert.deepEqual(await undoState(next), { title: "Nothing to undo in this session",
       label: "Nothing to undo in this session", disabled: "true", unwired: false });
     assert.ok(await next.locator("#z20-script [data-prose][contenteditable=true]").count() > 0);
     assert.equal(await footNote(next), 0);
+    const keyboardReceipt = () => next.evaluate(async () => {
+      const { document, undo, revision, save } = (await import("/next/app.js")).currentEdits();
+      return { document, undo, revision, save };
+    });
+    const beforeKeyboard = await keyboardReceipt();
+    assert.equal(beforeKeyboard.save, "saved");
+    const blocks = saved.document.activeDraft.blocks;
+    const row = blocks[blocks.findIndex(block => block.type === "section") + 1];
+    assert.equal(row.type, "narration");
+    const words = row.text.replace(/\[[^\]]*\]/gu, " ").trim().split(/\s+/u);
+    const opening = words.slice(0, 5).join(" ").replace(/[.,;:]+$/u, "") + (words.length > 5 ? "…" : "");
+    const band = next.locator('[data-z20-block="' + row.id + '"]');
+    const prose = { locator: band.locator("[data-prose]"), role: "textbox",
+      name: "Narration, editable: " + opening, outline: true };
+    await next.mouse.move(1, 1);
+    await assertFocusRoute(next, [
+      { locator: band.locator("[data-cmt-addrow]"), role: "button",
+        name: "Start a discussion on the whole row “" + opening + "”", outline: true },
+      prose,
+    ], "Z50 narration entry " + viewport + (reload ? " reload" : " initial"));
+    // Return to prose by Tab from the comment button. Never Tab from prose:
+    // that is D114's split-row command, already covered on a separate copy.
+    await next.keyboard.press("Tab");
+    await assertNamedFocus(next, prose, "Z50 editable narration");
+    assert.equal(await next.locator("#next-footer .z50-foot-note").textContent(), hint);
+    await next.keyboard.press("Escape");
+    await next.locator("#next-footer .z50-foot-note").waitFor({ state: "detached" });
+    // r36 decision 140: Escape moves to the row's first visual, so Tab continues there.
+    const firstVisual = `[data-z20-block="${row.id}"] [data-slot]`;
+    assert.equal(await next.locator(firstVisual).first().evaluate(element =>
+      element === document.activeElement && getComputedStyle(element).outlineStyle), "solid");
+    assert.deepEqual(await keyboardReceipt(), beforeKeyboard, "reverse Tab and Escape leave writer state and undo unchanged");
+    assert.deepEqual(await readSaved(), saved, "navigating into and out of narration changes no saved receipt");
   },
   // Typing writes, so it runs on a copy of the seeded script; the seed itself stays unchanged.
   async afterStates(context) {
@@ -829,6 +881,14 @@ export default {
     await next.keyboard.press("Escape");
     await next.locator("#next-footer .z50-foot-note").waitFor({ state: "detached" });
     await next.waitForFunction(id => !document.activeElement?.closest?.(`[data-prose="${id}"]`), row.id);
+    // The redraw hands focus to the same row's first visual, never to the top of the page.
+    await waitForAsync(next, async id => {
+      const { currentEdits } = await import("/next/app.js");
+      // The ⋯ comes first in the page, but only stands in for a row with no visual.
+      const row = `[data-z20-block="${id}"] `;
+      return currentEdits().save === "saved" && document.activeElement ===
+        (document.querySelector(row + "[data-slot]") ?? document.querySelector(row + "[data-rowmenu]"));
+    }, row.id, { timeout: 15_000 });
     // Redrawn from the saved document: the typed word has its own token.
     const last = head.document.activeDraft.blocks.find(block => block.id === row.id).tokens.at(-1);
     assert.equal(last.value,"x");
@@ -850,10 +910,10 @@ export default {
     // Undo from the keyboard: the break, then the word, back to the exact original.
     await next.keyboard.press("ControlOrMeta+z");
     await settledAs(next, row.id, row.text + " ahoy");
-    await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [row.id, row.text + " ahoy"]);
+    await waitForRestoredProse(next, row.id, row.text + " ahoy");
     await next.keyboard.press("ControlOrMeta+z");
     await settledAs(next, row.id, row.text);
-    await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [row.id, row.text]);
+    await waitForRestoredProse(next, row.id, row.text);
     head = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.deepEqual(head.document, original.document);
     assert.equal(await next.locator(`[data-prose="${row.id}"]`).textContent(), row.text);

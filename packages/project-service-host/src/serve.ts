@@ -8,7 +8,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { ProjectAuthorizationService } from "@vera/project-authorization";
+import { ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
@@ -22,6 +22,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, 
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
@@ -70,6 +71,8 @@ export interface QaHostInfrastructure {
   researchCatalog?: AuthoringResearchCatalog;
   /** Independent per-principal Research read boundary, not the host catalog bearer. */
   researchChoiceReadPort?: ResearchAuthorizedReadPort;
+  /** Each person's own Research credential; used only when no port is supplied. */
+  researchReaders?: ResearchReaders;
   /** Exact capture and per-principal Research verification; absent fails closed. */
   pageAuthoringPort?: PageAuthoringPort;
   pageAuthoring?: PageAuthoringInfrastructure;
@@ -82,7 +85,7 @@ export interface QaHostInfrastructure {
   problemReports?: ProblemReportConfig;
   /** Trusted, already-validated quote registry; absent means legacy EV24 only. */
   quoteTemplates?: ProjectQuoteTemplates;
-  /** Optional verified, project-scoped Timeline author names; absent uses neutral history labels. */
+  /** Explicit trusted fixture override; ordinary hosts use the identity/member directory. */
   historyAuthorNames?: HistoryAuthorNames;
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
@@ -171,10 +174,14 @@ export async function startQaServer(
     const accountIdentity = infrastructure.accountMode?.identity;
     // Account cookies are consumed only by the browser gateway and its ticketed upgrade.
     // Raw API and WebSocket identity adapters receive bearer credentials only.
-    const identity = accountIdentity ? { authenticate: async (request: Request) =>
+    const identity: SuiteIdentityPort = accountIdentity ? { authenticate: async (request: Request) =>
       await accountIdentity.authenticate(new Request(request.url, { headers: {
         authorization: request.headers.get("authorization") ?? "",
-      } })) } : qaIdentity;
+      } })),
+      ...(accountIdentity.displayNameFor && {
+        displayNameFor: (issuer: string, subject: string) => accountIdentity.displayNameFor!(issuer, subject),
+      }),
+    } : qaIdentity;
     const host = `127.0.0.1:${config.port}`;
     const origin = `http://${host}`;
     const authorization = config.authoringToken === undefined ? undefined :
@@ -188,7 +195,7 @@ export async function startQaServer(
     });
     await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     if (idleFailed) throw new QaStartupRefusal();
-    const auth = new ProjectAuthorizationService(pool);
+    const auth = new ProjectAuthorizationService(pool, identity);
     // Keep the default beside the verified private identity, not in the
     // checkout or a temporary directory. Distinct databases use distinct roots.
     let countdownRoot = infrastructure.countdownRoot;
@@ -218,8 +225,10 @@ export async function startQaServer(
     });
     const live = hub = new CollaborationHub(collaboration);
     await collaboration.recover();
-    const researchChoices = infrastructure.researchChoiceReadPort
-      ? new ResearchChoiceReadService(documents, infrastructure.researchChoiceReadPort) : undefined;
+    const researchChoicePort = infrastructure.researchChoiceReadPort ??
+      (infrastructure.researchReaders && createResearchReaderPort(infrastructure.researchReaders, pool));
+    const researchChoices = researchChoicePort
+      ? new ResearchChoiceReadService(documents, researchChoicePort) : undefined;
     const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(researchChoices && { researchChoices }),
@@ -323,7 +332,15 @@ export async function serveQaFromEnvironment(
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     });
     if (dirty.trim() !== "") throw new QaStartupRefusal();
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports, ...(countdownRoot !== undefined ? { countdownRoot } : {}) });
+    // Without this file Compare, Keep and Update stay unavailable. A shared
+    // bearer such as VERA_RESEARCH_BEARER is never used for them instead.
+    const readersFile = env.VERA_RESEARCH_READERS_FILE;
+    const researchReaders: ResearchReaders | undefined = readersFile === undefined ? undefined : {
+      readers: await loadResearchReaders(readersFile, protectedCheckoutRoots()),
+      ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }),
+    };
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports,
+      ...(countdownRoot !== undefined ? { countdownRoot } : {}), ...(researchReaders ? { researchReaders } : {}) });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
     const config = parseQaConfig({
@@ -377,6 +394,7 @@ export async function serveQaFromEnvironment(
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),
+      ...(researchReaders ? { researchReaders } : {}),
       ...(researchMedia ? { researchMedia } : {}),
     });
   } catch {

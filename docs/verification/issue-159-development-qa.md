@@ -126,7 +126,14 @@ In addition to the operator variables above, privately generate three
 independent 32-byte random lowercase hex tokens. The private mode-0600
 `VERA_STT_QA_IDENTITY_FILE` must contain their SHA-256 digests mapped to
 `synthetic-producer`, `synthetic-editor` and `synthetic-viewer` with the
-issuer `urn:vera:stt:development-qa`. Export the raw tokens **only** into
+issuer `urn:vera:stt:development-qa`. An optional `displayName` field on each
+version-1 credential (for example, `"displayName": "Alex Example"`) supplies
+the verified member name for Members and authorized Script History; absent
+names remain unknown. The name is presentation-only and never grants access.
+Account-mode hosts can provide the equivalent optional trusted identity
+directory lookup; no name is inferred from identity claims or member codes.
+
+Export the raw tokens **only** into
 the local process environment as
 `VERA_STT_QA_SMOKE_PRODUCER_TOKEN`,
 `VERA_STT_QA_SMOKE_EDITOR_TOKEN`,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { writeFile } from "node:fs/promises";
 import { isNextLibraryRead } from "./measure-seed.mjs";
+import { assertNamedFocus } from "./z81-focus-order.mjs";
 
 const player = ".z55-player";
 const wait = { timeout: 120_000 };
@@ -9,8 +10,10 @@ const range = async dialog => ({
   start: Number(await dialog.getAttribute("data-z55-start-frame")),
   end: Number(await dialog.getAttribute("data-z55-end-frame")),
 });
-async function open(page, clipId) {
-  await page.locator('[data-z41-card="' + clipId + '"] [data-ftitle]').click(wait);
+async function open(page, clipId, keyboard = false) {
+  const card = page.locator('[data-z41-card="' + clipId + '"]');
+  if (keyboard) await card.press("Enter", wait);
+  else await card.locator("[data-ftitle]").click(wait);
   return ready(page);
 }
 async function ready(page) {
@@ -71,7 +74,58 @@ export default {
       });
       await page.goto(url);
       await page.locator('#next-frame[data-state="ready"]').waitFor(wait);
-      let dialog = await open(page, clip.id);
+      const card = page.locator('[data-z41-card="' + clip.id + '"]');
+      const title = card.locator("[data-ftitle]");
+      let dialog = await open(page, clip.id, true);
+      await assertNamedFocus(page, { locator: dialog, role: "dialog", name: "Clip player" }, "Z55 card Enter");
+      await page.keyboard.press("Tab");
+      await assertNamedFocus(page, { locator: dialog.getByRole("button", { name: "Close the clip player" }),
+        role: "button", name: "Close the clip player" }, "Z55 first Tab");
+      await page.keyboard.press("Tab");
+      await assertNamedFocus(page, { locator: dialog.getByRole("button", { name: "▶ Play" }),
+        role: "button", name: "▶ Play" }, "Z55 second Tab");
+      await page.keyboard.press("Shift+Tab");
+      await assertNamedFocus(page, { locator: dialog.getByRole("button", { name: "Close the clip player" }),
+        role: "button", name: "Close the clip player" }, "Z55 reverse Tab");
+      // The Library replaces card nodes across the two supported sizes. The
+      // same owned clip must retain its original keyboard entry point.
+      const oldCard = await card.elementHandle();
+      try {
+        await page.setViewportSize(size.width === 1280 ? { width: 1024, height: 768 } : { width: 1280, height: 800 });
+        await page.waitForFunction(element => !element.isConnected, oldCard, wait);
+        assert.equal(await dialog.count(), 1);
+        await assertNamedFocus(page, { locator: dialog.getByRole("button", { name: "Close the clip player" }),
+          role: "button", name: "Close the clip player" }, "Z55 resize while focused");
+      } finally { await oldCard.dispose(); }
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(await card.evaluate(el => el.ownerDocument.activeElement === el), true, "Escape restores replacement keyboard card stop");
+      await page.keyboard.press("Tab");
+      await assertNamedFocus(page, { locator: title, role: "button",
+        name: "Preview " + await card.getAttribute("data-z41-title") + " at its logged range" }, "Z55 next card stop");
+      await page.keyboard.press("Enter");
+      await dialog.locator("img").waitFor(wait);
+      await page.waitForFunction(selector => globalThis.document.querySelector(selector)?.hasAttribute("data-z55-frame"), player, wait);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(await title.evaluate(el => el.ownerDocument.activeElement === el), true);
+      const resizedCard = await card.elementHandle();
+      try {
+        await page.setViewportSize(size);
+        await page.waitForFunction(element => !element.isConnected, resizedCard, wait);
+      } finally { await resizedCard.dispose(); }
+      console.log("DF-81 Z55: native card/title Enter, dialog Tab/Shift+Tab, resize, Escape restores each opener");
+      const nested = card.locator("[data-flabadd]");
+      await nested.press("Enter");
+      assert.equal(await page.locator(player).count(), 0, "nested label action cannot preview");
+      const described = page.waitForResponse(response => response.url() === origin + "/authoring/research-library-media" &&
+        response.request().postDataJSON()?.action === "describe" && response.ok(), wait);
+      dialog = await open(page, clip.id);
+      const description = await (await described).json();
+      const segmentFrames = Math.ceil(3 * description.frameRate.numerator / description.frameRate.denominator);
+      const firstSegment = (start, end) => ({ startFrame: start, endFrame: Math.min(end, start + segmentFrames) });
+      const exactSegment = (r, start, end) => r.action === "segment" && r.mediaReferenceId === description.mediaReferenceId &&
+        r.startFrame === firstSegment(start, end).startFrame && r.endFrame === firstSegment(start, end).endFrame;
       const initial = await range(dialog);
       assert.equal(initial.start, 0);
       assert.ok(initial.end > 3, "seed has enough decoded frames to trim");
@@ -94,7 +148,17 @@ export default {
         const video = panel?.querySelector("video");
         return video?.videoWidth > 0 && video.currentTime > 0 && Number(panel.getAttribute("data-z55-frame")) > 0;
       }, player, wait);
-      assert.ok(media.some(r => r.action === "preview" && r.startFrame === 0 && r.endFrame === initial.end));
+      assert.ok(media.some(r => exactSegment(r, 0, initial.end)));
+      // Playback crosses its segment boundaries in the same element, up to and
+      // including the last logged frame, and reads each frame's media once.
+      assert.ok(initial.end > segmentFrames, "seed clip is longer than one segment");
+      await dialog.locator("video").evaluate(video => { video.dataset.firstElement = "1"; });
+      await dialog.getByRole("status").filter({ hasText: "Playback finished." }).waitFor(wait);
+      assert.equal(await dialog.locator("video").getAttribute("data-first-element"), "1");
+      assert.equal(await dialog.getAttribute("data-z55-frame"), String(initial.end - 1));
+      const segments = media.filter(r => r.action === "segment");
+      segments.forEach((r, index) => assert.equal(r.startFrame, segments[index - 1]?.endFrame ?? 0));
+      assert.equal(segments.at(-1).endFrame, initial.end);
       await close(dialog);
       dialog = await open(page, clip.id);
       const inHandle = dialog.getByRole("slider", { name: "Trim in" });
@@ -103,6 +167,12 @@ export default {
         !globalThis.document.querySelector(selector)?.querySelector("[data-player-trimbtn]").disabled, player, wait);
       const retained = await range(dialog);
       assert.deepEqual(retained, { start: 1, end: initial.end });
+      assert.equal(await inHandle.getAttribute("aria-valuenow"), "1");
+      assert.equal(await inHandle.getAttribute("aria-valuemin"), "0");
+      assert.equal(await inHandle.getAttribute("aria-valuemax"), String(initial.end - 1));
+      const outHandle = dialog.getByRole("slider", { name: "Trim out" });
+      assert.equal(await outHandle.getAttribute("aria-valuemin"), "2");
+      assert.equal(await outHandle.getAttribute("aria-valuenow"), String(initial.end));
       // Begin a real native drag, then cancel via Escape before pointer release.
       const handleBox = await inHandle.boundingBox(), trackBox = await dialog.locator("[data-trimtrack]").boundingBox();
       assert.ok(handleBox && trackBox);
@@ -116,12 +186,14 @@ export default {
       await close(dialog);
       dialog = await open(page, clip.id);
       assert.deepEqual(await range(dialog), retained, "reopen retains completed trim");
-      await dialog.locator("[data-player-trimbtn]").click();
+      await dialog.locator("[data-player-trimbtn]").press("Space");
       await page.waitForFunction(selector => {
         const panel = globalThis.document.querySelector(selector);
         return panel?.getAttribute("data-z55-frame") === "1" && panel.querySelector("img")?.complete;
       }, player, wait);
       assert.equal(await dialog.locator("[data-player-trimbtn]").getAttribute("aria-expanded"), "false");
+      assert.equal(await dialog.getByRole("slider", { name: "Trim in" }).count(), 0);
+      assert.equal(await dialog.getByRole("slider", { name: "Trim out" }).count(), 0);
       const collapsedGeometry = await geometry(dialog);
       await dialog.screenshot({ path: path.join(evidence, "z55-" + viewport + "-collapsed.png") });
       await dialog.getByRole("button", { name: "▶ Play" }).click();
@@ -130,12 +202,46 @@ export default {
         const video = panel?.querySelector("video");
         return video?.videoWidth > 0 && video.currentTime > 0 && panel.hasAttribute("data-z55-frame");
       }, player, wait);
-      assert.ok(media.some(r => r.action === "preview" && r.startFrame === retained.start && r.endFrame === retained.end));
+      assert.ok(media.some(r => exactSegment(r, retained.start, retained.end)));
       await close(dialog);
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor(wait);
       dialog = await open(page, clip.id);
       assert.deepEqual(await range(dialog), retained, "reload retains personal trim");
+
+      // A continuation refused while a finished trim is still being verified
+      // stops playback, but the trim's own fresh verification decides its fate.
+      const mediaRoute = origin + "/authoring/research-library-media";
+      const gate = () => { let open; return { opened: new Promise(resolve => { open = resolve; }), open: () => open() }; };
+      const continuation = gate(), verification = gate();
+      const interfere = async route => {
+        const body = route.request().postDataJSON();
+        if (body.action === "segment" && body.startFrame > retained.start) {
+          await continuation.opened;
+          await route.fulfill({ status: 503, json: { error: "research_library_media_unavailable" } });
+          return;
+        }
+        if (body.action === "describe") await verification.opened;
+        await route.continue();
+      };
+      await page.route(mediaRoute, interfere);
+      try {
+        await dialog.getByRole("button", { name: "▶ Play" }).click();
+        await dialog.locator("video").waitFor(wait);
+        await dialog.getByRole("slider", { name: "Trim in" }).press("ArrowRight");
+        const refused = page.waitForResponse(response => response.url() === mediaRoute && response.status() === 503, wait);
+        continuation.open();
+        await refused;
+        await dialog.locator("video").waitFor({ state: "detached", ...wait });
+        verification.open();
+        await verifiedRange(page, { start: retained.start + 1, end: retained.end });
+      } finally {
+        continuation.open(); verification.open();
+        await page.unroute(mediaRoute, interfere);
+      }
+      dialog = await ready(page);
+      await dialog.getByRole("slider", { name: "Trim in" }).press("ArrowLeft");
+      await verifiedRange(page, retained);
 
       // Focus once: locator.press would refocus the handle and hide a native
       // disabled-button blur between verification rounds.

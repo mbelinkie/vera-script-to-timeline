@@ -332,7 +332,7 @@ describe("authorized contribution evidence", () => {
     });
   });
 
-  it("reserves the retained span when a save assigns its retired ID to a duplicate in the same edit", async () => {
+  it("does not credit either duplicate when a retired ID conflicts with inferred fold retention", async () => {
     const h = await project();
     const first = structuredClone(h.document);
     typedText(first, "hello wet world");
@@ -356,7 +356,88 @@ describe("authorized contribution evidence", () => {
         text: { value: row.text, tokens: row.tokens } }] });
     const credits = projected.visibleReferences.flatMap(r => r.parts.filter(p => p.state === "current" && p.interval)
       .map(p => [r.actorId, p.interval?.startOffset]));
-    expect(credits).toEqual([[h.owner.principalId, 6], [h.editor.principalId, 16]]);
+    // A saved snapshot can place the old ID on either equal occurrence; the
+    // synthesized Yjs span cannot prove which position represents the edit.
+    expect(credits).toEqual([]);
+  });
+
+  it("does not invent credit when the retained span conflicts with a surviving duplicate ID", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change(text => text.insert(6, "wet "));
+    await h.collaboration.flush(h.projectId);
+    const saved = await h.documents.getDocument(h.projectId, h.owner);
+    const priorWordId = (saved.document.activeDraft.blocks[1] as NarrationBlockV2).tokens[1]!.id;
+    typedText(saved.document, "hello wet wet world");
+    (saved.document.activeDraft.blocks[1] as NarrationBlockV2).tokens[2]!.id = priorWordId;
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: saved.revision, clientMutationId: randomUUID(), document: saved.document,
+    });
+    await h.collaboration.flush(h.projectId);
+    const reloaded = await h.documents.getDocument(h.projectId, h.owner);
+    const row = reloaded.document.activeDraft.blocks[1] as NarrationBlockV2;
+    const reader = new ContributionEvidenceReader(h.auth, key);
+    const { pages } = await allPages({ ...h, reader }, await reader.capture(h.projectId, h.viewer));
+    const projected = projectContributions({ pages, reviewed: { liveSequence: 0, documentRevision: 0, commentRevision: 0 },
+      window: { includeSelf: false }, selfActorId: h.viewer.principalId, showRemoved: true,
+      current: [{ semanticId: row.id, collection: "row", state: "present",
+        location: { surface: "script", collection: "row", parentId: null, sectionId: null, index: 1 },
+        text: { value: row.text, tokens: row.tokens } }] });
+    const ownerIntervals = projected.visibleReferences.filter(r => r.actorId === h.owner.principalId)
+      .flatMap(r => r.parts.filter(p => p.state === "current" && p.interval));
+    expect(ownerIntervals).toEqual([]);
+  });
+
+  it("preserves a matching retained token ID when a duplicate is appended", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change(text => text.insert(6, "wet "));
+    await h.collaboration.flush(h.projectId);
+    const saved = await h.documents.getDocument(h.projectId, h.owner);
+    const priorWordId = (saved.document.activeDraft.blocks[1] as NarrationBlockV2).tokens[1]!.id;
+    typedText(saved.document, "hello wet world wet");
+    (saved.document.activeDraft.blocks[1] as NarrationBlockV2).tokens[1]!.id = priorWordId;
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: saved.revision, clientMutationId: randomUUID(), document: saved.document,
+    });
+    await h.collaboration.flush(h.projectId);
+    const reloaded = await h.documents.getDocument(h.projectId, h.owner);
+    const row = reloaded.document.activeDraft.blocks[1] as NarrationBlockV2;
+    const reader = new ContributionEvidenceReader(h.auth, key);
+    const { pages } = await allPages({ ...h, reader }, await reader.capture(h.projectId, h.viewer));
+    const projected = projectContributions({ pages, reviewed: { liveSequence: 0, documentRevision: 0, commentRevision: 0 },
+      window: { includeSelf: false }, selfActorId: h.viewer.principalId, showRemoved: true,
+      current: [{ semanticId: row.id, collection: "row", state: "present",
+        location: { surface: "script", collection: "row", parentId: null, sectionId: null, index: 1 },
+        text: { value: row.text, tokens: row.tokens } }] });
+    const ownerIntervals = projected.visibleReferences.filter(r => r.actorId === h.owner.principalId)
+      .flatMap(r => r.parts.filter(p => p.state === "current" && p.interval));
+    expect(ownerIntervals.map(part => part.interval)).toEqual([{ startOffset: 6, endOffset: 9 }]);
+  });
+
+  it.each(["prepend", "append"])("does not credit an ambiguous repeated word after a %s direct save", async (placement) => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change(text => text.insert(6, "wet "));
+    await h.collaboration.flush(h.projectId);
+    const saved = await h.documents.getDocument(h.projectId, h.owner);
+    typedText(saved.document, placement === "prepend" ? "hello wet wet world" : "hello wet world wet");
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: saved.revision, clientMutationId: randomUUID(), document: saved.document,
+    });
+    await h.collaboration.flush(h.projectId);
+    const reloaded = await h.documents.getDocument(h.projectId, h.owner);
+    const row = reloaded.document.activeDraft.blocks[1] as NarrationBlockV2;
+    const reader = new ContributionEvidenceReader(h.auth, key);
+    const { pages } = await allPages({ ...h, reader }, await reader.capture(h.projectId, h.viewer));
+    const projected = projectContributions({ pages, reviewed: { liveSequence: 0, documentRevision: 0, commentRevision: 0 },
+      window: { includeSelf: false }, selfActorId: h.viewer.principalId, showRemoved: true,
+      current: [{ semanticId: row.id, collection: "row", state: "present",
+        location: { surface: "script", collection: "row", parentId: null, sectionId: null, index: 1 },
+        text: { value: row.text, tokens: row.tokens } }] });
+    const ownerIntervals = projected.visibleReferences.filter(r => r.actorId === h.owner.principalId)
+      .flatMap(r => r.parts.filter(p => p.state === "current" && p.interval));
+    expect(ownerIntervals).toEqual([]);
   });
 
   it("follows the surviving Yjs word and its spacing through a folded save and retired ID reuse", async () => {

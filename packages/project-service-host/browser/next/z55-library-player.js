@@ -1,4 +1,4 @@
-import { mountVerifiedFootagePlayer } from "../footage-player.js";
+import { mountLibraryPlayback } from "./z55-library-playback.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
 import { createLibraryMediaRead } from "./z55-library-media.js";
 import { commitVerifiedTrim, createTrimModel, trimKey, verifiedDescription } from "./z55-library-trim-model.js";
@@ -7,6 +7,11 @@ export function previewTarget(target, root, keyboard = false) {
   if (keyboard) return target === root;
   if (target.closest("[data-fthumb], [data-ftitle]")) return true;
   return !target.closest("button, input, select, textarea, a, [role=button]:not([data-z41-card]), [data-flab], [data-fpill], [data-fplace]");
+}
+
+// The opener is the keyboard card stop or the existing pointer preview title.
+export function previewOpener(root, keyboard) {
+  return keyboard ? root : root.querySelector("[data-ftitle]");
 }
 
 // One player per mounted Library. Actual card objects, not DOM identity strings,
@@ -62,7 +67,7 @@ export function mountLibraryPlayer(ctx) {
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "Clip player");
     panel.tabIndex = -1;
-    const state = { panel, root, opener: root.querySelector("[data-ftitle]"), abort: new AbortController(), card };
+    const state = { panel, root, opener: previewOpener(root, event.type === "keydown"), abort: new AbortController(), card };
     current = state;
     const read = createLibraryMediaRead({ requestHeaders: saved.requestHeaders, actorId: saved.actorId, role: saved.headerContext?.role, projectId, card });
     const alive = () => current === state && !state.abort.signal.aborted;
@@ -184,13 +189,14 @@ export function mountLibraryPlayer(ctx) {
         word.classList.toggle("z55-in-range", entry.startFrame < r.end && entry.endFrame > r.start);
       }
     }
-    let playbackBounds;
-    state.transport = mountVerifiedFootagePlayer(media, (action, options) =>
-      read(action === "frame" ? "frame" : "preview", action === "frame" ? options : playbackBounds,
-        AbortSignal.any([options.signal, state.abort.signal])),
+    state.transport = mountLibraryPlayback(media, (action, fields, signal) =>
+      read(action, fields, AbortSignal.any([signal, state.abort.signal])),
       frame => { if (!alive()) return; presented = frame; if (frame !== null) position = frame; draw(); },
       message => { if (alive()) status.textContent = message; },
-      playing => { if (alive()) { play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } });
+      playing => { if (alive()) { play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } },
+      // Playback keeps reading while a finished trim is verified. That check
+      // reads fresh authority and media itself, then loads a frame or fails.
+      () => { if (!pending) fail(); });
     function seek(frame) {
       if (!alive() || !state.model || pending || gesture) return;
       const range = expanded ? { start: 0, end: description.totalFrames } : state.model.committed();
@@ -201,8 +207,8 @@ export function mountLibraryPlayer(ctx) {
     function togglePlayback() {
       if (!state.model || pending || gesture || state.transport.toggle()) return;
       const range = expanded ? { start: 0, end: description.totalFrames } : state.model.committed();
-      playbackBounds = { start: position >= range.start && position < range.end - 1 ? position : range.start, end: range.end };
-      void state.transport.load("preview", playbackBounds, description.frameRate).catch(fail);
+      const playbackBounds = { start: position >= range.start && position < range.end - 1 ? position : range.start, end: range.end };
+      void state.transport.load("segment", playbackBounds, description.frameRate).catch(fail);
     }
     async function commit() {
       if (!canTrim || !state.model || pending || !alive()) return;
@@ -362,8 +368,9 @@ export function mountLibraryPlayer(ctx) {
     if (!current.root.isConnected) {
       const replacement = [...list.querySelectorAll("[data-z55-preview]")].find(root => ownedLibraryCard(root) === current.card);
       if (!replacement) { close(false); return; }
+      const keyboardOpener = current.opener === current.root;
       current.root = replacement;
-      current.opener = replacement.querySelector("[data-ftitle]");
+      current.opener = previewOpener(replacement, keyboardOpener);
     }
     if (current.root.closest("[data-z40-hidden], [hidden]")) close(false);
   });

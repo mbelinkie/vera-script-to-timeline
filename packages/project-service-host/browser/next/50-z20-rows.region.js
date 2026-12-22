@@ -1,4 +1,6 @@
+import { mountGapControls } from "./z20-gap-controls.js";
 import { mountZ20 } from "./z20-row-frame.js";
+import { canEditAuthoring } from "./authoring-role.js";
 
 export default {
   id: "z20-rows",
@@ -13,8 +15,12 @@ export default {
     "z20-row-frame.css",
   ],
   mount(ctx) {
-    const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document);
+    const role = ctx.savedProject.headerContext?.role;
+    const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document, role);
+    const disposeGaps = canEditAuthoring(role)
+      ? mountGapControls(root, ctx.savedProject.head.document, ctx.edits) : () => {};
     ctx.defer(() => {
+      disposeGaps();
       ctx.slots.delete("z20Root");
       dispose();
     });
