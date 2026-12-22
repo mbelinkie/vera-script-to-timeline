@@ -7,7 +7,7 @@ import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient, decodeMessage,
   type Message } from "@vera/project-collaboration";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { MAX_PROJECT_API_BODY_BYTES, PresenterRecordingsService, ProjectDocumentService } from "@vera/project-documents";
+import { MAX_PROJECT_API_BODY_BYTES, PresenterRecordingsService, ProjectCommentService, ProjectDocumentService } from "@vera/project-documents";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -452,6 +452,22 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(await beat()).toBe(401);
     expect((await consume(unused)).status).toBe(401);
     expect((await consume(await offer())).status).toBe(201);
+  });
+
+  it("lets a catalog Researcher change only their own comment, under the restricted login", async () => {
+    const comments = new ProjectCommentService(runtime, new ProjectAuthorizationService(runtime, undefined, "shared-catalog"));
+    const by = (who: Person) => ({ principalKind: "user" as const, principalId: ids[who] });
+    const { rows: [head] } = await admin.query<{ json: string }>("SELECT document_json AS json FROM stt_authoring.stt_document_heads WHERE project_id=$1", [projectId]);
+    const blockId = (JSON.parse(head!.json) as ScriptDocumentV2).activeDraft.blocks[0]!.id;
+    const threadId = randomUUID(), messageId = randomUUID();
+    const apply = async (who: Person, operation: Record<string, unknown>) => await comments.applyOperation(projectId, by(who), {
+      expectedCommentRevision: (await comments.getComments(projectId, by(who))).commentRevision, clientMutationId: randomUUID(), operation });
+    await apply("researcher", { kind: "create", threadId, messageId, body: "First words", mentionActorIds: [], anchor: { kind: "block", blockId } });
+    const edit = { kind: "edit", threadId, messageId, body: "Better words", mentionActorIds: [ids.owner] };
+    await expect(apply("owner", edit)).rejects.toMatchObject({ status: 403 });
+    await apply("researcher", edit);
+    expect((await comments.getComments(projectId, by("viewer"))).threads.find(thread => thread.id === threadId)!.messages)
+      .toMatchObject([{ body: "Better words", versions: [{ body: "First words" }] }]);
   });
 
   it("offers only current, enabled members as mentions", async () => {
