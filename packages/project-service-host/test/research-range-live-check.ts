@@ -362,7 +362,8 @@ export async function runResearchRangeLiveCheck(checkout: string) {
     const inputsFolder = join(mediaRoot, "Build Inputs");
     const inputsBefore = await readdir(inputsFolder, { recursive: true });
     const tooShort = await prepare(shortHead.document);
-    assert(tooShort.error !== undefined);
+    assert.equal(tooShort.error, 'SOURCE_INSUFFICIENT: The range used from "Synthetic range clip" is shorter than ' +
+      "the narration it covers. Use a longer range or shorten the narration.");
     assert.deepEqual(await head(), shortHead);
     assert.deepEqual(await readdir(inputsFolder, { recursive: true }), inputsBefore);
 
