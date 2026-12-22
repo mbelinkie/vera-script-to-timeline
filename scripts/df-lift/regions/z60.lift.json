@@ -1,0 +1,14 @@
+{
+  "commands": [
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.role-viewer",
+      "--selector",
+      "[data-cmt-sidebar] > [data-r32ro-note]",
+      "--name",
+      "z60-read-only-note"
+    ]
+  ]
+}
