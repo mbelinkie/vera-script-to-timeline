@@ -254,7 +254,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     binding.subscribe(changed);
   }
   async function openPresence(fresh, _generation, { signal: presenceSignal, onAccessEnded }) {
-    if (binding.readState().held || fresh.membershipVersion !== access.membershipVersion) await renew(fresh);
+    if (binding.readState().held || fresh.membershipVersion !== access.membershipVersion ||
+        fresh.admissionGeneration !== access.admissionGeneration) await renew(fresh);
     else binding.resume();
     presenceSignal.throwIfAborted();
     const own = binding;

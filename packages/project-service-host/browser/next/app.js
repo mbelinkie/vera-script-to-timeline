@@ -31,6 +31,7 @@ let pictures;
 let requestHeaders;
 let actorId;
 let membershipVersion;
+let admissionGeneration;
 let commentAccount;
 let sessionGet;
 let badgeGet;
@@ -68,7 +69,7 @@ function finishLoad(load, mounted) {
 
 let mountedReceipt;
 function regionReceipt(project) {
-  const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion,
+  const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     appearanceSettings, countdownSettings, backgroundSettings, sortTrial, commentAccount, openComment,
     refreshPresenceAccess(fresh) {
       // Only the guarded, same-actor presence refresh reaches this callback.
@@ -76,6 +77,7 @@ function regionReceipt(project) {
       const context = receipt.headerContext;
       const changed = context.role !== fresh.role;
       if (changed || membershipVersion !== fresh.membershipVersion ||
+          admissionGeneration !== fresh.admissionGeneration ||
           receipt.requestHeaders?.["X-VERA-CSRF"] !== fresh.csrfToken) {
         // The initial verified GET closure cannot authorize a new count with
         // refreshed account credentials. A normal page read will renew it.
@@ -93,9 +95,10 @@ function regionReceipt(project) {
         backgroundSettings = createImageBackgroundSettings(options);
       }
       membershipVersion = fresh.membershipVersion;
+      admissionGeneration = fresh.admissionGeneration;
       requestHeaders = headers;
       // The header keeps its first receipt; a redraw since then mounted the script with another.
-      for (const mounted of new Set([receipt, mountedReceipt])) Object.assign(mounted, { membershipVersion, requestHeaders, appearanceSettings, countdownSettings, backgroundSettings });
+      for (const mounted of new Set([receipt, mountedReceipt])) Object.assign(mounted, { membershipVersion, admissionGeneration, requestHeaders, appearanceSettings, countdownSettings, backgroundSettings });
       if (changed) {
         context.role = fresh.role;
         // This lightweight refresh does not read the producer roster.
@@ -231,6 +234,7 @@ async function start() {
     requestHeaders = { ...pictureHeaders };
     actorId = verifiedActor;
     membershipVersion = verifiedMembershipVersion;
+    admissionGeneration = accountAccess?.admissionGeneration;
     commentAccount = createCommentAccountCapability({mode: project.headerContext?.mode, projectId, access: accountAccess, headers: pictureHeaders});
     addEventListener("pagehide", () => commentAccount?.dispose(), {once: true});
     // An enrolled local Editor or Producer saves here; a signed-in session writes
@@ -303,6 +307,7 @@ function failProject() {
   requestHeaders = undefined;
   actorId = undefined;
   membershipVersion = undefined;
+  admissionGeneration = undefined;
   commentAccount?.dispose();
   commentAccount = undefined;
   sessionGet = undefined;
