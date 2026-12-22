@@ -235,6 +235,7 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
           assert.equal(await row.getAttribute("data-df-variant"), viewport);
           assert.equal(await row.getAttribute("data-z11-viewer-comments"), "");
           assert.equal(await comments.getAttribute("aria-pressed"), "true");
+          assert.equal(await library.getAttribute("aria-pressed"), "false");
           assert.equal(await library.getAttribute("data-z11-tab"), "library");
           assert.equal(await row.locator("[data-stash-btn]").getAttribute("data-z11-tab"), null);
           assert.equal(await row.locator("[data-undo], [data-undomenu], [data-otosort], [data-z56-sort]").count(), 0);

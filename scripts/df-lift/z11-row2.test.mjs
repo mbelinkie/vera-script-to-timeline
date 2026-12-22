@@ -191,6 +191,24 @@ test("Z11 every generated slot is explicitly bound in all five states and both s
   assert.equal(row2State("administrator"), "default");
 });
 
+test("Z11 Viewer Comments and Library expose the actual selected tab at both sizes", () => {
+  for (const viewport of viewports) {
+    for (const state of ["viewer-comments", "role-viewer"]) {
+      const root = renderRow2(fakeDocument, viewport, state, known);
+      const comments = state === "viewer-comments";
+      assert.equal(root.attrs["data-df-lift"], "z11-row2-role-viewer");
+      assert.equal(root.attrs["data-df-variant"], viewport);
+      assert.equal(marker(root, "data-cmt-view-btn").attrs["aria-pressed"], String(comments));
+      assert.equal(marker(root, "data-foot-btn").attrs["aria-pressed"], String(!comments));
+      assert.equal(marker(root, "data-stash-btn").attrs["aria-pressed"], "false");
+      assert.equal(marker(root, "data-foot-btn").attrs["data-z11-tab"], comments ? "library" : undefined);
+      assert.equal(marker(root, "data-stash-btn").attrs["data-z11-tab"], undefined);
+      assert.equal(marker(root, "data-undo"), undefined);
+      assert.equal(marker(root, "data-otosort"), undefined);
+    }
+  }
+});
+
 test("Z11 mount re-renders on breakpoint and count changes, opens tabs and releases listeners", () => {
   const listeners = new Set();
   const media = {
