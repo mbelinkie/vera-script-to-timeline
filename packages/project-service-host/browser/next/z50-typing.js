@@ -7,8 +7,9 @@ import { matchesPresentationProjection } from "./youtube-presentation-model.js";
 import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
-// Only the transient selected-words controls may defer a typing redraw.
+// The transient selected-words controls have their own blur deferral.
 export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu]");
+const historyControl = target => target?.closest?.("[data-z62-history]");
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const editableProse = (target) => {
@@ -255,8 +256,11 @@ export function createEdits({ document, status, remount }) {
       });
       handoff?.sink?.remove();
       if (handoff) handoff.sink = null;
-    }).finally(() => { redraws--; });
+    }).finally(() => { redraws--; notify(); });
     typedSinceMount = false;
+    // The newly mounted Footage controls must not accept a gesture until
+    // every region has settled and the redraw has finished restoring focus.
+    notify();
     return remounting;
   };
   // Only the blur refresh waits for a menu gesture. Explicit model redraws
@@ -266,7 +270,7 @@ export function createEdits({ document, status, remount }) {
     if (!pending) return;
     await writer.settled();
     if (pending !== pendingBlur || writing || blurHolds.size || footage || editableProse(document.activeElement) ||
-        selectionControl(document.activeElement) || writer.read().restoreLocked) return;
+        selectionControl(document.activeElement) || historyControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
     if (typedSinceMount) {
       const focus = pending.focus;
@@ -315,6 +319,7 @@ export function createEdits({ document, status, remount }) {
       return true;
     },
     get writable() { return !!writer && writer.read().writable; },
+    get redrawing() { return redraws > 0; },
     state: () => writer?.read(),
     retrySave() {
       const owner = writer;
@@ -442,6 +447,8 @@ export function createEdits({ document, status, remount }) {
         return drainBlur();
       };
     },
+    /** Retry an existing blur when the History dialog loses focus or closes. */
+    drainBlur,
     /** Focus left the script's text: once the queue settles, redraw the other regions. */
     async leave(focus) {
       if (!writer || writing || !typedSinceMount) return;
@@ -741,6 +748,60 @@ export function mountTyping(root, edits, footer) {
     edits.composition(false);
     for (const [name, listener] of Object.entries(listeners)) root.removeEventListener(name, listener);
     note.remove();
+  };
+}
+
+// Page-owned: a native press can move focus out of prose before the browser
+// delivers its click. Hold only History gestures (including a gesture leaving
+// the dialog), then let the normal blur reconciliation run when focus departs.
+export function mountHistoryBlur(document, edits) {
+  const view = document.defaultView;
+  let gesture = null, focusTimer;
+  const release = (held) => {
+    if (!held || gesture !== held) return;
+    gesture = null;
+    view.clearTimeout(held.timer);
+    void held.release();
+  };
+  const afterGesture = held => {
+    if (!held || gesture !== held) return;
+    view.clearTimeout(held.timer);
+    // Native click normally follows pointerup in the same dispatch. A task
+    // also releases a gesture that ends without a click (e.g. a scrollbar drag).
+    held.timer = view.setTimeout(() => release(held), 0);
+  };
+  const pointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    release(gesture);
+    if (!historyControl(event.target) && !historyControl(document.activeElement) &&
+        !event.target?.closest?.("[data-r32hist-btn]")) return;
+    gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
+  };
+  const pointerup = event => {
+    if (gesture?.id === event.pointerId) afterGesture(gesture);
+  };
+  const pointercancel = event => {
+    if (gesture?.id === event.pointerId) release(gesture);
+  };
+  const click = event => {
+    if (gesture && (event.pointerId === undefined || event.pointerId === gesture.id)) afterGesture(gesture);
+  };
+  const focusout = event => {
+    if (!historyControl(event.target) || historyControl(event.relatedTarget)) return;
+    view.clearTimeout(focusTimer);
+    // History can replace its focused control synchronously during render.
+    // Check the actual focus after that transfer, not the intermediate body.
+    focusTimer = view.setTimeout(() => { void edits.drainBlur(); }, 0);
+  };
+  const blur = () => release(gesture);
+  const listeners = { pointerdown, pointerup, pointercancel, click, focusout };
+  for (const [name, listener] of Object.entries(listeners)) document.addEventListener(name, listener, true);
+  view.addEventListener("blur", blur);
+  return () => {
+    for (const [name, listener] of Object.entries(listeners)) document.removeEventListener(name, listener, true);
+    view.removeEventListener("blur", blur);
+    view.clearTimeout(focusTimer);
+    release(gesture);
   };
 }
 

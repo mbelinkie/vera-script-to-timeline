@@ -248,15 +248,33 @@ export function wordElement(prose,id,undo) {
   return word.leaf;
 }
 
+// With nothing selected (after any menu click), every Selection getter makes
+// Chromium restyle the page, once per split word: 10 s of a 33-row redraw,
+// during which no save receipt can be read (#1876). One pass splits and rejoins
+// words synchronously, so remember the empty answer until it ends. Focus in this
+// prose may have just placed a caret, so that always reads again.
+let emptySelection = null;
+function nothingSelected(selection,prose) {
+  if (emptySelection === selection) {
+    const active = prose.ownerDocument.activeElement;
+    if (!active || !prose.contains(active)) return true;
+  }
+  if (selection.rangeCount !== 0) return false;
+  emptySelection = selection;
+  queueMicrotask(() => { emptySelection = null; });
+  return true;
+}
+
 // A collapsed caret inside a node about to be replaced: base(node) gives the
 // node's start within the run (null if not ours), target(offset) the new node
 // and its start. Returns a function that puts the caret back after the swap.
 function moveCaret(prose,base,target) {
   const selection = prose.ownerDocument.getSelection?.();
+  if (!selection || nothingSelected(selection,prose)) return null;
   // Selection.isCollapsed forces Chromium to lay out dirty editable prose.
   // The live DOM range carries the same collapsed caret without flushing
   // layout for each bracket endpoint materialized during a script remount.
-  if (selection?.rangeCount !== 1) return null;
+  if (selection.rangeCount !== 1) return null;
   const range = selection.getRangeAt(0);
   if (!range.collapsed) return null;
   const from = base(range.startContainer);

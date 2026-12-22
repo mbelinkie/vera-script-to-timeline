@@ -9,6 +9,11 @@ delay scheduled runs. Do not dispatch ordinary `Validate` just to obtain
 timezone evidence. Required `TypeScript and Python`, review and ordinary
 main CI remain unchanged.
 
+The inventory itself is checked in required CI (`npm run test:ci`), without
+running the matrix: a PR that adds a test file must list it in
+`scripts/test-timezones-inventory.json`, after checking whether it launches a
+browser (then also exclude it in `scripts/test-timezones-plan.mjs`).
+
 After the last PR of a dependency chain merges, identify its final merged
 main SHA (not the PR head). Run one checkpoint on that SHA when exact-head
 acceptance is required or the change is timezone-sensitive; reuse a passing

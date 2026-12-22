@@ -2616,6 +2616,8 @@ describe("browser authoring over the local project service", () => {
   it("#1518 shares exact reversible trim consequences between mounted Footage and editor", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on("pageerror", error => pageErrors.push(error.message));
     const originalCatalog = researchClips;
     const clip = { ...loggedClip, selection: { ...loggedClip.selection,
       exportStartMs: 500, exportEndMs: 834, transcriptStartMs: 542, transcriptEndMs: 792 } };
@@ -2874,21 +2876,73 @@ describe("browser authoring over the local project service", () => {
       }
       // Off/on keeps authored IDs; disabled trims carry no consequences.
       await expect.poll(() => toggle.isEnabled()).toBe(true);
-      const enabledPanel = await panel.elementHandle();
-      await toggle.uncheck();
-      await assertSaved(0, 8, false);
-      // Persistence precedes the toggle's region redraw. Start the synthetic
-      // drag on the replacement panel, not a rail that is about to detach.
-      await expect.poll(() => enabledPanel.evaluate(node => node.isConnected)).toBe(false);
-      await enabledPanel.dispose();
+      const beforeDisable = await assertSaved(0, 8);
+      const priorPanel = await panel.elementHandle();
+      let releaseDisable: () => void = () => undefined;
+      const heldDisable = new Promise<void>(resolve => { releaseDisable = resolve; });
+      let disableRequested = false;
+      let releaseOffProjection: () => void = () => undefined;
+      const heldOffProjection = new Promise<void>(resolve => { releaseOffProjection = resolve; });
+      let offProjectionRequested = false;
+      // Unlike enabled presentation, disabled presentation permits ordinary
+      // trim before its independent presentation projection arrives. Hold
+      // that exact read to force the formerly intermittent no-preview path.
+      await page.route("**/authoring/research-media", async route => {
+        const request = route.request().postDataJSON() as { action?: string; expectedRevision?: number } | null;
+        if (request?.action === "presentation" && request.expectedRevision === beforeDisable.revision + 1) {
+          offProjectionRequested = true;
+          await heldOffProjection;
+        }
+        await route.continue();
+      });
+      await page.route("**/authoring/youtube-presentation", async route => {
+        disableRequested = true;
+        await heldDisable;
+        await route.continue();
+      });
+      try {
+        await toggle.uncheck();
+        await expect.poll(() => disableRequested).toBe(true);
+        expect(await toggle.isChecked()).toBe(false);
+        expect(await toggle.isDisabled()).toBe(true);
+        expect(await panel.locator("[data-occurrence-out]").isDisabled()).toBe(true);
+        expect(await read()).toEqual(beforeDisable);
+        releaseDisable();
+        const disabled = await assertSaved(0, 8, false);
+        expect(disabled.revision).toBe(beforeDisable.revision + 1);
+        // The saved head can arrive before the Footage panel remounts. Wait
+        // for the old owner to detach; propose waits for the replacement trim
+        // control to enable even while its presentation projection is held.
+        await expect.poll(() => priorPanel.evaluate(el => el.isConnected)).toBe(false);
+        await expect.poll(() => offProjectionRequested).toBe(true);
+        const quiet = await propose("out", 1);
+        expect(await quiet.inputValue()).toBe("1");
+        const pendingEntry = panel.locator("[data-youtube-presentation-entry]");
+        expect(await pendingEntry.isHidden()).toBe(true);
+        expect(await pendingEntry.locator('input[type="checkbox"]').isDisabled()).toBe(true);
+        expect(await preview.isHidden()).toBe(true);
+        expect(await preview.getAttribute("data-warning")).toBeNull();
+        expect(pageErrors).toEqual([]);
+        // Prove the released proposal actually crosses the mounted writer
+        // boundary; a lost gesture and a refused save must not look alike.
+        const [quietRequest] = await Promise.all([
+          page.waitForRequest(request => request.method() === "POST" &&
+            new URL(request.url()).pathname === "/authoring/research-trim"),
+          commit(quiet),
+        ]);
+        expect(quietRequest.postDataJSON()).toMatchObject({ expectedRevision: disabled.revision,
+          command: { kind: "trim_research_clip", clipRowId: rowId, edge: "range", startFrame: 0, endFrame: 1 } });
+        await assertSaved(0, 1, false);
+        expect(await notice.isHidden()).toBe(true);
+        expect(pageErrors).toEqual([]);
+      } finally {
+        releaseDisable();
+        releaseOffProjection();
+        await priorPanel.dispose();
+        await page.unrouteAll({ behavior: "wait" });
+      }
       await expect.poll(() => toggle.isEnabled()).toBe(true);
       expect(await toggle.isChecked()).toBe(false);
-      const quiet = await propose("out", 1);
-      expect(await preview.isHidden()).toBe(true);
-      await commit(quiet);
-      await assertSaved(0, 1, false);
-      expect(await notice.isHidden()).toBe(true);
-      await expect.poll(() => toggle.isEnabled()).toBe(true);
       let releaseEnable: () => void = () => undefined;
       const heldEnable = new Promise<void>(resolve => { releaseEnable = resolve; });
       let enableRequested = false;
@@ -3721,6 +3775,72 @@ describe("browser authoring over the local project service", () => {
       .toBe("Research · Playback unavailable");
     await page.close();
   }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "finds and inserts older Research footage after 500 clips at $width x $height",
+    async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      const previousClips = researchClips;
+      const oldest = { ...loggedClip, id: researchId(990001), version: 9,
+        createdAt: "2025-01-01T00:00:00Z", englishText: "Unique oldest testimony",
+        video: { ...loggedClip.video, title: "Oldest archive footage" } };
+      researchClips = [...Array.from({ length: 501 }, (_, i) => ({ ...loggedClip,
+        id: researchId(991000 + i), createdAt: "2026-01-01T00:00:00Z" })), oldest];
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Older footage catalog");
+        const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+        await saveDocumentFixture(page, projectId, seeded.document);
+        const count = await appRequest(page, `/authoring/research/${projectId}/library-counts`);
+        expect(count.body).toEqual({ quotes: loggedQuotes.length, clips: 502 });
+        // The lifted Library keeps hidden card nodes; check its exact visible
+        // badge, identity and search independently of the classic placement UI.
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await expect.poll(() => page.locator("#next-frame").getAttribute("data-state"), { timeout: 15_000 }).toBe("ready");
+        await expect.poll(() => page.locator("[data-foot-btn]").getAttribute("aria-label")).toBe(
+          `Library, ${loggedQuotes.length} quotes and 502 clips. Closes the library panel.`);
+        const nextClips = page.locator("[data-z41-card]:not([data-z40-hidden])");
+        await expect.poll(() => nextClips.count(), { timeout: 15_000 }).toBe(502);
+        await page.locator("[data-fp-q]").fill("unique oldest testimony");
+        await expect.poll(() => nextClips.count()).toBe(1);
+        expect(await nextClips.first().getAttribute("data-z41-card")).toBe(oldest.id);
+        expect(await nextClips.first().getAttribute("data-z41-version")).toBe(String(oldest.version));
+        await page.locator("[data-fp-q]").fill("");
+        await expect.poll(() => nextClips.count(), { timeout: 15_000 }).toBe(502);
+
+        await page.goto(`${origin}/?project=${projectId}`);
+        await page.getByRole("button", { name: "Library", exact: true }).click();
+        const search = page.getByRole("searchbox", { name: "Search Library" });
+        const visibleClips = page.locator(".footage-item--clip:visible");
+        await expect.poll(() => visibleClips.count(), { timeout: 15_000 }).toBe(502);
+        await search.fill("unique oldest testimony");
+        const card = page.getByRole("button", { name: "Choose footage: Oldest archive footage" });
+        await card.waitFor();
+        await expect.poll(() => visibleClips.count()).toBe(1);
+        await search.fill("");
+        await expect.poll(() => visibleClips.count(), { timeout: 15_000 }).toBe(502);
+        await search.fill("Oldest archive footage");
+        await expect.poll(() => visibleClips.count()).toBe(1);
+        await card.click();
+        await page.getByRole("combobox", { name: "Destination gap" }).selectOption({ index: 1 });
+        await page.getByRole("button", { name: "Place in script", exact: true }).click();
+        const savedPin = async () => {
+          const saved = await appRequest(page, `/authoring/projects/${projectId}/document`);
+          return (saved.body as SavedDocument).document.activeDraft.blocks.find(row =>
+            row.type === "visual_only" && row.researchClip?.clipId === oldest.id);
+        };
+        await expect.poll(savedPin).toMatchObject({ researchClip: { clipId: oldest.id, clipVersion: oldest.version } });
+        const placed = await savedPin();
+        expect(placed?.id).toBeTruthy();
+        await page.reload();
+        await expect.poll(savedPin).toMatchObject({ id: placed!.id, researchClip: { clipId: oldest.id, clipVersion: oldest.version } });
+        await expect.poll(() => page.locator(`[data-row-id="${placed!.id}"][data-row-kind="visual_only"] .visual-card`).count()).toBe(1);
+      } finally {
+        researchClips = previousClips;
+        await page.close();
+      }
+    }, 90_000);
 
   it("loads a sandboxed public YouTube preview only on Play, honors saved bounds, replays and tears down on switch/close", async () => {
     const origin = `http://127.0.0.1:${config.port}`;

@@ -53,7 +53,9 @@ export function presentationSeedCatalog(): NonNullable<QaHostInfrastructure["res
   const client = createResearchClient({ bearer: "synthetic-presentation-only", request: input => {
     const { pathname } = new URL(input instanceof Request ? input.url : String(input));
     if (pathname === "/api/projects") return Promise.resolve(Response.json([{ id: candidate.projectId, name: "Synthetic Research" }]));
-    if (pathname === project + "/clips") return Promise.resolve(Response.json([candidate]));
+    if (pathname === "/api/authoring/projects/" + candidate.projectId + "/clip-catalog") {
+      return Promise.resolve(Response.json({ projectId: candidate.projectId, clips: [candidate], nextCursor: null, syncCursor: "123" }));
+    }
     if (pathname === project + "/clips/" + candidate.id) return Promise.resolve(Response.json(candidate));
     if (pathname === project + "/videos/" + candidate.catalogVideoId + "/transcript") {
       return Promise.resolve(Response.json({

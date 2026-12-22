@@ -5,7 +5,7 @@ import type { SyncState } from "@vera/project-collaboration/client";
 
 type Snapshot = {
   state: SyncState; hasUnsyncedChanges: boolean; role: string; hold: boolean;
-  recoverableFailure: boolean; connectionRefused: boolean; actorId: string;
+  recoverableFailure: boolean; connectionRefused: boolean; keptOfflineRestoreDraft?: boolean; actorId: string;
   roster: { actorId: string; canEdit: boolean; awarenessClientIds: number[] }[];
   presence: { actorId: string; selectedRowId?: string; selectedCardId?: string; cursor?: number; recentEdit?: boolean }[];
 };
@@ -46,7 +46,7 @@ it("renders all sync states, verified presence, gated retry, responsive reveal a
           labelForRow:id=>id==="r1"?"row 1":undefined,
           labelForCard:id=>id==="c1"?"visual 1":undefined});
         window.announcements=0;
-        new MutationObserver(()=>window.announcements++).observe(document.querySelector("[role=status]"),{childList:true});
+        new MutationObserver(()=>window.announcements++).observe(document.querySelector("[role=status]"),{childList:true,subtree:true});
         </script>` });
     });
     await page.goto("https://collaboration.test/");
@@ -153,9 +153,37 @@ it("renders all sync states, verified presence, gated retry, responsive reveal a
     expect(longTip.x + longTip.width).toBeLessThanOrEqual(1024);
     await update({ roster: [] });
     expect(await presence.isVisible()).toBe(false);
+
+    // #1412: shown and announced once, and a later status neither repeats nor removes it.
+    const text = "A checkpoint was restored while you were offline. Your edits were kept as a draft.";
+    const notice = page.locator(".collaboration-panel__restore-notice");
+    expect(await notice.isVisible()).toBe(false);
+    const before = await page.evaluate(() => (window as unknown as Harness).announcements);
+    await update({ keptOfflineRestoreDraft: true });
+    expect(await notice.isVisible()).toBe(true);
+    expect(await notice.innerText()).toBe(text);
+    // The 230px heading at 1024x768 is too narrow for one line: wrap, never clip or spill.
+    expect(await notice.evaluate(el => {
+      const lines = document.createRange();
+      lines.selectNodeContents(el);
+      const above = document.querySelector(".collaboration-panel")!.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return { wraps: lines.getClientRects().length > 1, clear: box.top >= above.bottom,
+        fits: el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight };
+    })).toEqual({ wraps: true, clear: true, fits: true });
+    expect(await page.evaluate(() => (window as unknown as Harness).announcements)).toBe(before + 1);
+    expect(await live.textContent()).toBe("Sync failed " + text);
+    await update({ state: "syncing" });
+    await update({ state: "synced" });
+    expect(await page.evaluate(() => (window as unknown as Harness).announcements)).toBe(before + 3);
+    expect(await live.textContent()).toBe("Synced " + text);
+    expect(await live.locator(":scope > span").first().getAttribute("aria-atomic")).toBe("true");
+    expect(await live.getAttribute("aria-atomic")).toBe("false");
+    expect(await notice.isVisible()).toBe(true);
     await page.evaluate(() => { const h = window as unknown as Harness; h.panel.destroy(); h.panel.destroy(); h.update({ state: "synced" }); });
     expect(await page.evaluate(() => (window as unknown as Harness).subscriptions.size)).toBe(0);
     expect(await page.locator(".collaboration-panel").count()).toBe(0);
+    expect(await notice.count()).toBe(0);
   } finally {
     await browser.close();
   }
