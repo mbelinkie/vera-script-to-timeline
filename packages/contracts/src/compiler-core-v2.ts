@@ -57,7 +57,7 @@ import { selectedPageIdentity } from "./authoring-v2-page.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { checkedCrossDissolveEditV2, decideTransitionBoundary, defaultCrossDissolveV2, requestedTransitionFrames, sourceHandleRecordFramesV2, type V2BoundaryGeometry, type V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
 import { qualifiedTransitionRowShapeV2, rowTransitionConflictsV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
-import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planRowAudioFrames, resolveRowAudioFadeFrames, planAmbienceFrames, planSpeechSpanFrames, ROW_AUDIO_LANES } from "./row-audio-music.js";
+import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planRowAudioFrames, resolveRowAudioFadeFrames, defaultRowAudioFadeFrames, planAmbienceFrames, planSpeechSpanFrames, ROW_AUDIO_LANES } from "./row-audio-music.js";
 import { ROW_AUDIO_LEGACY_FADE_FRAMES, rowAudioLevelGainDbV2, rowAudioOverlapProvenanceV2 } from "./row-audio-cue.js";
 import { EV24_SETTING_HASH, EV24_MINIMUM_FRAMES } from "./ev24-identity.ts";
 import { editMusicCueV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
@@ -338,12 +338,13 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
     }
     throw new RangeError(`The audio ${label} pin could not be resolved. Refresh word timing or choose a current timing point.`);
   };
+  const treatment = deps.rowAudioTreatment;
   for (const span of document.rowAudioSpans ?? []) {
     const target = entity("block", span.id, `rowAudioSpans/${span.id}`);
     const blockPlacement = (message: string): void => {
       diagnostics.push(diagnostic("MUSIC_SPAN_INVALID", message, target, { kind: "details", message }, ["manual_review"]));
     };
-    const warn = (code: "MUSIC_FILE_MISSING" | "MUSIC_SOURCE_SHORTER" | "MUSIC_SPAN_INVALID" | "MUSIC_SETTINGS_UNSUPPORTED", message: string, frame = bounds.find((row) => row.id === span.startRowId)?.startFrame): void => {
+    const warn = (code: "MUSIC_FILE_MISSING" | "MUSIC_SOURCE_SHORTER" | "MUSIC_SPAN_INVALID" | "MUSIC_SETTINGS_UNSUPPORTED" | "SPEECH_OVER_NARRATION", message: string, frame = bounds.find((row) => row.id === span.startRowId)?.startFrame): void => {
       diagnostics.push(diagnostic(code, message, target, { kind: "details", message }, ["none"], "warning"));
       const trackId = deps.roles.markerTrackId;
       if (frame === undefined || frame < 0 || frame >= (bounds.at(-1)?.endFrame ?? 0) || !deps.tracks.some((track) => track.id === trackId)) return;
@@ -379,8 +380,10 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
       continue;
     }
     const provenance = rowAudioOverlapProvenanceV2(span);
-    if (speech && (provenance.kind === "conflict" || provenance.kind === "none" ||
-        (legacySpeech && provenance.kind !== "writer_acknowledged"))) {
+    // The frozen treatment warns about an overlap instead of asking for an
+    // acknowledgment. Contradictory saved overlap fields still need repair.
+    if (speech && (provenance.kind === "conflict" || (!treatment && (provenance.kind === "none" ||
+        (legacySpeech && provenance.kind !== "writer_acknowledged"))))) {
       blockPlacement("Speech requires affirmative narration overlap acknowledgement or an explicit logged-clip overlap policy.");
       continue;
     }
@@ -482,6 +485,17 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
           ? resolveMusicFadeOutFrames : resolveRowAudioFadeFrames;
         fadeOutFrames = resolveFade(settings.fadeOutMs, cueFrames, deps.timeline.frameRate);
       }
+      if (treatment) {
+        // Only an unsaved edge takes the default. It never crosses the midpoint
+        // or a longer saved fade on the other edge.
+        const saved = (edge: "In" | "Out") => settings[`fade${edge}Ms`] !== undefined || Object.hasOwn(settings, `fade${edge}Frames`);
+        const half = Math.floor(cueFrames / 2);
+        const byDefault = (other: number) => defaultRowAudioFadeFrames(treatment.defaultFadeMs[role], Math.min(half, cueFrames - other), deps.timeline.frameRate);
+        const savedIn = saved("In");
+        const savedOut = saved("Out");
+        if (!savedIn) fadeInFrames = byDefault(savedOut ? fadeOutFrames : 0);
+        if (!savedOut) fadeOutFrames = byDefault(savedIn ? fadeInFrames : 0);
+      }
     } catch (error) {
       blockPlacement(error instanceof Error ? error.message : String(error));
       continue;
@@ -503,6 +517,14 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
       sourceRange: geometry.sourceRange, sourceTimeMapping: null, preparationBindingHash: null, audio: null,
       music: { spanId: span.id, startRowId: span.startRowId, endRowId: span.endRowId, audioHash: span.source.contentHash, gainDb: gain.offsetDb,
         fadeInFrames, fadeOutFrames, requestedEndFrame: geometry.requestedEndFrame } });
+    if (speech && treatment) {
+      const spoken = rows.find((row) => row.kind === "narration" &&
+        row.startFrame < geometry.recordRange.endFrame && row.startFrame + row.durationFrames > geometry.recordRange.startFrame);
+      if (spoken) {
+        warn("SPEECH_OVER_NARRATION", `Speech ${binding.displayFilename} plays over narration. Both sounds stay on. Move or trim the speech if they compete.`,
+          Math.max(spoken.startFrame, geometry.recordRange.startFrame));
+      }
+    }
     if (shortfall && shortfall.uncoveredStartFrames > 0) {
       warn("MUSIC_SOURCE_SHORTER", `Audio file ${binding.displayFilename} leaves ${shortfall.uncoveredStartFrames} frames uncovered at the start.`,
         geometry.recordRange.startFrame - shortfall.uncoveredStartFrames);
@@ -2819,7 +2841,7 @@ export function editMusicCueSettingsV2(
       ? [[item.entityId, item.message] as const] : []));
     const music = compileMusicSpans(edit.document, deps, built.rows, reviews);
     const cue = music.events.find((event) => event.music?.spanId === command.cueId);
-    const problem = music.diagnostics.find((item) => item.entity.id === command.cueId && item.code !== "MUSIC_SOURCE_SHORTER");
+    const problem = music.diagnostics.find((item) => item.entity.id === command.cueId && item.code !== "MUSIC_SOURCE_SHORTER" && item.code !== "SPEECH_OVER_NARRATION");
     if (problem || !cue) return refuse("MUSIC_CUE_SETTINGS_INVALID", problem?.message ?? "Refresh the verified music source before adjusting this cue.");
     if (music.events.some((other) => other !== cue && other.trackId === cue.trackId &&
         other.recordRange.startFrame < cue.recordRange.endFrame && other.recordRange.endFrame > cue.recordRange.startFrame)) {

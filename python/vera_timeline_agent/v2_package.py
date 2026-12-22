@@ -57,6 +57,7 @@ from vera_timeline_agent.presenter_warning_validation import (
     _MUSIC_WARNING_CODES,
     OutputConsistencyError,
     _stable_compiler_id,
+    speech_over_narration_spans,
     validate_temporary_presenter_report,
 )
 from vera_timeline_agent.quote_box_native import QUOTE_BOX_TEMPLATE_REVISION
@@ -2092,16 +2093,21 @@ def _validate_music_event(
             raise _error(f"music event {event_id} duration differs from signed span")
     cue_frames = record_end - record_start
     shared = {"gainDb", "level", "fadeInMs", "fadeOutMs"}
+    treatment = cast(JsonObject | None, dependencies.get("rowAudioTreatment"))
     if expected_role == "dialogue":
         acknowledged = settings.get("narrationOverlapAcknowledged") is True
         policy = (
             settings.get("overlapPolicy") == "allow_overlap"
             and "researchClipAudio" in span["source"]
             and "narrationOverlapAcknowledged" not in settings
-            and not legacy_speech
+            and (treatment is not None or not legacy_speech)
         )
         writer_confirmed = acknowledged and "overlapPolicy" not in settings
-        if not (writer_confirmed or policy) or set(settings) - shared - {
+        # The frozen treatment replaces the acknowledgment with a warning.
+        warned = treatment is not None and not (
+            {"narrationOverlapAcknowledged", "overlapPolicy"} & set(settings)
+        )
+        if not (writer_confirmed or policy or warned) or set(settings) - shared - {
             "narrationOverlapAcknowledged",
             "overlapPolicy",
         }:
@@ -2124,8 +2130,17 @@ def _validate_music_event(
         {"effects": 1, "dialogue": 2}.get(expected_role, 6), cue_frames // 2
     )
 
+    def saved_fade(edge: str) -> bool:
+        return f"fade{edge}Ms" in settings or f"fade{edge}Frames" in settings
+
     def fade_frames(edge: str) -> int:
         name = f"fade{edge}Ms"
+        if treatment is not None and not saved_fade(edge):
+            other = "Out" if edge == "In" else "In"
+            room = cue_frames - (fade_frames(other) if saved_fade(other) else 0)
+            wanted = treatment["defaultFadeMs"][expected_role] * rate.numerator
+            units = 1000 * rate.denominator
+            return min((wanted + units - 1) // units, cue_frames // 2, room)
         if name not in settings:
             return default_fade
         if f"fade{edge}Frames" in settings:
@@ -2202,6 +2217,18 @@ def _validate_report_semantics(
             "build report event results do not cover the exact manifest event set"
         )
     diagnostics = cast(list[JsonObject], report.get("diagnostics"))
+    warned_speech = [
+        diagnostic["entity"]["id"]
+        for diagnostic in diagnostics
+        if diagnostic["code"] == "SPEECH_OVER_NARRATION"
+    ]
+    expected_speech = (
+        speech_over_narration_spans(events.values())
+        if "rowAudioTreatment" in dependencies
+        else set()
+    )
+    if sorted(warned_speech) != sorted(expected_speech):
+        raise _error("speech placed over narration must carry exactly one warning")
     manual_completion_count = len(temporary_presenter_events)
     for event_id, event in events.items():
         result = results[event_id]
@@ -3579,13 +3606,19 @@ def _delivery_view(
                 f"music-warning:{manifest['document']['documentId']}:"
                 f"{marker['supportingItemId']}:"
             )
-            music_warning = any(
-                event_id == _stable_compiler_id(marker_prefix + code)
-                for code in _MUSIC_WARNING_CODES
+            warning_code = next(
+                (
+                    code
+                    for code in _MUSIC_WARNING_CODES
+                    if event_id == _stable_compiler_id(marker_prefix + code)
+                ),
+                None,
             )
             name = (
-                "Music warning"
-                if music_warning
+                "Speech warning"
+                if warning_code == "SPEECH_OVER_NARRATION"
+                else "Music warning"
+                if warning_code is not None
                 else marker["text"]
                 if legacy_marker_names
                 else _authored_marker_title(event, document, manifest, report)

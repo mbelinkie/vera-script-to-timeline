@@ -110,6 +110,18 @@ class TrackRolesV2(TypedDict):
     markerTrackId: str
 
 
+class DefaultFadeMs(TypedDict):
+    music: int
+    ambience: int
+    effects: int
+    dialogue: int
+
+
+class RowAudioTreatmentV2(TypedDict):
+    defaultFadeMs: DefaultFadeMs
+    speechOverNarration: Literal["warn"]
+
+
 class LogicalSourceBoundsV2(TypedDict):
     startFrame: NonNegativeSafeInteger
     endFrame: PositiveSafeInteger
@@ -763,6 +775,7 @@ class CompilerDependenciesV2(TypedDict):
     roles: TrackRolesV2
     narrationTimingMaps: list[NarrationTokenTimingMapV2]
     rowAudioLowAttenuationDb: NotRequired[float]
+    rowAudioTreatment: NotRequired[RowAudioTreatmentV2]
     musicBindings: NotRequired[list[MusicBindingV2]]
     occurrenceResolutions: list[OccurrenceMediaResolutionV2]
     preparedMedia: list[PreparedMediaBindingV1]

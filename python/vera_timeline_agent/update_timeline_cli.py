@@ -391,6 +391,7 @@ def update_once(
                     "MUSIC_SOURCE_SHORTER",
                     "MUSIC_SPAN_INVALID",
                     "MUSIC_SETTINGS_UNSUPPORTED",
+                    "SPEECH_OVER_NARRATION",
                 }:
                     emit(f"Music warning: {diagnostic.get('message')}")
 

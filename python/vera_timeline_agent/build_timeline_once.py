@@ -879,6 +879,7 @@ def deliver_compiled(
                 "MUSIC_SOURCE_SHORTER",
                 "MUSIC_SPAN_INVALID",
                 "MUSIC_SETTINGS_UNSUPPORTED",
+                "SPEECH_OVER_NARRATION",
             }
         ),
         bar_removal_outcomes=tuple(
