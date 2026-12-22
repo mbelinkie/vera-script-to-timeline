@@ -159,6 +159,28 @@ jobs:
       - name: Lockfiles unchanged
         run: git diff --exit-code -- package-lock.json uv.lock
 
+  media-qualification:
+    # #1909: the Producer's Mac refuses new stills and picture clips when
+    # media_preparation.py changes without a new qualification. Red means rerun
+    # it on that Mac (docs/verification/issue-174/qualify.py); never edit the
+    # records or skip this job.
+    name: Media preparation qualification
+    needs: [classify, gate]
+    if: ${{ needs.classify.outputs.route == 'full' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: 0.12.5
+          python-version: 3.12.14
+          enable-cache: true
+      - name: Checked-in source matches a recorded qualification
+        run: uv run --frozen python scripts/check_media_qualification.py
+
   service-host:
     name: Service host tests (${{ matrix.shard }}/2)
     needs: [classify, gate]
@@ -480,7 +502,7 @@ jobs:
   result:
     # The required check. Its name must stay "TypeScript and Python".
     name: TypeScript and Python
-    needs: [classify, gate, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed]
+    needs: [classify, gate, docs-only, checks, media-qualification, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
@@ -495,6 +517,7 @@ jobs:
           GATE: ${{ needs.gate.result }}
           DOCS: ${{ needs.docs-only.result }}
           CHECKS: ${{ needs.checks.result }}
+          MEDIA_QUALIFICATION: ${{ needs.media-qualification.result }}
           SERVICE_HOST: ${{ needs.service-host.result }}
           PYTHON: ${{ needs.python.result }}
           FIDELITY: ${{ needs.fidelity.result }}
@@ -505,7 +528,7 @@ jobs:
           SEED: ${{ needs.seed.result }}
         run: |
           echo "route=$ROUTE areas: python=$RUN_PYTHON service_host=$RUN_SERVICE_HOST design=$RUN_DESIGN"
-          echo "classify=$CLASSIFY gate=$GATE docs=$DOCS checks=$CHECKS service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0 df_draft_guard=$DF_GUARD lift=$LIFT seed=$SEED"
+          echo "classify=$CLASSIFY gate=$GATE docs=$DOCS checks=$CHECKS media_qualification=$MEDIA_QUALIFICATION service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0 df_draft_guard=$DF_GUARD lift=$LIFT seed=$SEED"
           [ "$CLASSIFY" = success ] || exit 1
           # The gate always runs. If it fails, the jobs behind it are skipped,
           # so this must fail here whatever they report.
@@ -531,6 +554,7 @@ jobs:
           case "$ROUTE" in
             docs) [ "$DOCS" = success ] ;;
             full) [ "$CHECKS" = success ] &&
+                  [ "$MEDIA_QUALIFICATION" = success ] &&
                   expect "$RUN_SERVICE_HOST" "$SERVICE_HOST" &&
                   expect "$RUN_PYTHON" "$PYTHON" &&
                   expect "$RUN_DESIGN" "$FIDELITY" &&

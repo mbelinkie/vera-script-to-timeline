@@ -49,8 +49,11 @@ test("the service-host shards together run every test file exactly once", async 
 
 test("the required result job needs every test job", () => {
   assert.match(job("result"), /name: TypeScript and Python/);
-  assert.match(workflow, /needs: \[classify, gate, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed\]/);
+  assert.match(workflow, /needs: \[classify, gate, docs-only, checks, media-qualification, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed\]/);
   assert.match(job("result"), /full\) \[ "\$CHECKS" = success \] &&/);
+  assert.match(job("result"), /\[ "\$MEDIA_QUALIFICATION" = success \] &&/);
+  assert.match(job("media-qualification"), /run: uv run --frozen python scripts\/check_media_qualification\.py\n/);
+  assert.match(job("media-qualification"), /if: \$\{\{ needs\.classify\.outputs\.route == 'full' \}\}/);
   for (const [flag, result] of [["SERVICE_HOST", "SERVICE_HOST"], ["PYTHON", "PYTHON"], ["DESIGN", "FIDELITY"],
     ["LIFT", "LIFT"], ["DESIGN", "SEED"]]) {
     assert.match(job("result"), new RegExp(`expect "\\$RUN_${flag}" "\\$${result}"`), `${result} is checked against ${flag}`);
@@ -66,7 +69,7 @@ test("the fast gate runs the quick checks and every test job waits for it", () =
     "lint:typescript", "typecheck:typescript"]) assert.ok(gate.includes(`npm run ${script}`), script);
   // No `if` and no `needs`: it always runs, and does not add a turn in the runner queue.
   assert.doesNotMatch(gate, /^ {4}(if|needs):|continue-on-error/m);
-  for (const id of ["checks", "service-host", "python", "fidelity", "seed", "df-lift-drift", "fidelity-r30-r36"]) {
+  for (const id of ["checks", "media-qualification", "service-host", "python", "fidelity", "seed", "df-lift-drift", "fidelity-r30-r36"]) {
     assert.match(job(id), /^ {4}needs: \[classify, gate\]$/m, id);
     // A status function would let the job start after a failed gate.
     assert.doesNotMatch(job(id).match(/^ {4}if: .*$/m)[0], /always\(|failure\(|cancelled\(/, id);
@@ -80,21 +83,22 @@ test("the required job's script fails whenever the gate did not succeed", () => 
   const shell = job("result").match(/^ {8}run: \|\n((?:^ {10}.*\n?)+)/m)[1].replace(/^ {10}/gm, "");
   const passed = { GITHUB_EVENT_NAME: "pull_request", ROUTE: "full", RUN_PYTHON: "true", RUN_SERVICE_HOST: "true",
     RUN_DESIGN: "true", RUN_LIFT: "true", CLASSIFY: "success", GATE: "success", DOCS: "skipped", CHECKS: "success",
+    MEDIA_QUALIFICATION: "success",
     SERVICE_HOST: "success", PYTHON: "success", FIDELITY: "success", REVISIONS: "skipped", C0: "skipped",
     DF_GUARD: "success", LIFT: "success", SEED: "success" };
-  const behind = Object.fromEntries(["CHECKS", "SERVICE_HOST", "PYTHON", "FIDELITY", "LIFT", "SEED"].map((name) => [name, "skipped"]));
+  const behind = Object.fromEntries(["CHECKS", "MEDIA_QUALIFICATION", "SERVICE_HOST", "PYTHON", "FIDELITY", "LIFT", "SEED"].map((name) => [name, "skipped"]));
   const deselected = { RUN_PYTHON: "false", RUN_SERVICE_HOST: "false", RUN_DESIGN: "false", RUN_LIFT: "false" };
   const docs = { ...behind, ...deselected, ROUTE: "docs", DOCS: "success" };
   const main = { GITHUB_EVENT_NAME: "push", DF_GUARD: "skipped", REVISIONS: "success", C0: "success" };
   const status = (env) => spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", shell],
     { env: { PATH: process.env.PATH, ...passed, ...env }, encoding: "utf8" }).status;
-  for (const env of [{}, docs, main, { ...behind, ...deselected, CHECKS: "success" }]) {
+  for (const env of [{}, docs, main, { ...behind, ...deselected, CHECKS: "success", MEDIA_QUALIFICATION: "success" }]) {
     assert.equal(status(env), 0, JSON.stringify(env));
     for (const GATE of ["failure", "cancelled", "skipped", ""]) assert.equal(status({ ...env, GATE }), 1, `${GATE} ${JSON.stringify(env)}`);
   }
   assert.equal(status({ ...behind, GATE: "failure" }), 1);
   assert.equal(status(behind), 1, "skipped test jobs never pass while selected");
-  assert.equal(status({ ...main, ...behind, ...deselected, CHECKS: "success" }), 1, "main may not deselect an area");
+  assert.equal(status({ ...main, ...behind, ...deselected, CHECKS: "success", MEDIA_QUALIFICATION: "success" }), 1, "main may not deselect an area");
 });
 
 test("each gated job runs exactly when its area is selected (scripts/ci-areas.mjs)", () => {

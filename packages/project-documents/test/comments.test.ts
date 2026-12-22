@@ -126,6 +126,35 @@ describe("durable anchored comments", () => {
       .rejects.toThrow(/append-only/u);
   });
 
+  it("persists comment types, refuses citation replies without an event and keeps the type through stale and reattach", async () => {
+    const h = await setup();
+    const types = ["ordinary", "citation", "productionNote"] as const;
+    const created = types.map((type) => ({ ...create(h.anchors[0]!), type }));
+    const receipts = [];
+    for (const [n, op] of created.entries()) receipts.push(await operation(h, h.editor, n, op));
+    const read = async () => await new ProjectCommentService(h.pool, h.auth).getComments(h.projectId, h.viewer);
+    expect((await read()).threads.map((thread) => thread.type)).toEqual(types);
+    await expect(operation(h, h.owner, 3, reply(created[1]!.threadId))).rejects.toMatchObject({ status: 400 });
+    expect((await read()).commentRevision).toBe(3);
+    await operation(h, h.owner, 3, reply(created[0]!.threadId));
+    await operation(h, h.owner, 4, reply(created[2]!.threadId));
+    // A retry is the same request, type included.
+    expect(await operation(h, h.editor, 1, created[1], receipts[1]!.clientMutationId))
+      .toEqual({ ...receipts[1], duplicateDelivery: true });
+    await expect(operation(h, h.editor, 1, { ...created[1], type: "productionNote" }, receipts[1]!.clientMutationId))
+      .rejects.toMatchObject({ status: 409, code: "idempotency_conflict" });
+
+    const [first, second] = h.document.activeDraft.blocks as [NarrationBlockV2, NarrationBlockV2];
+    const stashed = createRowEditSessionV2(h.document).apply({ kind: "stash_rows", rowIds: [first.id], bundleId: id() });
+    expect(stashed.ok).toBe(true);
+    await h.service.putDocument(h.projectId, h.owner, { expectedRevision: 0, clientMutationId: id(), document: stashed.document });
+    expect((await read()).threads.map((thread) => [thread.type, thread.attachment.status]))
+      .toEqual(types.map((type) => [type, "stale"]));
+    await operation(h, h.editor, 6, { kind: "reattach", threadId: created[1]!.threadId, anchor: {
+      kind: "text", blockId: second.id, startTokenId: second.tokens[0]!.id, endTokenId: second.tokens[1]!.id } });
+    expect((await read()).threads[1]).toMatchObject({ type: "citation", attachment: { status: "attached", quotedText: "other row" } });
+  });
+
   it("replays the original receipt after later revisions and refuses different request, stale CAS and duplicate IDs", async () => {
     const h = await setup();
     const first = create(h.anchors[0]!);
