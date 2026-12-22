@@ -7,7 +7,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
-  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService,
+  applyProjectIdeasMigration, applyProjectPresenterRecordingsMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService,
   type ResearchAuthorizedReadPort } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import type { PrincipalRef } from "@vera/contracts";
@@ -107,6 +107,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       await applyProjectAuthorizationMigration(db); await applyProjectDocumentsMigration(db);
       await applyProjectCommentsMigration(db); await applyProjectHistoryMigration(db);
       await applyProjectIdeasMigration(db); await applyProjectSubtitleCopiesMigration(db);
+      await applyProjectPresenterRecordingsMigration(db);
       await applyProjectBuildsMigration(db); await applyProjectCollaborationMigration(db); return [];
     } });
     let host = await startHost(true);

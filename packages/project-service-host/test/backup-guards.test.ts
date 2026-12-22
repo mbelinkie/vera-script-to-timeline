@@ -25,6 +25,7 @@ const migrationSql = [
   "project-documents/migrations/003_stt_project_history.sql",
   "project-documents/migrations/002_stt_ideas.sql",
   "project-documents/migrations/005_stt_subtitle_copies.sql",
+  "project-documents/migrations/007_stt_presenter_recordings.sql",
   "project-builds/migrations/001_project_builds.sql",
   "project-builds/migrations/002_preflight_refusals.sql",
   "project-builds/migrations/003_latest_music_warnings.sql",

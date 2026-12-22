@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from threading import Event, Thread
-from time import sleep
+from time import monotonic, sleep
 from typing import Any
 
 import pytest
@@ -407,7 +407,10 @@ def test_adapter_renews_lease_while_media_stage_is_blocked(
     master = tmp_path / "master.mp4"
     master.write_bytes(b"synthetic master bytes")
     proxy = SyntheticReviewProxy(master)
-    store = BuildJobStore(tmp_path / "jobs")
+    # Lease time moves only when this test moves it, so a stalled runner cannot
+    # let a healthy lease lapse.
+    clock = Clock()
+    store = BuildJobStore(tmp_path / "jobs", clock=clock)
     job_id = store.submit_ingest(request())
     adapter = adapter_for(store, master, proxy, monkeypatch)
     original_run = proxy.run
@@ -437,8 +440,17 @@ def test_adapter_renews_lease_while_media_stage_is_blocked(
     worker = Thread(target=run_first_worker)
     worker.start()
     assert entered.wait(timeout=5)
-    # Wait well past one lease period: only renewals can keep worker A's lease.
-    sleep(1.2)
+    # Pass well beyond one lease period: only renewals can keep worker A's lease.
+    # Each step is shorter than a lease and waits for the heartbeat to renew it.
+    for _ in range(4):
+        clock.value += 0.4
+        give_up = monotonic() + 5
+        while (
+            store.status("project-a", job_id)["leaseUntil"] != clock.value + 0.5
+            and monotonic() < give_up
+        ):
+            sleep(0.01)
+        assert store.status("project-a", job_id)["leaseUntil"] == clock.value + 0.5
     assert not store.run_one(
         "project-a", job_id, "worker-b", adapter, lease_seconds=0.5
     )
