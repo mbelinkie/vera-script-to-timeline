@@ -436,4 +436,53 @@ postgres("independent PostgreSQL connections", () => {
       expect(denied.commentRevision).toBe(state.commentRevision + 1);
     } finally { await server.end(); }
   });
+
+  it("erases a deleted comment from real PostgreSQL, even when an edit races the deletion", async () => {
+    const server = new pg.Pool({ connectionString: scratchUrl, max: 8 });
+    const pool: SqlPool = { connect: async (): Promise<SqlClient> => {
+      const client = await server.connect();
+      return {
+        query: async <R>(sql: string, params?: readonly unknown[]) => {
+          const result = await client.query(sql, params ? [...params] : []);
+          return { rows: result.rows as R[] };
+        },
+        release: () => { client.release(); },
+      };
+    } };
+    try {
+      const db = await pool.connect();
+      try {
+        await applyProjectAuthorizationMigration(db);
+        await applyProjectDocumentsMigration(db);
+        await applyProjectCommentsMigration(db);
+      } finally { db.release?.(); }
+      const auth = new ProjectAuthorizationService(pool);
+      const comments = new ProjectCommentService(pool, auth);
+      const owner = await auth.resolveActor({ issuer: "https://comment-deletion.test", subject: randomUUID() });
+      const initial = initialProject(), projectId = initial.projectId;
+      const { document, sectionId } = extrasDocumentFor(projectId);
+      await new ProjectDocumentService(pool, auth).createProject(owner, { ...initial, document });
+      const apply = async (expectedCommentRevision: number, operation: unknown) =>
+        await comments.applyOperation(projectId, owner, { expectedCommentRevision, clientMutationId: randomUUID(), operation });
+      for (let round = 0; round < 5; round++) {
+        const threadId = randomUUID(), messageId = randomUUID();
+        const { commentRevision } = await apply((await comments.getComments(projectId, owner)).commentRevision, { kind: "create", threadId, messageId,
+          body: "SECRET posted", mentionActorIds: [], anchor: { kind: "block", blockId: sectionId } });
+        const [edit, removal] = await Promise.allSettled([
+          apply(commentRevision, { kind: "edit", threadId, messageId, body: "SECRET edited", mentionActorIds: [] }),
+          apply(commentRevision, { kind: "delete", threadId, messageId }),
+        ]);
+        // Exactly one saved against this revision; the other is told to look again.
+        expect([edit.status, removal.status].sort()).toEqual(["fulfilled", "rejected"]);
+        if (removal.status === "rejected") await apply(commentRevision + 1, { kind: "delete", threadId, messageId });
+      }
+      const stored = await server.query<{ text: string }>("SELECT operation_json AS text FROM stt_comment_events WHERE project_id=$1 " +
+        "UNION ALL SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [projectId]);
+      expect(stored.rows.length).toBeGreaterThan(10);
+      expect(stored.rows.map(({ text }) => text).join()).not.toContain("SECRET");
+      expect((await comments.getComments(projectId, owner)).threads).toEqual([]);
+      await expect(server.query("UPDATE stt_comment_events SET operation_json='{}' WHERE project_id=$1", [projectId])).rejects.toThrow(/append-only/u);
+      await expect(server.query("DELETE FROM stt_comment_events WHERE project_id=$1", [projectId])).rejects.toThrow(/append-only/u);
+    } finally { await server.end(); }
+  });
 });
