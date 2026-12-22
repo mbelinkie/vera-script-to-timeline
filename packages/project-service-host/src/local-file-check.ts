@@ -239,10 +239,10 @@ async function checkVideo(open: Opener, tools: LocalFileTools, signal: AbortSign
   const turned = Math.abs(Math.round(rotation)) % 180 === 90;
   // FFmpeg turns the picture before this filter, so square the pixels first.
   const scale = "scale=w='trunc(iw*if(gt(sar,0),sar,1)/2)*2':h='trunc(ih/2)*2',setsar=1," +
-    "scale=w=320:h=320:force_original_aspect_ratio=decrease:force_divisible_by=2";
+    "scale=w=320:h=320:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
   const [preview, thumbnail] = await open((file) => ffmpegToFiles(tools, file, signal, VIDEO_DEMUXERS, (folder) => ({
     args: ["-i", "fd:", "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1", "-vf", scale,
-      "-t", String((PREVIEW_MS - 100) / 1000), "-r", "15", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
+      "-t", String(Math.min(PREVIEW_MS - 100, durationMs) / 1000), "-r", "15", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
       "-b:v", "260k", "-maxrate", "300k", "-bufsize", "300k", "-c:a", "aac", "-b:a", "24k", "-ac", "1", "-ar", "16000",
       "-movflags", "+faststart", "-fs", String(MAX_VIDEO_PREVIEW_BYTES), join(folder, "preview.mp4"),
       "-map", "0:V:0", "-map_metadata", "-1", "-vf", scale, "-frames:v", "1", "-c:v", "png", join(folder, "thumbnail.png")],

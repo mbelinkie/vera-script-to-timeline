@@ -67,6 +67,18 @@ describe("checking the chosen file", () => {
     expect([derivatives.thumbnail!.readUInt32BE(16), derivatives.thumbnail!.readUInt32BE(20)]).toEqual([48, 64]);
   });
 
+  it("makes a square-pixel preview no longer than the original, as Research requires", async () => {
+    make("-i", at("harbor.mov"), "-vf", "scale=720:576,setsar=64/45", "-an", at("wide.mov"));
+    const { facts, derivatives } = await checkLocalFile(at("wide.mov"), tools, never);
+    expect(facts).toMatchObject({ width: 1024, height: 576 });
+    await writeFile(at("wide-preview.mp4"), derivatives.preview!);
+    const seen = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v", "-show_entries",
+      "stream=width,height,sample_aspect_ratio,duration", "-of", "csv=p=0", at("wide-preview.mp4")], { encoding: "utf8" });
+    expect(seen).toContain("320,180,1:1");
+    // Research allows a preview at most a tenth of a second longer than its original.
+    expect(Number(seen.trim().split(",")[3])).toBeLessThanOrEqual(facts.durationMs! / 1000 + 0.1);
+  });
+
   it("refuses files that are not usable media, and links", async () => {
     await symlink(at("still.png"), at("link.png"));
     for (const [name, code] of [["notes.txt", "unsupported_file"], ["fake.mov", "unreadable_file"],
@@ -76,7 +88,7 @@ describe("checking the chosen file", () => {
   });
 });
 
-async function harness(options: { refuse?: () => string | null } = {}) {
+async function harness() {
   const folder = await mkdtemp(join(media, "store-"));
   const picks: (string | null)[] = [];
   const registered: { title: string; file: CheckedLocalFile }[] = [];
@@ -91,7 +103,7 @@ async function harness(options: { refuse?: () => string | null } = {}) {
   const handler = createLocalFileAuthoring({ store, tools,
     choose: () => { chooserOpened += 1; return Promise.resolve(picks.shift() ?? null); },
     registrar: {
-      requireWriter: () => options.refuse?.() ? Promise.reject(new Error(options.refuse()!)) : Promise.resolve(),
+      requireWriter: () => Promise.resolve(),
       register: (_project, title, file) => { registered.push({ title, file }); return Promise.resolve({ sourceId: randomUUID() }); },
     } }, access);
   const call = async (path: string, body?: unknown) => {
