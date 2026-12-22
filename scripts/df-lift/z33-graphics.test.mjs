@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { URLSearchParams } from "node:url";
-import { savedGraphics } from "../../packages/project-service-host/browser/next/z33-graphics-data.js";
+import { graphicTitle, savedGraphics } from "../../packages/project-service-host/browser/next/z33-graphics-data.js";
 import { cardLabel, graphicTemplate, mountGraphics } from "../../packages/project-service-host/browser/next/z33-graphics.js";
 import region from "../../packages/project-service-host/browser/next/83-z33-graphics.region.js";
 import { loadRegions } from "./region-index.mjs";
@@ -318,4 +318,21 @@ test("registered region uses ordered styles and runtime cleanup/resize hooks", (
   assert.equal(f.first.right.children[2].getAttribute("data-df-variant"), viewport);
   cleanups[0]();
   assert.equal(f.root.querySelector("[data-z33-card]"), null);
+});
+
+// Approved on #138, 2026-12-22: the name is the graphic's own saved text, and is never made up.
+test("a graphic is named by its saved text, or stays generic", () => {
+  const plain = graphic("p"), values = { country: "north-macedonia", year: 2019, topLineOverride: null, bottomLineOverride: null };
+  assert.equal(graphicTitle(plain, { lowerThird: { values: { ...values, topLineOverride: " Wren  Alvarez ", bottomLineOverride: "Harbor Reporter" } } }),
+    "Lower third · Wren Alvarez · Harbor Reporter");
+  assert.equal(graphicTitle(plain, { lowerThird: { values } }), "Lower third · North Macedonia 2019");
+  assert.equal(graphicTitle(plain, { lowerThird: { values: { ...values, country: "bosnia-and-herzegovina" } } }), "Lower third · Bosnia and Herzegovina 2019");
+  assert.equal(graphicTitle(plain, { lowerThird: {} }), "Lower third");
+  assert.equal(graphicTitle(plain, { table: { values: { title: "Station comparison" } } }), "Table · Station comparison");
+  assert.equal(graphicTitle(plain, { table: { values: { title: " " } } }), "Table");
+  assert.equal(graphicTitle(plain, { quoteBox: { displayText: "slow, then sudden", speakerName: "Keeper" } }), "Quote · “slow, then sudden”");
+  assert.equal(graphicTitle(plain, { quoteBox: { displayText: "", speakerName: "Keeper" } }), "Quote · Keeper");
+  assert.equal(graphicTitle(plain, { quoteBox: { displayText: "word ".repeat(40) } }).endsWith("word…”"), true);
+  assert.equal(graphicTitle(plain), "Graphic");
+  assert.equal(graphicTitle(graphic("p", "Named"), { table: { values: { title: "Other" } } }), "Named");
 });

@@ -168,7 +168,7 @@ describe("review of moved and removed rows on the live script rows", () => {
       const start = clean.outerHTML;
       try { mountMarks(clean, marks); } catch (error) { missing = (error as Error).message.split(":")[0]!; }
       return { swap: refused(([a, b, ...rest]) => [b!, a!, ...rest]), split: refused(blocks => blocks.filter((_, i) => i !== 0 && i !== 2)),
-        added: refused(blocks => [...blocks, { ...blocks[0]!, id: "new" }]),
+        added: refused(blocks => [{ ...blocks[0]!, id: "new" }, ...blocks, { ...blocks[0]!, id: "newer" }]),
         words: refused(blocks => blocks.map((row, i) => i === 1 ? { ...row, text: "Different" } : row)),
         missing, untouched: clean.outerHTML === start && root.outerHTML === before };
     });

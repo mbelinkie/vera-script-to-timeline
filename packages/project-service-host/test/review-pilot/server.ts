@@ -80,7 +80,7 @@ export function review(key: string, direction: string, state?: string): { direct
     return { direction, panel: message(key, words.panel!, words.state), changes: made.newer ? [{ id: key, name: words.name, plain: true, rows: "all", ...made }] : [] };
   }
   const change = one(key, direction, state);
-  return { direction, changes: [change], ...(change.note ? { note: String(change.note) } : {}), ...(key === "O03" ? { extra: "Update timeline and render" } : {}) };
+  return { direction, changes: [change], ...(typeof change.note === "string" ? { note: change.note } : {}), ...(key === "O03" ? { extra: "Update timeline and render" } : {}) };
 }
 
 const browser = new URL("../../browser/", import.meta.url);
@@ -113,12 +113,12 @@ function pictures() {
   const picture = (name: string) => {
     const found = new RegExp(`^\\s+${name}: "(data:image/png;base64,[^"]+)"`, "mu").exec(r14Source);
     if (!found) throw new Error("r14 has no picture named " + name);
-    return found[1];
+    return found[1]!;
   };
-  const all = (names: Record<string, string>) => Object.entries(names).map(([key, name]) => [key, picture(name)]);
+  const all = (names: Record<string, string>) => Object.entries(names).map(([key, name]): [string, string] => [key, picture(name)]);
   const slots = { 4: "horizon", 31: "harbor", 51: "sensor", 52: "ferry", 62: "sensor", 72: "blink", 81: "harbor", 82: "sensor", 83: "gulls", 91: "fog" };
-  return { slots: Object.fromEntries(all(slots).map(([slot, url]) => [id(Number(slot)), url])),
-    names: Object.fromEntries(all({ "sensor-housing-cu": "sensor", "channel-light-dusk": "blink", "harbour-mouth-wide": "harbor", "gull-liftoff": "gulls", "maintenance-report": "horizon", "debris-at-opening": "fog" })) };
+  return { slots: Object.fromEntries(all(slots).map(([slot, url]) => [id(Number(slot)), url] as const)),
+    names: Object.fromEntries<string | undefined>(all({ "sensor-housing-cu": "sensor", "channel-light-dusk": "blink", "harbour-mouth-wide": "harbor", "gull-liftoff": "gulls", "maintenance-report": "horizon", "debris-at-opening": "fog" })) };
 }
 
 export async function startReviewPilot(port = 0): Promise<{ origin: string; server: Server }> {

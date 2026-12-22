@@ -7,6 +7,7 @@ import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { instantiate as page } from "./dfz-page-shell.generated.js";
 import { instantiate as body } from "./dfz-doc-body-shell.generated.js";
 import { mountMarks, mountOverlayMarks, reviewSides } from "./review-marks.js";
+import { CHOICES, reviewStatus, reviewTotals, VERSION } from "./review-wording.js";
 import { addBadge, createReviewRows, reviewWindow } from "./review-rows.js";
 
 // The parts of the script page that draw rows. No header, Library, menus or editing.
@@ -21,62 +22,8 @@ export const DIRECTIONS = {
     missing: "No equivalent row in current Resolve.",
     viewing: "Viewing never changes your selection." },
 };
-const CHOICES = ["Accept Resolve", "Keep current script", "Defer"];
 // Choosing an outcome shows the side that matches it.
 const SHOWS = { "Accept Resolve": "RESOLVE", "Keep current script": "SCRIPT", "Combine both changes": "RESULT" };
-const VERSION = 3;
-// What happened to one update once an attempt has run (O09).
-const RESULTS = {
-  "Verified in v4": ["✓", "good"], "Skipped": ["–", "quiet", "Resolve keeps current. Difference stays outstanding."],
-  "Attempted — not verified": ["△", "defer", "VERA applied this update to v4 but could not verify the result. Retry resumes here."],
-  "Not attempted": ["○", "quiet", "Not reached in this attempt. Retry applies it to the same v4."],
-  "Blocked · not submitted": ["⊘", "blocked", "Resolve stays unchanged — blocked. Difference stays outstanding."],
-};
-
-// What one change's panel says. Pure, so the wording is testable without a browser.
-export function reviewStatus(direction, answer, text) {
-  if (text.result) {
-    const [glyph, tone, after] = RESULTS[text.result] ?? [];
-    if (!glyph) throw new Error("Unknown update result: " + text.result);
-    return { glyph, tone, status: text.result, reason: text.result.startsWith("Blocked") ? text.blocked?.reason ?? "" : "", after: after ? [after] : [], kind: "result" };
-  }
-  if (text.blocked) return { glyph: "⊘", tone: "blocked", status: "Blocked", reason: text.blocked.reason, after: text.blocked.after ? [text.blocked.after] : [], kind: "blocked" };
-  if (direction === "inbound") {
-    const decided = (text.choices ?? CHOICES).includes(answer), kind = !decided ? "open" : answer === "Defer" ? "deferred" : "decided";
-    return {
-      glyph: { open: "○", deferred: "◐", decided: "✓" }[kind], tone: { open: "open", deferred: "defer", decided: "good" }[kind], reason: "", kind,
-      status: { open: "Undecided", deferred: "No change this review. This difference remains unresolved.",
-        decided: text.outcomes?.[answer] ?? (answer === "Accept Resolve" && text.accept ? text.accept : answer) }[kind],
-      after: text.always ? [text.always] : [],
-    };
-  }
-  return { glyph: answer ? "✓" : "–", tone: answer ? "good" : "quiet", status: answer ? "Selected" : "Skipped", reason: "", kind: answer ? "selected" : "skipped",
-    after: answer ? [text.plan ?? `Planned for v${(text.version ?? VERSION) + 1} · verification required.`]
-      : [...(text.skipped ? [text.skipped] : []), "Resolve keeps current. Difference stays outstanding."] };
-}
-
-// What the footer says for all the changes together.
-export function reviewTotals(direction, states, { version = VERSION } = {}) {
-  const count = kind => states.filter(state => state.kind === kind).length;
-  const some = (number, words) => number ? number + " " + words : "";
-  const list = parts => parts.filter(Boolean).join(" · ");
-  if (direction === "inbound") {
-    return { count: count("open") + " to decide", sub: list([some(count("deferred"), "deferred"), some(count("blocked"), "blocked")]),
-      primary: "Reconcile script", ready: !count("open") && count("blocked") < states.length };
-  }
-  const results = states.filter(state => state.kind === "result").map(state => state.status);
-  if (results.length) {
-    const had = status => results.filter(result => result === status).length;
-    const verified = had("Verified in v4"), missed = had("Attempted — not verified"), left = had("Not attempted");
-    return missed || left
-      ? { count: `v4 incomplete · ${missed} not verified · ${left} not attempted`, sub: "v3 is still current · baseline not advanced", primary: "Retry failed update", ready: true }
-      : { count: `v4 verified · ${verified} ${verified === 1 ? "update" : "updates"}`, sub: "v4 is now current · baseline advanced to v4", primary: "Timeline v4 verified", ready: false };
-  }
-  const selected = count("selected"), skipped = count("skipped"), blocked = count("blocked");
-  return { count: selected && !skipped ? list([selected + " selected", some(blocked, "blocked")]) : `${selected} selected · ${skipped} skipped · ${blocked} blocked`,
-    sub: `Creates v${version + 1} · v${version} is not changed`, primary: "Update timeline", ready: selected > 0 };
-}
-
 const elements = document => (tag, name, text, attributes = {}) => {
   const node = document.createElement(tag);
   if (name) node.className = "review-" + name;

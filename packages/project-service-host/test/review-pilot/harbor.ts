@@ -180,7 +180,8 @@ export function bank({ change = {}, order = ORDER, m1 = M1, m2 = M2 }:
   return script(blocks, { spans: [...(m1 ? [bed(blocks, 2001, "Harbor Tide Bed", m1)] : []), ...(m2 ? [bed(blocks, 2101, "Harbor Lights Theme", m2)] : [])] });
 }
 
-export function script(blocks: Row[], { music = false, spans = music ? [bed(blocks, 2001, "Harbor Tide Bed", M1)] : [] as object[] } = {}): ScriptDocumentV2 {
+export function script(blocks: Row[], { music = false, spans = [] }: { music?: boolean; spans?: object[] } = {}): ScriptDocumentV2 {
+  if (music) spans = [bed(blocks, 2001, "Harbor Tide Bed", M1)];
   const ordered = blocks.map((block, index) => ({ ...block, orderKey: `a${String(index).padStart(2, "0")}` }));
   const document = { schemaVersion: "script-document/v2", id: id(1), projectId: id(2), title: "Harbor Lights Explainer",
     activeDraft: { supportingItems: [], blocks: ordered }, ideaOutline: [], extras: [], ...(spans.length ? { rowAudioSpans: spans } : {}),
