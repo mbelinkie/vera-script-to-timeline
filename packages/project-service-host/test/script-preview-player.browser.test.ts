@@ -74,7 +74,7 @@ it("plays through cuts with the frame on screen matching the words being heard",
   expect(await play({ from })).toBe("playing");
   const seen = await page.evaluate(async () => {
     const { preview } = window as unknown as Page_, samples: { heard: number; name: string; clip: number; frame: number }[] = [];
-    for (let index = 0; index < 50; index += 1) {
+    for (let index = 0; index < 70; index += 1) {
       await new Promise(resolve => { requestAnimationFrame(resolve); });
       samples.push({ heard: preview.heardAt(performance.now()), name: preview.visibleName(), ...preview.barcode() });
       await new Promise(resolve => { setTimeout(resolve, 80); });
@@ -156,6 +156,18 @@ it("shows a card for a late clip while the words go on, then brings the clip in 
   const { heard, frame } = await page.evaluate(() => ({ heard: (window as unknown as Page_).preview.heardAt(performance.now()), frame: (window as unknown as Page_).preview.barcode().frame }));
   expect(Math.abs(frame / rate - (heard - expectUnbroken(words((await sound()).events), 0)))).toBeLessThan(0.1);
   expect((await state()).card).toBeNull();
+}, 60_000);
+
+it("starts without a late narration, then brings it in at the right word", async () => {
+  await open(async target => target.route(`**/${script.narrations[0]!.id}.wav`, async route => { await new Promise(resolve => { setTimeout(resolve, 2500); }); await route.continue(); }));
+  expect(await play({ from: 0 })).toBe("playing");
+  await expect.poll(async () => words((await sound()).events).length).toBeGreaterThan(3);
+  const { heard, frame } = await page.evaluate(() => ({ heard: (window as unknown as Page_).preview.heardAt(performance.now()), frame: (window as unknown as Page_).preview.barcode().frame }));
+  // The clip starts at its own frame zero, so the frame on screen gives the script time.
+  const spoken = words((await sound()).events).slice(1), first = spoken[0]! - (heard - frame / rate);
+  expect(first).toBeGreaterThan(1);
+  expect(Math.min(...expected.words.map(time => Math.abs(time - first)))).toBeLessThan(0.1);
+  spoken.forEach((time, index) => { expect(time - spoken[0]!).toBeCloseTo(index * 0.4, 3); });
 }, 60_000);
 
 it("names a clip that cannot load and keeps going; a lost sound leaves the picture running", async () => {

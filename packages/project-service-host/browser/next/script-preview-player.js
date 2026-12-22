@@ -243,6 +243,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     const { item: segment, element } = surface;
     surface.state = "loading";
     surface.running = false;
+    surface.shift = undefined;
     element.style.objectFit = segment.picture.framingPolicy === "cover" ? "cover" : "contain";
     const signal = surface.controller.signal;
     void (async () => {
@@ -566,7 +567,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
   function replace() {
     for (const surface of surfaces.values()) {
       if (surface.kind !== "video" || surface.shift === undefined || surface.controller.signal.aborted || surface.item.end <= base) continue;
-      const parked = !surface.running && surface.state === "ready" && Math.abs(surface.element.currentTime - parkingPlace(surface)) < 0.05;
+      const parked = !surface.running && !surface.ended && surface.state === "ready" && Math.abs(surface.element.currentTime - parkingPlace(surface)) < 0.05;
       if (!parked) park(surface);
     }
   }

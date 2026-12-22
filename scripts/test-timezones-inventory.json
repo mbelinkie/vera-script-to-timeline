@@ -267,6 +267,8 @@
       "test/research-stash-audio-prepare.test.ts",
       "test/research-stash-audio.test.ts",
       "test/research-still-panel.browser.test.ts",
+      "test/script-preview-player.browser.test.ts",
+      "test/script-preview-player.test.ts",
       "test/serve.test.ts",
       "test/sorting-rebase.test.ts",
       "test/stash-actions.test.ts",
