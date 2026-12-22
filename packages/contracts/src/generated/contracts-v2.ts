@@ -1051,6 +1051,10 @@ export interface ContentSlot {
          * Wide or Tight presenter framing for this On Camera passage. Omission means wide. On Camera fills the narration no visual covers; only this choice is authored.
          */
         framing?: "wide" | "tight";
+        /**
+         * Who chose an explicit framing. Omission with framing means set by hand, including every value saved before this field; vera marks a piece nobody set by hand, which VERA may change.
+         */
+        framingBy?: "vera";
       }
     | NarratedVisualPayloadV2
     | {
