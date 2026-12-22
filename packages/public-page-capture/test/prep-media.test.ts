@@ -409,6 +409,16 @@ describe("#319 page capture handoff for Prep Media", () => {
     expect((await readHandoff(inputs)).captures.map(capture => capture.payloadId)).toEqual([block.payload.payloadId, extra]);
   });
 
+  it("skips a row that was recut in Resolve, as the compiler does", async () => {
+    const document = await authored();
+    Object.assign(document.activeDraft.blocks[0]!, { resolveCut: { clips: [] } });
+    const inputs = await root();
+    const service = new FakeCaptureService();
+    await writePageCaptureHandoff(document, options(await root(), service, document), inputs);
+    expect((await readHandoff(inputs)).captures).toEqual([]);
+    expect(service.create).not.toHaveBeenCalled();
+  });
+
   it("withdraws the earlier handoff when access is revoked", async () => {
     const document = await authored();
     const inputs = await root();
