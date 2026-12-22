@@ -336,7 +336,9 @@ export type RowEditCommandV2 =
   /** Explicitly match or unmatch one untimed visual to one saved music cue. */
   | { kind: "set_visual_only_audio_match"; rowId: string; payloadId: string; cueId: string | null }
   /** Start a bounded cue with a source selected from the caller's trusted project catalog. */
-  | { kind: "create_row_audio_span"; cueId: string; rowId: string; expectedRowVersion: number; source: RowAudioSourceV2 }
+  /** Without pins the sound plays under the whole row. `from` and `through` limit it to chosen words (#1194). */
+  | { kind: "create_row_audio_span"; cueId: string; rowId: string; expectedRowVersion: number; source: RowAudioSourceV2;
+    from?: MusicCueTimingV2["timelineIn"]; through?: MusicCueTimingV2["timelineOut"] }
   /** Delete one saved music cue and restore fixed holds for visuals explicitly matched to it. */
   | { kind: "delete_row_audio_span"; cueId: string }
   | MoveMusicCueEndpointV2
@@ -714,7 +716,9 @@ function validVisualOnlyCommand(value: unknown): boolean {
   if (!plainObject(value) || !isJsonValue(value)) return false;
   if (value.kind === "create_row_audio_span") {
     const source = value.source;
-    return exactKeys(value, ["kind", "cueId", "rowId", "expectedRowVersion", "source"]) &&
+    const pins = ["from", "through"].filter((key) => Object.hasOwn(value, key));
+    return exactKeys(value, ["kind", "cueId", "rowId", "expectedRowVersion", "source", ...pins]) &&
+      (pins.length === 0 || pins.length === 2 && pins.every((key) => plainObject(value[key]))) &&
       uuid(value.cueId) && uuid(value.rowId) &&
       Number.isSafeInteger(value.expectedRowVersion) && (value.expectedRowVersion as number) > 0 &&
       plainObject(source) && exactKeys(source, ["mediaReferenceId", "artifactId", "artifactVersion", "contentHash",
@@ -1781,18 +1785,12 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
   return null;
 }
 
-function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>, forMusicCreation = false): boolean {
+function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>): boolean {
   const activeRows = document.activeDraft.blocks.filter((block): block is Row => block.type !== "section");
   const places = locations(document);
   return (document.rowAudioSpans ?? []).some((span) => {
-    if (forMusicCreation && (span.role ?? "music") !== "music") return false;
     if (selected.has(span.startRowId) || selected.has(span.endRowId)) return true;
-    const timelineOut = span.timing?.timelineOut;
-    // Only creation uses half-open occupancy: an end pin at a row's start
-    // does not occupy that row, but still references it for structural edits.
-    const endReference = forMusicCreation && timelineOut?.kind === "row_edge" && timelineOut.edge === "start"
-      ? undefined : timelineOut;
-    if ([span.timing?.timelineIn, endReference].some((point) =>
+    if ([span.timing?.timelineIn, span.timing?.timelineOut].some((point) =>
       point?.kind === "word" ? selected.has(point.anchor.blockId) : point?.kind === "row_edge" && selected.has(point.blockId))) return true;
     const samePlace = places.find((part) => part.rows.some((row) => row.id === span.startRowId) && part.rows.some((row) => row.id === span.endRowId));
     if (samePlace) {
@@ -1804,12 +1802,6 @@ function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>,
     const end = activeRows.findIndex((row) => row.id === span.endRowId);
     return start >= 0 && end >= 0 && activeRows.slice(Math.min(start, end), Math.max(start, end) + 1).some((row) => selected.has(row.id));
   });
-}
-
-/** #1100: a role-less Library sound is a Music cue, except on a row that
- * already has a Music bed, where it is placed as an Effects cue instead. */
-export function roleLessRowAudioRoleV2(document: ScriptDocumentV2, rowId: string): "music" | "effects" {
-  return audioSpanTouchesRows(document, new Set([rowId]), true) ? "effects" : "music";
 }
 
 function deleteRows(working: ScriptDocumentV2, rowIds: string[], stashBranch?: { attachedClipIds: string[] }): { rows: Row[] } | AuthoringDiagnosticV2 {
@@ -3140,8 +3132,15 @@ export function applyRowEditV2(
         [source.mediaReferenceId, source.artifactId].some((id) => id.toLowerCase() === command.cueId.toLowerCase())) {
       return refused(document, "MUSIC_CUE_ID_OCCUPIED", "Use a new music cue ID.");
     }
-    if (audioSpanTouchesRows(document, new Set([row.id]), true)) {
-      return refused(document, "MUSIC_CUE_ROW_OCCUPIED", "Review the existing music cue on this row before adding another.");
+    const { from, through } = command;
+    const pinned = (point: typeof from, edge: "start" | "end") => point?.kind === "row_edge"
+      ? point.blockId === row.id && point.edge === edge
+      : point?.kind === "word" && point.anchor.blockId === row.id && point.anchor.affinity === (edge === "start" ? "before" : "after") &&
+        isMusicCuePointCurrentV2(point, row);
+    if (from && through && !(pinned(from, "start") && pinned(through, "end") &&
+        (from.kind !== "word" || through.kind !== "word" || orderedRowAudioWords(document,
+          currentRowAudioWord(document, from, "before", true), currentRowAudioWord(document, through, "after", true))))) {
+      return refused(document, "MUSIC_CUE_ANCHOR_INVALID", "Choose ordered current spoken words in this row.");
     }
     // Initial intent uses the existing bounded row-span planner: from the
     // row's start to its end, source starts at zero and short audio is not
@@ -3150,6 +3149,7 @@ export function applyRowEditV2(
     (working.rowAudioSpans ??= []).push({
       id: command.cueId, startRowId: row.id, endRowId: row.id,
       source: structuredClone(source), settings: { gainDb: -12 },
+      ...(from && through ? { timing: { sourceInFrame: 0, timelineIn: structuredClone(from), timelineOut: structuredClone(through) } } : {}),
     });
   } else if (command.kind === "delete_row_audio_span") {
     const spanIndex = working.rowAudioSpans?.findIndex((span) => span.id === command.cueId) ?? -1;

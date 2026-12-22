@@ -2187,7 +2187,6 @@ def _validate_music_event(
         acknowledged = settings.get("narrationOverlapAcknowledged") is True
         policy = (
             settings.get("overlapPolicy") == "allow_overlap"
-            and "researchClipAudio" in span["source"]
             and "narrationOverlapAcknowledged" not in settings
             and (treatment is not None or not legacy_speech)
         )

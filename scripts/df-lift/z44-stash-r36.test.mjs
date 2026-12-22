@@ -280,7 +280,7 @@ test("Openings accounts for the 21 reference-only elements and every saved resea
     const root = renderZ44Shell(dom, viewport, saved, populated);
     assert.deepEqual(root.querySelectorAll("[data-z44-research-id]").map(node => [
       node.getAttribute("data-z44-research-id"), node.textContent]), [
-      ["q", "Quote · A real quote · Reader · Page 5"], ["s", "Still image · A real still · Archive"], ["a", "Music · A real track"]]);
+      ["q", "Quote · A real quote · Reader · Page 5"], ["s", "Still image · A real still · Archive"], ["a", "Audio · A real track"]]);
     assert.equal(root.querySelectorAll("[data-sitem]")[2].one("[data-z44-research-id]").getAttribute("data-z44-research-id"), "q");
     assert.deepEqual(root.querySelectorAll("[data-sechead]").map(node => node.textContent), ["▾Firsts8", "▾Lasts1"]);
     for (const marker of Object.keys(omissions)) assert.equal(root.querySelectorAll("[" + marker + "]").length, 0);

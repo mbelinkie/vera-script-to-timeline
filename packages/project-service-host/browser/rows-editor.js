@@ -427,9 +427,9 @@ function makeRowActions(state, rowElement) {
     face.dataset.rowsEditorGenerated = "true";
     face.dataset.musicCueId = cue.id;
     const label = state.root.ownerDocument.createElement("span");
-    const name = cue.source.researchSelection?.title ?? "Saved music cue";
+    const name = cue.source.researchSelection?.title ?? "Saved sound";
     label.textContent = cue.review?.alert ? `${name} · ${cue.review.alert}` : name;
-    const edit = button(state.root.ownerDocument, "", "Edit music cue");
+    const edit = button(state.root.ownerDocument, "", "Edit sound");
     edit.setAttribute("aria-expanded", String(state.musicCueId === cue.id));
     edit.addEventListener("click", () => {
       state.musicCueId = state.musicCueId === cue.id ? null : cue.id;
@@ -459,19 +459,19 @@ function renderMusicSettings(state, face, cue) {
   panel.setAttribute("role", "group");
   const ordinal = (state.scriptDocument.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music")
     .findIndex((span) => span.id === cue.id) + 1;
-  panel.setAttribute("aria-label", `Music cue M${ordinal} settings`);
+  panel.setAttribute("aria-label", `Sound ${ordinal} settings`);
   const savedValues = doc.createElement("p");
   const trim = cue.timing ? cue.timing.sourceInFrame : 0;
   savedValues.textContent = `Saved source trim: ${trim === undefined ? "derived from pins" : `${trim} frames`}; fade out: ${cue.settings.fadeOutMs === undefined ? "default" : `${cue.settings.fadeOutMs} ms`}.`;
   const status = doc.createElement("p");
   status.setAttribute("role", "status");
-  status.textContent = "Checking verified music timing…";
+  status.textContent = "Checking verified sound timing…";
   panel.append(savedValues, status);
   face.append(panel);
   const basis = state.scriptDocument;
   if (state.musicSettingsCache?.basis !== basis || state.musicSettingsCache?.cueId !== cue.id) {
     state.musicSettingsCache = { basis, cueId: cue.id, promise: Promise.resolve().then(() => {
-      if (typeof state.musicSettings !== "function") throw new Error("Current verified music timing is unavailable.");
+      if (typeof state.musicSettings !== "function") throw new Error("Current verified sound timing is unavailable.");
       return state.musicSettings(basis, cue.id);
     }) };
   }
@@ -604,7 +604,7 @@ function renderMusicSettings(state, face, cue) {
       focus?.focus();
     }
   }).catch((error) => {
-    if (panel.isConnected) status.textContent = error.message || "Current verified music timing is unavailable.";
+    if (panel.isConnected) status.textContent = error.message || "Current verified sound timing is unavailable.";
   });
 }
 

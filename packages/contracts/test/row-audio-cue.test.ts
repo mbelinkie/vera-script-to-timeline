@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { RowAudioSourceV2 } from "../src/generated/contracts-v2.js";
-import { applyRowEditV2, roleLessRowAudioRoleV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2-rows.js";
+import { applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2-rows.js";
 import {
   nominalRowAudioGainDb, planDirectClipAudioV2, rowAudioLevelGainDbV2, rowAudioLevelOffsetV2, validateRowAudioLowAttenuationDb,
   ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT, rowAudioOverlapProvenanceV2, rowAudioRoleV2, rowAudioSourceKindV2, validateRowAudioCueV2,
@@ -158,8 +158,6 @@ describe("#1035 single audio cue contract", () => {
       ["acknowledgment on Music", { ...good, role: "music", source: file, settings: { narrationOverlapAcknowledged: true } },
         "Only Dialogue routing carries narration overlap."],
       ["policy on Ambience", { ...good, role: "ambience", settings: { overlapPolicy: "allow_overlap" } }, "Only Dialogue routing carries narration overlap."],
-      ["policy on a plain file", { ...good, source: file, settings: { overlapPolicy: "allow_overlap" } },
-        "An overlap policy is only defined for logged clip audio."],
       ["false acknowledgment beside a policy", { ...good, settings: { overlapPolicy: "allow_overlap", narrationOverlapAcknowledged: false } },
         "narrationOverlapAcknowledged is only ever saved as true."],
       ["unknown policy", { ...good, settings: { overlapPolicy: "ignore" } }, "overlapPolicy must be allow_overlap."],
@@ -178,7 +176,6 @@ describe("#1035 single audio cue contract", () => {
     expect(validateRowAudioCueV2(good)).toEqual([]);
     const gain = "gainDb must be between -60 and 0.";
     const bad: [string, Parameters<typeof validateRowAudioCueV2>[0], string][] = [
-      ["policy on a plain file", { ...good, source: file, settings: { overlapPolicy: "allow_overlap" } }, "An overlap policy is only defined for logged clip audio."],
       ["policy on Music", { ...good, role: "music", settings: { overlapPolicy: "allow_overlap" } }, "Only Dialogue routing carries narration overlap."],
       ["unknown policy", { ...good, settings: { overlapPolicy: "ignore" } }, "overlapPolicy must be allow_overlap."],
       ["false acknowledgment", { ...good, settings: { narrationOverlapAcknowledged: false } }, "narrationOverlapAcknowledged is only ever saved as true."],
@@ -257,26 +254,36 @@ describe("#1035 single audio cue contract", () => {
     expect(validateRowAudioCueV2(cue!)).toEqual([]);
   });
 
-  // #1100: a role-less sound on a row that already has a Music bed is placed as
-  // an Effects cue on that row; the source (the Library file) stays role-less.
-  it("routes a role-less sound onto an occupied Music row as an Effects cue, and keeps Music on a free row", () => {
+  it("#1194 places an unlabelled sound the same way on an empty row and over another sound", () => {
+    const { doc } = setup();
+    const row = doc.activeDraft.blocks[0]! as never as { id: string; version: number };
+    const place = (on: typeof doc, cueId: string) => applyRowEditV2(on, on.rowEditRevision ?? 0,
+      { kind: "create_row_audio_span", cueId, rowId: row.id, expectedRowVersion: row.version, source: file }, undefined, undefined, [file]);
+    const first = place(doc, id(920911));
+    expect(first.ok, JSON.stringify(first.diagnostics)).toBe(true);
+    const second = place(first.document, id(920912));
+    expect(second.ok, JSON.stringify(second.diagnostics)).toBe(true);
+    const [one, two] = second.document.rowAudioSpans!;
+    expect({ ...two, id: one!.id }).toEqual(one);
+  });
+
+  it("#1194 limits an unlabelled sound to the chosen words, and refuses pins that are not current", () => {
     const { doc } = setup();
     const row = doc.activeDraft.blocks[0]! as never as { id: string; version: number; tokens: { id: string; value: string }[] };
-    expect(roleLessRowAudioRoleV2(doc, row.id)).toBe("music");
-    const bed = applyRowEditV2(doc, 0, { kind: "create_row_audio_span", cueId: id(920911), rowId: row.id, expectedRowVersion: row.version, source: file }, undefined, undefined, [file]);
-    expect(bed.ok, JSON.stringify(bed.diagnostics)).toBe(true);
-    const again = applyRowEditV2(bed.document, bed.document.rowEditRevision ?? 0, { kind: "create_row_audio_span", cueId: id(920912), rowId: row.id, expectedRowVersion: row.version, source: file }, undefined, undefined, [file]);
-    expect(again.diagnostics.map((item) => item.code)).toContain("MUSIC_CUE_ROW_OCCUPIED");
-    expect(roleLessRowAudioRoleV2(bed.document, row.id)).toBe("effects");
-    const point = { kind: "word" as const, anchor: { blockId: row.id, tokenId: row.tokens[0]!.id, quotedWord: row.tokens[0]!.value, anchorVersion: row.version, affinity: "before" as const } };
-    const revision = bed.document.rowEditRevision ?? 0;
-    const effects = applyRowEditV2(bed.document, revision, { kind: "place_row_audio", role: "effects", cueId: id(920913), expectedRevision: revision, point, sourceInFrame: 0, sourceOutFrame: 24 } as never, undefined, file, [file]);
-    expect(effects.ok, JSON.stringify(effects.diagnostics)).toBe(true);
-    const cues = effects.document.rowAudioSpans!;
-    expect(cues.map((cue) => rowAudioRoleV2(cue))).toEqual(["music", "effects"]);
-    expect(cues[1]!.startRowId).toBe(row.id);
-    expect(cues[1]!.source).toEqual(file);
-    expect(Object.hasOwn(file, "role")).toBe(false);
+    const word = (index: number, affinity: "before" | "after") => ({ kind: "word" as const, anchor: { blockId: row.id,
+      tokenId: row.tokens[index]!.id, quotedWord: row.tokens[index]!.value, anchorVersion: row.version, affinity } });
+    const edge = { kind: "row_edge" as const, blockId: row.id, edge: "end" as const };
+    const place = (pins: object) => applyRowEditV2(doc, 0, { kind: "create_row_audio_span", cueId: id(920911), rowId: row.id,
+      expectedRowVersion: row.version, source: file, ...pins } as never, undefined, undefined, [file]);
+    const placed = place({ from: word(1, "before"), through: edge });
+    expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+    expect(placed.document.rowAudioSpans![0]!.timing).toEqual({ sourceInFrame: 0, timelineIn: word(1, "before"), timelineOut: edge });
+    const stale = word(1, "before");
+    stale.anchor.quotedWord = "gone";
+    for (const pins of [{ from: word(1, "before") }, { from: stale, through: edge }, { from: word(1, "after"), through: edge },
+      { from: word(1, "before"), through: word(0, "after") }, { from: word(1, "before"), through: { ...edge, edge: "start" } }]) {
+      expect(place(pins).ok).toBe(false);
+    }
   });
 
   // #1100: Delete row on a stage direction between a bed's extended end bracket stays allowed.
@@ -309,13 +316,14 @@ describe("#1035 single audio cue contract", () => {
     expect(pkg1).toMatch(/Effects, Ambience[^.]*place_row_audio/);
     expect(pkg1).toMatch(/never[^.]*place_row_audio[^.]*Music|place_row_audio[^.]*refuses Music/i);
     // The unassigned-file claim is backed by the real Place entry point, and
-    // the doc names the one chooser that remains (Add to Stash).
+    // Add to Stash asks for nothing either (#1194).
     expect(pkg1).toMatch(/unassigned Library file opens no role chooser[^.]*one Music cue/);
     expect(pkg1).toMatch(/#804 places named and per-use audio/);
-    expect(pkg1).toMatch(/Add to Stash still asks\s+for a role/);
+    expect(pkg1).toMatch(/Add to Stash asks\s+nothing/);
     const browser = readFileSync(new URL("../../project-service-host/browser/app.js", import.meta.url), "utf8");
     const place = browser.slice(browser.indexOf("async function queueResearchAudioInsert"), browser.indexOf("export function queueResearchStillInsert"));
-    expect(place).not.toMatch(/chooseAudioRole/);
+    expect(place).not.toMatch(/confirm\(/);
+    expect(browser).not.toMatch(/chooseAudioRole|audio role/i);
   });
 
   it("the contract doc matches the accepted S17 workflow and the shipped timing table", () => {
@@ -401,11 +409,10 @@ describe("#1035 single audio cue contract", () => {
     expect(validateRowAudioCueV2({ ...plan.span, settings: { ...plan.span.settings, narrationOverlapAcknowledged: true } })).not.toEqual([]);
   });
 
-  it("refuses an unchosen overlap, a non-clip source and a bad window", () => {
+  it("refuses an unchosen overlap and a bad window", () => {
     const { request } = setup();
     expect(planDirectClipAudioV2(clip, request({ kind: "refuse" }))).toMatchObject({ ok: false, code: "SPEECH_NARRATION_OVERLAP" });
     expect(planDirectClipAudioV2(clip, { ...request({ kind: "refuse" }), overlap: undefined as never })).toMatchObject({ ok: false, code: "ROW_COMMAND_INVALID" });
-    expect(planDirectClipAudioV2(file, request({ kind: "allow_overlap" }))).toMatchObject({ ok: false, code: "ROW_COMMAND_INVALID" });
     expect(planDirectClipAudioV2(clip, { ...request({ kind: "allow_overlap" }), sourceOutFrame: 0 })).toMatchObject({ ok: false });
   });
 
