@@ -147,7 +147,7 @@ test("each region names the template its live mount renders, with that state's d
     "exactly the regions with a family base choose a state delta");
   const z22 = regions.find(region => region.id === "z22-annotations");
   const capFamilies = ["z22-cap-open", "z22-cap-close", "z22-clip-cap-open", "z22-clip-cap-close"];
-  for (const [role, state] of [["editor", "default"], ["producer", "default"], ["viewer", "viewer"], ["researcher", "viewer"], [undefined, "default"]]) {
+  for (const [role, state] of [["editor", "default"], ["producer", "default"], ["viewer", "viewer"], ["researcher", "viewer"], [undefined, "viewer"], ["unknown", "viewer"]]) {
     const selected = z22.styleStates({ savedProject: receipt({ role }) });
     assert.deepEqual(selected.map(template => template.family), capFamilies);
     for (const template of selected) {
@@ -177,7 +177,7 @@ test("each region names the template its live mount renders, with that state's d
     assert.equal(selected.styleFiles.delta, name + ".generated.css");
   }
   const z34 = regions.find(region => region.id === "z34-connectors");
-  for (const [role, state] of [["editor", "default"], ["producer", "default"], ["viewer", "role-viewer"], ["researcher", "role-viewer"], [undefined, "default"]]) {
+  for (const [role, state] of [["editor", "default"], ["producer", "default"], ["viewer", "role-viewer"], ["researcher", "role-viewer"], [undefined, "role-viewer"], ["unknown", "role-viewer"]]) {
     const selected = z34.styleStates({ savedProject: receipt({ role }) });
     assert.equal(selected.length, 2);
     for (const [i, edge] of ["open", "close"].entries()) {

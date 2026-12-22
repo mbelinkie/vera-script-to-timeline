@@ -600,7 +600,7 @@ export class ProjectAuthorizationService {
     newRole: ProjectRole | null,
   ): Promise<number | null> {
     if (this.sharedCatalog || !validUuid(projectId) || !validUuid(targetActorId) ||
-        (newRole !== null && !["producer","editor","viewer"].includes(newRole))) {
+        (newRole !== null && !["producer","editor","researcher","viewer"].includes(newRole))) {
       throw denied();
     }
     return await this.transaction(async (db) =>

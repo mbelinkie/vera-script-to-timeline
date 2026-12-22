@@ -7,7 +7,31 @@ import { discoverStateHooks, resolveState, selectPairs } from "./measure-region.
 import { loadSeedChecks } from "./seed-dispatch.mjs";
 import { historyRegionId, historySelector, darkSelectors } from "./z62-history.measure-state.mjs";
 import { seedHistoryCheckpoints } from "../seed-design-script.mjs";
-import { checkpointOracle, historyOracle, fetchRestoreForLostResponse, verifySeedCheckpoints, withHeldHistorySave } from "./97-z62-history.seed-check.mjs";
+import { checkpointOracle, historyOracle, fetchRestoreForLostResponse, verifySeedCheckpoints, withHeldHistorySave,
+  waitForHistorySave, waitForHistoryRemount } from "./97-z62-history.seed-check.mjs";
+
+test("Z62 save and remount wait for resolved async readiness, not the first Promise", async () => {
+  for (const [wait, expected] of [
+    [waitForHistorySave, { rowId: "row", text: "Original third", revision: 127 }],
+    [waitForHistoryRemount, 126],
+  ]) {
+    let polls = 0, delays = 0;
+    const probe = async (predicate, arg) => {
+      assert.deepEqual(arg, expected);
+      assert.equal(predicate.constructor.name, "AsyncFunction");
+      return ++polls === 3;
+    };
+    const page = {
+      // Model Playwright's first-predicate Promise being truthy before it resolves.
+      waitForFunction: async (predicate, arg) => probe(predicate, arg),
+      evaluate: probe,
+      waitForTimeout: async () => { delays++; },
+    };
+    await wait(page, expected);
+    assert.equal(polls, 3, "a false async readiness result must not release the persistence assertion");
+    assert.equal(delays, 2);
+  }
+});
 
 test("Z62 owns the complete locked History region and the exact selected measure plan", async () => {
   const inputs = await loadFidelityInputs();
