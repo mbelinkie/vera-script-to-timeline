@@ -971,29 +971,82 @@ it("#786: everything typed, corrected or pasted after a refusal stays in the uns
   });
 }, 180_000);
 
-it("#786: words typed after Tab stay in the unsaved Sorting text when the edit before Tab is refused", async () => {
+// Every Sorting preview is held, then refused, so the test decides what is typed before the refusal.
+async function withHeldRefusal(run: (page: Page, editable: Locator, other: Locator, refuse: () => Promise<void>) => Promise<void>) {
   await withReview(async (_h, { ids }, open) => {
     const { page, errors } = await open("editor");
     await page.locator("#open-sorting").click();
-    await rowOf(page, ids[0]!).getByRole("button", { name: /^Expand/u }).click();
-    const editable = rowOf(page, ids[0]!).locator("[data-narration-editor]");
-    await expect.poll(() => editable.count(), wait).toBe(1);
-    // Hold the refusal until the split and the words after it are queued.
+    const [editable, other] = [ids[0]!, ids[1]!].map(id => rowOf(page, id).locator("[data-narration-editor]")) as [Locator, Locator];
+    for (const id of [ids[0]!, ids[1]!]) await rowOf(page, id).getByRole("button", { name: /^Expand/u }).click();
+    await expect.poll(async () => [await editable.count(), await other.count()], wait).toEqual([1, 1]);
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     await page.route("**/sorting-trial", async route => { await gate; await route.fulfill({ status: 409,
       contentType: "application/json", body: JSON.stringify({ error: "stale" }) }); });
     await editable.click();
     await page.keyboard.press("End");
+    try {
+      await run(page, editable, other, async () => {
+        release();
+        await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+        await expect.poll(() => page.locator("#discard-edit").isEnabled(), wait).toBe(true);
+      });
+    } finally { release(); }
+    expect(errors).toEqual([]);
+  });
+}
+
+it("#786: words typed after Tab stay in the unsaved Sorting text when the edit before Tab is refused", async () => {
+  await withHeldRefusal(async (page, editable, _other, refuse) => {
+    await page.keyboard.type("!");
+    await page.keyboard.press("Tab");
+    // Backspace takes back the Tab, never the letter before it.
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type(" next");
+    await refuse();
+    expect(await editable.innerText()).toBe("Row 1 words! next");
+    // The draft cannot split, but Tab must not send the following words elsewhere.
+    await page.keyboard.press("Tab");
+    await page.keyboard.type(" row");
+    expect(await editable.innerText()).toBe("Row 1 words! next row");
+  });
+}, 180_000);
+
+it("#786: a refusal that arrives while typing in another row leaves the caret and both rows' words alone", async () => {
+  await withHeldRefusal(async (page, editable, other, refuse) => {
     await page.keyboard.type("!");
     await page.keyboard.press("Tab");
     await page.keyboard.type(" next");
-    release();
-    await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
-    await expect.poll(() => editable.innerText(), wait).toBe("Row 1 words! next");
-    await page.keyboard.type(" row");
-    expect(await editable.innerText()).toBe("Row 1 words! next row");
-    expect(errors).toEqual([]);
+    await other.click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" other");
+    await refuse();
+    await page.keyboard.type(" words");
+    expect(await other.innerText()).toBe("Row 2 words other words");
+    expect(await editable.innerText()).toBe("Row 1 words! next");
+  });
+}, 180_000);
+
+it.each(["Tab", "paste"])("#786: an IME composition begun after a pending %s stays in the unsaved Sorting text when it is refused", async (before) => {
+  await withHeldRefusal(async (page, editable, _other, refuse) => {
+    if (before === "Tab") {
+      await page.keyboard.type("!");
+      await page.keyboard.press("Tab");
+    } else {
+      await editable.evaluate(element => {
+        const data = new DataTransfer();
+        data.setData("text/plain", "!");
+        element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      });
+    }
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
+    await refuse();
+    expect(await editable.innerText()).toBe("Row 1 words!に");
+    await cdp.send("Input.insertText", { text: "日本" });
+    await expect.poll(() => editable.innerText(), wait).toBe("Row 1 words!日本");
+    await page.keyboard.type(" more");
+    expect(await editable.innerText()).toBe("Row 1 words!日本 more");
   });
 }, 180_000);
 
