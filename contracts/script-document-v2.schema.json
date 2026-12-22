@@ -1447,6 +1447,9 @@
         "template": {
           "$ref": "#/$defs/YouTubePresentationTemplatePinV2"
         },
+        "player": {
+          "$ref": "#/$defs/YouTubePresentationPlayerV2"
+        },
         "frames": {
           "type": "array",
           "minItems": 0,
@@ -1465,6 +1468,29 @@
         }
       },
       "description": "Optional placement-owned authored presentation. Absence is off; disabling retains all state. Existing selectedSourceRange remains the only trim authority."
+    },
+    "YouTubePresentationPlayerV2": {
+      "description": "Where the clip plays on the page. Absent uses the template rectangle. A measurement never replaces a writer's correction for the same revision.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "measured": { "$ref": "#/$defs/YouTubePresentationPlayerRectV2" },
+        "correction": { "$ref": "#/$defs/YouTubePresentationPlayerRectV2" }
+      }
+    },
+    "YouTubePresentationPlayerRectV2": {
+      "description": "Page units (1280 by 2880), checked against one immutable capture revision.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revisionId", "x", "y", "width", "height"],
+      "properties": {
+        "revisionId": { "$ref": "#/$defs/EntityId" },
+        "x": { "type": "number", "minimum": 0, "maximum": 1280 },
+        "y": { "type": "number", "minimum": 0, "maximum": 2880 },
+        "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
+        "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 }
+      }
     },
     "YouTubePresentationCapturePinV2": {
       "type": "object",

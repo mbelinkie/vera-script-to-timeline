@@ -90,6 +90,8 @@ describe("saved YouTube presentation per placement", () => {
     ["missing capture digest", (s: ReturnType<typeof presentation>) => { Reflect.deleteProperty(s.capture, "rasterDigest"); }],
     ["missing template pin", (s: ReturnType<typeof presentation>) => { Reflect.deleteProperty(s, "template"); }],
     ["unbounded frames", (s: ReturnType<typeof presentation>) => { s.frames = Array.from({ length: 501 }, (_, i) => ({ ...s.frames[0]!, id: researchId(930000 + i) })); }],
+    ["player outside the page", (s: ReturnType<typeof presentation>) => { Object.assign(s, { player: { measured: { revisionId: s.capture.revisionId, x: 0, y: 2800, width: 1280, height: 720 } } }); }],
+    ["empty player", (s: ReturnType<typeof presentation>) => { Object.assign(s, { player: {} }); }],
     ["parallel trim", (s: ReturnType<typeof presentation>) => { Object.assign(s, { selectedSourceRange: { startFrame: 0, durationFrames: 30 } }); }],
   ] as const)("rejects %s even when disabled", (_label, corrupt) => {
     const { doc, state } = fixture();
@@ -373,6 +375,47 @@ describe("atomic presentation gestures", () => {
     expect(owner.payload.youtubePresentation).toEqual({
       ...findYouTubePresentationOwnerV2(before, second.id, second.payload.payloadId)!.payload.youtubePresentation, enabled: false });
     expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(session.document))).toEqual({ ok: true, document: session.document });
+  });
+  it("records the measured player on enable, and corrects or resets it as one Undo entry each", () => {
+    const { doc } = researchStashFixture();
+    const row = researchOccurrence(950100);
+    doc.activeDraft.blocks = [row];
+    const session = createRowEditSessionV2(doc);
+    const payloadId = row.payload.payloadId;
+    const saved = () => findYouTubePresentationOwnerV2(session.document, row.id, payloadId)!.payload.youtubePresentation!;
+    const revisionId = authored().capture.revisionId;
+    const measured = { revisionId, x: 0, y: 112, width: 1280, height: 960 };
+    const run = (edit: YouTubePresentationCommandV2["edit"], extra: Partial<TrustedYouTubePresentationV2> = {}) => {
+      const command = gesture(session.document, row.id, payloadId, edit);
+      expect(validYouTubePresentationCommandV2(command)).toBe(true);
+      return session.apply(command, session.revision, undefined, { ...proof(session.document, command), ...extra });
+    };
+    expect(run({ kind: "set_enabled", enabled: true }, { measuredPlayer: { ...measured, revisionId: researchId(999999) } }).ok).toBe(false);
+    expect(run({ kind: "set_enabled", enabled: true }, { measuredPlayer: measured }).ok).toBe(true);
+    expect(saved().player).toEqual({ measured });
+    const rect = { x: 0, y: 200, width: 1280, height: 720 };
+    expect(run({ kind: "set_player", rect }).ok).toBe(true);
+    expect(saved().player).toEqual({ measured, correction: { revisionId, ...rect } });
+    expect(session.undoDepth).toBe(2);
+    expect(session.undo().ok).toBe(true);
+    expect(saved().player).toEqual({ measured });
+    expect(session.redo().ok).toBe(true);
+    expect(run({ kind: "set_player", rect: { ...rect, y: 2500 } }).ok).toBe(false);
+    expect(run({ kind: "set_player", rect: null }).ok).toBe(true);
+    expect(saved().player).toEqual({ measured });
+    expect(run({ kind: "set_player", rect: null }).ok).toBe(false);
+    expect(session.undoDepth).toBe(3);
+  });
+  it("keeps the measurement and capture revision out of client player edits", () => {
+    const { doc, row } = fixture();
+    const base = gesture(doc, row.id, row.payload.payloadId, { kind: "set_player", rect: { x: 0, y: 0, width: 640, height: 360 } });
+    expect(validYouTubePresentationCommandV2(base)).toBe(true);
+    for (const edit of [
+      { kind: "set_player" }, { kind: "set_player", rect: { x: 0, y: 0, width: 640 } },
+      { kind: "set_player", rect: { x: 0, y: 0, width: 640, height: 360, revisionId: researchId(1) } },
+      { kind: "set_player", rect: { x: "0", y: 0, width: 640, height: 360 } },
+      { kind: "set_player", rect: null, measured: null },
+    ]) expect(validYouTubePresentationCommandV2({ ...base, edit })).toBe(false);
   });
   it("refuses stale occurrence, wrong evidence, wrong pin and malformed or unresolved candidates without history", () => {
     const { doc, row } = fixture();

@@ -43,7 +43,9 @@ import type {
   VisualOnlyBlockV2,
   VisualOnlyAdditionalV2,
   VisualSequenceResolutionV2,
+  YouTubePageInputV1,
 } from "./generated/contracts-v2.js";
+import { youTubePageComposite } from "./youtube-page-composite.js";
 import genericTorso from "./assets/generic-torso-v1.json" with { type: "json" };
 import { canonicalJson, sha256CanonicalJson } from "./compiler-core.js";
 import { placementAnchorKeyV2, resolveTimedPlacementV2 } from "./authoring-v2-placement.js";
@@ -612,6 +614,39 @@ function authoredVisualPayloads(document: ScriptDocumentV2): Map<string, Authore
     for (const overlay of block.overlayEvents) payloads.set(overlay.payload.payloadId, overlay.payload);
   }
   return payloads;
+}
+
+/**
+ * Put each enabled clip inside its frozen page. The event keeps its own source,
+ * range and sound; an enabled page never quietly builds as plain Footage.
+ */
+function attachYouTubePages(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, events: TimelineEventV2[], diagnostics: BuildDiagnosticV2[]): void {
+  const payloads = authoredVisualPayloads(document);
+  const pages = new Map<string, YouTubePageInputV1>();
+  for (const page of dependencies.youtubePages ?? []) {
+    if (pages.has(page.payloadId) || !payloads.get(page.payloadId)?.youtubePresentation?.enabled) {
+      diagnostics.push(diagnostic("YOUTUBE_PAGE_UNAVAILABLE", "A prepared YouTube page does not belong to exactly one clip with its page on.", entity("occurrence", page.payloadId, "youtubePages"), undefined, ["prepare_media"]));
+    }
+    pages.set(page.payloadId, page);
+  }
+  for (const event of events) {
+    if (event.kind !== "primary_visual" && event.kind !== "overlay_visual") continue;
+    const payloadId = event.provenance.payloadId ?? "";
+    const state = payloads.get(payloadId)?.youtubePresentation;
+    if (!state?.enabled) continue;
+    const composite = event.kind === "overlay_visual"
+      ? "A YouTube page can't be built on an overlay clip. Make it a main picture or turn the page off."
+      : youTubePageComposite(state, pages.get(payloadId));
+    if (typeof composite === "string") {
+      diagnostics.push(diagnostic("YOUTUBE_PAGE_UNAVAILABLE", composite, entity("occurrence", payloadId, "youtubePresentation"), undefined, ["prepare_media"]));
+      continue;
+    }
+    event.youtubePageComposite = composite;
+    if (event.encodedBars) event.encodedBars = { mode: "keep", reason: "explicit_framing" };
+    if (composite.player.reviewRequired) {
+      diagnostics.push(diagnostic("YOUTUBE_PLAYER_REVIEW_REQUIRED", "Check where the clip sits on its YouTube page. The player position was not confirmed for this page version.", entity("occurrence", payloadId, "youtubePresentation"), undefined, ["manual_review"], "warning"));
+    }
+  }
 }
 
 /** Generated credit graphics follow the topmost picture, not the underlying held source. */
@@ -2969,6 +3004,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
     resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
+    attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
     if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
     const sourcesById = new Map<string, TimelineManifestV2["sources"][number]>();

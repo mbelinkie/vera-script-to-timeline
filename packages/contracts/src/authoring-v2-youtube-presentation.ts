@@ -77,6 +77,13 @@ export function youtubePresentationStaticProblemsV2(
     lastEnd = Math.max(lastEnd, hold.end);
   }
 
+  for (const kind of ["measured", "correction"] as const) {
+    const player = state.player?.[kind];
+    if (player && !validRect(player.x, player.y, player.width, player.height)) {
+      report(`/player/${kind}`, "Player rectangle must be inside the page.");
+    }
+  }
+
   let boxCount = 0;
   state.groups.forEach((group, index) => {
     const path = `/groups/${index}`;

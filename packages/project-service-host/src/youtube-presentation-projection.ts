@@ -6,7 +6,10 @@ import type { ScriptDocumentV2, YouTubePresentationV2 } from "@vera/contracts/v2
 import { evaluateYouTubeCamera } from "@vera/contracts/youtube-presentation-evaluator";
 import { validateTimeline, wordAction, type SourceSpan, type TimelineInput } from "../browser/next/youtube-timeline-model.js";
 
-export type PresentationPins = Pick<YouTubePresentationV2, "capture" | "template">;
+export type PresentationPins = Pick<YouTubePresentationV2, "capture" | "template"> & {
+  /** Player measured on this capture, in page units; saved when the page is turned on. */
+  measuredPlayer?: NonNullable<YouTubePresentationV2["player"]>["measured"];
+};
 export type PresentationHead = { revision: number; digest: string; document: ScriptDocumentV2 };
 export type PresentationEvidence = { timing: ResearchPresentationTiming; footage: SourceSpan | null; durationSeconds?: number };
 export type CaptureRaster = { pin: YouTubePresentationV2["capture"]; png: Uint8Array };
