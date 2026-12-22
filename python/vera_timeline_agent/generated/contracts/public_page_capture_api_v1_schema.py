@@ -44,6 +44,7 @@ class AuthorizationDecisionRef(TypedDict):
     projectId: EntityId
     role: Literal["producer", "editor", "researcher", "viewer", "service"]
     membershipVersion: NotRequired[int]
+    admissionGeneration: NotRequired[str]
     decidedAt: UtcTimestamp
     recheckMode: Literal["every_request", "commit_time", "immutable_reference"]
 

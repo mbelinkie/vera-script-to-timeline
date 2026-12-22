@@ -445,7 +445,7 @@ export class ProjectBuildStatusService {
       await appendEvent(db, projectId, jobId, "leased", epoch, now, null, agentId);
       return { jobId, leaseEpoch: epoch, leaseExpiresAt: expires,
         snapshotDigest: frozen.row.snapshot_digest };
-    });
+    }, { jobId });
     if ("refused" in outcome) {
       throw new BuildServiceError(outcome.refused === "stale_snapshot" ? "stale_snapshot" : "source_unverified", 409);
     }
@@ -481,7 +481,7 @@ export class ProjectBuildStatusService {
         selectedSources: frozen.pins, snapshotDigest: frozen.row.snapshot_digest,
         buildClass: frozen.row.build_class, mode: frozen.row.mode,
       };
-    });
+    }, { jobId });
     if ("refused" in outcome) throw new BuildServiceError("stale_snapshot", 409);
     return outcome;
   }
@@ -507,7 +507,7 @@ export class ProjectBuildStatusService {
       );
       return await appendEvent(db, projectId, jobId, report.status, report.leaseEpoch,
         now, report.reasonCode, agentId, report.stageKey, report.receiptDigest);
-    });
+    }, { jobId });
   }
 
   /** Stage an immutable projection against the current lease's package receipt.
@@ -545,7 +545,7 @@ export class ProjectBuildStatusService {
           "VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7)",
         [projectId, jobId, epoch, receipt.receipt_digest, changed, skipped, now],
       );
-    });
+    }, { jobId });
   }
 
   /** Independent verifier is mandatory; raw agent attestations cannot upgrade evidence tier. */
@@ -616,7 +616,7 @@ export class ProjectBuildStatusService {
         );
       }
       return eventId;
-    });
+    }, { jobId });
   }
 
   /** Cancelling leased/running work requires reconciliation, never another native mutation. */
