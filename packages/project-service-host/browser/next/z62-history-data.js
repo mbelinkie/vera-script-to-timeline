@@ -2,6 +2,7 @@ const id = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digest = /^sha256:[0-9a-f]{64}$/u;
 const pageSize = 20;
 const maxPages = 5; // Bound the opening read; expose any remaining cursor.
+const quickPageMs = 500;
 const unavailable = reason => ({ status: "unavailable", reason, revisions: [], checkpoints: [] });
 const revisionNumber = value => Number.isSafeInteger(value) && value >= 0;
 const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
@@ -184,38 +185,46 @@ export function historyTransport(saved, request, headers, signal, current = () =
 export async function readHistory(saved, request, headers, signal, current = () => true) {
   const active = () => current() && !signal.aborted;
   if (!currentProjectId(saved) || !active()) return unavailable("No current saved project");
-  const get = historyTransport(saved, request, headers, signal, current);
+  const early = new AbortController();
+  const get = historyTransport(saved, request, headers, AbortSignal.any([signal, early.signal]), current);
   if (!get) return unavailable("History session unavailable");
-  const prefetchController = new AbortController();
-  let firstCheckpoint;
+  const started = new Map();
+  const start = suffix => {
+    const pending = get(suffix);
+    pending.catch(() => {}); // Reported by the read below, if it is reached.
+    started.set(suffix, pending);
+  };
+  const read = suffix => started.get(suffix) ?? get(suffix);
+  const historySuffix = cursor => "/history?limit=" + pageSize + (cursor === null ? "" : "&beforeRevision=" + cursor);
+  const checkpointSuffix = cursor => "/checkpoints?limit=" + pageSize + (cursor === null ? "" : "&beforeCheckpointId=" + cursor);
   try {
     const revisions = [], checkpoints = [];
     let nextBeforeRevision = null, nextBeforeCheckpointId = null;
+    const openedAt = performance.now();
     for (let i = 0; i < maxPages; i++) {
-      const suffix = "/history?limit=" + pageSize + (nextBeforeRevision === null ? "" : "&beforeRevision=" + nextBeforeRevision);
-      const page = projectHistoryPage(await get(suffix), saved, nextBeforeRevision);
+      const suffix = historySuffix(nextBeforeRevision);
+      const page = projectHistoryPage(await read(suffix), saved, nextBeforeRevision);
       if (page.status !== "available") return page;
       revisions.push(...page.revisions);
       nextBeforeRevision = page.nextBeforeRevision;
       if (nextBeforeRevision === null) break;
-      // Once the saved head page is verified, overlap only the first independent
-      // checkpoint GET with older revision reads. Do not project it until all
-      // opening revisions are known, so checkpoint digest checks stay intact.
-      if (i === 0) {
-        const prefetch = historyTransport(saved, request, headers,
-          AbortSignal.any([signal, prefetchController.signal]), current);
-        firstCheckpoint = prefetch("/checkpoints?limit=" + pageSize).then(
-          body => ({ ok: true, body }), () => ({ ok: false }));
+      // Revisions are contiguous, so the verified first page fixes every later
+      // cursor. Start those reads and the first checkpoint read together (#1821).
+      // Below, each is still checked in order, against the page before it.
+      // Only when the first page came quickly: for a very long script the time
+      // is the server's own work, and five pages at once would hold up everyone
+      // else there and near this read's own time limit.
+      if (i === 0 && performance.now() - openedAt < quickPageMs) {
+        for (let page = 1; page < maxPages; page++) {
+          const cursor = nextBeforeRevision - pageSize * (page - 1);
+          if (cursor > 0) start(historySuffix(cursor));
+        }
+        start(checkpointSuffix(null));
       }
     }
     for (let i = 0; i < maxPages; i++) {
-      const suffix = "/checkpoints?limit=" + pageSize +
-        (nextBeforeCheckpointId === null ? "" : "&beforeCheckpointId=" + nextBeforeCheckpointId);
-      const prefetched = i === 0 && firstCheckpoint ? await firstCheckpoint : null;
-      if (prefetched && !prefetched.ok) return unavailable("History read failed");
-      if (prefetched && !active()) return unavailable("Session changed");
-      const page = projectCheckpointPage(prefetched ? prefetched.body : await get(suffix),
-        saved, revisions, nextBeforeCheckpointId, checkpoints);
+      const suffix = checkpointSuffix(nextBeforeCheckpointId);
+      const page = projectCheckpointPage(await read(suffix), saved, revisions, nextBeforeCheckpointId, checkpoints);
       if (page.status !== "available") return page;
       checkpoints.push(...page.checkpoints);
       nextBeforeCheckpointId = page.nextBeforeCheckpointId;
@@ -226,7 +235,7 @@ export async function readHistory(saved, request, headers, signal, current = () 
   } catch {
     return unavailable("History read failed");
   } finally {
-    prefetchController.abort();
+    early.abort(); // A failed opening leaves no read running.
   }
 }
 

@@ -1,15 +1,22 @@
-// Opt-in #1821 measurement. Run from the pinned, disposable managed checkout:
-// npm exec --offline -- tsx packages/project-service-host/test/history-performance.benchmark.ts
-// The only production delta is the History reader. Serve the exact pinned main
-// reader or the actual candidate asset in alternating fresh Chromium contexts,
-// against the same persisted fixture. No application/server state is mocked.
+// Opt-in #1821 measurement; never part of a test run.
+//   VERA_BENCH_DATABASE_URL=postgresql://user@127.0.0.1:5432/postgres \
+//     npx tsx packages/project-service-host/test/history-performance.benchmark.ts [--samples=20] [--revisions=100,500] [--latency=0,50,150]
+// With the URL it creates its own database on that loopback server, reads it
+// through the host's own connection pool as the product does, and drops it at
+// the end. Without it, the fixture's PGlite answers one connection at a time.
+// The only production delta is the History reader. Serve the pinned main reader
+// or this checkout's reader in alternating fresh Chromium contexts, against the
+// same persisted fixture. No application/server state is mocked.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import type { PGlite } from "@electric-sql/pglite";
+import pg from "pg";
 import { chromium, type Browser } from "playwright";
 import type { CheckpointCreateReceipt } from "@vera/project-documents";
+import { createQaPgPool } from "../src/pg-pool.js";
 import { accountFixture } from "./account-fixture.js";
 
 const baseline = "7110b7fac0224f6be05ba0b97ec7663a1f9edd12";
@@ -17,11 +24,15 @@ const modulePath = "packages/project-service-host/browser/next/z62-history-data.
 const baseModule = execFileSync("git", ["show", baseline + ":" + modulePath]);
 const candidateModule = readFileSync(new URL("../browser/next/z62-history-data.js", import.meta.url));
 const candidate = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-// A diagnostic smoke reproduces the failed 500-revision/50ms condition in a
-// single pair; acceptance always uses the default full matrix below.
-assert.ok(process.argv.length === 2 || (process.argv.length === 3 && process.argv[2] === "--smoke"));
-const smoke = process.argv[2] === "--smoke";
-const samples = smoke ? 1 : 5;
+const flags = new Map(process.argv.slice(2).map(flag => {
+  const [, name, value] = /^--(samples|revisions|latency)=([\d,]+)$/u.exec(flag) ?? [];
+  assert.ok(name && value, "Unknown option " + flag);
+  return [name, value.split(",").map(Number)] as const;
+}));
+const samples = flags.get("samples")?.[0] ?? 20;
+const revisionCounts = flags.get("revisions") ?? [100, 500];
+const latencies = flags.get("latency") ?? [0, 50, 150];
+const server = process.env.VERA_BENCH_DATABASE_URL;
 const wait = { timeout: 30_000 };
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 type Mode = "main-reader" | "candidate-reader";
@@ -29,6 +40,29 @@ type Read = { path: string; bytes: number; status: number; responseAt: number; b
 const percentile = (values: number[], p: number) => Math.round([...values].sort((a, b) => a - b)[Math.ceil(values.length * p) - 1]!);
 const stats = (reads: Read[]) => ({ requests: reads.length, bytes: reads.reduce((n, read) => n + read.bytes, 0) });
 const stamp = (n: number) => "cut" + String(n).padStart(4, "0");
+
+/** A new database on the given loopback server, read through the host's own pool. */
+async function postgres(serverUrl: string) {
+  const url = new URL(serverUrl);
+  assert.ok(["127.0.0.1", "localhost"].includes(url.hostname), "a loopback server only");
+  const name = "vera_history_bench_" + randomUUID().replaceAll("-", "");
+  const admin = new pg.Client({ connectionString: serverUrl });
+  await admin.connect();
+  await admin.query("CREATE DATABASE " + name);
+  url.pathname = "/" + name;
+  const client = new pg.Client({ connectionString: url.href });
+  await client.connect();
+  // The fixture asks its database only for migrations.
+  const db = { waitReady: Promise.resolve(), query: (sql: string, values?: unknown[]) => client.query(sql, values),
+    exec: async (sql: string) => { await client.query(sql); return []; } } as unknown as PGlite;
+  const pool = createQaPgPool({ databaseUrl: url.href } as Parameters<typeof createQaPgPool>[0]);
+  return { db, pool: { ...pool, close: async () => {
+    await pool.close();
+    await client.end();
+    await admin.query("DROP DATABASE " + name);
+    await admin.end();
+  } } };
+}
 
 async function seed(h: Fixture, count: number) {
   const actor = h.actors.owner!;
@@ -151,11 +185,13 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
     const root = page.locator('[data-z62-history="available"]');
     const revisionRows = root.locator("[data-z62-revision]");
     const checkpointRows = root.locator("[data-r32cp]");
+    // Check on every frame. A locator's own retries back off to 500 ms, which
+    // would round these times by more than the difference being measured.
+    const shown = (selector: string) => page.waitForFunction(one => !!document.querySelector(one), selector, { ...wait, polling: "raf" });
     stage = "open History";
     const start = performance.now();
     await page.locator("button[data-r32hist-btn]").click(wait);
-    await root.waitFor(wait);
-    await revisionRows.first().waitFor(wait);
+    await shown('[data-z62-history="available"] [data-z62-revision]');
     const openMs = performance.now() - start;
     const revisions = (n: number) => Array.from({ length: n }, (_, i) => String(head - i));
     const checkRevisions = async (n: number) =>
@@ -167,7 +203,9 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
     const openRequests = [...requests];
     const opening = await drainReads();
     assert.equal(opening.length, 7);
-    const historyReads = opening.filter(read => read.path.startsWith("/history?"));
+    // A page read early may answer before the one above it; the set is exact either way.
+    const cursor = (read: { path: string }) => Number(/=(\d+)$/u.exec(read.path.split("&")[1] ?? "")?.[1] ?? Infinity);
+    const historyReads = opening.filter(read => read.path.startsWith("/history?")).sort((a, b) => cursor(b) - cursor(a));
     assert.deepEqual(historyReads.map(read => read.path), Array.from({ length: 5 }, (_, i) =>
       "/history?limit=20" + (i ? "&beforeRevision=" + (head - 20 * i + 1) : "")));
     for (const read of historyReads) {
@@ -181,7 +219,7 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
       [row.checkpointId, row.sourceRevision, row.sourceDigest])),
     fixture.checkpoints.map(row => [row.checkpointId, row.sourceRevision, row.sourceDigest]));
     assert.ok(checkpointReads.every(read => read.status === 200 && read.body.projectId === h.projectId));
-    const lastRevisionResponse = historyReads.at(-1)!.responseAt;
+    const lastRevisionResponse = Math.max(...historyReads.map(read => read.responseAt));
     const firstCheckpointStart = openRequests.find(request => request.path === "/checkpoints?limit=20")!.startedAt;
     // Separate navigation/render cost from the actual request interval. This
     // is diagnostic evidence, not a replacement for the visible-open metric.
@@ -189,14 +227,15 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
     const openRequestSpanMs = Math.max(...opening.map(read => read.responseAt)) - start - openBeforeFirstRequestMs;
     const openAfterLastResponseMs = openMs - openBeforeFirstRequestMs - openRequestSpanMs;
     const checkpointLeadMs = lastRevisionResponse - firstCheckpointStart;
+    const firstPageMs = opening.find(read => read.path === "/history?limit=20")!.responseAt - openRequests[0]!.startedAt;
     assert.equal(checkpointLeadMs > 0, mode === "candidate-reader",
-      "only the candidate starts checkpoint reads before the last opening revision response");
+      "only the candidate reads checkpoints before the last opening revision response");
 
     stage = "continue revisions";
     const nextCount = Math.min(head + 1, 120);
     const moreStart = performance.now();
     await root.locator('[data-z62-more="revisions"]').click(wait);
-    await root.locator('[data-z62-revision="' + (head - nextCount + 1) + '"]').waitFor({ ...wait, state: "attached" });
+    await shown('[data-z62-revision="' + (head - nextCount + 1) + '"]');
     const continuationMs = performance.now() - moreStart;
     await checkRevisions(nextCount);
     const continuation = await drainReads();
@@ -242,7 +281,7 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
     assert.deepEqual(errors, []);
     assert.deepEqual(await h.documents.getDocument(h.projectId, h.actors.owner!), fixture.head);
     return { openMs, continuationMs, selectionMs, comparisonMs, openBeforeFirstRequestMs, openRequestSpanMs,
-      openAfterLastResponseMs, checkpointLeadMs, opening: stats(opening),
+      openAfterLastResponseMs, checkpointLeadMs, firstPageMs, opening: stats(opening),
       continuation: stats(continuation), selection: stats(selectedReads), comparison: stats(compared),
       latest: head, oldestVisible: head - nextCount + 1, headDigest: fixture.head.digest,
       checkpointId: cp.checkpointId, checkpointRevision: cp.sourceRevision, checkpointDigest: cp.sourceDigest };
@@ -258,38 +297,43 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
 }
 
 const browser = await chromium.launch();
+const timed = ["openMs", "continuationMs", "selectionMs", "comparisonMs",
+  "openBeforeFirstRequestMs", "openRequestSpanMs", "openAfterLastResponseMs"] as const;
+type Sample = Awaited<ReturnType<typeof measure>>;
 try {
-  console.log("HISTORY_BENCH_CONFIG", JSON.stringify({ baseline, candidate, samples, smoke, words: 600,
-    method: "pinned main reader vs actual candidate reader, same service, same saved DB, alternating fresh Chromium contexts; native Chromium GETs and decoded JSON bytes" }));
-  for (const count of smoke ? [500] : [100, 500]) {
-    const h = await accountFixture();
+  console.log("HISTORY_BENCH_CONFIG", JSON.stringify({ baseline, candidate, samples, words: 600, database: server ? "PostgreSQL" : "PGlite" }));
+  for (const count of revisionCounts) {
+    const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      false, undefined, server ? await postgres(server) : undefined);
     try {
       const fixture = await seed(h, count);
-      for (const latency of smoke ? [50] : [0, 50, 150]) {
-        const results = { "main-reader": [] as Awaited<ReturnType<typeof measure>>[],
-          "candidate-reader": [] as Awaited<ReturnType<typeof measure>>[] };
+      await measure(browser, h, fixture, "main-reader", 0); // Warm the host; not counted.
+      for (const latency of latencies) {
+        const pairs: Record<Mode, Sample>[] = [];
         for (let i = 0; i < samples; i++) {
-          const modes: Mode[] = i % 2 ? ["candidate-reader", "main-reader"] : ["main-reader", "candidate-reader"];
-          for (const mode of modes) {
-            const value = await measure(browser, h, fixture, mode, latency);
-            results[mode].push(value);
-            console.log("HISTORY_BENCH_SAMPLE", JSON.stringify({ count, latency, mode, sample: i + 1, ...value }));
+          const pair = {} as Record<Mode, Sample>;
+          for (const mode of (i % 2 ? ["candidate-reader", "main-reader"] : ["main-reader", "candidate-reader"]) as Mode[]) {
+            pair[mode] = await measure(browser, h, fixture, mode, latency);
+            console.log("HISTORY_BENCH_SAMPLE", JSON.stringify({ count, latency, mode, sample: i + 1, ...pair[mode] }));
           }
+          pairs.push(pair);
         }
-        const evidence = (row: Awaited<ReturnType<typeof measure>>) => [row.opening, row.continuation,
+        const evidence = (row: Sample) => [row.opening, row.continuation,
           row.selection, row.comparison, row.latest, row.oldestVisible, row.headDigest, row.checkpointId,
           row.checkpointRevision, row.checkpointDigest];
-        const expected = evidence(results["main-reader"][0]!);
-        for (const row of [...results["main-reader"], ...results["candidate-reader"]])
+        const expected = evidence(pairs[0]!["main-reader"]);
+        for (const pair of pairs) for (const row of Object.values(pair))
           assert.deepEqual(evidence(row), expected, "same requests, decoded response bytes and immutable identities in every sample");
-        for (const mode of ["main-reader", "candidate-reader"] as const) {
-          const rows = results[mode];
-          const timings = Object.fromEntries((["openMs", "continuationMs", "selectionMs", "comparisonMs",
-            "openBeforeFirstRequestMs", "openRequestSpanMs", "openAfterLastResponseMs", "checkpointLeadMs"] as const)
-            .map(key => [key, { p50: percentile(rows.map(row => row[key]), .5), p95: percentile(rows.map(row => row[key]), .95) }]));
-          console.log("HISTORY_BENCH_REPORT", JSON.stringify({ count, latency, mode, samples, timings,
-            requestCountsAndBytes: rows.map(row => [row.opening, row.continuation, row.selection, row.comparison]) }));
-        }
+        // p50/p95 of each reader, and how each pair of neighbouring samples differs.
+        const timings = Object.fromEntries(timed.map(key => {
+          const values = (mode: Mode) => pairs.map(pair => pair[mode][key]);
+          const saved = pairs.map(pair => pair["main-reader"][key] - pair["candidate-reader"][key]);
+          const pair = (mode: Mode) => [percentile(values(mode), .5), percentile(values(mode), .95)];
+          return [key, { main: pair("main-reader"), candidate: pair("candidate-reader"),
+            savedP50: percentile(saved, .5), fasterPairs: saved.filter(ms => ms > 0).length }];
+        }));
+        console.log("HISTORY_BENCH_REPORT", JSON.stringify({ count, latency, samples, timings,
+          requestCountsAndBytes: { opening: expected[0], continuation: expected[1], selection: expected[2], comparison: expected[3] } }));
       }
     } finally { await h.stop(); }
   }
