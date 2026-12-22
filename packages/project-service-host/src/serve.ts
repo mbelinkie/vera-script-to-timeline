@@ -18,7 +18,7 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
 import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
-  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, SubtitleCopyService,
+  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, PresenterRecordingsService, SubtitleCopyService,
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
@@ -230,6 +230,7 @@ export async function startQaServer(
       ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
+      presenterRecordings: new PresenterRecordingsService(auth),
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);

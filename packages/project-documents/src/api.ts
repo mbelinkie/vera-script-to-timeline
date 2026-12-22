@@ -22,6 +22,7 @@ import type { ResearchChoiceReadService } from "./research-choices.js";
 import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
   type SecondaryTimingReadService } from "./secondary-timing.js";
 import type { SubtitleCopyService } from "./subtitle-copy.js";
+import { MAX_PRESENTER_ANALYSIS_BODY_BYTES, type PresenterRecordingsService } from "./presenter-recordings.js";
 
 /** Default bound for non-script-save requests. */
 export const MAX_PROJECT_API_BODY_BYTES = 512 * 1024;
@@ -133,6 +134,8 @@ export interface ProjectApiDependencies {
   secondaryTiming?: SecondaryTimingReadService;
   /** Source-pinned, occurrence-owned copy service; absent hosts cannot derive. */
   subtitleCopies?: SubtitleCopyService;
+  /** Presenter recordings, takes and readings; absent hosts have no catalogue. */
+  presenterRecordings?: PresenterRecordingsService;
   savedHeadGuard?: SavedHeadGuard;
   /** Hosts with collaboration must protect unscoped restores in the same transaction. */
   noLiveRestoreGuard?: (db: Parameters<SavedHeadGuard>[0], projectId: string) => Promise<void>;
@@ -295,6 +298,31 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             await deps.subtitleCopies.approve(projectId, principal, base));
         }
         return response(404, { error: "not_found" });
+      }
+      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
+      if (presenter) {
+        const projectId = presenter[1]!, resource = presenter[2], id = presenter[3];
+        const publishes = request.method === "POST" && resource === "analyses" && !id;
+        if (!publishes && (request.method !== "GET" || (resource !== undefined) !== (id !== undefined))) {
+          return response(404, { error: "not_found" });
+        }
+        queryFields(url, []);
+        if (!deps.presenterRecordings) throw new ProjectDocumentError("service_unavailable", 503);
+        if (publishes) {
+          const lease = request.headers.get("x-vera-write-session");
+          const published = await deps.presenterRecordings.publish(projectId, principal,
+            await jsonBody(request, MAX_PRESENTER_ANALYSIS_BODY_BYTES), lease ?? undefined);
+          return response(published.duplicateDelivery ? 200 : 201, published);
+        }
+        if (resource === "analyses") {
+          return response(200, await deps.presenterRecordings.getAnalysis(projectId, principal, id!));
+        }
+        if (resource === "readings") {
+          const [reading] = await deps.presenterRecordings.getReadings(projectId, principal, [id!]);
+          if (!reading) throw new ProjectDocumentError("not_found", 404);
+          return response(200, reading);
+        }
+        return response(200, await deps.presenterRecordings.list(projectId, principal));
       }
       const researchChoices = /^\/v1\/projects\/([^/]+)\/research-choices(?:\/(compare|choice))?$/u.exec(path);
       if (researchChoices) {
