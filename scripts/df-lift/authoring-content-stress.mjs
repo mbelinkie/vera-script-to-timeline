@@ -230,6 +230,17 @@ export async function assertContentStress({ next, page, origin, projectId, saved
         assert.deepEqual(await fixture(page, "/authoring/projects/" + id + "/document"), receipt);
       }
     }
+    // Resizing an open Sorting list, without a new page load, refits every row's summary.
+    await trial.setViewportSize({ width: 1279, height: 784 });
+    await trial.goto(origin + "/next/?project=" + projectId + "&z56-state=sorting");
+    await ready();
+    for (const width of [1160, 1030, 1279]) {
+      await trial.setViewportSize({ width, height: 784 });
+      await trial.waitForFunction(() => {
+        const texts = [...document.querySelectorAll("#next-sort-body [data-otext]")];
+        return texts.length > 0 && texts.every(node => node.scrollWidth <= node.clientWidth + 1);
+      }, undefined, { timeout: 10_000 }).catch(() => failures.push("sorting resized to " + width + ": row endings are cut off"));
+    }
     await trial.close({ runBeforeUnload: false });
     for (const size of stressSizes) {
       const viewport = size.width + "x" + size.height;
