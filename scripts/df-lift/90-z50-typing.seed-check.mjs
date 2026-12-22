@@ -257,7 +257,8 @@ async function replacementRanges(next, page, copyId, row, original) {
     original.document.activeDraft.blocks.filter(block => block.id !== row.id));
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, row.id, row.text);
-  await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [row.id, row.text]);
+  // The next gesture is a Tab: wait until the redraw after this Undo has put the caret back too.
+  await waitForRestoredProse(next, row.id, row.text);
   head = await headOf(page, copyId);
   assert.deepEqual(head.document, original.document);
 }
