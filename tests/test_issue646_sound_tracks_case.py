@@ -118,6 +118,22 @@ def test_check_a_accepts_only_the_planned_timeline(case: Any, tmp_path: Path) ->
 
 
 @pytest.mark.slow
+def test_overlap_check_puts_the_second_music_on_an_added_track(
+    case: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1194: `package_only` refuses unless every sound is where EXPECTED says."""
+    monkeypatch.setattr(case, "EXPECTED", dict(case.EXPECTED))
+    case.use_overlap()
+    root = tmp_path / "overlap"
+    root.mkdir()
+    case.prepare(root)
+    package = case.package_only(root)
+    assert {"id": "sound-a7", "kind": "audio", "index": 7, "name": "A7 Sound"} in (
+        package.view["tracks"]
+    )
+
+
+@pytest.mark.slow
 def test_check_a_package_matches_its_plan_without_resolve(
     case: Any, tmp_path: Path
 ) -> None:

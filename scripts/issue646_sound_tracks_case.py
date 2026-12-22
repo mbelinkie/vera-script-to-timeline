@@ -6,6 +6,9 @@ reads every clip back directly. Nothing here uses or changes existing media or
 projects. The run stops before creating anything unless Resolve is on its Edit
 page and is Studio 21.2.0 build 6.
 
+--overlap is the #1194 check: two sounds with the same label play at once, so
+the second one must land on a track the build adds.
+
 --prepare-only makes the same media and signed package without Resolve.
 """
 
@@ -66,10 +69,19 @@ EXPECTED: dict[str, tuple[int, int, int, int, float, int, int]] = {
     "logged-clip": (8, 72, 108, 5, -6, 0, 0),
     "speech": (8, 216, 228, 9, -6, 0, 0),
 }
+# Two music cues at once, and no effect: A5, A6 and later A8 are in use, so the
+# second one takes A7, which no label in this script has declared.
+SECOND_MUSIC = (7, 24, 48, 0, -12, 12, 12)
 # Both speech cues play over narration. The second starts on a section marker's
 # frame, so only the first gets a timeline marker of its own.
 SPEECH_WARNINGS = 2
 MARKERS = {72: "Speech warning", 216: "Act two"}
+
+
+def use_overlap() -> None:
+    """Replace the effect with a second music cue that overlaps the first."""
+    del EXPECTED["effect"]
+    EXPECTED["second-music"] = SECOND_MUSIC
 
 
 def _word(row: Json, affinity: str) -> Json:
@@ -207,6 +219,23 @@ def prepare(root: Path) -> None:
             {},
         ),
     ]
+    if "second-music" in EXPECTED:
+        cues = [cue for cue in cues if cue[0] != "effect"]
+        cues.append(
+            (
+                "second-music",
+                None,
+                a,
+                a,
+                generated("second-music", 330, 3),
+                {
+                    "sourceInFrame": 0,
+                    "sourceOutFrame": 24,
+                    "timelineIn": {"kind": "frame", "frame": 24},
+                },
+                {},
+            )
+        )
     document["rowAudioSpans"] = []
     for name, role, first, last, (wav, source), timing, settings in cues:
         span: Json = {
@@ -417,7 +446,10 @@ def main() -> int:
     route = parser.add_mutually_exclusive_group(required=True)
     route.add_argument("--prepare-only", action="store_true")
     route.add_argument("--resolve-app", type=Path)
+    parser.add_argument("--overlap", action="store_true", help="the #1194 check")
     args = parser.parse_args()
+    if args.overlap:
+        use_overlap()
     if Path(NODE_BIN).is_dir():
         os.environ["PATH"] = f"{NODE_BIN}{os.pathsep}{os.environ['PATH']}"
     app = None
