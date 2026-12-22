@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
-import { copyFile, mkdtemp, readFile, readdir, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, readdir, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -115,7 +115,7 @@ async function harness() {
     expect(text).not.toContain(media);
     return { status: response.status, body: (response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : null) as {
       token: string; error: string; message: string; alreadyAdded: boolean; cancelled: boolean;
-      file: Record<string, unknown> & { fileId: string }; files: { fileId: string; available: boolean; name: string }[] } };
+      file: Record<string, unknown> & { fileId: string }; files: { fileId: string; original: string; name: string }[] } };
   };
   const add = async (path: string) => {
     picks.push(path);
@@ -131,7 +131,7 @@ describe("adding a file", () => {
     const h = await harness();
     const first = await h.add(at("harbor.mov"));
     expect(first).toMatchObject({ status: 201, body: { alreadyAdded: false,
-      file: { name: "harbor.mov", kind: "video", frameCount: 50, available: true } } });
+      file: { name: "harbor.mov", kind: "video", frameCount: 50, original: "available" } } });
     expect(h.registered[0]!.title).toBe("harbor");
     const again = await h.add(at("harbor.mov"));
     expect(again.body.alreadyAdded).toBe(true);
@@ -193,15 +193,18 @@ describe("adding a file", () => {
     await copyFile(at("still.png"), original);
     const { fileId } = (await h.add(original)).body.file;
     await rename(original, moved);
-    expect((await h.call("")).body.files[0]).toMatchObject({ fileId, available: false });
+    expect((await h.call("")).body.files[0]).toMatchObject({ fileId, original: "missing" });
     // Same name, different content.
     await copyFile(at("sideways.jpg"), original);
     h.picks.push(original);
     expect((await h.call(`/${fileId}/relink`, {})).body).toMatchObject({ error: "content_mismatch",
       message: expect.stringContaining("Nothing changed") as string });
-    expect((await h.call("")).body.files[0]!.available).toBe(false);
+    await expect.poll(async () => (await h.call("")).body.files[0]!.original).toBe("missing");
     h.picks.push(moved);
-    expect((await h.call(`/${fileId}/relink`, {})).body.file).toMatchObject({ fileId, name: "ferry renamed.png", available: true });
+    expect((await h.call(`/${fileId}/relink`, {})).body.file).toMatchObject({ fileId, name: "ferry renamed.png", original: "available" });
+    // Touched but unchanged: its content still proves it, without a new choice.
+    await utimes(moved, new Date(), new Date(0));
+    await expect.poll(async () => (await h.call("")).body.files[0]!.original).toBe("available");
     // A host restart reads the same record.
     expect(await new LocalFileStore(h.folder).get(h.projectId, fileId)).toMatchObject({ path: expect.stringContaining("renamed") as string });
   });

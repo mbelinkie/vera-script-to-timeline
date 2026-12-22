@@ -51,6 +51,7 @@ const invalid = () => new LocalFileRefusal("invalid_request", 400, "That request
 /** Shown and stored: the file's own name, without its folder or control characters. */
 const displayName = (path: string) => basename(path).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\\]/gu, "�").slice(0, 255);
 
+type OriginalStatus = "available" | "missing" | "checking";
 interface Pending { token: string; projectId: string; path: string; expiresAt: number; checked?: CheckedLocalFile }
 
 export function createLocalFileAuthoring(config: LocalFilesConfig | undefined, access: LocalFilesAccess | undefined,
@@ -58,28 +59,35 @@ export function createLocalFileAuthoring(config: LocalFilesConfig | undefined, a
   // One person at one Mac: one chosen file and one file operation at a time.
   let pending: Pending | null = null;
   let busy = false;
-  const measured = new Map<string, boolean>();
+  const measuring = new Map<string, { status: OriginalStatus }>();
 
-  async function available(record: LocalFileRecord, signal: AbortSignal): Promise<boolean> {
+  async function originalStatus(store: LocalFileStore, record: LocalFileRecord): Promise<OriginalStatus> {
     const key = await originalStatKey(record.path);
-    if (key === null) return false;
-    if (key === record.statKey) return true;
-    // Touched, or restored from a copy. Its content decides, once per state of the file.
+    if (key === null) return "missing";
+    if (key === record.statKey) return "available";
+    // Touched, or restored from a copy. Its content decides, once per state of the file. A long
+    // video takes minutes to read, so the Library opens now and asks again.
     const known = JSON.stringify([record.fileId, record.path, key]);
-    if (!measured.has(known)) {
-      const same = await fingerprintOriginal(record.path, signal)
-        .then((found) => found.sha256 === record.sha256 && found.byteSize === record.byteSize, () => false);
-      signal.throwIfAborted();
-      measured.set(known, same);
+    let found = measuring.get(known);
+    if (!found) {
+      const entry = found = { status: "checking" as OriginalStatus };
+      measuring.set(known, entry);
+      void (async () => {
+        const { sha256, byteSize, statKey } = await fingerprintOriginal(record.path, new AbortController().signal);
+        if (sha256 !== record.sha256 || byteSize !== record.byteSize) { entry.status = "missing"; return; }
+        const latest = await store.get(record.projectId, record.fileId);
+        if (latest?.path === record.path) await store.save({ ...latest, statKey });
+        entry.status = "available";
+      })().catch(() => { measuring.delete(known); });
     }
-    return measured.get(known)!;
+    return found.status;
   }
   /** The browser's view. An explicit list, so a private field cannot slip in. */
-  const visible = (record: LocalFileRecord, isAvailable: boolean) => ({
+  const visible = (record: LocalFileRecord, original: OriginalStatus = "available") => ({
     fileId: record.fileId, kind: record.kind, name: record.name, byteSize: record.byteSize,
     width: record.width ?? null, height: record.height ?? null, durationMs: record.durationMs ?? null,
     frameCount: record.frameCount ?? null, addedAt: record.addedAt, researchProjectId: record.researchProjectId,
-    hasPicture: record.kind !== "sound", available: isAvailable,
+    hasPicture: record.kind !== "sound", original,
   });
   async function fields(request: Request, names: readonly string[]): Promise<Record<string, string>> {
     if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") throw invalid();
@@ -156,7 +164,7 @@ export function createLocalFileAuthoring(config: LocalFilesConfig | undefined, a
           addedAt: before?.addedAt ?? new Date(now()).toISOString() };
         await store.save(saved, checked.derivatives.thumbnail);
         pending = null;
-        return reply(201, { file: visible(saved, true), alreadyAdded: before !== undefined });
+        return reply(201, { file: visible(saved), alreadyAdded: before !== undefined });
       }
       // relink
       await fields(request, []);
@@ -173,7 +181,7 @@ export function createLocalFileAuthoring(config: LocalFilesConfig | undefined, a
       await authorize(projectId, "edit_document");
       const relinked = { ...record, path, statKey: found.statKey, name: displayName(path) };
       await store.save(relinked);
-      return reply(200, { file: visible(relinked, true) });
+      return reply(200, { file: visible(relinked) });
     } finally { busy = false; }
   }
 
@@ -192,8 +200,7 @@ export function createLocalFileAuthoring(config: LocalFilesConfig | undefined, a
       await access.authorize(projectId, reads ? "view_document" : "edit_document");
       if (kind === "list") {
         const records = await config.store.list(projectId);
-        const files = [];
-        for (const record of records) files.push(visible(record, await available(record, request.signal)));
+        const files = await Promise.all(records.map(async (record) => visible(record, await originalStatus(config.store, record))));
         return reply(200, { available: true, files });
       }
       if (kind === "thumbnail") {

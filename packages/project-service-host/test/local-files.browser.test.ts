@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { chromium, type Browser } from "playwright";
 import { expect, it } from "vitest";
 
+import { toNarratedPlacementV2, wordlessPlacementsV2 } from "../../contracts/src/authoring-v2-wordless.js";
 import { LocalFileStore } from "../src/local-file-store.js";
 import { accountFixture } from "./account-fixture.js";
 
@@ -98,6 +99,10 @@ it("adds a checked file from this Mac to the Library, places it, undoes it, and 
     }
     expect((await saved()).activeDraft.blocks).toHaveLength(before.activeDraft.blocks.length + 2);
     await shot("placed");
+    // The placed clip keeps the exact range it needs to be dragged onto spoken words later.
+    const placed = (await saved()).activeDraft.blocks.find((block) => block.type === "visual_only" && block.payload.pictureKind === "clip");
+    if (placed?.type !== "visual_only") throw new Error("Expected the placed clip.");
+    expect(toNarratedPlacementV2(wordlessPlacementsV2(placed)[0]!)).toMatchObject({ value: { sourceUsage: { sourceInFrame: 0 } } });
     // One Undo takes back one placement; the file stays in the Library.
     await page.locator("[data-undo]").click();
     await expect.poll(async () => (await saved()).activeDraft.blocks.length).toBe(before.activeDraft.blocks.length + 1);

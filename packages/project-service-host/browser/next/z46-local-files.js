@@ -46,7 +46,9 @@ export function mountLocalFiles({ ctx, store, researchProjectId }) {
     const text = element(document, "div", { "data-z46-text": "" }, element(document, "strong", {}, file.name),
       element(document, "span", {}, fileFacts(file) + (uses ? " · Used " + (uses === 1 ? "once" : uses + " times") : "")));
     const node = element(document, "article", { "data-z46-file": file.fileId, "aria-label": file.name }, thumb, text);
-    if (!file.available) {
+    if (file.original === "checking") {
+      text.append(element(document, "span", { "data-z46-note": "" }, "Checking the original…"));
+    } else if (file.original !== "available") {
       text.append(element(document, "span", { "data-z46-missing": "" }, "Original not found on this Mac"));
       const find = button(document, "find", "Find original…", { "aria-label": "Find the original of " + file.name });
       find.disabled = busy;
@@ -108,7 +110,7 @@ export function mountLocalFiles({ ctx, store, researchProjectId }) {
     // Ask now, not at page load: the original may have been moved since.
     const file = (await store.refresh()).find(item => item.fileId === fileId);
     if (disposed || modal) return;
-    if (!file?.available) { store.say("The original isn’t where it was. Find it before placing it."); return; }
+    if (file?.original !== "available") { store.say("The original has moved or changed, so nothing was placed."); return; }
     if (!edits.writable) return;
     const ui = renderPlacementDialog(document, ctx.viewport(), localFileChooser(script(), file));
     const background = [...frame.children].map(node => [node, node.inert]);

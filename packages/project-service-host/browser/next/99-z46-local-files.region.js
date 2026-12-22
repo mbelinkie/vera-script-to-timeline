@@ -15,8 +15,7 @@ export default {
     const saved = ctx.savedProject;
     if (!writer(saved) || !shouldMountLibrary(ctx)) return;
     try {
-      // A moved or restored original is measured again here, which can take a while.
-      const response = await get("/authoring/projects/" + saved.project.projectId + "/local-files", { timeoutMs: 60_000 });
+      const response = await get("/authoring/projects/" + saved.project.projectId + "/local-files");
       const answer = response.ok ? await response.json() : null;
       if (answer?.available === true && Array.isArray(answer.files)) saved.localFiles = answer.files;
     } catch { /* The rest of the Library still opens. */ }

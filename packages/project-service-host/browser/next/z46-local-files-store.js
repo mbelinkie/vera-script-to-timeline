@@ -30,6 +30,20 @@ export function createLocalFiles({ projectId, headers, files, request = fetch })
     catch (error) { if (step === mine) emit({ ...idle, message: error.told ? error.message : failed, tone: "alert" }); }
     finally { if (step === mine) step = null; }
   }
+  /** Ask again which originals are where they were. A failed read keeps the last answer. */
+  async function refresh() {
+    const answer = await send("", null, AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)])).catch(() => null);
+    if (lifetime.signal.aborted) return state.files;
+    if (answer?.available && Array.isArray(answer.files)) emit({ files: answer.files });
+    askAgain();
+    return state.files;
+  }
+  let timer = null;
+  function askAgain() {
+    clearTimeout(timer);
+    if (state.files.some(file => file.original === "checking")) timer = setTimeout(refresh, 2_000);
+  }
+  askAgain();
   const replace = file => [file, ...state.files.filter(item => item.fileId !== file.fileId)];
 
   return {
@@ -72,12 +86,8 @@ export function createLocalFiles({ projectId, headers, files, request = fetch })
       emit({ ...idle, message: "", tone: "" });
       if (token) void send("/discard", { token }, lifetime.signal).catch(() => {});
     },
-    /** Ask again which originals are where they were. A failed read keeps the last answer. */
-    async refresh() {
-      const answer = await send("", null, AbortSignal.any([lifetime.signal, AbortSignal.timeout(60_000)])).catch(() => null);
-      if (answer?.available && Array.isArray(answer.files)) emit({ files: answer.files });
-      return state.files;
-    },
+    refresh,
+
     say(message, tone = "alert") { if (state.phase === "idle") emit({ message, tone }); },
     /** The host's small picture, as a data: URL like the other card pictures, or null. */
     picture(fileId) {
@@ -94,6 +104,6 @@ export function createLocalFiles({ projectId, headers, files, request = fetch })
       })());
       return pictures.get(fileId);
     },
-    dispose() { lifetime.abort(); listeners.clear(); },
+    dispose() { clearTimeout(timer); lifetime.abort(); listeners.clear(); },
   };
 }
