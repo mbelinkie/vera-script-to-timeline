@@ -400,7 +400,8 @@
             "unsupported_geometry",
             "print_failed",
             "resource_limit",
-            "verification_unavailable"
+            "verification_unavailable",
+            "storage_failed"
           ]
         }
       }

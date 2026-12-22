@@ -311,6 +311,7 @@
       "test/tall-viewport.browser.test.ts",
       "test/worker-browser.test.ts",
       "test/worker-lifecycle.test.ts",
+      "test/youtube-watch-pdf.browser.test.ts",
       "test/youtube-watch.browser.test.ts",
       "test/youtube-watch.live.test.ts",
       "test/youtube-watch.test.ts"

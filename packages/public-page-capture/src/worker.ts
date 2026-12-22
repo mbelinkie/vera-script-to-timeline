@@ -733,7 +733,10 @@ export class LocalPublicPageCaptureWorker {
 
   private async executeOnce(): Promise<CaptureWorkerRunResult> {
     const { protocol, runtime } = this.dependencies;
-    const qualification = runtime.evidenceClass === "synthetic" && runtime.sandbox === "synthetic_fixture" ? this.dependencies.youtubePdfQualification : undefined;
+    // Watch provenance v2 is synthetic only, so a live worker never offers the
+    // profile. The PDF is a further opt-in; without it the capture keeps its PNG.
+    const watchAdmitted = runtime.evidenceClass === "synthetic" && runtime.sandbox === "synthetic_fixture";
+    const qualification = watchAdmitted ? this.dependencies.youtubePdfQualification : undefined;
     const claimed = await protocol.claimLease({
       schemaVersion: "public-page-capture-worker/v1",
       messageType: "claim_lease",
@@ -742,14 +745,14 @@ export class LocalPublicPageCaptureWorker {
       supportedProfileDigests: [
         CAPTURE_PROFILE_V1_DIGEST,
         CAPTURE_PROFILE_V2_DIGEST,
-        ...(qualification ? [YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest] : []),
+        ...(watchAdmitted ? [YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest] : []),
       ],
     });
     const assignment = claimed.assignment;
     if (
       assignment.profile.profileDigest !== CAPTURE_PROFILE_V1_DIGEST &&
       assignment.profile.profileDigest !== CAPTURE_PROFILE_V2_DIGEST &&
-      !(qualification && assignment.profile.profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest)
+      !(watchAdmitted && assignment.profile.profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest)
     ) {
       throw new Error("The claimed capture profile is not supported.");
     }
@@ -793,8 +796,8 @@ export class LocalPublicPageCaptureWorker {
     try {
       const watch = assignment.profile.profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest;
       const videoId = watch ? qualifiedWatchVideoId(assignment.exactRequestedUrl) : null;
-      if (watch && (!videoId || !qualification)) throw new CaptureDenied("invalid_url", "The watch qualification URL is not admitted.", "url_parse");
-      const adapter = videoId && qualification ? youTubeWatchAdapter(videoId, () => undefined, qualification) : undefined;
+      if (watch && !videoId) throw new CaptureDenied("invalid_url", "The watch qualification URL is not admitted.", "url_parse");
+      const adapter = videoId ? youTubeWatchAdapter(videoId, () => undefined, qualification) : undefined;
       const guard = this.dependencies.guardFactory(assignment.profile);
       // Fetch and validate every redirect before untrusted bytes reach Chromium.
       const topLevel = await guard.fetch(assignment.exactRequestedUrl);
@@ -1149,6 +1152,20 @@ function requestLogEntry(request: Request): CaptureRequestLogEntry {
   };
 }
 
+/** The PNG is already taken. A print or inspection that hangs must not cost it. */
+const PDF_MILLISECONDS = 12_000;
+async function withinPdfTime(observation: Promise<PdfObservation>): Promise<PdfObservation> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([observation, new Promise<PdfObservation>((resolve) => {
+      timer = setTimeout(() => resolve({ outcome: "raster_only", reason: "resource_limit",
+        failureCode: "pdf_time_limit" }), PDF_MILLISECONDS);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Shared renderer. Only the leased worker can publish to the capture service. */
 export class PublicPageBrowserCapture {
   constructor(
@@ -1462,7 +1479,7 @@ export class PublicPageBrowserCapture {
     if (region.kind === "full_viewport" && this.adapter?.capturePdf) {
       const beforePrint = state.counters.totalRequests;
       try {
-        pdfObservation = await this.adapter.capturePdf(page, Buffer.from(screenshot));
+        pdfObservation = await withinPdfTime(this.adapter.capturePdf(page, Buffer.from(screenshot)));
       } catch {
         pdfObservation = { outcome: "raster_only", reason: "print_failed" };
       }
@@ -1471,7 +1488,7 @@ export class PublicPageBrowserCapture {
       await this.drainRoutes(state);
       this.signal?.throwIfAborted();
       if (state.counters.totalRequests !== beforePrint) {
-        pdfObservation = { outcome: "raster_only", reason: "layout_changed" };
+        pdfObservation = { outcome: "raster_only", reason: "layout_changed", failureCode: "network_changed" };
       }
     }
     await context.clearCookies();

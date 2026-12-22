@@ -5,12 +5,29 @@ import {
 } from "@vera/contracts/pdf-page-representation";
 import { sha256 } from "./crypto.js";
 import type { SqlClient } from "./database.js";
-import type { ImmutableObjectStorePort } from "./object-store.js";
+import { ObjectStoreError, type ImmutableObjectStorePort } from "./object-store.js";
 import { pdfInspectionRefusal, type PdfObservation, type PdfObservationQualification } from "./pdf-observation.js";
 
 type PdfCandidate = Extract<PdfObservation, { outcome: "pdf" }>;
 type RasterOnly = Extract<PdfObservation, { outcome: "raster_only" }>;
-function fallback(reason: PdfFallbackReason): RasterOnly { return { outcome: "raster_only", reason }; }
+function fallback(reason: PdfFallbackReason, failureCode?: string): RasterOnly {
+  return { outcome: "raster_only", reason, ...(failureCode && { failureCode }) };
+}
+
+/** What one optional PDF attempt used, kept beside the manifest. */
+export type PdfResourceEnvelope = Readonly<{
+  rasterByteLength: number;
+  /** The printed PDF's size, also when it could not be stored. */
+  pdfByteLength: number | null;
+  printMilliseconds: number | null;
+  /** Why no PDF was kept. A safe code, never a message, path or URL. */
+  failureCode: string | null;
+}>;
+
+function storageFailureCode(error: unknown): string {
+  return error instanceof ObjectStoreError && /^[a-z][a-z0-9_]{0,63}$/u.test(error.code)
+    ? error.code : "object_store_unavailable";
+}
 
 /** Independently recheck a worker's optional PDF against its actual staged PNG.
  * The worker's claimed boxes and digests never substitute for verified bytes.
@@ -37,7 +54,7 @@ export async function verifyOptionalPdf(
     return fallback("unsupported_geometry");
   try {
     const verified = await inspect({ bytes: Buffer.from(bytes), raster: Buffer.from(raster),
-      viewport, deviceScaleFactor, playerRect });
+      viewport, deviceScaleFactor, playerRect, words: observation.words });
     const refusal = pdfInspectionRefusal(verified, viewport);
     if (refusal) return fallback(refusal);
     return { ...observation, bytes, pageBox: { ...verified.cropBox }, viewport, playerRect: { ...playerRect } };
@@ -63,7 +80,8 @@ function manifestFor(scope: PdfRepresentationScope, outcome: RasterOnly | PdfCan
     logicalRegion: { x: 0, y: 0, width, height }, viewport: { width, height },
     scrollOrigin: { x: 0, y: 0 }, deviceScaleFactor,
   };
-  return readPdfPageManifest(outcome.outcome === "raster_only" ? { ...base, ...outcome } : {
+  return readPdfPageManifest(outcome.outcome === "raster_only"
+    ? { ...base, outcome: "raster_only", reason: outcome.reason } : {
     ...base, outcome: "pdf",
     pdf: { version: 1, mimeType: "application/pdf", artifactId: pdfArtifactId,
       digest: outcome.digest, byteLength: outcome.byteLength, pageIndex: 1,
@@ -83,9 +101,11 @@ export async function insertPdfRepresentation(
 ): Promise<void> {
   let manifest: PdfPageRepresentationManifestV1;
   let objectStoreId: string | null = null;
+  let failureCode = observation.outcome === "pdf" ? null : observation.failureCode ?? observation.reason;
   if (observation.outcome === "pdf") {
+    let qualified: PdfPageRepresentationManifestV1 | null = null;
     try {
-      manifest = manifestFor(scope, observation, id());
+      qualified = manifestFor(scope, observation, id());
       const staged = await objects.stage({
         grantId: id(), projectId: scope.projectId, jobId: scope.jobId, attemptId: scope.attemptId,
         leaseEpoch: scope.leaseEpoch, purpose: "pdf", mimeType: "application/pdf", maxBytes: PDF_PAGE_MAX_BYTES,
@@ -96,20 +116,30 @@ export async function insertPdfRepresentation(
           promoted.mimeType !== "application/pdf" || promoted.digest !== observation.digest ||
           promoted.byteLength !== observation.byteLength ||
           !await objects.bytesEqual(promoted.objectStoreId, observation.bytes))
-        throw new Error("PDF object promotion mismatch.");
+        throw new ObjectStoreError("promotion_mismatch");
       objectStoreId = promoted.objectStoreId;
-    } catch {
-      manifest = manifestFor(scope, fallback("verification_unavailable"));
+    } catch (error) {
+      // Without a manifest nothing was stored: the verified PDF did not fit the contract.
+      failureCode = qualified ? storageFailureCode(error) : "manifest_invalid";
+      qualified = null;
     }
+    manifest = qualified ?? manifestFor(scope,
+      fallback(failureCode === "manifest_invalid" ? "verification_unavailable" : "storage_failed"));
   } else {
     manifest = manifestFor(scope, observation);
   }
   const digest = pdfPageManifestDigest(manifest);
+  const resources: PdfResourceEnvelope = {
+    rasterByteLength: scope.raster.byteLength,
+    pdfByteLength: observation.outcome === "pdf" ? observation.byteLength : null,
+    printMilliseconds: observation.outcome === "pdf" ? observation.printMilliseconds : null,
+    failureCode,
+  };
   await client.query(
     `INSERT INTO capture_revision_pdf_representations
-      (project_id, revision_id, capture_id, raster_artifact_id, manifest, manifest_digest, pdf_object_store_id)
-      VALUES ($1,$2,$3,$4,$5::jsonb,decode($6,'hex'),$7)`,
+      (project_id, revision_id, capture_id, raster_artifact_id, manifest, manifest_digest, pdf_object_store_id, resource_envelope)
+      VALUES ($1,$2,$3,$4,$5::jsonb,decode($6,'hex'),$7,$8::jsonb)`,
     [scope.projectId, scope.revisionId, scope.captureId, scope.raster.artifactId,
-      JSON.stringify(manifest), digest.slice("sha256:".length), objectStoreId],
+      JSON.stringify(manifest), digest.slice("sha256:".length), objectStoreId, JSON.stringify(resources)],
   );
 }

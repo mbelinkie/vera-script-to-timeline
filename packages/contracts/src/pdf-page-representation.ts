@@ -42,13 +42,13 @@ export type PdfPageRepresentationManifestV1 = Readonly<{
 );
 export type PdfFallbackReason =
   "not_qualified" | "scope_unproven" | "layout_changed" | "unsupported_geometry" |
-  "print_failed" | "resource_limit" | "verification_unavailable";
+  "print_failed" | "resource_limit" | "verification_unavailable" | "storage_failed";
 
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const reasons: readonly PdfFallbackReason[] = [
   "not_qualified", "scope_unproven", "layout_changed", "unsupported_geometry",
-  "print_failed", "resource_limit", "verification_unavailable",
+  "print_failed", "resource_limit", "verification_unavailable", "storage_failed",
 ];
 
 function requireValid(valid: boolean): asserts valid {

@@ -64,7 +64,7 @@ import type { CaptureDatabase, SqlClient } from "./database.js";
 import { pdfPageManifestDigest, readPdfPageManifest, verifyPdfPagePin,
   type PdfPagePinV1, type PdfPageRepresentationManifestV1 } from "@vera/contracts/pdf-page-representation";
 import type { PdfObservation, PdfObservationQualification } from "./pdf-observation.js";
-import { insertPdfRepresentation, verifyOptionalPdf } from "./pdf-representation-store.js";
+import { insertPdfRepresentation, verifyOptionalPdf, type PdfResourceEnvelope } from "./pdf-representation-store.js";
 import { RestrictedRequestCipher } from "./envelope.js";
 import { captureFailureRecovery, CaptureServiceError, sanitizedDenial } from "./errors.js";
 import {
@@ -513,7 +513,7 @@ export class CaptureService {
       principal,
       "capture_create",
     );
-    this.assertProfile(request.captureProfileId, request.captureProfileVersion);
+    await this.assertProfileAdmitted(request.captureProfileId, request.captureProfileVersion);
     assertRegionForProfile(
       request.captureProfileVersion,
       request.regionIntent,
@@ -692,7 +692,7 @@ export class CaptureService {
       principal,
       "capture_configure",
     );
-    this.assertProfile(request.captureProfileId, request.captureProfileVersion);
+    await this.assertProfileAdmitted(request.captureProfileId, request.captureProfileVersion);
     assertRegionForProfile(
       request.captureProfileVersion,
       request.regionIntent,
@@ -1966,9 +1966,10 @@ export class CaptureService {
   /** Separate negotiated representation lookup, not a change to the v1 revision view. */
   async readPageRepresentationManifest(projectId: string, revisionId: string,
     reference: ExternalReference, principal: PrincipalRef):
-    Promise<{ manifest: PdfPageRepresentationManifestV1; manifestDigest: string } | null> {
+    Promise<{ manifest: PdfPageRepresentationManifestV1; manifestDigest: string;
+      resources: PdfResourceEnvelope } | null> {
     const record = await this.readAuthorizedRepresentation(projectId, revisionId, reference, principal);
-    return record && { manifest: record.manifest, manifestDigest: record.manifestDigest };
+    return record && { manifest: record.manifest, manifestDigest: record.manifestDigest, resources: record.resources };
   }
 
   /** Resolve only the pinned PDF. A missing/corrupt artifact is not a PNG read. */
@@ -1993,11 +1994,10 @@ export class CaptureService {
     // byte verification. A project ID or an opaque artifact ID is not a grant.
     const raster = await this.readRasterArtifact(projectId, revisionId, reference, principal);
     const row = await this.dependencies.database.transaction(async client => {
-      const installed = await client.query<{ table_name: string | null }>("SELECT to_regclass('capture_revision_pdf_representations')::text AS table_name");
-      if (!installed.rows[0]?.table_name) return null;
+      if (!await this.representationTableInstalled(client)) return null;
       const result = await client.query<{ manifest: unknown; manifest_digest: Uint8Array;
-        pdf_object_store_id: string | null }>(
-        `SELECT manifest, manifest_digest, pdf_object_store_id FROM capture_revision_pdf_representations
+        pdf_object_store_id: string | null; resource_envelope: unknown }>(
+        `SELECT manifest, manifest_digest, pdf_object_store_id, resource_envelope FROM capture_revision_pdf_representations
           WHERE project_id=$1 AND revision_id=$2 AND raster_artifact_id=$3`,
         [projectId, revisionId, raster.descriptor.artifactId]);
       return result.rows[0] ?? null;
@@ -2022,7 +2022,8 @@ export class CaptureService {
           manifest.raster.byteLength !== actual.byteLength || manifest.raster.width !== actual.width ||
           manifest.raster.height !== actual.height ||
           (manifest.outcome === "pdf") !== (row.pdf_object_store_id !== null)) throw new Error("representation mismatch");
-      return { manifest, manifestDigest, objectStoreId: row.pdf_object_store_id };
+      return { manifest, manifestDigest, objectStoreId: row.pdf_object_store_id,
+        resources: json<PdfResourceEnvelope>(row.resource_envelope) };
     } catch {
       throw new CaptureServiceError("object_verification_unavailable", "The retained PDF representation failed verification.");
     }
@@ -2033,7 +2034,7 @@ export class CaptureService {
       request.workerInstallationId,
     );
     const now = this.now();
-    const supported = request.supportedProfileDigests.filter(digest => this.dependencies.inspectQualifiedPdf || digest !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest).map((digest) => {
+    const supported = request.supportedProfileDigests.map((digest) => {
       digestBytes(digest);
       return digest.slice("sha256:".length);
     });
@@ -5023,8 +5024,25 @@ export class CaptureService {
     );
   }
 
+  /** The watch profile's records need the opt-in representation tables. It does
+   * not need a PDF inspector: without one, a watch capture keeps only its PNG. */
+  private async assertProfileAdmitted(profileId: string, profileVersion: number): Promise<void> {
+    this.assertProfile(profileId, profileVersion);
+    if (profileVersion !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileVersion) return;
+    const installed = await this.dependencies.database.transaction(
+      client => this.representationTableInstalled(client));
+    if (!installed) throw new CaptureServiceError(
+      "request_invalid", "The capture profile is not supported.", false, ["/captureProfileId"]);
+  }
+
+  private async representationTableInstalled(client: SqlClient): Promise<boolean> {
+    const found = await client.query<{ table_name: string | null }>(
+      "SELECT to_regclass('capture_revision_pdf_representations')::text AS table_name");
+    return Boolean(found.rows[0]?.table_name);
+  }
+
   private assertProfile(profileId: string, profileVersion: number): void {
-    if (!profileFor(profileId, profileVersion) || (profileVersion === 4 && !this.dependencies.inspectQualifiedPdf)) {
+    if (!profileFor(profileId, profileVersion)) {
       throw new CaptureServiceError(
         "request_invalid",
         "The capture profile is not supported.",

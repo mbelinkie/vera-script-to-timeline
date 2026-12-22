@@ -11,6 +11,8 @@ CREATE TABLE capture_revision_pdf_representations (
     manifest jsonb NOT NULL,
     manifest_digest bytea NOT NULL CHECK (octet_length(manifest_digest) = 32),
     pdf_object_store_id uuid,
+    -- What the optional PDF cost, and why it is absent. Diagnostic, not identity.
+    resource_envelope jsonb NOT NULL CHECK (jsonb_typeof(resource_envelope) = 'object'),
     PRIMARY KEY (project_id, revision_id),
     UNIQUE (project_id, pdf_object_store_id),
     FOREIGN KEY (project_id, revision_id, capture_id, raster_artifact_id)

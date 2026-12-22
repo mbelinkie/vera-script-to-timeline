@@ -3,12 +3,16 @@ import {
   PDF_PAGE_MAX_BYTES, type PageRect, type PageSize, type PdfFallbackReason,
 } from "@vera/contracts/pdf-page-representation";
 import { sha256 } from "./crypto.js";
+import { visibleWords, type VisibleWord } from "./visible-words.js";
 
 export type PdfObservation =
-  | Readonly<{ outcome: "raster_only"; reason: PdfFallbackReason }>
+  | Readonly<{ outcome: "raster_only"; reason: PdfFallbackReason;
+      /** Safe code for the resource record only, never part of the manifest. */ failureCode?: string }>
   | Readonly<{ outcome: "pdf"; bytes: Buffer; digest: string; byteLength: number; rasterDigest: string;
       pageBox: PageRect; playerRect: PageRect; viewport: PageSize;
-      deviceScaleFactor: number; printMilliseconds: number }>;
+      deviceScaleFactor: number; printMilliseconds: number;
+      /** What the settled page drew. Used to verify the bytes, never stored. */
+      words: readonly VisibleWord[] }>;
 
 export type PdfInspection = Readonly<{
   pageCount: number; encrypted: boolean; rotation: number; userUnit: number;
@@ -26,7 +30,7 @@ export type PdfInspection = Readonly<{
 export interface PdfObservationQualification {
   readonly authorizeScope: (page: Page) => Promise<boolean>;
   readonly inspect: (input: Readonly<{ bytes: Buffer; raster: Buffer; viewport: PageSize;
-    playerRect: PageRect; deviceScaleFactor: number }>) => Promise<PdfInspection>;
+    playerRect: PageRect; deviceScaleFactor: number; words: readonly VisibleWord[] }>) => Promise<PdfInspection>;
 }
 type Fallback = Extract<PdfObservation, { outcome: "raster_only" }>;
 function fallback(reason: PdfFallbackReason): Fallback { return { outcome: "raster_only", reason }; }
@@ -34,9 +38,10 @@ function fallback(reason: PdfFallbackReason): Fallback { return { outcome: "rast
 type Layout = Readonly<{
   viewport: PageSize; deviceScaleFactor: number; scrollX: number; scrollY: number;
   playerRect: PageRect | null; text: string; anchors: readonly (PageRect | null)[];
+  words: readonly VisibleWord[];
 }>;
 async function layout(page: Page, selectors: readonly string[]): Promise<Layout> {
-  return await page.evaluate((selectors) => {
+  const measured = await page.evaluate((selectors) => {
     function bounds(selector: string) {
       const element = document.querySelector(selector);
       if (!(element instanceof HTMLElement) || !element.checkVisibility({
@@ -52,6 +57,7 @@ async function layout(page: Page, selectors: readonly string[]): Promise<Layout>
       anchors: selectors.slice(1).map(bounds),
     };
   }, selectors);
+  return { ...measured, words: await visibleWords(page) };
 }
 function sameLayout(a: Layout, b: Layout): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -97,6 +103,8 @@ export async function captureQualifiedPdfObservation(
     }
     style = await page.addStyleTag({ content: `
       @page { size: ${width}px ${height}px; margin: 0 }
+      /* The body clips everything past the viewport, positioned content included. */
+      body { position: relative!important; }
       html, body { width: ${width}px!important; height: ${height}px!important;
         min-height: 0!important; overflow: hidden!important; }
     ` });
@@ -116,16 +124,16 @@ export async function captureQualifiedPdfObservation(
   }
   if (printed.byteLength === 0 || printed.byteLength > PDF_PAGE_MAX_BYTES) return fallback("resource_limit");
   if (!printed.subarray(0, 5).equals(Buffer.from("%PDF-"))) return fallback("unsupported_geometry");
-  const { viewport, deviceScaleFactor, playerRect } = before;
+  const { viewport, deviceScaleFactor, playerRect, words } = before;
   if (!playerRect) return fallback("scope_unproven");
   try {
     const verified = await qualification.inspect({ bytes: Buffer.from(printed), raster: Buffer.from(raster),
-      viewport, deviceScaleFactor, playerRect });
+      viewport, deviceScaleFactor, playerRect, words });
     const refusal = pdfInspectionRefusal(verified, viewport);
     if (refusal) return fallback(refusal);
     return { outcome: "pdf", bytes: printed, digest: sha256(printed), byteLength: printed.length,
       rasterDigest: sha256(raster),
-      pageBox: verified.cropBox, playerRect, viewport, deviceScaleFactor, printMilliseconds };
+      pageBox: verified.cropBox, playerRect, viewport, deviceScaleFactor, printMilliseconds, words };
   } catch {
     return fallback("verification_unavailable");
   }

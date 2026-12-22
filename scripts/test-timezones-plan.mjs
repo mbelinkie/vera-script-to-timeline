@@ -23,7 +23,7 @@ const browserFiles = {
     "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",
     "contributions-panel", "next-z22-account", "next-z45-account", "next-z58-account",
   ],
-  [capture]: ["acceptance", "passage.browser", "youtube-watch.browser", "youtube-watch.live"],
+  [capture]: ["acceptance", "passage.browser", "youtube-watch.browser", "youtube-watch.live", "youtube-watch-pdf.browser"],
 };
 const filePath = (name) => "test/" + name + ".test.ts";
 const exactPattern = (names) => "^(?:" + names.map(escapeRegex).join("|") + ")$";

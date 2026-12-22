@@ -474,9 +474,9 @@ describe("atomic capture commit", () => {
     await queue(service, captureId, 1);
     const png = raster(255, 1920, 4320);
     const pdf = Buffer.from("%PDF-1.7\nsynthetic storage fixture");
-    const candidate: PdfObservation = { outcome: "pdf", bytes: pdf, digest: sha256(pdf), byteLength: pdf.length,
+    const candidate: Extract<PdfObservation, { outcome: "pdf" }> = { outcome: "pdf", bytes: pdf, digest: sha256(pdf), byteLength: pdf.length,
       rasterDigest: sha256(png), pageBox: box, playerRect: { x: 10, y: 50, width: 600, height: 338 },
-      viewport: { width: 640, height: 1440 }, deviceScaleFactor: 3, printMilliseconds: 42 };
+      viewport: { width: 640, height: 1440 }, deviceScaleFactor: 3, printMilliseconds: 42, words: [] };
     const staged = await stageForCommit(service, png, [], true);
     const { revision } = await service.commitAttempt(staged.request, candidate);
     expect(revision.artifact).toMatchObject({ width: 1920, height: 4320, digest: sha256(png) });
@@ -502,6 +502,24 @@ describe("atomic capture commit", () => {
     const fallback = await service.commitAttempt(next.request, { ...candidate, rasterDigest: sha256("wrong") });
     expect(fallback.revision.artifact.digest).toBe(sha256(png));
     expect(await db.query("SELECT manifest->>'outcome' AS outcome FROM capture_revision_pdf_representations WHERE revision_id=$1", [fallback.revision.revisionId])).toMatchObject({ rows: [{ outcome: "raster_only" }] });
+  }, 60_000);
+
+  it("keeps a capture made before the PDF expansion readable, with no PDF added", async () => {
+    const { db, service } = await harness();
+    const captureId = await createCapture(service);
+    await queue(service, captureId, 1);
+    const png = raster();
+    const { response } = await runAndCommit(service, png);
+    const { revisionId } = response.revision;
+    const target: DraftOccurrenceReference = { projectId: PROJECT_ID, kind: "draft_occurrence",
+      resourceId: randomUUID(), resourceVersionDigest: sha256("saved"), occurrenceId: randomUUID() };
+    await service.addExplicitPin({ schemaVersion: "public-page-capture-api/v1", messageType: "add_explicit_pin",
+      projectId: PROJECT_ID, revisionId, clientRequestId: randomUUID(), idempotencyKey: randomUUID(), source: target }, PRINCIPAL);
+    // As for any migration, execution is off while it runs.
+    await db.query("UPDATE public_page_capture_settings SET enabled = false WHERE setting_name = 'public_page_capture_execution'");
+    await applyPdfRepresentationMigration(db);
+    expect((await service.readRasterArtifact(PROJECT_ID, revisionId, target, PRINCIPAL)).bytes).toEqual(png);
+    expect(await service.readPageRepresentationManifest(PROJECT_ID, revisionId, target, PRINCIPAL)).toBeNull();
   }, 60_000);
 
   it("publishes one complete 4K revision and recovers a lost response", async () => {
