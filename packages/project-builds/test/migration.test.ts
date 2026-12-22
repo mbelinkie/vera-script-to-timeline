@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyProjectBuildsMigration,
   BUILD_BAR_RESULTS_MIGRATION, BUILD_BAR_RESULTS_MIGRATION_DIGEST,
+  CATALOG_CREDENTIAL_MIGRATION, CATALOG_CREDENTIAL_MIGRATION_DIGEST,
   BUILD_REFUSALS_MIGRATION,
   BUILD_REFUSALS_MIGRATION_DIGEST,
   LATEST_MUSIC_WARNINGS_MIGRATION,
@@ -105,7 +106,12 @@ describe("forward-only checksum-pinned build schema", () => {
         "WHERE migration_name=$1", [BUILD_BAR_RESULTS_MIGRATION],
     );
     expect(barsReceipt.rows[0]?.checksum).toBe(BUILD_BAR_RESULTS_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(6);
+    const credentialReceipt = await db.query<{ checksum: string }>(
+      "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations WHERE migration_name=$1",
+      [CATALOG_CREDENTIAL_MIGRATION],
+    );
+    expect(credentialReceipt.rows[0]?.checksum).toBe(CATALOG_CREDENTIAL_MIGRATION_DIGEST);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(8);
   });
 
   it("rejects tampered checksum/version and leaves the original tables/data untouched", async () => {

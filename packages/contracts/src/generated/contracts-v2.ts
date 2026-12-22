@@ -2222,10 +2222,7 @@ export interface SourceAudioStreamMappingV1 {
     numerator?: number;
     [k: string]: unknown;
   };
-  loggedTimeAtPackageOrigin: RationalTime & {
-    numerator?: number;
-    [k: string]: unknown;
-  };
+  loggedTimeAtPackageOrigin: RationalTime;
   audioHash: string;
   probeHash: string;
 }

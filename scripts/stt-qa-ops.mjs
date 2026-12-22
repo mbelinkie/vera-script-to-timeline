@@ -26,6 +26,7 @@ const userName = /^[a-z_][a-z0-9_]{0,62}$/u;
 // backup-guards.test.ts compares this list with the service's EXPECTED_MIGRATIONS.
 const migrationFiles = [
   ["vera_project_identity_membership_001", 1, "packages/project-authorization/migrations/001_identity_membership.sql"],
+  ["vera_project_identity_membership_002", 2, "packages/project-authorization/migrations/002_researcher_role.sql"],
   ["stt_project_documents_001", 1, "packages/project-documents/migrations/001_stt_projects_documents.sql"],
   ["stt_project_comments_002", 2, "packages/project-documents/migrations/002_stt_project_comments.sql"],
   ["stt_project_history_003", 3, "packages/project-documents/migrations/003_stt_project_history.sql"],
@@ -36,6 +37,7 @@ const migrationFiles = [
   ["stt_project_builds_002_preflight_refusals", 1, "packages/project-builds/migrations/002_preflight_refusals.sql"],
   ["stt_project_builds_003_latest_music_warnings", 1, "packages/project-builds/migrations/003_latest_music_warnings.sql"],
   ["stt_project_builds_004_build_bar_results", 1, "packages/project-builds/migrations/004_build_bar_results.sql"],
+  ["stt_project_builds_005_catalog_credential_stamps", 1, "packages/project-builds/migrations/005_catalog_credential_stamps.sql"],
   ["stt_project_collaboration_001", 1, "packages/project-collaboration/migrations/001_stt_live_collaboration.sql"],
   ["stt_project_collaboration_002", 1, "packages/project-collaboration/migrations/002_document_basis.sql"],
 ].map(([name, version, file]) => ({ name, version, sql: readFileSync(join(root, file)) }));

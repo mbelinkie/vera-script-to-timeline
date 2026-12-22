@@ -26,7 +26,7 @@ vi.mock("@vera/project-collaboration", async (importOriginal) => ({
   applyProjectCollaborationMigration: migrations.collaboration,
 }));
 
-import { MIGRATION_DIGEST, MIGRATION_NAME, type SqlClient, type SqlPool } from "@vera/project-authorization";
+import { MIGRATION_DIGEST, MIGRATION_NAME, RESEARCHER_ROLE_MIGRATION, RESEARCHER_ROLE_MIGRATION_DIGEST, type SqlClient, type SqlPool } from "@vera/project-authorization";
 import { DOCUMENT_BASIS_MIGRATION, DOCUMENT_BASIS_DIGEST, PROJECT_COLLABORATION_MIGRATION, PROJECT_COLLABORATION_MIGRATION_DIGEST } from "@vera/project-collaboration";
 import { PROJECT_DOCUMENTS_MIGRATION, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
   PROJECT_COMMENTS_MIGRATION, PROJECT_COMMENTS_MIGRATION_DIGEST } from "@vera/project-documents";
@@ -37,6 +37,7 @@ import { PROJECT_PRESENTER_RECORDINGS_MIGRATION, PROJECT_PRESENTER_RECORDINGS_MI
 import { PROJECT_BUILDS_MIGRATION, PROJECT_BUILDS_MIGRATION_DIGEST,
   BUILD_REFUSALS_MIGRATION, BUILD_REFUSALS_MIGRATION_DIGEST,
   BUILD_BAR_RESULTS_MIGRATION, BUILD_BAR_RESULTS_MIGRATION_DIGEST,
+  CATALOG_CREDENTIAL_MIGRATION, CATALOG_CREDENTIAL_MIGRATION_DIGEST,
   LATEST_MUSIC_WARNINGS_MIGRATION, LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST } from "@vera/project-builds";
 
 import { applyQaMigrations, assertQaDatabaseTarget, QaDatabaseRefusal } from "../src/migrate.js";
@@ -52,6 +53,7 @@ const user = {
 };
 const receipts = [
   { name: MIGRATION_NAME, version: 1, checksum: MIGRATION_DIGEST },
+  { name: RESEARCHER_ROLE_MIGRATION, version: 2, checksum: RESEARCHER_ROLE_MIGRATION_DIGEST },
   { name: PROJECT_DOCUMENTS_MIGRATION, version: 1, checksum: PROJECT_DOCUMENTS_MIGRATION_DIGEST },
   { name: PROJECT_COMMENTS_MIGRATION, version: 2, checksum: PROJECT_COMMENTS_MIGRATION_DIGEST },
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
@@ -62,6 +64,7 @@ const receipts = [
   { name: BUILD_REFUSALS_MIGRATION, version: 1, checksum: BUILD_REFUSALS_MIGRATION_DIGEST },
   { name: LATEST_MUSIC_WARNINGS_MIGRATION, version: 1, checksum: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
   { name: BUILD_BAR_RESULTS_MIGRATION, version: 1, checksum: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
+  { name: CATALOG_CREDENTIAL_MIGRATION, version: 1, checksum: CATALOG_CREDENTIAL_MIGRATION_DIGEST },
   { name: PROJECT_COLLABORATION_MIGRATION, version: 1, checksum: PROJECT_COLLABORATION_MIGRATION_DIGEST },
   { name: DOCUMENT_BASIS_MIGRATION, version: 1, checksum: DOCUMENT_BASIS_DIGEST },
 ];
@@ -197,6 +200,9 @@ describe("QA target preflight and ordered migrations", () => {
       receipts.map((row) => row.name === PROJECT_IDEAS_MIGRATION ?
         { ...row, checksum: "0".repeat(64) } : row),
       receipts.map((row) => row.name === PROJECT_SUBTITLE_COPIES_MIGRATION ?
+        { ...row, checksum: "0".repeat(64) } : row),
+      receipts.filter((row) => row.name !== RESEARCHER_ROLE_MIGRATION),
+      receipts.map((row) => row.name === RESEARCHER_ROLE_MIGRATION ?
         { ...row, checksum: "0".repeat(64) } : row),
       receipts.filter((row) => row.name !== PROJECT_IDEAS_MIGRATION),
       receipts.filter((row) => row.name !== PROJECT_SUBTITLE_COPIES_MIGRATION),

@@ -19,7 +19,7 @@ import { ProjectAuthorizationService } from "@vera/project-authorization";
 import type { SqlClient } from "@vera/project-authorization";
 
 import { loadQaIdentity } from "./qa-identity.js";
-import { assertQaDatabaseTarget } from "./migrate.js";
+import { assertQaDatabaseTarget, EXPECTED_MIGRATIONS } from "./migrate.js";
 import { createQaPgPool } from "./pg-pool.js";
 import { parseQaConfig, type QaConfig } from "./qa-config.js";
 import {
@@ -291,7 +291,7 @@ function verifySnapshot(value: Snapshot): void {
   requireTrue(rows("project").length === 1 && rows("head").length === 1 &&
     rows("revisions").length === 3 && rows("settings").length === 1 &&
     rows("settingsHistory").length === 2 && rows("audit").length === 4 &&
-    rows("sessions").length === 1 && rows("migrations").length === 4);
+    rows("sessions").length === 1 && rows("migrations").length === EXPECTED_MIGRATIONS.length);
   requireTrue(Number(rows("head")[0]?.revision) === 2 &&
     Number(rows("settings")[0]?.settings_revision) === 2 &&
     Number(rows("project")[0]?.project_version) === 2);
@@ -558,8 +558,8 @@ async function run(): Promise<void> {
       .status === "waiting_reconcile");
     requireEqual(await snapshot(source, projectId), before);
     cases.push("source-restart");
-    // Startup re-applies all four checksum-verified migrations to populated data.
-    requireTrue((before.migrations as unknown[]).length === 4);
+    // Startup re-applies all checksum-verified migrations to populated data.
+    requireTrue((before.migrations as unknown[]).length === EXPECTED_MIGRATIONS.length);
     cases.push("populated-migration");
     stage = "backup";
     await stop(running); running = undefined;

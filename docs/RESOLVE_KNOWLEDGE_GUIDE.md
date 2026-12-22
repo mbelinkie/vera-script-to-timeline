@@ -404,7 +404,8 @@ The sparse ten-second Quiet fixture initially refused non-vacuity; the accepted
 fixture adds a separate Full reference, not looser thresholds.
 
 **Reuse/delta:** projection preserves selected PCM unchanged and adds only the
-terminal frame remainder, less than half a frame, for a complete prepared
+terminal frame remainder, less than one timeline frame (#1964; Studio has only
+rendered the two remainders above, both under half a frame), for a complete prepared
 interval with exact native start and authored rounded duration. Other fractional
 source ranges retain refusal. Recheck a changed source/interval/projection with
 the same-MOV edge/gain/zero-tail delta. This is source sound, not a spanning bed,
@@ -1224,6 +1225,8 @@ key labels are not frame coordinates; normalized focus, safe arbitrary geometry,
 reverse direction, contain/background composition, nonlinear easing, native
 in-place trimming and Free import remain unqualified.
 
+**2026-12-18 #1509:** An explicitly imported Fusion graph in Studio 21.2.1 build 7 produced the eased and linear moves, cut, animated inset and overlapping feathered text highlights over two tall page densities. On the denser timeline, reopening shifted MediaIn one frame earlier while timeline trim readback stayed stable. A nearest-frame source binding compensated for that observed normalization. The corrected run reproduced all 50 sampled PNGs exactly after reopen. Keep the fit, source In and frame-rate envelope bounded to the [investigation](investigations/issue-1509-moving-page.md). A 1920×4320 nested control accepted linear Dynamic Zoom and refused explicit start/end property writes.
+
 **Reuse/delta:** #336 should reuse this motion/None/duration/persistence evidence
 and qualify only focus/output mapping and demonstrated composition/ease gaps
 through the normal compiler/package path. Resolve defaults must become explicit
@@ -1458,6 +1461,21 @@ RK-32's subsequently merged 24 fps source-clock verifier covers this getter
 shape. #327 regenerated its fixture against that revision and passed the
 normal build, save/close/reopen and full verification on November 13. The
 eight-second timeline took 69.51 seconds and published its two-row map.
+
+**The same clip reads differently in 21.2.0 and 21.2.1.** In
+[#1553](investigations/issue-1403/inbound-readback.md), full 48-frame WAV
+clips reported source `0,47` in Studio **21.2.0 build 6** and `0,48` in
+**21.2.1 build 7**, on the same saved timeline. Once trimmed, 21.2.0 also
+reported the exclusive end (`0,36`). Compare the frames used, not the raw
+end, when a project may be reopened in another version.
+
+**Audio that ends inside its last frame reads two frames short in 21.2.0.**
+Measured on 144 generated 48 kHz WAV clips at 23.976, 24, 25 and 30 fps. A
+47.25-frame file placed as 48 frames reported `0,46` in 21.2.0 and `0,48` in
+21.2.1, on the same saved timeline. At 24 fps an exact 452-frame file also
+read two short. Trimming the head keeps the short end; trimming the tail by
+even one frame makes it exact. 21.2.1 was exact on every clip. The source
+times agreed between versions.
 
 ### RK-47 — Take replacement kept the dissolve that delete and reappend removed
 

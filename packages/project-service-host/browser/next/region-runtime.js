@@ -298,7 +298,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     async remount(savedProject) {
       if (closed || !mounted || pendingRemount) throw new Error("Regions cannot remount");
       const previous = ctx.savedProject;
-      const stable = ["project", "headerContext", "requestHeaders", "actorId", "appearanceSettings", "countdownSettings", "pictures"];
+      const stable = ["project", "headerContext", "requestHeaders", "actorId", "appearanceSettings", "countdownSettings", "backgroundSettings", "pictures"];
       if (stable.some(key => !Object.is(previous[key], savedProject[key]))) {
         throw new Error("Script remount cannot change the project receipt");
       }

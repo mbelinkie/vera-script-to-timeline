@@ -2979,8 +2979,13 @@ describe("protected Research quote placement", () => {
       picture.original.sha256);
     expect(await readFile(path)).toEqual(thumbnailBytes);
     expect(await readRetainedResearchQuotePicture(picture, home)).toEqual(thumbnailBytes);
+    const replacement = { ...picture, revisionId: randomUUID() };
+    await retainResearchQuotePicture(replacement, thumbnailBytes, home);
+    expect(await readRetainedResearchQuotePicture(replacement, home)).toEqual(thumbnailBytes);
+    expect(await readRetainedResearchQuotePicture(picture, home)).toEqual(thumbnailBytes);
     await writeFile(path, Buffer.alloc(thumbnailBytes.length));
     expect(await readRetainedResearchQuotePicture(picture, home)).toBeNull();
+    expect(await readRetainedResearchQuotePicture(replacement, home)).toEqual(thumbnailBytes);
   });
 });
 
@@ -4243,9 +4248,19 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     const config = await setup();
     const h = infra();
     const member = h.query.getMockImplementation()!;
+    const settingsId = researchId(990004);
+    const settingsJson = JSON.stringify({ schemaVersion: "authoring-project-settings/v2", id: settingsId,
+      projectId: TIMELINE_PROJECT, version: 1, settingsHash: hash,
+      videoFormat: { frameRate: "30", resolution: "3840x2160", audioSampleRateHz: 48000 },
+    });
     let active = false;
     h.query.mockImplementation((sql: string) => sql.includes("SELECT m.role") ? Promise.resolve({
       rows: active ? [{ id: randomUUID(), role: "editor", active: true, version: 1, disabled_at: null }] : [],
+    }) : sql.includes("FROM stt_projects WHERE id") ? Promise.resolve({ rows: [{ id: TIMELINE_PROJECT }] as never[]
+    }) : sql.includes("FROM stt_project_settings") ? Promise.resolve({ rows: [{
+      settings_id: settingsId, settings_revision: "1", settings_json: settingsJson,
+      content_digest: "sha256:" + createHash("sha256").update(settingsJson).digest("hex"),
+    }] as never[]
     }) : sql.includes("FROM stt_document_heads") ? Promise.resolve({ rows: [{
       document_id: f.head.document.id, revision: String(f.head.revision),
       document_json: JSON.stringify(f.head.document), content_digest: f.head.digest,
@@ -4294,10 +4309,12 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     f.head.revision++;
     const after = await read();
     expect(after.status).toBe(200);
-    expect(await after.json()).toMatchObject({ saved: { ...pins, enabled: true }, canEnable: false, canDisable: true,
+    const projection = await after.json() as { outputRaster?: unknown };
+    expect(projection).toMatchObject({ saved: { ...pins, enabled: true }, canEnable: false, canDisable: true,
       captureStatus: injected ? "ready" : "unavailable",
       capture: injected ? { pin: raster.pin, width: 1280, height: 2880, base64: raster.png.toString("base64") } : null,
     });
+    expect(projection.outputRaster).toEqual(injected ? { width: 3840, height: 2160 } : undefined);
     if (injected) {
       expect(selectedPins).toHaveBeenCalledTimes(1);
       expect(readCapture).toHaveBeenCalledExactlyOnceWith(f.head.document, row.id, row.payload.payloadId, raster.pin, expect.any(AbortSignal));
