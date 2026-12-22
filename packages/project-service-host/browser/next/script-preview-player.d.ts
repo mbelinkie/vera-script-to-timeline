@@ -4,8 +4,8 @@ import type { PreviewPictureV2, PreviewPlanV2, PreviewSoundV2 } from "@vera/cont
 export interface PreviewMediaFile {
   url: string;
   /**
-   * Seconds into this file where the picture or sound begins. Leave it out for a file on the source's own clock; the
-   * player then uses the plan's in point. Give 0 for a copy already trimmed to the in point.
+   * Seconds into this file where the picture or sound begins. Leave it out only for the whole source on its own
+   * clock; the player then uses the plan's in point, and keeps the file when an edit makes the clip longer. Give 0 for a copy already trimmed to the in point.
    */
   startSeconds?: number;
   /** Called once the player no longer needs the file, for example to revoke a blob address. */

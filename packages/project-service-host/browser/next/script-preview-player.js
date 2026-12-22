@@ -73,7 +73,7 @@ export function previewSounds(plan, quietGainDb = -18) {
     const picture = sound.kind === "clip" ? pictures.get(sound.pictureId) ?? null : null;
     const end = Math.min(sound.endFrame, picture?.runsOutAtFrame ?? Infinity) / rate;
     return { start: sound.startFrame / rate, end, sound, picture,
-      key: JSON.stringify(picture ? [picture.source, picture.mediaReferenceId, picture.clip?.sourceInFrame ?? 0] : [sound.voice, sound.audioId, sound.sourceStartFrame ?? 0]),
+      key: JSON.stringify(picture ? [picture.source, picture.mediaReferenceId, clipInPoint(picture, rate)] : [sound.voice, sound.audioId, sound.sourceStartFrame ?? 0]),
       inPoint: picture ? clipInPoint(picture, rate) : (sound.sourceStartFrame ?? 0) / rate,
       gain: sound.kind === "clip" && sound.level === "quiet" ? 10 ** (quietGainDb / 20) : 1 };
   }).filter(item => item.end > item.start);
@@ -222,6 +222,15 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     entry.file = file;
     return file;
   }
+  /** Whether the file already asked for also covers a changed entry. A whole source always does; a trimmed copy may not. */
+  function covers({ file, asked }, { inPoint, offset = 0, start, end }) {
+    const whole = file && file.startSeconds === undefined;
+    return whole || inPoint >= asked.from - 0.001 && inPoint + offset + end - start <= asked.to + 0.001;
+  }
+  function askFor(entry) {
+    const { inPoint, offset = 0, start, end } = entry.item;
+    entry.asked = { from: inPoint, to: inPoint + offset + end - start };
+  }
   function fail(entry, error) {
     if (entry.controller.signal.aborted) return;
     entry.controller.abort();
@@ -244,6 +253,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     surface.state = "loading";
     surface.running = false;
     surface.shift = undefined;
+    askFor(surface);
     element.style.objectFit = segment.picture.framingPolicy === "cover" ? "cover" : "contain";
     const signal = surface.controller.signal;
     void (async () => {
@@ -395,6 +405,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
   }
   function loadVoice(voice) {
     voice.state = "loading";
+    askFor(voice);
     const { item } = voice, { signal } = voice.controller;
     void (async () => {
       const file = await locate(voice, options => media.sound({ sound: item.sound, picture: item.picture, durationSeconds: item.end - item.start, ...options }));
@@ -453,6 +464,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
       const buffer = audio().createBuffer(wav.channels, samples[0].length, wav.sampleRate);
       samples.forEach((channel, index) => buffer.copyToChannel(channel, index));
       piece.buffer = buffer;
+      voice.attempts = 0;
       tick();
     })().catch(error => { voice.pieces.delete(number); fail(voice, error); });
   }
@@ -519,7 +531,10 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     preparePictures(now);
     prepareSounds(now);
     movePictures(now);
+    const before = shown;
     showPicture(now);
+    // The picture it replaced is no longer needed on screen, and while paused there may be no later pass to let it go.
+    if (shown !== before) preparePictures(now);
     report(now);
     schedule();
   }
@@ -537,7 +552,9 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
   }
   function state(now = position()) {
     const row = heldRowId ?? rowAt(now)?.rowId ?? null;
-    const quiet = [...voices.values()].find(voice => voice.state === "failed" && voice.item.start <= now + EPSILON && now < voice.item.end);
+    const quiet = [...voices.values()].find(voice => voice.state === "failed" && voice.item.start <= now + EPSILON && now < voice.item.end &&
+      // What was already handed to the speakers still plays; only a gap at the playhead is a problem.
+      ![...voice.nodes.values()].some(entry => entry.zeroAt <= contextTimeAt(now) && contextTimeAt(now) < entry.endsAt));
     return { status, seconds: now, frame: plan ? Math.min(plan.durationFrames, Math.floor(now * fps(plan) + 1e-4)) : 0, durationFrames: plan?.durationFrames ?? 0, rowId: row,
       card: shown === card ? card.textContent : null, soundProblem: quiet ? `Could not load the sound: ${quiet.item.sound.name}` : null };
   }
@@ -563,11 +580,14 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     heldRowId = null;
     replace();
   }
-  /** After a jump, send clips that are already loaded to their new places. */
+  /** After a jump, a pause or a new plan, send loaded clips to where they are now needed. One already playing in step is left alone. */
   function replace() {
+    // While paused the exact frame matters. When starting, a clip a frame out is quicker to correct than to move.
+    const near = status === "paused" || status === "blocked" ? 0.25 / fps(plan) : 0.05;
     for (const surface of surfaces.values()) {
-      if (surface.kind !== "video" || surface.shift === undefined || surface.controller.signal.aborted || surface.item.end <= base) continue;
-      const parked = !surface.running && !surface.ended && surface.state === "ready" && Math.abs(surface.element.currentTime - parkingPlace(surface)) < 0.05;
+      if (surface.kind !== "video" || surface.shift === undefined || surface.controller.signal.aborted || surface.item.end <= base + EPSILON || !segments.includes(surface.item)) continue;
+      if (surface.running && status === "playing") continue;
+      const parked = !surface.running && !surface.ended && surface.state === "ready" && Math.abs(surface.element.currentTime - 0.001 - parkingPlace(surface)) < near;
       if (!parked) park(surface);
     }
   }
@@ -592,7 +612,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     if (start === null) return "nothing_to_play";
     let row = null;
     if (rowOnly) {
-      const wanted = typeof from === "object" ? from.rowId : heldRowId ?? rowAt(start)?.rowId;
+      const wanted = typeof from === "object" ? from.rowId : (from === undefined ? heldRowId : null) ?? rowAt(start)?.rowId;
       row = plan.rows.find(item => item.rowId === wanted) ?? null;
       if (!row || row.endFrame === row.startFrame) return "nothing_to_play";
       if (start >= rowEnd(row) - EPSILON) start = row.startFrame / fps(plan);
@@ -649,13 +669,13 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     for (const surface of oldSurfaces) {
       const was = surface.item;
       const same = segments.find(item => !surfaces.has(item) && item.key === was.key && (item.kind === "image" ? (item.start <= base) === (was.start <= now)
-        : Math.abs(item.inPoint + item.offset + base - item.start - (was.inPoint + was.offset + now - was.start)) < 0.02) && item.end > base);
+        : Math.abs(item.inPoint + item.offset + base - item.start - (was.inPoint + was.offset + now - was.start)) < 0.02) && item.end > base && covers(surface, item));
       surfaces.set(same ?? was, surface);
       if (same) surface.item = same;
     }
     voices.clear();
     for (const voice of oldVoices) {
-      const same = sounds.find(item => !voices.has(item) && item.key === voice.item.key && item.end > base);
+      const same = sounds.find(item => !voices.has(item) && item.key === voice.item.key && item.end > base && covers(voice, item));
       voices.set(same ?? voice.item, voice);
       if (!same) continue;
       const aligned = same.gain === voice.item.gain && [...voice.nodes].every(([number, entry]) => {
@@ -665,6 +685,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
       voice.item = same;
       if (!aligned) silence(voice);
     }
+    replace();
     waitingSince = null;
     tick();
   }
@@ -677,12 +698,13 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
   }
   // The page may be kept for the Back button; it must not keep sounding or hold media there.
   win.addEventListener("pagehide", release);
+  win.addEventListener("pageshow", tick);
 
   return {
     load,
     play,
     playRow: rowId => play({ from: { rowId }, rowOnly: true }),
-    pause() { if (destroyed || status === "paused") return; stop("paused"); tick(); },
+    pause() { if (destroyed || status === "paused") return; stop("paused"); if (plan) replace(); tick(); },
     /** Keeps playing if it was playing. */
     seek(to) {
       if (destroyed || !plan) return Promise.resolve("nothing_to_play");
@@ -703,6 +725,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
       schedule();
       win.clearTimeout(idleTimer);
       win.removeEventListener("pagehide", release);
+      win.removeEventListener("pageshow", tick);
       stage.remove();
       if (context && context.state !== "closed") void context.close();
     },

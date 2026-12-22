@@ -102,7 +102,8 @@ try {
   const heapAfter = await heap();
 
   const size = play.differences.map(Math.abs);
-  const steady = memory.filter(item => item.at > 60), part = Math.max(1, Math.floor(steady.length / 4));
+  // A browser fills its own caches for the first few minutes. Flat means no growth after that; the first minute is reported too.
+  const steady = memory.filter(item => item.at > Math.min(300, duration / 4)), part = Math.max(1, Math.floor(steady.length / 4));
   const middle = (items: { mb: number }[]) => rank(items.map(item => item.mb).sort((a, b) => a - b), 0.5);
   const cpus = os.cpus();
   const report = {
@@ -115,7 +116,7 @@ try {
     longestFreezeMs: Math.round(play.freezeMs), longestFreezeAt: play.freezeAt, freezesOver100Ms: play.freezes.slice(0, 50), longestAnimationGapMs: Math.round(play.animationGapMs),
     cutsMs: { ...spreadOf(play.cuts.map(Math.abs)), measured: play.cuts.length }, longestWrongPictureMs: Math.round(play.wrongMs), wrongPictureAt: play.wrongAt, unexpectedCardFrames: play.cards, cardAt: play.cardAt ?? null,
     sound: { wordsHeard: play.words, wordsPlanned: expected.words.length, largestWordErrorMs: Math.round(play.wordErrorMs * 100) / 100, peak: Math.round(play.peak * 100) / 100 },
-    memoryMb: { firstQuarter: middle(steady.slice(0, part)), lastQuarter: middle(steady.slice(-part)), max: Math.max(...memory.map(item => item.mb)), pageHeap: { beforePlay: heapBefore, afterOneMinute: heapEarly, atEnd: heapAfter }, samples: memory },
+    memoryMb: { atOneMinute: memory.find(item => item.at >= 60)?.mb ?? null, firstQuarter: middle(steady.slice(0, part)), lastQuarter: middle(steady.slice(-part)), max: Math.max(...memory.map(item => item.mb)), pageHeap: { beforePlay: heapBefore, afterOneMinute: heapEarly, atEnd: heapAfter }, samples: memory },
     processorCores: Math.round((after.cpuSeconds - before.cpuSeconds) / wall * 100) / 100, playedTo: Math.round(play.scriptSeconds),
   };
   await mkdir(options.out, { recursive: true });
@@ -130,7 +131,7 @@ try {
     `| Jump (slowest of ${jumps.length}) | ${report.jumpMs.max} ms | under 2000 ms | ${verdict(report.jumpMs.max! < 2000)} |`,
     `| Picture to sound, worst frame | ${report.pictureToSoundMs.max} ms (95% within ${report.pictureToSoundMs.p95} ms, ${size.length} frames) | within 100 ms | ${verdict(report.pictureToSoundMs.max! <= 100)} |`,
     `| Longest freeze | ${report.longestFreezeMs} ms | 250 ms or less | ${verdict(report.longestFreezeMs <= 250)} |`,
-    `| Browser memory, first to last quarter | ${report.memoryMb.firstQuarter} to ${report.memoryMb.lastQuarter} MB (max ${report.memoryMb.max}) | flat (within 10%) | ${verdict(flat <= (report.memoryMb.firstQuarter ?? 0) * 0.1)} |`,
+    `| Browser memory after 5 minutes, first to last quarter | ${report.memoryMb.firstQuarter} to ${report.memoryMb.lastQuarter} MB (at 1 minute ${report.memoryMb.atOneMinute}, max ${report.memoryMb.max}) | flat (within 10%) | ${verdict(flat <= (report.memoryMb.firstQuarter ?? 0) * 0.1)} |`,
     `| Longest wrong or missing picture | ${report.longestWrongPictureMs} ms | | |`, `| Words heard | ${play.words} of ${expected.words.length}, timing within ${report.sound.largestWordErrorMs} ms | | |`,
     `| Processor | ${report.processorCores} of one core | | |`, "", `Full results: ${file}`].join("\n"));
 } finally {

@@ -3,12 +3,13 @@ import path from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { buildPreviewPlanV2, type PreviewPlanInputV2, type PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
-import type { PreviewPlayer, PreviewPlayerState } from "../browser/next/script-preview-player.js";
+import type { NarrationBlockV2 } from "@vera/contracts/v2";
+import type { createPreviewPlayer, PreviewPlayer, PreviewPlayerState } from "../browser/next/script-preview-player.js";
 import { expectations, generateMedia, generateScript, servePreview } from "./preview-player-fixture.js";
 
 interface SoundEvent { type: "on" | "off" | "word"; time: number }
 interface Page_ { preview: { player: PreviewPlayer; log: { sound: SoundEvent[]; states: PreviewPlayerState[] }; context: AudioContext; visibleName: () => string; heardAt: (at: number) => number;
-  peak: () => number; barcode: () => { frame: number; clip: number } } }
+  peak: () => number; barcode: () => { frame: number; clip: number }; createPreviewPlayer: typeof createPreviewPlayer } }
 
 const script = generateScript(75), { plan } = script, expected = expectations(script);
 const rate = plan.frameRate.numerator / plan.frameRate.denominator;
@@ -59,7 +60,7 @@ const withoutRow = (index: number) => rebuilt({ document: { ...script.document, 
 it("shows the exact frame when paused, on both sides of a cut", async () => {
   await open();
   const cut = expected.shots.find(shot => shot.file === clipFile(1))!, at = Math.round(cut.start * rate);
-  for (const [frame, file, source] of [[30, clipFile(0), 30], [at, clipFile(1), 60], [at + 37, clipFile(1), 97], [at - 1, expected.shots[1]!.file, null], [7, clipFile(0), 7]] as const) {
+  for (const [frame, file, source] of [[30, clipFile(0), 30], [at, clipFile(1), 60], [at + 37, clipFile(1), 97], [at - 1, expected.shots[1]!.file, null], [6, clipFile(0), 6], [8, clipFile(0), 8], [7, clipFile(0), 7]] as const) {
     await page.evaluate(to => (window as unknown as Page_).preview.player.seek(to), frame);
     await expect.poll(visibleName).toBe(file);
     if (source !== null) await expect.poll(() => page.evaluate(() => (window as unknown as Page_).preview.barcode().frame)).toBe(source);
@@ -97,6 +98,27 @@ it("plays through cuts with the frame on screen matching the words being heard",
   expect(errors).toEqual([]);
 }, 60_000);
 
+it("pauses on the frame it reports, and keeps to it when a cutaway is removed", async () => {
+  await open();
+  const main = expected.shots.find(shot => shot.file === clipFile(2))!, cutaway = expected.shots[expected.shots.indexOf(main) + 1]!;
+  await play({ from: Math.round(main.start * rate) + 20 });
+  await page.waitForTimeout(500);
+  await page.evaluate(() => { (window as unknown as Page_).preview.player.pause(); });
+  const frame = () => page.evaluate(() => (window as unknown as Page_).preview.barcode().frame);
+  const sourceOf = (at: number) => Math.round(main.source * rate) + at - Math.round(main.start * rate);
+  await expect.poll(frame).toBe(sourceOf((await state()).frame));
+  // Paused in the cutaway, with the main clip already waiting for its return.
+  const at = Math.round((cutaway.start + 1) * rate);
+  await page.evaluate(to => (window as unknown as Page_).preview.player.seek(to), at);
+  await expect.poll(visibleName).toBe(cutaway.file);
+  await page.waitForTimeout(500);
+  const target = script.document.activeDraft.blocks[2] as NarrationBlockV2, sequence = target.primaryVisualSequence!;
+  await load(rebuilt({ document: { ...script.document, activeDraft: { ...script.document.activeDraft,
+    blocks: blocks.map(block => block === target ? { ...target, primaryVisualSequence: { ...sequence, slots: sequence.slots.slice(0, 1) } } : block) } } }));
+  await expect.poll(visibleName).toBe(clipFile(2));
+  await expect.poll(frame).toBe(sourceOf(at));
+}, 60_000);
+
 it("stops at the end of the row, stays on its last picture, and plays it again from the start", async () => {
   await open();
   const end = row(0).endFrame;
@@ -113,6 +135,11 @@ it("stops at the end of the row, stays on its last picture, and plays it again f
   await page.waitForTimeout(700);
   expect(await state()).toMatchObject({ status: "playing", rowId: row(0).rowId });
   expect((await state()).seconds).toBeLessThan(1.5);
+  // A frame in another row chooses that row, not the one just finished.
+  await play({ from: end - 12, rowOnly: true });
+  await expect.poll(async () => (await state()).status).toBe("paused");
+  await play({ from: row(3).startFrame + 24, rowOnly: true });
+  expect(await state()).toMatchObject({ status: "playing", rowId: row(3).rowId });
 }, 60_000);
 
 it("never plays two sounds at once, however the controls are pressed", async () => {
@@ -221,6 +248,25 @@ it("takes a new plan mid-play without a break, at the same place in the same row
   expect(await state()).toMatchObject({ status: "paused", rowId: null, frame: 0 });
   expect(await play()).toBe("nothing_to_play");
   expect(errors).toEqual([]);
+}, 60_000);
+
+it("asks again when an edit needs more of a trimmed copy", async () => {
+  await open();
+  const short = (frames: number): PreviewPlanV2 => ({ ...plan, durationFrames: frames, rows: [{ ...row(0), endFrame: frames }], graphics: [], shots: [{ ...plan.shots[0]!, endFrame: frames }],
+    pictures: plan.pictures.filter(item => item.id === plan.shots[0]!.pictureId).map(item => ({ ...item, endFrame: frames })), sounds: [] });
+  const asked = await page.evaluate(async ([first, longer]) => {
+    const { preview } = window as unknown as Page_, lengths: number[] = [], released: string[] = [];
+    preview.player.destroy();
+    const player = preview.createPreviewPlayer({ host: document.querySelector<HTMLElement>("#stage")!, media: { sound: () => null,
+      picture: request => { lengths.push(Math.round(request.durationSeconds * 10) / 10); const name = String(lengths.length);
+        return { url: `/media/${request.picture.mediaReferenceId}.mp4`, startSeconds: 0, release: () => { released.push(name); } }; } } });
+    const settle = () => new Promise(resolve => { setTimeout(resolve, 600); });
+    for (const next of [first!, longer!, first!]) { player.load(next); await settle(); }
+    const before = [...released];
+    player.destroy();
+    return { lengths, before, released };
+  }, [short(48), short(96)]);
+  expect(asked).toEqual({ lengths: [2, 4], before: ["1"], released: ["1", "2"] });
 }, 60_000);
 
 it("loads only a few seconds ahead, and reads long sounds in pieces", async () => {
