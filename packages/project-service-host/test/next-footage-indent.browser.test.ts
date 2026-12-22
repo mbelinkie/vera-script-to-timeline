@@ -103,7 +103,8 @@ beforeAll(async () => {
 afterAll(async () => { await browser?.close(); server?.close(); });
 
 describe("#1926 Footage card indent", () => {
-  it.concurrent.each([["producer", 1280, 800, 30], ["viewer", 1280, 800, 30], ["producer", 1024, 768, 22], ["viewer", 1024, 768, 22]] as const)(
+  it.concurrent.each([["producer", 1280, 800, 30], ["researcher", 1280, 800, 30], ["viewer", 1280, 800, 30],
+    ["producer", 1024, 768, 22], ["researcher", 1024, 768, 22], ["viewer", 1024, 768, 22]] as const)(
     "indents only the cutaway for a %s at %i x %i", async (role, width, height, indent) => {
       const shots = process.env.VERA_FOOTAGE_INDENT_SHOTS;
       const tab = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: shots ? 2 : 1 });
