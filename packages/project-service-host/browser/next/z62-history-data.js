@@ -186,6 +186,8 @@ export async function readHistory(saved, request, headers, signal, current = () 
   if (!currentProjectId(saved) || !active()) return unavailable("No current saved project");
   const get = historyTransport(saved, request, headers, signal, current);
   if (!get) return unavailable("History session unavailable");
+  const prefetchController = new AbortController();
+  let firstCheckpoint;
   try {
     const revisions = [], checkpoints = [];
     let nextBeforeRevision = null, nextBeforeCheckpointId = null;
@@ -196,11 +198,24 @@ export async function readHistory(saved, request, headers, signal, current = () 
       revisions.push(...page.revisions);
       nextBeforeRevision = page.nextBeforeRevision;
       if (nextBeforeRevision === null) break;
+      // Once the saved head page is verified, overlap only the first independent
+      // checkpoint GET with older revision reads. Do not project it until all
+      // opening revisions are known, so checkpoint digest checks stay intact.
+      if (i === 0) {
+        const prefetch = historyTransport(saved, request, headers,
+          AbortSignal.any([signal, prefetchController.signal]), current);
+        firstCheckpoint = prefetch("/checkpoints?limit=" + pageSize).then(
+          body => ({ ok: true, body }), () => ({ ok: false }));
+      }
     }
     for (let i = 0; i < maxPages; i++) {
       const suffix = "/checkpoints?limit=" + pageSize +
         (nextBeforeCheckpointId === null ? "" : "&beforeCheckpointId=" + nextBeforeCheckpointId);
-      const page = projectCheckpointPage(await get(suffix), saved, revisions, nextBeforeCheckpointId, checkpoints);
+      const prefetched = i === 0 && firstCheckpoint ? await firstCheckpoint : null;
+      if (prefetched && !prefetched.ok) return unavailable("History read failed");
+      if (!active()) return unavailable("Session changed");
+      const page = projectCheckpointPage(prefetched ? prefetched.body : await get(suffix),
+        saved, revisions, nextBeforeCheckpointId, checkpoints);
       if (page.status !== "available") return page;
       checkpoints.push(...page.checkpoints);
       nextBeforeCheckpointId = page.nextBeforeCheckpointId;
@@ -210,6 +225,8 @@ export async function readHistory(saved, request, headers, signal, current = () 
     return { status: "available", revisions, checkpoints, nextBeforeRevision, nextBeforeCheckpointId };
   } catch {
     return unavailable("History read failed");
+  } finally {
+    prefetchController.abort();
   }
 }
 
