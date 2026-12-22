@@ -104,6 +104,7 @@ const paint = stage => { for (const card of stage.querySelectorAll("[data-z31-pl
   const label = card.getAttribute("aria-label"), named = Object.keys(pictures.names).find(name => label.includes(name));
   const picture = named ? pictures.names[named] : pictures.slots[card.getAttribute("data-z31-placement")];
   if (picture) paintFootageFrame(card, { transcript: label }, picture); } };
+window.mountReview = mountReview; // For tests that bring their own scripts.
 try { window.review = await mountReview({ document, host: document.getElementById("next-frame"), ...shown, afterRows: paint });
   const only = shown.changes[0];
   if (only?.older && only.newer) window.review.marks = { found: reviewChange(only.older, only.newer, only).marks, mountMarks, reviewChange }; }

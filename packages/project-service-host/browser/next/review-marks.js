@@ -3,7 +3,8 @@
 // belongs to the script page, so a change there shows up in the review too.
 // Marks attach to the rows' saved identities (slot and token ids), never to positions.
 import { compactReturns, projectReturnCards } from "./z35-data.js";
-import { visualOrdinals } from "./z20-card-order.js";
+import { isFootage, visualOrdinals } from "./z20-card-order.js";
+import { fullCameraCards } from "./z30-on-camera-data.js";
 import { wordElement } from "./narration-region.js";
 import { bracketEndpoints } from "./z22-data.js";
 import { savedMusicBrackets } from "./z23-music-model.js";
@@ -17,11 +18,11 @@ export function cutawayMarks(older, newer) {
   return newer.activeDraft.blocks.flatMap(row => {
     const old = before.get(row.id);
     if (row.type !== "narration" || !old) return [];
-    const known = new Set(content(old).map(slot => slot.id));
+    const known = new Set(content(old).filter(slot => isFootage(slot.payload)).map(slot => slot.id));
     const spoken = row.tokens.filter(token => token.spoken !== false);
     const { cards } = projectReturnCards(row, newer.activeDraft.blocks);
     const ordinals = visualOrdinals(row, newer);
-    return content(row).filter(slot => slot.relation?.kind === "cutaway" && !known.has(slot.id) &&
+    return content(row).filter(slot => slot.relation?.kind === "cutaway" && !content(old).some(other => other.id === slot.id) &&
       known.has(slot.relation.parentSlotId) && ordinals.has(slot.relation.parentSlotId)).flatMap(slot => {
       const index = cards.findIndex(card => card.slotId === slot.id);
       const parent = slot.relation.parentSlotId;
@@ -160,7 +161,7 @@ function offset(root, node, end = false) {
 }
 
 // A changed phrase gets one box. Words only the older side has are put back, struck out, where they were.
-function mountWords(prose, { added, cut }, undo) {
+function mountWords(prose, { added, changed, cut }, undo) {
   const document = prose.ownerDocument;
   const word = id => {
     const node = wordElement(prose, id, undo);
@@ -169,22 +170,33 @@ function mountWords(prose, { added, cut }, undo) {
   };
   for (const run of added) {
     const words = run.map(word), last = words.at(-1);
-    // The script page may wrap part of a phrase, so the box goes around whole pieces of the line.
+    const wrap = (first, end) => {
+      const box = document.createElement("span");
+      box.className = "review-words";
+      box.setAttribute("data-review-mark", "words");
+      first.before(box);
+      for (let node = first; node;) {
+        const next = node === end ? null : node.nextSibling;
+        box.append(node);
+        node = next;
+      }
+      undo.push(() => box.replaceWith(...box.childNodes));
+    };
+    // The script page may wrap part of a phrase, so the box goes around whole pieces of the line,
+    // unless those hold unchanged words too. Then each part of the phrase gets its own box.
     let line = words[0].parentNode;
     while (line !== prose && !line.contains(last)) line = line.parentNode;
     const piece = node => { while (node.parentNode !== line) node = node.parentNode; return node; };
-    const nodes = [piece(words[0]), piece(last)];
-    const box = document.createElement("span");
-    box.className = "review-words";
-    box.setAttribute("data-review-mark", "words");
-    nodes[0].before(box);
-    let node = nodes[0];
-    while (node) {
-      const next = node === nodes.at(-1) ? null : node.nextSibling;
-      box.append(node);
-      node = next;
-    }
-    undo.push(() => box.replaceWith(...box.childNodes));
+    const from = piece(words[0]), to = piece(last), plain = text => text.replace(/\s+/gu, "");
+    let held = "";
+    for (let node = from; node; node = node === to ? null : node.nextSibling) held += node.textContent;
+    if (plain(held) === plain(words.map(node => node.textContent).join(""))) { wrap(from, to); continue; }
+    let start = 0;
+    words.forEach((node, index) => {
+      if (words[index + 1]?.parentNode === node.parentNode) return;
+      if (run.slice(start, index + 1).some(id => changed.includes(id))) wrap(words[start], node);
+      start = index + 1;
+    });
   }
   for (const { afterTokenId, text } of cut) {
     const node = document.createElement("del");
@@ -262,6 +274,9 @@ const picture = payload => JSON.stringify(isCamera(payload) ? { ...payload, fram
 const visuals = row => [...content(row).map(slot => ({ id: slot.id, payload: slot.payload })),
   ...(row.overlayEvents ?? []).map(event => ({ id: event.id, payload: event.payload, overlay: event }))];
 
+const point = value => JSON.stringify(value?.anchor ? [value.kind, value.anchor.tokenId, value.anchor.affinity] : value ?? null);
+const onWord = value => value?.anchor?.tokenId !== undefined;
+
 // Where each visual starts and ends in the words, and how many words its own card covers.
 function spans(row, blocks) {
   const cards = projectReturnCards(row, blocks).cards;
@@ -269,9 +284,8 @@ function spans(row, blocks) {
     const card = cards.find(item => item.slotId === bracket.slotId && !item.compact);
     return [bracket.slotId, { start: bracket.startTokenId, end: bracket.lastTokenId, words: card ? card.endTokenIndexExclusive - card.startTokenIndex : 0 }];
   }));
-  for (const event of row.overlayEvents ?? []) {
-    result.set(event.id, { start: event.timing?.start?.anchor?.tokenId, end: event.timing?.end?.anchor?.tokenId, words: 0 });
-  }
+  // A Graphic can start or end on more than a word, so its whole points are compared.
+  for (const event of row.overlayEvents ?? []) result.set(event.id, { start: point(event.timing?.start), end: point(event.timing?.end), words: 0 });
   return result;
 }
 
@@ -316,7 +330,7 @@ function wordChanges(old, row) {
     const first = at.get(tokens[0].id), last = at.get(tokens.at(-1).id);
     if (boxes.length && first - boxes.at(-1)[1] <= 2) boxes.at(-1)[1] = last; else boxes.push([first, last]);
   }
-  return { kind: "words", rowId: row.id, added: boxes.map(([first, last]) => row.tokens.slice(first, last + 1).map(token => token.id)), cut };
+  return { kind: "words", rowId: row.id, changed: added.flatMap(run => run.tokens.map(token => token.id)), added: boxes.map(([first, last]) => row.tokens.slice(first, last + 1).map(token => token.id)), cut };
 }
 
 // Every mark inside one row that both sides have.
@@ -340,10 +354,15 @@ function rowMarks(olds, row, older, newer, cutaway) {
   const words = wordChanges(joined, row);
   if (!words && joined.text !== row.text) refuse();
 
+  const strips = new Set(compactReturns(row).map(item => item.slotId));
   for (const item of now) {
     if (kept(item)) {
       if (isCamera(item.payload) && (item.payload.framing ?? "wide") !== (had.get(item.id).payload.framing ?? "wide")) marks.push({ kind: "frame", rowId: row.id, slotId: item.id });
+    } else if (isCamera(item.payload) && strips.has(item.id)) {
+      marks.push({ kind: "boundary", rowId: row.id, edges: [], retimed: [], returns: [item.id] }); // Drawn as a "resumes" strip.
     } else if (item.id !== cutaway?.slotId) {
+      if (isCamera(item.payload) && !fullCameraCards(row).some(card => card.slotId === item.id)) refuse(); // Not drawn on its own.
+      if (item.overlay && ![item.overlay.timing?.start, item.overlay.timing?.end].every(onWord)) refuse(); // It has no brackets to mark.
       const footage = !item.overlay && item.payload.pictureKind === "clip";
       const sides = is.has(item.id) ? ["start", "end"] : [];
       marks.push({ kind: "card", rowId: row.id, slotId: item.id, timed: footage, transparent: !!item.overlay, edges: item.overlay ? [] : sides,
@@ -351,9 +370,13 @@ function rowMarks(olds, row, older, newer, cutaway) {
     }
   }
   // A request that got its footage was answered, not removed, so it leaves no struck-out card.
-  const answered = item => item.payload.pictureKind === "unresolved_visual" && now.some(other => !kept(other));
+  const answered = item => item.payload.pictureKind === "unresolved_visual" && was.has(item.id) &&
+    now.some(other => !kept(other) && was.get(item.id).start === is.get(other.id)?.start);
   const removed = before.filter(item => !kept(item) && !answered(item));
-  if (removed.length) marks.push({ kind: "removed-cards", rowId: row.id, slotIds: removed.map(item => item.id) });
+  for (const from of olds) { // Rows that were joined each keep their own removed cards.
+    const slotIds = visuals(from).map(item => item.id).filter(id => removed.some(item => item.id === id));
+    if (slotIds.length) marks.push({ kind: "removed-cards", rowId: row.id, fromRowId: from.id, slotIds });
+  }
 
   const moved = now.filter(item => kept(item) && is.has(item.id)).flatMap(item => ["start", "end"]
     .filter(side => was.get(item.id)?.[side] !== is.get(item.id)[side]).map(side => ({ slotId: item.id, side, overlay: !!item.overlay })));
@@ -364,12 +387,20 @@ function rowMarks(olds, row, older, newer, cutaway) {
     item.id !== cutaway?.parentId && was.get(item.id)?.words !== is.get(item.id)?.words).map(item => item.id);
   const back = item => new Map((item.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "return").map(slot => [slot.parentSlotId, slot.inpoint?.tokenId]));
   const came = new Map(olds.flatMap(item => [...back(item)]));
-  const strips = new Set(compactReturns(row).map(item => item.slotId));
   const returns = [...back(row)].filter(([parent, token]) => parent !== cutaway?.parentId && came.get(parent) !== token && strips.has(parent)).map(([parent]) => parent);
   if (edges.length || overlayEdges.length || retimed.length || returns.length) {
     marks.push({ kind: "boundary", rowId: row.id, edges, retimed, ...(overlayEdges.length ? { overlayEdges } : {}), ...(returns.length ? { returns } : {}) });
   }
   if (words) marks.push(words);
+  // Last check: every visual whose place was saved differently must be marked somewhere.
+  if (moved.some(item => item.overlay && ![had, has].every(list => onWord(list.get(item.slotId).overlay.timing?.[item.side])))) refuse();
+  const place = slot => JSON.stringify([slot.relation, slot.playoutPolicy, point(slot.boundaryBefore)]);
+  const slots = new Map(olds.flatMap(content).map(slot => [slot.id, slot]));
+  for (const slot of content(row)) {
+    const from = slots.get(slot.id);
+    if (!from || olds.length > 1 || place(from) === place(slot) || edges.some(item => item.slotId === slot.id) || !kept({ id: slot.id })) continue;
+    if (!isCamera(slot.payload) || !marks.some(mark => mark.kind !== "words" && mark.kind !== "frame")) refuse();
+  }
   return marks;
 }
 
@@ -396,10 +427,14 @@ function sectionMarks(older, newer, structure) {
 // Music beds: new, removed, moved (its old place is drawn as removed), or the same words with
 // different settings. `spans` are the newer script's beds plus any old place still to be shown.
 function musicMarks(older, newer) {
-  const list = document => new Map((document.rowAudioSpans ?? []).map(span => [span.id, span]));
+  const isMusic = span => (span.role ?? "music") === "music";
+  const list = document => new Map((document.rowAudioSpans ?? []).filter(isMusic).map(span => [span.id, span]));
+  // The script page draws only music, so a change to any other sound has nowhere to be marked.
+  const others = document => (document.rowAudioSpans ?? []).filter(span => !isMusic(span));
+  if (JSON.stringify(others(older)) !== JSON.stringify(others(newer))) throw new Error("A change to sound that isn't music is not built yet");
   const rows = (document, id) => savedMusicBrackets(document).find(bed => bed.id === id)?.rows ?? [];
   const place = span => JSON.stringify([span.startRowId, span.endRowId, span.timing?.timelineIn, span.timing?.timelineOut]);
-  const before = list(older), after = list(newer), marks = [], shown = [...after.values()];
+  const before = list(older), after = list(newer), marks = [], shown = [...(newer.rowAudioSpans ?? [])];
   const gone = span => {
     const ghost = { ...span, id: "review-old-" + span.id };
     shown.push(ghost);
@@ -412,6 +447,7 @@ function musicMarks(older, newer) {
     else if (JSON.stringify(span) !== JSON.stringify(now)) marks.push({ kind: "music", id, change: "changed", rowIds: rows(newer, id) });
   }
   for (const id of after.keys()) if (!before.has(id)) marks.push({ kind: "music", id, change: "new", rowIds: rows(newer, id) });
+  if (marks.some(mark => !mark.rowIds.length)) throw new Error("This change to music is not built yet"); // The page can't draw it.
   return { marks, spans: shown };
 }
 

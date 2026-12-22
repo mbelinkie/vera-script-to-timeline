@@ -3,7 +3,7 @@ import type { Server } from "node:http";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { examples } from "./review-pilot/examples.js";
-import { bank, id } from "./review-pilot/harbor.js";
+import { bank, base, camera, clip, cutaway, follow, id, narration, ORDER, rows, TEXT, type Row } from "./review-pilot/harbor.js";
 import { directionsOf, KEYS, startReviewPilot } from "./review-pilot/server.js";
 import { states } from "./review-pilot/r14.js";
 
@@ -228,6 +228,42 @@ describe("the remaining r14 review examples on the live script rows", () => {
   }, 60_000);
 });
 
+// Changes that r14 has no example of, but that the marks above can meet together.
+describe("changes in combination", () => {
+  const words = (n: 6 | 12) => (rows[n]() as unknown as { text: string }).text;
+  const still = (extra: boolean) => (): Row => { const row = rows[12]() as unknown as { primaryVisualSequence: { slots: { payload: object }[] } };
+    return narration(12, words(12), at => [base(121, row.primaryVisualSequence.slots[0]!.payload), ...(extra ? cutaway(123, 121, at("Near the"), at("A slow"), clip(123, "bracket.mov")) : [])]); };
+  const joined = () => { const row = examples.C12!("Default").newer!.activeDraft.blocks.find(block => block.id === id(8)) as unknown as { primaryVisualSequence: { slots: { id: string }[] } };
+    return { ...row, primaryVisualSequence: { ...row.primaryVisualSequence, slots: row.primaryVisualSequence.slots.filter(slot => slot.id !== id(91)) } } as unknown as Row; };
+  const eighteen = (pictures: (at: (words: string) => object) => object[]) => () => narration(18, TEXT[18], pictures);
+  const cases: Record<string, [ReturnType<typeof bank>, ReturnType<typeof bank>, string[]]> = {
+    "rows removed, and another row changed": [bank(), bank({ order: ORDER.filter(n => ![11, 12, 13].includes(n)), change: { 18: eighteen(() => [base(181, camera("tight"))]) } }), ["frame 181", "old removed 11,12,13"]],
+    "rows joined, and one of their clips dropped": [bank(), bank({ order: ORDER.filter(n => n !== 9), change: { 8: joined } }), ["clear-card 85", "edge 83", "new row 8", "old removed 91", "overlay-edge 85", "overlay-edge 85", "time 83"]],
+    "a cutaway inside a still image": [bank(), bank({ change: { 12: still(true) } }), ["card 123", "chip 128", "edge 123", "edge 123", "time 123"]],
+    "footage with On Camera after it": [bank(), bank({ change: { 18: eighteen(at => [base(181, camera("wide")), follow(182, at("This entry"), clip(182, "notebook.mov")), follow(183, at("Once we"), camera("wide"))]) } }), ["card 182", "chip 183", "edge 182", "edge 182", "time 182"]],
+    "words changed on both sides of a cut": [bank(), bank({ change: { 6: () => narration(6, words(6), at => [base(61, camera("wide")), ...cutaway(62, 61, at("The mark"), at("When we"), clip(62, "Dark band below the high-water mark"))],
+      () => [], [["behind me.", "behind us."], ["The band", "The mark"]]) } }), ["words mark", "words us."]],
+  };
+  it.concurrent.each(Object.keys(cases))("marks %s", async name => {
+    const [older, newer, expected] = cases[name]!, page = await open("O08", "outbound", "Closed");
+    await page.evaluate(async change => {
+      const host = document.getElementById("next-frame")!;
+      const { mountReview } = window as unknown as { mountReview: (options: object) => Promise<{ settled(): Promise<void> }> };
+      host.replaceChildren();
+      const mounting = mountReview({ document, host, direction: "inbound", change });
+      // Pressed before the rows are drawn: the answer and the side shown must still agree afterwards.
+      const early = setInterval(() => { const button = [...host.querySelectorAll("button")].find(item => item.textContent === "Keep current script"); if (button) { clearInterval(early); button.click(); } }, 0);
+      (window as unknown as { review: object }).review = await mounting;
+    }, { id: name, name, older, newer });
+    await settled(page);
+    expect(await page.getByRole("tab", { name: "SCRIPT" }).getAttribute("aria-selected")).toBe("true");
+    expect((await drawn(page)).filter(mark => !mark.startsWith("neutral row"))).toEqual([]);
+    await view(page, "RESOLVE");
+    expect(await drawn(page)).toEqual(expected);
+    await page.close();
+  }, 60_000);
+});
+
 describe("what the review refuses, and how it words an answer", () => {
   const change = (key: string) => { const { older, newer, moved } = examples[key]!("Default"); return [older!, newer!, moved ? { moved } : {}] as const; };
   it("refuses a move that reads two ways unless told which rows moved", () => {
@@ -243,6 +279,21 @@ describe("what the review refuses, and how it words an answer", () => {
     for (const next of [edited(document => { at(document, 1).visualOnlyTiming = { kind: "visual_only", durationOverrideMs: 9000 }; }), edited(document => { at(document, 3).state = "excluded"; }),
       edited(document => { document.activeDraft.blocks.push({ ...at(document, 3001), id: id(3999) }); })]) expect(() => reviewChange(older, next)).toThrow("not built yet");
     expect(reviewChange(older, bank()).marks).toEqual([]);
+  });
+  it("marks or refuses every change of timing, request and sound", () => {
+    type Point = { kind: string; anchor: { affinity: string } };
+    type Loose = { activeDraft: { blocks: { id: string; overlayEvents?: { timing: { start: Point; end: object } }[] }[] }; rowAudioSpans: Record<string, unknown>[] };
+    const older = bank(), edited = (edit: (document: Loose) => void) => { const next = structuredClone(older) as unknown as Loose; edit(next); return next as unknown as ScriptDocumentV2; };
+    const event = (document: Loose) => document.activeDraft.blocks.find(row => row.id === id(8))!.overlayEvents![0]!;
+    // Same word, but now after it instead of before it.
+    expect(reviewChange(older, edited(document => { event(document).timing.start.anchor.affinity = "after"; })).marks).toMatchObject([{ kind: "boundary", overlayEdges: [{ side: "start" }] }]);
+    // An end that follows another event has no bracket to mark.
+    expect(() => reviewChange(older, edited(document => { event(document).timing.end = { kind: "event_edge", eventId: id(999), edge: "end" }; }))).toThrow("not built yet");
+    expect(() => reviewChange(older, edited(document => { document.rowAudioSpans.push({ ...document.rowAudioSpans[0], id: id(2999), role: "effects" }); }))).toThrow("isn't music");
+    // One request gets its footage and another is dropped: the dropped one still shows as removed.
+    const request = (n: number, description: string) => ({ kind: "visual", payloadId: id(n * 10), pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", description }, sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" });
+    const row = (first: object, second?: object) => bank({ change: { 17: () => narration(17, TEXT[17], at => [base(174, first), ...(second ? [follow(175, at("That footage"), second)] : []), follow(172, at("For now"), camera("wide"))]) } });
+    expect(reviewChange(row(request(174, "One"), request(175, "Two")), row(clip(176, "found.mov"))).marks).toContainEqual({ kind: "removed-cards", rowId: id(17), fromRowId: id(17), slotIds: [id(175)] });
   });
   it("counts only what can be decided", () => {
     const blocked = reviewStatus("inbound", null, { blocked: { reason: "Why", after: "" } }), undecided = reviewStatus("inbound", null, {});

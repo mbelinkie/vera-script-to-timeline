@@ -25,6 +25,7 @@ export function reviewWindow(full, { rowIds, structure, documents, neighbors = 0
       return structure.rowIds.flatMap(id => ids.includes(id)
         ? ids.slice(Math.max(0, ids.indexOf(id) - NEIGHBORS), ids.indexOf(id) + 1 + NEIGHBORS) : []);
     }));
+    for (const id of rowIds) near.add(id); // Rows changed in other ways at the same time.
     const visible = rows.filter(row => near.has(row.id));
     shown = blocks.slice(blocks.indexOf(visible[0]), blocks.indexOf(visible.at(-1)) + 1)
       .filter((block, index, list) => block.type === "section" ? near.has(list[index + 1]?.id) : near.has(block.id));
@@ -109,7 +110,7 @@ export function createReviewRows({ document, compact, regions, el, side, change,
     ? copy(blocks.filter(block => structure.rowIds.includes(block.id)), structure.kind) : null;
   const headings = older ? marks.filter(mark => mark.kind === "section" && mark.oldRowId)
     .map(mark => ({ mark, copy: copy(blocks.filter(block => block.id === mark.id), "section") })) : [];
-  const cards = marks.filter(mark => mark.kind === "removed-cards").map(mark => ({ mark, copy: copy(blocks.filter(block => block.id === mark.rowId), "cards") }));
+  const cards = marks.filter(mark => mark.kind === "removed-cards").map(mark => ({ mark, copy: copy(blocks.filter(block => block.id === mark.fromRowId), "cards") }));
 
   const header = (text, relation, tone) => {
     const node = el("div", "band-header", "", tone ? { "data-review-tone": tone } : {});
@@ -199,7 +200,7 @@ export function createReviewRows({ document, compact, regions, el, side, change,
     box.append(spoken, made.host);
     if (place) put(place, box, "after"); else put(strip, box, "after");
     start(made);
-    const old = made.shadow.querySelector(`[data-rowid="${mark.rowId}"]`);
+    const old = made.shadow.querySelector(`[data-rowid="${mark.fromRowId}"]`);
     const named = [];
     for (const node of [...old.children]) {
       const id = node.hasAttribute("data-slot") ? node.getAttribute("data-next-card-slot") : null;

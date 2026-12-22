@@ -3,7 +3,7 @@
 // unmodified. For #138 (inbound) and #128 (outbound); the app does not link here yet, and
 // nothing here writes: buttons that would act only announce it (`vera-review-submit`, `vera-review-action`).
 import { regions } from "./regions-index.js";
-import { createRegionRuntime, loadStyles } from "./region-runtime.js";
+import { createRegionRuntime, loadStyles, orderedStyles } from "./region-runtime.js";
 import { instantiate as page } from "./dfz-page-shell.generated.js";
 import { instantiate as body } from "./dfz-doc-body-shell.generated.js";
 import { mountMarks, mountOverlayMarks, reviewSides } from "./review-marks.js";
@@ -24,6 +24,20 @@ export const DIRECTIONS = {
 };
 // Choosing an outcome shows the side that matches it.
 const SHOWS = { "Accept Resolve": "RESOLVE", "Keep current script": "SCRIPT", "Combine both changes": "RESULT" };
+const rowRegion = id => {
+  const region = regions.find(item => item.id === id);
+  if (!region) throw new Error("The script page no longer has the region " + id);
+  return region;
+};
+// The review's own regions around the script page's: where rows mount, then the two passes of marks.
+const OWN = {
+  stage: { id: "review-stage", styleOrder: 1, styles: ["dfz-page-shell.generated.css", "dfz-doc-body-shell.generated.css"] },
+  marks: { id: "review-marks", styleOrder: 1000, styles: ["review.css"] },
+  overlayMarks: { id: "review-overlay-marks", styleOrder: 1001, styles: ["review-marks.css"] },
+};
+// Always the same list, so a message with no rows can be followed by a review on the same page.
+const reviewStyles = () => orderedStyles([...ROW_REGIONS.map(rowRegion), ...Object.values(OWN).map(own => ({ ...own, mount() {} }))]);
+
 const elements = document => (tag, name, text, attributes = {}) => {
   const node = document.createElement(tag);
   if (name) node.className = "review-" + name;
@@ -131,14 +145,14 @@ async function createChange({ document, host, direction, change, index, count, e
   }
 
   // Rows. One extra region gives the script page's regions somewhere to mount.
-  const structure = Object.values(sides).find(side => side.structure)?.structure ?? null;
+  const moves = Object.values(sides).flatMap(side => side.structure?.rowIds ?? []);
+  const structure = moves.length ? { rowIds: [...new Set(moves)] } : null;
   const music = focus.some(mark => mark.kind === "music");
-  const range = { structure, documents: [change.older, change.newer].filter(Boolean), neighbors: music || change.crossing ? 1 : 0, all: change.rows === "all",
+  const range = { structure, documents: [change.older, change.newer, change.base, change.script, change.resolve].filter(Boolean), neighbors: music || change.crossing ? 1 : 0, all: change.rows === "all",
     rowIds: Array.isArray(change.rows) ? change.rows : focus.flatMap(mark => mark.rowIds ?? [mark.rowId]) };
   const view = surface => reviewWindow(sides[surface].document, range, state);
   const stageRegion = {
-    id: "review-stage", styleOrder: 1,
-    styles: ["dfz-page-shell.generated.css", "dfz-doc-body-shell.generated.css"],
+    ...OWN.stage,
     mount(ctx) {
       // The same style sheets the script page uses, shared with this change's shadow root.
       if (shadow) shadow.adoptedStyleSheets = [...document.adoptedStyleSheets];
@@ -168,7 +182,7 @@ async function createChange({ document, host, direction, change, index, count, e
   };
   // Runs once every row region has drawn, except connectors.
   const marksRegion = {
-    id: "review-marks", styleOrder: 1000, styles: ["review.css"],
+    ...OWN.marks,
     mount(ctx) {
       const root = ctx.requireSlot("z20Root"), side = sides[state.surface], shown = view(state.surface);
       ctx.defer(shown.collapse(root));
@@ -188,14 +202,10 @@ async function createChange({ document, host, direction, change, index, count, e
     },
   };
   const lateRegion = {
-    id: "review-overlay-marks", styleOrder: 1001, styles: ["review-marks.css"],
+    ...OWN.overlayMarks,
     mount(ctx) { ctx.defer(mountOverlayMarks(ctx.requireSlot("z20Root"), sides[state.surface].marks)); },
   };
-  const chosen = ROW_REGIONS.map(id => {
-    const region = regions.find(item => item.id === id);
-    if (!region) throw new Error("The script page no longer has the region " + id);
-    return region;
-  });
+  const chosen = ROW_REGIONS.map(rowRegion);
   const connectors = chosen.findIndex(region => region.id === "z34-connectors");
   // Brackets added by the marks can move a line of words, so connectors measure after them.
   const rowRegions = [...chosen.filter((_, at) => at !== connectors), chosen[connectors]];
@@ -213,12 +223,13 @@ async function createChange({ document, host, direction, change, index, count, e
   const receipt = () => ({ project, headerContext, head: { projectId: project.projectId, revision: 1, digest: "",
     document: view(state.surface).document } });
   const drawn = () => { for (const root of [stage, ...[...extras.values()].flatMap(extra => extra.roots())]) afterRows(root); };
-  let turn = Promise.resolve();
+  // Nothing redraws until the first drawing is done, however early a button is pressed.
+  let opened, turn = new Promise(resolve => { opened = resolve; });
   function show(surface, force = false) {
     if (surface === state.surface && !force) return turn;
     state.surface = surface;
     paintTabs();
-    turn = turn.then(async () => {
+    turn = turn.catch(() => {}).then(async () => {
       const scroller = section.parentElement, top = scroller.scrollTop;
       await runtime.remount(receipt());
       drawn();
@@ -246,6 +257,7 @@ async function createChange({ document, host, direction, change, index, count, e
       for (const extra of extras.values()) await extra.load(project, headerContext);
       await runtime.mount(receipt());
       drawn();
+      opened();
     },
     focus: () => tabFor.get(state.surface === "RESULT" ? newer : state.surface).focus({ preventScroll: true }),
     settled: () => turn,
@@ -383,7 +395,7 @@ export async function mountReview({ document, host, direction, change, changes =
     }));
   }
 
-  if (!changes.length) await loadStyles(document, ["review.css", "review-marks.css"]); // A message with no rows.
+  if (!changes.length) await loadStyles(document, reviewStyles()); // A message with no rows.
   for (const [index, one] of changes.entries()) {
     const item = await open(one, index);
     items.push(item);
