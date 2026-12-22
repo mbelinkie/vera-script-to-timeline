@@ -9,7 +9,7 @@ import { applyProjectAuthorizationMigration } from "@vera/project-authorization"
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
-  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration } from "@vera/project-documents";
+  applyProjectIdeasMigration, applyProjectPresenterRecordingsMigration, applyProjectSubtitleCopiesMigration } from "@vera/project-documents";
 import { daysUntilFull, HISTORY_TABLES, historyWarnings, LARGE_HISTORY_BYTES, LOW_DISK_BYTES, plainSize } from "../src/history-size-limits.js";
 import { createHistorySizeWatch, databaseDisk, describeHistorySize, freeDiskBytes, readHistorySize, type HistorySize } from "../src/history-size.js";
 import { ALLOWED_TABLES } from "../src/migrate.js";
@@ -42,8 +42,8 @@ async function project(title: string, ages: number[], letters: number): Promise<
 beforeAll(async () => {
   db = new PGlite();
   for (const migrate of [applyProjectAuthorizationMigration, applyProjectDocumentsMigration, applyProjectCommentsMigration,
-    applyProjectHistoryMigration, applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, applyProjectBuildsMigration,
-    applyProjectCollaborationMigration]) await migrate(db);
+    applyProjectHistoryMigration, applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration,
+    applyProjectPresenterRecordingsMigration, applyProjectBuildsMigration, applyProjectCollaborationMigration]) await migrate(db);
   await db.query("INSERT INTO vera_identity_actors(id,issuer,subject) VALUES($1,'urn:test','writer')", [actor]);
   // 300 old versions then 100 recent ones, so both sides of the cutoff are sampled rather than read whole.
   await project("Harbor Lights", [...Array<number>(300).fill(30), ...Array<number>(100).fill(2)], 32_000);
@@ -78,8 +78,11 @@ describe("reading the size of saved history", () => {
   it("counts every append-only table the migrations create", async () => {
     const guarded = await db.query<{ name: string }>("SELECT DISTINCT c.relname AS name FROM pg_trigger t" +
       " JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_proc p ON p.oid=t.tgfoid WHERE p.proname='stt_revision_immutable'");
-    // Builds are records of work done, not edits to a script.
-    const edits = guarded.rows.map(({ name }) => name).filter((name) => !name.startsWith("stt_build_") && !name.startsWith("stt_project_build"));
+    // Builds and recording analyses are records of work done, not edits to a script. The whole-database figure has them.
+    const presenter = guarded.rows.map(({ name }) => name).filter((name) => name.startsWith("stt_presenter_"));
+    expect(presenter).toHaveLength(5);
+    const edits = guarded.rows.map(({ name }) => name).filter((name) => !name.startsWith("stt_build_") &&
+      !name.startsWith("stt_project_build") && !presenter.includes(name));
     expect([...HISTORY_TABLES].sort()).toEqual(edits.sort());
     expect(HISTORY_TABLES.every((name) => ALLOWED_TABLES.has(name))).toBe(true);
   });
