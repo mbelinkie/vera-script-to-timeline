@@ -528,8 +528,9 @@ export class PresenterImport {
       const others = files.filter((file) => file.facts?.kind !== "sound" && chosenTogether(file, sound));
       if (files.some((file) => file.sync && soundInUse(file.sync) === sound.fileId)) {
         Object.assign(sound, { role: "separate_sound", stage: "done", hold: null });
-      } else if (sound.hold || others.some((file) => file.hold?.state === "check_sync" ||
-          (!file.hold && ["check", "prepare", "pair"].includes(file.stage)))) {
+      } else if (sound.hold || files.some((file) => !file.hold && !file.facts) || // It may turn out to be sound too.
+          others.some((file) => file.hold?.state === "check_sync" ||
+            (!file.hold && ["check", "prepare", "pair"].includes(file.stage)))) {
         continue;
       } else if (files.every((file) => file.facts?.kind === "sound")) {
         Object.assign(sound, { role: "recording", stage: "find" });

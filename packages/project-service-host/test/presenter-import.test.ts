@@ -296,6 +296,27 @@ it("never settles for the camera's sound when the sound chosen with it was lost,
   } finally { await t.stop(); }
 });
 
+it("reads sound-only recordings without asking, even when one is added while another is being prepared", async () => {
+  const t = await importHost();
+  try {
+    await t.pick("pickups.wav");
+    await t.until({ "pickups.wav": "done" });
+    await copyFile(join(media, "ZOOM0001.wav"), join(t.originals, "ZOOM0001.wav"));
+    // The moment after the first was prepared, with the second listed but not looked at yet.
+    const list = join(t.root, t.h.projectId, "import.json");
+    const saved = JSON.parse(readFileSync(list, "utf8")) as { files: Record<string, unknown>[] };
+    const [first] = saved.files, path = join(t.originals, "ZOOM0001.wav"), { size, mtimeMs } = await stat(path);
+    Object.assign(first!, { stage: "pair", role: null, analysed: null, published: null });
+    saved.files.push({ ...first, fileId: randomUUID(), pickIds: [randomUUID()], path, name: "ZOOM0001.wav", size, mtimeMs,
+      stage: "check", facts: null, previews: null });
+    await t.h.host.stop();
+    await writeFile(list, JSON.stringify(saved));
+    await t.h.restart();
+    const view = await t.until({ "pickups.wav": "done", "ZOOM0001.wav": "done" });
+    expect(view.files.map(({ role }) => role)).toEqual(["recording", "recording"]);
+  } finally { await t.stop(); }
+});
+
 it("imports a whole shoot over 512 KB, then a pickup of a row that already has more than eleven takes", async () => {
   // Five sentences of 24 different words, each said in one loud stretch.
   const syllables = ["ba", "do", "fi", "gu", "ka", "lo", "mi", "nu", "pa", "ro", "si"];
@@ -358,6 +379,10 @@ it("refuses viewers, outsiders and anything that names a path, and stops for som
         expect((await t.call("/presenter-import/" + action, who, "POST")).status).toBe(403);
       }
     }
+    // A Researcher reads the script but cannot change the project, so starts nothing here either.
+    await t.h.auth.changeMembership(t.h.projectId, t.h.actors.owner!, t.h.actors.viewer!.principalId, "researcher");
+    expect((await t.call("/presenter-import", "viewer")).status).toBe(403);
+    expect((await t.call("/presenter-import/choose", "viewer", "POST")).status).toBe(403);
     expect((await t.call("/presenter-import/choose", "editor", { paths: [join(media, "A001.mov")] })).status).toBe(400);
     expect((await t.call(`/presenter-import/files/${randomUUID()}/retry`, "editor", "POST")).status).toBe(404);
     expect((await t.view()).files).toEqual([]);
