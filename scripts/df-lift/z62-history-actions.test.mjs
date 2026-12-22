@@ -46,9 +46,10 @@ test("only acknowledged local writers can create; read-only roles can compare th
   for (const invalid of [null, {...writer, save:"saving"}, {...writer, save:"failed"},
     {...writer, writable:false}, {...writer, revision:3}, {...writer, digest:before.digest},
     {...writer, document:{...writer.document,id:id(8)}}]) assert.equal(savedBasis(saved, invalid), null);
-  for (const role of ["viewer","researcher",null]) {
-    const readOnly = {...saved,headerContext:{mode:"local",role}};
+  for (const mode of ["local","account"]) for (const role of ["viewer","researcher",null]) {
+    const readOnly = {...saved,headerContext:{mode,role}};
     assert.equal(savedBasis(readOnly, writer), null);
+    assert.equal(savedBasis(readOnly, undefined), null);
     assert.deepEqual(comparisonBasis(readOnly, undefined), basis);
   }
   assert.equal(savedBasis({...saved,headerContext:{mode:"account",role:"producer"}},writer),null);

@@ -5,6 +5,8 @@ import {
   SHARED_CATALOG_MIGRATION_DIGEST,
   MIGRATION_DIGEST,
   MIGRATION_NAME,
+  RESEARCHER_ROLE_MIGRATION,
+  RESEARCHER_ROLE_MIGRATION_DIGEST,
   type SqlClient,
   type SqlPool,
 } from "@vera/project-authorization";
@@ -91,6 +93,7 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
 
 export const EXPECTED_MIGRATIONS = [
   { name: MIGRATION_NAME, version: 1, checksum: MIGRATION_DIGEST },
+  { name: RESEARCHER_ROLE_MIGRATION, version: 2, checksum: RESEARCHER_ROLE_MIGRATION_DIGEST },
   { name: PROJECT_DOCUMENTS_MIGRATION, version: 1, checksum: PROJECT_DOCUMENTS_MIGRATION_DIGEST },
   { name: PROJECT_COMMENTS_MIGRATION, version: 2, checksum: PROJECT_COMMENTS_MIGRATION_DIGEST },
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
@@ -237,7 +240,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
 };
 export const SHARED_EXPECTED_MIGRATIONS = [
   ...EXPECTED_MIGRATIONS,
-  { name: SHARED_CATALOG_MIGRATION_NAME, version: 2, checksum: SHARED_CATALOG_MIGRATION_DIGEST },
+  { name: SHARED_CATALOG_MIGRATION_NAME, version: 3, checksum: SHARED_CATALOG_MIGRATION_DIGEST },
 ] as const;
 
 export class SharedDatabaseRefusal extends Error {

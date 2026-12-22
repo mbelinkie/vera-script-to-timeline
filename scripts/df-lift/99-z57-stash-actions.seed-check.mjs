@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { withViewerSession } from "./measure-seed.mjs";
+import { assertNamedFocus } from "./z81-focus-order.mjs";
 
 const frame = "#next-frame";
 
@@ -31,6 +32,23 @@ export async function savedAfter(next, from) {
     return state.message || state.save === "saved" && state.revision > from;
   }, from, { timeout: 15_000 });
   assert.equal(await next.evaluate(() => globalThis.z57Edits().message), "");
+}
+
+// #1876: a redraw that restyles the page once per bracketed word (about 190 times
+// for this script) holds it for seconds, and the save receipt goes unread. A
+// count, not a time, so it does not depend on the runner's speed. A healthy Stash
+// measures 79 or 80 in CI, so the limit sits between that and the defect's 190+.
+async function countRestyles(next) {
+  const cdp = await next.context().newCDPSession(next);
+  await cdp.send("Performance.enable");
+  const read = async () => (await cdp.send("Performance.getMetrics")).metrics.find(metric => metric.name === "RecalcStyleCount").value;
+  const before = await read();
+  return async label => {
+    const count = await read() - before;
+    await cdp.detach();
+    console.log("Z57 " + label + " redraw restyles:", count);
+    assert.ok(count < 120, label + " restyled the page " + count + " times");
+  };
 }
 
 export default {
@@ -351,8 +369,16 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     await next.keyboard.press("ArrowDown");
     assert.equal(await focused(next), "stash");
 
-    // An unwired action does nothing; Escape closes and puts focus back on the ⋯.
-    await next.locator('[data-cmt-rm-item="music"]').click();
+    // Native activation of the still-unwired audio action must not mutate or dismiss.
+    const unavailable = next.locator('[data-cmt-rm-item="music"]');
+    await next.keyboard.press("ArrowDown");
+    assert.equal(await focused(next), "music");
+    assert.equal(await unavailable.and(next.getByRole("menuitem", { name: /Add audio bed starting in this row/u })).count(), 1);
+    await next.keyboard.press("Enter");
+    await next.keyboard.press("Space");
+    assert.equal(await next.locator("[data-cmt-rm]").count(), 1);
+    assert.deepEqual(await fixture(page, `/authoring/projects/${copyId}/document`), original);
+    await unavailable.click();
     assert.equal(await next.locator("[data-cmt-rm]").count(), 1);
     await next.keyboard.press("Escape");
     assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
@@ -381,8 +407,10 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     // Stash: the row leaves the script for Stash, saved as one Undo step.
     const from = await next.evaluate(() => globalThis.z57Edits().revision);
     await button.click();
+    const restyles = await countRestyles(next);
     await next.locator('[data-cmt-rm-item="stash"]').click();
     await savedAfter(next, from);
+    await restyles("Stash");
     const head = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.ok(!head.document.activeDraft.blocks.some(block => block.id === row.id));
     assert.ok(head.document.stash.some(bundle => bundle.rows.some(saved => saved.id === row.id)));
@@ -396,19 +424,36 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     const trigger = next.locator(`[data-cmt-stash] [data-more="${row.id}"]`);
     const dialog = next.locator("[data-place]");
     const openChooser = async action => {
-      await trigger.click();
-      await next.locator(`[data-smenu] [data-sact="${action}"]`).click();
+      await trigger.focus();
+      await next.keyboard.press("Enter");
+      const item = next.locator(`[data-smenu] [data-sact="${action}"]`);
+      assert.equal(await item.and(next.getByRole("menuitem")).count(), 1);
+      await item.focus();
+      await next.keyboard.press("Enter");
       await dialog.waitFor();
       assert.equal(await dialog.getAttribute("aria-modal"), "true");
     };
     await openChooser("place");
+    assert.equal(await dialog.and(next.getByRole("dialog", { name: "Place in script", exact: true })).count(), 1);
+    const checked = dialog.getByRole("radio", { checked: true });
+    assert.equal(await checked.evaluate(el => el === document.activeElement), true);
+    await next.keyboard.press("ArrowDown");
+    assert.equal(await dialog.getByRole("radio", { checked: true }).evaluate(el => el === document.activeElement), true);
+    const go = dialog.locator("[data-placego]");
+    const search = dialog.locator("[data-placeq]");
+    await go.focus();
+    await next.keyboard.press("Tab");
+    await assertNamedFocus(next, { locator: search, role: "searchbox", name: "Filter destinations by row or section text" },
+      "Stash chooser forward wrap");
+    await next.keyboard.press("Shift+Tab");
+    await assertNamedFocus(next, { locator: go, role: "button", name: "Place here" }, "Stash chooser reverse wrap");
     await dialog.locator("[data-placeq]").fill("zzzz-no-such-destination-1164");
     assert.equal(await dialog.locator("[data-placenone]").count(), 1);
     assert.ok(await dialog.locator("[data-placego]").isDisabled());
     await next.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
     assert.ok(await trigger.evaluate(el => el === document.activeElement));
-    assert.deepEqual((await fixture(page, `/authoring/projects/${copyId}/document`)).document, head.document);
+    assert.deepEqual(await fixture(page, `/authoring/projects/${copyId}/document`), head);
 
     // Restore a saved row through a real selectable gap and undo the restore.
     await openChooser("place");

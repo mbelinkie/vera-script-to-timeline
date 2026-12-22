@@ -5,7 +5,7 @@ import { applyProjectAuthorizationMigration, applySharedCatalogMigration,
   ProjectAuthorizationService, canPerformProjectAction, type SqlPool } from "@vera/project-authorization";
 import { applyProjectDocumentsMigration, applyProjectCommentsMigration, applyProjectHistoryMigration,
   applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService,
-  ProjectCommentService, createProjectApiHandler } from "@vera/project-documents";
+  ProjectCommentService, ResearchChoiceReadService, createProjectApiHandler } from "@vera/project-documents";
 import { applyProjectBuildsMigration, ProjectAgentPairingService, ProjectAgentAuthenticationService,
   AGENT_PROTOCOL_VERSION, createProjectBuildPairingApiHandler, agentResponseDelivery } from "@vera/project-builds";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
@@ -14,6 +14,7 @@ import { extrasDocumentFor, initialProject } from "../../project-documents/test/
 import { catalogIdentity } from "../src/qa-identity.js";
 import { parseSharedCatalogConfig } from "../src/qa-config.js";
 import { createAccountAuthoringHandler } from "../src/account-session.js";
+import { createResearchReaderPort } from "../src/research-readers.js";
 
 /* eslint-disable @typescript-eslint/require-await -- isolated fixture implements async ports. */
 vi.setConfig({ testTimeout: 120_000 });
@@ -190,6 +191,16 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
     await expect(comments.applyOperation(projectId,researcher,{expectedCommentRevision:0,clientMutationId:randomUUID(),operation:{
       kind:"create",threadId,messageId:randomUUID(),body:"Synthetic catalog mention",mentionActorIds:[ids.viewer],anchor:{kind:"block",blockId:rowId},
     }})).resolves.toMatchObject({commentRevision:1});
+    // Research reads use only the catalog person's own credential; an old
+    // actor's credential never answers for anyone.
+    const research = vi.fn<typeof fetch>(async () => Response.json({},{status:403}));
+    const readers = createResearchReaderPort({readers:[{issuer:"urn:legacy",subject:"person",bearer:"old-credential"},
+      {issuer:"vera-catalog",subject:ids.editor,bearer:"editor-credential"}]},pool,research);
+    await expect(readers.readCurrentClip(researcher,projectId,rowId)).rejects.toMatchObject({name:"ResearchReadDeniedError"});
+    await expect(new ResearchChoiceReadService(docs,readers).list(projectId,old)).rejects.toMatchObject({status:403});
+    expect(research).not.toHaveBeenCalled();
+    await expect(readers.readCurrentClip(editor,projectId,rowId)).rejects.toMatchObject({name:"ResearchReadDeniedError"});
+    expect(new Headers(research.mock.calls[0]?.[1]?.headers).get("authorization")).toBe("Bearer editor-credential");
     const lease = await auth.openWriteSession(projectId,editor);
     const before = await docs.getDocument(projectId,editor);
     const changed = {...before.document,title:"Edited in shared mode"};

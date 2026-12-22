@@ -725,6 +725,8 @@ identity, removal or migration rule.
 - **`vera_authority_state_owner` also gets `SELECT (id)` on `users` and
   `projects`.** The delete allocator checks that the pair still exists before it
   writes a tombstone.
+- **The shared step is authorization migration 003.** `main` took 002 for the
+  Researcher role (#1184), so the old member table and the catalog accept the same roles.
 - **Old records move by copying.** `relocateAuthoringArchive` reads the old
   database, refuses one with live edits still waiting to be saved, and compares
   every row afterwards.

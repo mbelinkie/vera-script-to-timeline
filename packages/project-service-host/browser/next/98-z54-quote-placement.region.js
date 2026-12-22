@@ -1,3 +1,4 @@
+import { canEditAuthoring } from "./authoring-role.js";
 import { wordElement } from "./narration-region.js";
 import { mountQuotePlacement } from "./z54-quote-placement.js";
 
@@ -23,7 +24,7 @@ export default {
       for (const mark of marks) mark.removeAttribute("data-z54-provenance");
       for (const restore of undo.reverse()) restore();
     });
-    if (!ctx.edits?.writable || ["viewer", "researcher"].includes(ctx.savedProject.headerContext?.role)) return;
+    if (!ctx.edits?.writable || !canEditAuthoring(ctx.savedProject.headerContext?.role)) return;
     const placement = mountQuotePlacement({ root, scroller: ctx.document.getElementById("next-page-scroller"),
       frame: ctx.frame, edits: ctx.edits, closeOthers: () => ctx.slots.get("closeForQuotePlacement")?.() });
     ctx.slots.set("quotePlacement", placement);
