@@ -56,6 +56,7 @@
       "test/presenter-framing-calibration.test.ts",
       "test/presenter-framing-request.test.ts",
       "test/presenter-framing.test.ts",
+      "test/presenter-sentences.test.ts",
       "test/prompter-export-cli.test.ts",
       "test/prompter-export.test.ts",
       "test/prompter-schema.test.ts",
@@ -154,6 +155,7 @@
       "test/contribution-lineage.test.ts",
       "test/contribution-projection.test.ts",
       "test/contribution-review.test.ts",
+      "test/presenter-sentences.test.ts",
       "test/tree.test.ts",
       "test/websocket.test.ts"
     ],
