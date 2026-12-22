@@ -17,6 +17,7 @@ import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
+from .timeline_mixed import marker_facts
 from .timeline_rows import (
     ROUTE_PLACE,
     ROUTE_REMOVE,
@@ -320,6 +321,8 @@ def _retime_row(
                     "sourceStartFrame": new["sourceRange"]["startFrame"],
                     "swapPicture": swap,
                     "replaceAudio": replace,
+                    # A bed only follows the rows above it.
+                    **({"stretch": True} if kind == "music" else {}),
                 }
             )
     old_ids = {
@@ -477,11 +480,20 @@ def editor_moves(
     over rows that move differently has no single right place, so it is
     reported as a problem and nothing is guessed.
     """
-    rows = [
+    rows = sorted(
         (row["baselineStartFrame"], row["baselineEndFrame"], row["shiftFrames"])
         for row in comparison["rows"]
         if row["baselineStartFrame"] is not None
-    ]
+    )
+    old_end = max((last for _, last, _ in rows), default=0)
+    new_end = max(
+        (row["currentEndFrame"] or 0 for row in comparison["rows"]), default=0
+    )
+    leaving = {
+        (row["baselineStartFrame"], row["baselineEndFrame"])
+        for row in comparison["rows"]
+        if row["scriptChange"] == "removed"
+    }
     moves: dict[str, int] = {}
     problems: list[str] = []
     for observed_row in observation["rows"]:
@@ -498,8 +510,14 @@ def editor_moves(
                 for first, last, shift in rows
                 if first < start + duration and start < last
             }
-            if not shifts:
-                earlier = [shift for first, last, shift in rows if last <= start]
+            if not shifts and start >= old_end:
+                shifts = {new_end - old_end}  # An end card stays at the end.
+            elif not shifts:
+                earlier = [
+                    shift
+                    for first, last, shift in rows
+                    if last <= start and (first, last) not in leaving
+                ]
                 shifts = {earlier[-1] if earlier else 0}
             if len(shifts) != 1:
                 problems.append(
@@ -719,12 +737,29 @@ def plan_rows(
             # he added over or beside it. They travel with the rows they sit
             # over, and the precheck refuses if any two would then collide.
             conflict = False
-        if edits and all(
-            edit.get("slide") or edit["route"] in {ROUTE_PLACE, ROUTE_REMOVE}
-            for edit in edits
+        if (
+            conflict
+            and group == ROUTE_RETIME
+            and refusal is None
+            and (
+                all(
+                    edit.get("slide")
+                    or edit.get("stretch")
+                    or edit["route"] in {ROUTE_PLACE, ROUTE_REMOVE}
+                    for edit in edits
+                )
+                or (
+                    resolve_first(row, observation) is None
+                    and all(
+                        impact["kind"] == "music" for impact in row["dependencyImpacts"]
+                    )
+                )
+            )
+            and all(item["status"] == ["added"] for item in observed_rows.get(None, []))
         ):
-            # Whole clips slide, leave or arrive. Where each one ends up is
-            # checked against every live clip before anything is written.
+            # Either whole clips slide, leave or arrive, or Resolve changed
+            # nothing in this row, only near it. Where every clip ends up is
+            # checked against the live timeline before anything is written.
             conflict = False
         plans.append(
             {
@@ -765,19 +800,51 @@ def plan_rows(
     return plans
 
 
+def unowned_gaps(comparison: Mapping[str, Any]) -> list[str]:
+    unowned = comparison["unownedCompiledEvents"]
+    if unowned["baseline"] != unowned["current"]:
+        return ["Clips that belong to no script row changed; they are not updated."]
+    return []
+
+
 def global_gaps(
     baseline_view: Mapping[str, Any],
     current_view: Mapping[str, Any],
     comparison: Mapping[str, Any],
 ) -> list[str]:
     """Script-side changes that belong to no row and are therefore not applied."""
-    gaps: list[str] = []
-    unowned = comparison["unownedCompiledEvents"]
-    if unowned["baseline"] != unowned["current"]:
-        gaps.append("Clips that belong to no script row changed; they are not updated.")
+    gaps = unowned_gaps(comparison)
     if baseline_view.get("markers") != current_view.get("markers"):
         gaps.append("Script markers changed; timeline markers are not updated.")
     return gaps
+
+
+def markers_reworded(
+    baseline_view: Mapping[str, Any], current_view: Mapping[str, Any]
+) -> bool:
+    """True when markers were added, removed or renamed, not only moved."""
+
+    def words(view: Mapping[str, Any]) -> dict[Any, Any]:
+        return {
+            marker.get("id"): (
+                marker.get("name"),
+                str(marker.get("note")).replace(f"frame {marker.get('frame')}", ""),
+            )
+            for marker in view.get("markers") or ()
+        }
+
+    return words(baseline_view) != words(current_view)
+
+
+def marker_gaps(
+    manifest: Mapping[str, Any], view: Mapping[str, Any], current: Any
+) -> list[str]:
+    """What an update leaves undone about the script's own timeline markers."""
+    if marker_facts(manifest) == marker_facts(current.manifest) and (
+        not markers_reworded(view, current.view)
+    ):
+        return []
+    return ["Some script markers are not at the current script yet."]
 
 
 class Evaluation:
@@ -894,6 +961,12 @@ def analyze_selection(
             continue
         if result.blockers and (plan["structure"] or (mine and mine["edits"])):
             if not refused_before or plan["structure"]:
+                plan["refusal"], plan["edits"] = result.blockers[0], []
+            plan["selection"] = {"kind": "refused", "layout": True}
+            continue
+        if mine is None and result.blockers and not result.extra:
+            # The timeline this row would leave could not even be described.
+            if not refused_before:
                 plan["refusal"], plan["edits"] = result.blockers[0], []
             plan["selection"] = {"kind": "refused", "layout": True}
             continue
@@ -1281,7 +1354,13 @@ def _moves(moves: Sequence[Mapping[str, str]]) -> list[str]:
     """Rows that slide, with a long stretch that moves alike on one line."""
     groups: list[list[Mapping[str, str]]] = []
     for item in moves:
-        if groups and groups[-1][0]["summary"] == item["summary"]:
+        counted = item["label"].startswith("Row ")  # A removed row has no number.
+        if (
+            groups
+            and counted
+            and groups[-1][0]["label"].startswith("Row ")
+            and groups[-1][0]["summary"] == item["summary"]
+        ):
             groups[-1].append(item)
         else:
             groups.append([item])
@@ -1315,9 +1394,9 @@ def render_plan(plans: Sequence[Mapping[str, Any]], gaps: Sequence[str]) -> str:
     lines: list[str] = []
     if lengthy:
         lines.append(
-            "The timeline's length changes. Each row below can be chosen on its "
-            "own unless it says it must go with others; rows after a longer or "
-            "shorter row move in place and keep their finishing."
+            "Rows move or change length. Each row below can be chosen on its "
+            "own unless it says it must go with others; the rows after it move "
+            "in place and keep their finishing."
         )
     if safe:
         lines.append(

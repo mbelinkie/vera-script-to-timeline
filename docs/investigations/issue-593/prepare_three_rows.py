@@ -1,9 +1,11 @@
-"""Prepare three synthetic rows (#593) and compile each script variant offline.
+"""Prepare synthetic rows (#593) and compile each script variant offline.
 
 Reuses #327's recipe with a list of rows per variant, so that two rows can
 change length independently and one update can choose only one of them.
 Usage, from the repository root with PYTHONPATH set to that root:
 uv run --frozen python docs/investigations/issue-593/prepare_three_rows.py <new-folder>
+Add ``--rows-in-place`` for the added, removed and moved rows that
+``README.md`` checks.
 """
 
 import argparse
@@ -34,10 +36,21 @@ from scripts.issue326_prepare_music_probe import (
 RATE = {"numerator": 24, "denominator": 1}
 SOURCE_IN = 24
 # variant -> rows of (row label, picture, frames)
-VARIANTS = {
+Rows = tuple[tuple[str, str, int], ...]
+VARIANTS: dict[str, Rows] = {
     "original": (("A", "A", 48), ("B", "B", 48), ("C", "C", 48)),
     "change": (("A", "A", 72), ("B", "B", 48), ("C", "C", 24)),
 }
+_A, _B, _C, _D, _E = ((name, name, 48) for name in "ABCDE")
+ROWS_IN_PLACE: dict[str, Rows] = {
+    "original": (_A, _B, _C, _D, _E),
+    "added": (_A, ("F", "F", 24), _B, _C, _D, _E),
+    "removed": (_A, _C, _D, _E),
+    "moved": (_A, _D, _E, _B, _C),
+    "mixed": (("A", "A", 72), ("F", "F", 24), _C, _E, _D),
+}
+# A heading before a row, by the row's label.
+HEADINGS = {"A": "Opening", "C": "Middle"}
 
 
 def uid(run: str, label: str) -> str:
@@ -49,7 +62,11 @@ def write(path: Path, value: object) -> None:
         json.dump(value, output, indent=2, default=str)
 
 
-def prepare(root: Path) -> None:
+def prepare(
+    root: Path,
+    variants: dict[str, Rows] = VARIANTS,
+    headings: dict[str, str] | None = None,
+) -> None:
     root.mkdir()
     media = root / "media"
     media.mkdir()
@@ -62,7 +79,8 @@ def prepare(root: Path) -> None:
         tool_hash=identity_hash(tools.fingerprint()),
     )
     descriptors = {}
-    for name, hue in (("A", 0), ("B", 80), ("C", 165), ("Spare", 240)):
+    used = sorted({name for rows in variants.values() for _, name, _ in rows})
+    for name, hue in ((n, 53 * index) for index, n in enumerate([*used, "Spare"])):
         picture = media / f"{name}.mp4"
         subprocess.run(
             [
@@ -134,15 +152,15 @@ def prepare(root: Path) -> None:
             "preparedMediaRequirementKey": None,
         }
 
-    for variant_rows in VARIANTS.values():
+    for variant_rows in variants.values():
         for label, _, frames in variant_rows:
-            hz = {"A": 220, "B": 330, "C": 440}[label]
+            hz = 220 + 110 * used.index(label)
             path = media / f"{label}-{frames}.wav"
             if not path.exists():
                 _write_pcm_wav(path, [(hz, frames * 2000)], 0.12)
 
     template = json.loads(INPUT_TEMPLATE.read_bytes())
-    for revision, (variant, variant_rows) in enumerate(VARIANTS.items(), start=1):
+    for revision, (variant, variant_rows) in enumerate(variants.items(), start=1):
         inputs = root / variant
         inputs.mkdir()
         document = copy.deepcopy(template["document"])
@@ -194,6 +212,16 @@ def prepare(root: Path) -> None:
                 },
                 sourceUsage={"sourceInFrame": SOURCE_IN},
             )
+            if headings and label in headings:
+                blocks.append(
+                    {
+                        "id": uid(run, f"heading-{label}"),
+                        "type": "section",
+                        "version": 1,
+                        "orderKey": f"a{index}0",
+                        "title": headings[label],
+                    }
+                )
             blocks.append(row)
             dependencies["narrationTimingMaps"].append(timing)
             dependencies["occurrenceResolutions"].append(descriptor)
@@ -250,4 +278,9 @@ def prepare(root: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    prepare(parser.parse_args().root.resolve())
+    parser.add_argument("--rows-in-place", action="store_true")
+    args = parser.parse_args()
+    if args.rows_in_place:
+        prepare(args.root.resolve(), ROWS_IN_PLACE, HEADINGS)
+    else:
+        prepare(args.root.resolve())

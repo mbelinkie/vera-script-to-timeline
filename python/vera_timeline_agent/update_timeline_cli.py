@@ -37,6 +37,7 @@ from .timeline_baseline import (
 from .timeline_mixed import (
     MixedLayoutError,
     project_mixed,
+    row_extents,
     same_timeline,
     timeline_wide,
 )
@@ -274,7 +275,7 @@ def update_once(
                     not full
                     and chosen >= changing
                     and _document_rows(document) == new_order
-                    and view["timeline"] != baseline.view["timeline"]
+                    and row_extents(manifest) != row_extents(baseline.manifest)
                     and same_timeline(
                         manifest, view, current.manifest, current.view, markers=False
                     )
@@ -371,7 +372,10 @@ def update_once(
                             f"{plan['label']} is in conflict and must be named "
                             f"to be updated ({plan['conflictReason']})"
                         )
-            done = {p["rowId"] for p in chosen_plans if p["edits"]}
+            # A moved row can end up on its old frames once others are gone.
+            done = {p["rowId"] for p in chosen_plans if p["edits"]} | (
+                row_edits.moved if structural else frozenset()
+            )
             blockers += [
                 f"{by_id[row]['label']} has nothing to update"
                 for row in sorted(chosen - done, key=list(by_id).index)
@@ -394,11 +398,16 @@ def update_once(
         lengthy = can_retime and any(
             p["group"] == planning.ROUTE_RETIME and p["refusal"] is None for p in plans
         )
-        gaps = (
-            []
-            if lengthy
-            else planning.global_gaps(baseline.view, current.view, comparison)
-        )
+        gaps = planning.global_gaps(baseline.view, current.view, comparison)
+        if lengthy:
+            gaps = (
+                [
+                    "Section headings or other script markers changed. They are "
+                    "updated only when every changed row is."
+                ]
+                if planning.markers_reworded(baseline.view, current.view)
+                else []
+            )
         emit(planning.render_plan(plans, gaps))
         # The same music warnings the build prints, so a short file is not missed.
         report_path = output / "build-report.json"
@@ -468,13 +477,12 @@ def update_once(
         moved_rows = tuple(item["rowId"] for item in evaluation.moved_along)
         shape = evaluation.extra
         structural = bool(shape["structural"])
-        if not structural:
-            # Only pictures are swapped; those clips keep their places.
-            gaps = planning.global_gaps(baseline.view, current.view, comparison)
-        elif not shape["full"]:
-            gaps = planning.global_gaps(baseline.view, current.view, comparison)
-        else:
-            gaps = []
+        gaps = (
+            []
+            if shape["full"]
+            else planning.unowned_gaps(comparison)
+            + planning.marker_gaps(shape["manifest"], shape["view"], current)
+        )
 
         # He may have kept working while the plan was on screen.
         manager, timeline, observation_now, now_snapshot = read()
@@ -583,10 +591,17 @@ def update_once(
 
         if retiming:
             window = shape["view"]["timeline"]
-            # A clip he added may run past the script's last frame.
+            # A clip he added may run past the script's last frame, and one he
+            # trimmed may stop short of it. The end follows the last clip.
+            script_end = window["startFrame"] + window["durationFrames"]
+            last_clip = max(
+                (row["start"] + row["duration"] for row in before["items"]), default=0
+            )
             bounds = [
                 window["startFrame"],
-                max(window["startFrame"] + window["durationFrames"], checked["end"]),
+                checked["end"]
+                if before["bounds"][1] == last_clip
+                else max(script_end, checked["end"]),
             ]
             try:
                 attempt = planning.record_outcome(

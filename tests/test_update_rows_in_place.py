@@ -28,6 +28,7 @@ from test_update_timeline_cli import (
     _places,
 )
 from vera_timeline_agent import timeline_baseline
+from vera_timeline_agent import timeline_update as planning
 from vera_timeline_agent import update_timeline_cli as cli
 from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
 from vera_timeline_agent.build_timeline_once import exclusive_resolve_build
@@ -639,7 +640,7 @@ def test_safe_rows_that_get_in_each_others_way_leave_only_one_out(
     new = [("a", "a", 14), B, ("c", "c", 14), D]
     case = _finished(tmp_path, monkeypatch, [A, B, C, D], new)
     # His clip over b slides 4 with it, and 4 more would reach the next one.
-    real = cli.planning.settle_safe
+    real = planning.settle_safe
 
     def crowded(plans: Any, evaluate: Any) -> Any:
         def judged(chosen: frozenset[str]) -> Any:
@@ -650,7 +651,7 @@ def test_safe_rows_that_get_in_each_others_way_leave_only_one_out(
 
         return real(plans, judged)
 
-    monkeypatch.setattr(cli.planning, "settle_safe", crowded)
+    monkeypatch.setattr(planning, "settle_safe", crowded)
     report = case.run("safe")
     assert "All safe rows leaves these out" in case.said[0]
     assert [row["rowId"] for row in report["rowsUpdated"]] == ["a"]
@@ -743,3 +744,220 @@ def test_choosing_only_a_swap_records_a_usable_baseline_beside_a_length_change(
         observe_current(case.resolve, saved.saved, saved.view)["differenceCount"] == 0
     )
     assert _places(case) == [(0, 10), (10, 10), (20, 10)] and len(ROWS) == 3
+
+
+# Found by running random scripts through the whole update.
+
+
+def _with_bed(
+    script: tuple[Any, Any, Any], first: str, last: str
+) -> tuple[Any, Any, Any]:
+    """Lay one music bed from the start of ``first`` to the end of ``last``."""
+    _, manifest, view = script
+    spans = {
+        event["provenance"]["blockId"]: event["recordRange"]
+        for event in manifest["events"]
+        if event["kind"] == "primary_visual"
+    }
+    start, end = spans[first]["startFrame"], spans[last]["endFrame"]
+    event = {
+        "eventId": "bed",
+        "kind": "music",
+        "trackId": "m",
+        "provenance": {
+            "documentId": DOCUMENT,
+            "blockId": first,
+            "sourceId": "src-song",
+            "deliveredSourceHash": "sha256:song",
+        },
+        "recordRange": {"startFrame": start, "endFrame": end},
+        "sourceRange": {"startFrame": 0, "endFrame": end - start},
+        "music": {
+            "spanId": "span",
+            "startRowId": first,
+            "endRowId": last,
+            "gainDb": -12,
+            "requestedEndFrame": end,
+        },
+    }
+    manifest["events"].append(event)
+    manifest["tracks"].append({"id": "m"})
+    view["tracks"].append({"id": "m", "kind": "audio", "index": 5, "name": "Music"})
+    view["sources"].append(
+        {
+            "id": "src-song",
+            "kind": "audio",
+            "path": "Media/Narration/song.wav",
+            "contentHash": "sha256:song",
+        }
+    )
+    view["events"].append(
+        {
+            "id": "bed",
+            "sourceId": "src-song",
+            "kind": "music",
+            "trackId": "m",
+            "trackKind": "audio",
+            "recordRange": {"startFrame": start, "durationFrames": end - start},
+            "sourceRange": {"startFrame": 0, "durationFrames": end - start},
+            "v2Event": event,
+        }
+    )
+    return script
+
+
+def test_a_music_bed_follows_a_row_removed_from_under_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Finished(
+        tmp_path,
+        monkeypatch,
+        _with_bed(_script("build-1", [A, B, C, D]), "a", "c"),
+        _with_bed(_script("build-2", [A, C, D]), "a", "c"),
+    )
+    _hand_clip(case, "his", 32, 4)  # Near the bed's row, not on the removed one.
+    report = case.run(["was2"])
+    assert report["status"] == "updated" and report["baselineComplete"]
+    bed = case.item("bed")
+    assert (bed.start, bed.duration) == (0, 20)
+
+
+def test_a_row_that_music_starts_on_is_not_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Finished(
+        tmp_path,
+        monkeypatch,
+        _with_bed(_script("build-1", [A, B, C, D]), "b", "c"),
+        _with_bed(_script("build-2", [A, C, ("d", "d", 14)]), "c", "c"),
+    )
+    report = case.run("safe")
+    refused = {row["rowId"]: row["reason"] for row in report["rowsRefused"]}
+    assert "where music starts" in refused["b"]
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["d"]
+    assert case.item("bed").start == 10
+
+
+def test_an_end_card_follows_the_end_when_the_last_row_goes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [A, B])
+    card = _hand_clip(case, "card", 30, 8)
+    assert case.run("safe")["status"] == "updated"
+    assert card.start == 20
+
+
+def test_a_shortened_last_clip_does_not_make_a_good_update_uncertain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [A, C])
+    case.item("event-c").duration = 6
+    case.timeline.length = 26  # The timeline ends with its last clip.
+    assert case.run("safe")["status"] == "updated"
+    assert (case.item("event-c").start, case.item("event-c").duration) == (10, 6)
+
+
+def test_a_heading_with_nothing_left_to_open_loses_its_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(
+        tmp_path,
+        monkeypatch,
+        [A, B, C],
+        [A, C, ("d", "d", 10)],
+        before={"b": "one", "c": "two"},
+        after={"c": "two"},
+    )
+    assert case.run(["was2"])["status"] == "updated"
+    assert {m["note"]: f for f, m in case.timeline.markers.items()} == {"two": 10}
+
+
+def test_a_moved_row_that_lands_on_its_old_frames_is_not_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(
+        tmp_path, monkeypatch, [A, B, C, D, ("e", "e", 10)], [A, C, ("e", "e", 10), D]
+    )
+    report = case.run(["was2", "d"])  # Removing b pulls d back to where it was.
+    assert report["status"] == "updated" and report["baselineComplete"]
+    _holds(case.timeline, case.view)
+
+
+def test_a_script_transition_is_not_split_by_a_new_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _script("build-1", [A, B, C])
+    old[1]["transitions"] = [
+        {
+            "id": "t1",
+            "fromRowId": "a",
+            "toRowId": "b",
+            "disposition": "apply",
+            "outgoingEventId": "event-a",
+            "incomingEventId": "event-b",
+            "boundaryFrame": 10,
+            "startFrame": 8,
+            "endFrame": 12,
+            "requestedDurationFrames": 4,
+            "alignment": "center",
+            "effectIdentity": {"name": "Cross Dissolve", "category": "video"},
+        }
+    ]
+    new = _script("build-2", [A, D, B, ("e", "e", 10), C])
+    case = Finished(tmp_path, monkeypatch, old, new)
+    report = case.run(["e"])
+    refused = {row["rowId"]: row["reason"] for row in report["rowsRefused"]}
+    assert "transition sits on a cut this change opens" in refused["d"]
+    assert _names(case) == [("a", 0), ("b", 10), ("e", 20), ("c", 30)]
+
+
+def test_a_new_still_is_placed_the_way_a_build_places_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new = _script("build-2", [A, D, B])
+    next(s for s in new[2]["sources"] if s["id"] == "src-d")["kind"] = "still"
+    case = Finished(tmp_path, monkeypatch, _script("build-1", [A, B]), new)
+    assert case.run("safe")["status"] == "updated"
+    still = next(i for i in case.timeline.tracks["video", 1] if i.start == 10)
+    assert still.properties["Scaling"] == RowResolve.SCALE_FIT
+    assert still.duration == 10
+
+
+def test_a_new_row_on_a_track_the_timeline_lacks_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new = _script("build-2", [A, D, B, ("c", "c", 14)])
+    for event in new[2]["events"]:
+        if event["id"] == "event-d":
+            event["trackId"] = event["v2Event"]["trackId"] = "v2"
+    new[1]["tracks"].append({"id": "v2"})
+    new[2]["tracks"].append({"id": "v2", "kind": "video", "index": 2, "name": "V2"})
+    case = Finished(tmp_path, monkeypatch, _script("build-1", [A, B, C]), new)
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["c"]
+    refused = {row["rowId"]: row["reason"] for row in report["rowsRefused"]}
+    assert "track the timeline does not have" in refused["d"]
+
+
+def test_a_record_written_before_rows_could_move_still_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#104 recorded a picture swap with no mode."""
+    changed = {"row-1": ("clip-row-1", 14), "row-2": ("new-picture", 10)}
+    case = Case(tmp_path, monkeypatch, changed, version=V212)
+    case.run(["2"])
+    path = case.output / "timeline-update.json"
+    record = json.loads(path.read_text())
+    new = timeline_baseline.load_baseline(case.output)
+    for event in (*case.manifest["events"], *case.view["events"]):
+        if "row-2" in json.dumps(event):  # The earlier format needs equal places.
+            for value in (event, event.get("v2Event", {})):
+                span = value.get("recordRange", {})
+                if span.get("startFrame") == 14:
+                    span["startFrame"] = 10
+                if span.get("endFrame") == 24:
+                    span["endFrame"] = 20
+    del record["mode"]
+    path.write_text(json.dumps(record))
+    old = timeline_baseline.load_baseline(case.output)
+    assert old.view["events"] == new.view["events"] and old.saved == new.saved

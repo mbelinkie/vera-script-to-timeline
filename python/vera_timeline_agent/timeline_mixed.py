@@ -197,6 +197,26 @@ def _check_gaps(
             )
 
 
+def marker_facts(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """Each script marker by what it says and where it sits in its row."""
+    extents = row_extents(manifest)
+    facts: dict[str, Any] = {}
+    for event in manifest["events"]:
+        if event["kind"] != MARKER_KIND:
+            continue
+        frame = event["recordRange"]["startFrame"]
+        home = next(
+            (row for row, (first, end) in extents.items() if first <= frame < end),
+            None,
+        )
+        facts[event["eventId"]] = (
+            home,
+            frame - extents[home][0] if home is not None else frame,
+            _at_frame((event.get("marker") or {}).get("text"), frame, 0),
+        )
+    return facts
+
+
 def _retarget(
     event: Mapping[str, Any], start: int, end: int, requested_end: int | None
 ) -> dict[str, Any]:
@@ -237,8 +257,9 @@ def _place(
     first, last = music["startRowId"], music["endRowId"]
     if not {first, last} <= origin.keys() or not {first, last} <= starts.keys():
         raise MixedLayoutError(
-            "music starts or ends on a row this change removes. Changing where "
-            "music starts or ends is not done in place yet"
+            "music starts or ends on a row that this change adds, removes or "
+            "leaves out. Changing where music starts or ends is not done in "
+            "place yet"
         )
     if starts[last] < starts[first]:
         raise MixedLayoutError("music would end before the row it starts in")
@@ -268,18 +289,26 @@ def _markers(
 ) -> list[dict[str, Any]]:
     """The script's own markers, each following the row it sits in.
 
-    A heading's marker opens the next row that has clips. Any other marker
+    A heading's marker opens the next row that has clips; like the compiler,
+    only the last of several headings before one row has one. Any other marker
     keeps its place inside its row; a chosen row takes the current script's.
     """
     result: list[dict[str, Any]] = []
     placed: set[str] = set()
+    headings = {
+        _row_of(event)
+        for event in base["events"]
+        if event["kind"] == MARKER_KIND
+        and _row_of(event) not in old
+        and _row_of(event) not in new
+    }
     following: dict[str, str] = {}
     upcoming: str | None = None
     for block in reversed(blocks):
         if block in starts:
             upcoming = block
-        elif upcoming is not None:
-            following[block] = upcoming
+        elif upcoming is not None and block in headings:
+            following[block], upcoming = upcoming, None
 
     def home(event: Mapping[str, Any], extents: Extents) -> str | None:
         frame, own = event["recordRange"]["startFrame"], _row_of(event)
@@ -298,7 +327,7 @@ def _markers(
                 continue
             if row not in old and row not in new:  # A heading, not a row.
                 if mine or row not in following:
-                    continue
+                    continue  # Nothing is left for this heading to open.
                 frame = starts[following[row]]
             else:
                 inside = home(event, extents)
@@ -380,6 +409,23 @@ def project_mixed(
         raise FixedFrameError(
             "markers or clips that belong to no row sit at fixed frames, "
             "so a change of length is applied with every changed row together"
+        )
+
+    spans = {
+        event["eventId"]
+        for event in current_manifest["events"]
+        if event["kind"] == SPANNING_KIND
+    }
+    if any(
+        event["kind"] == SPANNING_KIND
+        and _row_of(event) in chosen
+        and _row_of(event) not in starts
+        and event["eventId"] in spans
+        for event in base_manifest["events"]
+    ):
+        raise MixedLayoutError(
+            "music that the script keeps starts on a row this change removes. "
+            "Changing where music starts is not done in place yet"
         )
 
     def from_build(
