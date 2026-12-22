@@ -45,6 +45,11 @@
   outline: 2px solid var(--gold);
   outline-offset: 2px;
 }
+/* TL1104 r3's style-focus for the account menu's items. */
+#next-z10-header [role="menuitem"]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: -2px;
+}
 /* r36 presence lives inside the newer shared shell. Bound long rosters so
    they never displace the account or save controls. */
 #next-z10-header [data-r32pres]:focus {
