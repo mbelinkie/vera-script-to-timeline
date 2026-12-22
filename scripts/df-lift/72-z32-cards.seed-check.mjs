@@ -1,6 +1,8 @@
+/* global document, getComputedStyle */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { URL } from "node:url";
 import { isZ32StillViewer, stateHook } from "./z32-cards.measure-state.mjs";
 import { withMeasurementState } from "./measure-region.mjs";
 import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
@@ -51,7 +53,7 @@ async function assertCards(next, expected, viewport, viewer = false) {
       // "Not available yet" note, and nothing is disabled, editable or linked.
       inert: !el.hasAttribute("aria-disabled") && el.tabIndex === 0 &&
         // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
-        [...el.querySelectorAll("button:not([data-vmore]),input,select")].every(node => !node.disabled && node.hasAttribute("data-z32-unwired")) &&
+        [...el.querySelectorAll("button:not([data-vmore]):not([data-reselect]),input,select")].every(node => !node.disabled && node.hasAttribute("data-z32-unwired")) &&
         [...el.querySelectorAll("input")].every(node => node.readOnly) &&
         [...el.querySelectorAll("button")].every(node => node.type === "button") &&
         !el.querySelector("[contenteditable],img,[href],[src]"),
@@ -194,7 +196,10 @@ export default {
       return after.display === "none" ? null : after.content;
     });
     const card = next.locator(selector + '[data-z32-kind="still"][data-z32-placement="content"]').first();
-    const reselect = next.locator(selector + " [data-reselect]");
+    const reselect = card.locator("[data-reselect]");
+    const menu = card.locator("[data-vmore]");
+    await card.scrollIntoViewIfNeeded();
+    const header = await menu.boundingBox();
     assert.equal(await note(card), null);
     assert.equal(await reselect.count(), 0);
     await card.hover();
@@ -205,12 +210,19 @@ export default {
     await card.focus();
     assert.equal(await note(card), '"Not available yet"');
     assert.equal(await reselect.getAttribute("data-reselect"), await card.getAttribute("data-z32-occurrence"));
-    for (const key of ["Enter", " ", "Tab", "Enter", " ", "Tab", "Enter"]) await next.keyboard.press(key);
+    assert.deepEqual(await menu.boundingBox(), header, "hover/focus leaves header in place");
+    assert.equal(await reselect.getAttribute("data-z32-unwired"), null);
+    await reselect.press("Enter");
+    const panel = next.locator("[data-z51-reselect-panel]");
+    await panel.waitFor({ state: "visible" });
+    await next.keyboard.press("Escape");
+    await panel.waitFor({ state: "detached" });
+    assert.equal(await reselect.evaluate(el => document.activeElement === el), true);
     await next.evaluate(() => document.activeElement?.blur());
     await next.mouse.move(0, 0);
     await assertCards(next, expected, viewport);
     assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
-    assert.equal(requests.length, before, "unwired keys make no requests");
+    assert.equal(requests.length, before, "opening and cancelling Reselect makes no requests");
   },
   async beforeResize({ next }) {
     return next.locator(selector).elementHandles();

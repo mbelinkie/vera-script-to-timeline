@@ -78,7 +78,7 @@ async function assertCards(next, saved, viewport, expected) {
     thumbnail: el.querySelector('[role="img"]').getAttribute("aria-label"),
     template: el.getAttribute("data-df-lift"),
     label: el.getAttribute("aria-label"),
-    buttons: el.querySelectorAll("button").length,
+    buttons: el.querySelectorAll("button:not([data-reselect])").length,
     box: { width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height },
     slot: el.getAttribute("data-slot"), right: el.parentElement.getAttribute("data-rowid"),
     mount: el.parentElement.getAttribute("data-z20-mount"), variant: el.getAttribute("data-df-variant"),
@@ -88,7 +88,7 @@ async function assertCards(next, saved, viewport, expected) {
     inert: el.hasAttribute("data-z31-unwired"),
     chromeIntact: !el.hasAttribute("aria-disabled") &&
       // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
-      [...el.querySelectorAll("button")].every(b => b.type === "button" && (b.hasAttribute("data-vmore") || b.hasAttribute("data-z31-unwired")) &&
+      [...el.querySelectorAll("button")].every(b => b.type === "button" && (b.hasAttribute("data-vmore") || b.hasAttribute("data-reselect") || b.hasAttribute("data-z31-unwired")) &&
         !b.hasAttribute("aria-disabled")),
     more: el.querySelector("[data-vmore]")?.getAttribute("aria-label") ?? null,
     remote: !!el.querySelector("img[src], video, audio, a[href], iframe"),
@@ -193,6 +193,25 @@ export default {
     await next.keyboard.press("Shift+Tab");
     assert.equal(await note(first), hasFrame(expected[0]) ? null : '"Not available yet"');
     await next.evaluate(() => document.activeElement?.blur());
+    const primary = expected.find(c => c.kind === "primary");
+    assert.ok(primary, "seeded narrated Footage occurrence");
+    const anchored = next.locator(`[data-z31-placement="${primary.placementId}"]`);
+    const more = anchored.locator("[data-vmore]");
+    await anchored.scrollIntoViewIfNeeded();
+    const header = await more.boundingBox();
+    await anchored.focus();
+    const reselect = anchored.locator("[data-reselect]");
+    await reselect.waitFor({ state: "visible" });
+    assert.equal(await reselect.getAttribute("data-reselect"), primary.placementId);
+    assert.deepEqual(await more.boundingBox(), header, "Footage Reselect leaves header in place");
+    await reselect.press("Enter");
+    const review = next.locator("[data-z51-reselect-panel]");
+    await review.waitFor({ state: "visible" });
+    await next.keyboard.press("Escape");
+    await review.waitFor({ state: "detached" });
+    assert.equal(await reselect.evaluate(el => document.activeElement === el), true);
+    await next.evaluate(() => document.activeElement?.blur());
+    await next.mouse.move(0, 0);
     for (const [index, oracle] of expected.entries()) {
       const card = cards.nth(index);
       const isK2 = oracle.rowId === allRows.k2;
@@ -224,6 +243,7 @@ export default {
     }
     // Interactions on distant cards must not change the shared frame crop.
     await next.evaluate(() => document.activeElement?.blur());
+    await next.mouse.move(0, 0);
     await scroller.evaluate((el, top) => { el.scrollTop = top; }, originalScroll);
     await next.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
     assert.equal(next.url(), url);
