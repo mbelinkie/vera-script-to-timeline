@@ -227,6 +227,8 @@
       "test/http.test.ts",
       "test/image-background-settings.browser.test.ts",
       "test/image-background-settings.test.ts",
+      "test/project-settings.browser.test.ts",
+      "test/project-settings.test.ts",
       "test/library-badge-counts.test.ts",
       "test/live-authoring.browser.test.ts",
       "test/local-relink-verifier.test.ts",
