@@ -3337,6 +3337,7 @@
     },
     {
       "id": "s03.dfz-z35-return.default",
+      "alignPageY": true,
       "kind": "region",
       "status": "locked",
       "authority": "s03-r36",
@@ -3453,10 +3454,11 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z20-mount=\"right\"][data-rowid=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z35-addzone=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Whole add zone including its trailing spacer. Inert highlighted trigger only; action menu portal is outside draft scope."
+      "note": "Whole add zone including its trailing spacer, with the real + Visual trigger focused and the Add a visual menu open. The menu is mounted in a separate portal outside this region's crop; the seeded measurement hook verifies it opens and closes."
     },
     {
       "id": "s03.dfz-z33-graphic.default",
+      "alignPageY": true,
       "kind": "region",
       "status": "pending",
       "authority": "s03-r29",
@@ -3505,12 +3507,17 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]",
-        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
+        "setup": [
+          { "action": "click", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]" } },
+          { "action": "hover", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"left\"]" } },
+          { "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }
+        ]
       },
-      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes."
+      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes. App: the still gets the same focus, but after a mouse click and with the pointer moved off the cards. Keyboard focus shows the still's \"Not available yet\" note, which hangs over this card; the design has no such note."
     },
     {
       "id": "s03.dfz-z33-graphic.role-viewer",
+      "alignPageY": true,
       "kind": "region",
       "status": "pending",
       "authority": "s03-r29",
@@ -3556,9 +3563,10 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]"
+        "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]",
+        "setup": [{ "action": "reveal", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]" } }]
       },
-      "note": "Full graphic card in s03.role-viewer: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes."
+      "note": "Full graphic card in s03.role-viewer: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. App: the Viewer has no ⋯ to show, so the card is only scrolled into view."
     },
     {
       "id": "s03.dfz-z22-annotations.default",
@@ -4351,6 +4359,7 @@
     },
     {
       "id": "s03.dfz-z31-k1.default",
+      "alignPageY": true,
       "kind": "region",
       "status": "pending",
       "authority": "s03-r36",
@@ -4396,6 +4405,7 @@
     },
     {
       "id": "s03.dfz-z31-k2.default",
+      "alignPageY": true,
       "kind": "region",
       "status": "pending",
       "authority": "s03-r36",
@@ -5013,6 +5023,286 @@
         "setup": [{"action": "click", "viewport": "1024x768", "target": {"selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type [data-secmore]"}}, {"action": "focus", "target": {"selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"116\"][data-z31-repeat-count=\"3\"][data-z31-repeat-index=\"1\"]"}}]
       },
       "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Viewer state not reachable from the enrolled producer receipt; do not substitute a query role or synthetic card."
+    },
+    {
+      "id": "clip-breaker.r2.main",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "clip-breaker-r2",
+      "reference": {
+        "design": "clip-breaker-r2",
+        "entry": "default"
+      },
+      "note": "1. A long build offers the game — overview only; live feature regions are separate.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "clip-breaker.r2.main"
+    },
+    {
+      "id": "clip-breaker.r2.play-long-script",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "clip-breaker-r2",
+      "reference": {
+        "design": "clip-breaker-r2",
+        "entry": "default"
+      },
+      "note": "2. Playing: long script, phrase bricks — overview only; live feature regions are separate.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "clip-breaker.r2.play-long-script"
+    },
+    {
+      "id": "clip-breaker.r2.play-short-script",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "clip-breaker-r2",
+      "reference": {
+        "design": "clip-breaker-r2",
+        "entry": "default"
+      },
+      "note": "3. Playing: short script, word bricks, repeated — overview only; live feature regions are separate.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "clip-breaker.r2.play-short-script"
+    },
+    {
+      "id": "clip-breaker.r2.play-empty-script",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "clip-breaker-r2",
+      "reference": {
+        "design": "clip-breaker-r2",
+        "entry": "default"
+      },
+      "note": "4. Playing: empty script, VERA wall — overview only; live feature regions are separate.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "clip-breaker.r2.play-empty-script"
+    },
+    {
+      "id": "clip-breaker.r2.timeline-ready",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "clip-breaker-r2",
+      "reference": {
+        "design": "clip-breaker-r2",
+        "entry": "default"
+      },
+      "note": "5. Build finished: timeline ready — overview only; live feature regions are separate.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "clip-breaker.r2.timeline-ready"
+    },
+    {
+      "id": "table-card.r3.main",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "note": "1 · Add a Table on selected words — design-only until #1177.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "table-card.r3.main"
+    },
+    {
+      "id": "table-card.r3.paste",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "note": "2 · Paste from Google Sheets, set title and highlights — design-only until #1177.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "table-card.r3.paste"
+    },
+    {
+      "id": "table-card.r3.saved",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "note": "3 · Saved Table card in the script — design-only until #1177.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "table-card.r3.saved"
+    },
+    {
+      "id": "table-card.r3.edit",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "note": "4 · Edit an existing Table, with Undo — design-only until #1177.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "table-card.r3.edit"
+    },
+    {
+      "id": "table-card.r3.groups",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "note": "5 · Long list: Two Groups and a fit warning — design-only until #1177.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "table-card.r3.groups"
+    },
+    {
+      "id": "table-card.r3.refuse",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "note": "6 · Too big: refused before saving — design-only until #1177.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "table-card.r3.refuse"
+    },
+    {
+      "id": "table-card.r3.expanded",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "note": "7 · Expand the preview to read the table — design-only until #1177.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "table-card.r3.expanded"
+    },
+    {
+      "id": "table-card.r3.pick",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "note": "8 · Set highlight word: pick a word in the range — design-only until #1177.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "table-card.r3.pick"
+    },
+    {
+      "id": "table-card.r3.unticked",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "note": "9 · All rows unticked: button off, word kept, marker gone — design-only until #1177.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": null,
+      "state": "table-card.r3.unticked"
     }
   ]
 }

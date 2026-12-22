@@ -431,7 +431,13 @@ const POLISH = {
   }
 };
 test("K1/K2 polish exceptions are exact and never cover card corners or duration labels", () => {
-  assert.deepEqual(polish.map(e => e.id), Object.keys(POLISH));
+  const removedPagePhaseMasks = Object.keys(POLISH).filter((id) => id.includes("page-phase-text"));
+  assert.deepEqual(removedPagePhaseMasks, [
+    "z31-k1-page-phase-text-1280x800", "z31-k1-page-phase-text-1024x768", "z31-k2-page-phase-text-1024x768",
+  ]);
+  assert.deepEqual(polish.map(e => e.id), Object.keys(POLISH).filter((id) => !removedPagePhaseMasks.includes(id)));
+  assert.deepEqual(inputs.regions.regions.filter((region) => ["s03.dfz-z31-k1.default", "s03.dfz-z31-k2.default"].includes(region.id))
+    .map((region) => [region.id, region.alignPageY]), [["s03.dfz-z31-k1.default", true], ["s03.dfz-z31-k2.default", true]]);
   for (const e of polish) {
     const { id, difference, reason, ...pin } = e;
     assert.ok(difference && reason, id);

@@ -156,12 +156,8 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
     Timeline record anchors.
     """
     from .build_stage_receipt import hash_file
-    from .media_preparation import (
-        MediaPreparationError,
-        MediaTools,
-        inspect_logged_cut_audio,
-        logged_audio_timestamp_end,
-    )
+    from .logged_clip_audio import inspect_logged_cut_audio, logged_audio_timestamp_end
+    from .media_preparation import MediaPreparationError, MediaTools
     from .music_input import inspect_music
     from .research_cut_binding import (
         copy_cut,

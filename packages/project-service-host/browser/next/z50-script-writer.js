@@ -10,6 +10,7 @@
 
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
 import { savedPlacementCommand } from "../stash-actions.js";
+import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
@@ -159,6 +160,30 @@ function matchesGapReceipt(prior, next, command) {
   return same(expected, next);
 }
 
+// How long the host may take to answer. A redraw can hold the page past that
+// time with the answer already delivered but unread, and AbortSignal.timeout
+// would then discard a completed save (#1876). So at the deadline, first run
+// what is already queued: reading an answer takes a few turns of the event loop,
+// not time. A host that has not answered is still aborted at the deadline.
+// Messages, not timers: a background tab delays each chained timer by a second.
+const unreadTurns = 8;
+function answerDeadline(timeout) {
+  const controller = new AbortController();
+  const expire = () => {
+    const { port1, port2 } = new MessageChannel();
+    let turns = 0;
+    port1.onmessage = () => {
+      if (++turns < unreadTurns) { port2.postMessage(null); return; }
+      port1.close();
+      controller.abort(new DOMException("The host did not answer in time.", "TimeoutError"));
+    };
+    port2.postMessage(null);
+  };
+  // As with AbortSignal.timeout, a pending deadline never keeps a test process alive.
+  setTimeout(expire, timeout).unref?.();
+  return controller.signal;
+}
+
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
   now = () => Date.now(), newId = () => crypto.randomUUID(), libraryCatalog = () => null,
   scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id) }) {
@@ -174,7 +199,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const send = (path, method, body, signal, timeout = 12_000) => request(path, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
     headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
+    signal: signal ? AbortSignal.any([signal, answerDeadline(timeout)]) : answerDeadline(timeout),
   });
   const blocked = () => disposed || failure === "conflict" || failure === "uncertain";
   const blockedMessage = () => failure === "uncertain" ? uncertainPlacement
@@ -742,11 +767,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * One whole-row action from a menu (DF-57's Stash): the model's own command,
      * saved as one Undo step named `label`. Undo returns focus to `focus`.
      */
-    action(command, label, focus, reverseFocus) {
+    action(command, label, focus, reverseFocus, rowIntent) {
+      // Capture the caller's command before any earlier queued operation yields.
+      // The only existing /next/ whole-row caller is single Stash; deletion and
+      // group Stash must always carry the exact captured active-Draft intent.
+      const guarded = guardedRowAction(command) || rowIntent !== undefined;
+      if (guarded) {
+        command = structuredClone(command);
+        rowIntent = structuredClone(rowIntent);
+      }
       return run(async () => {
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
+        if (guarded && !matchesRowAction(document, rowIntent, command)) {
+          refusal = staleRangeMessage;
+          changed();
+          return { ok: false, message: refusal };
+        }
         let next;
         try {
           next = await apply(document, command);

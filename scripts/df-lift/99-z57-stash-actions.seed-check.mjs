@@ -1,6 +1,8 @@
 /* global document */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { withViewerSession } from "./measure-seed.mjs";
 
 const frame = "#next-frame";
 
@@ -31,6 +33,22 @@ export async function savedAfter(next, from) {
   assert.equal(await next.evaluate(() => globalThis.z57Edits().message), "");
 }
 
+// #1876: a redraw that restyles the page once per bracketed word (about 190 times
+// for this script) holds it for seconds, and the save receipt goes unread. A
+// count, not a time, so it does not depend on the runner's speed.
+async function countRestyles(next) {
+  const cdp = await next.context().newCDPSession(next);
+  await cdp.send("Performance.enable");
+  const read = async () => (await cdp.send("Performance.getMetrics")).metrics.find(metric => metric.name === "RecalcStyleCount").value;
+  const before = await read();
+  return async label => {
+    const count = await read() - before;
+    await cdp.detach();
+    console.log("Z57 " + label + " redraw restyles:", count);
+    assert.ok(count < 80, label + " restyled the page " + count + " times");
+  };
+}
+
 export default {
   id: "z57-stash-actions",
   async afterLoad({ next }) {
@@ -42,9 +60,11 @@ export default {
   // Stashing writes, so it runs on a copy of the seeded script; the seed itself stays unchanged.
   async afterStates(ctx) {
     for (const [width, height] of [[1280, 800], [1024, 768]]) {
+      await runDeleteRangeActions(ctx, { width, height });
       await runSavedActions(ctx, { width, height });
       await runNoteClipActions(ctx, { width, height });
       await assertAccountReadOnly(ctx, { width, height });
+      await assertViewerReadOnly(ctx, { width, height });
     }
   },
   async empty({ next, origin, emptyId, emptySaved }) {
@@ -77,6 +97,250 @@ export async function createSavedCopy(page, seed) {
   return { copyId, original };
 }
 
+// Independent synthetic rows with no references, plus a separate section.
+async function runDeleteRangeActions({ next, page, origin, saved: seed, evidence }, size) {
+  const copyId = randomUUID();
+  const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
+  copy.id = randomUUID();
+  const heading = title => ({ type: "section", id: randomUUID(), orderKey: randomUUID(), title, version: 1 });
+  const row = text => ({ type: "narration", id: randomUUID(), orderKey: randomUUID(), text, version: 1,
+    tokens: [...text.matchAll(/\S+/gu)].map(match => ({ id: randomUUID(), value: match[0],
+      startOffset: match.index, endOffset: match.index + match[0].length })),
+    primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
+      id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
+      boundaryBefore: { kind: "row_start" }, payload: { kind: "on_camera", presenterChoiceId: null },
+      playoutPolicy: "match_structural_interval",
+    }] }, overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [] });
+  const [blank, a, b, c, outside] = ["", "Range first", "Range second", "Range third", "Outside section"].map(row);
+  const otherHeading = heading("Z57 other section");
+  copy.activeDraft.blocks.push(heading("Z57 range fixture"), blank, a, b, c, otherHeading, outside);
+  // Preserve a real saved restore boundary so deletion of this otherwise
+  // ordinary outside row must be refused by the existing contract.
+  const protectedStash = row("Protected saved row");
+  assert.ok(Array.isArray(copy.stash) && Array.isArray(copy.stashOutline));
+  copy.stash.push({ id: randomUUID(), rows: [protectedStash], supportingItems: [],
+    originalGap: { sectionId: otherHeading.id, afterRowId: null, beforeRowId: outside.id } });
+  copy.stashOutline.push({ rowId: protectedStash.id, kind: "row", sectionId: null, parentRowId: null });
+  await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
+    clientRequestId: randomUUID(), document: copy });
+  const url = origin + "/next/?project=" + copyId + "&panel=stash";
+  const read = () => fixture(page, "/authoring/projects/" + copyId + "/document");
+  const original = await read();
+  const writes = [];
+  const traffic = req => {
+    const pathname = new URL(req.url()).pathname;
+    if (req.method() === "POST" && pathname === "/authoring/command")
+      writes.push(JSON.parse(req.postData()).command);
+    if (req.method() === "PUT" && pathname === "/authoring/projects/" + copyId + "/document")
+      writes.push("save");
+  };
+  next.on("request", traffic);
+  const open = async () => {
+    await next.goto(url);
+    await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+    await next.evaluate(async () => { globalThis.z57Edits = (await import("/next/app.js")).currentEdits; });
+  };
+  const button = row => next.locator('[data-rowmenu="' + row.id + '"]');
+  const menu = async (row, key) => {
+    await button(row).click();
+    await next.locator('[data-cmt-rm-item="' + key + '"]').click();
+  };
+  const toolbar = next.locator("[data-z57-range]");
+  const action = key => toolbar.locator('[data-z57-range-action="' + key + '"]');
+  const selected = () => next.locator("[data-z57-range-selected]").evaluateAll(nodes =>
+    nodes.map(node => node.getAttribute("data-rowband")));
+  const unchanged = async (head, count) => {
+    assert.deepEqual(await read(), head);
+    assert.equal(writes.length, count);
+  };
+  const dialog = async (click, accept, message) => {
+    const pending = next.waitForEvent("dialog");
+    const clicking = click();
+    const prompt = await pending;
+    assert.equal(prompt.type(), "confirm");
+    assert.equal(prompt.message(), message);
+    await (accept ? prompt.accept() : prompt.dismiss());
+    await clicking;
+  };
+  const history = () => next.evaluate(() => ({ undo: globalThis.z57Edits().undo, redo: globalThis.z57Edits().redo }));
+  const saved = async (before, ids, kind) => {
+    await savedAfter(next, before.revision);
+    const head = await read();
+    assert.equal(head.revision, before.revision + 1);
+    assert.deepEqual(writes.slice(-2).map(item => item === "save" ? item : item.kind), [kind, "save"]);
+    assert.deepEqual(writes.at(-2).rowIds, ids);
+    assert.deepEqual(head.document.activeDraft.blocks.map(block => block.id),
+      before.document.activeDraft.blocks.filter(block => !ids.includes(block.id)).map(block => block.id));
+    for (const id of ids) await next.locator('[data-rowband="' + id + '"]').waitFor({ state: "detached" });
+    return head;
+  };
+  const undo = async (before, fromKeyboard = false) => {
+    if (fromKeyboard) await next.keyboard.press("ControlOrMeta+z");
+    else await next.locator("#next-z11-row2 [data-undo]").click();
+    await savedAfter(next, before.revision);
+    const head = await read();
+    assert.deepEqual(head.document, original.document);
+    if (!fromKeyboard) await next.waitForFunction(() =>
+      document.activeElement?.matches("#next-z11-row2 [data-undo]"));
+    return head;
+  };
+  const redo = async (before, expected) => {
+    await next.keyboard.press("ControlOrMeta+Shift+z");
+    await savedAfter(next, before.revision);
+    const head = await read();
+    assert.deepEqual(head.document, expected.document);
+    return head;
+  };
+  try {
+    await next.setViewportSize(size);
+    await open();
+    await button(blank).click();
+    assert.deepEqual((await menuItems(next)).find(item => item[0] === "delete"),
+      ["delete", "Delete row", "Empty row. Undo stays available.", false]);
+    await next.screenshot({ path: path.join(evidence, "z57-row-menu-" + size.width + ".png") });
+    await next.locator('[data-cmt-rm-item="delete"]').click();
+    const deletedBlank = await saved(original, [blank.id], "delete_rows");
+    assert.deepEqual((await history()).undo, [{ label: "Delete row" }]);
+    assert.equal(writes.length, 2);
+    assert.deepEqual(deletedBlank.document.stash, original.document.stash);
+    // Keyboard Undo returns to the restored row; toolbar Undo deliberately
+    // retains toolbar focus (including for repeated Undo).
+    let head = await undo(deletedBlank, true);
+    await next.waitForFunction(id => document.activeElement?.id === "rm-" + id, blank.id);
+    const redone = await redo(head, deletedBlank);
+    await next.waitForFunction(() => document.activeElement?.matches("#next-z11-row2 [data-undo]"));
+    head = await undo(redone);
+
+    const beforeCancel = writes.length;
+    await button(a).click();
+    await dialog(() => next.locator('[data-cmt-rm-item="delete"]').click(), false, "Delete this row?");
+    await unchanged(head, beforeCancel);
+    assert.equal(await focused(next), "rm-" + a.id);
+    await button(a).click();
+    await dialog(() => next.locator('[data-cmt-rm-item="delete"]').click(), true, "Delete this row?");
+    const deletedA = await saved(head, [a.id], "delete_rows");
+    assert.deepEqual((await history()).undo, [{ label: "Delete row" }]);
+    head = await undo(deletedA);
+
+    const beforeRefusal = writes.length;
+    const historyBeforeRefusal = await history();
+    await button(outside).click();
+    await dialog(() => next.locator('[data-cmt-rm-item="delete"]').click(), true, "Delete this row?");
+    await next.waitForFunction(() => /restore boundary/u.test(globalThis.z57Edits().message));
+    assert.deepEqual(writes.slice(beforeRefusal), [{ kind: "delete_rows", rowIds: [outside.id] }]);
+    assert.deepEqual(await read(), head);
+    assert.deepEqual(await history(), historyBeforeRefusal);
+    await button(outside).waitFor();
+
+    const start = async row => { await menu(row, "range"); await toolbar.waitFor(); };
+    const count = writes.length;
+    await start(a);
+    assert.deepEqual(await selected(), [a.id]);
+    assert.ok(await action("delete").isDisabled());
+    await button(outside).click();
+    assert.match(await toolbar.locator('[role="status"]').innerText(), /one section/);
+    assert.deepEqual(await selected(), [a.id]);
+    assert.ok(await action("delete").isDisabled());
+    await button(c).click();
+    assert.deepEqual(await selected(), [a.id, b.id, c.id]);
+    assert.match(await toolbar.locator('[role="status"]').innerText(), /3 rows selected/);
+    assert.equal(await action("delete").innerText(), "Delete group");
+    assert.ok(await action("stash-group").isEnabled());
+    const toolbarBox = await toolbar.boundingBox();
+    assert.ok(toolbarBox && toolbarBox.x >= 0 && toolbarBox.y >= 0 &&
+      toolbarBox.x + toolbarBox.width <= size.width && toolbarBox.y + toolbarBox.height <= size.height,
+      "range toolbar must be within viewport");
+    for (const key of ["delete", "stash-group", "cancel"]) {
+      const box = await action(key).boundingBox();
+      assert.ok(box && box.x >= 0 && box.y >= 0 &&
+        box.x + box.width <= size.width && box.y + box.height <= size.height, "visible range action " + key);
+    }
+    await next.screenshot({ path: path.join(evidence, "z57-active-range-" + size.width + ".png") });
+    await next.keyboard.press("Escape");
+    await toolbar.waitFor({ state: "detached" });
+    await unchanged(head, count);
+    await start(a);
+    // Row 2's structural wrapper is display: contents, so it has no
+    // pointer target. Click the visible, non-action project title instead.
+    await next.locator("[data-toptitle]").click();
+    await toolbar.waitFor({ state: "detached" });
+    assert.deepEqual(await selected(), []);
+    await unchanged(head, count);
+
+    await start(c);
+    await next.keyboard.press("ArrowUp");
+    await next.keyboard.press("ArrowUp");
+    await next.keyboard.press("Enter");
+    assert.deepEqual(await selected(), [a.id, b.id, c.id]);
+    await dialog(() => action("delete").click(), false, "Delete 3 selected rows?");
+    await unchanged(head, count);
+    await start(a);
+    await button(c).click();
+    await dialog(() => action("delete").click(), true, "Delete 3 selected rows?");
+    const deletedGroup = await saved(head, [a.id, b.id, c.id], "delete_rows");
+    assert.deepEqual((await history()).undo, [{ label: "Delete group" }]);
+    head = await undo(deletedGroup);
+    const groupRedone = await redo(head, deletedGroup);
+    head = await undo(groupRedone);
+
+    await start(a);
+    await button(c).click();
+    await action("stash-group").click();
+    const stashed = await saved(head, [a.id, b.id, c.id], "stash_group_rows");
+    const groupCommand = writes.at(-2);
+    assert.notEqual(groupCommand.bundleId, groupCommand.groupId);
+    assert.deepEqual(stashed.document.stash.find(item => item.id === groupCommand.bundleId)?.rows.map(row => row.id),
+      [a.id, b.id, c.id]);
+    assert.deepEqual(stashed.document.stashGroups.find(group => group.id === groupCommand.groupId)?.rowIds,
+      [a.id, b.id, c.id]);
+    await next.locator('[data-z44-group="' + groupCommand.groupId + '"]').waitFor();
+    assert.deepEqual((await history()).undo, [{ label: "Stash group" }]);
+    head = await undo(stashed);
+    await start(a);
+    await button(a).click();
+    assert.ok(await action("stash-group").isDisabled());
+    await action("cancel").click();
+    await toolbar.waitFor({ state: "detached" });
+
+    // Reload proves the acknowledged head, independently of session-local Undo.
+    await button(blank).click();
+    await next.locator('[data-cmt-rm-item="delete"]').click();
+    const final = await saved(head, [blank.id], "delete_rows");
+    await next.reload();
+    await next.locator(frame + '[data-state="ready"]').waitFor();
+    assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), final);
+    assert.deepEqual(await read(), final);
+    assert.equal(await button(blank).count(), 0);
+    console.log("Z57 #1855 delete/range/Undo/Redo/reopen " + size.width + "x" + size.height +
+      " synthetic project " + copyId + " revision " + final.revision);
+  } finally {
+    next.off("request", traffic);
+    await next.goto(origin + "/next/?project=" + seed.document.projectId);
+    await next.locator(frame + '[data-state="ready"]').waitFor();
+  }
+}
+
+async function assertViewerReadOnly({ browser, viewer, origin, projectId, saved }, size) {
+  await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
+    const next = await session.context.newPage();
+    try {
+      const writes = [];
+      next.on("request", req => {
+        const pathname = new URL(req.url()).pathname;
+        if (pathname === "/authoring/command" || req.method() === "PUT") writes.push(req.method());
+      });
+      await next.setViewportSize(size);
+      await next.goto(session.origin + "/next/?project=" + projectId);
+      await next.locator(frame + '[data-state="ready"]').waitFor();
+      const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+      assert.equal(receipt.headerContext.role, "viewer");
+      assert.deepEqual(receipt.head, saved);
+      assert.equal(await next.locator("[data-rowmenu], [data-cmt-rm], [data-z57-range]").count(), 0);
+      assert.deepEqual(writes, []);
+    } finally { await next.close(); }
+  });
+}
+
 async function runSavedActions({ next, page, origin, saved: seed }, size) {
     const { copyId, original } = await createSavedCopy(page, seed);
     const row = original.document.activeDraft.blocks.find(block => block.type === "narration" && !block.plainDirection && block.text.length > 20);
@@ -87,15 +351,15 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     const button = next.locator(`#z20-script [data-rowmenu="${row.id}"]`);
     const rowMenuId = "rm-" + row.id.replace(/[^A-Za-z0-9_-]/gu, "_");
 
-    // The ⋯ opens r36's menu: Stash first and focused; the rest not wired yet.
+    // The ⋯ opens r36's menu: Stash first and focused; only audio remains unwired.
     await button.focus();
     await next.keyboard.press("Enter");
     assert.equal(await button.getAttribute("aria-expanded"), "true");
     assert.deepEqual(await menuItems(next), [
       ["stash", "Stash", "Leaves the script and build. Returns as a row (edited).", false],
       ["music", "Add audio bed starting in this row", "", true],
-      ["delete", "Delete row", "Asks first.", true],
-      ["range", "Select range", "This row starts the range; the next row you choose in this section ends it.", true],
+      ["delete", "Delete row", "Asks first.", false],
+      ["range", "Select range", "This row starts the range; the next row you choose in this section ends it.", false],
     ]);
     assert.equal(await focused(next), "stash");
     await next.keyboard.press("ArrowUp");
@@ -104,7 +368,7 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     assert.equal(await focused(next), "stash");
 
     // An unwired action does nothing; Escape closes and puts focus back on the ⋯.
-    await next.locator('[data-cmt-rm-item="delete"]').click();
+    await next.locator('[data-cmt-rm-item="music"]').click();
     assert.equal(await next.locator("[data-cmt-rm]").count(), 1);
     await next.keyboard.press("Escape");
     assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
@@ -133,8 +397,10 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     // Stash: the row leaves the script for Stash, saved as one Undo step.
     const from = await next.evaluate(() => globalThis.z57Edits().revision);
     await button.click();
+    const restyles = await countRestyles(next);
     await next.locator('[data-cmt-rm-item="stash"]').click();
     await savedAfter(next, from);
+    await restyles("Stash");
     const head = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.ok(!head.document.activeDraft.blocks.some(block => block.id === row.id));
     assert.ok(head.document.stash.some(bundle => bundle.rows.some(saved => saved.id === row.id)));

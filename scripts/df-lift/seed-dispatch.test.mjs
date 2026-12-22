@@ -81,6 +81,8 @@ test("dispatcher retains private setup state, sequential execution and reverse r
   assert.deepEqual(log, ["first-load", "second-load", "first-before", "second-before",
     "first-compact", "second-compact", "first-wide", "second-wide", "second-cleanup", "first-cleanup"]);
   await assert.rejects(checks.run("typo", log), /Invalid seed dispatch stage/);
+  await assert.rejects(checks.timed("first", "extra", async () => { throw new Error("extra failed"); }), /extra failed/);
+  assert.deepEqual(checks.seconds(), { first: 0, second: 0 });
 });
 
 test("dispatcher fails loudly on bad hooks and propagates owner errors", async () => {
@@ -114,10 +116,11 @@ test("region filter selects named checks, rejects unknown or empty, keeps the fu
   assert.deepEqual(ids(await loadSeedChecks(url, pathToFileURL(browser + sep), { only: undefined })), ["alpha-one", "beta", "gamma"]);
   assert.deepEqual(ids(await loadSeedChecks(url, pathToFileURL(browser + sep), { only: ["gamma", "alpha-one"] })), ["alpha-one", "gamma"]);
   assert.deepEqual(ids(await loadSeedChecks(url, undefined, { only: ["beta"] })), ["beta"]);
-  // CI shards (DF_NEXT_SEED_SHARD): round-robin by check, the shards together cover every check once.
-  assert.deepEqual(ids(await loadSeedChecks(url, pathToFileURL(browser + sep), { shard: { index: 1, total: 2 } })), ["alpha-one", "gamma"]);
-  assert.deepEqual(ids(await loadSeedChecks(url, pathToFileURL(browser + sep), { shard: { index: 2, total: 2 } })), ["beta"]);
-  assert.deepEqual(ids(await loadSeedChecks(url, undefined, { only: ["gamma", "beta"], shard: { index: 2, total: 2 } })), ["gamma"]);
+  // CI shards (DF_NEXT_SEED_SHARD): balanced by recorded seconds, the shards together cover every check once.
+  const durations = { "alpha-one": 50, beta: 90, gamma: 30 };
+  assert.deepEqual(ids(await loadSeedChecks(url, pathToFileURL(browser + sep), { durations, shard: { index: 1, total: 2 } })), ["beta"]);
+  assert.deepEqual(ids(await loadSeedChecks(url, pathToFileURL(browser + sep), { durations, shard: { index: 2, total: 2 } })), ["alpha-one", "gamma"]);
+  assert.deepEqual(ids(await loadSeedChecks(url, undefined, { durations, only: ["gamma", "beta"], shard: { index: 2, total: 2 } })), ["gamma"]);
   await assert.rejects(loadSeedChecks(url, undefined, { shard: { index: 4, total: 4 } }), /No seed checks in this selection/);
   assert.deepEqual(resolveSeedSelection(["z34-connectors", "z35-visual-chrome"], ["z34"]), ["z34-connectors"]);
   assert.deepEqual(resolveSeedSelection(["z34-connectors"], ["z34", "z34-connectors"]), ["z34-connectors"]);
