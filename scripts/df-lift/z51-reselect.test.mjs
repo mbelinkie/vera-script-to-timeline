@@ -45,6 +45,7 @@ test("exact eligible saved occurrence and selected word identity, including a sw
     assert.equal(planReselect({ ...head, document: changed }, basis, snapshot).ok, false);
   }
   assert.equal(captureReselectHead({ ...head, save: "saving" }, row.id, parent.id), null);
+  assert.equal(captureReselectHead({ ...head, writable: false }, row.id, parent.id), null);
   parent.payload.pictureKind = "unresolved_visual";
   parent.payload.source = { kind: "unresolved_visual" };
   parent.payload.researchClip = { researchProjectId: "research", clipId: "clip" };
@@ -82,6 +83,8 @@ test("preview never commits; only a reviewed exact choice can save once and Undo
   assert.equal(w.read().undo.length, 0);
   assert.deepEqual(calls.map(c => c.path), ["/authoring/visual-preview", "/authoring/visual-preview"]);
   assert.equal((await w.visual(row.id, { ...reviewed.swap.intent }, "Swap ranges")).ok, false);
+  assert.equal((await w.visual("other-row", reviewed.swap.intent, "Swap ranges")).ok, false);
+  assert.equal(calls.filter(c => c.path === "/authoring/command" || c.method === "PUT").length, 0);
   assert.equal((await w.visual(row.id, reviewed.swap.intent, "Swap ranges")).ok, true);
   await w.settled();
   assert.equal(calls.filter(c => c.path === "/authoring/command").length, 1);
