@@ -7,7 +7,7 @@ import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
 import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
-import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
+import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 
@@ -21,6 +21,7 @@ const edits = createEdits({ document, status, remount });
 mountWritingInput(document, edits);
 // Page-owned so a region remount between two presses cannot swallow the second Undo.
 mountUndoKeys(document, edits);
+mountHistoryBlur(document, edits);
 const runtime = createRegionRuntime({ document, frame, status, compact, params, edits }, regions);
 let savedProject;
 let pictures;
