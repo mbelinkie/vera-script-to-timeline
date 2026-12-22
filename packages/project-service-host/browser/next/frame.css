@@ -18,10 +18,10 @@
   outline-offset: 2px;
 }
 
-/* #1879: the lifted foundation records only the two approved window sizes.
-   Between them, let the existing flex shell use the actual viewport instead
-   of clipping the right panel and footer behind the fixed 1280x800 frame.
-   Keep the locked endpoints and their generated styles untouched. */
+/* #1879: the lifted foundation records only the two approved window sizes. Between them
+   the frame takes the window's own width, so the side panel and footer are not cut off.
+   app.js picks which approved layout fills it: the wide one down to 1152, the 1024 one
+   below that. The two approved sizes and their generated styles are untouched. */
 @media (1024px < width < 1280px) {
   #next-frame {
     width: 100%;

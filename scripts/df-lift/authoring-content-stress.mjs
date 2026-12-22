@@ -7,7 +7,8 @@ import path from "node:path";
 
 export const stressSizes = [
   { width: 1280, height: 800 },
-  { width: 1152, height: 784 },
+  { width: 1152, height: 784 }, // the narrowest wide layout
+  { width: 1025, height: 768 }, // the 1024 layout, stretched
   { width: 1024, height: 768 },
 ];
 const heading = "A synthetic section with a deliberately long heading " + "and many descriptive words ".repeat(4).trim();
@@ -71,7 +72,8 @@ export function geometryFailures({ viewport, frame, scrollport, panel, items }, 
   return failures;
 }
 
-const scriptPanel = { panel: "#next-narration", scrollport: "#next-page-scroller" };
+const scriptPanel = { panel: "#next-narration", scrollport: "#next-page-scroller", items: "[data-z30-card]",
+  controls: "[data-frame]" };
 const sorting = { panel: "#next-sort-body", scrollport: "#next-page-scroller", items: "[data-ohead], [data-orow]",
   controls: "[data-osechandle], [data-ocollapse], [data-ogutter], [data-ohandle]" };
 const library = { panel: "#next-side-panel [data-fpanel]", scrollport: "#next-side-panel", items: "[data-z41-card]",
@@ -176,6 +178,7 @@ export async function assertContentStress({ next, page, origin, projectId, saved
           }));
           const measured = await snapshot(trial, scriptPanel);
           const errors = geometryFailures(measured);
+          if (measured.items.length !== count) errors.push("expected " + count + " On Camera cards, found " + measured.items.length);
           if (Math.abs(observed.zoom - (zoom === "small" ? 0.8 : 1)) > 0.01) errors.push("wrong supported script zoom");
           if (observed.scrollWidth > observed.width + 2) errors.push("script content overflows horizontally");
           if (observed.left < measured.panel.left - 1.5 || observed.right > measured.panel.right + 1.5) errors.push("script content outside page horizontally");

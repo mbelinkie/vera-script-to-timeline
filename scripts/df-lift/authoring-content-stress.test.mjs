@@ -66,7 +66,7 @@ test("synthetic dense/short/empty documents have fresh IDs and accurate token of
   }
   assert.equal(stressDocument("short", 1, id).activeDraft.blocks.length, 2);
   assert.deepEqual(stressDocument("empty", 0, id).activeDraft.blocks, []);
-  assert.deepEqual(stressSizes.map(size => size.width), [1280, 1152, 1024]);
+  assert.deepEqual(stressSizes.map(size => size.width), [1280, 1152, 1025, 1024]);
 });
 
 test("Library stress uses a fresh page per viewport and closes even a stalled probe", async () => {
