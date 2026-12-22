@@ -23,7 +23,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "[data-df-family=\"z68-extras\"][data-cmt-stash]"
       },
-      "note": "The Extras view (Stash, From the script) with nothing from the script in Stash: the seeded project stashes no script rows."
+      "note": "The Extras view (Stash, From the script) with nothing from the script in Stash: its isolated empty fixture stashes no script rows."
     },
     {
       "id": "tl1107.dfz-z68-extras.few",
