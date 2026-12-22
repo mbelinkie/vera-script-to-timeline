@@ -126,8 +126,9 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess) {
   const status = createPresenceStatus(host);
   let access = { projectId: receipt.project.projectId, actorId: receipt.actorId,
     role: receipt.headerContext.role, membershipVersion: receipt.membershipVersion,
+    admissionGeneration: receipt.admissionGeneration,
     csrfToken: receipt.requestHeaders["X-VERA-CSRF"] };
-  let lifetime, invalidatedVersion = 0;
+  let lifetime, invalidatedVersion = 0, invalidatedAdmission;
   let suspended = false, disposed = false, denied = false;
   function stop() {
     const previous = lifetime;
@@ -147,8 +148,11 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess) {
         if (!current()) return;
         // The ended client's ticket can never be used again. Even a normal
         // bfcache resume must not roll back to an older membership receipt.
-        if (!fresh || fresh.membershipVersion <= invalidatedVersion ||
-            fresh.membershipVersion < access.membershipVersion) {
+        if (!fresh || (fresh.membershipVersion <= invalidatedVersion &&
+            fresh.admissionGeneration === invalidatedAdmission) ||
+            fresh.membershipVersion < access.membershipVersion ||
+            (access.admissionGeneration !== undefined && (fresh.admissionGeneration === undefined ||
+              BigInt(fresh.admissionGeneration) < BigInt(access.admissionGeneration)))) {
           denied = true;
           stop();
           return;
@@ -162,7 +166,7 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess) {
       const binding = await openLiveAuthoring(access, 0, { signal, onAccessEnded: terminal => {
         if (!current()) return;
         if (terminal) denied = true;
-        else invalidatedVersion = access.membershipVersion;
+        else { invalidatedVersion = access.membershipVersion; invalidatedAdmission = access.admissionGeneration; }
         stop();
         if (!terminal) void start(true);
       } });

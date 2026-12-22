@@ -119,8 +119,11 @@ export async function measureReference({ browser, server, inputs, staged, page, 
   const existing = new Set(browser.contexts());
   try {
     const stateFrame = inputs.states.states.find(state => state.id === region.state)?.frame;
+    // Match the gate's routed-region readiness: a stateless interaction may
+    // create the crop itself. Do not wait for it before replaying its setup.
+    const waitSelector = region.design.setup?.length ? stateFrame ?? null : stateFrame ?? region.design.selector;
     const opened = await openDesign(browser, server, inputs.references, staged,
-      side, viewport, stateFrame ?? region.design.selector);
+      side, viewport, waitSelector);
     // openDesign leaves the design clock paused. Settle the state screen (or, with
     // no named state, the crop itself) before scrolling: its startup replay may create the crop or scroll the page, and
     // would otherwise move a revealed crop during the capture's own settle.
@@ -145,9 +148,17 @@ export async function measureReference({ browser, server, inputs, staged, page, 
   }
 }
 
-export async function assertReceipt(page, projectId, saved) {
+export async function assertReceipt(page, projectId, saved, stage = "initial receipt") {
   const frame = page.locator("#next-frame");
-  await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+  try {
+    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+  } catch (error) {
+    // Preserve failure and the original timeout; report only the bounded public
+    // frame state, not the project's contents, requests or session details.
+    const observed = await frame.getAttribute("data-state", { timeout: 1000 }).catch(() => null);
+    const state = ["loading", "error", "ready"].includes(observed) ? observed : "unknown";
+    throw new Error(`measurement receipt ${stage}: frame state=${state}; ${error.message}`, { cause: error });
+  }
   assert.equal(await frame.getAttribute("data-project-id"), projectId);
   assert.equal(await frame.getAttribute("data-revision"), String(saved.revision));
   const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
@@ -364,10 +375,10 @@ async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOn
               url.searchParams.set("project", prepared.projectId);
               for (const [key, value] of Object.entries(plan.query ?? {})) url.searchParams.set(key, value);
               await next.goto(url.href);
-              await assertReceipt(next, prepared.projectId, prepared.saved);
+              await assertReceipt(next, prepared.projectId, prepared.saved, "before state setup");
               const result = await withMeasurementState(plan, { page: next, viewport, saved: prepared.saved, report }, () =>
                 measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
-              await assertReceipt(next, prepared.projectId, prepared.saved);
+              await assertReceipt(next, prepared.projectId, prepared.saved, "after state restore");
               assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === captureOrigin),
                 "next loads only same-origin GETs");
               assert.deepEqual(errors, []);

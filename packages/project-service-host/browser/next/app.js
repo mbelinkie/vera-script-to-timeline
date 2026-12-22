@@ -28,6 +28,7 @@ let pictures;
 let requestHeaders;
 let actorId;
 let membershipVersion;
+let admissionGeneration;
 let commentAccount;
 let sessionGet;
 let badgeGet;
@@ -77,7 +78,7 @@ function openSettings(options, loading) {
 }
 
 function regionReceipt(project) {
-  const receipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion,
+  const receipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, openComment,
     refreshPresenceAccess(fresh) {
       // Only the guarded, same-actor presence refresh reaches this callback.
@@ -85,6 +86,7 @@ function regionReceipt(project) {
       const context = receipt.headerContext;
       const changed = context.role !== fresh.role;
       if (changed || membershipVersion !== fresh.membershipVersion ||
+          admissionGeneration !== fresh.admissionGeneration ||
           receipt.requestHeaders?.["X-VERA-CSRF"] !== fresh.csrfToken) {
         // The initial verified GET closure cannot authorize a new count with
         // refreshed account credentials. A normal page read will renew it.
@@ -96,8 +98,9 @@ function regionReceipt(project) {
         openSettings({ projectId: fresh.projectId, headers, role: fresh.role });
       }
       membershipVersion = fresh.membershipVersion;
+      admissionGeneration = fresh.admissionGeneration;
       requestHeaders = headers;
-      Object.assign(receipt, { membershipVersion, requestHeaders, projectSettings });
+      Object.assign(receipt, { membershipVersion, admissionGeneration, requestHeaders, projectSettings });
       if (changed) {
         context.role = fresh.role;
         // This lightweight refresh does not read the producer roster.
@@ -211,6 +214,7 @@ async function start() {
     requestHeaders = { ...pictureHeaders };
     actorId = verifiedActor;
     membershipVersion = verifiedMembershipVersion;
+    admissionGeneration = accountAccess?.admissionGeneration;
     commentAccount = createCommentAccountCapability({mode: project.headerContext?.mode, projectId, access: accountAccess, headers: pictureHeaders});
     addEventListener("pagehide", () => commentAccount?.dispose(), {once: true});
     // Only an enrolled local Editor or Producer writes here; account sessions
@@ -283,6 +287,7 @@ function failProject() {
   requestHeaders = undefined;
   actorId = undefined;
   membershipVersion = undefined;
+  admissionGeneration = undefined;
   commentAccount?.dispose();
   commentAccount = undefined;
   sessionGet = undefined;

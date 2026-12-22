@@ -5,6 +5,8 @@ const uuid = v => typeof v === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f
 const digest = v => typeof v === "string" && /^sha256:[a-f0-9]{64}$/u.test(v);
 const revision = v => Number.isSafeInteger(v) && v >= 0;
 const positive = v => Number.isSafeInteger(v) && v > 0;
+// Countdown art usually fades in from blank, so the automatic thumbnail is the middle frame.
+const shownFrame = (v) => v.thumbnailFrame ?? Math.ceil(v.frameCount / 2);
 const fields = ["assetId", "contentHash", "folderName", "projectRelativeLocator", "frameCount", "width", "height", "thumbnailFrame"];
 const same = (a, b) => a === null || b === null ? a === b : fields.every(key => a?.[key] === b?.[key]);
 const valid = v => v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => fields.includes(k)) &&
@@ -188,10 +190,10 @@ export function createCountdownSettings({ projectId, headers, role, request = fe
       const value = data.current?.value;
       if (!editable() || !value) return;
       if (ordinal !== null && (!positive(ordinal) || ordinal > value.frameCount)) {
-        emit({ message: `Enter a frame from 1 to ${value.frameCount}. The thumbnail stays at frame ${value.thumbnailFrame ?? 1}.` });
+        emit({ message: `Enter a frame from 1 to ${value.frameCount}. The thumbnail stays at frame ${shownFrame(value)}.` });
         return;
       }
-      if (ordinal === null ? value.thumbnailFrame === undefined : ordinal === (value.thumbnailFrame ?? 1)) return;
+      if (ordinal === null ? value.thumbnailFrame === undefined : ordinal === shownFrame(value)) return;
       const next = { ...value };
       if (ordinal === null) delete next.thumbnailFrame; else next.thumbnailFrame = ordinal;
       await save(next);
@@ -200,7 +202,7 @@ export function createCountdownSettings({ projectId, headers, role, request = fe
     async retry() { if (!lifetime.signal.aborted && writable && data.phase === "uncertain" && pending) await deliver(pending); },
     async preview(value, signal) {
       if (!valid(value)) throw new Error("Invalid thumbnail");
-      const response = await send("/countdown/assets/" + value.assetId + "/frames/" + (value.thumbnailFrame ?? 1), "GET", undefined, {}, signal);
+      const response = await send("/countdown/assets/" + value.assetId + "/frames/" + shownFrame(value), "GET", undefined, {}, signal);
       if (!response.ok || response.headers.get("content-type") !== "image/png") throw new Error("Preview unavailable");
       return response.blob();
     },
@@ -241,7 +243,7 @@ export function mountCountdownRow(parent, controller) {
   const btn = (text, attr, action) => {
     const b = make("button", text, attr); b.type = "button"; b.addEventListener("click", action); return b;
   };
-  const ordinal = () => controller.state().current?.value?.thumbnailFrame ?? 1;
+  const ordinal = () => { const value = controller.state().current?.value; return value ? shownFrame(value) : 1; };
   const prev = btn("‹", "data-wot-prev", () => void controller.thumbnail(ordinal() - 1));
   prev.setAttribute("aria-label", "Previous frame");
   const next = btn("›", "data-wot-next", () => void controller.thumbnail(ordinal() + 1));
@@ -307,7 +309,7 @@ export function mountCountdownRow(parent, controller) {
     url = undefined; image.removeAttribute("src"); image.hidden = true; previewStatus.textContent = "";
   }
   function showPreview(value) {
-    const key = value ? value.assetId + ":" + (value.thumbnailFrame ?? 1) : null;
+    const key = value ? value.assetId + ":" + shownFrame(value) : null;
     if (key === previewKey) return;
     previewKey = key; clearPreview();
     if (!value) return;
@@ -330,7 +332,7 @@ export function mountCountdownRow(parent, controller) {
       folder.textContent = value.folderName;
       const info = countdownFacts(value, s.current.format);
       facts.textContent = info.facts; warning.textContent = info.warning; warning.hidden = !info.warning;
-      const n = value.thumbnailFrame ?? 1;
+      const n = shownFrame(value);
       frame.max = String(value.frameCount);
       if (doc.activeElement !== frame || !enabled) frame.value = String(n);
       max.textContent = "of " + value.frameCount;
