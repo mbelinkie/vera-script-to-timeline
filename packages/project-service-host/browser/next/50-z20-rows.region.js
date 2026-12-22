@@ -1,6 +1,6 @@
+import { mountSectionControls } from "./z20-section-controls.js";
 import { mountGapControls } from "./z20-gap-controls.js";
 import { mountZ20 } from "./z20-row-frame.js";
-import { mountSectionControls } from "./z20-section-controls.js";
 
 export default {
   id: "z20-rows",
@@ -20,13 +20,13 @@ export default {
     const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document, role);
     const disposeGaps = role !== "viewer"
       ? mountGapControls(root, ctx.savedProject.head.document, ctx.edits) : () => {};
-    const disposeSections = mountSectionControls(root, ctx.savedProject.head.document, ctx.edits);
     ctx.defer(() => {
-      disposeSections();
       disposeGaps();
       ctx.slots.delete("z20Root");
       dispose();
     });
     ctx.slots.set("z20Root", root);
+    // Its ▾ joins the divider controls mounted above, so it also closes before them.
+    ctx.defer(mountSectionControls(root, ctx.savedProject.head.document, ctx.edits));
   },
 };

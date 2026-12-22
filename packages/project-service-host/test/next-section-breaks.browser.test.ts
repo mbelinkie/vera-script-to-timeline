@@ -1,5 +1,7 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Locator, type Page } from "playwright";
 import { expect, it } from "vitest";
@@ -306,9 +308,12 @@ it("shows a second writer and a Viewer the saved headings, and gives the Viewer 
   const { h, browser, page, rowIds, address, stop } = await open(sizes[0]);
   const cookie = randomBytes(32).toString("hex"), port = await unusedLoopbackPort();
   const session = { authorization: h.bearers.viewer!, sessionId: cookie, csrfToken: randomBytes(32).toString("hex") };
+  const directory = await mkdtemp(join(tmpdir(), "vera-section-breaks-")), identityFile = join(directory, "identity.json");
+  await writeFile(identityFile, JSON.stringify({ version: 1, credentials: [{ issuer: "urn:vera:stt:development-qa", subject: "editor",
+    tokenSha256: createHash("sha256").update(h.qaToken).digest("hex") }] }), { mode: 0o600 });
   const gateway = await startQaServer({ deploymentMode: "development-qa", bindHost: "127.0.0.1", port, sourceSha: "a".repeat(40),
     databaseUrl: "postgresql://qa:synthetic@127.0.0.1:5432/vera_stt_qa_account", databaseName: "vera_stt_qa_account", databaseUser: "qa",
-    identityFile: h.identityFile, authoringToken: h.qaToken }, {
+    identityFile, authoringToken: h.qaToken }, {
     createPool: () => ({ ...h.pool, close: () => Promise.resolve() }), migrate: () => Promise.resolve([]),
     accountMode: { scriptPresence: false,
       identity: { authenticate: request => request.headers.get("authorization") === session.authorization
@@ -346,5 +351,5 @@ it("shows a second writer and a Viewer the saved headings, and gives the Viewer 
       await shot(viewer, "7-viewer", size);
       await context.close();
     }
-  } finally { try { await gateway.stop(); } finally { await stop(); } }
+  } finally { try { await gateway.stop(); } finally { await stop(); await rm(directory, { recursive: true, force: true }); } }
 }, 120_000);

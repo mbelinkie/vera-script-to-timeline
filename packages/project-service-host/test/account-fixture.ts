@@ -122,7 +122,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     await documents.createProject(actors.owner!, { projectId, title: document.title, clientRequestId: randomUUID(), document });
     await auth.changeMembership(projectId, actors.owner!, actors.editor!.principalId, "editor");
     await auth.changeMembership(projectId, actors.owner!, actors.viewer!.principalId, "viewer");
-    return { origin, projectId, document, auth, documents, actors, cookies, bearers, mode, qaToken, identityFile,
+    return { origin, projectId, document, auth, documents, actors, cookies, bearers, mode, qaToken,
       get host() { return host; }, db, pool, sessions,
       restart: async () => { await host.stop(); host = await startHost(false); },
       stop: async () => {
