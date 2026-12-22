@@ -2,10 +2,46 @@ import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import test from "node:test";
 
-import { decideSelfRender } from "./visual-fidelity-capture.mjs";
+import { chromium } from "playwright";
+import { PNG } from "pngjs";
+
+import { decideSelfRender, LAUNCH_ARGS, screenshotRegion } from "./visual-fidelity-capture.mjs";
+import { compareRgba } from "./visual-fidelity.mjs";
 
 const same = { pixelIdentical: true, changedPixels: 0, geometryMatch: true };
 const differs = (count) => ({ pixelIdentical: false, changedPixels: count, geometryMatch: true });
+
+test("capture aligns text rasterization while preserving differences within a region", async () => {
+  const browser = await chromium.launch({ args: LAUNCH_ARGS });
+  try {
+    const page = await browser.newPage();
+    const render = async (pageY, textShift = 0, fixed = false) => {
+      await page.setContent(`
+        <style>
+          body { margin: 0; }
+          .card { position: ${fixed ? "fixed" : "relative"}; top: ${pageY}px; width: 250px; height: 80px; background: #ececec; }
+          .line { position: relative; top: ${0.375 + textShift}px; font: 16px Arial; }
+        </style>
+        <div class="card"><div class="line">Harbor Lights: sample footage</div></div>
+      `);
+      const raw = await screenshotRegion(page, ".card");
+      const aligned = await screenshotRegion(page, ".card", { alignPageY: true });
+      assert.deepEqual(await screenshotRegion(page, ".card"), raw, "capture restores the original rendering");
+      return { raw: PNG.sync.read(raw), aligned: PNG.sync.read(aligned) };
+    };
+    // Both coordinates round to 20, but span almost a full raster pixel.
+    const first = await render(19.515625);
+    const second = await render(20.484375);
+    const changed = await render(20.484375, 1);
+    const fixed = await render(20.484375, 0, true);
+    assert.ok(compareRgba(first.raw, second.raw).changedPixels > 0, "different phases reproduce the false diff");
+    assert.equal(compareRgba(first.aligned, second.aligned).changedPixels, 0);
+    assert.equal(compareRgba(first.aligned, fixed.aligned).changedPixels, 0);
+    assert.ok(compareRgba(first.aligned, changed.aligned).changedPixels > 0, "a real change still differs");
+  } finally {
+    await browser.close();
+  }
+});
 
 test("two identical renders pass with no retry", () => {
   assert.deepEqual(decideSelfRender({ firstSecond: same }), { needsRetry: false, pass: true, retried: false, keep: [0, 1] });

@@ -227,6 +227,65 @@ it("persists Research identity independently of local capture identity and refus
   }
 }, 30_000);
 
+it("restores only the exact saved waiting Page after deletion", async () => {
+  const h = await harness();
+  try {
+    const projectId = randomUUID(), researchProjectId = randomUUID(), occurrenceId = randomUUID(), rowId = randomUUID();
+    const history = buildBaseHistory(), revision = history.revisions.at(-1)!;
+    const document = documentFor(projectId);
+    const slotId = randomUUID();
+    document.activeDraft.blocks = [{ type: "narration", id: rowId, orderKey: "1", text: "one",
+      tokens: [{ id: randomUUID(), value: "one", startOffset: 0, endOffset: 3 }], overlayEvents: [],
+      timingPolicy: "narration_spine", state: "active", notes: [], version: 1,
+      primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{ id: slotId, kind: "content", relation: { kind: "base" },
+        boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval", version: 1,
+        payload: { kind: "visual", payloadId: occurrenceId, pictureKind: "capture", audioPolicy: "mute", sourceUsage: null,
+          framingPolicy: "contain", source: { kind: "url", url: "https://example.com/article" } } }] } }];
+    await h.service.createProject(h.owner, { projectId, title: document.title, document, clientRequestId: randomUUID() });
+    const pages = new PageAuthoringService(h.service, { stageLocal: vi.fn(), readResearch: vi.fn(),
+      latestResearch: vi.fn().mockResolvedValue(revision) });
+    const first = await h.service.getDocument(projectId, h.owner);
+    await pages.apply(projectId, h.owner, { occurrenceId, expectedRevision: first.revision, expectedDigest: first.digest,
+      clientMutationId: randomUUID(), command: { kind: "insert_research", target: { researchProjectId,
+        sourceId: revision.sourceId, pageId: revision.pageId, revision: revision.revision, revisionHash: revision.revisionHash },
+        framing: { startPercent: 0, endPercent: 100, target: { kind: "auto" } } } });
+    const placed = await h.service.getDocument(projectId, h.owner);
+    const waiting = structuredClone(placed.document);
+    const row = waiting.activeDraft.blocks[0] as NarrationBlockV2;
+    const slot = row.primaryVisualSequence!.slots[0] as ContentSlot;
+    if (slot.payload.kind !== "visual") throw new Error("expected Page");
+    row.unattachedVisuals = [{ slotId, payload: slot.payload, version: 1 }];
+    row.primaryVisualSequence!.slots = [{ ...slot, id: randomUUID(), payload: { kind: "on_camera", presenterChoiceId: null } }];
+    await h.service.putDocument(projectId, h.owner, { expectedRevision: placed.revision, clientMutationId: randomUUID(), document: waiting });
+    const saved = await h.service.getDocument(projectId, h.owner);
+    const deleted = structuredClone(saved.document);
+    delete (deleted.activeDraft.blocks[0] as NarrationBlockV2).unattachedVisuals;
+    await h.service.putDocument(projectId, h.owner, { expectedRevision: saved.revision, clientMutationId: randomUUID(), document: deleted });
+    const absent = await h.service.getDocument(projectId, h.owner);
+    const forged = structuredClone(saved.document);
+    (forged.activeDraft.blocks[0] as NarrationBlockV2).unattachedVisuals![0]!.payload.pageFraming =
+      { startPercent: 0, endPercent: 10, target: { kind: "auto" } };
+    await expect(h.service.putDocument(projectId, h.owner, { expectedRevision: absent.revision,
+      clientMutationId: randomUUID(), document: forged })).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    for (const kind of ["slot", "row", "identity"] as const) {
+      const changed = structuredClone(saved.document);
+      const candidate = changed.activeDraft.blocks[0] as NarrationBlockV2;
+      if (kind === "slot") candidate.unattachedVisuals![0]!.slotId = randomUUID();
+      if (kind === "row") candidate.id = randomUUID();
+      if (kind === "identity") {
+        const payload = candidate.unattachedVisuals![0]!.payload;
+        payload.payloadId = randomUUID();
+        payload.pagePin!.placementId = payload.payloadId;
+      }
+      await expect(h.service.putDocument(projectId, h.owner, { expectedRevision: absent.revision,
+        clientMutationId: randomUUID(), document: changed })).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    }
+    expect(await h.service.getDocument(projectId, h.owner)).toEqual(absent);
+    await h.service.putDocument(projectId, h.owner, { expectedRevision: absent.revision, clientMutationId: randomUUID(), document: saved.document });
+    expect((await h.service.getDocument(projectId, h.owner)).document).toEqual(saved.document);
+  } finally { await h.db.close(); }
+}, 30_000);
+
 it("CAS switches one Page, preserves historical/sibling pins, rejects bypass, and replays after a lost response", async () => {
   const h = await harness();
   try {
