@@ -6,7 +6,49 @@ length so nothing is hidden. On screen the rows scroll and the footer stays put.
 Run `npm run review:pilot --workspace @vera/project-service-host` and open the printed address for a list of every
 example, direction and state. The app doesn't link here, and the buttons write nothing.
 
-<!-- pictures -->
+## Pictures
+
+I examples exist only for changes coming from Resolve, and O examples only for changes going to it, as in r14.
+
+| Example | Resolve to script | Script to Resolve | Other states and views (1280) |
+|---|---|---|---|
+| C01 Framing changes | [1280](c01-inbound-1280.webp) · [1024](c01-inbound-1024.webp) | [1280](c01-outbound-1280.webp) · [1024](c01-outbound-1024.webp) | – |
+| C02 Words cut | [1280](c02-inbound-1280.webp) · [1024](c02-inbound-1024.webp) | [1280](c02-outbound-1280.webp) · [1024](c02-outbound-1024.webp) | [program audio unverified](c02-inbound-program-audio-unverified-1280.webp) · [visual offline, to Resolve](c02-outbound-visual-offline-1280.webp) |
+| C03a Footage ends earlier | [1280](c03a-inbound-1280.webp) · [1024](c03a-inbound-1024.webp) | [1280](c03a-outbound-1280.webp) · [1024](c03a-outbound-1024.webp) | – |
+| C03b Graphic starts later | [1280](c03b-inbound-1280.webp) · [1024](c03b-inbound-1024.webp) | [1280](c03b-outbound-1280.webp) · [1024](c03b-outbound-1024.webp) | – |
+| C04 Visual-only row added | [1280](c04-inbound-1280.webp) · [1024](c04-inbound-1024.webp) | [1280](c04-outbound-1280.webp) · [1024](c04-outbound-1024.webp) | [older side](c04-inbound-script-1280.webp) · [older side, to Resolve](c04-outbound-resolve-1280.webp) |
+| C06 Three rows moved | [1280](c06-inbound-1280.webp) · [1024](c06-inbound-1024.webp) | [1280](c06-outbound-1280.webp) · [1024](c06-outbound-1024.webp) | – |
+| C08 Footage replaced | [1280](c08-inbound-1280.webp) · [1024](c08-inbound-1024.webp) | [1280](c08-outbound-1280.webp) · [1024](c08-outbound-1024.webp) | – |
+| C10 Lower third added | [1280](c10-inbound-1280.webp) · [1024](c10-inbound-1024.webp) | [1280](c10-outbound-1280.webp) · [1024](c10-outbound-1024.webp) | – |
+| C11 Footage removed | [1280](c11-inbound-1280.webp) · [1024](c11-inbound-1024.webp) | [1280](c11-outbound-1280.webp) · [1024](c11-outbound-1024.webp) | – |
+| C12 Two rows joined | [1280](c12-inbound-1280.webp) · [1024](c12-inbound-1024.webp) | [1280](c12-outbound-1280.webp) · [1024](c12-outbound-1024.webp) | [older side](c12-inbound-script-1280.webp) · [new bridging graphic offline, to Resolve](c12-outbound-new-bridging-graphic-offline-1280.webp) |
+| C13 Clips trade rows | [1280](c13-inbound-1280.webp) · [1024](c13-inbound-1024.webp) | [1280](c13-outbound-1280.webp) · [1024](c13-outbound-1024.webp) | – |
+| C14 Footage to On Camera | [1280](c14-inbound-1280.webp) · [1024](c14-inbound-1024.webp) | [1280](c14-outbound-1280.webp) · [1024](c14-outbound-1024.webp) | [presenter visibility ambiguous](c14-inbound-presenter-visibility-ambiguous-1280.webp) |
+| C15a Music added | [1280](c15a-inbound-1280.webp) · [1024](c15a-inbound-1024.webp) | [1280](c15a-outbound-1280.webp) · [1024](c15a-outbound-1024.webp) | – |
+| C15b Music removed | [1280](c15b-inbound-1280.webp) · [1024](c15b-inbound-1024.webp) | [1280](c15b-outbound-1280.webp) · [1024](c15b-outbound-1024.webp) | – |
+| C15c Music moved | [1280](c15c-inbound-1280.webp) · [1024](c15c-inbound-1024.webp) | [1280](c15c-outbound-1280.webp) · [1024](c15c-outbound-1024.webp) | – |
+| C16 Music length | [1280](c16-inbound-1280.webp) · [1024](c16-inbound-1024.webp) | [1280](c16-outbound-1280.webp) · [1024](c16-outbound-1024.webp) | [audio offline](c16-inbound-audio-offline-1280.webp) · [audio offline, to Resolve](c16-outbound-audio-offline-1280.webp) |
+| C17a Both sides changed, compatible | [1280](c17a-inbound-1280.webp) · [1024](c17a-inbound-1024.webp) | [1280](c17a-outbound-1280.webp) · [1024](c17a-outbound-1024.webp) | [script side](c17a-inbound-script-1280.webp) |
+| C17b Both sides changed, conflicting | [1280](c17b-inbound-1280.webp) · [1024](c17b-inbound-1024.webp) | – | – |
+| C18 Fixed-length clip moves | [1280](c18-inbound-1280.webp) · [1024](c18-inbound-1024.webp) | [1280](c18-outbound-1280.webp) · [1024](c18-outbound-1024.webp) | [ambiguous](c18-inbound-ambiguous-1280.webp) · [ending review](c18-inbound-ending-review-1280.webp) · [collision, to Resolve](c18-outbound-collision-1280.webp) |
+| I01 Visual across a heading | [1280](i01-inbound-1280.webp) · [1024](i01-inbound-1024.webp) | – | – |
+| I02 Hidden alternatives | [1280](i02-inbound-1280.webp) · [1024](i02-inbound-1024.webp) | – | – |
+| I03 Need to Find filled | [1280](i03-inbound-1280.webp) · [1024](i03-inbound-1024.webp) | – | – |
+| I07 Resolve states | [1280](i07-inbound-1280.webp) · [1024](i07-inbound-1024.webp) | – | [current](i07-inbound-current-1280.webp) · [error](i07-inbound-error-1280.webp) · [partial](i07-inbound-partial-1280.webp) · [resolve changed again](i07-inbound-resolve-changed-again-1280.webp) · [unavailable](i07-inbound-unavailable-1280.webp) · [unbounded](i07-inbound-unbounded-1280.webp) |
+| I08 Deferred last time | [1280](i08-inbound-1280.webp) · [1024](i08-inbound-1024.webp) | – | – |
+| O01a First timeline | – | [1280](o01a-outbound-1280.webp) · [1024](o01a-outbound-1024.webp) | – |
+| O01b Already current | – | [1280](o01b-outbound-1280.webp) · [1024](o01b-outbound-1024.webp) | – |
+| O02 Skipped last time | – | [1280](o02-outbound-1280.webp) · [1024](o02-outbound-1024.webp) | – |
+| O03 Row changed again | – | [1280](o03-outbound-1280.webp) · [1024](o03-outbound-1024.webp) | – |
+| O05 Narrated row added | – | [1280](o05-outbound-1280.webp) · [1024](o05-outbound-1024.webp) | – |
+| O07a Heading removed | – | [1280](o07a-outbound-1280.webp) · [1024](o07a-outbound-1024.webp) | – |
+| O07b Heading renamed | – | [1280](o07b-outbound-1280.webp) · [1024](o07b-outbound-1024.webp) | – |
+| O07c Heading moved | – | [1280](o07c-outbound-1280.webp) · [1024](o07c-outbound-1024.webp) | – |
+| O08 Resolve connection | – | [1280](o08-outbound-1280.webp) · [1024](o08-outbound-1024.webp) | [closed](o08-outbound-closed-1280.webp) · [free](o08-outbound-free-1280.webp) · [missing link](o08-outbound-missing-link-1280.webp) · [unbounded](o08-outbound-unbounded-1280.webp) · [unsupported](o08-outbound-unsupported-1280.webp) |
+| O09 Results of an update | – | [1280](o09-outbound-1280.webp) · [1024](o09-outbound-1024.webp) | [complete](o09-outbound-complete-1280.webp) · [resolve only preservation](o09-outbound-resolve-only-preservation-1280.webp) · [retry](o09-outbound-retry-1280.webp) |
+| O10 Render states | – | [1280](o10-outbound-1280.webp) · [1024](o10-outbound-1024.webp) | [cancel](o10-outbound-cancel-1280.webp) · [complete](o10-outbound-complete-1280.webp) · [render retry](o10-outbound-render-retry-1280.webp) · [resume](o10-outbound-resume-1280.webp) |
+| CR-I Several changes, from Resolve | [1280](cr-i-inbound-1280.webp) · [1024](cr-i-inbound-1024.webp) | – | – |
+| CR-O Several updates, to Resolve | – | [1280](cr-o-outbound-1280.webp) · [1024](cr-o-outbound-1024.webp) | – |
 
 ## How it is built
 
@@ -33,7 +75,7 @@ example, direction and state. The app doesn't link here, and the buttons write n
 | C18 | Boxes the clip's start and the "resumes" strip. | Also boxes the clip's end, which moves too. |
 | I01, I02, I03 | New clips show no time. | They show and box the time their words need. |
 | I02 | The "Dormant" button is inside the new card. | It is just below the card. |
-| CR-I, CR-O, O02, O09 | The changed framing isn't boxed. | It is boxed, as in C01. |
+| C01, CR-I, CR-O, O02, O09 | The changed framing isn't boxed, though r14's spec says it should be. | It is boxed. |
 | CR-O | "Update timeline" plays out a failed attempt. | The button does nothing. O09 shows each result. |
 | Labels on cards | Beside the card's type. | At the bottom of the card. |
 | O08 | A thin empty line under the message. | No line. |
