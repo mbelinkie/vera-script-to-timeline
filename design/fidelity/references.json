@@ -1184,6 +1184,47 @@
       }
     },
     {
+      "id": "tl1106-settings-r7",
+      "title": "TL1106 Project settings r7 (approved background card)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-08",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1106",
+        "quote": "Approved by the Producer on 2026-12-08 (mbelinkie/vera-script-to-timeline#1106)."
+      },
+      "authority": [
+        "Background behind images in Project settings, Video & audio (first independent slice of #1170)"
+      ],
+      "background": [
+        "Other r7 sections remain separate slices; no change to the existing S03 or TL1104 region authority."
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1106/tl1106-project-settings-r7-approved.zip",
+        "size": 152395,
+        "sha256": "0349c9b469360cad750cc9d407b2300fbf2f1c6b37ff41e7906c52606bfb2e9b",
+        "members": {
+          "source/TL1106 Project settings r7.dc.html": {
+            "size": 530068,
+            "sha256": "9c50c46e43009b595298a0ea1a6d27dd52e04f9d8d290582e19cc7253f9a116c"
+          },
+          "source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "source/assets/tl1106-presenter.png": {
+            "size": 6629,
+            "sha256": "06901170b449000b119648e1f77f5949e69e8a95420b5f510ca71071409b2bd4"
+          }
+        }
+      },
+      "entries": {
+        "default": "source/TL1106 Project settings r7.dc.html"
+      }
+    },
+    {
       "id": "s03-r36-1934-row-menu",
       "title": "S03 r36 with the #1934 row menu improvement",
       "role": "feature",

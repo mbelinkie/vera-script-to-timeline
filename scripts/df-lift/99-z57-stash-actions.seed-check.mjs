@@ -35,7 +35,8 @@ export async function savedAfter(next, from) {
 
 // #1876: a redraw that restyles the page once per bracketed word (about 190 times
 // for this script) holds it for seconds, and the save receipt goes unread. A
-// count, not a time, so it does not depend on the runner's speed.
+// count, not a time, so it does not depend on the runner's speed. A healthy Stash
+// measures 79 or 80 in CI, so the limit sits between that and the defect's 190+.
 async function countRestyles(next) {
   const cdp = await next.context().newCDPSession(next);
   await cdp.send("Performance.enable");
@@ -45,7 +46,7 @@ async function countRestyles(next) {
     const count = await read() - before;
     await cdp.detach();
     console.log("Z57 " + label + " redraw restyles:", count);
-    assert.ok(count < 80, label + " restyled the page " + count + " times");
+    assert.ok(count < 120, label + " restyled the page " + count + " times");
   };
 }
 

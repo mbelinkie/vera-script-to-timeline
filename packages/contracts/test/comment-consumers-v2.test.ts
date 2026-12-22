@@ -64,9 +64,10 @@ it("keeps real narration projection, prompter bytes, compiler duration/timeline 
     { kind: "block", blockId: second.id },
     { kind: "between_blocks", afterBlockId: first.id, beforeBlockId: second.id },
   ];
+  const types = ["ordinary", "citation", "productionNote", "productionNote"] as const;
   const operations: CommentOperationV2[] = anchors.map((anchor, n) => ({
     id: `create-${n}`, actorId, kind: "create", threadId: `thread-${n}`, messageId: `message-${n}`,
-    body: "UNSPOKEN COMMENT", mentionActorIds: [actorId], anchor,
+    body: "UNSPOKEN COMMENT", mentionActorIds: [actorId], anchor, type: types[n]!,
   }));
   operations.push(
     { id: "reply", actorId, kind: "reply", threadId: "thread-0", messageId: "reply", body: "UNSPOKEN REPLY", mentionActorIds: [actorId] },
@@ -81,6 +82,7 @@ it("keeps real narration projection, prompter bytes, compiler duration/timeline 
   }
   const loaded = deserializeCommentStateV2(serializeCommentStateV2(state));
   expect(loaded).toEqual(state);
+  expect(loaded.threads.map((thread) => thread.type)).toEqual(types);
   expect(consumers(loaded.document, dependencies)).toEqual(before);
   expect(loaded.document).toEqual(document);
   expect(loaded.document.liveHeadSequence).toBe(dependencies.document.liveHeadSequence);

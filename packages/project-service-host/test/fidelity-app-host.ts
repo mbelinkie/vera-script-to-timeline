@@ -263,6 +263,13 @@ async function main(): Promise<void> {
     const actor = await auth.resolveActor({ issuer, subject: viewer.subject });
     await accountGateway(viewerFile, viewer.subject, viewer.token, actor.principalId);
   }
+  // One of the design's people, already an ordinary Editor member of the seed.
+  const editorFile = process.env.VERA_FIDELITY_EDITOR_FILE;
+  if (editorFile) {
+    const person = people[0];
+    if (!person) throw new Error("VERA_FIDELITY_EDITOR_FILE needs VERA_FIDELITY_PEOPLE");
+    await accountGateway(editorFile, person.subject, person.token, peopleOut[person.key]!.actorId);
+  }
 
   let stopping = false;
   const stop = async (): Promise<void> => {
