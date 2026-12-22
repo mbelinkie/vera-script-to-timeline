@@ -196,7 +196,8 @@ test("mount uses saved identity, sorted sibling cue order, inert framing, stable
   assert.equal(group.getAttribute("aria-label"),
     "Camera framing for “a b c d e…” On Camera — picture only, the presenter recording and dialogue continue");
   const menu = a.querySelector("[data-vmore]");
-  assert.equal(menu.getAttribute("aria-label"),"Visual actions: Trim, Change type, Stash, Comment, Delete");
+  assert.equal(menu.getAttribute("aria-label"),"Visual actions: Change type, Comment, Delete");
+  assert.equal(b.querySelector("[data-vmore]").getAttribute("aria-label"), menu.getAttribute("aria-label"));
   assert.equal(menu.getAttribute("aria-haspopup"),"menu");
   // The presenter silhouette is r36's own picture for the saved framing, not sample media.
   const picture = n => n.querySelectorAll("span").find(s => s.getAttribute("role") === "img");
@@ -210,6 +211,7 @@ test("mount uses saved identity, sorted sibling cue order, inert framing, stable
   assert.deepEqual(a.querySelectorAll("button").map(n => n.hasAttribute("data-z30-unwired")),[true,true,true]);
   m.resize("1024x768"); assert.equal(f.first.right.children[1],a);
   assert.equal(a.getAttribute("data-df-variant"),"1024x768");
+  assert.equal(menu.getAttribute("aria-label"),"Visual actions: Change type, Comment, Delete");
   assert.throws(() => mountCamera(f.root,f.saved,"1280x800",false),/populated/);
   m.dispose(); m.dispose();
   assert.deepEqual(f.second.right.children,[f.second.strip,sibling]);
@@ -240,8 +242,10 @@ test("mount uses saved identity, sorted sibling cue order, inert framing, stable
     assert.deepEqual(f.second.right.children,[f.second.strip,sibling]);
     assert.deepEqual(f.first.right.children,[f.first.strip]);
   }
-  assert.equal(cameraViewer({headerContext:{role:"viewer"}}),true);
-  for (const receipt of [{}, {headerContext:{}}, {headerContext:{role:"producer"}}, {headerContext:{role:"editor"}}]) {
+  for (const receipt of [{}, {headerContext:{}}, {headerContext:{role:"unknown"}}, {headerContext:{role:"viewer"}}, {headerContext:{role:"researcher"}}]) {
+    assert.equal(cameraViewer(receipt), true);
+  }
+  for (const receipt of [{headerContext:{role:"producer"}}, {headerContext:{role:"editor"}}]) {
     assert.equal(cameraViewer(receipt), false);
   }
 });

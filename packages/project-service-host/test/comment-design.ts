@@ -20,7 +20,7 @@ const at = (label: string) => {
 };
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
-type Who = "owner" | "editor" | "viewer";
+type Who = "owner" | "editor" | "researcher" | "viewer";
 export type Message = { who: Who; at: string; body: string; edited?: { at: string; body: string } };
 type Thread = { key: string; type?: "citation" | "productionNote"; row: string; quote: string; messages: Message[]; resolvedAt?: string };
 
@@ -67,6 +67,7 @@ export type SavedView = { commentRevision: number; documentRevision: number; thr
 
 export async function commentDesignFixture() {
   const h = await accountFixture();
+  await h.addResearcher();
   const service = new ProjectCommentService(h.pool, h.auth);
   const template = h.document.activeDraft.blocks[0] as NarrationBlockV2;
   const rows: Record<string, NarrationBlockV2> = {};

@@ -151,8 +151,8 @@ it("posts a citation chosen by keyboard, keeps it after a reload and opens it fr
   } finally { await page.context().close(); }
 }, 90_000);
 
-it("keeps Reattach on stale citations and notes for an Editor, and hides it and Resolve from a Viewer", async () => {
-  for (const [who, count] of [["editor", 1], ["viewer", 0]] as const) {
+it("keeps Reattach on stale citations and notes for an Editor, and hides it and Resolve from a Researcher and a Viewer", async () => {
+  for (const [who, count] of [["editor", 1], ["researcher", 0], ["viewer", 0]] as const) {
     const page = await f.open(browser, who);
     try {
       for (const key of ["t10", "t11", "t12"]) {
@@ -183,5 +183,44 @@ it("selects marked words with a real mouse drag, and still opens them with a cli
     await page.keyboard.press("Escape");
     await mark.click();
     await page.locator(`[data-cmt-panel="${f.threads.t1!}"]`).waitFor();
+  } finally { await page.context().close(); }
+}, 60_000);
+
+it("repaints the marks without dropping a selection, and leaves words that are not saved yet alone", async () => {
+  const page = await f.open(browser, "owner");
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    const row = f.rows.s01!, prose = page.locator(`[data-prose="${row.id}"]`), marks = page.locator(`[data-cmt-hl="${f.threads.t1!}"]`);
+    const repaint = () => page.evaluate(() => { document.getElementById("next-frame")!.dispatchEvent(new CustomEvent("vera-comments-changed")); });
+    const count = await marks.count();
+    expect(count).toBeGreaterThan(0);
+    // From an unmarked word into the marked ones, made backwards.
+    const start = row.text.indexOf("anyone"), end = row.text.indexOf("doors had");
+    const selected = () => page.evaluate(() => { const selection = getSelection()!, range = document.createRange();
+      range.setStart(selection.focusNode!, selection.focusOffset); range.setEnd(selection.anchorNode!, selection.anchorOffset);
+      return [selection.toString(), range.toString()]; });
+    await prose.evaluate((node, [from, to]) => {
+      const point = (offset: number): [Node, number] => {
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        for (let text = walker.nextNode() as Text; text; text = walker.nextNode() as Text) {
+          if (offset <= text.length) return [text, offset];
+          offset -= text.length;
+        }
+        throw new Error("offset");
+      };
+      getSelection()!.setBaseAndExtent(...point(to!), ...point(from!));
+    }, [start, end]);
+    const words = row.text.slice(start, end);
+    expect(await selected()).toEqual([words, words]);
+    await repaint();
+    expect(await selected()).toEqual([words, words]);
+    expect(await marks.count()).toBe(count);
+    // As live typing does (#1979): the page is ahead of the saved script.
+    await prose.evaluate(node => { const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT); (walker.nextNode() as Text).insertData(0, "Typed "); });
+    await repaint();
+    expect(await marks.count()).toBe(count);
+    expect(await prose.textContent()).toBe("Typed " + row.text);
+    expect(errors).toEqual([]);
   } finally { await page.context().close(); }
 }, 60_000);

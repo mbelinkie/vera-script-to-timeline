@@ -14,6 +14,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   let retryWindow = 1000;
   let connectionRefused = false;
   let connecting = false;
+  let reconnectRequested = false;
   let held = false;
   let closed = false;
   let actionOrder = 0;
@@ -115,6 +116,9 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const reconnectNow = () => {
     clearTimeout(reconnect);
     reconnect = undefined;
+    // An attempt already under way may be about to fail. Remember the request, so that
+    // failure is followed by a new attempt at once instead of by up to 30 s of backoff.
+    reconnectRequested = connecting;
     void connect();
   };
   const endAccess = (denied) => {
@@ -126,6 +130,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   async function connect() {
     if (connecting || socketSignal.aborted || held || client.state !== "offline") return;
     connecting = true;
+    let again = false;
     try {
       const connection = await module.connectBrowserCollaboration(client, access, socketSignal);
       connectionRefused = false;
@@ -149,10 +154,13 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
             notify();
           }
         }
-        retryLater();
+        again = reconnectRequested;
+        if (!again) retryLater();
       }
     } finally {
       connecting = false;
+      reconnectRequested = false;
+      if (again) void connect();
     }
   }
   const editable = () => !socketSignal.aborted && !held && ["editor", "producer"].includes(access.role);

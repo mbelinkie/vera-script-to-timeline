@@ -1024,7 +1024,7 @@
           "$ref": "#/$defs/NonNegativeRationalTime"
         },
         "loggedTimeAtPackageOrigin": {
-          "$ref": "#/$defs/NonNegativeRationalTime"
+          "$ref": "#/$defs/RationalTime"
         },
         "audioHash": {
           "$ref": "#/$defs/ContentHash"

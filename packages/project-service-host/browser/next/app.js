@@ -130,39 +130,37 @@ async function remount(scriptDocument, restore) {
   if (!document.activeElement?.closest?.('[role="dialog"], #next-z10-header')) await restore();
 }
 
+const showingComments = () => row2Tab(row2Selected(savedProject?.headerContext?.role, sidebarPanel(params))) === "comments";
+// Marked words open their thread, from whichever sidebar tab is showing (#1278).
+const openCommentThread = threadId => openComment(undefined, threadId);
 // Only the tab address enters browser history. Capture, proof and draft never do.
-function openComment(anchor) {
+function openComment(anchor, threadId) {
   if (openingComment || !commentAccount?.active || !savedProject) return false;
+  if (threadId && showingComments()) {
+    // The discussion is already on the page: nothing to read, save or draw first.
+    frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:threadId}));
+    return true;
+  }
   openingComment = true;
   const project = savedProject;
   void (async () => {
     try {
       const capture = await commentAccount.capture(project.head, anchor);
-      if (!capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
+      if (!threadId && !capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
       status.textContent = "";
       status.setAttribute("role", "status");
-      await showComments(project, "vera-open-comment", capture);
+      await showComments(project, threadId ? "vera-open-thread" : "vera-open-comment", threadId ?? capture);
     } catch {
-      status.textContent = "Couldn’t capture these words. Reload the project and select them again.";
+      status.textContent = threadId ? "Couldn’t open this comment. Reload the project and try again." :
+        "Couldn’t capture these words. Reload the project and select them again.";
       status.setAttribute("role", "alert");
     } finally { openingComment = false; }
   })();
   return true;
 }
 
-// Marked words open their thread, from whichever sidebar tab is showing (#1278).
-function openCommentThread(threadId) {
-  if (openingComment || !commentAccount?.active || !savedProject) return false;
-  openingComment = true;
-  void showComments(savedProject, "vera-open-thread", threadId).catch(() => {
-    status.textContent = "Couldn’t open this comment. Reload the project and try again.";
-    status.setAttribute("role", "alert");
-  }).finally(() => { openingComment = false; });
-  return true;
-}
-
 async function showComments(project, event, detail) {
-  if (row2Tab(row2Selected(project.headerContext?.role, sidebarPanel(params))) === "comments") {
+  if (showingComments()) {
     if (!project.commentDiscussions) throw Error("Comments unavailable");
     frame.dispatchEvent(new CustomEvent(event, {detail}));
     return;
