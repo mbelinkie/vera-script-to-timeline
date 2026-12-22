@@ -173,6 +173,40 @@ it.each(sizes)("controls without data say so on hover or focus only, and do noth
   } finally { await context.close(); }
 }, 90_000);
 
+// #1879 made the page answer every window from 1024 to 1280 wide, switching layout below 1152.
+it.each([{ width: 1024, height: 768, nav: 168 }, { width: 1100, height: 800, nav: 168 }, { width: 1151, height: 800, nav: 168 },
+  { width: 1152, height: 800, nav: 200 }, { width: 1280, height: 800, nav: 200 }])("fits the page frame at $width wide", async ({ nav, ...size }) => {
+  const { context, page, errors } = await open("owner", size);
+  try {
+    // The header behind the panel and the panel's sidebar change layout at the same width.
+    expect(await page.locator(`#next-z10-header [data-df-variant="${nav === 168 ? "1024x768" : "1280x800"}"]`).count()).toBeGreaterThan(0);
+    await page.locator("[data-gear]").click();
+    const dialog = (await page.locator(".ps-dialog").boundingBox())!, frame = (await page.locator("#next-frame").boundingBox())!;
+    expect(dialog.width).toBe(920);
+    expect(dialog.x).toBeGreaterThanOrEqual(frame.x); expect(dialog.x + dialog.width).toBeLessThanOrEqual(frame.x + frame.width);
+    expect(dialog.y).toBeGreaterThanOrEqual(0); expect(dialog.y + dialog.height).toBeLessThanOrEqual(size.height);
+    expect((await page.locator(".ps-nav").boundingBox())!.width).toBe(nav);
+    for (const id of ["members", "general", "paid", "script", "video", "delivery"]) {
+      await section(page, id);
+      if (id === "members") await expect.poll(() => page.locator(".ps-person").count()).toBe(4);
+      // Neither column scrolls sideways, and no control runs past the panel.
+      const past = await page.locator(".ps-dialog").evaluate(el => {
+        const edge = el.getBoundingClientRect(), out: string[] = [];
+        for (const column of el.querySelectorAll(".ps-nav, [data-set-body]")) if (column.scrollWidth > column.clientWidth) out.push(column.className);
+        for (const control of el.querySelectorAll<HTMLElement>("button, input, select, textarea")) {
+          const box = control.getBoundingClientRect();
+          if (box.width && (box.left < edge.left || box.right > edge.right)) out.push(control.outerHTML);
+        }
+        return out;
+      });
+      expect(past).toEqual([]);
+      await capture(page, "frame-" + id);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  } finally { await context.close(); }
+}, 60_000);
+
 it.each(["editor", "researcher", "viewer"])("shows %s the real values read-only and the server refuses a rename", async role => {
   for (const size of sizes) {
     const { context, page, writes, errors } = await open(role, size);

@@ -14,6 +14,7 @@ import pytest
 from issue177_package_fixture import make_package_case
 from vera_timeline_agent import three_way_compare_cli as cli
 from vera_timeline_agent.build_compiler_bridge import BridgeOutput
+from vera_timeline_agent.music_input import DEFAULT_ROW_AUDIO_TREATMENT
 from vera_timeline_agent.readback_timeline_cli import _load_readback_package
 from vera_timeline_agent.row_timeline_map import make_row_timeline_map
 from vera_timeline_agent.v2_package import _compiler_hash
@@ -507,3 +508,42 @@ def test_only_a_saved_reconciliation_replaces_previous_defers(
         **kwargs, answers=keep, reconciled_script=tmp_path / "next.json"
     )
     assert not _run(case)["inboundReview"]["cards"][0]["carriedOver"]
+
+
+@pytest.mark.parametrize("frozen", [None, {"speechOverNarration": "warn"}])
+def test_compare_compiles_with_the_finished_builds_sound_defaults(
+    case: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    frozen: dict[str, Any] | None,
+) -> None:
+    """Otherwise an unedited cue's default fade would read as a script change."""
+    document = json.loads(case["script"].read_bytes())
+    document["rowAudioSpans"] = [{"id": "cue"}]
+    script = tmp_path / "script-with-sound.json"
+    script.write_text(json.dumps(document))
+    prepared = json.loads(case["dependencies"].read_bytes())
+    prepared["timeline"]["frameRate"] = {"numerator": 24, "denominator": 1}
+    # Prep Media freezes today's defaults, whatever the finished build used.
+    prepared["rowAudioTreatment"] = DEFAULT_ROW_AUDIO_TREATMENT
+    dependencies = tmp_path / "prepared.json"
+    dependencies.write_text(json.dumps(prepared))
+    original = dependencies.read_bytes()
+    monkeypatch.setattr(cli, "finished_row_audio_treatment", lambda _root: frozen)
+
+    class Compiled(Exception):
+        pass
+
+    def bridge(_kind: str, _script: Path, used: Path) -> BridgeOutput:
+        raise Compiled(json.loads(used.read_bytes()).get("rowAudioTreatment"))
+
+    with pytest.raises(Compiled) as seen:
+        cli.compare_offline(
+            case["output"],
+            case["observation_path"],
+            script,
+            dependencies,
+            bridge=bridge,
+        )
+    assert seen.value.args == (frozen,)
+    assert dependencies.read_bytes() == original

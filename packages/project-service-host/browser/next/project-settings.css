@@ -11,7 +11,7 @@
 .ps-role { flex: 0 0 auto; padding: 5px 7px; border-radius: 4px; background: #2f353e; color: #9aa1ab; font: 600 11.5px/1 Inter, sans-serif; white-space: nowrap; }
 .ps-close { flex: 0 0 auto; }
 .ps-columns { display: grid; grid-template-columns: 200px minmax(0, 1fr); min-height: 0; }
-@media (max-width: 1024px) { .ps-columns { grid-template-columns: 168px minmax(0, 1fr); } }
+@media (max-width: 1151px) { .ps-columns { grid-template-columns: 168px minmax(0, 1fr); } }
 .ps-nav { display: grid; align-content: start; gap: 2px; padding: 8px; border-right: 1px solid #262b33; background: #12151a; overflow: auto; }
 .ps-nav-group { display: grid; gap: 2px; }
 .ps-nav button { border: none; border-radius: 6px; background: transparent; color: inherit; text-align: left; cursor: pointer; margin: 0; }

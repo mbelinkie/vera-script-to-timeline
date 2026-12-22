@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { withViewerSession, recordNextRequests } from "./measure-seed.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
+import { assertContentStress } from "./authoring-content-stress.mjs";
 import { assertNamedFocus } from "./z81-focus-order.mjs";
 import { setupPending, verifyPending, restorePending } from "./z56-pending-fixture.mjs";
 
@@ -191,7 +192,7 @@ export default {
     assert.equal(await sort.getAttribute("data-z11-unwired"), null);
     assert.equal(await sort.getAttribute("data-z56-sort"), "");
   },
-  async afterAllViewports({ next, url, frame, requests, frames, saved, page, origin, projectId, browser, viewer }) {
+  async afterAllViewports({ next, url, frame, requests, frames, saved, page, origin, projectId, browser, viewer, readSaved, evidence }) {
     try {
       for (const [viewport, size] of Object.entries(VIEWPORTS)) {
         await next.setViewportSize(size);
@@ -279,6 +280,7 @@ export default {
     // Mutating acceptance is isolated from the shared fidelity seed.
     await assertRealActions({ next, page, origin, saved, frame });
     await assertViewer({ browser, viewer, origin, projectId, saved, frame });
+    await assertContentStress({ next, page, origin, projectId, saved, readSaved, evidence });
   },
   async denied({ denied }) {
     assert.equal(await denied.locator(body + ", #next-sort-toolbar, #next-sort-status, [data-otosort], [data-oback]").count(), 0);
