@@ -33,9 +33,13 @@ export function isNextLibraryRead(request, origin) {
     if (value.action === "frame") {
       if (!frame(value.frame)) return false;
       keys.push("frame");
-    } else if (value.action === "preview") {
+    } else if (value.action === "preview" || value.action === "segment") {
       if (!frame(value.startFrame) || !frame(value.endFrame) || value.endFrame <= value.startFrame) return false;
       keys.push("startFrame", "endFrame");
+      if (value.action === "segment") {
+        if (typeof value.mediaReferenceId !== "string" || !uuid.test(value.mediaReferenceId)) return false;
+        keys.push("mediaReferenceId");
+      }
     } else if (value.action !== "describe") return false;
     return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
   } catch { return false; }

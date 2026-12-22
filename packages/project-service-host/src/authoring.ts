@@ -1602,11 +1602,18 @@ export function createAuthoringHandler(
           const names = await currentResearchLoggerNames(research.catalog, researchProjectId, [clip.createdBy]);
           return researchResponse(200, { clip: publicResearchClip(clip, names) });
         }
-        const clips = await research.catalog.clips(researchProjectId);
+        const clips = await research.catalog.clips(researchProjectId, request.signal);
         const names = await currentResearchLoggerNames(research.catalog, researchProjectId, clips.map(({ createdBy }) => createdBy));
+        request.signal.throwIfAborted();
+        if (!(await research.catalog.projects(request.signal)).some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase())) {
+          return researchResponse(403, { error: "research_project_forbidden" });
+        }
+        await research.authorizeTimelineProject(timelineProjectId);
+        request.signal.throwIfAborted();
         return researchResponse(200, { clips: clips.map((clip) => publicResearchClip(clip, names)) });
       } catch (error) {
         // Research's errors and headers can contain user data or credentials.
+        if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
         if (quoteRoute || quotePictureRoute) return researchQuoteError(error);
         if (stillRoute) return researchStillError(error);
         if (audioRoute && clipId && error instanceof ResearchReadError && [404, 409].includes(error.status)) {
