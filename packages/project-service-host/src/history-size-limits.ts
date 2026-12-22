@@ -11,7 +11,7 @@ export const HISTORY_TABLES = [
 
 const GB = 1e9;
 const DAY_MS = 86_400_000;
-/** Measured in docs/verification/issue-540-history-size.md. */
+/** Chosen from the measurements recorded for #540, linked from the README. */
 export const LARGE_HISTORY_BYTES = 10 * GB;
 export const LOW_DISK_BYTES = 20 * GB;
 export const DISK_FULL_SOON_DAYS = 60;
