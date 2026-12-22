@@ -64,7 +64,10 @@ try {
       try {
         await page.route("**/*", async route => {
           const request = route.request(), url = new URL(request.url());
-          assert.equal(url.origin, origin, "fixture must not contact an external origin");
+          if (url.origin !== origin) {
+            errors.push("Unexpected external origin: " + url.origin);
+            return route.abort();
+          }
           requests.push({ path: url.pathname, method: request.method(), body: request.postDataJSON?.() });
           if (url.pathname === "/next/benchmark.html") return route.fulfill({ contentType: "text/html", body:
             '<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0}#frame{width:1280px;height:800px;display:flex}#next-body-row{flex:1;min-height:0}#next-side-panel{height:800px;overflow-y:auto}</style></head><body><main id="frame"></main></body></html>' });
@@ -78,15 +81,15 @@ try {
         });
         await page.goto(origin + "/next/benchmark.html");
         const opened = await page.evaluate(async ({ fixture, projectId, actorId }) => {
+          const start = performance.now(), longTasks = [];
+          const observer = new PerformanceObserver(list => longTasks.push(...list.getEntries().map(e => e.duration)));
+          observer.observe({ type: "longtask", buffered: false });
           const [{ default: z40 }, { default: z41 }, { default: z42 }, { default: z55 }, { createBodyRow },
             { loadStyles, loadStateStyleBatch, orderedStyles }, { footageTemplate }, { mountLibraryQuotes }] = await Promise.all([
             import("/next/96-z40-library.region.js"), import("/next/97-z41-library-footage.region.js"),
             import("/next/99-z42-quotes.region.js"), import("/next/99-z55-library-player.region.js"),
             import("/next/body-row.js"), import("/next/region-runtime.js"), import("/next/z41-library-footage.js"), import("/next/z42-quotes.js"),
           ]);
-          const start = performance.now(), longTasks = [];
-          const observer = new PerformanceObserver(list => longTasks.push(...list.getEntries().map(e => e.duration)));
-          observer.observe({ type: "longtask", buffered: false });
           const frame = document.querySelector("#frame"), viewport = "1280x800";
           const { row, splitter, panel } = createBodyRow(document, viewport);
           const filler = document.createElement("div"); filler.style.flex = "1";
@@ -126,7 +129,8 @@ try {
             samples[type].push(result.elapsed);
             if (type !== "scroll") filters[type] = value;
             assert.deepEqual(await snapshot(page), expectedLibrary(fixture, filters));
-            if (type === "query" || type === "sort") assert.notEqual(result.focused, null, "control retained keyboard focus");
+            if (type === "query" || type === "sort") assert.equal(result.focused, "1", "control retained keyboard focus");
+            if (type === "use") assert.equal(result.focused, value, "Usage radio retained keyboard focus");
             if (type === "scroll") assert.equal(result.scrollTop > 0, Boolean(value));
             assert.ok(await player.evaluate(node => node.isConnected), "still-visible selected clip retains its player");
             assert.ok(await selectedNode.evaluate(node => node.isConnected), "selected card retains identity");
@@ -150,7 +154,7 @@ try {
         });
         assert.deepEqual(errors, []);
         observations.push({ domNodes: opened.domNodes, mountAssetRequests: mountedRequests, selectionRequests: filterRequests - mountedRequests,
-          interactionRequests: requests.length - filterRequests, longTasks: { count: longTasks.length, durationsMs: longTasks } });
+          interactionRequests: requests.length - filterRequests, longTasks: { scope: "whole observed workload including correctness snapshots", count: longTasks.length, durationsMs: longTasks } });
       } finally { await page.close(); }
     }
     console.log(JSON.stringify({ size, source, chromium: browser.version(), fixture: "projected-catalog isolated real mounts; media unavailable", timingsMs:
