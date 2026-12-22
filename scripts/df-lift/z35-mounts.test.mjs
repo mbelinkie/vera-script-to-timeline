@@ -132,7 +132,7 @@ test("OC return chip binds r36's labels, presenter picture and framing from save
 });
 
 test("viewer and unknown roles get no editing chrome; only the real role chooses it", () => {
-  for (const role of ["viewer", null, undefined, "unknown"]) {
+  for (const role of ["viewer", "researcher", null, undefined, "unknown"]) {
     const f = fixture();
     const mounted = mount(f, select(role));
     assert.equal(f.root.querySelectorAll("button").length, 0);

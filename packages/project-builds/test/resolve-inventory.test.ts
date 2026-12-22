@@ -80,7 +80,7 @@ describe("what Resolve on each paired computer offers (#1317)", () => {
     await applyProjectBuildsMigration(db);
     const pool: SqlPool = { connect: async () => db };
     auth = new ProjectAuthorizationService(pool);
-    for (const subject of ["producer", "editor", "viewer", "stranger"]) {
+    for (const subject of ["producer", "editor", "researcher", "viewer", "stranger"]) {
       actors[subject] = await auth.resolveActor({ issuer: "test.suite", subject }) as typeof actors[string];
     }
     const now = () => new Date(clock.ms);
@@ -96,7 +96,7 @@ describe("what Resolve on each paired computer offers (#1317)", () => {
     project = randomUUID();
     await db.query("INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
       "VALUES ($1,'Synthetic',$2,$3,$4)", [project, actors.producer!.principalId, randomUUID(), hash("a")]);
-    for (const role of ["producer", "editor", "viewer"]) {
+    for (const role of ["producer", "editor", "researcher", "viewer"]) {
       await db.query("INSERT INTO vera_project_members(project_id,actor_id,role) VALUES($1,$2,$3)",
         [project, actors[role]!.principalId, role]);
     }
@@ -231,7 +231,7 @@ describe("what Resolve on each paired computer offers (#1317)", () => {
     expect(seen.map((entry) => [entry.name, entry.lastCheck?.at ?? null])).toEqual([["Edit bay Mac", at(1)], ["Laptop", null]]);
     // One computer's result never makes an item available on another.
     expect(seen[1]!.items).toEqual([]);
-    for (const subject of ["editor", "viewer"]) expect(await computers(subject)).toEqual(seen);
+    for (const subject of ["editor", "researcher", "viewer"]) expect(await computers(subject)).toEqual(seen);
     expect((await read("stranger")).status).toBe(403);
     expect((await api(new Request(`http://127.0.0.1/v1/projects/${project}/resolve-inventory`))).status).toBe(401);
     await pairing.revokeAgent(project, actors.producer as never, first.agentId);

@@ -2,6 +2,70 @@
   "schemaVersion": 1,
   "exceptions": [
     {
+      "id": "z30-oc-wide-action-name-1280x800",
+      "region": "s03.dfz-z30-oc-wide.default",
+      "viewport": "1280x800",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Change type, Comment, Delete\".",
+      "reason": "DF-81 #1173: the mounted On Camera menu has Change type, Comment and Delete, not Trim or Stash. Producer approved only this measured name property in the locked Wide/Tight regions at both sizes; runtime name remains explicitly tested. PR #1793, region owner #1591.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7914000912"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:2 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z30-oc-wide-action-name-1024x768",
+      "region": "s03.dfz-z30-oc-wide.default",
+      "viewport": "1024x768",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Change type, Comment, Delete\".",
+      "reason": "DF-81 #1173: the mounted On Camera menu has Change type, Comment and Delete, not Trim or Stash. Producer approved only this measured name property in the locked Wide/Tight regions at both sizes; runtime name remains explicitly tested. PR #1793, region owner #1591.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7914000912"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:2 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z30-oc-tight-action-name-1280x800",
+      "region": "s03.dfz-z30-oc-tight.default",
+      "viewport": "1280x800",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Change type, Comment, Delete\".",
+      "reason": "DF-81 #1173: the mounted On Camera menu has Change type, Comment and Delete, not Trim or Stash. Producer approved only this measured name property in the locked Wide/Tight regions at both sizes; runtime name remains explicitly tested. PR #1793, region owner #1591.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7914000912"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:2 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z30-oc-tight-action-name-1024x768",
+      "region": "s03.dfz-z30-oc-tight.default",
+      "viewport": "1024x768",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Change type, Comment, Delete\".",
+      "reason": "DF-81 #1173: the mounted On Camera menu has Change type, Comment and Delete, not Trim or Stash. Producer approved only this measured name property in the locked Wide/Tight regions at both sizes; runtime name remains explicitly tested. PR #1793, region owner #1591.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7914000912"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:2 aria.aria-label"
+        ]
+      }
+    },
+    {
       "id": "z30-wide-card-subpixel-1280",
       "region": "s03.dfz-z30-oc-wide.default",
       "viewport": "1280x800",
