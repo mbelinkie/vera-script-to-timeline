@@ -91,6 +91,10 @@ function fixture({ role = "editor", trailing = "" } = {}) {
   } };
   const root = new Node("div");
   root.id = "z20-script";
+  const drawn = drawRow(saved, block, root, role);
+  return { saved, block, root, ...drawn };
+}
+function drawRow(saved, block, root = new Node("div"), role = "editor") {
   const band = new Node("div");
   for (const [k, v] of Object.entries({ "data-z20-block": block.id, "data-rowband": block.id, "data-z20-row-kind": "narration" })) band.setAttribute(k, v);
   const left = new Node("div");
@@ -104,7 +108,7 @@ function fixture({ role = "editor", trailing = "" } = {}) {
   left.append(prose);
   band.append(left, right);
   root.append(band);
-  const ranges = savedConnectors(saved);
+  const ranges = savedConnectors(saved).filter(range => range.rowId === block.id);
   const cards = ranges.map((range, i) => {
     const card = new Node("div");
     for (const [k, v] of Object.entries({ "data-slot": range.occurrenceId, "data-next-card-slot": range.occurrenceId,
@@ -113,10 +117,11 @@ function fixture({ role = "editor", trailing = "" } = {}) {
     right.append(card);
     return card;
   });
-  const annotations = mountAnnotations(root, { head: { projectId: saved.projectId, revision: 1, document: saved },
+  const annotations = mountAnnotations(root, { head: { projectId: saved.projectId, revision: 1,
+    document: { ...saved, activeDraft: { ...saved.activeDraft, blocks: [block] } } },
     commentView: null, headerContext: { role } }, "1280x800");
   for (const cap of root.querySelectorAll("[data-z22-cap]")) cap.box = { left: 20, top: 20, width: 22, height: 14 };
-  return { saved, block, root, band, left, right, prose, ranges, cards, annotations, text: prose.textContent };
+  return { band, left, right, prose, ranges, cards, annotations, text: prose.textContent };
 }
 const lanes = f => f.root.querySelectorAll("[data-z34-lane]");
 const caps = f => f.root.querySelectorAll("[data-z34-cap]");
@@ -349,4 +354,38 @@ test("Researcher and unknown access select the read-only overlay caps", async ()
     assert.deepEqual(capTemplates(role), capTemplates("viewer"));
   }
   assert.notDeepEqual(capTemplates("editor"), capTemplates("viewer"));
+});
+
+test("#1876 every row is measured before any row is written, so rows never restyle the script one by one", () => {
+  const rows = Array.from({ length: 12 }, () => fixture());
+  const root = rows[0].root, saved = rows[0].saved;
+  const rename = (value, i) => JSON.parse(JSON.stringify(value).replaceAll(/[0-9a-f]{8}(-[0-9a-f]{4}-)/gu, String(i).padStart(8, "0") + "$1"));
+  rows.slice(1).forEach((f, i) => {
+    saved.activeDraft.blocks.push(rename(f.block, i + 1));
+  });
+  // One script of twelve rows, each drawn as the single-row fixture draws it.
+  const script = rename(saved, 0);
+  script.activeDraft.blocks = saved.activeDraft.blocks.map((block, i) => rename(block, i + 100));
+  root.querySelectorAll("[data-z20-block]").forEach(node => node.remove());
+  const cells = script.activeDraft.blocks.map(block => {
+    const one = drawRow(script, block);
+    root.append(one.band);
+    return one;
+  });
+  let dirty = false, flushes = 0;
+  const read = Node.prototype.getBoundingClientRect, insert = Node.prototype.insert, append = Node.prototype.append;
+  Node.prototype.getBoundingClientRect = function () { if (dirty) flushes++; dirty = false; return read.call(this); };
+  Node.prototype.insert = function (...args) { dirty = true; return insert.apply(this, args); };
+  Node.prototype.append = function (...args) { dirty = true; return append.apply(this, args); };
+  const create = dom.createElement;
+  dom.createElement = tag => { const node = new Node(tag); node.style = new Proxy({}, { set(o, k, v) { dirty = true; o[k] = v; return true; } }); return node; };
+  try {
+    const mounted = mountConnectors(root, script, "1280x800", "editor");
+    assert.equal(root.querySelectorAll("[data-z34-lane]").length, cells.length * 2);
+    assert.equal(flushes, 2, "one layout for the cards, one after they move");
+    mounted.dispose();
+  } finally {
+    Object.assign(Node.prototype, { getBoundingClientRect: read, insert, append });
+    dom.createElement = create;
+  }
 });

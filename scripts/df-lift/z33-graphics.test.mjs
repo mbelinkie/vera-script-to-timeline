@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { URLSearchParams } from "node:url";
 import { savedGraphics } from "../../packages/project-service-host/browser/next/z33-graphics-data.js";
 import { cardLabel, graphicTemplate, mountGraphics } from "../../packages/project-service-host/browser/next/z33-graphics.js";
 import region from "../../packages/project-service-host/browser/next/83-z33-graphics.region.js";
@@ -216,16 +217,45 @@ test("viewer variant omits menu and follows only the real role", () => {
     assert.equal(graphicTemplate({ headerContext: { role } }), viewer);
   }
   assert.equal(graphicTemplate(undefined), viewer);
-  const f = fixture();
+  const f = fixture(), before = JSON.stringify(f.saved);
   const mounted = mount(f, viewer);
   const card = f.first.right.children[2];
-  assert.equal(card.textContent, "2GraphicLower thirdLower third");
-  assert.equal(card.querySelector("[data-vmore]"), null);
-  assert.ok(card.getAttribute("aria-label").startsWith("“Saved narration”, visual 2, Graphic, Lower third. Transparent"));
-  assert.ok(card.hasAttribute("data-z33-unwired"));
+  const cards = [card, ...f.second.right.children.slice(2)];
+  const descendants = node => node.children.flatMap(child => [child, ...descendants(child)]);
+  const verify = viewport => {
+    for (const node of cards) {
+      assert.equal(node.getAttribute("data-df-lift"), "z33-graphic-viewer");
+      assert.equal(node.getAttribute("data-df-variant"), viewport);
+      assert.equal(node.getAttribute("role"), "button");
+      assert.equal(node.getAttribute("tabindex"), "0");
+      assert.equal(node.getAttribute("aria-disabled"), null);
+      assert.ok(node.hasAttribute("data-z33-unwired"));
+      assert.equal(node.querySelector("[data-vmore]"), null);
+      for (const child of descendants(node)) {
+        assert.ok(!["button", "input", "select", "textarea", "a", "area", "summary"].includes(child.tag));
+        for (const attr of ["tabindex", "contenteditable", "href", "data-vmore", "data-reselect", "data-z33-unwired"])
+          assert.equal(child.hasAttribute(attr), false, attr);
+        assert.ok(!["button", "link", "menuitem"].includes(child.getAttribute("role")));
+      }
+    }
+    assert.equal(card.textContent, "2GraphicLower thirdLower third");
+    assert.ok(card.getAttribute("aria-label").startsWith("“Saved narration”, visual 2, Graphic, Lower third. Transparent"));
+    for (const [key, value] of Object.entries({ card: "event-id", payload: "payload-id",
+      kind: "overlay", graphic: "shared-graphic", revision: "pinned-revision", "template-revision": "EV24-revision" }))
+      assert.equal(card.getAttribute("data-z33-" + key), value);
+    assert.equal(card.getAttribute("data-slot"), "event-id");
+    assert.equal(f.first.right.children[2], card);
+    assert.deepEqual(f.second.right.children.slice(2), cards.slice(1));
+    assert.equal(JSON.stringify(f.saved), before);
+  };
+  verify("1280x800");
   mounted.resize("1024x768");
-  assert.equal(card.getAttribute("data-df-variant"), "1024x768");
+  verify("1024x768");
+  mounted.resize("1280x800");
+  verify("1280x800");
   mounted.dispose();
+  assert.deepEqual(f.first.right.children, [f.first.strip, f.first.sibling]);
+  assert.deepEqual(f.second.right.children, [f.second.strip, f.second.sibling]);
 });
 
 test("wrong or missing block, cell and strip identities fail before any publication", () => {
