@@ -89,6 +89,9 @@ function mountDiscussion(ctx) {
     ctx.frame.dispatchEvent(new CustomEvent("vera-comment-opened"));
   };
 
+  // After a thread is gone: the next one in the list, or the panel's own control.
+  const focusList = () => (panel().querySelector("[data-cmt-item]") ?? panel().querySelector("[data-cmt-side-close]"))?.focus();
+
   const clear = () => {
     node?.remove();
     node = null;
@@ -384,7 +387,7 @@ function mountDiscussion(ctx) {
         clear(); showOpen();
         showComments(result);
         toast("Comment deleted.");
-        panel().querySelector("[data-cmt-item], [data-cmt-side-close]")?.focus();
+        focusList();
       } else showComments(result);
     } finally {
       sending = false;
@@ -520,7 +523,7 @@ function mountDiscussion(ctx) {
     else render();
     if (openId || id === newId) return;
     // Someone deleted the thread this reader had open.
-    if (name) panel().querySelector("[data-cmt-item], [data-cmt-side-close]")?.focus();
+    if (name) focusList();
     if (replying) toast("This comment was deleted, so your reply can’t be posted.");
   };
   ctx.onResize(again);
