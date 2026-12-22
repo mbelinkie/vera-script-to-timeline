@@ -307,7 +307,7 @@ export function createResearchClient(options: {
       throw new ResearchReadError(response.status, "Research refused the credential or project access.");
     }
     if (response.status === 404) {
-      throw new ResearchReadError(404, path.includes("/clips") ? "Research project or clip was not found."
+      throw new ResearchReadError(404, (path.includes("/clips") || path.includes("/clip-catalog")) ? "Research project or clip was not found."
         : "Research project or record was not found.");
     }
     if (update && response.status === 409) {
@@ -320,17 +320,20 @@ export function createResearchClient(options: {
     return response;
   }
 
-  async function requestJson(path: string, update?: LibraryUpdate, signal?: AbortSignal): Promise<unknown> {
+  async function requestJson(path: string, update?: LibraryUpdate, signal?: AbortSignal, maxBytes?: number): Promise<unknown> {
     const response = await send(path, "application/json", update, 10_000, signal);
     try {
       if (!signal) return await response.json() as unknown;
       const reader = response.body?.getReader();
       if (!reader) throw new Error("Missing Research JSON.");
       const chunks: Uint8Array[] = [];
+      let size = 0;
       try {
         for (;;) {
           const part = await abortable(reader.read(), signal);
           if (part.done) break;
+          size += part.value.byteLength;
+          if (maxBytes !== undefined && size > maxBytes) throw new Error("Research JSON exceeds its read limit.");
           chunks.push(part.value);
         }
         signal.throwIfAborted();
@@ -491,34 +494,72 @@ export function createResearchClient(options: {
     }
   }
 
-  // Classify every row before projecting either list. An unsupported player
-  // selection is not a valid pin, but also not a failure of the whole catalog.
-  async function readClipCandidates(projectId: string): Promise<ResearchCountCandidate[]> {
-    if (!UUID.test(projectId)) throw new Error("Research project ID must be a UUID.");
-    const result = await get(`/api/projects/${projectId}/clips`);
-    if (!Array.isArray(result)) throw new Error("Research returned an invalid clip list.");
-    const seen = new Set<string>();
-    return result.map((item: unknown): ResearchCountCandidate => {
-      let entry: ResearchCountCandidate;
-      if (record(item) && record(item.selection) && item.selection.selectionType === "player_time_range") {
-        if (!validId(item.id) || !validId(item.projectId) ||
-            item.projectId.toLowerCase() !== projectId.toLowerCase() || !positiveInt(item.version) ||
-            !validPlayerEnvelope(item) || !validPlayerSelection(item.selection)) {
-          throw new Error("Research returned an invalid player-marked clip.");
-        }
-        entry = { kind: "unsupported", clipId: item.id, clipVersion: item.version };
-      } else {
-        const clip = validatedCandidate(item);
-        if (clip.projectId.toLowerCase() !== projectId.toLowerCase()) {
-          throw new Error("Research returned a clip from another project.");
-        }
-        entry = { kind: "transcript", candidate: clip };
+  // Preserve the #1832 classifier for both complete catalog projections.
+  function classifyClipCandidate(item: unknown, projectId: string): ResearchCountCandidate {
+    let entry: ResearchCountCandidate;
+    if (record(item) && record(item.selection) && item.selection.selectionType === "player_time_range") {
+      if (!validId(item.id) || !validId(item.projectId) ||
+          item.projectId.toLowerCase() !== projectId.toLowerCase() || !positiveInt(item.version) ||
+          !validPlayerEnvelope(item) || !validPlayerSelection(item.selection)) {
+        throw new Error("Research returned an invalid player-marked clip.");
       }
-      const id = (entry.kind === "transcript" ? entry.candidate.id : entry.clipId).toLowerCase();
-      if (seen.has(id)) throw new Error("Research returned a duplicate clip identity.");
-      seen.add(id);
-      return entry;
-    });
+      entry = { kind: "unsupported", clipId: item.id, clipVersion: item.version };
+    } else {
+      const clip = validatedCandidate(item);
+      if (clip.projectId.toLowerCase() !== projectId.toLowerCase()) {
+        throw new Error("Research returned a clip from another project.");
+      }
+      entry = { kind: "transcript", candidate: clip };
+    }
+    return entry;
+  }
+
+  async function readClipCandidates(projectId: string, signal?: AbortSignal): Promise<ResearchCountCandidate[]> {
+    if (!UUID.test(projectId)) throw new Error("Research project ID must be a UUID.");
+    const expected = projectId.toLowerCase();
+    const limit = 50;
+    const out: ResearchCountCandidate[] = [];
+    const seen = new Set<string>();
+    const cursors = new Set<string>();
+    let cursor: string | null = null;
+    let basis: string | undefined;
+    const deadline = AbortSignal.timeout(60_000);
+    const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    for (let page = 0; page < 2000; page++) {
+      stop.throwIfAborted();
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (cursor !== null) params.set("cursor", cursor);
+      const pageStop = AbortSignal.any([stop, AbortSignal.timeout(10_000)]);
+      const result = await requestJson(`/api/authoring/projects/${expected}/clip-catalog?${params}`,
+        undefined, pageStop, 32 * 1024 * 1024);
+      pageStop.throwIfAborted();
+      if (!record(result) || Object.keys(result).some(key => !["projectId", "clips", "nextCursor", "syncCursor"].includes(key)) ||
+          !validId(result.projectId) || result.projectId.toLowerCase() !== expected ||
+          !Array.isArray(result.clips) || result.clips.length > limit ||
+          (cursor !== null && result.clips.length === 0) ||
+          typeof result.syncCursor !== "string" || !/^(0|[1-9][0-9]*)$/u.test(result.syncCursor) ||
+          (basis !== undefined && basis !== result.syncCursor) ||
+          !(result.nextCursor === null ||
+            (typeof result.nextCursor === "string" && /^[A-Za-z0-9_-]{10,1024}$/u.test(result.nextCursor) &&
+              result.clips.length === limit && !cursors.has(result.nextCursor)))) {
+        throw new Error("Research returned an invalid clip list.");
+      }
+      basis = result.syncCursor;
+      for (const row of result.clips as unknown[]) {
+        const entry = classifyClipCandidate(row, expected);
+        const id = (entry.kind === "transcript" ? entry.candidate.id : entry.clipId).toLowerCase();
+        if (seen.has(id)) throw new Error("Research returned a duplicate clip identity.");
+        seen.add(id);
+        out.push(entry);
+      }
+      stop.throwIfAborted();
+      // Exact sub-millisecond keyset ordering is enforced by Research; its
+      // wire timestamps are rounded, so do not infer UUID tie order here.
+      if (result.nextCursor === null) return out;
+      cursors.add(result.nextCursor);
+      cursor = result.nextCursor;
+    }
+    throw new Error("Research clip catalog exceeded the read limit.");
   }
 
   async function item(projectId: string, itemId: string, kind: ResearchLibraryItemKind) {
@@ -767,8 +808,8 @@ export function createResearchClient(options: {
       return readResearchMemberNames(body, projectId);
     },
 
-    async clips(projectId: string): Promise<ResearchLoggedCandidateInputV2[]> {
-      const entries = await readClipCandidates(projectId);
+    async clips(projectId: string, signal?: AbortSignal): Promise<ResearchLoggedCandidateInputV2[]> {
+      const entries = await readClipCandidates(projectId, signal);
       return entries.flatMap(entry => entry.kind === "transcript" ? [entry.candidate] : []);
     },
 

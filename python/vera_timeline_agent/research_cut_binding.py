@@ -10,6 +10,7 @@ import shutil
 import stat
 import tempfile
 import uuid
+from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -470,11 +471,11 @@ def _frame_binding(snapshot: Json, digest: str, frame_count: int) -> Json:
 
 
 def bind_research_cut(
-    row: Json, folder: Path, tools: MediaTools
+    row: Json, folder: Path, tools: MediaTools, *, require_revision: bool = False
 ) -> tuple[Path, MediaInspection, Json]:
     """Bind a standalone occurrence; logged milliseconds never enter frame math."""
     snapshot = row["researchClip"]
-    video, digest = verify_cut(folder, snapshot)
+    video, digest = verify_cut(folder, snapshot, require_revision=require_revision)
     # Research's renderer writes one video and one audio stream, in that order.
     media = inspect_media(
         video, video_stream_index=0, audio_stream_index=1, tools=tools
@@ -557,6 +558,88 @@ def bind_research_cut(
         "preparedMediaRequirementKey": None,
     }
     return video, media, descriptor
+
+
+@dataclass(frozen=True)
+class CutGeometry:
+    """Playback geometry that full inspection proved for one exact package."""
+
+    content_hash: str
+    manifest_hash: str
+    frame_count: int
+    rate: Fraction
+    pts_origin: Fraction
+    audio_origin: Fraction
+    sample_rate: int
+    # Every decoded audio timestamp is an exact sample number.
+    seekable: bool
+
+
+def cut_manifest_hash(folder: Path, snapshot: Json) -> str:
+    manifest = folder / f"{cut_identity(snapshot)['clipId']}.json"
+    if not manifest.is_file():
+        raise ValueError("Research cut manifest is missing")
+    return "sha256:" + hash_file(manifest)
+
+
+def cut_geometry(media: MediaInspection, manifest_hash: str) -> CutGeometry:
+    if media.audio_origin is None or media.audio is None:
+        raise ValueError("Cut has no verified audio clock")
+    sample_rate = int(media.audio["sample_rate"])
+    return CutGeometry(
+        media.content_hash,
+        manifest_hash,
+        len(media.video_frames),
+        media.rate,
+        media.pts_origin,
+        media.audio_origin,
+        sample_rate,
+        media.audio.get("time_base") == f"1/{sample_rate}",
+    )
+
+
+def geometry_receipt(geometry: CutGeometry) -> Json:
+    return {
+        "contentHash": geometry.content_hash,
+        "manifestHash": geometry.manifest_hash,
+        "frameCount": geometry.frame_count,
+        "rate": wire(geometry.rate),
+        "ptsOrigin": wire(geometry.pts_origin),
+        "audioOrigin": wire(geometry.audio_origin),
+        "sampleRate": geometry.sample_rate,
+        "seekable": geometry.seekable,
+    }
+
+
+def reuse_geometry(
+    folder: Path, snapshot: Json, receipt: Json, *, require_revision: bool = False
+) -> tuple[Path, CutGeometry, Json] | None:
+    """Reuse decoded geometry only for the very bytes and manifest it described.
+
+    The package is verified in full again. None means it now holds different
+    verified content, so only a fresh inspection can describe it.
+    """
+    video, digest = verify_cut(folder, snapshot, require_revision=require_revision)
+    if (
+        digest != receipt["contentHash"]
+        or cut_manifest_hash(folder, snapshot) != receipt["manifestHash"]
+    ):
+        return None
+
+    def rational(name: str) -> Fraction:
+        return Fraction(receipt[name]["numerator"], receipt[name]["denominator"])
+
+    geometry = CutGeometry(
+        digest,
+        receipt["manifestHash"],
+        receipt["frameCount"],
+        rational("rate"),
+        rational("ptsOrigin"),
+        rational("audioOrigin"),
+        receipt["sampleRate"],
+        receipt["seekable"] is True,
+    )
+    return video, geometry, _frame_binding(snapshot, digest, geometry.frame_count)
 
 
 def bind_narrated_research_cut(

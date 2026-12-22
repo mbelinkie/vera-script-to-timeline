@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { URL, fileURLToPath } from "node:url";
 
@@ -35,10 +35,25 @@ test("every workspace with a test script is covered by exactly one CI job group"
   assert.doesNotMatch(others, /project-service-host/);
 });
 
+test("the service-host shards together run every test file exactly once", async () => {
+  const { BalancedSequencer } = await import("../packages/project-service-host/vitest.config.ts");
+  const host = fileURLToPath(new URL("../packages/project-service-host", import.meta.url));
+  const files = readdirSync(`${host}/test`, { recursive: true }).filter((name) => name.endsWith(".test.ts"))
+    .map((name) => ({ moduleId: `${host}/test/${name}` }));
+  assert.ok(files.length > 50);
+  const shards = await Promise.all([1, 2].map((index) =>
+    new BalancedSequencer({ config: { root: host, shard: { index, count: 2 } } }).shard(files)));
+  assert.ok(shards.every((shard) => shard.length));
+  assert.deepEqual(shards.flat().map((file) => file.moduleId).sort(), files.map((file) => file.moduleId).sort());
+});
+
 test("the required result job needs every test job", () => {
   assert.match(job("result"), /name: TypeScript and Python/);
-  assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed\]/);
+  assert.match(workflow, /needs: \[classify, docs-only, checks, media-qualification, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed\]/);
   assert.match(job("result"), /full\) \[ "\$CHECKS" = success \] &&/);
+  assert.match(job("result"), /\[ "\$MEDIA_QUALIFICATION" = success \] &&/);
+  assert.match(job("media-qualification"), /run: uv run --frozen python scripts\/check_media_qualification\.py\n/);
+  assert.match(job("media-qualification"), /if: \$\{\{ needs\.classify\.outputs\.route == 'full' \}\}/);
   for (const [flag, result] of [["SERVICE_HOST", "SERVICE_HOST"], ["PYTHON", "PYTHON"], ["DESIGN", "FIDELITY"],
     ["LIFT", "LIFT"], ["DESIGN", "SEED"]]) {
     assert.match(job("result"), new RegExp(`expect "\\$RUN_${flag}" "\\$${result}"`), `${result} is checked against ${flag}`);
