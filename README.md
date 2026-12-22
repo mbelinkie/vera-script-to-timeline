@@ -75,7 +75,7 @@ Project countdown PNG sequences are copied into a private, persistent directory
 named `countdowns-<database name>` beside the QA identity file. The host creates
 it with mode `0700` if needed. Keep this directory with the database when backing
 up or moving the host; replacing or removing a countdown does not delete earlier
-accepted assets. To choose another location, set `VERA_STT_COUNTDOWN_ROOT` to an
+accepted assets. One countdown clip can hold at most 1 GB of frames. To choose another location, set `VERA_STT_COUNTDOWN_ROOT` to an
 existing absolute directory owned by the host user, mode `0700`, outside both
 checkout trees. Use a dedicated root for each host/database. An unsafe root
 refuses startup rather than weakening its permissions.
