@@ -29,6 +29,19 @@ const catalog = [
   },
 ] as const satisfies readonly TransitionMenuDescriptorV2[];
 
+/** Resolve builds on which VERA's own Build route was measured for each effect.
+ * A test on someone's computer proves that Resolve accepts an effect there; it
+ * does not widen what Build can place. */
+const buildRouteVersions: Readonly<Record<string, readonly string[]>> = {
+  [CROSS_DISSOLVE_MENU_ID]: ["21.1.1.10", "21.2.0.6"],
+  [EDGE_WIPE_MENU_ID]: ["21.2.0.6"],
+};
+
+/** Empty when Build cannot place this transition on any Resolve build. */
+export function transitionBuildRouteVersionsV2(id: string): readonly string[] {
+  return Object.hasOwn(buildRouteVersions, id) ? [...buildRouteVersions[id]!] : [];
+}
+
 /** Legacy documents did not curate the menu. Never persist this default on read. */
 export function transitionMenuIdsV2(settings: ScriptSettings | undefined): string[] {
   return [...(settings?.transitionMenu ?? [CROSS_DISSOLVE_MENU_ID])];
@@ -79,6 +92,18 @@ export interface TransitionBuildTargetV2 {
   /** Frame-zero picture/narration only, video/audio sources, mono narration,
    * no gain, bar removal, or other native OTIO treatment (workflow_v2.py). */
   readonly edgeWipeCompositionQualified: boolean;
+  /** What the building computer's own Resolve check found (#1317). When present
+   * it decides which transitions are offered, and only the exact ids it lists as
+   * selectable pass. Absent means no check was supplied: the rules above alone apply. */
+  readonly testedTransitions?: readonly TestedTransitionV2[];
+}
+
+/** One transition's test result on one computer, as the server judged it. */
+export interface TestedTransitionV2 {
+  readonly id: string;
+  readonly selectable: boolean;
+  /** Why it can't be selected. Present whenever selectable is false. */
+  readonly reason?: string;
 }
 
 export type TransitionAvailabilityV2 =
@@ -100,12 +125,17 @@ export function transitionMenuAvailabilityV2(
       target.freshProject !== true || target.frameRate?.numerator !== 24 || target.frameRate?.denominator !== 1) {
     return unavailable("Requires a verified Studio target, fresh 24 fps Build and qualified Local CLI scripting.");
   }
+  if (target.testedTransitions) {
+    const tested = target.testedTransitions.find((entry) => entry.id === id);
+    if (!tested) return unavailable("Not tested on this computer yet.");
+    if (!tested.selectable) return unavailable(tested.reason ?? "It didn't pass its test on this computer.");
+  }
+  const cleared = transitionBuildRouteVersionsV2(id).includes(target.build);
   if (id === EDGE_WIPE_MENU_ID) {
-    if (target.build !== "21.2.0.6" || target.edgeWipeCompositionQualified !== true) {
+    if (!cleared || target.edgeWipeCompositionQualified !== true) {
       return unavailable("Edge Wipe requires Studio 21.2.0 build 6 and a qualified picture-and-narration OTIO Build without black-bar removal.");
     }
-  } else if ((target.build !== "21.1.1.10" && target.build !== "21.2.0.6") ||
-      target.directCompositionQualified !== true) {
+  } else if (!cleared || target.directCompositionQualified !== true) {
     return unavailable("Cross Dissolve requires a qualified Studio 21.1.1 build 10 or 21.2.0 build 6 direct Build.");
   }
   return available();

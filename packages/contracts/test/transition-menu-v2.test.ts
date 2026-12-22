@@ -6,6 +6,7 @@ import {
   isTransitionMenuReorderV2,
   projectTransitionMenuV2,
   sameTransitionMenuOrderV2,
+  transitionBuildRouteVersionsV2,
   transitionMenuAvailabilityV2,
   transitionMenuDescriptorV2,
   transitionMenuIdForEffectV2,
@@ -55,6 +56,36 @@ describe("saved transition menu and qualified capability projection", () => {
     expect(transitionMenuRequestAvailabilityV2(cross, target, { ...adjacent, durationFrames: 12 }, []).available).toBe(false);
     expect(transitionMenuRequestAvailabilityV2(cross, target, adjacent, []).available).toBe(true);
     expect(settings.transitionMenu).toEqual([wipe, cross]);
+  });
+
+  it("#1317 lets this computer's own test results decide what is offered, without touching saved scripts", () => {
+    const settings = { transitionMenu: [wipe, unknown, cross] };
+    const tested = { ...target, testedTransitions: [
+      { id: cross, selectable: true },
+      { id: wipe, selectable: false, reason: "Resolve refused to apply it." },
+    ] };
+    const projection = projectTransitionMenuV2(settings, tested);
+    expect(projection.inMenu.map(entry => entry.id)).toEqual([wipe, unknown, cross]);
+    expect(projection.inMenu.map(entry => entry.availability)).toEqual([
+      { available: false, reason: "Resolve refused to apply it." },
+      { available: false, reason: "Unknown or ambiguous verified transition identity." },
+      { available: true },
+    ]);
+    expect(transitionMenuRequestAvailabilityV2(cross, tested, adjacent, []).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(wipe, tested, edge, []).available).toBe(false);
+    // Checked, but this effect was not in the results: refuse, never fall back.
+    expect(transitionMenuAvailabilityV2(cross, { ...target, testedTransitions: [] }))
+      .toEqual({ available: false, reason: "Not tested on this computer yet." });
+  });
+
+  it("#1317 never lets a passing test widen what Build itself can place", () => {
+    const passing = [{ id: cross, selectable: true }, { id: wipe, selectable: true }, { id: unknown, selectable: true }];
+    const available = (id: string, build: string) =>
+      transitionMenuAvailabilityV2(id, { ...target, build, testedTransitions: passing }).available;
+    expect([available(cross, "21.3.0.2"), available(wipe, "21.1.1.10"), available(unknown, "21.2.0.6")]).toEqual([false, false, false]);
+    expect(transitionBuildRouteVersionsV2(cross)).toEqual(["21.1.1.10", "21.2.0.6"]);
+    expect(transitionBuildRouteVersionsV2(wipe)).toEqual(["21.2.0.6"]);
+    for (const id of [unknown, "constructor"]) expect(transitionBuildRouteVersionsV2(id)).toEqual([]);
   });
 
   it("compares exact order and accepts only unique permutations for reorder", () => {

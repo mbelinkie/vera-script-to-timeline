@@ -24,6 +24,14 @@ const BAR_RESULTS_SQL = readFileSync(
 export const BUILD_BAR_RESULTS_MIGRATION_DIGEST =
   createHash("sha256").update(BAR_RESULTS_SQL).digest("hex");
 
+// 005-007 are taken by the unmerged #785 and #76 branches.
+export const RESOLVE_INVENTORY_MIGRATION = "stt_project_builds_008_resolve_inventory";
+const RESOLVE_INVENTORY_SQL = readFileSync(
+  new URL("../migrations/008_resolve_inventory.sql", import.meta.url), "utf8",
+);
+export const RESOLVE_INVENTORY_MIGRATION_DIGEST =
+  createHash("sha256").update(RESOLVE_INVENTORY_SQL).digest("hex");
+
 /** Apply *after* authorization and project-documents migrations on one DB. */
 export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
@@ -36,6 +44,8 @@ export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> 
         digest: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
       { name: BUILD_BAR_RESULTS_MIGRATION, sql: BAR_RESULTS_SQL,
         digest: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
+      { name: RESOLVE_INVENTORY_MIGRATION, sql: RESOLVE_INVENTORY_SQL,
+        digest: RESOLVE_INVENTORY_MIGRATION_DIGEST },
     ]) {
       const previous = await db.query<{ checksum: string; schema_version: number }>(
         "SELECT encode(checksum,'hex') AS checksum,schema_version " +

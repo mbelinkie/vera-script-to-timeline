@@ -31,6 +31,7 @@ import {
   LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST,
   PROJECT_BUILDS_MIGRATION,
   PROJECT_BUILDS_MIGRATION_DIGEST,
+  RESOLVE_INVENTORY_MIGRATION, RESOLVE_INVENTORY_MIGRATION_DIGEST,
 } from "@vera/project-builds";
 
 import {
@@ -79,6 +80,9 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_build_preflight_refusals",
   "stt_project_latest_music_warnings",
   "stt_build_bar_results",
+  "stt_resolve_checks",
+  "stt_resolve_computers",
+  "stt_resolve_items",
   "stt_live_heads",
   "stt_live_updates",
   "stt_live_clients",
@@ -96,6 +100,7 @@ export const EXPECTED_MIGRATIONS = [
   { name: BUILD_REFUSALS_MIGRATION, version: 1, checksum: BUILD_REFUSALS_MIGRATION_DIGEST },
   { name: LATEST_MUSIC_WARNINGS_MIGRATION, version: 1, checksum: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
   { name: BUILD_BAR_RESULTS_MIGRATION, version: 1, checksum: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
+  { name: RESOLVE_INVENTORY_MIGRATION, version: 1, checksum: RESOLVE_INVENTORY_MIGRATION_DIGEST },
   { name: PROJECT_COLLABORATION_MIGRATION, version: 1, checksum: PROJECT_COLLABORATION_MIGRATION_DIGEST },
   { name: DOCUMENT_BASIS_MIGRATION, version: 1, checksum: DOCUMENT_BASIS_DIGEST },
 ] as const;
