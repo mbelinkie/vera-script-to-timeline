@@ -160,6 +160,41 @@ describe("presenter recordings catalogue", () => {
     expect(numbers).toEqual([1, 3]);
   });
 
+  it("keeps numbering a row's takes in order past the ninth", async () => {
+    const h = await setup(), [first] = example().submissions;
+    const { rowId, recordingSha256 } = first.takes[0]!;
+    const shoot = structuredClone(first);
+    const take = (order: number) => ({ rowId, recordingSha256, order,
+      span: { startFrame: order * 20, endFrame: order * 20 + 15 }, readings: [] });
+    shoot.takes = Array.from({ length: 10 }, (_, i) => take(i + 1));
+    const ten = ids((await h.recordings.publish(PROJECT, h.owner, shoot)).analysis);
+    expect(ten.map(({ number }) => number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    for (const next of [11, 12]) {
+      shoot.takes.push(take(next));
+      const numbered = ids((await h.recordings.publish(PROJECT, h.owner, shoot)).analysis);
+      expect(numbered.slice(0, 10)).toEqual(ten);
+      expect(numbered.at(-1)!.number).toBe(next);
+    }
+  });
+
+  it("keeps a reading with no cut and no timed words, but only at the same heard words", async () => {
+    const h = await setup(), [first] = example().submissions;
+    const untimed = structuredClone(first), reading = untimed.takes[1]!.readings[0]!;
+    reading.words = reading.words.map(({ scriptWordId, camera, heard }) =>
+      ({ scriptWordId, camera, heard, timing: "missing", startMs: null, endMs: null })) as typeof reading.words;
+    const one = ids((await h.recordings.publish(PROJECT, h.owner, untimed)).analysis);
+    const again = structuredClone(untimed);
+    again.recordings[0].shotAt = "10:42:08";
+    expect(ids((await h.recordings.publish(PROJECT, h.owner, again)).analysis)).toEqual(one);
+    // The same words heard elsewhere in the recording are another performance.
+    const elsewhere = structuredClone(untimed), moved = elsewhere.takes[1]!.readings[0]!;
+    moved.said.firstHeard += 1;
+    for (const word of moved.words) if (word.heard) { word.heard.first += 1; word.heard.last += 1; }
+    const other = ids((await h.recordings.publish(PROJECT, h.owner, elsewhere)).analysis);
+    expect(other[1]!.take).toBe(one[1]!.take);
+    expect(other[1]!.readings).not.toEqual(one[1]!.readings);
+  });
+
   it("treats a renamed file as the same recording, but refuses changed frames for the same bytes", async () => {
     const h = await setup(), [first] = example().submissions;
     const one = (await h.recordings.publish(PROJECT, h.owner, first)).analysis;
