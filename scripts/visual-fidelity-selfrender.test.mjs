@@ -5,7 +5,7 @@ import test from "node:test";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
 
-import { decideSelfRender, LAUNCH_ARGS, screenshotRegion } from "./visual-fidelity-capture.mjs";
+import { decideSelfRender, hideCaptureWindow, LAUNCH_ARGS, screenshotRegion } from "./visual-fidelity-capture.mjs";
 import { compareRgba } from "./visual-fidelity.mjs";
 
 const same = { pixelIdentical: true, changedPixels: 0, geometryMatch: true };
@@ -146,10 +146,30 @@ test("a slow runner does not leave the design's clock past its pause time", asyn
         now = target;
       },
     },
+    addInitScript: async () => {},
     goto: async () => { loadedAt = new Date(now).toISOString(); },
   };
   const browser = { newContext: async () => ({ route: async () => {}, newPage: async () => page }) };
   const references = { runtime: {}, designs: [{ id: "d", entries: { default: "index.html" } }] };
   await openDesign(browser, { baseUrl: "http://127.0.0.1:1" }, references, new Map([["d", "out/d"]]), { design: "d", entry: "default" }, "1280x800");
   assert.equal(loadedAt, "2026-12-04T15:00:01.000Z", "the design still loads at the same fixed, paused time");
+});
+
+// Chromium makes the window 1x1 for a moment to photograph an area below the fold. r36's Clip
+// player re-laid itself out when its resize handler ran then, for up to 30 seconds.
+test("a design is not told about the capture's 1x1 window, only about its real size", async () => {
+  const browser = await chromium.launch({ args: LAUNCH_ARGS });
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    await hideCaptureWindow(page);
+    await page.goto("data:text/html,<script>window.seen=[];window.onresize=()=>seen.push(innerWidth+'x'+innerHeight)</script>");
+    await page.setViewportSize({ width: 1, height: 1 });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(await page.evaluate(() => [window.innerWidth, window.innerHeight]), [1, 1]);
+    assert.deepEqual(await page.evaluate(() => window.seen), []);
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.waitForFunction(() => window.seen.includes("800x600"));
+  } finally {
+    await browser.close();
+  }
 });

@@ -544,6 +544,18 @@ async function waitForScreen(page, selector) {
   await screen.waitFor({ state: "visible", timeout: 1_000 });
 }
 
+/**
+ * Chromium photographs an area below the fold by making the window 1x1 for a moment. When a design's
+ * resize handler ran in that moment, it laid itself out for a 1 px window: r36's Clip player took 18 to
+ * over 30 seconds and was left in another place. No design is measured at that size, so the design is
+ * not told of it; the resize back to its real size still arrives.
+ */
+export async function hideCaptureWindow(page) {
+  await page.addInitScript(() => window.addEventListener("resize", (event) => {
+    if (window.innerWidth <= 1 && window.innerHeight <= 1) event.stopImmediatePropagation();
+  }, true));
+}
+
 export async function openDesign(browser, server, references, staged, side, viewportName, waitSelector) {
   const viewport = VIEWPORTS[viewportName];
   const window = side.window ?? { width: viewport.width, height: viewport.height };
@@ -551,6 +563,7 @@ export async function openDesign(browser, server, references, staged, side, view
   const log = { errors: [], blocked: new Set(), unmapped: new Set() };
   await routeDesignNetwork(context, references, log);
   const page = await context.newPage();
+  await hideCaptureWindow(page);
   watchPage(page, log);
   // The clock runs until it is paused, and pauseAt refuses a time in the past, so
   // install it a minute early: a busy machine can take over a second to get here.
