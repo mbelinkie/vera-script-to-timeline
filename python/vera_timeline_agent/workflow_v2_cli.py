@@ -37,6 +37,8 @@ RUNTIME_FILES = (
     "lower_third_native.py",
     "ev24_fusion_spike.py",
     "studio_graphics_runtime.py",
+    "music_input.py",
+    "build_jobs.py",
 )
 BUILD_FILES = (
     "timeline-manifest.json",
