@@ -18,6 +18,14 @@ const note = (button) => button.evaluate((element) => {
   return { display: after.display, content: after.content };
 });
 
+export async function assertSeededViewerComments(row) {
+  const button = row.locator("button[data-cmt-view-btn]");
+  assert.equal(await row.locator("[data-cmt-view-btn]").count(), 1, "seeded Viewer must have one Comments marker");
+  assert.equal(await button.count(), 1, "seeded Viewer must have one Comments button");
+  assert.equal(await button.getAttribute("data-z11-tab"), "comments", "seeded Viewer Comments must be wired");
+  assert.equal(await button.getAttribute("data-z11-unwired"), null, "seeded Viewer Comments must not be unwired");
+}
+
 async function assertRow2(page, state, viewport, viewerCounts = null) {
   const row = page.locator(row2Selector);
   await row.waitFor();
@@ -27,7 +35,11 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
   assert.equal(role, state === "role-viewer" ? "viewer" : "producer", "real enrolled role");
   assert.equal(await row.getAttribute("data-df-lift"), "z11-row2-" + (state === "default" ? "role-producer" : state));
   // The Viewer inventory comes from its own authorized receipt/catalog, not the Producer fixture totals.
-  if (state === "role-viewer") assert.ok(viewerCounts, "Viewer must supply its authorized counts");
+  if (state === "role-viewer") {
+    assert.ok(viewerCounts, "Viewer must supply its authorized counts");
+    // This state is checked only with the enrolled seed's active Viewer account.
+    await assertSeededViewerComments(row);
+  }
   const counts = viewerCounts ?? { stash: 8, library: { quotes: 4, clips: 10 }, comments: null };
   const stash = counts.stash;
   assert.equal(await row.locator("[data-stash-btn] span").last().innerText(), stash === null ? "—" : String(stash));
@@ -49,16 +61,11 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
     counts.comments === null ? "—" : String(counts.comments));
   const commentsLabel = counts.comments === null ? "Comments, count unavailable." : "Comments, " + counts.comments + " active.";
   assert.ok((await row.locator("[data-cmt-view-btn]").getAttribute("aria-label")).startsWith(commentsLabel + " "));
-  // Main lets a Viewer with an active comment account open Comments; its other tabs stay inert.
-  // That capability lives on the region receipt, not currentProject(), so read the live button:
-  // it is either fully wired to Comments or fully unwired, never anything else.
-  const viewerComments = state === "role-viewer" &&
-    await row.locator("[data-cmt-view-btn]").getAttribute("data-z11-tab") === "comments";
-  if (viewerComments) assert.equal(await row.locator("[data-cmt-view-btn][data-z11-unwired]").count(), 0);
+  // The enrolled Viewer can open Comments; its other tabs stay inert.
   for (const [marker, tab] of Object.entries(tabs)) {
     const button = row.locator("[" + marker + "]");
     assert.equal(await button.getAttribute("aria-pressed"), String(tab === openTab(state)));
-    const wired = state === "role-viewer" ? viewerComments && tab === "comments" : tab !== openTab(state);
+    const wired = state === "role-viewer" ? tab === "comments" : tab !== openTab(state);
     assert.equal(await button.getAttribute("data-z11-tab"), wired ? tab : null);
   }
   assert.equal(await row.locator("[data-undo]").count(), state === "role-viewer" ? 0 : 1);

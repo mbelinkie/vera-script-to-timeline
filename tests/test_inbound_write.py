@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 from copy import deepcopy
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -139,7 +140,67 @@ def bind(script: bytes, sources: tuple[Json, Json]) -> Json:
         for src in sources
         for m in src["narrationTimingMaps"]
     }
-    deps["narrationTimingMaps"] = [maps[b["id"], digest(b["text"])] for b in rows]
+    timing_by_token = {
+        token["tokenId"]: (timing_map, token)
+        for src in sources
+        for timing_map in src["narrationTimingMaps"]
+        for token in timing_map["tokens"]
+    }
+
+    def joined_timing_map(block: Json) -> Json:
+        chosen: list[Json] = []
+        token_sources: list[tuple[Json, Json]] = []
+        for token in block["tokens"]:
+            timing_map, timing_token = timing_by_token[token["id"]]
+            token_sources.append((timing_map, timing_token))
+            if all(item["blockId"] != timing_map["blockId"] for item in chosen):
+                chosen.append(timing_map)
+        if len(chosen) < 2:
+            raise KeyError((block["id"], digest(block["text"])))
+        shifts: dict[str, Fraction] = {}
+        elapsed = Fraction(0)
+        for timing_map in chosen:
+            shifts[timing_map["blockId"]] = elapsed
+            audio = timing_map["audio"]
+            elapsed += Fraction(audio["durationSamples"], audio["sampleRate"])
+        merged = deepcopy(chosen[0])
+        asset_id = uid(block["id"] + block["text"])
+        merged.update(
+            blockId=block["id"],
+            blockRevision=block["version"],
+            textHash=digest(block["text"]),
+            narrationAssetId=asset_id,
+        )
+        merged["audio"]["narrationAssetId"] = asset_id
+        merged["audio"]["durationSamples"] = sum(
+            timing_map["audio"]["durationSamples"] for timing_map in chosen
+        )
+        merged_tokens = []
+        for token, (timing_map, timing_token) in zip(
+            block["tokens"], token_sources, strict=True
+        ):
+            result = deepcopy(timing_token)
+            result.update(
+                quotedText=token["value"],
+                startOffset=token["startOffset"],
+                endOffset=token["endOffset"],
+            )
+            for field in ("startTime", "audibleEnd"):
+                point = (
+                    Fraction(result[field]["numerator"], result[field]["denominator"])
+                    + shifts[timing_map["blockId"]]
+                )
+                result[field] = {
+                    "numerator": point.numerator,
+                    "denominator": point.denominator,
+                }
+            merged_tokens.append(result)
+        merged["tokens"] = merged_tokens
+        return merged
+
+    deps["narrationTimingMaps"] = [
+        maps.get((b["id"], digest(b["text"]))) or joined_timing_map(b) for b in rows
+    ]
     deps["document"].update(
         contentHash=doc["liveContentHash"],
         textHash=digest("\n".join(b["text"] for b in rows)),
@@ -147,7 +208,13 @@ def bind(script: bytes, sources: tuple[Json, Json]) -> Json:
     return {"document": doc, "dependencies": deps}
 
 
-def compare(case: Json, history: Json, manifest: Json, document: Json) -> None:
+def compare(
+    case: Json,
+    history: Json,
+    manifest: Json,
+    document: Json,
+    scenario: str | None = None,
+) -> None:
     base = {
         i["resolveItemId"]: i for r in case["baselineMap"]["rows"] for i in r["items"]
     }
@@ -162,6 +229,14 @@ def compare(case: Json, history: Json, manifest: Json, document: Json) -> None:
                 item[k] = v["after"]
             if key in history.get("framing", {}):
                 item["framing"] = history["framing"][key]["after"]
+            if (
+                scenario == "C12"
+                and item["trackKind"] == "audio"
+                and item["trackIndex"] == 1
+            ):
+                # The merged row receives one newly generated narration asset.
+                # Compare the accepted source cut independently of that speech.
+                continue
             expected.append(item)
     events = []
     placed = []
@@ -222,7 +297,16 @@ def compare(case: Json, history: Json, manifest: Json, document: Json) -> None:
         timeline_id="timeline",
         version=2,
     )
-    actual = [item for row in saved["rows"] for item in row["items"]]
+    all_actual = [item for row in saved["rows"] for item in row["items"]]
+    actual = all_actual
+    narration_ids: set[str] = set()
+    if scenario == "C12":
+        narration_ids = {
+            event["eventId"]
+            for event in manifest["events"]
+            if event["kind"] == "narration"
+        }
+        actual = [item for item in actual if item["eventId"] not in narration_ids]
 
     def order(item: Json) -> tuple[Any, ...]:
         return item["trackKind"], item["trackIndex"], item["startFrame"], item["name"]
@@ -235,6 +319,9 @@ def compare(case: Json, history: Json, manifest: Json, document: Json) -> None:
         delta = _item_change(got, dict(want, framing={}))
         assert delta["status"] == ["unchanged"], (want, got)
         changes[got["eventId"]] = delta
+    for item in all_actual:
+        if item["eventId"] in narration_ids:
+            changes[item["eventId"]] = _item_change(item, dict(item, framing={}))
     rows = [
         dict(rowId=r["rowId"], items=[changes[i["eventId"]] for i in r["items"]])
         for r in saved["rows"]
@@ -394,6 +481,28 @@ for(const {document,dependencies} of JSON.parse(readFileSync(0,'utf8'))){
         manifest = json.loads(line)
         assert isinstance(manifest, dict), (name, str(manifest)[:600])
         assert not manifest["diagnostics"]
+        if name == "C12":
+            assert len(document["activeDraft"]["blocks"]) == 24
+            assert not any(
+                block.get("id") == uid("r9")
+                for block in document["activeDraft"]["blocks"]
+            )
+            assert (
+                sum(
+                    event["kind"] == "narration"
+                    and event["provenance"]["blockId"] == uid("r8")
+                    for event in manifest["events"]
+                )
+                == 1
+            )
+            compiled_media = {
+                event.get("resolveClip", {}).get("mediaId")
+                for event in manifest["events"]
+            }
+            assert {
+                "media-narrow-opening_0822",
+                "media-gfx-sensor-response",
+            } <= compiled_media
         side = (
             "currentDocument"
             if choice == "Combine both changes"
@@ -411,7 +520,7 @@ for(const {document,dependencies} of JSON.parse(readFileSync(0,'utf8'))){
                 if e["provenance"]["blockId"] == uid("r15") and e["kind"] == "narration"
             )
             assert audio["provenance"]["sourceId"] == uid("r15" + text)
-        compare(case, history, manifest, document)
+        compare(case, history, manifest, document, name)
 
 
 def _raw(name: str) -> tuple[Json, Json, bytes]:
@@ -427,6 +536,266 @@ def _block(script: bytes, key: str) -> Json:
     return next(
         b for b in json.loads(script)["activeDraft"]["blocks"] if b["id"] == key
     )
+
+
+def test_c12_accept_merges_rows_and_preserves_live_references() -> None:
+    case, history = example("C12")
+    expand(case, history)
+    owner_id, absorbed_id = uid("r8"), uid("r9")
+    original_rows = {
+        row["id"]: deepcopy(row)
+        for row in case["currentDocument"]["activeDraft"]["blocks"]
+        if row.get("id") in (owner_id, absorbed_id)
+    }
+    r8, r9 = original_rows[owner_id], original_rows[absorbed_id]
+    case["currentDocument"]["rowReferences"] = [
+        {
+            "id": uid("c12-row-reference"),
+            "rowId": absorbed_id,
+            "kind": "comment",
+            "anchor": {
+                "kind": "word",
+                "blockId": absorbed_id,
+                "tokenId": r9["tokens"][0]["id"],
+                "sequenceId": r9["primaryVisualSequence"]["id"],
+            },
+        }
+    ]
+    case["currentDocument"]["activeDraft"]["supportingItems"] = [
+        {
+            "id": uid("c12-supporting-item"),
+            "placement": {
+                "kind": "gap",
+                "afterBlockId": uid("r10"),
+                "beforeBlockId": absorbed_id,
+            },
+        }
+    ]
+    case["currentDocument"]["rowAudioSpans"] = [
+        {
+            "id": uid("c12-audio-span"),
+            "startRowId": owner_id,
+            "endRowId": absorbed_id,
+            "source": {
+                "mediaReferenceId": uid("c12-audio-media"),
+                "artifactId": uid("c12-audio-artifact"),
+                "artifactVersion": 1,
+                "contentHash": "sha256:" + "1" * 64,
+            },
+            "settings": {},
+            "role": "music",
+            "timing": {
+                "timelineIn": {
+                    "kind": "row_edge",
+                    "blockId": owner_id,
+                    "edge": "start",
+                },
+                "timelineOut": {
+                    "kind": "row_edge",
+                    "blockId": absorbed_id,
+                    "edge": "end",
+                },
+            },
+        }
+    ]
+    original = json.dumps(case["currentDocument"]).encode()
+    review = inbound_review(case, history)
+    assert len(review["cards"]) == 1
+    card = review["cards"][0]
+    assert card["rows"] == [owner_id]
+    assert card["coveredRows"] == [owner_id, absorbed_id]
+    assert card["choices"] == ["Accept Resolve", "Keep current script", "Defer"]
+    for choice in ("Keep current script", "Defer"):
+        assert reconcile_script(original, case, {owner_id: choice}, history) == original
+
+    accepted = reconcile_script(original, case, {owner_id: "Accept Resolve"}, history)
+    document = json.loads(accepted)
+    rows = document["activeDraft"]["blocks"]
+    assert len(rows) == 24
+    assert sum(row.get("id") == owner_id for row in rows) == 1
+    assert all(row.get("id") != absorbed_id for row in rows)
+    merged = next(row for row in rows if row.get("id") == owner_id)
+    assert merged["text"] == r8["text"] + " " + r9["text"]
+    shift = len((r8["text"] + " ").encode("utf-16-le")) // 2
+    assert merged["tokens"] == r8["tokens"] + [
+        dict(
+            token,
+            startOffset=token["startOffset"] + shift,
+            endOffset=token["endOffset"] + shift,
+        )
+        for token in r9["tokens"]
+    ]
+
+    source_slot_ids = [
+        slot["id"] for row in (r8, r9) for slot in row["primaryVisualSequence"]["slots"]
+    ]
+    merged_slots = merged["primaryVisualSequence"]["slots"]
+    assert [slot["id"] for slot in merged_slots] == source_slot_ids
+    assert merged_slots[1]["relation"] == {"kind": "sequential"}
+    assert merged_slots[1]["boundaryBefore"]["anchor"]["blockId"] == owner_id
+    assert (
+        merged_slots[1]["boundaryBefore"]["anchor"]["tokenId"] == r9["tokens"][0]["id"]
+    )
+
+    clips = {clip["mediaId"]: clip for clip in merged["resolveCut"]["clips"]}
+    assert clips["media-narrow-opening_0822"]["offset"] == 300
+    assert clips["media-narrow-opening_0822"]["durationFrames"] == 300
+    assert clips["media-gfx-sensor-response"]["offset"] == 150
+    assert clips["media-gfx-sensor-response"]["durationFrames"] == 300
+    assert clips["media-harbor-tide-bed"]["offset"] == 0
+    assert clips["media-harbor-tide-bed"]["durationFrames"] == 900
+
+    reference = document["rowReferences"][0]
+    assert reference["rowId"] == owner_id
+    assert reference["anchor"]["blockId"] == owner_id
+    assert reference["anchor"]["tokenId"] == r9["tokens"][0]["id"]
+    assert reference["anchor"]["sequenceId"] == merged["primaryVisualSequence"]["id"]
+    span = document["rowAudioSpans"][0]
+    assert span["startRowId"] == span["endRowId"] == owner_id
+    assert span["timing"]["timelineOut"]["blockId"] == owner_id
+    assert (
+        document["activeDraft"]["supportingItems"][0]["placement"]["beforeBlockId"]
+        == owner_id
+    )
+
+
+def test_c12_merge_keeps_an_addition_owned_by_the_absorbed_row() -> None:
+    case, history, original = _raw("C12")
+    r9 = next(row for row in case["observation"]["rows"] if row["rowId"] == "r9")
+    r9["items"].append(
+        {
+            "resolveItemId": "res-editor-full-row-overlay",
+            "status": ["added"],
+            "trackKind": "video",
+            "trackIndex": 4,
+            "startFrame": 2400,
+            "durationFrames": 300,
+            "sourceStartFrame": 0,
+            "sourceEndFrame": 300,
+            "name": "full-row-overlay",
+            "mediaId": "media-full-row-overlay",
+        }
+    )
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["rows"] == ["r8"]
+    assert card["coveredRows"] == ["r8", "r9"]
+    assert card["kinds"] == ["inside", "merge"]
+
+    document = json.loads(
+        reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
+    )
+    block = next(b for b in document["activeDraft"]["blocks"] if b["id"] == "r8")
+    clips = {clip["mediaId"]: clip for clip in block["resolveCut"]["clips"]}
+    assert clips["media-full-row-overlay"]["offset"] == 300
+    assert clips["media-narrow-opening_0822"]["dormant"]
+    assert "dormant" not in clips["media-buoy-current_0820"]
+
+
+@pytest.mark.parametrize(
+    ("from_row", "to_row"), [("r7", "r9"), ("r8", "r7"), ("r9", "r8")]
+)
+def test_c12_merge_is_blocked_when_a_transition_targets_the_removed_boundary(
+    from_row: str, to_row: str
+) -> None:
+    case, history, original = _raw("C12")
+    case["currentDocument"]["rowTransitions"] = [
+        {
+            "id": "synthetic-transition",
+            "fromRowId": from_row,
+            "toRowId": to_row,
+            "effect": "cut",
+            "settings": {},
+            "state": "needs_review",
+        }
+    ]
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["blocked"]
+    assert not card["choices"]
+    assert reconcile_script(original, case, {}, history) == original
+
+
+@pytest.mark.parametrize(("field", "value"), [("startRowId", "r9"), ("endRowId", "r8")])
+def test_c12_merge_is_blocked_when_an_audio_span_pins_an_interior_row_edge(
+    field: str, value: str
+) -> None:
+    case, history, _ = _raw("C12")
+    case["currentDocument"]["rowAudioSpans"] = [
+        {
+            "id": "synthetic-audio-span",
+            "startRowId": "r8",
+            "endRowId": "r9",
+            "source": {
+                "mediaReferenceId": "synthetic-media",
+                "artifactId": "synthetic-artifact",
+                "artifactVersion": 1,
+                "contentHash": "sha256:" + "2" * 64,
+            },
+            "settings": {},
+            "role": "music",
+        }
+    ]
+    case["currentDocument"]["rowAudioSpans"][0][field] = value
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["blocked"]
+    assert not card["choices"]
+    assert reconcile_script(original, case, {}, history) == original
+
+
+def test_c12_merge_is_blocked_when_audio_review_points_to_an_interior_edge() -> None:
+    case, history, _ = _raw("C12")
+    case["currentDocument"]["rowAudioSpans"] = [
+        {
+            "id": "synthetic-audio-span",
+            "startRowId": "r8",
+            "endRowId": "r9",
+            "source": {
+                "mediaReferenceId": "synthetic-media",
+                "artifactId": "synthetic-artifact",
+                "artifactVersion": 1,
+                "contentHash": "sha256:" + "3" * 64,
+            },
+            "settings": {},
+            "role": "music",
+            "review": {
+                "previousEndRowId": "r8",
+                "previousSettings": {},
+                "alert": "Music shortened by this move",
+            },
+        }
+    ]
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["blocked"]
+    assert not card["choices"]
+    assert reconcile_script(original, case, {}, history) == original
+
+
+@pytest.mark.parametrize(
+    "anchor",
+    [
+        {"kind": "between_blocks", "beforeBlockId": "r8", "afterBlockId": "r9"},
+        {"kind": "row_edge", "blockId": "r8", "edge": "end"},
+    ],
+)
+def test_c12_merge_is_blocked_when_a_reference_pins_an_interior_edge(
+    anchor: Json,
+) -> None:
+    case, history, _ = _raw("C12")
+    case["currentDocument"]["rowReferences"] = [
+        {
+            "id": "synthetic-reference",
+            "rowId": "r8",
+            "kind": "comment",
+            "anchor": anchor,
+        }
+    ]
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["blocked"]
+    assert not card["choices"]
+    assert reconcile_script(original, case, {}, history) == original
 
 
 def test_blocked_only_review_reconciles_unchanged() -> None:

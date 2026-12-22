@@ -1,6 +1,6 @@
 import { createPageScroller } from "./page-scroller.js";
 import { createBodyRow } from "./body-row.js";
-import { createFooter } from "./footer.js";
+import { createFooter, readRuntimePace, runtimeText } from "./footer.js";
 
 export default {
   id: "z12-shell",
@@ -17,6 +17,10 @@ export default {
     "dfz-footer.generated.css",
     "footer.css",
   ],
+  async read(ctx, get) {
+    const saved = ctx.savedProject;
+    saved.runtimePace = await readRuntimePace(get, saved.project.projectId);
+  },
   mount(ctx) {
     let mounted;
     ctx.defer(() => {
@@ -30,21 +34,31 @@ export default {
       const { root, rowMount } = createPageScroller(ctx.document, viewport, ctx.savedProject, ctx.params);
       const { row, splitter, panel } = createBodyRow(ctx.document, viewport);
       row.append(root, splitter, panel);
-      const footer = createFooter(ctx.document, viewport, ctx.savedProject);
+      const latest = ctx.edits?.state()?.document ?? ctx.savedProject.head.document;
+      const footer = createFooter(ctx.document, viewport, { ...ctx.savedProject, head: { document: latest } });
       if (mounted) {
         const scrollTop = mounted.root.scrollTop;
         // Moving a focused node blurs it. Put focus and the caret back at once, so a
         // script row being typed in keeps its place across a resize (and its pending
         // redraw sees focus still in the script).
         const focused = ctx.document.activeElement;
-        const selection = ctx.document.getSelection?.();
-        const caret = focused && mounted.row.contains(focused) && selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+        const within = focused && mounted.row.contains(focused);
+        // Text controls have their own selection; restoring a document Range
+        // after moving them can collapse that selection (including Reply).
+        const textCaret = within && typeof focused.selectionStart === "number" &&
+          typeof focused.selectionEnd === "number"
+          ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+        const selection = textCaret ? null : ctx.document.getSelection?.();
+        const caret = within && selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
         rowMount.append(...mounted.rowMount.childNodes);
         panel.append(...mounted.panel.childNodes);
         mounted.row.replaceWith(row);
         mounted.footer.replaceWith(footer);
         root.scrollTop = scrollTop;
-        if (caret && focused.isConnected && ctx.document.activeElement !== focused) {
+        if (textCaret && focused.isConnected) {
+          if (ctx.document.activeElement !== focused) focused.focus({ preventScroll: true });
+          focused.setSelectionRange(...textCaret);
+        } else if (caret && focused.isConnected && ctx.document.activeElement !== focused) {
           focused.focus({ preventScroll: true });
           selection.removeAllRanges();
           selection.addRange(caret);
@@ -58,5 +72,20 @@ export default {
     };
     render();
     ctx.onResize(render);
+    if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(() => {
+      const latest = ctx.edits.state()?.document;
+      if (!latest || !mounted) return;
+      const { main, sub, aria } = runtimeText(latest, ctx.savedProject.runtimePace);
+      const button = mounted.footer.querySelector("[data-r34rt]");
+      const update = (selector, value) => {
+        // Update only the inner span of each lifted text binding; keep the button,
+        // focus, and surrounding status zone intact.
+        const node = button.querySelector(selector).firstElementChild;
+        if (node.textContent !== value) node.textContent = value;
+      };
+      update("[data-r34rt-main]", main);
+      update("[data-r34rt-sub]", sub);
+      button.setAttribute("aria-label", aria);
+    }));
   },
 };
