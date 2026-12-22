@@ -315,6 +315,29 @@ describe("matching details", () => {
     expect(outcomes(document, reading("T1", wordsOf(document), 0, 4))).toEqual(["changed"]);
   });
 
+  it("ignores a dash that a row break or a change of take separates from its number", () => {
+    const document = docOf(rowOf(1, "The count was — 5 foxes."));
+    const words = wordsOf(document);
+    const take = reading("T1", words);
+    const broken = edit(document, {
+      kind: "split_row", rowId: narration(document)[0]!.id, newRowId: id(6100), at: { beforeTokenId: words[4]!.wordId },
+    });
+    expect(outcomes(document, take)).toEqual(["T1 0-5"]);
+    expect(outcomes(broken, take)).toEqual(["T1 0-3", "T1 4-5"]);
+    expect(outcomes(document, reading("T1", words.slice(0, 4)), reading("T2", words.slice(4)))).toEqual(["T1 0-3 + T2 0-1"]);
+  });
+
+  it("does not ask for a recording of symbols alone", () => {
+    expect(outcomes(docOf(rowOf(1, "Great job! 🎉")))).toEqual(["not_linked", "wordless"]);
+    expect(spokenWords("🎉")).toEqual([]);
+  });
+
+  it("does not let an unrelated next sentence excuse a shortened one", () => {
+    const document = docOf(rowOf(1, ONE), rowOf(2, "Something unrelated."));
+    const shorter = retype(document, " foxes guard hills in January.", ".");
+    expect(outcomes(shorter, reading("T1", wordsOf(document)))).toEqual(["changed", "not_linked"]);
+  });
+
   it("reports a wordless sentence and refuses an impossible range", () => {
     const document = docOf(rowOf(1, "—"));
     expect(outcomes(document)).toEqual(["wordless"]);

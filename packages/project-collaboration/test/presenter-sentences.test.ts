@@ -86,6 +86,16 @@ describe("recorded sentences in live editing", () => {
     expect(script.outcomes(script.use())).toEqual(["0-4", "5-9"]);
   });
 
+  it("one recorded word cannot cover two typed ones", () => {
+    const script = live("They said it was over.");
+    script.replace("it", "it. It");
+    expect(script.outcomes(script.use())).toEqual(["changed", "changed"]);
+    // With a recorded sentence end after the word, it belongs to the first sentence only.
+    const ended = live("They said it. Was it over?");
+    ended.replace("it.", "it. It");
+    expect(ended.outcomes(ended.use())).toEqual(["0-2", "changed"]);
+  });
+
   it("the end of one sentence deleted leaves the next one recorded", () => {
     const script = live(TWO);
     script.replace(" every evening.", ".");

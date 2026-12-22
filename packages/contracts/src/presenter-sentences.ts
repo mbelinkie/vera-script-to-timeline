@@ -88,9 +88,13 @@ function spokenPartsByWord(words: readonly WrittenWord[]): string[][] {
   return parts;
 }
 
+/** Symbols alone, such as an emoji after a full stop, are not something to say. */
+const spokenOrNothing = (parts: string[]): string[] =>
+  parts.some((part) => LETTER_OR_NUMBER.test(part)) ? parts : [];
+
 /** The words a piece of narration says. Remove stage directions first. */
 export function spokenWords(text: string): string[] {
-  return spokenPartsByWord([{ text }]).flat();
+  return spokenOrNothing(spokenPartsByWord([{ text }]).flat());
 }
 
 const sameParts = (left: readonly string[], right: readonly string[]): boolean =>
@@ -161,7 +165,7 @@ export function presenterScript(rows: readonly NarrationBlockV2[]): PresenterScr
       if (index + 1 < words.length && !isSentenceEnd(view, index)) continue;
       const sentence: PresenterSentence = {
         rowId: row.id, startWord: start, endWordExclusive: index + 1,
-        words: words.slice(start, index + 1), spoken: parts.slice(start, index + 1).flat(),
+        words: words.slice(start, index + 1), spoken: spokenOrNothing(parts.slice(start, index + 1).flat()),
       };
       sentences.push(sentence);
       sentence.words.forEach((word, position) => wordPlaces.set(word.wordId, { sentence, position }));
@@ -210,9 +214,35 @@ interface PreparedUse {
   use: PresenterReadingUse;
   /** Position in the sentence of the first surviving word, to order the uses. */
   position: number;
-  script: string[][];
-  said: string[][];
+  heard: Heard;
   ranges: { from: number; to: number }[];
+}
+
+/** Every place in `spoken` reached from `start` by saying the reading's words `from` to `to`. */
+type Heard = (spoken: readonly string[], start: number, from: number, to: number) => Set<number>;
+
+function heardWords(words: readonly PresenterReadingWord[], script: string[][]): Heard {
+  const said = spokenPartsByWord(words.map((word) => word.said === undefined ? word : { text: word.said }));
+  return (spoken, start, from, to) => {
+    let positions = new Set([start]);
+    for (let index = from; index <= to && positions.size > 0; index += 1) {
+      const options = [script[index]!, said[index]!];
+      // A closing dash counts only before a number, and a row break or a change
+      // of take can put that number on the other side. Accept it either way.
+      if (index === to) {
+        const word = { text: words[index]!.text };
+        options.push(spokenPartsByWord([word])[0]!, spokenPartsByWord([word, { text: "1" }])[0]!);
+      }
+      const following = new Set<number>();
+      for (const position of positions) {
+        for (const option of options) {
+          if (option.every((part, offset) => part === spoken[position + offset])) following.add(position + option.length);
+        }
+      }
+      positions = following;
+    }
+    return positions;
+  };
 }
 
 /** Which of the reading's words ended a sentence when it was recorded. */
@@ -245,17 +275,22 @@ function prepareUse(
   }
   if (first < 0) return null;
 
-  const said = spokenPartsByWord(use.words.map((word) =>
-    word.said === undefined ? word : { text: word.said }));
   const scriptParts = spokenPartsByWord(use.words);
+  const heard = heardWords(use.words, scriptParts);
   const ends = readingSentenceEnds(use.words);
+  const readingIds = new Set(use.words.map((word) => word.wordId));
 
   /**
    * Reading words next to the surviving ones may have lost their IDs. Each
    * possible edge claims some of them for this sentence. The words it leaves
    * behind must be explained: they say nothing, they were a different sentence
    * in the recording, or new words replaced them in the sentence next door.
-   * Otherwise a word was deleted here and the sentence has changed.
+   * Otherwise a word was deleted here and the sentence has changed. This stays
+   * cautious when nothing beyond the lost words survives: whatever sentence now
+   * follows may be unrelated, so it cannot explain them.
+   *
+   * One recorded word is never claimed twice. If the sentence next door can only
+   * be read by claiming the same words, neither gets them.
    */
   const edges = (edge: number, step: 1 | -1): number[] => {
     const limit = step === 1 ? use.to : use.from;
@@ -269,23 +304,30 @@ function prepareUse(
     const beside = neighbour?.sentence.words.slice(0, neighbour.position) ?? [];
     const after = neighbour?.sentence.words.slice(neighbour.position + 1) ?? [];
     const replacements = step === 1 ? beside : after;
-    const readingIds = new Set(use.words.map((word) => word.wordId));
-    const replacedNextDoor = !recordedEnd && replacements.length > 0 &&
-      replacements.every((word) => !readingIds.has(word.wordId)) &&
-      spokenPartsByWord(replacements).some((parts) => parts.length > 0);
+    const replaced = replacements.every((word) => !readingIds.has(word.wordId))
+      ? spokenPartsByWord(replacements).flat() : [];
+    const replacedNextDoor = !recordedEnd && replaced.length > 0;
+    /** The nearest lost word the sentence next door would need, if its new words are lost ones typed back. */
+    const claims: number[] = [];
+    if (replaced.length > 0) {
+      for (let index = outer; index !== edge; index -= step) {
+        if (heard(replaced, 0, Math.min(index, outer), Math.max(index, outer)).has(replaced.length)) claims.push(index);
+      }
+    }
+    const free = (index: number) => claims.length === 0 || claims.some((claim) => (claim - index) * step > 0);
 
     const accepted: number[] = [];
     for (let index = edge; ; index += step) {
       let silent = true;
       for (let left = index; left !== outer; left += step) silent &&= scriptParts[left + step]!.length === 0;
-      if (silent || endsAfter(index) || replacedNextDoor) accepted.push(index);
+      if (endsAfter(index) || ((silent || replacedNextDoor) && free(index))) accepted.push(index);
       if (index === outer) return accepted;
     }
   };
   const starts = edges(first, -1);
   const finishes = edges(last, 1);
   return {
-    use, position, script: scriptParts, said,
+    use, position, heard,
     ranges: starts.flatMap((from) => finishes.map((to) => ({ from, to }))),
   };
 }
@@ -308,23 +350,11 @@ export function matchPresenterSentence(
 
   // How far into the sentence the pieces so far can reach, and how they got there.
   let reached = new Map<number, PresenterReadingPiece[]>([[0, []]]);
-  for (const { use, script: scriptParts, said, ranges } of linked) {
+  for (const { use, heard, ranges } of linked) {
     const next = new Map<number, PresenterReadingPiece[]>();
     for (const [start, pieces] of reached) {
       for (const { from, to } of ranges) {
-        let positions = new Set([start]);
-        for (let index = from; index <= to && positions.size > 0; index += 1) {
-          const following = new Set<number>();
-          for (const position of positions) {
-            for (const option of [scriptParts[index]!, said[index]!]) {
-              if (sameParts(option, sentence.spoken.slice(position, position + option.length))) {
-                following.add(position + option.length);
-              }
-            }
-          }
-          positions = following;
-        }
-        for (const position of positions) {
+        for (const position of heard(sentence.spoken, start, from, to)) {
           if (!next.has(position)) next.set(position, [...pieces, { readingId: use.readingId, from, to }]);
         }
       }
