@@ -134,6 +134,9 @@ December 21 sound defaults. A build without it compiles exactly as before.
   fields are still refused.
 
 The package check recomputes both the fades and the exact set of warned cues.
+Build freezes this treatment for scripts with sounds at exactly 24 fps
+(`music_input.freeze_row_audio_treatment`). An in-place Update reuses whatever
+the finished build froze, so new defaults never look like script edits.
 The levels and ducking rules from the same decision are not part of this input.
 
 ## Overlap and acknowledgment
@@ -155,7 +158,9 @@ writer-acknowledged plan uses the legacy `place_row_audio` command.
 - Same-lane overlaps (including intersecting A8 cues) are refused by both the
   compiler and signed verifier. Audio can overlap narration and other audio
   roles on separate lanes. #646 owns native lane and mix proof.
-- The native guard still refuses A6–A8 before Resolve opens.
+- Resolve delivery of A6–A8 is admitted only for a new 24 fps project on Studio
+  21.2.0 build 6, and is not yet proven there (RK-42, #646 check A). Other rates,
+  existing projects, other builds and in-place updates are refused by name.
 - DF-71 (#1124) owns Library placement, cue editing, preview, Undo, and the
   preference control in the rebuilt browser. #692 owns integrated design
   verification.

@@ -64,7 +64,7 @@ SECTION = ROOT / (
 )
 
 
-def prepare(root: Path) -> None:
+def prepare(root: Path, *, wipes: bool = True) -> None:
     issue600_native_prepare.FRAME_COUNT = SOURCE_FRAMES
     media = root / "media"
     inputs = root / "inputs"
@@ -194,7 +194,7 @@ def prepare(root: Path) -> None:
         },
     )
     document["activeDraft"]["blocks"] = rows
-    document["rowTransitions"] = intents
+    document["rowTransitions"] = intents if wipes else []
     _refresh_bindings(document, deps)
     script = inputs / "script-document.json"
     dependencies = inputs / "compiler-dependencies.json"

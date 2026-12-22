@@ -1132,6 +1132,15 @@ precision, source frames 24 to 120, exact source seconds, −12 dB and 6/6
 fades. Resolve had to be on the Edit page first: a freshly started Resolve
 opens on the Media page, where the Build stops before creating anything.
 
+**#646 ambience, effects and speech on A6–A8: code only, not proven in
+Resolve.** The A5 import, gain, fade and reopened-readback route also serves A6
+ambience, A7 effects and A8 speech, only for a new 24 fps project on Studio
+21.2.0 build 6. Unproven until check A runs: any clip on A6–A8, 24-frame fades,
+12-frame fades on A6, `SetFades` with 0, and A1 with A8 sounding together. Run
+`scripts/issue646_sound_tracks_case.py --resolve-app <app>` and record the
+readings here. Every other rate, build, existing project and in-place update is
+refused before any write.
+
 [#307 / PR #308](https://github.com/mbelinkie/vera-script-to-timeline/pull/308)
 and [#310 / PR #315](https://github.com/mbelinkie/vera-script-to-timeline/pull/315)
 prove contiguous row/run/section operations, Stash exclusion/restore, Undo and

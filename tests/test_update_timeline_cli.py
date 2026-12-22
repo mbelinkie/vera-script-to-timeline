@@ -1558,7 +1558,7 @@ def test_update_keeps_the_sound_defaults_of_the_finished_build(
         "compile_prepared",
         lambda options, **_: seen.append(options.row_audio_treatment),
     )
-    checked = SimpleNamespace()
+    checked: Any = SimpleNamespace()
     monkeypatch.setattr(cli, "package_compiled", lambda *_, **__: (checked, {}, {}))
     options = cli.UpdateOptions(
         tmp_path / "finished", tmp_path / "script.json", tmp_path / "updated"
