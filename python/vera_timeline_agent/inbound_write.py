@@ -4,6 +4,7 @@ import json
 from collections.abc import Mapping
 from copy import deepcopy
 from fractions import Fraction
+from math import ceil
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
@@ -45,17 +46,35 @@ def _clip_key(event: Json) -> str:
 
 
 def _clip_content(event: Json) -> tuple[Any, ...]:
-    """What a clip shows. A native cut can carry new timing, but not a new look."""
+    """What a native cut cannot carry: a clip's look, level and sound in point.
+
+    The compiler gives source sound no delivered range, so its new in point
+    cannot be placed in the file Resolve already has.
+    """
+    sound = event.get("audio") or {}
     return (
         event["kind"],
         event["provenance"].get("originalSourceHash"),
         (event.get("resolveClip") or {}).get("mediaId"),
         (event.get("stillCredit") or {}).get("text"),
+        *(sound.get(k) for k in ("audioPolicy", "gainDb", "streamIndex")),
+        (sound.get("sampleRange") or {}).get("startFrame"),
         *(
             repr(event.get(k))
             for k in ("pictureTreatment", "lowerThird", "quoteBox", "table")
         ),
     )
+
+
+def _file_end(event: Json) -> int:
+    """The last source frame known to exist in the file Resolve was given."""
+    provenance = event["provenance"]
+    original = provenance.get("originalSourceHash")
+    if original and original == provenance.get("deliveredSourceHash"):
+        # The original itself was delivered, not a file cut to this clip.
+        frames = event["sourceTimeMapping"]["sourceFrameMap"]
+        return int(frames["decodedPackageFrameCount"])
+    return int(event["sourceRange"]["endFrame"])
 
 
 def _placements(manifest: Json, row: str) -> dict[str, list[Json]]:
@@ -81,6 +100,7 @@ def _placements(manifest: Json, row: str) -> dict[str, list[Json]]:
                 "duration": span["endFrame"] - span["startFrame"],
                 "track": (event["trackId"], tracks.get(event["trackId"])),
                 "source": source and (source["startFrame"], source["endFrame"]),
+                "fileEnd": source and _file_end(event),
                 # Where frame 0 of the prepared file sits in its original.
                 "origin": Fraction(origin["numerator"], origin["denominator"]),
                 "rate": Fraction(rate["numerator"], rate["denominator"]),
@@ -92,7 +112,9 @@ def _placements(manifest: Json, row: str) -> dict[str, list[Json]]:
 def _retimed(item: Json, old: Json, new: Json) -> Json:
     """The saved native clip, moved and trimmed as the script now has it."""
     if old["content"] != new["content"] or bool(old["source"]) != bool(new["source"]):
-        raise ValueError("Cannot combine: the script changed more than a clip's timing")
+        raise ValueError(
+            "Cannot combine: the script changed a clip's look, sound or media"
+        )
     longer = new["duration"] - old["duration"]
     edit = {
         "offset": new["offset"] - old["offset"],
@@ -104,28 +126,64 @@ def _retimed(item: Json, old: Json, new: Json) -> Json:
         edit["trackIndex"] = new["track"][1]
     if item.get("sourceStartFrame") is None or item.get("sourceEndFrame") is None:
         return edit
-    head, more = Fraction(0), 0
+    head = more = 0
     if old["source"]:
-        # A new in point can also be a new prepared file. Resolve still has the
-        # old one, so count the difference in the old file's frames.
-        head = (new["origin"] - old["origin"]) * old["rate"]
-        head += new["source"][0] - old["source"][0]
-        more = (new["source"][1] - new["source"][0]) - (
-            old["source"][1] - old["source"][0]
-        )
         if old["rate"] != new["rate"]:
             raise ValueError("Cannot combine: a clip's prepared frame rate changed")
+        # A new in point can also be a new prepared file. Resolve still has the
+        # old one, so count in its frames, rounding up as the compiler does.
+        head = ceil((new["origin"] - old["origin"]) * old["rate"])
+        head += new["source"][0] - old["source"][0]
+        used = new["source"][1] - new["source"][0]
+        more = used - (old["source"][1] - old["source"][0])
+        first = old["source"][0] + head
+        if first < 0 or ((head or more) and first + used > old["fileEnd"]):
+            raise ValueError(
+                "Cannot combine: a clip needs more source than Resolve's file has"
+            )
     length = _source_length(item)
     if not more and length == item["durationFrames"]:
         # Stills and slates have no authored source length to follow.
         more = longer
     if head or more:
-        first = item["sourceStartFrame"] + head
-        if head.denominator != 1 or first < 0:
-            raise ValueError("Cannot combine: a clip starts before its Resolve media")
-        edit["sourceStartFrame"] = int(first)
-        edit["sourceEndFrame"] = int(first) + length + more
+        edit["sourceStartFrame"] = item["sourceStartFrame"] + head
+        edit["sourceEndFrame"] = edit["sourceStartFrame"] + length + more
     return edit
+
+
+def _script_beds(case: Json, resolve_beds: Mapping[str, str]) -> set[str]:
+    """Music the script changed, including a bed that only follows its rows."""
+    beds = set(script_changes(case)["music"])
+
+    def lengths(manifest: Json) -> dict[str, int]:
+        return {
+            e["eventId"]: e["recordRange"]["endFrame"] - e["recordRange"]["startFrame"]
+            for e in manifest["events"]
+            if e["kind"] == "music"
+        }
+
+    before = lengths(case["baselineManifest"])
+    after = lengths(case["currentManifest"])
+    beds |= {bed for bed in before if before[bed] != after.get(bed)}
+    return beds - resolve_beds.keys()
+
+
+def _narration_length(manifest: Json, row: str) -> int:
+    return sum(
+        e["recordRange"]["endFrame"] - e["recordRange"]["startFrame"]
+        for e in _events_by_row(manifest).get(row, [])
+        if e["kind"] == "narration"
+    )
+
+
+def _refuse_overlap(clips: list[Json]) -> None:
+    """Two compatible changes can still put two clips in one place."""
+    ends: dict[tuple[str, int], int] = {}
+    for clip in sorted(clips, key=lambda c: int(c["offset"])):
+        track = clip["trackKind"], clip["trackIndex"]
+        if clip["offset"] < ends.get(track, clip["offset"]):
+            raise ValueError("Cannot combine: two clips would overlap on one track")
+        ends[track] = clip["offset"] + clip["durationFrames"]
 
 
 def _script_edits(case: Json, row: str, saved: Json, changed_beds: set[str]) -> Json:
@@ -474,10 +532,19 @@ def reconcile_script(
         edits: dict[str, Json] = {}
         script_beds: set[str] = set()
         if card["decision"] == "Combine both changes":
-            script_beds = set(script_changes(case)["music"])
+            covered = list(card.get("coveredRows", keys))
+            if any(
+                _narration_length(case["baselineManifest"], row)
+                != _narration_length(case["currentManifest"], row)
+                for row in covered[:-1]
+                if "merge" in card_kinds
+            ):
+                # Later rows would no longer start where Resolve left them.
+                raise ValueError("Cannot combine: a joined row changed length")
+            script_beds = _script_beds(case, changes["music"])
             edits = {
                 row: _script_edits(case, row, saved[row], script_beds)
-                for row in card.get("coveredRows", keys)
+                for row in covered
             }
         if card_kinds == {"new-row"}:
             entries = [e for e in changes["added"] if e["owner"] == keys[0]]
@@ -560,6 +627,8 @@ def reconcile_script(
                 if entry.get("fulfils"):
                     owner["resolveCut"]["fulfilsRequest"] = True
                 owner["resolveCut"]["clips"].append(_clip(top, start))
+            if edits:
+                _refuse_overlap(owner["resolveCut"]["clips"])
 
             owner_index = next(
                 (i for i, block in enumerate(blocks) if block["id"] == owner_key), None
@@ -644,6 +713,8 @@ def reconcile_script(
                     # Preserve the physical underlay while closing the request.
                     cut["fulfilsRequest"] = True
                 cut["clips"].append(_clip(top, starts[key]))
+            if edits:
+                _refuse_overlap(cut["clips"])
     if structural:
         for index, block in enumerate(blocks):
             block["orderKey"] = f"a{index:08d}"

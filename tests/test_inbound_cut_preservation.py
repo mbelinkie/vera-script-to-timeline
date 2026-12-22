@@ -393,8 +393,12 @@ def test_combine_drops_a_clip_the_script_removed() -> None:
     [
         ("shared", "share one identity"),
         ("added", "added a clip"),
-        ("restyled", "more than a clip's timing"),
-        ("earlier", "before its Resolve media"),
+        ("restyled", "look, sound or media"),
+        ("resounded", "look, sound or media"),
+        ("sound in point", "look, sound or media"),
+        ("earlier", "more source than"),
+        ("longer", "more source than"),
+        ("overlap", "overlap on one track"),
     ],
 )
 def test_combine_refuses_what_it_cannot_identify(problem: str, message: str) -> None:
@@ -406,6 +410,20 @@ def test_combine_refuses_what_it_cannot_identify(problem: str, message: str) -> 
         case["currentManifest"]["events"].append(dict(graphic, eventId="new-graphic"))
     elif problem == "restyled":
         graphic["pictureTreatment"] = {"kind": "slate"}
+    elif problem == "resounded":
+        graphic["audio"] = {"audioPolicy": "full", "gainDb": 0}
+    elif problem == "sound in point":
+        graphic["audio"] = {"sampleRange": {"startFrame": 24000, "endFrame": 48000}}
+    elif problem == "longer":
+        # The build gave Resolve a 100 frame file.
+        graphic["recordRange"]["endFrame"] += 40
+        graphic["sourceRange"]["endFrame"] += 40
+    elif problem == "overlap":
+        # Resolve ends Graphic 1 at 170; the script moves Graphic 2 onto it.
+        graphic["trackId"] = "v2"
+        graphic["recordRange"] = {"startFrame": 4360, "endFrame": 4440}
+        for manifest in ("baselineManifest", "currentManifest"):
+            case[manifest]["tracks"] = [{"id": "v2", "index": 2}]
     else:
         base = event(case, "baselineManifest", GRAPHIC_2)
         rate = {"numerator": 24, "denominator": 1}
@@ -420,7 +438,8 @@ def test_combine_refuses_what_it_cannot_identify(problem: str, message: str) -> 
     reconcile_script(original, case, {"r15": "Accept Resolve"}, history)
 
 
-def test_combine_keeps_a_music_span_the_script_changed() -> None:
+@pytest.mark.parametrize("change", ["level", "length"])
+def test_combine_keeps_a_music_span_the_script_changed(change: str) -> None:
     case, history, _ = c17a_with_script_timing()
     span = {"id": "bed-1", "startRowId": "r15", "endRowId": "r15"}
     case["currentDocument"]["rowAudioSpans"] = [span]
@@ -434,10 +453,15 @@ def test_combine_keeps_a_music_span_the_script_changed() -> None:
         "sourceRange": {"startFrame": 0, "endFrame": 300},
         "music": dict(music, gainDb=-18, requestedEndFrame=4500),
     }
-    quieter = deepcopy(bed)
-    quieter["music"]["gainDb"] = -24
+    changed = deepcopy(bed)
+    if change == "level":
+        changed["music"]["gainDb"] = -24
+    else:
+        # The bed still fills its row, which the script made longer.
+        changed["recordRange"]["endFrame"] = 4560
+        changed["music"]["requestedEndFrame"] = 4560
     case["baselineManifest"]["events"].append(bed)
-    case["currentManifest"]["events"].append(quieter)
+    case["currentManifest"]["events"].append(changed)
     item = {
         **saved_item(case, "r15-a1-vo-r15"),
         "eventId": "r15-bed",
@@ -454,7 +478,7 @@ def test_combine_keeps_a_music_span_the_script_changed() -> None:
     )
     original = json.dumps(case["currentDocument"]).encode()
     script = reconcile_script(original, case, {"r15": COMBINE}, history)
-    # The authored bed plays once, at the script's level.
+    # The authored bed plays once, as the script now has it.
     assert json.loads(script)["rowAudioSpans"] == [span]
     assert "bed" not in {c["name"] for c in cut_of(script, "r15")["clips"]}
 
@@ -520,3 +544,18 @@ def test_combine_with_compiler_made_event_ids(tmp_path: Path) -> None:
     # Half a second is 12 frames of the file Resolve already has.
     assert clips["overlay_visual"] == (24, 48, 12, 60)
     assert clips["placeholder"] == (24, 24, 0, 24)
+
+
+def test_combine_refuses_a_merge_when_an_earlier_row_changed_length() -> None:
+    case, history = example("C12")
+    row_8 = [
+        e
+        for e in case["currentManifest"]["events"]
+        if e["provenance"].get("blockId") == "r8" and e["kind"] == "narration"
+    ]
+    row_8[0]["recordRange"]["endFrame"] += 60
+    (card,) = inbound_review(case, history)["cards"]
+    assert COMBINE in card["choices"]
+    original = json.dumps(case["currentDocument"]).encode()
+    with pytest.raises(ValueError, match="joined row changed length"):
+        reconcile_script(original, case, {"r8": COMBINE}, history)
