@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { changedTextRows, moveEdit, wordsMovedTo } from "../../packages/project-service-host/browser/next/live-script.js";
+import { createSortingTrial } from "../../packages/project-service-host/browser/next/sorting-trial.js";
+import { createRestoreSession, restoreBasis } from "../../packages/project-service-host/browser/next/z62-history-actions.js";
 import { createScriptWriter, textEditAt } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
 // #1979: how someone else's change and this person's typing meet. The two-page
@@ -98,4 +100,62 @@ test("a trim stops when someone else changed that footage, or the host refuses, 
   const refused = trimming(() => Response.json({ error: "action_not_allowed" }, { status: 403 }));
   assert.equal((await refused.trim(refused.basis)).ok, false);
   assert.equal(refused.writer.read().writable, true);
+});
+
+// ---- Sorting and Restore over a shared script ----------------------------------------
+const projectId = "11111111-2222-4333-8444-555555555555", sha = letter => "sha256:" + letter.repeat(64);
+const documentId = "33333333-2222-4333-8444-555555555555";
+const script = (...blocks) => ({ id: documentId, projectId, schemaVersion: "script-document/v2", rowEditRevision: 1, activeDraft: { blocks, supportingItems: [] } });
+const account = { "X-VERA-Authoring": "1", "X-VERA-CSRF": "token" };
+
+test("a Sorting trial replays its moves on someone else's newer script, and accepts into the shared one", async () => {
+  const at = { document: script(row("a", "one"), row("b", "two")), revision: 1, digest: sha("a") }, sent = [];
+  const live = { document: () => at.document, state: () => ({ revision: at.revision, digest: at.digest, settled: true, save: "saved", message: "", writable: true }),
+    labels: () => [], settledHead: async () => ({ ...at }), acknowledged: async () => true, committed: [],
+    commit(basis, next, entry) { if (basis !== at.document) return false; at.document = next; live.committed.push(entry.label); return true; } };
+  const request = async (path, init) => {
+    const { action, operations, expectedRevision } = JSON.parse(init.body);
+    sent.push([action, expectedRevision]);
+    if (expectedRevision !== at.revision) return Response.json({ ok: false, diagnostics: [] }, { status: 409 });
+    const blocks = operations.length ? [...at.document.activeDraft.blocks].reverse() : at.document.activeDraft.blocks;
+    return Response.json({ ok: true, changed: operations.length > 0, movedRowIds: operations.length ? ["b"] : [], undoDepth: operations.length,
+      document: { ...at.document, liveHeadSequence: 4, rowEditRevision: at.document.rowEditRevision + operations.length,
+        activeDraft: { ...at.document.activeDraft, blocks } } });
+  };
+  const head = { projectId, ...at }, writer = createScriptWriter({ projectId, head, headers: account, live, request });
+  const trial = createSortingTrial({ projectId, head, context: { mode: "account", role: "editor" }, headers: account, writer, request });
+  assert.equal(writer.read().writable, false);
+  assert.equal((await trial.move({ kind: "move_rows", rowIds: ["b"], destination: {} })).ok, true);
+  Object.assign(at, { document: script(row("a", "one, and theirs"), row("b", "two")), revision: 2, digest: sha("b") });
+  assert.equal((await trial.accept()).ok, true);
+  assert.deepEqual(at.document.activeDraft.blocks.map(item => item.text), ["two", "one, and theirs"]);
+  assert.equal("liveHeadSequence" in at.document, false);
+  assert.deepEqual(live.committed, ["Sort rows"]);
+  assert.deepEqual(sent.at(-1), ["accept", 2]);
+  assert.equal(trial.read().accepted, true);
+});
+
+test("Restore names the exact shared revision, and sends nothing once the script has moved on", async () => {
+  const document = script(row("a", "one")), basis = { projectId, revision: 3, digest: sha("a"), document };
+  const saved = { project: { projectId }, head: basis, headerContext: { mode: "account", role: "producer" }, requestHeaders: account };
+  const checkpoint = { projectId, checkpointId: "22222222-2222-4333-8444-555555555555", documentId, name: "Before", sourceRevision: 1, sourceDigest: sha("c"),
+    createdBy: "someone", createdAt: "2026-12-01T00:00:00.000Z", approval: null };
+  const state = { document, revision: 3, digest: sha("a"), save: "saved", writable: true };
+  assert.equal(restoreBasis(saved, state, false), null);
+  assert.equal(restoreBasis({ ...saved, headerContext: { mode: "account", role: "viewer" } }, state, true), null);
+  for (const at of [{ revision: 3, digest: sha("a"), liveSequence: 8 }, { revision: 4, digest: sha("b"), liveSequence: 9 }]) {
+    let locked = false, released = false, body;
+    const answer = async (path, init) => {
+      if (init.method === "POST") { body = JSON.parse(init.body); return Response.json({ error: "version_conflict" }, { status: 409 }); }
+      return Response.json({ ...checkpoint, document });
+    };
+    const session = createRestoreSession();
+    const ok = await session.submit({ saved, state: () => ({ ...state, restoreLocked: locked }), checkpoint, request: answer, signal: new AbortController().signal,
+      current: () => true, reload: assert.fail, edits: { live: true, request: answer, settledHead: async () => at,
+        beginRestore: () => (locked = true), releaseRestore: () => (released = true), completeRestore: () => true } });
+    assert.equal(ok, false);
+    assert.equal(released, true);
+    if (at.revision === 3) assert.deepEqual([body.expectedRevision, body.liveHead], [3, { digest: sha("a"), liveSequence: 8 }]);
+    else assert.equal(body, undefined);
+  }
 });

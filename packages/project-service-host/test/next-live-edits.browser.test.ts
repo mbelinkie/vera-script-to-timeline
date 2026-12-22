@@ -1,6 +1,6 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { caret, place, prose, savedTexts, shows, status, studio, texts } from "./next-live-studio.js";
+import { caret, place, prose, savedTexts, shows, status, studio, texts, undoFocused } from "./next-live-studio.js";
 
 it("shows typing in another row, and in the same row keeps both people's words and carets", async () => {
   await studio(["one two three", "four five six"], async ({ h, rows, open }) => {
@@ -121,6 +121,12 @@ it("undoes only this person's own edits, and never a row someone else has writte
     await shows(a, kept);
     await shows(b, kept);
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(kept);
+    // The refused step is gone, so A's earlier typing is next, not stuck behind it.
+    expect(await a.locator("[data-undo]").getAttribute("title")).toContain("Edit narration");
+    await a.keyboard.press("ControlOrMeta+z");
+    const earlier = ["Theirs alpha beta", "gamma", "delta too kept"];
+    await shows(a, earlier);
+    await shows(b, earlier);
   });
 }, 90_000);
 
@@ -373,5 +379,82 @@ it("stops an Editor who becomes a Viewer, and leaves their words on screen to co
     await a.waitForTimeout(500);
     expect(await texts(a)).toEqual(["one two three"]);
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["one two three"]);
+  });
+}, 90_000);
+
+/** The words between a visual's two brackets, as this page draws them. */
+const bracketed = (page: Page, rowId: string, slot: string) => prose(page, rowId).evaluate((root, id) => {
+  const cap = (edge: string) => root.querySelector(`[data-z22-cap="${edge}"][data-z22-slot="${id}"]`);
+  const start = cap("start"), end = cap("end");
+  if (!start || !end) return null;
+  const range = document.createRange();
+  range.setStartAfter(start);
+  range.setEndBefore(end);
+  return range.toString().trim();
+}, slot);
+const cardsIn = (page: Page, rowId: string) => page.locator(`[data-rowband="${rowId}"] [data-next-card-slot]`)
+  .evaluateAll(nodes => nodes.map(node => node.getAttribute("data-next-card-payload")));
+async function dragTo(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+}
+const middle = async (page: Page, selector: string) => {
+  const box = (await page.locator(selector).first().boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+};
+
+it("shows a dragged bracket and a dragged card while the other person types", async () => {
+  await studio(["one two three four five", "six seven eight", "nine ten"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await caret(a, rows[0]!, 0, 3);
+    await prose(a, rows[0]!).dispatchEvent("mouseup");
+    await a.locator('[data-cmt-selbtn="visual"]').click();
+    await a.locator('[data-z51-selection-menu] [data-z51-action]:not([aria-disabled="true"])').first().click();
+    const cap = prose(a, rows[0]!).locator('[data-z22-cap="end"]').first();
+    const slot = (await cap.getAttribute("data-z22-slot"))!;
+    await expect.poll(() => bracketed(b, rows[0]!, slot)).toBe("one");
+
+    // Pull the closing bracket out to the third word.
+    await caret(b, rows[2]!, 8);
+    let typing = b.keyboard.type(" and on", { delay: 50 });
+    const word = await prose(a, rows[0]!).evaluate(root => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        const at = node.data.indexOf("three");
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + 5);
+        const box = range.getBoundingClientRect();
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      }
+      throw new Error("Missing word");
+    });
+    await dragTo(a, await middle(a, `[data-z22-cap="end"][data-z22-slot="${slot}"]`), word);
+    await expect.poll(() => bracketed(b, rows[0]!, slot), { timeout: 5_000 }).toBe("one two three");
+    await typing;
+    expect(await bracketed(a, rows[0]!, slot)).toBe("one two three");
+    await a.locator("[data-undo]").click();
+    await expect.poll(() => bracketed(b, rows[0]!, slot), { timeout: 5_000 }).toBe("one");
+
+    await expect.poll(() => bracketed(a, rows[0]!, slot)).toBe("one");
+    await undoFocused(a);
+
+    // Drag its card onto the next row.
+    const payload = (await a.locator(`[data-next-card-slot="${slot}"]`).getAttribute("data-next-card-payload"))!;
+    expect(await cardsIn(b, rows[1]!)).not.toContain(payload);
+    await caret(b, rows[2]!, 0);
+    typing = b.keyboard.type("Then ", { delay: 50 });
+    await dragTo(a, await middle(a, `[data-next-card-slot="${slot}"]`), await middle(a, `[data-rowband="${rows[1]!}"] [data-rowid]`));
+    await typing;
+    await expect.poll(() => cardsIn(b, rows[1]!), { timeout: 5_000 }).toContain(payload);
+    expect(await cardsIn(b, rows[0]!)).not.toContain(payload);
+    await expect.poll(() => cardsIn(a, rows[1]!)).toContain(payload);
+    const kept = ["one two three four five", "six seven eight", "Then nine ten and on"];
+    await shows(a, kept);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(kept);
+    expect(await status(a)).toBe("");
   });
 }, 90_000);

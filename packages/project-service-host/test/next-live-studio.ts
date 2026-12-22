@@ -71,6 +71,9 @@ export const texts = (page: Page) => page.locator("#z20-script [data-prose]").ev
 export const shows = (page: Page, expected: string[]) => expect.poll(() => texts(page), { timeout: 5_000 }).toEqual(expected);
 export const savedTexts = async (h: Fixture) => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document
   .activeDraft.blocks.map(row => row.type === "narration" ? row.text : row.type);
+/** As after a local Undo or Stash, focus lands on Undo once the action is done and drawn. */
+export const undoFocused = (page: Page) => expect.poll(() =>
+  page.evaluate(() => document.activeElement?.hasAttribute("data-undo"))).toBe(true);
 export const status = (page: Page) => page.locator("#next-status").innerText();
 
 /** Put the caret (or a selection) at saved-text offsets, as a click or drag would leave it. */

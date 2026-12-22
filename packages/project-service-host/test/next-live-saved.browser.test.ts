@@ -1,13 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { caret, prose, savedTexts, shows, status, studio, texts, type Fixture } from "./next-live-studio.js";
+import { caret, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
 
 // #1979: edits the host saves itself (Stash placement, Restore) and Sorting, with
 // two signed-in people on /next/. Each arrives on the other page without a reload.
 
-const undoFocused = (page: Page) => expect.poll(() =>
-  page.evaluate(() => document.activeElement?.hasAttribute("data-undo"))).toBe(true);
 async function stashRow(page: Page, rowId: string) {
   await prose(page, rowId).hover();
   await page.locator(`[data-rowmenu="${rowId}"]`).click();
@@ -74,6 +72,11 @@ it("refuses to undo a Return once the other person has written in the row", asyn
     await expect.poll(async () => (await texts(a)).includes("beta two kept")).toBe(true);
     await a.locator("[data-undo]").click();
     await expect.poll(() => status(a)).toContain("could not be applied because the affected edit changed.");
+    expect((await texts(b)).includes("beta two kept")).toBe(true);
+    // A's earlier typing is not stuck behind the refused step.
+    await a.locator("[data-undo]").click();
+    await a.locator("[data-undo]").click();
+    await expect.poll(async () => (await texts(b)).includes("alpha one")).toBe(true);
     expect((await texts(b)).includes("beta two kept")).toBe(true);
   });
 }, 90_000);
