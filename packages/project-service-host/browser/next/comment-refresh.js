@@ -3,6 +3,7 @@
 // their own revision: this never reads or changes the script.
 import { commentsClient, projectComments } from "./z58-discussion-state.js";
 import { matchingCommentView } from "./z22-data.js";
+import { commentPanelView } from "./z45-comments-model.js";
 
 export const REFRESH_MS = 2_500;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -24,9 +25,11 @@ export function adoptComments(saved, fresh) {
   // Another sidebar tab is showing: only the marked words and the count need refreshing.
   const evidence = matchingCommentView(fresh, saved.head);
   if (!evidence) return false;
-  const changed = !same(shown(saved.commentView), shown(evidence));
+  // The count alone, as Z45 reads it for a hidden panel: no snippets are kept.
+  const counts = commentPanelView(fresh, saved.head, false) ?? saved.commentPanelView;
+  const changed = !same(shown(saved.commentView), shown(evidence)) || !same(saved.commentPanelView?.groups, counts?.groups);
   saved.commentView = evidence;
-  saved.commentPanelView = saved.projectCommentCount?.(fresh) ?? saved.commentPanelView;
+  saved.commentPanelView = counts;
   return changed;
 }
 
