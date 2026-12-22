@@ -7,6 +7,7 @@ import { screenshotRegion } from "../visual-fidelity-capture.mjs";
 import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 import { withMeasurementState } from "./measure-region.mjs";
 import { stateHook } from "./z11-row2.measure-state.mjs";
+import { assertFocusRoute } from "./z81-focus-order.mjs";
 
 const row2States = ["default", "role-producer", "role-viewer", "stash", "comments"];
 const row2Selector = "#next-z11-row2 > [data-topline2]";
@@ -138,6 +139,16 @@ async function assertTabs(page, url, frame) {
     assert.equal(new URL(page.url()).searchParams.get("project"), new URL(url).searchParams.get("project"));
     assert.equal(await page.locator(row2Selector + " [" + marker + "]").getAttribute("aria-pressed"), "true");
   }
+  // From the keyboard, focus stays on the tab that was opened, as on r36's single page.
+  for (const [marker, tab] of [["data-stash-btn", "stash"], ["data-foot-btn", "library"]]) {
+    const button = page.locator(row2Selector + " [" + marker + "]");
+    await button.focus();
+    await Promise.all([page.waitForURL((next) => tab === "library" ? !next.searchParams.has("panel") :
+      next.searchParams.get("panel") === tab), page.keyboard.press("Enter")]);
+    await page.locator(frame + '[data-state="ready"]').waitFor();
+    assert.equal(await button.evaluate((element) => element === document.activeElement &&
+      getComputedStyle(element).outlineStyle), "solid", tab + " keeps keyboard focus and its ring");
+  }
 }
 
 async function assertViewerReceipt(page, { projectId, saved }) {
@@ -238,8 +249,25 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
 
 export default {
   id: "z11-row2",
-  async afterLoad({ next, viewport, url }) {
+  async afterLoad({ next, viewport, url, reload }) {
     await assertRow2(next, "default", viewport);
+    await next.mouse.move(1, 1);
+    const stop = (marker, name, disabled) => ({
+      locator: next.locator(row2Selector + " [" + marker + "]"), role: "button", name, disabled, outline: true,
+    });
+    // The seeded Producer's counts are independently checked in assertRow2.
+    // Build's hover/focus-only unavailable hint is exercised there as well.
+    await assertFocusRoute(next, [
+      stop("data-undo", "Nothing to undo in this session", true),
+      stop("data-undomenu", "Show recent actions", false),
+      stop("data-otosort", "Sort rows", false),
+      stop("data-r32hist-btn", "History", false),
+      stop("data-cxbtn", "Show contributions, count unavailable. Shows the contributions bar."),
+      stop("data-foot-btn", "Library, 4 quotes and 10 clips. Closes the library panel."),
+      stop("data-stash-btn", "Stash, 8 items. Opens Stash in the sidebar."),
+      stop("data-cmt-view-btn", "Comments, count unavailable. Opens the sidebar."),
+    ], "Z11 Producer Library toolbar " + viewport + (reload ? " reload" : " initial"));
+    await next.locator(row2Selector + " [data-undo]").evaluate(element => element.blur());
     await assertKeyboardNote(next);
     assert.equal(next.url(), url);
   },

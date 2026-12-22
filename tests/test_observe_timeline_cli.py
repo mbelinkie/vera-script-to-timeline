@@ -331,3 +331,130 @@ def test_framing_survives_map_and_offline_is_separate(
     assert readback.readback_output(output, resolve_factory=lambda: resolve).startswith(
         "PASS"
     )
+
+
+def test_reframed_clip_is_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        Clip,
+        "GetProperty",
+        lambda self: {"ZoomX": 1.0, "Scaling": 0, "DynamicZoomEnabled": False},
+        raising=False,
+    )
+    output, resolve, _, video, _ = _baseline(tmp_path, monkeypatch)
+    after = {"ZoomX": 1.0, "Scaling": 2, "DynamicZoomEnabled": True}
+    monkeypatch.setattr(video, "GetProperty", lambda: after)
+    report = cli.observe_output(output, resolve_factory=lambda: resolve)
+    change = report["rows"][0]["items"][1]
+    assert change["status"] == ["reframed"]
+    assert "cannotRead" not in change
+    assert change["changes"]["framing"]["after"] == after
+    video.start = 14
+    report = cli.observe_output(output, resolve_factory=lambda: resolve)
+    assert report["rows"][0]["items"][1]["status"] == ["moved", "reframed"]
+
+
+@pytest.mark.parametrize(
+    ("earlier", "status"),
+    [({"ZoomX": 1.0}, ["unchanged"]), ({"Pan": 0.0}, ["cannot tell"])],
+)
+def test_baseline_from_before_scaling_was_recorded(
+    earlier: dict[str, float],
+    status: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(Clip, "GetProperty", lambda self: earlier, raising=False)
+    output, resolve, _, video, _ = _baseline(tmp_path, monkeypatch)
+    now = {"ZoomX": 1.0, "Scaling": 0, "DynamicZoomEnabled": False}
+    monkeypatch.setattr(video, "GetProperty", lambda: now)
+    report = cli.observe_output(output, resolve_factory=lambda: resolve)
+    assert report["rows"][0]["items"][1]["status"] == status
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "duration", "expected"),
+    [
+        # Resolve 21.2 reports the last frame of a clip that reaches the end of
+        # its media, but the frame after the last one once it is trimmed.
+        ((0, 47), (0, 36), 36, ["trimmed"]),
+        ((0, 36), (0, 47), 48, ["trimmed"]),
+        ((0, 47), (12, 47), 36, ["trimmed"]),
+        ((0, 47), (0, 30), 36, ["cannot tell"]),
+        # Resolve 21.2.1 always reports the frame after the last one.
+        ((0, 47), (0, 48), 48, ["unchanged"]),
+        ((0, 48), (0, 47), 48, ["unchanged"]),
+        ((0, 47), (0, 49), 48, ["cannot tell"]),
+        # Audio that ends inside its last frame reads two frames short in 21.2.0
+        # until its tail is trimmed, and exactly in 21.2.1.
+        ((0, 46), (0, 48), 48, ["unchanged"]),
+        ((0, 48), (0, 46), 48, ["unchanged"]),
+        ((0, 46), (0, 43), 43, ["trimmed"]),
+        ((0, 46), (0, 47), 47, ["trimmed"]),
+        ((0, 46), (5, 46), 43, ["trimmed"]),
+        ((0, 46), (5, 48), 43, ["trimmed"]),
+        ((0, 36), (0, 46), 48, ["trimmed"]),
+        ((0, 45), (0, 48), 48, ["cannot tell"]),
+    ],
+)
+def test_trim_at_the_end_of_the_media(
+    before: tuple[int, int],
+    after: tuple[int, int],
+    duration: int,
+    expected: list[str],
+) -> None:
+    saved: dict[str, Any] = {
+        "eventId": "narration",
+        "resolveItemId": "uid",
+        "trackKind": "audio",
+        "trackIndex": 1,
+        "startFrame": 0,
+        "durationFrames": 36 if before[1] == 36 else 48,
+        "name": "a.wav",
+        "mediaId": "media",
+        "sourceStartFrame": before[0],
+        "sourceEndFrame": before[1],
+    }
+    now = {
+        **saved,
+        "startFrame": after[0],
+        "durationFrames": duration,
+        "sourceStartFrame": after[0],
+        "sourceEndFrame": after[1],
+    }
+    assert cli._item_change(saved, now)["status"] == expected
+
+
+def test_a_picture_two_source_frames_short_is_a_change() -> None:
+    saved: dict[str, Any] = {
+        "eventId": "picture",
+        "resolveItemId": "uid",
+        "trackKind": "video",
+        "trackIndex": 1,
+        "startFrame": 0,
+        "durationFrames": 48,
+        "name": "a.mov",
+        "mediaId": "media",
+        "sourceStartFrame": 0,
+        "sourceEndFrame": 48,
+    }
+    now = {**saved, "sourceEndFrame": 46}
+    assert cli._item_change(saved, now)["status"] == ["cannot tell"]
+
+
+def test_only_the_edit_report_tolerates_missing_package_media(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output, resolve, _, _, _ = _baseline(tmp_path, monkeypatch)
+    load = readback.__dict__["load_verified_package_v2"]
+    tolerated = []
+
+    def record(path: Path, digest: str, *, allow_missing_media: bool = False) -> Any:
+        tolerated.append(allow_missing_media)
+        return load(path, digest)
+
+    monkeypatch.setattr(readback, "load_verified_package_v2", record)
+    cli.observe_output(output, resolve_factory=lambda: resolve)
+    readback.readback_output(output, resolve_factory=lambda: resolve)
+    assert tolerated == [True, False]

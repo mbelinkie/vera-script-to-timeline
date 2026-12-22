@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { selectText } from "./select-text.mjs";
 import { waitForAsync } from "./wait-async.mjs";
 import { savedUses } from "./99-z42-quotes.seed-check.mjs";
+import { assertNamedFocus } from "./z81-focus-order.mjs";
 
 const dialog = "[data-q30dlg]";
 const list = '[role="list"][aria-label="Quotes"][data-z42-state="available"]';
@@ -29,14 +30,22 @@ async function fixture(page, pathname, method = "GET", body) {
   return result.body;
 }
 
-export async function openTarget(page, row, quoteId, kind, wholeSentence = false) {
+export async function openTarget(page, row, quoteId, kind, wholeSentence = false, activation = "pointer") {
   await ready(page);
   const place = page.locator(card(quoteId) + " [data-q30place]");
   await place.scrollIntoViewIfNeeded();
   const start = kind === "attach" ? spoken(row)[0].startOffset : kind === "invalid" ? spoken(row).find(t => t.value.length > 2).startOffset + 1 : boundary(row).startOffset;
   const end = kind === "attach" ? (wholeSentence ? spoken(row)[spoken(row).indexOf(boundary(row)) - 1] : spoken(row)[2]).endOffset : start;
   await selectText(page, page.locator(prose(row.id)), start, end);
-  await place.click();
+  if (activation === "keyboard") {
+    // Keep the actual native selection; move focus to the real card control,
+    // then let the browser deliver Enter (not a synthetic click or state setter).
+    await place.focus();
+    assert.equal(await place.evaluate(node => node === document.activeElement), true);
+    await page.keyboard.press("Enter");
+  } else {
+    await place.click();
+  }
   await page.locator(dialog).waitFor();
   if (kind === "invalid") {
     assert.equal(await page.locator(dialog + " [data-q30go]").count(), 0);
@@ -45,6 +54,91 @@ export async function openTarget(page, row, quoteId, kind, wholeSentence = false
     assert.equal(await page.locator("[data-cmt-selbar]").count(), 0);
     assert.ok(await page.locator(kind === "attach" ? "[data-z54-range]" : "[data-z54-caret]").count());
   }
+}
+
+// Inspect the live accessibility relationships, not just the presence of
+// attributes or a snapshot of the prototype markup.
+async function assertDialog(page, kind) {
+  const root = page.locator(dialog);
+  assert.equal(await root.count(), 1);
+  assert.equal(await page.getByRole("dialog", { name: "Place in script", exact: true }).count(), 1);
+  const semantics = await root.evaluate(node => {
+    const resolve = attr => (node.getAttribute(attr) ?? "").trim().split(/\s+/u).filter(Boolean).map(id => {
+      const matches = [...document.querySelectorAll("[id]")].filter(el => el.id === id);
+      const target = document.getElementById(id);
+      return { id, count: matches.length, owned: !!target && node.contains(target) && target !== node,
+        visible: !!target?.getClientRects().length && getComputedStyle(target).visibility === "visible",
+        text: target?.innerText.trim() ?? "" };
+    });
+    return { role: node.getAttribute("role"), modal: node.getAttribute("aria-modal"),
+      label: node.getAttribute("aria-label"), heading: resolve("aria-labelledby"),
+      description: resolve("aria-describedby") };
+  });
+  assert.equal(semantics.role, "dialog");
+  assert.equal(semantics.modal, "false");
+  assert.equal(semantics.label, null, "no overriding dialog aria-label");
+  assert.equal(semantics.heading.length, 1);
+  assert.equal(semantics.description.length, 1);
+  for (const ref of [...semantics.heading, ...semantics.description]) {
+    assert.equal(ref.count, 1, "unique live IDREF: " + ref.id);
+    assert.ok(ref.owned && ref.visible && ref.text, "visible owned IDREF: " + JSON.stringify(ref));
+  }
+  assert.notEqual(semantics.heading[0].id, semantics.description[0].id);
+  assert.equal(semantics.heading[0].text, "Place in script");
+  const description = {
+    insert: /Insert quote\s+Adds the quote before .+ as spoken words in quotation marks/su,
+    attach: /Attach quote · narration unchanged\s+Adds .+ and a quote box on .+/su,
+    invalid: /No place chosen in the script\s+The caret is inside a sentence or the selection is not available/u,
+    none: /No place chosen in the script\s+Click a sentence boundary in the script to insert/u,
+  }[kind];
+  assert.match(semantics.description[0].text, description, "actual destination guidance: " + kind);
+  const valid = kind === "insert" || kind === "attach";
+  const action = valid ? (kind === "insert" ? "Insert quote" : "Attach quote") : "Close";
+  const focused = root.locator(valid ? "[data-q30go]" : "[data-q30cancel]");
+  assert.equal(await root.getByRole("button", { name: action, exact: true }).count(), 1);
+  assert.equal(await focused.evaluate(node => document.activeElement === node), true,
+    "initial dialog focus: " + kind);
+  if (!valid) assert.equal(await root.locator("[data-q30go]").count(), 0);
+  else {
+    assert.equal(await root.getByRole("button", { name: "Cancel", exact: true }).count(), 1);
+    const cue = page.locator("[data-z54-tag]");
+    assert.equal(await cue.count(), 1);
+    assert.equal(await cue.getAttribute("aria-hidden"), "true");
+    assert.match(await cue.textContent(), kind === "insert" ? /^Insert quote · before “.+…”$/u :
+      /^Attach quote · narration unchanged$/u);
+  }
+}
+
+async function assertPrimaryRing(page, keyboard) {
+  const primary = page.locator(dialog + " [data-q30go]");
+  const ring = await primary.evaluate(node => {
+    const css = getComputedStyle(node);
+    return { focused: document.activeElement === node, keyboard: node.matches(":focus-visible"),
+      style: css.outlineStyle, width: css.outlineWidth, offset: css.outlineOffset, color: css.outlineColor };
+  });
+  if (keyboard) assert.equal(ring.keyboard, true, "native keyboard focus-visible on primary");
+  assert.deepEqual({ focused: ring.focused, style: ring.style, width: ring.width,
+    offset: ring.offset, color: ring.color }, {
+    focused: true, style: "solid", width: "2px", offset: "2px", color: "rgb(22, 24, 28)",
+  }, "computed r36 primary focus ring");
+}
+
+async function assertKeyboardCancel(page, row, quoteId, kind) {
+  await openTarget(page, row, quoteId, kind, true, "keyboard");
+  await assertDialog(page, kind);
+  // Native Tab traversal must work within the nonmodal dialog and paint the
+  // real focus-visible primary, independently of its initial scripted focus.
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await page.locator(dialog + " [data-q30cancel]").evaluate(node =>
+    document.activeElement === node), true, "Shift+Tab reaches Cancel");
+  await page.keyboard.press("Tab");
+  await assertPrimaryRing(page, true);
+  await page.keyboard.press("Escape");
+  await page.locator(dialog).waitFor({ state: "detached" });
+  assert.equal(await page.locator("[data-z54-tag], [data-z54-caret], [data-z54-range]").count(), 0);
+  const place = page.locator(card(quoteId) + " [data-q30place]");
+  assert.equal(await place.evaluate(node => document.activeElement === node), true,
+    "Escape returns focus to the originating Place action");
 }
 
 async function savedAction(next, head, run) {
@@ -278,16 +372,52 @@ export default {
         }
         continue;
       }
-      await next.locator(card(q1.itemId) + " [data-q30place]").click();
+      const place = next.locator(card(q1.itemId) + " [data-q30place]");
+      // Preserve the pointer no-destination route independently of keyboard entry.
+      await place.click();
       await next.locator(dialog).waitFor();
-      assert.equal(await next.locator(dialog + " [data-q30go]").count(), 0);
+      await assertDialog(next, "none");
       await next.keyboard.press("Escape");
       await next.locator(dialog).waitFor({ state: "detached" });
+      assert.deepEqual(await head(), original, "pointer closing without a destination must not write");
+      await place.press("Enter");
+      await next.locator(dialog).waitFor();
+      assert.equal(await next.locator(dialog + " [data-q30go]").count(), 0);
+      assert.equal(await next.locator(dialog).and(next.getByRole("dialog", { name: "Place in script", exact: true })).count(), 1);
+      await assertNamedFocus(next, { locator: next.locator(dialog + " [data-q30cancel]"), role: "button", name: "Close" }, "Z54 no destination");
+      await next.keyboard.press("Escape");
+      await next.locator(dialog).waitFor({ state: "detached" });
+      assert.equal(await place.evaluate(el => el.ownerDocument.activeElement === el), true);
       assert.deepEqual(await head(), original, "closing without a destination must not write");
       await openTarget(next, row, q1.itemId, "invalid");
+      await assertDialog(next, "invalid");
       await next.locator(dialog + " [data-q30cancel]").click();
       assert.deepEqual(await head(), original, "closing an invalid destination must not write");
+      for (const kind of ["insert", "attach"]) {
+        await assertKeyboardCancel(next, row, q1.itemId, kind);
+        assert.deepEqual(await head(), original, "keyboard cancellation must not write: " + kind);
+        assert.equal((await current(next)).undo.length, 0);
+      }
       await openTarget(next, row, q1.itemId, "insert");
+      await assertDialog(next, "insert");
+      await assertPrimaryRing(next, false);
+      // The non-modal dialog starts on Insert, reverse Tab reaches Cancel,
+      // and forward Tab returns to Insert. Never activate it on this route.
+      const go = next.locator(dialog + " [data-q30go]");
+      const cancel = next.locator(dialog + " [data-q30cancel]");
+      await next.keyboard.press("Shift+Tab");
+      await assertNamedFocus(next, { locator: cancel, role: "button", name: "Cancel" }, "Z54 reverse Tab");
+      await next.keyboard.press("Tab");
+      await assertNamedFocus(next, { locator: go, role: "button", name: "Insert quote" }, "Z54 forward Tab");
+      await next.keyboard.press("Escape");
+      await next.locator(dialog).waitFor({ state: "detached" });
+      assert.equal(await place.evaluate(el => el.ownerDocument.activeElement === el), true);
+      console.log("DF-81 Z54: Enter open, no-destination Close, Insert/Cancel focus order, Escape restore");
+      assert.deepEqual(await head(), original, "keyboard cancellation must not write");
+      assert.equal((await current(next)).undo.length, 0);
+      await openTarget(next, row, q1.itemId, "insert");
+      await assertDialog(next, "insert");
+      await assertPrimaryRing(next, false);
       await pressDialogChrome(next);
       await next.locator(dialog + " [data-q30cancel]").click();
       assert.deepEqual(await head(), original);
@@ -318,6 +448,8 @@ export default {
         "reopened inserted words, and only those words, retain their provenance marks");
       const edited = blocks(redone).find(b => b.id === row.id);
       await openTarget(next, edited, q4.itemId, "attach");
+      await assertDialog(next, "attach");
+      await assertPrimaryRing(next, false);
       assert.match(await next.locator(dialog).textContent(), /Need to Find/u);
       const attached = await savedAction(next, head, () => next.locator(dialog + " [data-q30go]").click());
       await next.locator(dialog).waitFor({ state: "detached" });
@@ -375,7 +507,7 @@ export default {
       await next.reload();
       await next.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
       assert.deepEqual((await next.evaluate(async () => (await import("/next/app.js")).currentProject())).head, gap);
-      console.log("Z54 saved insertion, attachment, gap, cancellation, Undo/Redo, reopen:", size.width + "x" + size.height);
+      console.log("Z54 accessible dialog, keyboard/pointer focus rings, saved insertion, attachment, gap, cancellation, Undo/Redo, reopen:", size.width + "x" + size.height);
       for (const mode of ["wheel", "edge"]) {
         await offscreenDrag({ next, page, origin, seed, size, quote: q2, mode });
       }
