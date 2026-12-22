@@ -1233,7 +1233,6 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     for (const region of group.regions) {
       const regionPath = path.join(viewportPath, region.id);
       await mkdir(regionPath, { recursive: true });
-      const allowed = exceptionsFor(exceptions, region.id, viewportName);
       const firstCapture = renders[0]?.captures.get(region.id);
       const secondCapture = renders[1]?.captures.get(region.id);
       let selfCheck;
@@ -1285,6 +1284,9 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         } finally {
           await opened?.context.close().catch(() => undefined);
         }
+        const allowed = exceptionsFor(exceptions, region.id, viewportName, {
+          design: firstCapture.base.png, app: appCapture.base.png,
+        });
         const comparison = compareCaptures(firstCapture, appCapture, allowed);
         return {
           measured: true,

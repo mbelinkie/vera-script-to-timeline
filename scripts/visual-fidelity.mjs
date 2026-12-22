@@ -300,8 +300,9 @@ export function compareStructure(design, app, { ignoreProperties = [], exactWidt
         if (skip(property)) continue;
         const designValue = left[group]?.[key];
         const appValue = right[group]?.[key];
-        if (property === "box.width" && left.path === right.path && exactWidths.some((width) =>
-          width.path === left.path && width.design === designValue && width.app === appValue)) continue;
+        if (property === "box.width" && exactWidths.some((width) =>
+          width.path === left.path && (width.appPath ?? width.path) === right.path &&
+          width.design === designValue && width.app === appValue)) continue;
         if (designValue !== appValue) note({ index, path: left.path, property, design: designValue, app: appValue });
       }
     }
@@ -703,6 +704,7 @@ export function validateExceptions(list, map) {
     const width = exception.structure?.exactWidth;
     if (width !== undefined) {
       invariant(exception.viewport && typeof width?.path === "string" && width.path.length > 0 &&
+        (width.appPath === undefined || (typeof width.appPath === "string" && width.appPath.length > 0)) &&
         [width.design, width.app].every((value) => Number.isFinite(value) && value > 0),
       `${label}: exactWidth needs a viewport, element path and two positive widths`);
     }
@@ -713,6 +715,11 @@ export function validateExceptions(list, map) {
     }
     for (const property of exception.structure?.ignoreProperties ?? []) {
       invariant(typeof property === "string", `${label}: ignoreProperties must be strings`);
+    }
+    if (exception.whenSizeMatches !== undefined) {
+      invariant(exception.whenSizeMatches === true && exception.size !== undefined &&
+        exception.structure?.omitDesignOptions === undefined,
+      `${label}: whenSizeMatches needs an exact size pair and cannot omit options`);
     }
     if (exception.size !== undefined) {
       const whole = (box) => Number.isSafeInteger(box?.width) && box.width > 0 && Number.isSafeInteger(box?.height) && box.height > 0;
@@ -730,9 +737,11 @@ export function validateExceptions(list, map) {
   return list;
 }
 
-export function exceptionsFor(list, regionId, viewport) {
+export function exceptionsFor(list, regionId, viewport, captures = {}) {
   const matching = list.exceptions.filter((exception) => exception.region === regionId &&
-    (!exception.viewport || exception.viewport === viewport));
+    (!exception.viewport || exception.viewport === viewport) &&
+    (!exception.whenSizeMatches || (captures.design && captures.app &&
+      acceptedSize([exception.size], captures.design, captures.app))));
   const exactWidths = matching.flatMap((entry) => entry.structure?.exactWidth ?? []);
   const omitDesignOptions = matching.flatMap((entry) => entry.structure?.omitDesignOptions ?? []);
   return {
