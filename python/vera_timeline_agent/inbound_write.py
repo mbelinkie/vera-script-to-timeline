@@ -116,7 +116,7 @@ def _removed_beds(case: Json, rows: list[str], seen: Json) -> set[str]:
     }
     gone = set()
     for e in case["baselineManifest"]["events"]:
-        if e["kind"] != "music" or "music" not in e:
+        if e["kind"] not in {"music", "row_audio"} or "music" not in e:
             continue
         if e["provenance"]["blockId"] not in rows:
             continue
@@ -439,7 +439,7 @@ def reconcile_script(
                 replaced = {
                     e["music"]["spanId"]
                     for e in case["baselineManifest"]["events"]
-                    if e["kind"] == "music"
+                    if e["kind"] in {"music", "row_audio"}
                     and e["provenance"]["blockId"] == key
                     and "music" in e
                 }

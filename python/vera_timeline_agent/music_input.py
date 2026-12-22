@@ -6,15 +6,38 @@ This module never searches for media or modifies a user's source files. The
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import stat
 import wave
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from .build_jobs import BuildJobError
+
+# The Producer's December 21 sound rules (#646). Levels and ducking are separate.
+DEFAULT_ROW_AUDIO_TREATMENT: dict[str, Any] = {
+    "defaultFadeMs": {"music": 1000, "ambience": 500, "effects": 0, "dialogue": 0},
+    "speechOverNarration": "warn",
+}
+
+
+def freeze_row_audio_treatment(
+    dependencies: dict[str, Any], treatment: Mapping[str, Any] | None
+) -> None:
+    """Freeze the sound defaults into effective inputs that carry none.
+
+    Only exact 24 fps Builds take them, because #646 measures the long default
+    fades at that rate alone. Other rates keep their earlier short fades.
+    """
+    if treatment is not None and dependencies["timeline"]["frameRate"] == {
+        "numerator": 24,
+        "denominator": 1,
+    }:
+        dependencies.setdefault("rowAudioTreatment", copy.deepcopy(dict(treatment)))
 
 
 def music_event_id(document_id: str, span_id: str, artifact_id: str) -> str:
@@ -144,8 +167,6 @@ def resolve_music_bindings(
     document: dict[str, Any], dependencies: dict[str, Any], media_paths: dict[str, Any]
 ) -> MusicResolution:
     """Return new effective inputs; never mutate originals or discover files."""
-    import copy
-
     effective = copy.deepcopy(dependencies)
     paths = copy.deepcopy(media_paths)
     spans = document.get("rowAudioSpans", [])

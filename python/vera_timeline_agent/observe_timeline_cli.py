@@ -189,8 +189,8 @@ def _row_for_addition(
     contains: set[str | None] = set()
     for row in rows:
         for saved in row["items"]:
-            # A spanning music bed belongs to its first row for build provenance.
-            if event_kinds.get(saved.get("eventId", "")) == "music":
+            # A spanning sound belongs to its first row for build provenance.
+            if event_kinds.get(saved.get("eventId", "")) in {"music", "row_audio"}:
                 continue
             clip = current.get(saved["resolveItemId"])
             if clip is None:

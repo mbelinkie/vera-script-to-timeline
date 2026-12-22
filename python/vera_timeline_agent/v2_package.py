@@ -4099,7 +4099,7 @@ def _otio_track_order(tracks: list[JsonObject]) -> list[JsonObject]:
 
 
 def _otio_transport_tracks(view: JsonObject) -> list[JsonObject]:
-    """Pad sparse native lanes so OTIO imports quote boxes on V4 and music on A5."""
+    """Pad sparse native lanes so OTIO imports quote boxes on V4 and sound on A5-A8."""
     tracks = cast(list[JsonObject], view["tracks"])
     kinds = {event["kind"] for event in view["events"]}
     ids = {track["id"] for track in tracks}
@@ -4361,7 +4361,7 @@ def _make_encoded_bars_evidence(
     source_records = _unique_by_id(manifest.get("sources"), "source")
     manifest_events = cast(list[JsonObject], manifest["events"])
     has_native_otio_route = any(
-        event.get("kind") == "music"
+        event.get("kind") in {"music", "row_audio"}
         or (
             isinstance(event.get("pictureTreatment"), dict)
             and "imageMotion" in event["pictureTreatment"]

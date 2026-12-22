@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from issue177_package_fixture import make_package_case
+from issue177_package_fixture import _refresh_document_closure, make_package_case
 from test_prep_media_research import _generated_audio_cut, _snapshot
 from test_v2_package import _music_package_case
 from vera_timeline_agent import (
@@ -26,6 +26,7 @@ from vera_timeline_agent import (
 )
 from vera_timeline_agent.build_jobs import NeedsAction
 from vera_timeline_agent.media_preparation import MediaTools, _prepare_media
+from vera_timeline_agent.narration.models import canonical_json_bytes
 from vera_timeline_agent.prep_media import prepare_project
 from vera_timeline_agent.research_cut_binding import bind_research_cut
 from vera_timeline_agent.studio_spike import (
@@ -5896,3 +5897,199 @@ def test_fractional_narration_head_trim_requires_matching_source_start() -> None
     assert _fractional_source_range_matches(proof)
     observations["actual_start"] = 0
     assert not _fractional_source_range_matches(proof)
+
+
+_ROW_AUDIO_LANES = [("ambience", 6), ("effects", 7), ("dialogue", 8)]
+
+
+def _native_row_audio_fixture(role: str, lane: int) -> tuple[Any, Any, dict[str, Any]]:
+    adapter, item, view = _native_music_fixture()
+    event = view["events"][0]
+    event["kind"] = "row_audio"
+    event["v2Event"] = {**event.get("v2Event", {}), "trackRole": role}
+    fade = {"ambience": 5}.get(role, 0)
+    event["musicTreatment"].update({"fadeInFrames": fade, "fadeOutFrames": fade})
+    view["tracks"][0].update({"index": lane, "name": f"A{lane} {role.title()}"})
+    adapter._v2_tracks = tuple(view["tracks"])
+    adapter.timeline.track_counts["audio"] = lane
+    adapter.timeline.track_names = {
+        **{("audio", index): f"VERA Empty A{index}" for index in range(1, lane)},
+        ("audio", lane): f"A{lane} {role.title()}",
+    }
+    adapter.timeline.items_by_track = {("audio", lane): [item]}
+    return adapter, item, view
+
+
+@pytest.mark.parametrize(("role", "lane"), _ROW_AUDIO_LANES)
+def test_row_audio_is_set_and_reread_on_its_own_track(role: str, lane: int) -> None:
+    adapter, item, view = _native_row_audio_fixture(role, lane)
+    event = view["events"][0]
+    adapter._configure_native_music(event)
+    fade = event["musicTreatment"]["fadeInFrames"]
+    assert item.properties == {"AudioVolumeEnabled": True, "AudioVolume": -12}
+    assert item.fades == {"FadeIn": fade, "FadeOut": fade}
+    adapter.expected_source_ranges[event["id"]] = (0, 9)
+    adapter.expected_stamps[event["id"]] = "bound-event-stamp"
+    item.AddMarker(0, "Cyan", "VERA v2 event", event["id"], 1, "bound-event-stamp")
+    assert adapter.verify(view) == ()
+    for attribute, value, expected in (
+        ("properties", {"AudioVolumeEnabled": True, "AudioVolume": 0}, "properties"),
+        ("fades", {"FadeIn": fade + 1, "FadeOut": fade}, "music-fades"),
+        ("source_start", 1, "source-start"),
+        ("source_end", 8, "source-end"),
+        ("start", 0.25, "record-range"),
+    ):
+        original = getattr(item, attribute)
+        setattr(item, attribute, value)
+        assert f"event-{expected}" in adapter.verify(view)
+        setattr(item, attribute, original)
+    assert adapter.verify(view) == ()
+
+
+@pytest.mark.parametrize(("role", "lane"), _ROW_AUDIO_LANES)
+@pytest.mark.parametrize("violation", ["track", "role", "music", "trim", "source"])
+def test_row_audio_refuses_a_wrong_binding_before_writing(
+    role: str, lane: int, violation: str
+) -> None:
+    adapter, item, view = _native_row_audio_fixture(role, lane)
+    event = view["events"][0]
+    if violation == "track":
+        adapter._v2_tracks = ({**view["tracks"][0], "index": 5},)
+    elif violation in {"role", "music"}:
+        other = "music" if violation == "music" else "source_audio"
+        event["v2Event"]["trackRole"] = other
+    elif violation == "trim":
+        item.source_end = 8
+    else:
+        item.media.GetMediaId = lambda: "other"
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="native music"):
+        adapter._configure_native_music(event)
+    assert item.properties == {} and item.fades == {}
+
+
+def _row_audio_package(
+    tmp_path: Path, role: str, lane: int
+) -> tuple[Path, workflow_v2.VerifiedPackageV2]:
+    """A verified package whose only placed sound is one non-music cue."""
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    paths = (
+        case.document_path,
+        case.dependencies_path,
+        case.manifest_path,
+        case.report_path,
+    )
+    values = [json.loads(path.read_text()) for path in paths]
+    document, dependencies, manifest, report = values
+    span = document["rowAudioSpans"][0]
+    span["role"] = role
+    if role == "dialogue":
+        span["settings"]["narrationOverlapAcknowledged"] = True
+    track_id = f"{role}-a{lane}"
+    for payload in (dependencies, manifest):
+        del payload["roles"]["musicTrackId"]
+        payload["roles"][f"{role}TrackId"] = track_id
+        payload["tracks"][-1] = {
+            "id": track_id,
+            "kind": "audio",
+            "index": lane,
+            "name": f"A{lane} {role.title()}",
+        }
+    event = next(event for event in manifest["events"] if event["eventId"] == event_id)
+    event.update({"kind": "row_audio", "trackId": track_id, "trackRole": role})
+    fade = {"ambience": 6, "effects": 1, "dialogue": 2}[role]
+    event["music"].update({"fadeInFrames": fade, "fadeOutFrames": fade})
+    result = next(row for row in report["eventResults"] if row["eventId"] == event_id)
+    result.update({"kind": "row_audio", "trackId": track_id})
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in zip(paths, values, strict=True):
+        path.write_bytes(canonical_json_bytes(value))
+    case.build()
+    attestation = attest_package_v2(case.project_root, tmp_path / "sound-att.json")
+    return attestation, workflow_v2.load_verified_package_v2(
+        attestation, sha256(attestation)
+    )
+
+
+@pytest.mark.parametrize(("role", "lane"), _ROW_AUDIO_LANES)
+def test_row_audio_alone_reaches_only_a_new_project_on_the_qualified_build(
+    tmp_path: Path, role: str, lane: int
+) -> None:
+    attestation, package = _row_audio_package(tmp_path, role, lane)
+    assert not any(event["kind"] == "music" for event in package.view["events"])
+    assert workflow_v2._requires_native_otio(package.view)
+    assert workflow_v2._verify_native_otio_plan(package).is_file()
+
+    def run(identity: tuple[str, str], **extra: Any) -> tuple[dict[str, Any], Any]:
+        class Adapter(_FakeAdapter):
+            def connected_facts(self) -> Any:
+                self._call("connected_facts")
+                return _Connected(version=identity[0], build=identity[1])
+
+        adapter = Adapter()
+        result = workflow_v2.run_workflow_delivery_v2(
+            object(),
+            attestation,
+            sha256(attestation),
+            action="build",
+            authorize_new_nonproduction=True,
+            external_scripting="None",
+            adapter_factory=lambda _resolve: adapter,
+            **extra,
+        )
+        return result, adapter
+
+    built, adapter = run(("21.2.0", "6"))
+    assert built["status"] == "verified"
+    assert adapter.calls.count("import_verified_otio") == 1
+    assert "place_event" not in adapter.calls
+
+    old, adapter = run(("21.1.1", "10"))
+    assert old["status"] == "stopped_safely"
+    assert old["refusal"] == workflow_v2._ROW_AUDIO_BUILD_REFUSAL
+    assert adapter.calls == ["connected_facts"]
+
+    existing, adapter = run(("21.2.0", "6"), existing_project="Existing")
+    assert existing["refusal"] == workflow_v2._ROW_AUDIO_PROJECT_REFUSAL
+    assert adapter.calls == []
+
+
+@pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
+def test_row_audio_at_any_other_rate_refuses_before_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rate: tuple[int, int]
+) -> None:
+    attestation, _ = _row_audio_package(tmp_path, "effects", 7)
+    monkeypatch.setattr(workflow_v2, "_frame_rate", lambda _timeline: rate)
+    adapter = _FakeAdapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        sha256(attestation),
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=lambda _resolve: adapter,
+        allow_fractional_native=True,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["refusal"] == workflow_v2._ROW_AUDIO_RATE_REFUSAL
+    assert adapter.calls == []
+
+
+def test_row_audio_cannot_carry_a_picture(tmp_path: Path) -> None:
+    _, package = _row_audio_package(tmp_path, "dialogue", 8)
+    view, manifest = deepcopy(package.view), deepcopy(package.manifest)
+    cue = next(event for event in view["events"] if event["kind"] == "row_audio")
+    assert cue["pictureTreatment"] is None
+    assert not any(
+        event["sourceId"] == cue["sourceId"] and event["trackKind"] == "video"
+        for event in view["events"]
+    )
+    picture = {"kind": "still_frame", "framingPolicy": "contain"}
+    cue["pictureTreatment"] = cue["v2Event"]["pictureTreatment"] = picture
+    signed = next(e for e in manifest["events"] if e["eventId"] == cue["id"])
+    signed["pictureTreatment"] = picture
+    inventory = {item["path"]: item for item in package.attestation["packageFiles"]}
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="signed role lane"):
+        workflow_v2._validate_view(view, manifest, package.root, inventory)

@@ -326,8 +326,15 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     assert [
         {key: event[key] for key in unchanged_fields}
         for event in package.manifest["events"]
-        if event["kind"] not in {"row_audio", "music"}
+        if event["kind"] not in {"row_audio", "music", "script_marker"}
     ] == [{key: event[key] for key in unchanged_fields} for event in baseline["events"]]
+
+    # Every logged clip here plays over narration, so each one is marked.
+    speech = {
+        event["music"]["spanId"] for event in audio if event["trackRole"] == "dialogue"
+    }
+    markers = [e for e in package.manifest["events"] if e["kind"] == "script_marker"]
+    assert {marker["marker"]["supportingItemId"] for marker in markers} == speech
 
     if mixed:
         # The attested package above admits Ambience on A6. Exercise the

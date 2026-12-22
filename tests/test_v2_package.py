@@ -564,9 +564,10 @@ def test_effects_signed_word_point_and_native_refusal(
         authorize_new_nonproduction=True,
         external_scripting="None",
         adapter_factory=unexpected_adapter,
+        existing_project="Existing",
     )
     assert result["status"] == "stopped_safely"
-    assert "#646 qualification" in json.dumps(result)
+    assert "only into a new project" in result["refusal"]
 
 
 @pytest.mark.parametrize("variant", ["full", "short", "exact", "track", "trim", "gain"])
@@ -779,9 +780,10 @@ def test_dialogue_signed_word_range_and_native_refusal(
         authorize_new_nonproduction=True,
         external_scripting="None",
         adapter_factory=unexpected_adapter,
+        existing_project="Existing",
     )
     assert result["status"] == "stopped_safely"
-    assert "#646 qualification" in json.dumps(result)
+    assert "only into a new project" in result["refusal"]
 
 
 @pytest.mark.parametrize(

@@ -203,6 +203,13 @@ def _retime_row(
             seen = observed.get(uid)
             source, old_source = sources[new["sourceId"]], old_sources[old["sourceId"]]
             kind = new["v2Event"]["kind"]
+            if kind == "row_audio":
+                return (
+                    "This row changes a sound effect, ambience or speech clip. "
+                    "Moving or resizing those in place has not been measured.",
+                    [],
+                    [],
+                )
             same_media = source["contentHash"] == old_source["contentHash"] and (
                 new.get("sourceRange") or {}
             ).get("startFrame") == (old.get("sourceRange") or {}).get("startFrame")

@@ -15,7 +15,10 @@ from vera_timeline_agent import timeline_baseline
 from vera_timeline_agent import timeline_update as planning
 from vera_timeline_agent import update_timeline_cli as cli
 from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
-from vera_timeline_agent.build_timeline_once import exclusive_resolve_build
+from vera_timeline_agent.build_timeline_once import (
+    StageTimings,
+    exclusive_resolve_build,
+)
 from vera_timeline_agent.observe_timeline_cli import observe_current
 from vera_timeline_agent.row_timeline_map import (
     make_row_timeline_map,
@@ -1532,3 +1535,69 @@ def test_music_bed_changed_to_another_file_is_refused_not_dropped(
     assert report["status"] == "unchanged"
     assert any("music or source sound" in r["reason"] for r in report["rowsRefused"])
     assert (_bed(case).media.name, _bed(case).duration) == ("theme", 30)  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("frozen", [None, {"speechOverNarration": "warn"}])
+def test_update_keeps_the_sound_defaults_of_the_finished_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen: dict[str, Any] | None
+) -> None:
+    """New default fades must not look like edits to an older finished timeline."""
+    package = tmp_path / "finished/package"
+    (package / "Builds/build-1").mkdir(parents=True)
+    (package / "Builds/build-1/compiler-dependencies.json").write_text(
+        json.dumps({} if frozen is None else {"rowAudioTreatment": frozen})
+    )
+    monkeypatch.setattr(
+        cli,
+        "_load_readback_package",
+        lambda _root: SimpleNamespace(root=package, manifest={"buildId": "build-1"}),
+    )
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        cli,
+        "compile_prepared",
+        lambda options, **_: seen.append(options.row_audio_treatment),
+    )
+    checked = SimpleNamespace()
+    monkeypatch.setattr(cli, "package_compiled", lambda *_, **__: (checked, {}, {}))
+    options = cli.UpdateOptions(
+        tmp_path / "finished", tmp_path / "script.json", tmp_path / "updated"
+    )
+    assert cli.prepare_current(options, StageTimings()) is checked
+    assert seen == [frozen]
+
+
+def test_update_refuses_to_move_a_placed_effect() -> None:
+    def view(start: int) -> dict[str, Any]:
+        record = {"startFrame": start, "durationFrames": 6}
+        original = {
+            "kind": "row_audio",
+            "provenance": {"blockId": "r1"},
+            "recordRange": {"startFrame": start, "endFrame": start + 6},
+        }
+        return {
+            "sources": [{"id": "hit", "kind": "audio", "contentHash": "h"}],
+            "events": [
+                {
+                    "id": "effect",
+                    "sourceId": "hit",
+                    "trackId": "effects-a7",
+                    "recordRange": record,
+                    "sourceRange": {"startFrame": 0, "durationFrames": 6},
+                    "v2Event": original,
+                }
+            ],
+        }
+
+    refusal, edits, _ = planning._retime_row(
+        {"rowId": "r1", "scriptChange": "unchanged", "reordered": False},
+        baseline_manifest={},
+        baseline_view=view(24),
+        current_manifest={},
+        current_view=view(48),
+        saved_items={"effect": {"resolveItemId": "native-effect"}},
+        observed={"native-effect": {"status": ["unchanged"]}},
+        takes={},
+    )
+    assert refusal is not None and "sound effect, ambience or speech" in refusal
+    assert edits == []
