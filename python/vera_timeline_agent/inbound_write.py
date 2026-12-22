@@ -370,6 +370,8 @@ def reconcile_script(
     """Return replacement bytes for the caller's script transaction."""
     history = history or {}
     review = inbound_review(case, history, answers)
+    if review["cannotTell"]:
+        raise ValueError("Cannot reconcile a clip whose timing Resolve could not read")
     if not review["canReconcile"]:
         raise ValueError("Answer every decidable card before reconciling")
     writes = [
