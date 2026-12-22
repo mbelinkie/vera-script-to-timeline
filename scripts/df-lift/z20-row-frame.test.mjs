@@ -328,3 +328,53 @@ test("Z20 shared divider captures the painted pair, gates controls and releases 
   assert.equal(calls.length, 2);
   assert.ok(original.every(band => band.children.length === 2));
 });
+
+test("Z20 region mounts read-only Viewer chrome and preserves Producer controls at both sizes", async () => {
+  const { default: region } = await import("../../packages/project-service-host/browser/next/50-z20-rows.region.js");
+  const blocks = [
+    { id: "h", type: "section", title: "Heading" },
+    { id: "a", type: "narration", text: "One" },
+    { id: "b", type: "narration", text: "Two" },
+  ];
+  for (const compact of [false, true]) {
+    for (const role of ["viewer", "producer"]) {
+      const view = {
+        getComputedStyle: () => ({ getPropertyValue: () => "1100px" }),
+        matchMedia: () => ({ matches: compact, addEventListener() {}, removeEventListener() {} }),
+      };
+      const document = { defaultView: view, createTextNode: text => ({ text, children: [] }) };
+      const element = tag => ({
+        tag, ownerDocument: document, attrs: {}, children: [],
+        setAttribute(key, value) { this.attrs[key] = value; },
+        append(...children) {
+          for (const child of children) { child.parent = this; this.children.push(child); }
+        },
+        remove() {
+          if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this);
+        },
+      });
+      document.createElement = element;
+      document.createElementNS = (_, tag) => element(tag);
+      const frame = element("main"), slots = new Map(), cleanups = [];
+      region.mount({
+        requireSlot: key => { assert.equal(key, "rowMount"); return frame; },
+        savedProject: { head: { document: { activeDraft: { blocks } } }, headerContext: { role } },
+        // Isolate receipt role from the separate writable gap controller.
+        edits: { writable: false },
+        slots, defer: fn => cleanups.push(fn),
+      });
+      const root = slots.get("z20Root");
+      const walk = node => [node, ...(node.children ?? []).flatMap(walk)];
+      const count = attr => walk(root).filter(node => Object.hasOwn(node.attrs ?? {}, attr)).length;
+      const context = role + " " + (compact ? "1024x768" : "1280x800");
+      assert.equal(root.children.length, 3, context);
+      assert.equal(count("data-rowmenu"), role === "viewer" ? 0 : 2, context);
+      assert.equal(count("data-secmore"), role === "viewer" ? 0 : 1, context);
+      assert.equal(count("data-cmt-addrow"), role === "viewer" ? 0 : 2, context);
+      assert.equal(count("data-rowstrip"), 2, context);
+      cleanups.forEach(fn => fn());
+      assert.equal(slots.has("z20Root"), false, context);
+      assert.equal(frame.children.length, 0, context);
+    }
+  }
+});
