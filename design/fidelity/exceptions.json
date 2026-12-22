@@ -1000,6 +1000,22 @@
       }
     },
     {
+      "id": "z33-graphic-card-subpixel-1280",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1280x800",
+      "difference": "Glyph antialiasing of the 2 badge, 44 px on the CI runner.",
+      "reason": "The CI runner draws the header numeral slightly differently in the app than in the design (#1463). The dots and the template text no longer differ since both sides are captured at the same vertical pixel phase. PR #1371, named exception graphic-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
+      },
+      "pixels": {
+        "rectangles": [
+          { "x": 18, "y": 12, "width": 8, "height": 12 }
+        ]
+      }
+    },
+    {
       "id": "z33-row-band-hover-tint-1280",
       "region": "s03.dfz-z33-graphic.default",
       "viewport": "1280x800",

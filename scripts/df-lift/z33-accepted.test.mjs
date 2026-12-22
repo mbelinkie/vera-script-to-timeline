@@ -2,8 +2,8 @@
 // 2026-12-09 (graphic-card-subpixel, row-band-hover-tint, overlay-lane-mark).
 // These tests pin them exactly, so widening a mask, adding an ignored property
 // or another entry, or locking a z33 region early fails here first.
-// graphic-card-subpixel needs no mask any more: both regions are captured at the
-// same vertical pixel phase (alignPageY, #1576), so the text itself is compared.
+// Both regions are captured at the same vertical pixel phase (alignPageY, #1576), so
+// graphic-card-subpixel keeps only its 2 badge, which the CI runner still draws differently.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadFidelityInputs } from "../visual-fidelity.mjs";
@@ -15,6 +15,7 @@ const SIZE = { "1280x800": [297, 105], "1024x768": [226, 92] };
 const r = (x, y, width, height) => ({ x, y, width, height });
 // Measured on 2026-12-11: the changed pixels of each cause grown by 1 px and merged.
 const ACCEPTED = {
+  "z33-graphic-card-subpixel-1280": ["1280x800", [r(18, 12, 8, 12)]],
   "z33-row-band-hover-tint-1280": ["1280x800", [r(0, 0, 9, 8), r(288, 0, 9, 8), r(0, 97, 9, 8), r(288, 98, 9, 7)]],
   "z33-row-band-hover-tint-1024": ["1024x768", [r(0, 0, 9, 8), r(217, 0, 9, 8), r(0, 84, 9, 8), r(217, 84, 9, 8)]],
   "z33-overlay-lane-mark-1024": ["1024x768", [r(0, 19, 11, 13)]],
