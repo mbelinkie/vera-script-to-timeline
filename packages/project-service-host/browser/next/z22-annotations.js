@@ -75,6 +75,52 @@ function segmentLabel(text, threads) {
     .join(" and ") + ". Opens the " + typeName(threads[0].type).toLowerCase() + " in the Comments sidebar.";
 }
 
+/** Marks can only be placed on the saved words. Typing shows words before they are saved. */
+export function showsSavedWords(root, saved) {
+  return saved.head.document.activeDraft.blocks.every(row => {
+    if (row.type !== "narration" || row.plainDirection) return true;
+    const prose = root.querySelector(`[data-prose="${CSS.escape(row.id)}"]`);
+    if (prose?.textContent !== row.text) return false;
+    try { verifyWords(prose, row); } catch { return false; }
+    return true;
+  });
+}
+
+const proseAt = node => (node?.nodeType === 1 ? node : node?.parentElement)?.closest("[data-prose]") ?? null;
+function textOffset(prose, node, at) {
+  const range = prose.ownerDocument.createRange();
+  range.selectNodeContents(prose);
+  range.setEnd(node, at);
+  return range.toString().length;
+}
+function textPoint(prose, offset) {
+  const walker = prose.ownerDocument.createTreeWalker(prose, 4 /* SHOW_TEXT */);
+  let last = null;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (offset <= node.data.length) return [node, offset];
+    offset -= node.data.length;
+    last = node;
+  }
+  return last ? [last, last.data.length] : [prose, 0];
+}
+/** Marking words moves their text nodes, which drops a caret or selection in them. Returns the function that puts it back. */
+export function holdSelection(document) {
+  const read = () => {
+    const selection = document.getSelection();
+    return selection?.rangeCount ? [[selection.anchorNode, selection.anchorOffset], [selection.focusNode, selection.focusOffset]]
+      .map(([node, at]) => { const prose = proseAt(node); return {prose, node, at: prose ? textOffset(prose, node, at) : at}; }) : null;
+  };
+  const before = read();
+  return () => {
+    if (!before?.some(point => point.prose)) return;
+    const now = read();
+    if (now && before.every(({prose, node, at}, i) => now[i].prose === prose && now[i].at === at && (prose || now[i].node === node))) return;
+    if (before.some(({prose, node}) => !(prose ?? node).isConnected)) return;
+    const [from, to] = before.map(({prose, node, at}) => prose ? textPoint(prose, at) : [node, at]);
+    document.getSelection().setBaseAndExtent(...from, ...to);
+  };
+}
+
 export function mountAnnotations(root, saved, size) {
   const document = root.ownerDocument;
   const variants = capTemplates(saved.headerContext?.role);
