@@ -2009,6 +2009,7 @@ export interface CompilerDependenciesV2 {
    * Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.
    */
   rowAudioLowAttenuationDb?: number;
+  rowAudioTreatment?: RowAudioTreatmentV2;
   /**
    * Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.
    */
@@ -2173,6 +2174,24 @@ export interface NarrationAudioBindingV2 {
 export interface RationalTime {
   numerator: number;
   denominator: number;
+}
+/**
+ * Frozen Producer sound defaults (#646). Omitted keeps the earlier short fades and the refusal of unacknowledged speech over narration.
+ */
+export interface RowAudioTreatmentV2 {
+  /**
+   * Fade in and out for each saved role when the cue saves no fade. A default shortens to fit a short cue.
+   */
+  defaultFadeMs: {
+    music: number;
+    ambience: number;
+    effects: number;
+    dialogue: number;
+  };
+  /**
+   * Speech over narration builds with a warning. Neither sound is muted.
+   */
+  speechOverNarration: "warn";
 }
 export interface ReadyMusicBindingV2 {
   spanId: string;
@@ -2880,6 +2899,7 @@ export interface BuildDiagnosticV2 {
     | "MUSIC_SOURCE_SHORTER"
     | "MUSIC_SPAN_INVALID"
     | "MUSIC_SETTINGS_UNSUPPORTED"
+    | "SPEECH_OVER_NARRATION"
     | "QUOTE_BOX_TEMPLATE_MISSING"
     | "QUOTE_BOX_TEMPLATE_MISMATCH"
     | "LOWER_THIRD_TEMPLATE_MISSING"

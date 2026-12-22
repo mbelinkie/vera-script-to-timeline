@@ -79,5 +79,8 @@ test("audited discovery includes the two new units without recursion and lists r
   const rootSuite = plan.suites.find(suite => suite.id === "root");
   for (const file of ["scripts/test-timezones-plan.test.mjs", "scripts/test-timezones.test.mjs"]) assert.ok(rootSuite.files.includes(file));
   assert.ok(plan.skipped.some(entry => entry.file.endsWith("design-seed-app.test.mjs")));
-  assert.equal(plan.suites.find(suite => suite.id === "root/lift").expectedExcluded.length, 8);
+  const lift = plan.suites.find(suite => suite.id === "root/lift");
+  assert.ok(lift.files.includes("scripts/df-lift/authoring-content-stress.test.mjs"));
+  assert.ok(lift.expectedExcluded.includes("first native pointer click after acknowledged typing reaches History and row2"));
+  assert.equal(lift.expectedExcluded.length, 8);
 });
