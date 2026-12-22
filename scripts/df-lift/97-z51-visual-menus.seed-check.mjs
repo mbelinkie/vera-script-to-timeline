@@ -519,8 +519,13 @@ export default {
 
     // A Still Image: Change type… swaps in r36's type list without saving anything.
     const still = stillRow(saved);
-    await next.locator(`#z20-script [data-rowid="${still.id}"] [data-vmore]`).first().click();
-    assert.equal((await shown(next)).label, "Still Image actions");
+    const stillTrigger = next.locator(`#z20-script [data-rowid="${still.id}"] [data-vmore]`).first();
+    await stillTrigger.click();
+    const stillMenu = await shown(next);
+    assert.equal(stillMenu.label, "Still Image actions");
+    // The trigger names exactly the items in the mounted menu, which has no Trim (#1591).
+    assert.equal(await stillTrigger.getAttribute("aria-label"),
+      "Visual actions: " + stillMenu.items.map(([label]) => label.replace("…", "")).join(", "));
     await next.locator(menu + ' [data-z51-action="type"]').click();
     assert.deepEqual(await shown(next), { label: "Change type", role: "menu", template: "z51-menu", heading: "Change type",
       items: [["Footage", "unwired"], ["On Camera", "unwired"], ["Web Capture", "unwired"], ["Graphic", "unwired"],
