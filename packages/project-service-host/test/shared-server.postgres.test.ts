@@ -488,6 +488,49 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       documentDigest: checkpoint.sourceDigest, source: { kind: "approved_checkpoint", checkpointId: checkpoint.checkpointId } });
   });
 
+  it("starts builds through the front door only for the roles that may, and stores nothing for anyone else", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, shared);
+    const owner = { principalKind: "user" as const, principalId: ids.owner };
+    const { settingsRevision } = await documents.getSettings(rolesId, owner);
+    if (settingsRevision === 0) await documents.putSettings(rolesId, owner, { expectedSettingsRevision: 0,
+      clientMutationId: randomUUID(), settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(),
+        projectId: rolesId, version: 1, settingsHash: "sha256:" + "c".repeat(64) } });
+    // Every person's first request records their catalog actor.
+    for (const who of people) await call(who, `/projects/${rolesId}/access`);
+    const head = await documents.getDocument(rolesId, owner);
+    const checkpoint = await documents.createCheckpoint(rolesId, owner, { checkpointId: randomUUID(),
+      clientMutationId: randomUUID(), sourceRevision: head.revision, name: "Front door" });
+    await documents.approveCheckpoint(rolesId, owner, checkpoint.checkpointId, { clientMutationId: randomUUID() });
+    const preview = () => ({ buildClass: "preview", mode: "free", expectedRevision: head.revision, expectedDigest: head.digest,
+      idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false });
+    const release = () => ({ ...preview(), buildClass: "release", checkpointId: checkpoint.checkpointId });
+    const send = async (who: Person, body: unknown) => {
+      const response = await call(who, `/projects/${rolesId}/builds`, "POST", body);
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    };
+    const stored = async () => JSON.stringify((await admin.query(
+      "SELECT (SELECT count(*) FROM stt_authoring.stt_build_submissions),(SELECT count(*) FROM stt_authoring.stt_build_dispatches)," +
+        "(SELECT count(*) FROM stt_authoring.stt_build_events),(SELECT count(*) FROM stt_authoring.stt_build_preflight_refusals)")).rows);
+    const before = await stored();
+    const forbidden = { status: 403, body: { error: "action_not_allowed" } };
+    for (const who of ["researcher", "viewer", "outsider"] as const) {
+      expect(await send(who, preview()), who + " Preview").toEqual(forbidden);
+      expect(await send(who, release()), who + " Release").toEqual(forbidden);
+    }
+    expect(await send("editor", release()), "editor Release").toEqual(forbidden);
+    // The raw route is not part of the shared server, whoever asks.
+    expect((await fetch(`${origin}/v1/projects/${rolesId}/builds`, { method: "POST", body: JSON.stringify(preview()),
+      headers: { "content-type": "application/json", authorization: sessions.get("s=owner")!.authorization } })).status).toBe(404);
+    expect(await stored()).toBe(before);
+    expect(await send("editor", preview())).toMatchObject({ status: 202, body: { status: "queued" } });
+    const built = await send("owner", release());
+    expect(built).toMatchObject({ status: 202, body: { status: "queued" } });
+    const read = await call("viewer", `/projects/${rolesId}/builds/${built.body.jobId as string}`);
+    expect(await read.json()).toMatchObject({ buildClass: "release",
+      source: { kind: "approved_checkpoint", checkpointId: checkpoint.checkpointId, digest: head.digest } });
+  });
+
   it("offers only current, enabled members as mentions", async () => {
     const targets = async () => (await (await call("researcher", `/projects/${projectId}/comments/mention-targets`)).json() as
       { targets: { actorId: string }[] }).targets.map(t => t.actorId);
