@@ -406,6 +406,8 @@ export async function preparePublicWebpageVisuals(
     }
   };
   for (const block of document.activeDraft.blocks) {
+    // The compiler uses the accepted Resolve cut, not this row's visuals.
+    if (block.resolveCut) continue;
     if (block.type === "visual_only") {
       const owner = { kind: "visual_only_block", blockId: block.id } as const;
       await preparePayload(block.payload, owner);

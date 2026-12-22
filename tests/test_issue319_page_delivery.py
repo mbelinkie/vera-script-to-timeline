@@ -448,6 +448,15 @@ def test_narrated_and_overlay_pages_use_the_compiler_owners() -> None:
         "primary_slot",
         "overlay_event",
     }
+    # A row recut in Resolve no longer compiles its own visuals.
+    row["resolveCut"] = {"accepted": True}
+    assert page_occurrences(fixture["document"]) == []
+
+
+def test_a_project_none_never_uncrops_a_filled_tall_page() -> None:
+    payload = {"payloadId": _id(1), "framingPolicy": "cover", "pageFraming": _AUTO}
+    with pytest.raises(NeedsAction, match="cropped"):
+        resolve_page_motion(payload, TALL, HD, _NONE)
 
 
 HD = (1920, 1080)
@@ -498,6 +507,22 @@ def test_saved_framing_resolves_to_measured_motion(
         ({"pageFraming": {**_AUTO, "endPercent": 0}}, TALL, "cropped"),
         ({"imageMotion": _NONE, "framingPolicy": "cover"}, TALL, "cropped"),
         ({"imageMotion": {**DEFAULT_IMAGE_MOTION, "easing": "ease_in"}}, PAGE, "zoom"),
+        (
+            {
+                "pageFraming": {**_AUTO, "startPercent": 20},
+                "imageMotion": DEFAULT_IMAGE_MOTION,
+            },
+            PAGE,
+            "framing",
+        ),
+        (
+            {
+                "pageFraming": {**_AUTO, "endPercent": 0},
+                "imageMotion": DEFAULT_IMAGE_MOTION,
+            },
+            PAGE,
+            "disagree",
+        ),
         ({}, (4000, 1000), "wider than the video"),
         ({"pageCues": [{"id": _id(3)}], "imageMotion": _NONE}, PAGE, "#169"),
     ],

@@ -59,6 +59,8 @@ def page_occurrences(document: Json) -> list[tuple[Json, Json]]:
 
     def visuals() -> Iterator[tuple[Json, Json]]:
         for block in document["activeDraft"]["blocks"]:
+            if block.get("resolveCut"):
+                continue  # The compiler uses the accepted cut, not these visuals.
             if block["type"] == "visual_only":
                 owner = {"kind": "visual_only_block", "blockId": block["id"]}
                 yield block["payload"], owner
@@ -117,10 +119,8 @@ def resolve_page_motion(
     override = payload.get("imageMotion")
     saved = payload.get("pageFraming")
     standard = project_default or DEFAULT_IMAGE_MOTION
-    if override is not None:
-        motion = override
-    elif saved is None:
-        motion = standard
+    if override == _NONE or saved is None:
+        motion = override or standard
     else:
         start, end = saved["startPercent"], saved["endPercent"]
         if saved["target"] != {"kind": "auto"} or (start, end) not in {
@@ -131,15 +131,17 @@ def resolve_page_motion(
                 f"{where}: this framing isn't measured in Resolve yet. Use Auto "
                 "from 0% to 100% for the standard zoom, or turn its motion off"
             )
-        motion = standard if end else _NONE
+        motion = (override or standard) if end else _NONE
+        if override is not None and motion != override:
+            raise NeedsAction(
+                f"{where}: its zoom and its held framing disagree. Keep one"
+            )
     source_aspect, frame_aspect = raster[0] * timeline[1], raster[1] * timeline[0]
     if motion == _NONE:
         # Whole-picture framing holds the same image as a full-width crop only
         # when the page has the frame's shape.
-        cropped = (
-            payload.get("framingPolicy") == "cover"
-            if override is not None
-            else saved is not None and saved["endPercent"] == 0
+        cropped = payload.get("framingPolicy") == "cover" or (
+            override is None and saved is not None and saved["endPercent"] == 0
         )
         if cropped and source_aspect != frame_aspect:
             raise NeedsAction(

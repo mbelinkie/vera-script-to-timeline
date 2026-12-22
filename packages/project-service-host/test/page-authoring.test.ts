@@ -106,11 +106,16 @@ it("routes strict Page commands through authenticated account host and verifies 
       await prepare(head, h.actors.editor!);
       expect(readHandoff().captures).toMatchObject([{ payloadId: occurrenceId, status: "ready",
         rasterDigest: revision.capture.rasterDigest }]);
-      await expect(prepare(before, h.actors.editor!)).rejects.toMatchObject({ status: 409 });
-      await expect(prepare(head, h.actors.outsider!)).rejects.toMatchObject({ status: 403 });
-      read.mockResolvedValueOnce({ revision, bytes: Buffer.from("forged") });
-      await expect(prepare(head, h.actors.editor!)).rejects.toMatchObject({ status: 503 });
-      expect(readHandoff).toThrow("ENOENT");
+      const forged = () => {
+        read.mockResolvedValueOnce({ revision, bytes: Buffer.from("forged") });
+        return prepare(head, h.actors.editor!);
+      };
+      for (const [refuse, status] of [[() => prepare(before, h.actors.editor!), 409],
+        [() => prepare(head, h.actors.outsider!), 403], [forged, 503]] as const) {
+        await prepare(head, h.actors.editor!);
+        await expect(refuse()).rejects.toMatchObject({ status });
+        expect(readHandoff).toThrow("ENOENT");
+      }
     } finally { rmSync(root, { recursive: true, force: true }); }
     await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
     expect((await post("editor", input)).status).toBe(403);

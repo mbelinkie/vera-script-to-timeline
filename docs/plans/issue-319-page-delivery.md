@@ -18,7 +18,8 @@ compiler, package, native OTIO import. It adds no capture engine and no Resolve 
 ## Supported motion
 
 The compiler doesn't read `pageFraming`, so Prep Media resolves it in the build-only
-script. The order is: the visual's own `imageMotion`, then its saved framing, then the
+script. A None on the visual wins. Otherwise its saved framing must be supported, and the
+zoom comes from the visual's own `imageMotion`, then the
 project's `imageMotionDefault`, then the standard zoom.
 
 | Saved choice | Build |
@@ -26,7 +27,8 @@ project's `imageMotionDefault`, then the standard zoom.
 | Auto, 0% to 100% | Project default. Without one, the standard centered zoom (1.05 to 1.2) |
 | None, on the visual or as the project default | Whole page, still |
 | Auto, 0% to 0%, on a page with the video's shape | Whole page, still |
-| Other percentages, a group or a drawn box | Refused: not measured in Resolve |
+| Other percentages, a group or a drawn box, unless motion is None | Refused: not measured in Resolve |
+| A still, cropped (Fill) page taller than the video | Refused: not measured in Resolve |
 | Spotlight cues | Refused: #169 |
 | A picture wider than the video, with zoom | Refused: zooming would cut off its sides |
 

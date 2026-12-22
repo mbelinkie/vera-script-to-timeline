@@ -3,7 +3,7 @@ import { pageSource, ResearchReadError, type createResearchClient } from "@vera/
 import { ProjectDocumentError, type PageAuthoringPort, type ProjectDocumentService } from "@vera/project-documents";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { readPinnedResearchPage, readPinnedLocalCapture, stageAuthoringCapture, CaptureServiceError,
-  acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture, writePageCaptureHandoff,
+  acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture, withdrawPageCaptureHandoff, writePageCaptureHandoff,
   type AuthoringReferencePort, type CaptureService } from "@vera/public-page-capture";
 
 type ResearchClient = Pick<ReturnType<typeof createResearchClient>, "latestPage" | "exactPageRaster">;
@@ -122,6 +122,8 @@ export async function preparePageBuildInputs(
 ) {
   return await checked(async () => {
     const { projectId, principal } = input;
+    // Before any check, so a refusal can't leave an earlier authorization usable.
+    await withdrawPageCaptureHandoff(input.inputDirectory);
     const head = await documents.getDocument(projectId, principal);
     if (head.revision !== input.expectedRevision || head.digest !== input.expectedDigest)
       throw new ProjectDocumentError("version_conflict", 409);

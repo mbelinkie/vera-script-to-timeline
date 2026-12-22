@@ -9,6 +9,11 @@ import { preparePublicWebpageVisuals, type WebpageCaptureResult, type WebpagePre
 
 export const PAGE_CAPTURE_HANDOFF_FILE = "page-captures.json";
 
+/** Remove an earlier handoff, so a refused read can't leave its authorization usable. */
+export async function withdrawPageCaptureHandoff(inputDirectory: string): Promise<void> {
+  await rm(join(inputDirectory, PAGE_CAPTURE_HANDOFF_FILE), { force: true });
+}
+
 /**
  * Every pinned Page is reauthorized and reread at its exact saved revision; there
  * is no latest-revision fallback. Each entry pins the visual's saved source, so
@@ -24,8 +29,7 @@ export async function writePageCaptureHandoff(
     throw new Error("The build input folder must be an existing local directory.");
   }
   const target = join(inputDirectory, PAGE_CAPTURE_HANDOFF_FILE);
-  // A refused read must not leave an earlier authorization usable.
-  await rm(target, { force: true });
+  await withdrawPageCaptureHandoff(inputDirectory);
   const { captures } = await preparePublicWebpageVisuals(document, options);
   const handoff = {
     schemaVersion: "page-capture-handoff/v1",
