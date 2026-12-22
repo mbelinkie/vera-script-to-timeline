@@ -1,5 +1,5 @@
 import { mkdir } from "node:fs/promises";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Locator, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { approvedDesign, commentDesignFixture, differences, look, MARK_PROPERTIES, openGroups, openThread, ready, selectWords, SIZES,
   type DesignFixture, type Size } from "./comment-design.js";
@@ -164,4 +164,24 @@ it("keeps Reattach on stale citations and notes for an Editor, and hides it and 
       }
     } finally { await page.context().close(); }
   }
+}, 60_000);
+
+it("selects marked words with a real mouse drag, and still opens them with a click", async () => {
+  const { selectText } = await import(new URL("../../../scripts/df-lift/select-text.mjs", import.meta.url).href) as {
+    selectText: (page: Page, locator: Locator, start: number, end: number) => Promise<void>;
+  };
+  const page = await f.open(browser, "owner");
+  try {
+    const row = f.rows.s01!, quote = "Its painted doors", start = row.text.indexOf(quote);
+    const mark = page.locator(`[data-cmt-hl="${f.threads.t1!}"][role="button"]`);
+    await selectText(page, page.locator(`[data-prose="${row.id}"]`), start, start + quote.length);
+    expect(await page.evaluate(() => getSelection()!.toString())).toBe(quote);
+    await page.locator('[data-cmt-selbtn="comment"]').waitFor();
+    // Dragging selects; it does not open the thread.
+    expect(await page.locator("[data-cmt-panel]").count()).toBe(0);
+    expect(await mark.getAttribute("tabindex")).toBe("0");
+    await page.keyboard.press("Escape");
+    await mark.click();
+    await page.locator(`[data-cmt-panel="${f.threads.t1!}"]`).waitFor();
+  } finally { await page.context().close(); }
 }, 60_000);
