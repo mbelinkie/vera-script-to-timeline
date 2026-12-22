@@ -732,8 +732,17 @@ export default {
       // The canonical seed can require five sequential revision reads before checkpoints.
       await ready(next, frame, saved, 90_000);
       const actualResponses = responses.slice(responseStart).filter(res => historyPath(res.url));
-      assert.deepEqual(requests.slice(start).filter(req => historyPath(req.url)),
-        actualResponses.map(res => ({ method: "GET", url: res.url })), "only the real ordered History reads");
+      // Independent revision and checkpoint GETs may finish in either order.
+      // Keep exact ordered request/response checks within each cursor chain.
+      for (const endpoint of ["/history", "/checkpoints"]) {
+        const matches = entry => historyPath(entry.url) && new URL(entry.url).pathname.endsWith(endpoint);
+        assert.deepEqual(requests.slice(start).filter(matches),
+          actualResponses.filter(matches).map(res => ({ method: "GET", url: res.url })),
+          "only the real ordered " + endpoint + " reads");
+      }
+      assert.equal(requests.slice(start).filter(req => historyPath(req.url)).length, actualResponses.length);
+      assert.ok(actualResponses.every(res => ["/history", "/checkpoints"].some(endpoint =>
+        new URL(res.url).pathname.endsWith(endpoint))), "no other History operations on open");
       const expected = await historyOracle(actualResponses, historyURL, saved);
       const checkpoints = expected.status === "available" ? await checkpointOracle(actualResponses, checkpointURL, saved, ctx.report.historyCheckpoints) : { rows: [] };
       expected.checkpoints = checkpoints.rows;
