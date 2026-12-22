@@ -42,7 +42,7 @@ class AuthorizationDecisionRef(TypedDict):
     action: SafeCode
     principal: PrincipalRef
     projectId: EntityId
-    role: Literal["producer", "editor", "viewer", "service"]
+    role: Literal["producer", "editor", "researcher", "viewer", "service"]
     membershipVersion: NotRequired[int]
     decidedAt: UtcTimestamp
     recheckMode: Literal["every_request", "commit_time", "immutable_reference"]

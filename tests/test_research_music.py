@@ -23,9 +23,10 @@ from vera_timeline_agent.build_timeline_once import (
     package_compiled,
 )
 from vera_timeline_agent.local_media_import import FFmpegDecoder
-from vera_timeline_agent.music_input import music_event_id
+from vera_timeline_agent.music_input import DEFAULT_ROW_AUDIO_TREATMENT, music_event_id
 from vera_timeline_agent.prep_media import prepare_project
 from vera_timeline_agent.research_music import prepare_selection
+from vera_timeline_agent.timeline_baseline import finished_row_audio_treatment
 from vera_timeline_agent.update_timeline_cli import UpdateOptions, prepare_current
 from vera_timeline_agent.v2_package import _compiler_hash
 
@@ -382,3 +383,13 @@ def test_update_of_an_earlier_build_keeps_its_unedited_music(
     )
     (event,) = [e for e in current.manifest["events"] if e["kind"] == "music"]
     assert (event["music"]["fadeInFrames"], event["music"]["fadeOutFrames"]) == (6, 6)
+
+    # The finished build's rules stay readable after its media has moved away.
+    _music_fades(handoff, tmp_path / "newer")
+    media = list((tmp_path / "newer/package/Media").rglob("*.wav"))
+    assert media
+    for path in media:
+        path.unlink()
+    assert (
+        finished_row_audio_treatment(tmp_path / "newer") == DEFAULT_ROW_AUDIO_TREATMENT
+    )

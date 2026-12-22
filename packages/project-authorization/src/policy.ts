@@ -1,4 +1,4 @@
-export type ProjectRole = "producer" | "editor" | "viewer";
+export type ProjectRole = "producer" | "editor" | "researcher" | "viewer";
 export type ProjectAction =
   | "view_document" | "view_history" | "view_comments" | "view_build_results"
   | "edit_document" | "comment" | "create_checkpoint" | "preview_build"
@@ -34,6 +34,7 @@ export function canPerformProjectAction(
 ): boolean {
   if (typeof action !== "string") return false;
   switch (role) {
+    case "researcher":
     case "viewer": return VIEWER.includes(action);
     case "editor": return EDITOR.includes(action);
     case "producer": return PRODUCER.includes(action);

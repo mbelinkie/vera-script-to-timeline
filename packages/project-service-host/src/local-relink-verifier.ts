@@ -27,7 +27,7 @@ export function createLocalRelinkVerifier(roots: LocalRelinkRoots): LocalFileRel
   return {
     async confirm(projectId, mediaReferenceId, relinkId) {
       try {
-        const receipt = await findReceipt(roots.stateRoot, projectId, mediaReferenceId);
+        const receipt = await findReceipt(roots.stateRoot, projectId, mediaReferenceId, relinkId);
         if (!receipt) return null;
         const { expected, locator, importId, fingerprint } = receipt;
         const copy = await measure(roots.projectRoot, locator);
@@ -60,18 +60,29 @@ async function readRecord(path: string): Promise<Record<string, unknown> | null>
   }
 }
 
-async function findReceipt(stateRoot: string, projectId: string, mediaReferenceId: string) {
+/**
+ * The import this pick restored. Several imports may share a media reference
+ * (#1016): the relink record's name says which one. If they hold different
+ * content, the clip's reference cannot say which it used, so none is trusted.
+ */
+async function findReceipt(stateRoot: string, projectId: string, mediaReferenceId: string, relinkId: string) {
   const folder = join(stateRoot, "receipts");
-  for (const name of (await readdir(folder)).filter((item) => /^[0-9a-f-]{36}\.json$/u.test(item)).sort()) {
+  const matches = [];
+  for (const name of (await readdir(folder)).filter((item) => /^[0-9a-f-]{36}\.json$/u.test(item))) {
     const record = await readRecord(join(folder, name));
     const result = record?.result as Record<string, unknown> | undefined;
     if (result?.projectId !== projectId || result.mediaReferenceId !== mediaReferenceId.toLowerCase()) continue;
     const { projectRelativeLocator: locator, importId, contentHash, sizeBytes } = result;
     if (typeof locator !== "string" || !LOCATOR.test(locator) || `${String(importId)}.json` !== name ||
         typeof contentHash !== "string" || !HASH.test(contentHash) || typeof sizeBytes !== "number") return null;
-    return { locator, importId: String(importId), fingerprint: record?.fingerprint, expected: { contentHash, sizeBytes } };
+    matches.push({ locator, importId: String(importId), fingerprint: record?.fingerprint, expected: { contentHash, sizeBytes } });
   }
-  return null;
+  const [any] = matches;
+  if (!any || matches.some(({ expected }) => expected.contentHash !== any.expected.contentHash ||
+      expected.sizeBytes !== any.expected.sizeBytes)) return null;
+  const relinks = await readdir(join(stateRoot, "relinks"));
+  const restored = matches.filter(({ importId }) => relinks.some((name) => name.startsWith(`${importId}.${relinkId}.`)));
+  return restored.length === 1 ? restored[0]! : null; // each pick has its own ID and restores one import
 }
 
 /** The worker's `ino,size,mtime_ns` as exact decimal text; BigInt, never a lossy number. */

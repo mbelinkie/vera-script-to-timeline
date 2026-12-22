@@ -823,6 +823,8 @@ export async function startHost(env = {}) {
   if (secrets) env = { ...env, VERA_FIDELITY_PEOPLE_FILE: path.join(secrets, "people.json") };
   if (secrets) env.VERA_FIDELITY_ACCOUNT_FILE = path.join(secrets, "account.json");
   if (secrets && env.VERA_FIDELITY_VIEWER === "1") env.VERA_FIDELITY_VIEWER_FILE = path.join(secrets, "viewer.json");
+  if (secrets && env.VERA_FIDELITY_EDITOR === "1") env.VERA_FIDELITY_EDITOR_FILE = path.join(secrets, "editor.json");
+  if (secrets && env.VERA_FIDELITY_RESEARCHER === "1") env.VERA_FIDELITY_RESEARCHER_FILE = path.join(secrets, "researcher.json");
   const child = spawn(process.execPath, ["--import", "tsx", "packages/project-service-host/test/fidelity-app-host.ts"], {
     cwd: ROOT, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env },
   });
@@ -847,6 +849,8 @@ export async function startHost(env = {}) {
       ready.account = JSON.parse(await readFile(env.VERA_FIDELITY_ACCOUNT_FILE, "utf8"));
       people = JSON.parse(await readFile(env.VERA_FIDELITY_PEOPLE_FILE, "utf8"));
       if (env.VERA_FIDELITY_VIEWER_FILE) ready.viewer = JSON.parse(await readFile(env.VERA_FIDELITY_VIEWER_FILE, "utf8"));
+      if (env.VERA_FIDELITY_EDITOR_FILE) ready.editor = JSON.parse(await readFile(env.VERA_FIDELITY_EDITOR_FILE, "utf8"));
+      if (env.VERA_FIDELITY_RESEARCHER_FILE) ready.researcher = JSON.parse(await readFile(env.VERA_FIDELITY_RESEARCHER_FILE, "utf8"));
     }
   } catch (error) {
     await stop();
@@ -907,7 +911,7 @@ export async function accountStorage(browser, account) {
   } finally { await context.close(); }
 }
 
-export async function main(argv, { afterSeed, viewer: wantViewer = false } = {}) {
+export async function main(argv, { afterSeed, viewer: wantViewer = false, editor: wantEditor = false, researcher: wantResearcher = false } = {}) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
   const useStandin = argv.includes("--research-standin");
   const variant = option(argv, "--quote-variant") ?? "default";
@@ -965,7 +969,8 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
     host = argv.includes("--start-host")
       ? await startHost({ VERA_FIDELITY_PEOPLE: Object.keys(seed.people.members).join(","),
         ...(timedRun ? { VERA_FIDELITY_CLOCK: "1", VERA_FIDELITY_HISTORY_PROJECT: projectId,
-          VERA_FIDELITY_HISTORY_NAMES: JSON.stringify({ ...seed.people.members, owner: seed.people.signedIn.name }) } : {}), ...(wantViewer ? { VERA_FIDELITY_VIEWER: "1" } : {}), ...mediaEnv,
+          VERA_FIDELITY_HISTORY_NAMES: JSON.stringify({ ...seed.people.members, owner: seed.people.signedIn.name }) } : {}), ...(wantViewer ? { VERA_FIDELITY_VIEWER: "1" } : {}),
+        ...(wantEditor ? { VERA_FIDELITY_EDITOR: "1" } : {}), ...(wantResearcher ? { VERA_FIDELITY_RESEARCHER: "1" } : {}), ...mediaEnv,
         ...(researchUrl ? { VERA_RESEARCH_URL: researchUrl, VERA_RESEARCH_BEARER: researchBearer("alex") } : {}) })
       : null;
     const origin = host?.origin ?? option(argv, "--origin");
@@ -1086,14 +1091,25 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
     if (inventoryOut) await writeFile(inventoryOut, `${inventoryMarkdown(lines)}\n`);
     report.inventory = lines;
     // Grant the opt-in Viewer through the enrolled producer, after the unchanged seed inventory.
-    let account, viewer;
+    let account, viewer, editor;
     if (afterSeed && host?.account) account = await accountStorage(browser, host.account);
     if (afterSeed && wantViewer) {
       invariant(host?.viewer, "the seed needs a separate Viewer account");
       await session.request(`/authoring/projects/${projectId}/members/${host.viewer.actorId}`, "PATCH", { role: "viewer" });
       viewer = await accountStorage(browser, host.viewer);
     }
-    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report, account, viewer,
+    // The Editor is one of the seed's own members, so opting in changes no membership.
+    if (afterSeed && wantEditor) {
+      invariant(host?.editor, "the seed needs a separate Editor account");
+      editor = await accountStorage(browser, host.editor);
+    }
+    let researcher;
+    if (afterSeed && wantResearcher) {
+      invariant(host?.researcher, "the seed needs a separate Researcher account");
+      await session.request(`/authoring/projects/${projectId}/members/${host.researcher.actorId}`, "PATCH", { role: "researcher" });
+      researcher = await accountStorage(browser, host.researcher);
+    }
+    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report, account, viewer, editor, researcher,
       readSaved: () => session.request(`/authoring/projects/${projectId}/document`) });
     const documentOut = option(argv, "--document");
     if (documentOut) await writeFile(documentOut, `${JSON.stringify(savedBack.document, null, 2)}\n`);

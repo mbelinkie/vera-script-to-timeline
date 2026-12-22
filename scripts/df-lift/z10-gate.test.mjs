@@ -8,10 +8,9 @@ import { headerFixtureKeys, headerFixtureFor, syncFixtureIds, syncFixtureFor, st
 import { REPOSITORY_ROOT, loadFidelityInputs } from "../visual-fidelity.mjs";
 
 function assertGateAppDiagnostic(region, app) {
-  // The generic gate uses the producer seed, not a real viewer session.
-  // Require the exact refusal for these two states and actual captures for
-  // all reachable states. A capture error is not a viewer refusal.
-  if (region.id.endsWith(".role-viewer") || region.id.endsWith(".made-viewer")) {
+  // Basic role states use actual seeded membership. A static Viewer cannot
+  // prove the distinct live demotion presentation. Capture errors are not refusal.
+  if (region.id.endsWith(".made-viewer")) {
     assert.deepEqual(app, { measured: false,
       reason: `the seeded /next/ cannot reach state ${region.state} yet (no df-lift state hook)` });
   } else {
@@ -20,10 +19,10 @@ function assertGateAppDiagnostic(region, app) {
   }
 }
 
-test("Z10 gate diagnostic distinguishes viewer refusal from capture failures", async () => {
+test("Z10 gate diagnostic distinguishes demotion refusal from capture failures", async () => {
   const inputs = await loadFidelityInputs();
   for (const id of [...headerFixtureKeys.map(key => "s03.dfz-z10.header-row1." + key), ...syncFixtureIds]) {
-    const viewer = id.endsWith(".role-viewer") || id.endsWith(".made-viewer");
+    const viewer = id.endsWith(".made-viewer");
     const region = inputs.regions.regions.find(item => item.id === id);
     assert.ok(headerFixtureFor(region) || syncFixtureFor(region));
     const refusal = { measured: false, reason: `the seeded /next/ cannot reach state ${region.state} yet (no df-lift state hook)` };
@@ -87,7 +86,7 @@ test("Z10 gate covers all registered header regions at both sizes", { timeout: 9
   const report = JSON.parse(await readFile(path.join(evidence, "report.json"), "utf8"));
   assert.equal(report.results.length, ids.length * viewports.length);
   const markdown = ["## Z10 regional fidelity evidence", "",
-    "Gate diagnostics from the seeded /next/ project. Role-producer and scoped saved status are live; held, failed and inert retry status comparisons are synthetic (real PUT recovery is independently checked by Z50); the presence-jonah fixture shares its r3 reference but has explicit synthetic presence. Other reachable states are synthetic presentations; the two viewer states are refused by the producer seed.", ""];
+    "Gate diagnostics from the seeded /next/ project. Role-producer and scoped saved status are live; held, failed and inert retry status comparisons are synthetic (real PUT recovery is independently checked by Z50); the presence-jonah fixture shares its r3 reference but has explicit synthetic presence. Basic Editor, Researcher and Viewer states use verified separate accounts; other reachable states are synthetic presentations. Live demotion remains unmeasured.", ""];
   for (const id of ids) {
     for (const viewport of viewports) {
       const matches = report.results.filter((item) => item.region === id && item.viewport === viewport);

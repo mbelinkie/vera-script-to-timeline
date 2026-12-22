@@ -137,7 +137,7 @@ def compare_offline(
     root = _regular_absolute(baseline_output, "verified build output", directory=True)
     if read_record(root) is not None:
         # An in-place update folder (#104) composes its baseline.
-        baseline = load_baseline(root)
+        baseline = load_baseline(root, allow_missing_media=True)
         saved = baseline.saved
         baseline_manifest: dict[str, Any] = baseline.manifest
         baseline_document = baseline.document
@@ -150,11 +150,10 @@ def compare_offline(
         ):
             raise ValueError("a verified v2 row-timeline-map.json baseline is required")
         saved = loaded
-        package = _load_readback_package(root)
+        package = _load_readback_package(root, allow_missing_media=True)
         validate_saved_row_map(package.manifest, package.view, saved)
-        if saved.get("timelineName") != package.attestation.get(
-            "timelineName"
-        ) or saved.get("projectName") != package.attestation.get("projectName"):
+        # --existing-project saves the user's project name, not the attested one.
+        if saved.get("timelineName") != package.attestation.get("timelineName"):
             raise ValueError("baseline target differs from attested delivery")
         baseline_manifest = package.manifest
         baseline_document = _json_file(
@@ -250,7 +249,12 @@ def compare_offline(
             with reconciled_script.open("xb") as target:
                 target.write(replacement)
             remember_review(memory, inbound_result)
-    if outbound:
+    if inbound and outbound and comparison["inboundReview"]["cannotTell"]:
+        # Keep the inbound cards, but never offer an update over an unplaced clip.
+        comparison["outboundReviewBlocked"] = (
+            "Resolve could not read the timing of an added clip"
+        )
+    elif outbound:
         comparison["outboundReviewInput"] = outbound_review_input(
             review, offline_sources
         )
