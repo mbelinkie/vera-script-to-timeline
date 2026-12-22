@@ -701,7 +701,7 @@ test("interview attribution uses a comma and retains the complete stored citatio
 });
 
 test("only the authorized writable placement affordance is bound, including used cards", async () => {
-  for (const [writable, role, expected] of [[true, "owner", true], [true, "viewer", false], [false, "owner", false]]) {
+  for (const [writable, role, expected] of [[true, "producer", true], [true, "editor", true], [true, "viewer", false], [true, "researcher", false], [true, "owner", false], [false, "producer", false], [false, "editor", false]]) {
     const f = fixture(), bound = [];
     f.ctx.savedProject = { ...saved, headerContext: { role } };
     f.ctx.edits = { writable };

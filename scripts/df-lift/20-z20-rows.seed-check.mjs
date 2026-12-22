@@ -4,6 +4,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { isViewerState } from "./measure-region.mjs";
+import { assertFocusRoute, assertNamedFocus } from "./z81-focus-order.mjs";
 
 const note = (element) => element.evaluate((button) => {
   const after = getComputedStyle(button, "::after");
@@ -14,7 +15,7 @@ const opacity = (element) => element.evaluate((button) => getComputedStyle(butto
 // r36's labels, named from the saved words (never a row number), and the
 // unwired controls: hidden at rest, shown on hover or focus with "Not available
 // yet", and doing nothing when used.
-async function assertFrameControls(page, saved) {
+async function assertFrameControls(page, saved, context) {
   const script = page.locator("#z20-script");
   const blocks = saved.document.activeDraft.blocks;
   const section = blocks.find((block) => block.type === "section");
@@ -54,9 +55,14 @@ async function assertFrameControls(page, saved) {
   }
   await page.mouse.move(1, 1);
   // Keyboard focus shows the control and its note too (focus-visible needs a real Tab press).
-  await comment.focus();
-  await page.keyboard.press("Shift+Tab");
+  const commentStop = { locator: comment, role: "button",
+    name: "Start a discussion on the whole row " + name, outline: true };
+  await assertFocusRoute(page, [
+    { locator: more, role: "button", name: "Section actions for " + section.title + ": Rename, Delete break", outline: true },
+    commentStop,
+  ], "Z20 first section and row " + context);
   await page.keyboard.press("Tab");
+  await assertNamedFocus(page, commentStop, "Z20 comment focus");
   assert.equal(await opacity(comment), "1");
   assert.deepEqual(await note(comment), { display: "block", content: '"Not available yet"' });
   await comment.evaluate((element) => element.blur());
@@ -71,6 +77,15 @@ async function assertFrameControls(page, saved) {
   assert.equal(await page.locator("#next-page-scroller [data-cmt-rm]").count(), 1);
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("[data-cmt-rm]").count(), 0);
+  // Independent native activation, with cancellation returning to this row's
+  // own trigger. The full menu traversal belongs to Z57 in phase 3.
+  await menu.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await page.getByRole("menu", { name: "Row actions for " + name, exact: true }).count(), 1);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("[data-cmt-rm]").count(), 0);
+  await assertNamedFocus(page, { locator: menu, role: "button",
+    name: "Row actions for " + name + ": Stash, Delete row", outline: true }, "Z20 row menu return");
   await menu.evaluate((element) => element.blur());
   // The section ⋯ is wired too (#1854). This opening heading is not a break, so it offers only Rename.
   await page.mouse.move(1, 1);
@@ -133,7 +148,7 @@ export default {
     }
     return { z20Regions };
   },
-  async afterLoad({ next, saved, viewport, report }) {
+  async afterLoad({ next, saved, viewport, report, reload }) {
     await assertSavedBlocks(next, saved, viewport);
     assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type').count(), 1);
     assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type + [data-z20-kind="row"]').getAttribute("data-z20-block"), report.allRows.nrq30);
@@ -147,7 +162,7 @@ export default {
     assert.equal(await next.locator("#z20-script [data-secmenu]").count(), 1);
     await next.keyboard.press("Escape");
     assert.equal(await next.locator('#z20-script [aria-expanded="true"]').count(), 0);
-    await assertFrameControls(next, saved);
+    await assertFrameControls(next, saved, viewport + (reload ? " reload" : " initial"));
   },
 
   async beforeResize({ next }) {

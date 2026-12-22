@@ -1,3 +1,4 @@
+import { isAuthoringReadOnly } from "./authoring-role.js";
 import { mountSelectionToolbar, selectionStyles } from "./z51-selection-toolbar.js";
 import { mountVisualMenus } from "./z51-visual-menus.js";
 
@@ -9,8 +10,8 @@ export default {
   styles: ["z51-menu.generated.css", "z51-menu-heading.generated.css", "z51-menu-item-meta.generated.css",
     "z51-menu-item.generated.css", "z51-visual-menus.css", ...selectionStyles, "z51-selection-toolbar.css"],
   mount(ctx) {
-    const viewer = ctx.savedProject.headerContext?.role === "viewer";
-    const writable = !!ctx.edits?.writable;
+    const viewer = isAuthoringReadOnly(ctx.savedProject.headerContext?.role);
+    const writable = !viewer && !!ctx.edits?.writable;
     let toolbar;
     const menus = writable && !viewer ? mountVisualMenus({ root: ctx.requireSlot("z20Root"),
       frame: ctx.frame, edits: ctx.edits, savedDocument: ctx.savedProject.head.document,

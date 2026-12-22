@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z60-read-only-note.role-viewer",
+      "state": "s03.role-viewer",
+      "design": {
+        "selector": "[data-cmt-sidebar] > [data-r32ro-note]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel > [data-df-lift=\"z60-read-only-note\"]"
+      },
+      "note": "DF-60: the read-only notice that opens the sidebar, from the real seeded Viewer account."
+    }
+  ]
+}
