@@ -285,6 +285,7 @@ export default {
     // Mutating acceptance is isolated from the shared fidelity seed.
     await assertRealActions({ next, page, origin, saved, frame });
     await assertViewer({ browser, viewer, origin, projectId, saved, frame });
+    await assertRowsBeforePictures({ next, origin, projectId, frame });
     await assertContentStress({ next, page, origin, projectId, saved, readSaved, evidence });
   },
   async denied({ denied }) {
@@ -633,4 +634,31 @@ async function assertViewer({ browser, viewer, origin, projectId, saved, frame }
       }
     } finally { await page.close(); }
   });
+}
+
+// #1856: slow thumbnails must not hold back the list. Rows show at once, and a late
+// picture fills its own tile without rebuilding the list under the writer.
+async function assertRowsBeforePictures({ next, origin, projectId, frame }) {
+  const late = await next.context().newPage();
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const pattern = "**/authoring/research-media";
+  const hold = async route => { await held; await route.continue(); };
+  try {
+    await late.route(pattern, hold);
+    await late.goto(origin + "/next/?project=" + projectId + "&z56-state=sorting");
+    const rows = late.locator(body + " [data-orow]");
+    await rows.first().waitFor({ timeout: 30_000 });
+    assert.notEqual(await late.locator(frame).getAttribute("data-state"), "ready", "pictures are still pending");
+    assert.equal(await late.locator(body + ' [data-otile="picture"]').count(), 0);
+    const count = await rows.count(), first = await rows.first().elementHandle();
+    release();
+    await ready(late, frame);
+    assert.ok(await late.locator(body + ' [data-otile="picture"]').count() > 0, "late pictures fill their tiles");
+    assert.equal(await rows.count(), count);
+    assert.equal(await first.evaluate(node => node.isConnected), true, "the list was not rebuilt");
+  } finally {
+    release();
+    await late.close({ runBeforeUnload: false });
+  }
 }

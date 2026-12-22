@@ -280,7 +280,7 @@ function wordElements(document, viewport, words) {
     (marker, key) => key === "data-b" ? (word.b ? "1" : "0") : key === "text" ? word.t : undefined));
 }
 
-function rowElement(document, viewport, row, excerpt, pictures, selected = false) {
+function rowElement(document, viewport, row, excerpt, pictures, selected = false, waiting = []) {
   const template = rowTemplate(row, excerpt);
   const name = rowName(row);
   const tiles = sortTiles(row.beats).map(tile => ({ ...tile, picture: tile.beat ? pictures(tile.beat) : null }));
@@ -327,6 +327,7 @@ function rowElement(document, viewport, row, excerpt, pictures, selected = false
     const holder = cell.cloneNode(false);
     holder.style.gridColumn = String(tile.column);
     holder.append(tileElement(document, viewport, tile));
+    if (tile.beat && !tile.picture) waiting.push({ holder, tile });
     vis.append(holder);
   }
   return element;
@@ -362,8 +363,11 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   change.append(panel);
   const measure = canvasMeasure(document);
   let width = null;
+  // Tiles drawn before their picture arrived, for this drawing of the list only.
+  let waiting = [];
   const render = () => {
     body.replaceChildren();
+    waiting = [];
     const canAct = interaction?.enabled();
     const selected = new Set(interaction?.selected());
     view.sections.forEach((section, index) => {
@@ -377,7 +381,7 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
       for (const row of section.rows) {
         const excerpt = width === null ? (row.words.length ? { open: [], close: [] } : { vo: true }) :
           rowExcerpt(row, { width, measure, reserve: laterReserve(row.later, measure) });
-        const element = rowElement(document, viewport, row, excerpt, pictures, selected.has(row.id));
+        const element = rowElement(document, viewport, row, excerpt, pictures, selected.has(row.id), waiting);
         element.dataset.z56RowIndex = String(section.rows.indexOf(row));
         element.dataset.z56SectionIndex = String(index);
         body.append(element);
@@ -425,7 +429,15 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   };
   body.addEventListener("click", toggle);
   const disposeActions = interaction ? bindSortList(body, view.sections, interaction) : () => {};
-  return { panel, collapsed, dispose() { disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
+  // A late picture fills its own tile, so it never rebuilds the list under a drag or a focus.
+  const fillPictures = () => {
+    waiting = waiting.filter(({ holder, tile }) => {
+      const picture = pictures(tile.beat);
+      if (picture) holder.replaceChildren(tileElement(document, viewport, { ...tile, picture }));
+      return !picture;
+    });
+  };
+  return { panel, collapsed, fillPictures, dispose() { disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
 }
 
 // A native modal keeps keyboard focus within a choice until dismissed. The

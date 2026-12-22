@@ -299,10 +299,10 @@
       "id": "sorting-late-list",
       "area": "sorting",
       "expected": "The Sorting list appears with its screen.",
-      "observed": "The header and Library panel showed for 8 to 9 s with no rows and no message, because the list waited for the Library's reads.",
+      "observed": "The header and side panel showed for 8 to 10 s with no rows and no message, because the list waited for every footage picture.",
       "status": "fixed",
       "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
-      "note": "Sorting now opens with Stash, so it no longer waits for the Library. The rest of the loading time belongs to #1982."
+      "note": "Rows now show at once and late pictures fill their own tiles; the Sorting seed check holds the pictures back to prove it. The full page load before that belongs to #1982."
     },
     {
       "id": "sorting-opens-library",
