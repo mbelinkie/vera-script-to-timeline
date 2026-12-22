@@ -59,7 +59,7 @@ test("Z10 new context guards preserve authorization and saved data; disposable m
   ];
   try {
     // Keep the reader's real, unmodified relative dependencies alongside each mutant.
-    for (const dependency of ["z22-data.js", "narration-data.js"]) {
+    for (const dependency of ["z22-data.js", "narration-data.js", "authoring-role.js"]) {
       await copyFile(new URL(dependency, reader), path.join(scratch, dependency));
     }
     for (const [index, [name, original, replacement]] of mutations.entries()) {
