@@ -1,4 +1,4 @@
-/* global URLSearchParams, AbortController, AbortSignal, performance, setTimeout */
+/* global URLSearchParams, AbortController, AbortSignal, performance */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { requestedFloat, mountZ70 } from "../../packages/project-service-host/browser/next/z70-dark-panel.js";
@@ -306,19 +306,57 @@ test("follows exclusive revision and checkpoint cursors without duplicate rows",
   assertUnavailable(await readHistory(head, wrongCheckpoint.request, headers("local"), signal()));
 });
 
-test("bounds the initial listing and keeps the exact continuation cursor", async () => {
-  const head = saved("local", 120);
-  const pages = Array.from({ length: 5 }, (_, i) => ({
-    projectId, revisions: Array.from({ length: 20 }, (_, j) => row(120 - i * 20 - j)),
-    nextBeforeRevision: 101 - i * 20,
-  }));
-  const empty = { projectId, checkpoints: [], nextBeforeCheckpointId: null };
-  const f = fake(...[...pages, empty].map(body => response(200, body)));
-  const actual = await readHistory(head, f.request, headers("local"), signal());
-  assert.equal(actual.status, "available");
-  assert.equal(actual.revisions.length, 100);
-  assert.equal(actual.nextBeforeRevision, 21);
-  assert.equal(f.calls.length, 6);
+test("bounds the initial listing, one read at a time, and keeps the exact continuation cursors", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const listed = n => ({ ...checkpoint(), checkpointId: "12345678-1234-1234-1234-" + n.toString(16).padStart(12, "0"),
+    sourceRevision: 0, sourceDigest: hash("b") });
+  const ids = n => listed(n).checkpointId;
+  // [revision, checkpoints, first page's time, revision reads, checkpoint reads] as [limit, cursor]
+  for (const [revision, count, took, history, cuts] of [
+    [120, 130, 499, [[20], [80, 101]], [[20], [80, ids(111)]]],
+    [120, 130, 500, [[20], [20, 101], [20, 81], [20, 61], [20, 41]], [[20], [20, ids(111)], [20, ids(91)], [20, ids(71)], [20, ids(51)]]],
+    [99, 0, 10, [[20], [80, 80]], [[20]]],
+    [20, 21, 10, [[20], [80, 1]], [[20], [80, ids(2)]]],
+    [19, 20, 10, [[20]], [[20]]],
+  ]) {
+    const head = saved("local", revision), calls = [];
+    let open = 0;
+    const request = async path => {
+      calls.push(path.slice(path.indexOf(projectId) + projectId.length));
+      assert.equal(++open, 1, "one read at a time");
+      await null;
+      if (calls.length === 1) now += took;
+      open--;
+      const query = new URLSearchParams(path.split("?")[1]), limit = Number(query.get("limit"));
+      if (path.includes("/history?")) {
+        const top = Number(query.get("beforeRevision") ?? revision + 1) - 1;
+        const revisions = Array.from({ length: Math.min(limit, top + 1) }, (_, i) => row(top - i));
+        return response(200, { projectId, revisions, nextBeforeRevision: revisions.at(-1).revision || null });
+      }
+      const all = Array.from({ length: count }, (_, i) => listed(count - i));
+      const start = all.findIndex(item => item.checkpointId === query.get("beforeCheckpointId")) + 1;
+      const checkpoints = all.slice(start, start + limit);
+      return response(200, { projectId, checkpoints,
+        nextBeforeCheckpointId: start + limit < count ? checkpoints.at(-1).checkpointId : null });
+    };
+    const actual = await readHistory(head, request, headers("local"), signal());
+    assert.equal(actual.status, "available");
+    const rows = Math.min(revision + 1, 100);
+    assert.deepEqual(actual.revisions.map(item => item.revision), Array.from({ length: rows }, (_, i) => revision - i));
+    assert.equal(actual.nextBeforeRevision, revision < 100 ? null : revision - 99);
+    assert.deepEqual(actual.checkpoints.map(item => item.checkpointId), Array.from({ length: Math.min(count, 100) }, (_, i) => ids(count - i)));
+    assert.equal(actual.nextBeforeCheckpointId, count > 100 ? ids(count - 99) : null);
+    const paths = (reads, name, cursor) => reads.map(([limit, before]) => name + "?limit=" + limit + (before ? "&" + cursor + "=" + before : ""));
+    assert.deepEqual(calls, [...paths(history, "/history", "beforeRevision"), ...paths(cuts, "/checkpoints", "beforeCheckpointId")]);
+  }
+});
+
+test("a longer page is held to the limit it was asked for", () => {
+  const rows = n => Array.from({ length: n }, (_, i) => row(100 - i));
+  const read = (n, next, limit) => projectHistoryPage({ projectId, revisions: rows(n), nextBeforeRevision: next }, saved("local", 120), 101, limit);
+  assert.equal(read(80, 21, 80).status, "available");
+  for (const [n, next, limit] of [[81, 20, 80], [79, 22, 80], [20, 81, 80], [21, 80, undefined]]) assertUnavailable(read(n, next, limit));
 });
 
 test("checkpoint order follows time before UUID, including a tie across a page boundary", async () => {
@@ -367,11 +405,14 @@ test("manual pages complete both capped lists independently, one request each", 
   }));
   const rp = pages(revisions, "revisions", "nextBeforeRevision", r => r.revision);
   const cp = pages(checkpoints, "checkpoints", "nextBeforeCheckpointId", r => r.checkpointId);
-  const f = fake(...[...rp.slice(0, 5), ...cp.slice(0, 5), cp[5], rp[5], cp[6], rp[6]].map(b => response(200, b)));
+  // The opening asks for its first 20, then the 80 that complete it.
+  const rest = (list, key, cursor) => ({ projectId, [key]: list.slice(1, 5).flatMap(page => page[key]), [cursor]: list[4][cursor] });
+  const f = fake(...[rp[0], rest(rp, "revisions", "nextBeforeRevision"), cp[0], rest(cp, "checkpoints", "nextBeforeCheckpointId"),
+    cp[5], rp[5], cp[6], rp[6]].map(b => response(200, b)));
   let actual = await readHistory(head, f.request, headers("local"), signal());
   assert.equal(actual.revisions.length, 100);
   assert.equal(actual.checkpoints.length, 100);
-  assert.equal(f.calls.length, 10);
+  assert.equal(f.calls.length, 4);
   for (const [kind, count, other] of [
     ["checkpoints", 120, "revisions"], ["revisions", 120, "checkpoints"],
     ["checkpoints", 125, "revisions"], ["revisions", 125, "checkpoints"],
@@ -390,7 +431,7 @@ test("manual pages complete both capped lists independently, one request each", 
   assert.equal(actual.nextBeforeRevision, null);
   assert.equal(actual.nextBeforeCheckpointId, null);
   for (const kind of ["revisions", "checkpoints"]) assertUnavailable(await readHistoryContinuation(head, actual, kind, f.request, headers("local"), signal()));
-  assert.equal(f.calls.length, 14);
+  assert.equal(f.calls.length, 8);
 });
 
 test("manual continuation fails atomically for gaps, early terminal, digest mismatch, repeated identity, denial and stale JSON", async () => {
@@ -520,112 +561,4 @@ test("disjoint refresh bridges only with validated fresh cursors and a bounded r
   const stale = fake({ ok: true, json: async () => { active = false; return pages[0]; } });
   assertUnavailable(await refreshVerifiedHistory(saved("local", 245), fresh, prior, stale.request, headers("local"), signal(), () => active));
   assert.equal(stale.calls.length, 1);
-});
-
-// A verified first page fixes the older cursors, so opening reads them together (#1821).
-const longHistory = head => ({
-  page(path) {
-    const before = Number(/beforeRevision=(\d+)$/u.exec(path)?.[1] ?? head.head.revision + 1);
-    const revisions = Array.from({ length: Math.min(20, before) }, (_, i) => row(before - 1 - i,
-      hash(before - 1 - i === 1 ? "c" : "b")));
-    const last = revisions.at(-1).revision;
-    return { projectId, revisions, nextBeforeRevision: last ? last : null };
-  },
-});
-
-test("opening starts every older revision page and the first checkpoint page together, and shows them in order", async () => {
-  for (const [revision, cursors] of [[245, [226, 206, 186, 166]], [45, [26, 6]], [40, [21, 1]], [39, [20]], [19, []]]) {
-    const head = saved("local", revision), history = longHistory(head);
-    const paths = [], waiting = [];
-    const request = path => {
-      paths.push(path.slice(path.indexOf(projectId) + projectId.length));
-      const reply = () => response(200, path.includes("/history?") ? history.page(path) : { projectId, checkpoints: [], nextBeforeCheckpointId: null });
-      return paths.length === 1 ? Promise.resolve(reply()) : new Promise(resolve => waiting.push(() => resolve(reply())));
-    };
-    const pending = readHistory(head, request, headers("local"), signal());
-    await new Promise(resolve => setTimeout(resolve));
-    assert.deepEqual(paths, ["/history?limit=20", ...cursors.map(cursor => "/history?limit=20&beforeRevision=" + cursor),
-      "/checkpoints?limit=20"], "revision " + revision);
-    // Answers arrive in the reverse order.
-    for (const reply of waiting.reverse()) { reply(); await new Promise(resolve => setTimeout(resolve)); }
-    const actual = await pending;
-    assert.equal(actual.status, "available");
-    const count = Math.min(revision + 1, 100);
-    assert.deepEqual(actual.revisions.map(item => item.revision), Array.from({ length: count }, (_, i) => revision - i));
-    assert.equal(actual.nextBeforeRevision, count > revision ? null : revision - 99);
-    assert.equal(paths.length, cursors.length + 2, "no read is repeated");
-  }
-});
-
-test("pages read together are still checked against each other, and one bad page refuses the whole opening", async () => {
-  const head = saved("local", 45), history = longHistory(head);
-  const open = async change => {
-    const signals = [];
-    const request = async (path, options) => {
-      signals.push(options.signal);
-      const body = path.includes("/history?") ? history.page(path) : checkpointPage();
-      const changed = await change(path, body, options);
-      return changed ?? response(200, body);
-    };
-    const actual = await readHistory(head, request, headers("local"), signal());
-    return { actual, signals };
-  };
-  const good = await open(() => undefined);
-  assert.equal(good.actual.status, "available");
-  assert.deepEqual(good.actual.checkpoints, [{ ...checkpoint(), projectId }]);
-  for (const [name, change] of Object.entries({
-    "a page with a missing revision": (path, body) => { if (path.endsWith("=26")) body.revisions.splice(3, 1); },
-    "a page for another project": (path, body) => { if (path.endsWith("=6")) body.projectId = "99999999-9999-4999-8999-999999999999"; },
-    "a cursor that does not continue": (path, body) => { if (path.endsWith("=26")) body.nextBeforeRevision = 7; },
-    "a checkpoint whose digest is not its revision's": (path, body) => { if (body.checkpoints) body.checkpoints[0].sourceDigest = hash("d"); },
-    "a refused older page": path => path.endsWith("=6") ? response(403, {}) : undefined,
-    "a refused checkpoint page": path => path.includes("/checkpoints?") ? response(403, {}) : undefined,
-    "a lost older page": path => { if (path.endsWith("=26")) throw Error("network"); },
-  })) assertUnavailable((await open(change)).actual, name);
-});
-
-test("a failed, closed or changed opening cancels the reads it started and shows nothing", async () => {
-  const head = saved("local", 45), history = longHistory(head);
-  for (const cause of ["refused", "closed", "changed session"]) {
-    const controller = new AbortController();
-    let active = true, held = 0;
-    const cancelled = [];
-    const request = (path, options) => {
-      if (path.endsWith("limit=20") && path.includes("/history?")) return Promise.resolve(response(200, history.page(path)));
-      if (path.endsWith("=26")) return new Promise(resolve => setTimeout(() => {
-        if (cause === "closed") controller.abort();
-        if (cause === "changed session") active = false;
-        resolve(cause === "refused" ? response(403, {}) : response(200, history.page(path)));
-      }));
-      held++;
-      return new Promise((_, reject) => options.signal.addEventListener("abort", () => { cancelled.push(path); reject(Error("aborted")); }, { once: true }));
-    };
-    assertUnavailable(await readHistory(head, request, headers("local"), controller.signal, () => active), cause);
-    assert.equal(held, 2);
-    assert.equal(cancelled.length, 2, cause);
-  }
-});
-
-test("a script whose first page is slow is read one page at a time, as before", async t => {
-  let now = 0;
-  t.mock.method(performance, "now", () => now);
-  const head = saved("local", 45), history = longHistory(head);
-  for (const [took, most] of [[499, 3], [500, 1]]) {
-    let open = 0, peak = 0;
-    const paths = [];
-    const request = async path => {
-      paths.push(path.slice(path.indexOf(projectId) + projectId.length));
-      peak = Math.max(peak, ++open);
-      await new Promise(resolve => setTimeout(resolve));
-      if (paths.length === 1) now += took;
-      open--;
-      return response(200, path.includes("/history?") ? history.page(path) : checkpointPage());
-    };
-    const actual = await readHistory(head, request, headers("local"), signal());
-    assert.equal(actual.status, "available");
-    assert.equal(actual.revisions.length, 46);
-    assert.equal(peak, most, took + " ms");
-    assert.deepEqual(paths, ["/history?limit=20", "/history?limit=20&beforeRevision=26",
-      "/history?limit=20&beforeRevision=6", "/checkpoints?limit=20"]);
-  }
 });

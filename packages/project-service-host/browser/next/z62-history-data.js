@@ -1,7 +1,8 @@
 const id = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digest = /^sha256:[0-9a-f]{64}$/u;
 const pageSize = 20;
-const maxPages = 5; // Bound the opening read; expose any remaining cursor.
+const maxPages = 5;
+const openingLimit = pageSize * maxPages; // Bound the opening read; expose any remaining cursor.
 const quickPageMs = 500;
 const unavailable = reason => ({ status: "unavailable", reason, revisions: [], checkpoints: [] });
 const revisionNumber = value => Number.isSafeInteger(value) && value >= 0;
@@ -43,11 +44,11 @@ export function acknowledgedHistoryBasis(previous, state) {
 }
 
 // Project the authorized saved revision page; never use design sample data.
-export function projectHistoryPage(body, saved, beforeRevision = null) {
+export function projectHistoryPage(body, saved, beforeRevision = null, limit = pageSize) {
   const projectId = currentProjectId(saved);
   const head = saved?.head;
   if (!projectId || body?.projectId !== projectId || !Array.isArray(body.revisions) ||
-      body.revisions.length > pageSize ||
+      body.revisions.length > limit ||
       !(body.nextBeforeRevision === null || revisionNumber(body.nextBeforeRevision))) {
     return unavailable("Invalid history receipt");
   }
@@ -88,7 +89,7 @@ export function projectHistoryPage(body, saved, beforeRevision = null) {
   // The service uses an exclusive cursor on the last returned revision.
   // A successful empty page is distinct from a denied or malformed read.
   if (body.nextBeforeRevision !== null &&
-      (revisions.length !== pageSize || body.nextBeforeRevision !== revisions.at(-1)?.revision ||
+      (revisions.length !== limit || body.nextBeforeRevision !== revisions.at(-1)?.revision ||
        body.nextBeforeRevision === 0)) {
     return unavailable("Invalid history cursor");
   }
@@ -96,10 +97,10 @@ export function projectHistoryPage(body, saved, beforeRevision = null) {
 }
 
 // Checkpoint summaries omit projectId on each row; the page owns that identity.
-export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpointId = null, priorCheckpoints = []) {
+export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpointId = null, priorCheckpoints = [], limit = pageSize) {
   const projectId = currentProjectId(saved);
   if (!projectId || body?.projectId !== projectId || !Array.isArray(body.checkpoints) ||
-      body.checkpoints.length > pageSize ||
+      body.checkpoints.length > limit ||
       !(body.nextBeforeCheckpointId === null || matches(id, body.nextBeforeCheckpointId))) {
     return unavailable("Invalid checkpoint receipt");
   }
@@ -149,7 +150,7 @@ export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpo
   }
   if (beforeCheckpointId !== null && !checkpoints.length) return unavailable("Invalid empty continuation");
   if (body.nextBeforeCheckpointId !== null &&
-      (checkpoints.length !== pageSize || body.nextBeforeCheckpointId !== previous?.checkpointId)) {
+      (checkpoints.length !== limit || body.nextBeforeCheckpointId !== previous?.checkpointId)) {
     return unavailable("Invalid checkpoint cursor");
   }
   return { status: "available", checkpoints, nextBeforeCheckpointId: body.nextBeforeCheckpointId };
@@ -188,57 +189,41 @@ export function historyTransport(saved, request, headers, signal, current = () =
 export async function readHistory(saved, request, headers, signal, current = () => true) {
   const active = () => current() && !signal.aborted;
   if (!currentProjectId(saved) || !active()) return unavailable("No current saved project");
-  const early = new AbortController();
-  const get = historyTransport(saved, request, headers, AbortSignal.any([signal, early.signal]), current);
+  const get = historyTransport(saved, request, headers, signal, current);
   if (!get) return unavailable("History session unavailable");
-  const started = new Map();
-  const start = suffix => {
-    const pending = get(suffix);
-    pending.catch(() => {}); // Reported by the read below, if it is reached.
-    started.set(suffix, pending);
-  };
-  const read = suffix => started.get(suffix) ?? get(suffix);
-  const historySuffix = cursor => "/history?limit=" + pageSize + (cursor === null ? "" : "&beforeRevision=" + cursor);
-  const checkpointSuffix = cursor => "/checkpoints?limit=" + pageSize + (cursor === null ? "" : "&beforeCheckpointId=" + cursor);
+  // Each read costs a round trip, so after a quick first page the rest of the
+  // opening is one read (#1821). A very long script makes each row slow for the
+  // server: then keep to short pages, each well inside its own time limit.
+  // Never read two at once: on PostgreSQL one member's reads lock the same
+  // membership row, and simultaneous ones can refuse each other.
+  let quick = false;
+  const nextLimit = rows => quick && rows.length ? openingLimit - rows.length : pageSize;
   try {
     const revisions = [], checkpoints = [];
     let nextBeforeRevision = null, nextBeforeCheckpointId = null;
     const openedAt = performance.now();
-    for (let i = 0; i < maxPages; i++) {
-      const suffix = historySuffix(nextBeforeRevision);
-      const page = projectHistoryPage(await read(suffix), saved, nextBeforeRevision);
+    do {
+      const limit = nextLimit(revisions);
+      const suffix = "/history?limit=" + limit + (nextBeforeRevision === null ? "" : "&beforeRevision=" + nextBeforeRevision);
+      const page = projectHistoryPage(await get(suffix), saved, nextBeforeRevision, limit);
       if (page.status !== "available") return page;
+      if (!revisions.length) quick = performance.now() - openedAt < quickPageMs;
       revisions.push(...page.revisions);
       nextBeforeRevision = page.nextBeforeRevision;
-      if (nextBeforeRevision === null) break;
-      // Revisions are contiguous, so the verified first page fixes every later
-      // cursor. Start those reads and the first checkpoint read together (#1821).
-      // Below, each is still checked in order, against the page before it.
-      // Only when the first page came quickly: for a very long script the time
-      // is the server's own work, and five pages at once would hold up everyone
-      // else there and near this read's own time limit.
-      if (i === 0 && performance.now() - openedAt < quickPageMs) {
-        for (let page = 1; page < maxPages; page++) {
-          const cursor = nextBeforeRevision - pageSize * (page - 1);
-          if (cursor > 0) start(historySuffix(cursor));
-        }
-        start(checkpointSuffix(null));
-      }
-    }
-    for (let i = 0; i < maxPages; i++) {
-      const suffix = checkpointSuffix(nextBeforeCheckpointId);
-      const page = projectCheckpointPage(await read(suffix), saved, revisions, nextBeforeCheckpointId, checkpoints);
+    } while (nextBeforeRevision !== null && revisions.length < openingLimit);
+    do {
+      const limit = nextLimit(checkpoints);
+      const suffix = "/checkpoints?limit=" + limit +
+        (nextBeforeCheckpointId === null ? "" : "&beforeCheckpointId=" + nextBeforeCheckpointId);
+      const page = projectCheckpointPage(await get(suffix), saved, revisions, nextBeforeCheckpointId, checkpoints, limit);
       if (page.status !== "available") return page;
       checkpoints.push(...page.checkpoints);
       nextBeforeCheckpointId = page.nextBeforeCheckpointId;
-      if (nextBeforeCheckpointId === null) break;
-    }
+    } while (nextBeforeCheckpointId !== null && checkpoints.length < openingLimit);
     if (!active()) return unavailable("Session changed");
     return { status: "available", revisions, checkpoints, nextBeforeRevision, nextBeforeCheckpointId };
   } catch {
     return unavailable("History read failed");
-  } finally {
-    early.abort(); // A failed opening leaves no read running.
   }
 }
 
@@ -318,7 +303,6 @@ function mergeList(fresh, freshCursor, prior, priorCursor, key, same, older, fol
   return { status: "ok", rows, cursor: priorCursor };
 }
 
-const openingLimit = pageSize * maxPages;
 export function mergeVerifiedHistory(fresh, prior) {
   if (fresh?.status !== "available") return fresh ?? unavailable("History read failed");
   if (prior?.status !== "available") return fresh;
