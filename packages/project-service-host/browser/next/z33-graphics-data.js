@@ -93,9 +93,10 @@ export function savedGraphics(document) {
       const source = payload.source;
       const title = graphicTitle(payload, occurrence);
       result.push({
+        pictureText: saved(payload.displayName) ? title : pictureText(title),
         id, rowId: row.id, rowType: row.type, rowText: typeof row.text === "string" ? row.text : "",
         rowWords: row.type === "narration" && /\S/u.test(row.text ?? ""),
-        payloadId: payload.payloadId, kind, number: ordinals ? ordinals.get(id) ?? null : index + 1, title, pictureText: saved(payload.displayName) ? title : pictureText(title), source, timing, lowerThird,
+        payloadId: payload.payloadId, kind, number: ordinals ? ordinals.get(id) ?? null : index + 1, title, source, timing, lowerThird,
       });
     }
   }
