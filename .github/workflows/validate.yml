@@ -56,15 +56,23 @@ jobs:
           path: candidate
           fetch-depth: 0
           persist-credentials: false
+      # Compare with the commit the PR branched from, not main's tip: a PR that has
+      # not merged main yet removed nothing (#1856).
       - name: Preserve existing composition coverage
         if: ${{ github.event_name == 'pull_request' }}
+        env:
+          VERA_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          VERA_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          if [ -f trusted/design/fidelity/composition.json ]; then
+          file=design/fidelity/composition.json
+          fork=$(git -C candidate merge-base "$VERA_BASE_SHA" "$VERA_HEAD_SHA")
+          if git -C candidate cat-file -e "$fork:$file" 2>/dev/null; then
+            git -C candidate show "$fork:$file" > before.json
             node --input-type=module -e '
               import { readFileSync } from "node:fs";
               import { assertCoverageRetained } from "./trusted/scripts/df-lift/composition-coverage.mjs";
               const read = file => JSON.parse(readFileSync(file, "utf8"));
-              assertCoverageRetained(read("trusted/design/fidelity/composition.json"), read("candidate/design/fidelity/composition.json"));
+              assertCoverageRetained(read("before.json"), read("candidate/design/fidelity/composition.json"));
             '
           fi
       - name: Choose route

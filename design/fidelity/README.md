@@ -342,7 +342,7 @@ Crop fidelity alone is not whole-window acceptance. The first-batch
 workflows to individual governing regions, their existing lock status and an
 outstanding issue. Pending references may later be locked through the normal
 approval path; the inventory grants no approvals, masks or new pixel locks.
-CI compares coverage to the trusted base, refuses disappearing entries and
+CI compares coverage to the commit the PR branched from, refuses disappearing entries and
 lock downgrades, and checks the merged region map in the ordinary root tests.
 
 The existing required Design seed jobs exercise the enrolled synthetic
