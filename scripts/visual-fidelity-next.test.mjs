@@ -23,7 +23,7 @@ test("#1768 reference reflow is confined to the locked r36 Comments region", () 
   assert.equal(needsChromeFreeComments({ ...region, state: "s03.default" }), false);
 });
 
-test("#1768 mock chrome reflow grows the entire Comments crop by exactly 30 px", async () => {
+test("#1768 mock chrome reflow grows the entire fractional Comments crop by exactly 30 px", async () => {
   const browser = await chromium.launch({ args: LAUNCH_ARGS });
   try {
     for (const [name, { width, height }] of Object.entries(VIEWPORTS)) {
@@ -32,8 +32,9 @@ test("#1768 mock chrome reflow grows the entire Comments crop by exactly 30 px",
       const sidebarHeight = height === 800 ? 610 : 580;
       await page.setContent(`<div data-frame="1" style="--titlebar-h:30px;width:${width}px;height:${height}px;display:flex;flex-direction:column">
         <div style="height:var(--titlebar-h);flex:none">vera.suite / script-to-timeline / harbor-lights-explainer</div>
-        <div data-product-nav="1" style="height:${height - sidebarHeight - 30}px;flex:none"></div>
+        <div data-product-nav="1" style="height:${height - sidebarHeight - 30 - 0.421875}px;flex:none"></div>
         <aside data-cmt-sidebar="1" style="width:${sidebarWidth}px;flex:1"></aside></div>`);
+      assert.equal((await page.locator('[data-cmt-sidebar="1"]').boundingBox()).height, sidebarHeight + 0.421875);
       const expected = { original: { width: sidebarWidth, height: sidebarHeight }, reflowed: { width: sidebarWidth, height: sidebarHeight + 30 } };
       assert.deepEqual(await reflowCommentsReference(page, name), expected);
       await assert.rejects(reflowCommentsReference(page, name), /unexpected mock chrome/);

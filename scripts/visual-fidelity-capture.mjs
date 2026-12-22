@@ -639,7 +639,11 @@ export async function reflowCommentsReference(page, viewport) {
     const before = panel.getBoundingClientRect();
     const frameBefore = frame.getBoundingClientRect();
     check(frameBefore.width === width && frameBefore.height === height, "unexpected reference viewport");
-    check(before.width === (width === 1280 ? 340 : 300) && before.height === (height === 800 ? 610 : 580),
+    // Match wholePixelClip's CSS-pixel raster dimensions. The r36 flex layout
+    // has a fractional height; keep the exact layout deltas checked below.
+    const rasterSize = (rect) => ({ width: Math.round(rect.width), height: Math.round(rect.height) });
+    const original = rasterSize(before);
+    check(original.width === (width === 1280 ? 340 : 300) && original.height === (height === 800 ? 610 : 580),
       "unexpected original Comments geometry");
     strip.style.setProperty("display", "none", "important");
     const after = panel.getBoundingClientRect();
@@ -647,7 +651,7 @@ export async function reflowCommentsReference(page, viewport) {
     check(frameAfter.width === width && frameAfter.height === height && after.width === before.width &&
       after.height === before.height + 30 && after.y === before.y - 30 && after.x === before.x,
       "Comments did not reflow by exactly the approved 30 px");
-    return { original: { width: before.width, height: before.height }, reflowed: { width: after.width, height: after.height } };
+    return { original, reflowed: rasterSize(after) };
   }, VIEWPORTS[viewport]);
 }
 
@@ -1197,6 +1201,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
             try {
               if (!original?.base) throw new Error("#1768: original Comments reference capture missing");
               const reflow = await reflowCommentsReference(opened.page, viewportName);
+              invariant(original.base.png.width === reflow.original.width && original.base.png.height === reflow.original.height,
+                "#1768: original Comments capture changed size");
               const selector = comments.design.selector;
               // Already settled above; do not advance reference fixture timers again.
               const settled = await settle(opened.page, selector, { advance: async () => {} });
