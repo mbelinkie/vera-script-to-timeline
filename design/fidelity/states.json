@@ -7716,6 +7716,616 @@
       "name": "9 · All rows unticked: button off, word kept, marker gone",
       "governing": "table-card-r3",
       "setup": []
+    },
+    {
+      "id": "tl1106.image-background.default",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Black default, Producer",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.blurred",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Blurred copy, confirmed save",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "radio",
+            "name": "Blurred copy of the image",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.solid",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Solid color, non-default stress",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Every setting non-default",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.saved",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Solid color, confirmed save",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "radio",
+            "name": "Solid color",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.reset",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Reset from non-default to black",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Every setting non-default",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-ps-reset=\"bg\"]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.failed",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Background save refused",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Next save fails",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "radio",
+            "name": "Solid color",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.conflict",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Background save conflict",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Next save conflicts (Mira saved first)",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "radio",
+            "name": "Solid color",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.role-editor",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Editor read-only",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "ro-editor"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.role-researcher",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Researcher read-only",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "ro-researcher"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.role-viewer",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Viewer read-only",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "ro-viewer"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        }
+      ]
     }
   ]
 }
