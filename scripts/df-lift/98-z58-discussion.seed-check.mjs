@@ -108,12 +108,17 @@ export async function accountDiscussionSeed({browser,account,projectId,viewports
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       await page.locator(`[data-cmt-item="${thread.id}"]`).click();
-      assert.equal(await page.locator("[data-cmt-msgs]").innerText(),note);
+      assert.ok((await page.locator("[data-cmt-msgs]").innerText()).split("\n").includes(note));
       await page.locator("[data-cmt-close]").click();
       const same = await selectWord(page,row,token);
       await same.click();
+      // TL1278 r2: one open thread per type on the same words. The type already there is greyed out.
+      const again = page.locator('[data-cmt-panel="new"]');
+      await again.waitFor();
+      assert.equal(await again.locator('[data-cmt-typeopt="ordinary"]').getAttribute("aria-disabled"),"true");
+      await again.locator(`[data-cmt-also-go="${thread.id}"]`).click();
       await page.locator(`[data-cmt-panel="${thread.id}"]`).waitFor();
-      assert.equal(writes.length,count+1,"same active anchor opens existing discussion");
+      assert.equal(writes.length,count+1,"choosing words again posts nothing");
       // The seeded account is an editor/producer; status uses an editing lease.
       await page.locator("[data-cmt-resolve]").click();
       await page.locator('[data-cmt-resolve]').getByText("Reopen",{exact:true}).waitFor();

@@ -65,6 +65,7 @@ function finishLoad(load, mounted) {
 function regionReceipt(project) {
   const receipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion,
     appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment,
+    openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     refreshPresenceAccess(fresh) {
       // Only the guarded, same-actor presence refresh reaches this callback.
       // Keep later region receipts current without renewing other capabilities.
@@ -136,44 +137,59 @@ function openComment(anchor) {
       if (!capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
       status.textContent = "";
       status.setAttribute("role", "status");
-      if (row2Tab(row2Selected(project.headerContext?.role, sidebarPanel(params))) === "comments") {
-        if (!project.commentDiscussions) throw Error("Comments unavailable");
-        frame.dispatchEvent(new CustomEvent("vera-open-comment", {detail:capture}));
-        return;
-      }
-      const scrollTop = document.getElementById("next-page-scroller")?.scrollTop ?? 0;
-      const next = {project:project.project, head:project.head, headerContext:project.headerContext};
-      runtime.dispose();
-      params.set("panel", "comments");
-      const load = beginLoad(next);
-      try {
-        await runtime.readRegions(next, sessionGet);
-        if (!next.commentDiscussions) throw Error("Comments unavailable");
-        await runtime.loadStateStyles(next);
-        if (!commentAccount.active) throw Error("Access changed");
-        savedProject = next;
-        const mounted = runtime.mount(regionReceipt(next));
-        await mounted;
-        if (activeLoad !== load) return;
-        void finishLoad(load, mounted).catch(() => {
-          if (activeLoad === load) failProject();
-        });
-      } catch (error) {
-        // Restore an ordinary authorized read rather than leaving a half-mounted page.
-        if (activeLoad === load) endLoad();
-        location.reload();
-        return;
-      }
-      history.replaceState(null, "", tabAddress(location.href, "comments"));
-      const scroller = document.getElementById("next-page-scroller");
-      if (scroller) scroller.scrollTop = scrollTop;
-      frame.dispatchEvent(new CustomEvent("vera-open-comment", {detail:capture}));
+      await showComments(project, "vera-open-comment", capture);
     } catch {
       status.textContent = "Couldn’t capture these words. Reload the project and select them again.";
       status.setAttribute("role", "alert");
     } finally { openingComment = false; }
   })();
   return true;
+}
+
+// Marked words open their thread, from whichever sidebar tab is showing (#1278).
+function openCommentThread(threadId) {
+  if (openingComment || !commentAccount?.active || !savedProject) return false;
+  openingComment = true;
+  void showComments(savedProject, "vera-open-thread", threadId).catch(() => {
+    status.textContent = "Couldn’t open this comment. Reload the project and try again.";
+    status.setAttribute("role", "alert");
+  }).finally(() => { openingComment = false; });
+  return true;
+}
+
+async function showComments(project, event, detail) {
+  if (row2Tab(row2Selected(project.headerContext?.role, sidebarPanel(params))) === "comments") {
+    if (!project.commentDiscussions) throw Error("Comments unavailable");
+    frame.dispatchEvent(new CustomEvent(event, {detail}));
+    return;
+  }
+  const scrollTop = document.getElementById("next-page-scroller")?.scrollTop ?? 0;
+  const next = {project:project.project, head:project.head, headerContext:project.headerContext};
+  runtime.dispose();
+  params.set("panel", "comments");
+  const load = beginLoad(next);
+  try {
+    await runtime.readRegions(next, sessionGet);
+    if (!next.commentDiscussions) throw Error("Comments unavailable");
+    await runtime.loadStateStyles(next);
+    if (!commentAccount.active) throw Error("Access changed");
+    savedProject = next;
+    const mounted = runtime.mount(regionReceipt(next));
+    await mounted;
+    if (activeLoad !== load) return;
+    void finishLoad(load, mounted).catch(() => {
+      if (activeLoad === load) failProject();
+    });
+  } catch (error) {
+    // Restore an ordinary authorized read rather than leaving a half-mounted page.
+    if (activeLoad === load) endLoad();
+    location.reload();
+    return;
+  }
+  history.replaceState(null, "", tabAddress(location.href, "comments"));
+  const scroller = document.getElementById("next-page-scroller");
+  if (scroller) scroller.scrollTop = scrollTop;
+  frame.dispatchEvent(new CustomEvent(event, {detail}));
 }
 
 async function start() {

@@ -230,6 +230,7 @@
       "test/local-relink-verifier.test.ts",
       "test/migrate.test.ts",
       "test/next-assets.test.ts",
+      "test/next-comment-types.test.ts",
       "test/next-font.test.ts",
       "test/next-history.test.ts",
       "test/next-narration.test.ts",

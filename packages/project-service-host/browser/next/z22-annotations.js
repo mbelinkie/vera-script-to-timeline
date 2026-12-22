@@ -1,6 +1,7 @@
 import { verifyWords, wordElement } from "./narration-region.js";
 import { isFootage, visualOrdinals } from "./z20-card-order.js";
-import { bracketEndpoints, commentRanges, joinedBracketSlots } from "./z22-data.js";
+import { bracketEndpoints, commentRanges, joinedBracketSlots, textAttachmentRange } from "./z22-data.js";
+import { continuedPattern, segmentStyle, typeName, typeOf } from "./comment-types.js";
 import { z20Blocks } from "./z20-model.js";
 import * as open from "./z22-cap-open-default.generated.js";
 import * as close from "./z22-cap-close-default.generated.js";
@@ -57,16 +58,50 @@ function trailingGap(anchor) {
     /^\s+$/u.test(gap.textContent) ? gap : null;
 }
 
+// The words being commented on take the chosen type's look before the first post (r2).
+function draftRange(row, open) {
+  if (open?.anchor?.kind !== "text" || open.anchor.blockId !== row.id) return [];
+  const first = row.tokens.findIndex(token => token.id === open.anchor.startTokenId);
+  const last = row.tokens.findIndex(token => token.id === open.anchor.endTokenId);
+  const range = first < 0 || last < first ? null : textAttachmentRange(row, {id: "new", resolved: false,
+    attachment: {status: "attached", anchor: open.anchor, tokens: row.tokens.slice(first, last + 1)}});
+  return range ? [range] : [];
+}
+
+// r2's words for a marked stretch: every thread on it, then which one a click opens.
+function segmentLabel(text, threads) {
+  return "“" + text.trim() + "”, " + threads.map(({type, count}) => typeName(type) + (count === undefined ? "" : " (" + count + ")"))
+    .join(" and ") + ". Opens the " + typeName(threads[0].type).toLowerCase() + " in the Comments sidebar.";
+}
+
 export function mountAnnotations(root, saved, size) {
   const document = root.ownerDocument;
   const variants = capTemplates(saved.headerContext?.role);
-  const owned = [], undo = [];
+  const owned = [], undo = [], stretches = [];
+  const clickable = !!saved.openCommentThread;
+  // Wrapping changes with the width, so measure the words that are really there.
+  const continuePatterns = () => {
+    for (const { marks, wrappers } of stretches) {
+      const widths = wrappers.map(node => node.getBoundingClientRect().width);
+      const total = widths.reduce((sum, width) => sum + width, 0);
+      let offset = 0;
+      wrappers.forEach((node, index) => {
+        const pattern = continuedPattern(marks, offset, total);
+        if (pattern) Object.assign(node.style, pattern);
+        offset += widths[index];
+      });
+    }
+  };
   const dispose = () => {
     while (undo.length) undo.pop()();
-    owned.length = 0;
+    owned.length = stretches.length = 0;
   };
   try {
     const names = new Map(z20Blocks(saved.head.document).map(block => [block.id, block.name]));
+    const open = saved.commentOpen;
+    const threads = new Map((saved.commentView?.threads ?? []).map(thread =>
+      [thread.id, {type: typeOf(thread), count: thread.count, on: open?.threadId === thread.id}]));
+    if (open?.anchor) threads.set("new", {type: open.type, count: 0, on: true});
     const proseNodes = [...root.querySelectorAll("[data-prose]")];
     const proseById = new Map(proseNodes.map(p => [p.dataset.prose, p]));
     if (proseById.size !== proseNodes.length || root.querySelectorAll("[data-z22-row]").length) {
@@ -81,7 +116,7 @@ export function mountAnnotations(root, saved, size) {
       const values = new Map(row.tokens.map(token => [token.id, token.value]));
       const brackets = bracketEndpoints(row);
       const joined = joinedBracketSlots(row);
-      const ranges = commentRanges(row, saved.commentView, saved.head);
+      const ranges = [...commentRanges(row, saved.commentView, saved.head), ...draftRange(row, open)];
       if (!brackets.length && !ranges.length) continue;
       prose.setAttribute("data-z22-row", "");
       undo.push(() => prose.removeAttribute("data-z22-row"));
@@ -97,27 +132,43 @@ export function mountAnnotations(root, saved, size) {
       let offset = 0;
       const first = new Set();
       const anchors = new Map();
+      let stretch = null;
       for (const run of runs) {
         const start = offset;
         offset += run.textContent.length;
         const matching = ranges.filter(range => start >= range.start && offset <= range.end && offset > start);
-        if (!matching.length) continue;
+        if (!matching.length) { stretch = null; continue; }
+        const ids = matching.map(range => range.threadId).join(" ");
+        const marks = matching.map(range => threads.get(range.threadId));
+        const begins = stretch?.ids !== ids;
+        if (begins) stretch = {ids, marks, wrappers: []};
         const starts = matching.filter(range => !first.has(range.threadId));
         matching.forEach(range => first.add(range.threadId));
         const template = starts.length ? headTemplate : continuation;
         const wrapper = template.instantiate(document, size, {
           "0:data-w": run.dataset.w ?? "",
-          "0:data-cmt-hl": matching.map(range => range.threadId).join(" "),
-          "0:aria-label": "Attached text comment",
+          "0:data-cmt-hl": ids,
+          "0:aria-label": begins && clickable ? segmentLabel(row.text.slice(start, Math.max(...matching.map(range => range.end))), marks) : "Attached text comment",
         }, { shallow: true });
         wrapper.removeAttribute("data-w");
-        wrapper.removeAttribute("role");
-        wrapper.removeAttribute("tabindex");
+        // One control per marked stretch, not one per word.
+        if (!begins || !clickable) {
+          wrapper.removeAttribute("role");
+          wrapper.removeAttribute("tabindex");
+        }
+        if (!begins && clickable) wrapper.removeAttribute("aria-label");
+        if (clickable) wrapper.setAttribute("data-z22-opens", matching[0].threadId);
         wrapper.dataset.z22Highlight = "";
         run.before(wrapper);
         wrapper.append(run);
         if (run.dataset.w) anchors.set(run.dataset.w, wrapper);
         owned.push(wrapper);
+        // An ordinary comment that is not open keeps r36's lifted look untouched.
+        if (marks.some(mark => mark.on || mark.type !== "ordinary")) {
+          Object.assign(wrapper.style, segmentStyle(marks));
+          if (begins) stretches.push(stretch);
+          stretch.wrappers.push(wrapper);
+        }
         undo.push(() => { wrapper.before(run); wrapper.remove(); });
       }
       if (offset !== row.text.length || prose.textContent !== row.text) throw new Error("Z22 run coverage mismatch");
@@ -165,9 +216,16 @@ export function mountAnnotations(root, saved, size) {
       }
       if (prose.textContent !== row.text) throw new Error("Z22 altered saved text");
     }
+    for (const { wrappers } of stretches) {
+      // Rounded only where the stretch starts and ends, as one piece.
+      wrappers.forEach((node, index) => {
+        node.style.borderRadius = (index ? "0 " : "2px ") + (index === wrappers.length - 1 ? "2px 2px " : "0 0 ") + (index ? "0" : "2px");
+      });
+    }
+    continuePatterns();
   } catch (error) { dispose(); throw error; }
   return {
     dispose,
-    resize(viewport) { for (const node of owned) node.dataset.dfVariant = viewport; },
+    resize(viewport) { for (const node of owned) node.dataset.dfVariant = viewport; continuePatterns(); },
   };
 }

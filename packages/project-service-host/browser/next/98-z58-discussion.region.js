@@ -3,13 +3,14 @@ import { matchingCommentView } from "./z22-data.js";
 import { commentTargets } from "./z45-comments-model.js";
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
-import { discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus } from "./z58-discussion-model.js";
+import { TYPE_ORDER } from "./comment-types.js";
+import { discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus, takenTypes } from "./z58-discussion-model.js";
 import { postReply, postStatus, postCreate, readDiscussions } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
 // r36's discussion view, with a real reply. It shares Z45's side panel.
 const showing = ctx => row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "comments";
-const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve"];
+const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve", "data-cmt-typeopt", "data-cmt-also-go"];
 
 export function canFocusReopen(status) {
   return !!status && !status.disabled && status.getAttribute("aria-disabled") !== "true" &&
@@ -46,7 +47,7 @@ function mountDiscussion(ctx) {
   const failedReplies = new Map();
   let openId = null, node = null, place = null, sending = false, alive = true;
   let statusRetry = null, statusNotice = "", refreshRequired = false;
-  let createCapture = null, createRetry = null, createNotice = "", createStale = false;
+  let createCapture = null, createRetry = null, createNotice = "", createStale = false, createType = "ordinary";
   const newId = "new";
   ctx.defer(() => { alive = false; });
   const statusAvailable = () => saved.commentAccount?.canStatus === true;
@@ -55,7 +56,17 @@ function mountDiscussion(ctx) {
   const panel = () => ctx.requireSlot("sidePanel");
   const list = () => panel().querySelector(':scope > [data-df-lift="z45-comments-list"]');
   const control = target => CONTROLS.find(name => target?.closest?.(`[${name}]`)?.closest("[data-z58-discussion]") === node && node);
-  const focus = name => node?.querySelector(`[${name}]`)?.focus();
+  // The chosen type is the group's one tab stop; a citation has no composer to return to.
+  const focus = name => (name === "data-cmt-typeopt" ? node?.querySelector('[data-cmt-typeopt][aria-checked="true"]') :
+    node?.querySelector(`[${name}]`) ?? (name === "data-cmt-composer" ? node?.querySelector("[data-cmt-close]") : null))?.focus();
+  const taken = () => createCapture ? takenTypes(saved.commentDiscussions.view, saved.head, createCapture.anchor) : [];
+  // The script shows which thread is open, and the look of the type being chosen (r2).
+  const showOpen = () => {
+    const next = openId === newId && createCapture ? {anchor: createCapture.anchor, type: createType} : openId ? {threadId: openId} : undefined;
+    if (JSON.stringify(next) === JSON.stringify(saved.commentOpen)) return;
+    saved.commentOpen = next;
+    ctx.frame.dispatchEvent(new CustomEvent("vera-comment-opened"));
+  };
 
   const clear = () => {
     node?.remove();
@@ -65,21 +76,23 @@ function mountDiscussion(ctx) {
   };
   const render = () => {
     clear();
-    const view = openId === newId && createCapture ? newDiscussionView(createCapture, saved.head) : openId && discussionView(saved.commentDiscussions.view, saved.head, openId);
-    if (!view) { openId = null; place = null; return; }
+    const view = openId === newId && createCapture ? newDiscussionView(createCapture, saved.head, createType, saved.commentDiscussions.view) : openId && discussionView(saved.commentDiscussions.view, saved.head, openId);
+    if (!view) { openId = null; place = null; showOpen(); return; }
+    showOpen();
     const confirmed = saved.commentDiscussions.confirmed?.filter(reply => reply.threadId === openId) ?? [];
     for (const reply of confirmed) view.entries.push({ system: false, body: reply.body });
     const draft = drafts.get(openId);
     node = renderDiscussion(document, ctx.viewport(), view, draft?.text ?? "", {
       status: statusAvailable(), statusBlocked: statusBlocked(),
-      postBlocked: sending || refreshRequired || !!statusRetry || (openId === newId ? createStale : !!createRetry),
+      hideStatus: !!saved.commentAccount?.active && !saved.commentAccount.canStatus,
+      postBlocked: sending || refreshRequired || !!statusRetry || (openId === newId ? createStale || !createRetry && taken().includes(createType) : !!createRetry),
       lockDraft: openId === newId && (sending || !!createRetry || refreshRequired),
     });
     const notify = text => {
       const alert = document.createElement("div");
       alert.setAttribute("role", "alert");
       alert.textContent = text;
-      node.querySelector("[data-cmt-composer]").before(alert);
+      node.querySelector("[data-cmt-choice], [data-cmt-composer], [data-cmt-noreply]").before(alert);
       return alert;
     };
     if (statusNotice) notify(statusNotice);
@@ -120,6 +133,7 @@ function mountDiscussion(ctx) {
     openId = null;
     place = null;
     clear();
+    showOpen();
     panel().querySelector(`[data-cmt-item="${CSS.escape(id)}"]`)?.focus();
   };
   const redraw = name => {
@@ -140,15 +154,31 @@ function mountDiscussion(ctx) {
       open(newId);
       return;
     }
-    const existing = commentTargets(saved.commentDiscussions.view,saved.head)?.find(({thread,attached}) =>
-      attached && !thread.resolved && sameCommentAnchor(thread.attachment.anchor,capture.anchor));
-    if (existing && !createRetry && !drafts.get(newId)?.text.trim()) {
+    const used = takenTypes(saved.commentDiscussions.view, saved.head, capture.anchor);
+    const free = TYPE_ORDER.filter(type => !used.includes(type));
+    // Every type already has its one open thread on these words: open the oldest (r2).
+    if (!free.length && !createRetry && !drafts.get(newId)?.text.trim()) {
+      const existing = commentTargets(saved.commentDiscussions.view,saved.head).find(({thread,attached}) =>
+        attached && !thread.resolved && sameCommentAnchor(thread.attachment.anchor,capture.anchor));
       open(existing.thread.id);
       return;
     }
-    if (!createRetry) { createCapture = capture; createStale = false; createNotice = ""; }
+    if (!createRetry) {
+      const again = createCapture && sameCommentAnchor(createCapture.anchor, capture.anchor);
+      if (free.length && !(again && free.includes(createType))) createType = free[0];
+      createCapture = capture; createStale = false; createNotice = "";
+    }
     open(newId);
   };
+  const openThread = event => {
+    const id = event.detail;
+    if (!alive || !saved.commentDiscussions.openable.has(id) || openId === newId && (sending || createRetry || refreshRequired)) return;
+    // A second click on the open thread's words closes it (r2).
+    if (openId === id) back();
+    else open(id);
+  };
+  ctx.frame.addEventListener("vera-open-thread",openThread);
+  ctx.defer(() => ctx.frame.removeEventListener("vera-open-thread",openThread));
   ctx.frame.addEventListener("vera-open-comment",openCapture);
   ctx.defer(() => ctx.frame.removeEventListener("vera-open-comment",openCapture));
 
@@ -159,7 +189,7 @@ function mountDiscussion(ctx) {
     createNotice = "";
     redraw("data-cmt-composer");
     try {
-      const result = await postCreate(saved,createCapture,draft.text,{retry:createRetry});
+      const result = await postCreate(saved,createCapture,draft.text,{retry:createRetry,type:createType});
       if (!alive) return;
       createRetry = result.retry ?? null;
       refreshRequired = !!result.refreshRequired || !!result.denied;
@@ -181,8 +211,10 @@ function mountDiscussion(ctx) {
         if (openId === newId) openId = result.threadId;
       } else if (result.duplicateThreadId) {
         // Never silently send this text as a reply. Keep it in the new draft.
-        createStale = true;
-        createNotice = "A discussion already exists on these words. Copy your draft and open that discussion.";
+        const full = taken().length === TYPE_ORDER.length;
+        createStale = full;
+        createNotice = full ? "These words already have a comment, a citation and a production note. Copy your draft and open one of them." :
+          "Someone just added this type on these words. Choose another type.";
       }
     } finally {
       sending = false;
@@ -255,6 +287,13 @@ function mountDiscussion(ctx) {
     }
   };
 
+  const chooseType = type => {
+    if (openId !== newId || sending || createRetry || refreshRequired || taken().includes(type)) return;
+    createType = type;
+    createNotice = "";
+    redraw("data-cmt-typeopt");
+  };
+
   const click = event => {
     const item = event.target.closest?.("[data-cmt-item]");
     if (item && panel().contains(item) && saved.commentDiscussions.openable.has(item.getAttribute("data-cmt-item"))) {
@@ -262,7 +301,11 @@ function mountDiscussion(ctx) {
       return;
     }
     const name = control(event.target);
-    if (name === "data-cmt-close") back();
+    if (name === "data-cmt-typeopt") chooseType(event.target.closest("[data-cmt-typeopt]").getAttribute("data-cmt-typeopt"));
+    else if (name === "data-cmt-also-go") {
+      if (openId === newId && (sending || createRetry || refreshRequired)) return;
+      open(event.target.closest("[data-cmt-also-go]").getAttribute("data-cmt-also-go"));
+    } else if (name === "data-cmt-close") back();
     else if (name === "data-cmt-post") void post();
     else if (name === "data-cmt-resolve") void changeStatus();
     else if (name === "data-cmt-discard") {
@@ -289,6 +332,15 @@ function mountDiscussion(ctx) {
     if (had !== !!event.target.value.trim()) redraw("data-cmt-composer");
   };
   const keydown = event => {
+    if (control(event.target) === "data-cmt-typeopt") {
+      const step = /^Arrow(?:Right|Down)$/u.test(event.key) ? 1 : /^Arrow(?:Left|Up)$/u.test(event.key) ? -1 : 0;
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); back(); }
+      if (!step) return;
+      event.preventDefault();
+      const used = taken(), free = TYPE_ORDER.filter(type => !used.includes(type));
+      if (free.length) chooseType(free[(free.indexOf(createType) + step + free.length) % free.length]);
+      return;
+    }
     if (control(event.target) !== "data-cmt-composer") return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); back(); }
     else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void post(); }

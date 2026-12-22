@@ -4,6 +4,7 @@ import { sameCommentAnchor } from "../comments-composer.js";
 import { createCommentsClient } from "../comments-client.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { commentPanelView, commentTargets } from "./z45-comments-model.js";
+import { typeOf } from "./comment-types.js";
 import { replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
 
 function discussions(view, head) {
@@ -128,14 +129,15 @@ export async function postStatus(saved, threadId, kind, {makeId, retry} = {}) {
 
 // A create has its own immutable capture and mutation identity. Never retry a
 // rejected stale anchor on a new document or invent a successful thread.
-export async function postCreate(saved, capture, draft, {makeId, retry} = {}) {
+export async function postCreate(saved, capture, draft, {makeId, retry, type = "ordinary"} = {}) {
   const current = saved.commentDiscussions, cap = saved.commentAccount;
   if (!cap?.active || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {posted:false};
   const active = view => commentTargets(view,saved.head)?.find(({thread,attached}) =>
-    attached && !thread.resolved && sameCommentAnchor(thread.attachment.anchor,capture?.anchor));
+    attached && !thread.resolved && typeOf(thread) === (retry ? retry.operation.type ?? "ordinary" : type) &&
+    sameCommentAnchor(thread.attachment.anchor,capture?.anchor));
   const duplicate = !retry && active(current.view);
   if (duplicate) return {posted:false, duplicateThreadId:duplicate.thread.id};
-  const body = retry ?? createRequest(current.view, capture, draft, makeId);
+  const body = retry ?? createRequest(current.view, capture, draft, makeId, type);
   if (!body || body.operation.kind !== "create" ||
       !sameCommentAnchor(body.operation.anchor,capture?.anchor) ||
       body.operation.anchorCapture?.projectId !== cap.projectId ||
@@ -171,6 +173,7 @@ export async function postCreate(saved, capture, draft, {makeId, retry} = {}) {
       !commentTargets(view,saved.head)?.find(t => t.thread.id === thread.id)?.attached ||
       thread.attachment.quotedText !== capture.liveText.quote ||
       messageIn(view,body.operation)?.body !== body.operation.body ||
+      typeOf(thread) !== (body.operation.type ?? "ordinary") ||
       !sameCommentAnchor(thread.attachment.anchor,body.operation.anchor)))
     return {posted:true, refreshRequired:true};
   const existing = !committed && active(view);

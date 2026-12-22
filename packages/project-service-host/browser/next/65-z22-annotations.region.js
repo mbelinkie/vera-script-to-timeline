@@ -24,9 +24,25 @@ export default {
       mounted.dispose();
       mounted = mountAnnotations(ctx.requireSlot("z20Root"), ctx.savedProject, ctx.viewport());
     };
-    ctx.frame.addEventListener("vera-comments-changed", changed);
+    // Opening a thread, or choosing a type for a new one, only repaints its words.
+    for (const type of ["vera-comments-changed", "vera-comment-opened"]) ctx.frame.addEventListener(type, changed);
+    const openAt = event => {
+      const opens = event.target.closest?.("[data-z22-opens]")?.getAttribute("data-z22-opens");
+      if (!opens || opens === "new" || ctx.document.getSelection()?.isCollapsed === false) return false;
+      return ctx.savedProject.openCommentThread(opens);
+    };
+    const keydown = event => {
+      if ((event.key === "Enter" || event.key === " ") && event.target.matches?.('[data-z22-opens][role="button"]') && openAt(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    ctx.frame.addEventListener("click", openAt);
+    ctx.frame.addEventListener("keydown", keydown);
     ctx.defer(() => {
-      ctx.frame.removeEventListener("vera-comments-changed", changed);
+      ctx.frame.removeEventListener("click", openAt);
+      ctx.frame.removeEventListener("keydown", keydown);
+      for (const type of ["vera-comments-changed", "vera-comment-opened"]) ctx.frame.removeEventListener(type, changed);
       mounted.dispose();
     });
     ctx.onResize(() => mounted.resize(ctx.viewport()));
