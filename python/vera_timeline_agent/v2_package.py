@@ -2138,7 +2138,10 @@ def _validate_music_event(
         if treatment is not None and not saved_fade(edge):
             other = "Out" if edge == "In" else "In"
             room = cue_frames - (fade_frames(other) if saved_fade(other) else 0)
-            wanted = treatment["defaultFadeMs"][expected_role] * rate.numerator
+            milliseconds = _safe_frame(
+                treatment["defaultFadeMs"][expected_role], "default audio fade"
+            )
+            wanted = milliseconds * rate.numerator
             units = 1000 * rate.denominator
             return min((wanted + units - 1) // units, cue_frames // 2, room)
         if name not in settings:
