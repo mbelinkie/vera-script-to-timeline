@@ -129,6 +129,14 @@ describe("changed Research range routes", () => {
       // Use left this clip untrimmed and unbound, like one just added from the Library: its saved preview is the whole cut.
       expect((await f.browser(other + "/preview", { ...previewBody("saved", view), savedVersion: 4, changedVersion: 5 })).status).toBe(200);
       expect((await readFile(join(f.mediaRoot, "previews"), "utf8")).trim().split("\n").at(-1)).toBe("[4,0,192]");
+      // It still says no when that version's cut is gone, or the person may not read it.
+      const whole = { ...previewBody("saved", view), savedVersion: 4, changedVersion: 5 };
+      await f.media("missing");
+      expect(await json(await f.browser(other + "/preview", whole), 404)).toEqual({ error: "research_media_unavailable" });
+      await f.media("ok");
+      f.allow(false);
+      expect(await json(await f.browser(other + "/preview", whole), 403)).toEqual({ error: "action_not_allowed" });
+      f.allow(true);
       const reads = f.reads;
       for (const [path, body] of [[other, next("update")], [other, next("keep")],
         [other + "/prepare", { clipVersion: 4 }], [`${f.path}/undo`, undo]] as const) {

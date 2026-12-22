@@ -26,6 +26,8 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   const live = el("div", { "data-z36-live": "", role: "status", "aria-live": "polite" });
   // Both are tied to one saved clip version, so an Undo or Redo hides or restores them.
   const notes = new Map(), media = new Map();
+  // Uses an Undo moved off the version last prepared for them.
+  const undone = new Set();
   let mounted = null, listed = null, reading = null, readAt = -Infinity, askedFor = "", dialog = null, opening = null, disposed = false;
 
   const path = suffix => "/authoring/projects/" + mounted.saved.project.projectId + "/research-choices" + suffix;
@@ -221,6 +223,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     const version = use.pin.clipVersion, played = playedRange(use), range = rangeText(played);
     const mine = { version };
     media.set(id, mine);
+    undone.delete(id);
     paint();
     let next = { version, message: mediaFailed(range), retry: true };
     try {
@@ -232,6 +235,14 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     media.set(id, next);
     paint();
     if (next.message && savedRangeUse(mounted ? script() : null, id)?.pin.clipVersion === version) announce(next.message);
+  }
+
+  /** Redo is Use again, so it prepares again. A choice in the dialog prepares for itself. */
+  function prepareRedone() {
+    for (const [id, { version }] of media) {
+      if (savedRangeUse(script(), id)?.pin.clipVersion !== version) undone.add(id);
+      else if (undone.has(id) && !dialog && canChoose()) void prepare(id);
+    }
   }
 
   function createDialog(id, card, use, view) {
@@ -400,6 +411,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
         document.addEventListener("visibilitychange", refresh);
       }
       paint();
+      prepareRedone();
       // Ask again only when a Research clip was added, removed or moved to another version.
       const asked = signature();
       if (first ? asked : asked && asked !== askedFor) return reading ? reading.then(() => { if (mounted) return read(); }) : read();
@@ -416,6 +428,6 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
         live.remove();
       }
     },
-    dispose() { this.unmount(false); disposed = true; listed = null; notes.clear(); media.clear(); },
+    dispose() { this.unmount(false); disposed = true; listed = null; notes.clear(); media.clear(); undone.clear(); },
   };
 }

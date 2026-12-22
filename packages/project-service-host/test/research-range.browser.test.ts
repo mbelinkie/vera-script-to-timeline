@@ -159,6 +159,44 @@ it("offers Try again after a failed preparation, without another revision", asyn
   }, f => f.media("missing"));
 });
 
+it("prepares media again on Redo and on a second Use, once each, and previews the untrimmed saved range", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const prepared: string[] = [];
+    page.on("request", request => { if (request.url().endsWith("/prepare")) prepared.push(request.postData()!); });
+    const failed = card(page, f).locator('[data-z36-media="failed"]');
+    const undo = () => page.locator("#next-z11-row2 [data-undo]").click();
+    await compare(page, f);
+    await page.locator('[data-z36-choice="update"]').click();
+    await failed.waitFor();
+    await undo();
+    await card(page, f).locator(flag).waitFor();
+    expect(prepared).toEqual(['{"clipVersion":4}']);
+    await f.media("ok");
+    // Redo has no button; it is the keyboard's.
+    await page.keyboard.press("Control+Shift+z");
+    await card(page, f).locator(flag).waitFor({ state: "detached" });
+    await expect.poll(() => prepared.length, { timeout: 10_000 }).toBe(2);
+    // The earlier failure no longer applies, and preparing wrote nothing: Use, Undo and Redo are the only revisions.
+    await failed.waitFor({ state: "detached" });
+    expect((await f.head()).revision).toBe(4);
+
+    await undo();
+    await compare(page, f);
+    await page.locator('[data-z36-choice="update"]').click();
+    await card(page, f).locator('[data-z36-message="ok"]').waitFor();
+    await page.waitForLoadState("networkidle");
+    expect(prepared).toHaveLength(3);
+
+    // Use left the clip untrimmed and unbound, as the Library adds one.
+    f.change({ ...changedRange, version: 5, selection: { ...changedRange.selection, exportEndMs: 140_000, transcriptEndMs: 140_000 } });
+    await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 6000; window.dispatchEvent(new Event("focus")); });
+    await card(page, f).locator(flag).waitFor();
+    await compare(page, f);
+    await page.locator('[data-z36-preview="saved"]').click();
+    await page.locator("[data-z36-label]", { hasText: "Playing: Saved in this script · 02:14–02:22" }).waitFor();
+  }, f => f.media("missing"));
+});
+
 it("warns when the changed range is shorter than its narration", async () => {
   await opened(sizes[1]!, async (page, f) => {
     await compare(page, f);
