@@ -245,6 +245,7 @@
       "test/next-z58-account.test.ts",
       "test/page-authoring.test.ts",
       "test/pg-pool.test.ts",
+      "test/preview-narration.test.ts",
       "test/postgres.integration.test.ts",
       "test/problem-reports.test.ts",
       "test/prompter-authoring.test.ts",
