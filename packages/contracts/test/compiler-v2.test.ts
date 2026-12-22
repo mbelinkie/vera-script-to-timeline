@@ -5611,6 +5611,22 @@ describe("#1035 saved audio compatibility", () => {
     expect(contradictory.ok && contradictory.report.status).toBe("blocked");
   });
 
+  it("#646 lets a section marker win the frame where overlapping speech starts", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    const speech = spans[3]!;
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    speech.timing = { sourceInFrame: 0, timelineIn: word(row, 0, "before"), timelineOut: word(row, 3, "after") };
+    speech.settings = {};
+    doc.activeDraft.blocks.unshift({ type: "section", id: id(1190), title: "Act one", orderKey: "Zz", version: 1 });
+    const result = compileTimelineV2(doc, { ...deps, rowAudioTreatment: treatment });
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status, JSON.stringify(result.report.diagnostics)).toBe("ready");
+    const speechStart = audioEvents(result).find((event) => event.trackRole === "dialogue")!.recordRange.startFrame;
+    const markers = result.manifest.events.filter((event) => event.kind === "script_marker" && event.recordRange.startFrame === speechStart);
+    expect(markers.map((event) => event.marker?.supportingItemId)).toEqual([id(1190)]);
+    expect(result.report.diagnostics.filter((item) => item.code === "SPEECH_OVER_NARRATION")).toHaveLength(1);
+  });
+
   it("keeps the range end pinned when a source runs short at the start", () => {
     const { doc, deps, spans } = legacyAudioFixture();
     spans[0]!.timing = { sourceOutFrame: 12, timelineIn: { kind: "frame", frame: 10 }, timelineOut: { kind: "frame", frame: 40 } };
