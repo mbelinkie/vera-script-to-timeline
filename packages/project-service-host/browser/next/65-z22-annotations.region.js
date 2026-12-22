@@ -37,9 +37,23 @@ export default {
         event.stopPropagation();
       }
     };
+    // Chromium drops a drag selection that starts on a focusable word, so marked words are only a
+    // keyboard stop while no pointer is down. Selecting them starts another comment on them.
+    const pointerdown = event => {
+      const mark = event.target.closest?.('[data-z22-opens][tabindex="0"]');
+      if (!mark) return;
+      mark.removeAttribute("tabindex");
+      const restore = () => {
+        for (const type of ["pointerup", "pointercancel"]) ctx.document.removeEventListener(type, restore, true);
+        mark.setAttribute("tabindex", "0");
+      };
+      for (const type of ["pointerup", "pointercancel"]) ctx.document.addEventListener(type, restore, true);
+    };
+    ctx.frame.addEventListener("pointerdown", pointerdown);
     ctx.frame.addEventListener("click", openAt);
     ctx.frame.addEventListener("keydown", keydown);
     ctx.defer(() => {
+      ctx.frame.removeEventListener("pointerdown", pointerdown);
       ctx.frame.removeEventListener("click", openAt);
       ctx.frame.removeEventListener("keydown", keydown);
       for (const type of ["vera-comments-changed", "vera-comment-opened"]) ctx.frame.removeEventListener(type, changed);
