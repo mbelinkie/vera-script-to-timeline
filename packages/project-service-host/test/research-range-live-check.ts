@@ -316,9 +316,8 @@ export async function runResearchRangeLiveCheck(checkout: string) {
     assert.deepEqual(visual(after.document).frameBinding, visual(prepared.document).frameBinding);
     assert.deepEqual(after.document.activeDraft.blocks[1], saved.document.activeDraft.blocks[1]);
 
-    // Known gap, refused for every kind of placement. When a range starts between two
-    // frames, Research's cut can open with sound one frame before its first picture,
-    // and the build inputs only allow sound that starts with or after the picture.
+    // When a range starts between two frames, Research's cut opens with sound up to one
+    // frame before its first picture. It builds the same way in every kind of placement.
     const offFrame = await ok<ResearchLoggedCandidateInputV2>(owner, "POST", project + "/clips", {
       idempotencyKey: randomUUID(), video: research.video, ...offFrameRange, notes: "Synthetic", tags: [] });
     const onWords = structuredClone(updated.document);
@@ -326,10 +325,15 @@ export async function runResearchRangeLiveCheck(checkout: string) {
     const standalone = structuredClone(updated.document);
     standalone.activeDraft.blocks = [createResearchClipOccurrenceV2({ rowId: randomUUID(), payloadId: randomUUID(),
       orderKey: "a", candidate: offFrame })];
+    const soundLeads: number[] = [];
     for (const document of [onWords, standalone]) {
-      const refused = await prepare(document);
-      assert(refused.error !== undefined, "The early-sound gap has closed: update this check and #688");
-      assert.match(refused.error, /loggedTimeAtPackageOrigin\/numerator: must be >= 0/u);
+      const early = await prepare(document);
+      assert(early.error === undefined, early.error);
+      const map = early.resolutions.find(item => item.sourceSnapshot.snapshotId === offFrame.id)!.sourceFrameMap;
+      const { numerator, denominator } = map.sourceAudioStreamMappings[0]!.loggedTimeAtPackageOrigin;
+      const { numerator: frames, denominator: seconds } = map.decodedPackageFrameRate;
+      assert(numerator < 0 && -numerator * frames <= denominator * seconds, `sound leads by ${-numerator}/${denominator} s`);
+      soundLeads.push(-numerator / denominator);
     }
 
     return {
@@ -341,7 +345,7 @@ export async function runResearchRangeLiveCheck(checkout: string) {
       prepMedia: { cutStartsAtSecond: Number(newSecond.toFixed(1)), oldCutStartsAtSecond: Number(oldSecond.toFixed(1)),
         sourceFrames: built[0]!.source, timelineFrames: built[0]!.record },
       prepRefused: { downloadFailed, accessFailed },
-      notYetSupported: { rangeStartsBetweenFrames: ["on narration", "standalone"] },
+      rangeStartsBetweenFrames: { onNarration: "built", standalone: "built", soundLeadsBySeconds: soundLeads },
       retry: { reusedSavedUpdate: true, extraRevisions: 0, secondRunFetched: reused.acquired.length },
     };
   } finally {

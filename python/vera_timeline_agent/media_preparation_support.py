@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,22 @@ def _validate(value: object, definition: str) -> None:
         raise MediaPreparationError(
             "invalid_mapping", f"{definition} at {error.json_path}: {error.message}"
         )
+
+
+def sound_starts_too_early(
+    logged_video: Fraction, logged_audio: Fraction, rate: Fraction
+) -> bool:
+    """Whether sound opens before the logged clock by more than one source frame.
+
+    Research cuts sound at the exact millisecond and picture at the next frame.
+    ffmpeg's passthrough output then rounds the first picture to a whole frame,
+    so the measured lead is 0 or one frame: exactly 40 ms at 25 fps, and just
+    under a frame at 23.976, 24, 29.97 and 30 (MP4 edit lists round down). More
+    than one frame is a missing picture, not cut rounding. Sound whose logged time
+    is not negative was always accepted and is not judged here. The compiler
+    applies the same limit in sourceMappingProblem.
+    """
+    return logged_audio < 0 and logged_video - logged_audio > 1 / rate
 
 
 def file_hash(path: Path) -> str:

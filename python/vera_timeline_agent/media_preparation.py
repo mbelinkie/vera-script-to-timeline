@@ -40,6 +40,7 @@ from vera_timeline_agent.media_preparation_support import (
     _fsync_directory,
     _write_record,
     require_qualification,
+    sound_starts_too_early,
 )
 from vera_timeline_agent.media_preparation_support import (
     _validate as _validate,
@@ -697,7 +698,8 @@ def _verify_descriptor(
         raise MediaPreparationError(
             "invalid_mapping", "O/P0/H descriptor differs from decoded package"
         )
-    rational(frame_map["loggedTimeAtPackageFrameZero"])
+    logged_video = rational(frame_map["loggedTimeAtPackageFrameZero"])
+    logged_audio = logged_video + (inspection.audio_origin or 0) - inspection.pts_origin
     mappings = frame_map["sourceAudioStreamMappings"]
     if inspection.audio is None:
         if mappings:
@@ -711,14 +713,17 @@ def _verify_descriptor(
         or mappings[0]["audioHash"] != inspection.audio_hash
         or mappings[0]["probeHash"] != inspection.probe_hash
         or rational(mappings[0]["packagePtsOrigin"]) != inspection.audio_origin
-        or rational(mappings[0]["loggedTimeAtPackageOrigin"])
-        != rational(frame_map["loggedTimeAtPackageFrameZero"])
-        + inspection.audio_origin
-        - inspection.pts_origin
+        # Signed: sound may start before the picture; _prepare_audio trims it.
+        or mappings[0]["loggedTimeAtPackageOrigin"] != wire(logged_audio)
     ):
         raise MediaPreparationError(
             "unsupported_audio_offset",
             "selected audio mapping differs from decoded origin",
+        )
+    elif sound_starts_too_early(logged_video, logged_audio, inspection.rate):
+        raise MediaPreparationError(
+            "audio_starts_too_early",
+            "sound starts more than one source frame before the first picture",
         )
 
 

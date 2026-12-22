@@ -39,6 +39,7 @@ from vera_timeline_agent.lower_third_native import (
     StudioGraphicError,
     lower_third_controls,
 )
+from vera_timeline_agent.media_preparation_support import sound_starts_too_early
 from vera_timeline_agent.music_input import inspect_music, music_event_id
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.package_cache import (
@@ -2913,6 +2914,19 @@ def _validate_preparations(
             ):
                 raise _error(
                     f"prep {requirement_key} audio coordinates do not bind to P2"
+                )
+            if sound_starts_too_early(
+                video_logged_origin,
+                audio_logged_origin,
+                _fraction(
+                    video_frame_map.get("decodedPackageFrameRate"),
+                    f"prep {requirement_key} package-video frame rate",
+                    positive=True,
+                ),
+            ):
+                raise _error(
+                    f"prep {requirement_key} sound starts more than one source "
+                    "frame before the first picture"
                 )
             if endpoint_error > Fraction(1, 48000):
                 raise _error(
