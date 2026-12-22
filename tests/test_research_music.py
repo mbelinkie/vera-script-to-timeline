@@ -26,6 +26,7 @@ from vera_timeline_agent.local_media_import import FFmpegDecoder
 from vera_timeline_agent.music_input import music_event_id
 from vera_timeline_agent.prep_media import prepare_project
 from vera_timeline_agent.research_music import prepare_selection
+from vera_timeline_agent.update_timeline_cli import UpdateOptions, prepare_current
 from vera_timeline_agent.v2_package import _compiler_hash
 
 _FIXTURE = (
@@ -36,7 +37,11 @@ _FIXTURE = (
 
 
 def prepare_fixture(
-    root: Path, *, repeated: bool = False
+    root: Path,
+    *,
+    repeated: bool = False,
+    rate: tuple[int, int] = (24, 1),
+    fades: dict[str, int] | None = None,
 ) -> tuple[Path, dict[str, Any], Path]:
     case = json.loads(_FIXTURE.read_bytes())
     document, deps = case["document"], case["dependencies"]
@@ -75,7 +80,7 @@ def prepare_fixture(
     with original_still.open("rb") as still:
         still_facts = FFmpegDecoder().decode(still.fileno(), "image")
     previous = deps["occurrenceResolutions"][0]
-    descriptor = _descriptor(original_still, still_facts, Fraction(24))
+    descriptor = _descriptor(original_still, still_facts, Fraction(*rate))
     for key in ("payloadId", "owner", "mediaReferenceId"):
         descriptor[key] = previous[key]
     deps["occurrenceResolutions"] = [descriptor]
@@ -87,7 +92,7 @@ def prepare_fixture(
             "startRowId": row["id"],
             "endRowId": row["id"],
             "source": source,
-            "settings": {"gainDb": -12},
+            "settings": {"gainDb": -12, **(fades or {})},
         }
     ]
     if repeated:
@@ -111,7 +116,7 @@ def prepare_fixture(
     document.pop("liveContentHash")
     document["liveContentHash"] = _compiler_hash(document)
     deps["document"]["contentHash"] = document["liveContentHash"]
-    deps["timeline"]["frameRate"] = {"numerator": 24, "denominator": 1}
+    deps["timeline"]["frameRate"] = {"numerator": rate[0], "denominator": rate[1]}
     inputs = root / "settings"
     inputs.mkdir()
     script = inputs / "script.json"
@@ -304,3 +309,76 @@ def test_prep_media_refuses_damaged_saved_research_cue_before_build(
     assert audio.name not in message
     assert script.read_bytes() == original
     assert set((tmp_path / "Media" / "Build Inputs").iterdir()) == prior_handoffs
+
+
+def _music_fades(handoff: Path, output: Path) -> tuple[int, int]:
+    compiled = compile_prepared(BuildOptions(handoff / "script.json", output, handoff))
+    package, _, _ = package_compiled(compiled, timings=StageTimings())
+    (event,) = [e for e in package.manifest["events"] if e["kind"] == "music"]
+    return event["music"]["fadeInFrames"], event["music"]["fadeOutFrames"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("rate", [(24, 1), (24000, 1001), (25, 1), (30, 1)])
+def test_library_music_gets_the_default_fades_through_prepare_and_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rate: tuple[int, int]
+) -> None:
+    """The Producer's December 21 rule (#646): one second in and out."""
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    handoff, _, _ = prepare_fixture(tmp_path, rate=rate)
+    second = -(-rate[0] // rate[1])
+    assert _music_fades(handoff, tmp_path / "build") == (second, second)
+
+
+@pytest.mark.slow
+def test_saved_fades_and_earlier_prepared_inputs_keep_their_own_fades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    by_hand = tmp_path / "by-hand"
+    by_hand.mkdir()
+    handoff, _, _ = prepare_fixture(by_hand, fades={"fadeInMs": 0, "fadeOutMs": 500})
+    assert _music_fades(handoff, by_hand / "build") == (0, 12)
+
+    # Inputs prepared before the rule carry none, so repeating them adds none.
+    current = tmp_path / "current"
+    current.mkdir()
+    handoff, _, _ = prepare_fixture(current)
+    deps_path = handoff / "compiler-dependencies.json"
+    earlier = json.loads(deps_path.read_bytes())
+    earlier.pop("rowAudioTreatment", None)
+    deps_path.write_text(json.dumps(earlier))
+    assert _music_fades(handoff, current / "build") == (6, 6)
+    built = json.loads(
+        (current / "build/effective-compiler-dependencies.json").read_bytes()
+    )
+    assert "rowAudioTreatment" not in built
+
+
+@pytest.mark.slow
+def test_update_of_an_earlier_build_keeps_its_unedited_music(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """New default fades must not look like edits to an older timeline."""
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    handoff, _, _ = prepare_fixture(tmp_path)
+    earlier = tmp_path / "earlier-inputs"
+    copytree(handoff, earlier)
+    deps_path = earlier / "compiler-dependencies.json"
+    deps = json.loads(deps_path.read_bytes())
+    deps.pop("rowAudioTreatment", None)
+    deps_path.write_text(json.dumps(deps))
+    assert _music_fades(earlier, tmp_path / "finished") == (6, 6)
+
+    current = prepare_current(
+        UpdateOptions(
+            tmp_path / "finished",
+            handoff / "script.json",
+            tmp_path / "updated",
+            inputs=handoff,
+            package_cache=tmp_path / "cache",
+        ),
+        StageTimings(),
+    )
+    (event,) = [e for e in current.manifest["events"] if e["kind"] == "music"]
+    assert (event["music"]["fadeInFrames"], event["music"]["fadeOutFrames"]) == (6, 6)

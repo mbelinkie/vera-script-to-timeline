@@ -133,6 +133,12 @@ December 21 sound defaults. A build without it compiles exactly as before.
   muted. The warning also appears for acknowledged cues. Contradictory overlap
   fields are still refused.
 
+Prep Media freezes this treatment for every script with placed sounds, at every
+frame rate (`music_input.freeze_row_audio_treatment`). Build uses what its
+prepared inputs carry, so building earlier inputs again changes nothing. An
+in-place Update and the offline compare use whatever the finished build froze,
+so new defaults never look like script edits.
+
 The package check recomputes both the fades and the exact set of warned cues.
 The levels and ducking rules from the same decision are not part of this input.
 
