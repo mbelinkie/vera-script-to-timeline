@@ -10,6 +10,7 @@ import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
+import { openLiveScript } from "./live-script.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 
 const frame = document.getElementById("next-frame");
@@ -40,6 +41,7 @@ let countdownSettings;
 let backgroundSettings;
 let sortTrial;
 let scriptWriter;
+let liveScript;
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
@@ -64,8 +66,9 @@ function finishLoad(load, mounted) {
   });
 }
 
+let mountedReceipt;
 function regionReceipt(project) {
-  const receipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion,
+  const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion,
     appearanceSettings, countdownSettings, backgroundSettings, sortTrial, commentAccount, openComment,
     refreshPresenceAccess(fresh) {
       // Only the guarded, same-actor presence refresh reaches this callback.
@@ -91,7 +94,8 @@ function regionReceipt(project) {
       }
       membershipVersion = fresh.membershipVersion;
       requestHeaders = headers;
-      Object.assign(receipt, { membershipVersion, requestHeaders, appearanceSettings, countdownSettings, backgroundSettings });
+      // The header keeps its first receipt; a redraw since then mounted the script with another.
+      for (const mounted of new Set([receipt, mountedReceipt])) Object.assign(mounted, { membershipVersion, requestHeaders, appearanceSettings, countdownSettings, backgroundSettings });
       if (changed) {
         context.role = fresh.role;
         // This lightweight refresh does not read the producer roster.
@@ -110,6 +114,7 @@ async function remount(scriptDocument, restore) {
   const project = { ...savedProject, head: { ...savedProject.head, document: scriptDocument,
     revision: state.revision, digest: state.digest } };
   try {
+    await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
     const redraw = runtime.remount(regionReceipt(project));
     if (load) load.redraw = redraw;
@@ -133,9 +138,10 @@ async function remount(scriptDocument, restore) {
 function openComment(anchor) {
   if (openingComment || !commentAccount?.active || !savedProject) return false;
   openingComment = true;
-  const project = savedProject;
+  let project = savedProject;
   void (async () => {
     try {
+      if (liveScript) { await liveScript.current(); project = savedProject; }
       const capture = await commentAccount.capture(project.head, anchor);
       if (!capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
       status.textContent = "";
@@ -199,16 +205,36 @@ async function start() {
     await styles;
     const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess } = await sessionRead;
     sessionGet = badgeGet = get;
+    const writeScript = live => scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
+      libraryCatalog: () => (savedProject ?? project).libraryFootage, ...live,
+      onChange: state => {
+        activeLoad?.badge?.checkDocument(state.document);
+        frame.dataset.revision = String(state.revision);
+        frame.dataset.save = state.save;
+        edits.changed();
+      } });
+    addEventListener("pagehide", event => { if (!event.persisted) scriptWriter?.dispose(); });
+    if (accountAccess && verifiedMembershipVersion) {
+      liveScript = await openLiveScript({ document, frame, edits, project, get, params, headers: { ...pictureHeaders },
+        access: { projectId, ...accountAccess, csrfToken: pictureHeaders["X-VERA-CSRF"] },
+        mounted: () => savedProject, opening: () => openingComment, createWriter: writeScript }).catch(() => undefined);
+      if (liveScript) { sessionGet = liveScript.reading; edits.attach(scriptWriter); }
+      if (liveScript && params.get("z56-state") === "sorting") {
+        sortTrial = createSortingTrial({ projectId, head: project.head, context: project.headerContext, headers: pictureHeaders,
+          writer: scriptWriter, request: scriptWriter.request });
+        edits.subscribe(() => sortTrial?.sync());
+      }
+    }
     const load = beginLoad(project);
-    await runtime.readRegions(project, get);
+    await runtime.readRegions(project, sessionGet);
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
     actorId = verifiedActor;
     membershipVersion = verifiedMembershipVersion;
     commentAccount = createCommentAccountCapability({mode: project.headerContext?.mode, projectId, access: accountAccess, headers: pictureHeaders});
     addEventListener("pagehide", () => commentAccount?.dispose(), {once: true});
-    // Only an enrolled local Editor or Producer writes here; account sessions
-    // use live collaboration for presence only on this saved snapshot.
+    // An enrolled local Editor or Producer saves here; a signed-in session writes
+    // through its live script (#1979), opened above.
     const context = project.headerContext;
     if (context?.role) {
       const options = { projectId, headers: requestHeaders, role: context.role };
@@ -218,20 +244,12 @@ async function start() {
       addEventListener("pagehide", event => { if (!event.persisted) backgroundSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
-      const writer = scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
-        libraryCatalog: () => (savedProject ?? project).libraryFootage,
-        onChange: state => {
-          activeLoad?.badge?.checkDocument(state.document);
-          frame.dataset.revision = String(state.revision);
-          frame.dataset.save = state.save;
-          edits.changed();
-        } });
+      const writer = writeScript();
       if (params.get("z56-state") === "sorting") {
         sortTrial = createSortingTrial({ projectId, head: project.head, context, headers: pictureHeaders, writer,
           onAccepted: head => { activeLoad?.badge?.checkDocument(head.document); savedProject = { ...savedProject, head }; } });
         if (sortTrial) edits.attach(writer);
       } else edits.attach(writer);
-      addEventListener("pagehide", event => { if (!event.persisted) writer.dispose(); });
     }
     // Guard the provisional trial as well as ordinary unsaved typing, even
     // while optional region reads are still settling.
@@ -270,6 +288,7 @@ function failProject() {
   badgeGet = undefined;
   // A real teardown, not a remount: regions also release what outlives remounts.
   scriptWriter?.dispose();
+  liveScript = undefined;
   try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
   sortTrial?.dispose();
   sortTrial = undefined;

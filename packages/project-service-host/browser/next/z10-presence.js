@@ -120,7 +120,8 @@ export function createPresenceStatus(host) {
   return { update, clear };
 }
 
-export function mountScriptPresence(host, receipt, media, refreshHeaderAccess) {
+// `openPresence` (#1979) lends the connection the page's live script already has.
+export function mountScriptPresence(host, receipt, media, refreshHeaderAccess, openPresence) {
   if (receipt.headerContext?.mode !== "account" || !receipt.actorId || !receipt.membershipVersion) return () => {};
   const doc = host.ownerDocument, win = doc.defaultView;
   const status = createPresenceStatus(host);
@@ -151,15 +152,16 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess) {
             fresh.membershipVersion < access.membershipVersion) {
           denied = true;
           stop();
+          openPresence?.denied?.();
           return;
         }
         await refreshHeaderAccess(fresh, current, signal);
         if (!current()) return;
         access = fresh;
       }
-      const { openLiveAuthoring } = await import("/live-authoring.js");
+      const open = openPresence ?? (await import("/live-authoring.js")).openLiveAuthoring;
       if (!current()) return;
-      const binding = await openLiveAuthoring(access, 0, { signal, onAccessEnded: terminal => {
+      const binding = await open(access, 0, { signal, onAccessEnded: terminal => {
         if (!current()) return;
         if (terminal) denied = true;
         else invalidatedVersion = access.membershipVersion;
@@ -167,13 +169,17 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess) {
         if (!terminal) void start(true);
       } });
       if (!current()) return;
-      const rows = new Map();
-      for (const row of doc.querySelectorAll("#next-page-scroller [data-rowband]")) {
-        rows.set(row.dataset.rowband, { number: rows.size + 1,
-          cards: Array.from(row.querySelectorAll("[data-next-card-slot]"), card => card.dataset.nextCardSlot) });
-      }
+      // Rows come and go while the script is open (#1979): number them as they are now.
+      const readRows = () => {
+        const rows = new Map();
+        for (const row of doc.querySelectorAll("#next-page-scroller [data-rowband]")) {
+          rows.set(row.dataset.rowband, { number: rows.size + 1,
+            cards: Array.from(row.querySelectorAll("[data-next-card-slot]"), card => card.dataset.nextCardSlot) });
+        }
+        return rows;
+      };
       const render = () => {
-        if (current()) status.update(presenceModel(binding.readPresence(), rows));
+        if (current()) status.update(presenceModel(binding.readPresence(), readRows()));
       };
       binding.subscribe(render);
       media.addEventListener("change", render, { signal });
@@ -184,7 +190,7 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess) {
         if (!current()) return;
         const id = target?.closest?.("[data-rowband]")?.dataset.rowband;
         const card = target?.closest?.("[data-next-card-slot]")?.dataset.nextCardSlot;
-        binding.setPresence(!doc.hidden && rows.has(id) ?
+        binding.setPresence(!doc.hidden && readRows().has(id) ?
           { selectedRowId: id, ...(card && { selectedCardId: card }) } : {});
       }
       for (const event of ["click", "focusin"]) doc.addEventListener(event, e => select(e.target), { signal });

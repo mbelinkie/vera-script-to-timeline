@@ -548,7 +548,7 @@ it("resolves and reopens through a lazy owner lease, preserves a draft, and relo
 // Real saved /next/ selections: exercise the browser's UTF-16 range, the
 // collaboration ticket/socket, server-side relative proof, durable receipt,
 // and readback; no stubbed selection or comment endpoint.
-it("creates selected-word discussions as owner and Viewer, reopens the exact active target, and refuses stale capture", async () => {
+it("creates selected-word discussions as owner, Researcher and Viewer, reopens the exact active target, and refuses stale capture", async () => {
   const h = await accountFixture();
   const browser = await chromium.launch();
   try {
@@ -558,16 +558,18 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
     const fixtureDocument = structuredClone(h.document);
     const row = fixtureDocument.activeDraft.blocks[0];
     if (row?.type !== "narration") throw new Error("Expected a narration fixture");
-    row.text = "hello hello world";
+    row.text = "hello hello world again";
     row.tokens = [
       {id:randomUUID(),value:"hello",startOffset:0,endOffset:5},
       {id:randomUUID(),value:"hello",startOffset:6,endOffset:11},
       {id:randomUUID(),value:"world",startOffset:12,endOffset:17},
+      {id:randomUUID(),value:"again",startOffset:18,endOffset:23},
     ];
     row.version++;
     await h.documents.putDocument(h.projectId,h.actors.owner!,{
       expectedRevision:0,clientMutationId:randomUUID(),document:fixtureDocument,
     });
+    await h.addResearcher();
     const tokens = row.tokens;
     const path = "/authoring/projects/" + h.projectId;
     const address = h.origin + "/next/?project=" + h.projectId;
@@ -613,7 +615,7 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
       } else await button.click();
       await page.locator("[data-z58-discussion]").waitFor();
     };
-    for (const [index,who] of ["owner","viewer"].entries()) {
+    for (const [index,who] of ["owner","researcher","viewer"].entries()) {
       const token = tokens[index]!;
       const page = await browser.newPage({viewport:index===0?{width:1280,height:800}:{width:1024,height:768}});
       await page.context().addCookies([{name:"qa_account",value:h.cookies[who]!.slice(11),url:h.origin,httpOnly:true,sameSite:"Strict"}]);
@@ -632,13 +634,14 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
       let tickets = 0;
       await Promise.all([
         page.waitForResponse(response => isTicket(response) && ++tickets === 2, { timeout: 10_000 }),
-        open(page,token,who==="viewer"),
+        open(page,token,who!=="owner"),
       ]);
       expect(operations).toHaveLength(index);
       expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
       expect(await page.locator("[data-cmt-echo]").innerText()).toBe("“"+token.value+"”");
       expect(await page.locator("[data-cmt-resolve]").count()).toBe(0);
-      expect(await page.locator("[data-prose][contenteditable]").count()).toBe(0);
+      // #1979: a signed-in Producer types here; a Researcher and a Viewer still cannot.
+      expect(await page.locator("[data-prose][contenteditable]").count()).toBe(who==="owner"?1:0);
       await page.locator("[data-cmt-composer]").fill("Selected "+who);
       await page.locator("[data-cmt-post]").click();
       await expect.poll(()=>page.locator("[data-cmt-msgs]").innerText(),{timeout:20_000}).toContain("Selected "+who);
@@ -650,7 +653,8 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
         operation:{kind:"create",threadId:thread.id,anchor,anchorCapture:{projectId:h.projectId,documentRevision:before.revision,
           anchor,liveText:{quote:token.value,startRelative:expect.any(String) as unknown,endRelative:expect.any(String) as unknown,characterDigest:expect.stringMatching(/^[a-f0-9]{64}$/u) as unknown}}}}});
       expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe(thread.id);
-      if (who==="viewer") {
+      expect(thread.messages[0]?.actorId).toBe(h.actors[who]!.principalId);
+      if (who!=="owner") {
         expect(await page.locator("[data-undo],[data-otosort]").count()).toBe(0);
         expect(await page.locator("[data-cmt-resolve]").getAttribute("aria-disabled")).toBe("true");
       }
@@ -664,7 +668,7 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
       expect(operations).toHaveLength(index+1);
       if (who==="viewer") {
         await page.locator("[data-cmt-close]").click();
-        await open(page,tokens[2]!);
+        await open(page,tokens[3]!);
         expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
         await page.locator("[data-cmt-composer]").fill("Keep stale draft");
         // Another actor changes the saved basis after the original live capture.
@@ -677,14 +681,14 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
         // Replacing the saved document also advances the comment CAS. The
         // rejection occurs before the anchor check, so read the newer basis
         // without attaching it to the old page or attempting a new write.
-        expect(await rejected.json()).toEqual({error:"version_conflict",currentCommentRevision:3});
+        expect(await rejected.json()).toEqual({error:"version_conflict",currentCommentRevision:4});
         await expect.poll(()=>page.locator("[data-z58-discussion] [role=alert]").innerText()).toContain("The script changed. Copy your draft, reload and select the words again.");
         expect(await page.locator("[data-cmt-composer]").inputValue()).toBe("Keep stale draft");
         const after = await view();
         expect(after.documentRevision).toBe(before.revision+1);
-        expect(after.commentRevision).toBe(3);
-        expect(after.threads).toHaveLength(2);
-        expect(operations).toHaveLength(3);
+        expect(after.commentRevision).toBe(4);
+        expect(after.threads).toHaveLength(3);
+        expect(operations).toHaveLength(4);
       }
       await page.context().close();
     }
