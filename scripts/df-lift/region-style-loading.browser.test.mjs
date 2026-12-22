@@ -92,7 +92,12 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 600_00
             assert.ok(installed.links.every(sheet => traffic.requests.includes(sheet.path)));
             assert.deepEqual(responses.map(response => response.path).sort(), [...traffic.requests].sort());
             for (const id of required) assert.ok(traffic.requests.some(file => file.startsWith("/next/z" + id + "-")), name + " requires Z" + id);
-            for (const id of forbidden) assert.ok(!traffic.requests.some(file => file.startsWith("/next/z" + id + "-")), name + " excludes Z" + id);
+            const sharedHeader = ["/next/z40-library-header.generated.css", "/next/z40-library.css"];
+            if (name === "stash") {
+              for (const path of sharedHeader) assert.ok(traffic.requests.includes(path), "Stash mounts the shared header");
+            }
+            for (const id of forbidden) assert.ok(!traffic.requests.some(file => file.startsWith("/next/z" + id + "-")
+              && !(name === "stash" && sharedHeader.includes(file))), name + " excludes hidden Z" + id);
             console.log(JSON.stringify({name, size, responses, total: responses.reduce((sum, entry) => sum + entry.bytes, 0)}));
             const count = traffic.requests.length;
             if (name === "default") {

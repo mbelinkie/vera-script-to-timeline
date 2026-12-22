@@ -148,6 +148,7 @@ const libraryFiles = [
   ...controls, "z40-library-quotes-list.generated.css", "z40-library-footage-list.generated.css", "z40-library.css",
   "z41-footage-base.generated.css", ...footage, "z41-library.css", "z42-quote-base.generated.css", ...quotes, "z42-quotes.css",
 ];
+const sharedHeaderFiles = ["z40-library-header.generated.css", "z40-library.css"];
 const stashBase = "z44-stash-base.generated.css", stashEmpty = "z44-stash-empty.generated.css",
   stashPopulated = "z44-stash-populated.generated.css", stashHand = "z44-stash.css";
 const commentsFiles = ["z45-comments-header.generated.css", "z45-comments-list.generated.css", "z45-comments.css"];
@@ -158,8 +159,8 @@ const lowerFiles = ["z72-fields-base.generated.css", "z72-template-missing.gener
 test("cold CSS sources and family delta sets match visible real owners", async () => {
   for (const [query, saved, expected] of [
     ["", receipt(), libraryFiles],
-    ["panel=stash", receipt(), [stashBase, stashPopulated, stashHand]],
-    ["panel=stash", receipt({ stash: "empty" }), [stashBase, stashEmpty, stashHand]],
+    ["panel=stash", receipt(), [...sharedHeaderFiles, stashBase, stashPopulated, stashHand]],
+    ["panel=stash", receipt({ stash: "empty" }), [...sharedHeaderFiles, stashBase, stashEmpty, stashHand]],
     ["panel=comments", receipt(), commentsFiles],
     ["float=music", receipt(), [...libraryFiles, ...floatFiles]],
     ["float=history", receipt(), [...libraryFiles, ...historyFiles]],

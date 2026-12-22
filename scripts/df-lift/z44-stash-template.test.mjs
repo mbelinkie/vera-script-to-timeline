@@ -1,9 +1,11 @@
+/* global URL, URLSearchParams */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile, readdir } from "node:fs/promises";
 import * as populated from "../../packages/project-service-host/browser/next/z44-stash-populated.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z44-stash-empty.generated.js";
 import { z44Elements, z44Part, z44Template, renderZ44Shell } from "../../packages/project-service-host/browser/next/z44-stash.js";
+import libraryRegion from "../../packages/project-service-host/browser/next/96-z40-library.region.js";
 import region from "../../packages/project-service-host/browser/next/98-z44-stash.region.js";
 import { orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
 import { assertSeedOwners } from "./seed-dispatch.mjs";
@@ -102,7 +104,7 @@ test("shell binds actual count or true empty state, not prototype data; controls
   assert.equal(z44Template(receipt([{ id: "duplicate" }, { id: "duplicate" }]), "stash"), null);
 });
 
-test("descriptor owns only its mounted root; resize follows sidePanel and cleanup preserves siblings", async () => {
+test("descriptor owns only its two mounted siblings; resize follows sidePanel and cleanup preserves siblings", async () => {
   const first = new Element("aside");
   const sibling = new Element("div");
   first.append(sibling);
@@ -112,19 +114,28 @@ test("descriptor owns only its mounted root; resize follows sidePanel and cleanu
     viewport: () => viewport, requireSlot(name) { assert.equal(name, "sidePanel"); return slot; },
     onResize(fn) { resize = fn; }, defer(fn) { cleanup = fn; } };
   assert.equal(region.styleOrder, 144);
-  assert.deepEqual(orderedStyles([region]), ["z44-stash-base.generated.css", "z44-stash.css"]);
+  assert.deepEqual(orderedStyles([region, libraryRegion]), [...libraryRegion.styles, "z44-stash-base.generated.css", "z44-stash.css"]);
+  assert.deepEqual(region.sharedStyles, ["z40-library-header.generated.css", "z40-library.css"]);
   assert.deepEqual(region.styleStates(ctx), [populated]);
   region.mount(ctx);
-  const oldRoot = first.nodes[1];
-  assert.deepEqual(first.nodes, [sibling, oldRoot]);
+  const [oldTitle, oldRoot] = first.nodes.slice(1);
+  assert.deepEqual(first.nodes, [sibling, oldTitle, oldRoot]);
+  assert.equal(oldTitle.getAttribute("data-df-lift"), "z40-library-header");
+  assert.match(oldTitle.textContent, /Stash/);
+  const close = oldTitle.querySelectorAll("[data-cmt-side-close]")[0];
+  assert.equal(close.getAttribute("data-z40-unwired"), "");
+  assert.equal(close.getAttribute("data-z40-side-close"), "1");
+  assert.equal(close.getAttribute("disabled"), null);
+  assert.equal(close.getAttribute("aria-label"), "Close the sidebar. Drafts are kept.");
   slot = new Element("aside");
   slot.append(...first.nodes.slice());
   viewport = sizes[1];
   resize();
   assert.equal(slot.nodes[0], sibling);
-  assert.equal(slot.nodes.length, 2);
-  assert.notEqual(slot.nodes[1], oldRoot);
-  assert.equal(slot.nodes[1].getAttribute("data-df-variant"), viewport);
+  assert.equal(slot.nodes.length, 3);
+  assert.notEqual(slot.nodes[1], oldTitle);
+  assert.notEqual(slot.nodes[2], oldRoot);
+  for (const node of slot.nodes.slice(1)) assert.equal(node.getAttribute("data-df-variant"), viewport);
   cleanup();
   assert.deepEqual(slot.nodes, [sibling]);
   const pending = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z44.json", import.meta.url), "utf8"));

@@ -26,6 +26,12 @@ export function orderedStyles(regions) {
     }
   }
   if (!ids.size) throw new Error("No regions");
+  for (const region of regions) {
+    if (region.sharedStyles !== undefined && (!Array.isArray(region.sharedStyles)
+      || region.sharedStyles.some(file => !assets.has(file)))) {
+      throw new Error("Invalid shared CSS: " + region.id);
+    }
+  }
   return [...regions].sort((a, b) => a.styleOrder - b.styleOrder).flatMap(r => r.styles);
 }
 
@@ -257,8 +263,8 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
   }
   function loadBaseStyles(savedProject) {
     if (!allStyles) throw new Error("Regions not prepared");
-    const files = withProject(savedProject, () => eligibleRegions().flatMap(region => region.styles));
-    return loadStyles(document, allStyles, files);
+    const files = withProject(savedProject, () => eligibleRegions().flatMap(region => [...region.styles, ...(region.sharedStyles ?? [])]));
+    return loadStyles(document, allStyles, [...new Set(files)]);
   }
   function stateStyles(savedProject) {
     const templates = withProject(savedProject, () => eligibleRegions().flatMap(region => region.styleStates?.(ctx) ?? []));
