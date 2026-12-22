@@ -24,6 +24,14 @@ uv run --frozen python -m vera_timeline_agent.presenter_takes \
   "/path/to/recording.mov" --audio "/path/to/sound.wav" --sync-only
 ```
 
+To find out which sound belongs to which clip, give a shoot's files in any
+order. Each clip is paired, "check sync" or without separate sound; nothing is
+changed or saved:
+
+```sh
+uv run --frozen python -m vera_timeline_agent.presenter_pairing /path/to/files/*
+```
+
 ## The script
 
 Three kinds of script file work:
