@@ -129,3 +129,14 @@ test("unreadable quotes never fabricate results, even with filtered or empty foo
     }
   }
 });
+
+test("search and sort retain the oldest unique footage in a 502-card catalog", () => {
+  const oldest = clip("oldest", "Archive source", "Unique oldest testimony", "2025-01-01", 0);
+  const cards = [...Array.from({length: 501}, (_, i) => clip("new-" + i, "Recent source", "New transcript", "2026-01-01", 0)), oldest];
+  const plan = planLibrary(filters({ query: "ARCHIVE testimony", kind: "footage" }), cards, quotes);
+  assert.deepEqual([...plan.footageShown], ["oldest"]);
+  assert.equal(plan.footageOrder.length, 502);
+  assert.equal(plan.footageOrder.at(-1), "oldest");
+  assert.match(plan.count, /^1 of 502 clips/u);
+  assert.equal(planLibrary(filters({ sort: "old" }), cards, quotes).footageOrder[0], "oldest");
+});

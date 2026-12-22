@@ -98,6 +98,7 @@ const rootBrowserFiles = {
   "scripts/visual-fidelity-selfrender.test.mjs": "visual-fidelity* excluded by issue even though fake selfrender cases are pure",
   [LIFT_DIR + "next-seed.test.mjs"]: "seeded Chromium acceptance",
   [LIFT_DIR + "z11-hidden-count-startup.browser.test.mjs"]: "standalone generated Chromium startup regression",
+  [LIFT_DIR + "overlay-boundaries.browser.test.mjs"]: "withSeed and a direct Chromium launch; seeded overlay sweep",
   [LIFT_DIR + "z10-gate.test.mjs"]: "spawns visual-fidelity gate",
   [LIFT_DIR + "z11-gate.test.mjs"]: "spawns visual-fidelity gate",
   [LIFT_DIR + "z20-gate.test.mjs"]: "spawns visual-fidelity gate",

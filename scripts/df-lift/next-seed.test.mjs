@@ -319,7 +319,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         } finally { await anonymous.close(); }
         assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
         if (loadedChecks.some(check=>check.id==="z58-discussion")) {
-          await accountDiscussionSeed({ browser, account, projectId, viewports: VIEWPORTS,
+          await checks.timed("z58-discussion", "account journey", () => accountDiscussionSeed({ browser, account, projectId, viewports: VIEWPORTS,
             async orphanSeedThread({ anchor, quotedText }) {
               assert.deepEqual(await readSaved(), saved, "account discussion actions never change the saved document");
               // After all measurements, make an independent fixture edit so the
@@ -336,8 +336,10 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
               await fixtureRequest(page, "/authoring/projects/" + projectId + "/document", "PUT",
                 { expectedRevision: saved.revision, clientMutationId: randomUUID(), document: edited.document });
             },
-          });
+          }));
         }
+        // Copy these into seed-durations.json when the CI shards drift out of balance.
+        console.log("Seed check seconds:", JSON.stringify(checks.seconds()));
       } finally { await context.close(); }
     } finally { await browser.close(); await server.close(); }
   }, { viewer: loadedChecks.some(check => ["z35-viewer", "z30-on-camera", "z21-narration", "z32-cards", "z56-sorting", "z11-row2", "z57-stash-actions"].includes(check.id)) });
