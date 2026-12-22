@@ -3,7 +3,9 @@
 What is "said" is the script's first line, starting where the sound first gets
 loud. A recording of 25 seconds or more says something else entirely. While a
 file called `hang` is in the folder named by VERA_TEST_ENGINES, recognition
-waits in a process group of its own, as the real engines do.
+waits in a process group of its own, as the real engines do. A file called
+`takes` there makes it a whole shoot: that first line is read quickly as many
+times as the file says, and the second sentence of the second read gets no times.
 """
 
 import os
@@ -38,31 +40,37 @@ def stages(audio, recognizer, config, *, script_text, policy, **_):
         rate, count = sound.getframerate(), sound.getnframes()
         samples = np.frombuffer(sound.readframes(count), dtype="<i2")
     start = int(np.argmax(np.abs(samples) > 1000)) / rate + 0.05
-    said = script_text.splitlines()[0]
-    if count / rate >= 25:
+    line = said = script_text.splitlines()[0]
+    reads = int((NOTES / "takes").read_text()) if (NOTES / "takes").exists() else 0
+    pace, length = (90, 70) if reads else (400, 250)
+    untimed = line.count(".") + 1 if reads > 1 else -1
+    if reads:
+        said = " ".join([line] * reads)
+    elif count / rate >= 25:
         said = "purple elephants juggle quietly underneath seven marble staircases"
     tokens, words = [], []
     sentence = first = 0
     for index, word in enumerate(said.split()):
         # Each sentence is said in the next loud stretch, three seconds on.
-        a = round((start + 3 * sentence + 0.4 * (index - first)) * 1000)
+        a = round((start + 3 * sentence) * 1000) + pace * (index - first)
+        timed = sentence != untimed
         if word.endswith("."):
             sentence, first = sentence + 1, index + 1
         tokens.append(
             {
                 "index": index,
                 "display": word,
-                "anchorStartMs": a,
-                "anchorEndMs": a + 250,
+                "anchorStartMs": a if timed else None,
+                "anchorEndMs": a + length if timed else None,
             }
         )
         words.append(
             {
                 "tokenIndex": index,
                 "text": word.strip(".").lower(),
-                "startMs": a,
-                "endMs": a + 250,
-                "status": "acoustic",
+                "startMs": a if timed else None,
+                "endMs": a + length if timed else None,
+                "status": "acoustic" if timed else "missing",
             }
         )
     return SimpleNamespace(

@@ -50,7 +50,7 @@
   "test/next-z58-account.test.ts": 49.1,
   "test/page-authoring.test.ts": 13.7,
   "test/pg-pool.test.ts": 0.0,
-  "test/presenter-import.test.ts": 89.0,
+  "test/presenter-import.test.ts": 129.0,
   "test/problem-reports.test.ts": 8.8,
   "test/prompter-authoring.test.ts": 0.0,
   "test/qa-config.test.ts": 0.0,

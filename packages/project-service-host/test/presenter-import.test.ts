@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import type { NarrationBlockV2, PresenterAnalysisSubmissionV1, PresenterAnalysisV1, PresenterRecordingsV1,
   ScriptDocumentV2 } from "@vera/contracts/v2";
+import { MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { nudgedAnalysis, type PresenterImport, presenterScriptInput } from "../src/presenter-import.js";
@@ -24,7 +25,7 @@ type View = ReturnType<PresenterImport["view"]> & { chosen?: { added: number; al
 type FileView = View["files"][number];
 
 /** Two rows: the first covered by a picture, the second on camera. */
-function twoRows(document: ScriptDocumentV2): void {
+function twoRows(document: ScriptDocumentV2, lines: readonly string[] = LINES): void {
   const first = document.activeDraft.blocks[0] as NarrationBlockV2;
   const second = structuredClone(first);
   Object.assign(second, { id: randomUUID(), orderKey: "zz" });
@@ -34,7 +35,7 @@ function twoRows(document: ScriptDocumentV2): void {
     playoutPolicy: "match_structural_interval", version: 1 }];
   [first, second].forEach((row, index) => {
     const token = row.tokens[0]!;
-    row.text = LINES[index]!;
+    row.text = lines[index]!;
     row.tokens = [...row.text.matchAll(/\S+/gu)].map((word, at) => ({ ...token,
       id: at || index ? randomUUID() : token.id, value: word[0], startOffset: word.index, endOffset: word.index + word[0].length }));
   });
@@ -62,7 +63,7 @@ beforeAll(async () => {
 });
 afterAll(async () => { await rm(media, { recursive: true, force: true }); });
 
-async function importHost() {
+async function importHost(edit: (document: ScriptDocumentV2) => void = twoRows) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "vera-1966-")));
   const root = join(directory, "imports"), originals = join(directory, "shoot");
   await mkdir(root, { mode: 0o700 });
@@ -70,7 +71,7 @@ async function importHost() {
   vi.stubEnv("VERA_TEST_ENGINES", directory);
   let picked: string[] = [];
   const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true, {
-    imports: { root, python, cwd: repository, worker: [worker], chooseFiles: () => Promise.resolve(picked) }, edit: twoRows });
+    imports: { root, python, cwd: repository, worker: [worker], chooseFiles: () => Promise.resolve(picked) }, edit });
   const base = `${h.origin}/v1/projects/${h.projectId}`;
   const call = (path: string, who = "editor", body?: object | "POST") => fetch(base + path, {
     headers: { authorization: h.bearers[who]!, ...(typeof body === "object" && { "content-type": "application/json" }) },
@@ -114,7 +115,9 @@ async function importHost() {
     if (on) await writeFile(join(directory, "hang"), "");
     else await rm(join(directory, "hang"));
   };
-  return { h, base, root, originals, call, act, pick, view, named, until, catalogue, analysis, runs, engine, hang,
+  /** Makes the stand-in engines hear the first line this many times. */
+  const reads = (count: number) => writeFile(join(directory, "takes"), String(count));
+  return { h, base, root, originals, reads, call, act, pick, view, named, until, catalogue, analysis, runs, engine, hang,
     stop: async () => { await h.stop(); vi.unstubAllEnvs(); await rm(directory, { recursive: true, force: true }); } };
 }
 
@@ -290,6 +293,59 @@ it("never settles for the camera's sound when the sound chosen with it was lost,
     expect(t.named(view, "A002.mov").sync).toMatchObject({ state: "paired", soundName: "ZOOM0001.wav" });
     expect((await t.catalogue()).recordings.map(({ file, sync }) => [file.name, sync.state]))
       .toEqual([["A001.mov", "paired"], ["A002.mov", "paired"]]);
+  } finally { await t.stop(); }
+});
+
+it("imports a whole shoot over 512 KB, then a pickup of a row that already has more than eleven takes", async () => {
+  // Five sentences of 24 different words, each said in one loud stretch.
+  const syllables = ["ba", "do", "fi", "gu", "ka", "lo", "mi", "nu", "pa", "ro", "si"];
+  const words = syllables.flatMap((a) => syllables.map((b) => a + b + "x")).slice(0, 120);
+  const line = Array.from({ length: 5 }, (_, at) => words.slice(at * 24, at * 24 + 24).join(" ") + ".").join(" ");
+  const t = await importHost((document) => { twoRows(document, [line, LINES[1]!]); });
+  const READS = 28, seconds = 3 + READS * 15;
+  try {
+    const at = (name: string) => join(t.originals, name);
+    ffmpeg(...noise(seconds + 1, 12), "-ar", "16000", at("shoot.wav"));
+    ffmpeg(...picture(seconds), "-ss", "0.5", "-i", at("shoot.wav"), "-t", String(seconds), ...encoded, at("shoot.mov"));
+    ffmpeg(...picture(20), ...noise(20, 13), ...encoded, at("pickup.mov"));
+    await t.reads(READS);
+    await t.pick("shoot.mov", "shoot.wav");
+    const shoot = t.named(await t.until({ "shoot.mov": "done", "shoot.wav": "done" }), "shoot.mov");
+    expect(shoot).toMatchObject({ sync: { state: "paired" }, published: { takes: READS } });
+    const submitted = join(t.root, t.h.projectId, shoot.fileId, "presenter-analysis.json");
+    expect((await stat(submitted)).size).toBeGreaterThan(MAX_PROJECT_API_BODY_BYTES);
+
+    // All of it is listed, and all of it can be read back.
+    const first = await t.analysis(shoot.published!.analysisId);
+    const numbers = ({ takes }: PresenterAnalysisV1) => takes.map(({ number }) => number);
+    const upTo = Array.from({ length: READS }, (_, index) => index + 1);
+    expect(numbers(first)).toEqual(upTo);
+    expect(first.takes.map(({ readings }) => readings.length)).toEqual(upTo.map(() => 5));
+    expect(first.takes[1]!.readings[1]).toMatchObject({ cut: null });
+    expect(first.takes[1]!.readings[1]!.words.every(({ timing }) => timing === "missing")).toBe(true);
+
+    // Moving the sound publishes it all again. Every take and reading is still
+    // itself, even the one with no times to compare.
+    await t.act(`files/${shoot.fileId}/sync`, { sound: "separate", nudgeFrames: 3 });
+    const nudged = t.named(await t.until({ "shoot.mov": "done" }), "shoot.mov").published!;
+    expect(nudged.analysisId).not.toBe(first.analysisId);
+    const moved = await t.analysis(nudged.analysisId);
+    expect(moved.takes.map(({ takeId }) => takeId)).toEqual(first.takes.map(({ takeId }) => takeId));
+    expect(numbers(moved)).toEqual(upTo);
+    expect(readingIds(moved)).toEqual(readingIds(first));
+
+    // A pickup on another card carries on the row's numbering.
+    await t.reads(1);
+    await t.pick("pickup.mov");
+    const pickup = t.named(await t.until({ "pickup.mov": "done" }), "pickup.mov");
+    expect(numbers(await t.analysis(pickup.published!.analysisId))).toEqual([READS + 1]);
+    expect((await t.catalogue()).recordings.map(({ file }) => file.name)).toEqual(["shoot.mov", "pickup.mov"]);
+
+    // The running service accepts what the take finder wrote as one request, too.
+    const posted = await fetch(t.base + "/presenter-recordings/analyses", { method: "POST", body: await readFile(submitted),
+      headers: { authorization: t.h.bearers.editor!, "content-type": "application/json" } });
+    expect(posted.ok, String(posted.status)).toBe(true);
+    expect(numbers((await posted.json() as { analysis: PresenterAnalysisV1 }).analysis)).toEqual(upTo);
   } finally { await t.stop(); }
 });
 
