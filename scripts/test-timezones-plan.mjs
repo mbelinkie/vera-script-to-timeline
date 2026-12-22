@@ -18,7 +18,7 @@ const browserFiles = {
   [host]: [
     "account.browser", "clip-breaker.browser", "collaboration-authoring.browser",
     "collaboration-card-reorder.browser", "countdown-settings.browser", "collaboration-sorting.browser", "comments-authoring.browser",
-    "history-authoring.browser", "history-m3.browser", "history-restore.browser", "live-authoring.browser", "next-save-receipt.browser",
+    "history-authoring.browser", "history-m3.browser", "history-restore.browser", "live-authoring.browser", "next-save-receipt.browser", "next-section-breaks.browser",
     "research-still-panel.browser", "youtube-presentation-camera.browser", "youtube-timeline.browser", "youtube-viewport.browser",
     "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",
     "contributions-panel", "next-z22-account", "next-z45-account", "next-z58-account",

@@ -1,0 +1,76 @@
+/* #1854: r36's section menus and inline title field (S03 Integrated Authoring
+   r36.dc.html: data-secmenu, data-addsecmenu, data-secedit and r.secEditStyle).
+   r36's own declarations, written out; the ▾ takes the look of the divider it joins. */
+#z20-script [data-secmore][aria-expanded="true"] { opacity: 1; }
+
+#z20-script .z20-section-menu {
+  position: absolute;
+  z-index: 40;
+  box-sizing: border-box;
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #171a20;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 45%);
+}
+#z20-script .z20-section-menu[data-secmenu] { right: 12px; top: 44px; width: 200px; }
+/* r36 hangs this menu 14px below the divider buttons' top: 3px below the divider line. */
+#z20-script .z20-section-menu[data-addsecmenu] { top: 3px; width: 236px; }
+#z20-script .z20-section-menu > button {
+  box-sizing: border-box;
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-height: 32px;
+  margin: 0;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #e7e4dd;
+  text-align: left;
+  cursor: pointer;
+}
+#z20-script .z20-section-menu > button:hover { background: #232833; }
+#z20-script .z20-section-menu > button:focus { outline: 2px solid #f4e1b9; outline-offset: -2px; }
+#z20-script .z20-section-menu span:first-child { font: 600 12.5px/1.3 Inter, sans-serif; }
+#z20-script .z20-section-menu span:last-child {
+  font: 500 11px/1.35 Inter, sans-serif;
+  color: #9aa1ab;
+  text-wrap: pretty;
+}
+
+#z20-script [data-sechead]:has(> [data-secedit]) > h2 { visibility: hidden; min-height: 1.3em; }
+#z20-script [data-secedit] {
+  position: absolute;
+  left: 20px;
+  top: 10px;
+  box-sizing: border-box;
+  width: min(560px, 80%);
+  height: 38px;
+  margin: 0;
+  padding: 0 8px;
+  border: 1px solid #c49b50;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #16181c;
+  font: 600 21px/1.3 Inter, sans-serif;
+  box-shadow: 0 0 0 3px rgb(196 155 80 / 22%);
+}
+#z20-script [data-df-variant="1024x768"] > [data-secedit] { left: 12px; top: 8px; }
+
+/* The ▾ is the right-hand end of Add row, as r36 joins them. */
+#z20-script .z20-gap:has(> [data-z20-gap-more]) > [data-z20-gap-action="add-row"] {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+#z20-script .z20-gap > [data-z20-gap-more] {
+  width: 22px;
+  margin-left: -4px;
+  padding: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+#z20-script .z20-gap:has(> [aria-expanded="true"]) > button { opacity: 1; }

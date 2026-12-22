@@ -235,6 +235,7 @@
       "test/next-narration.test.ts",
       "test/next-read.test.ts",
       "test/next-save-receipt.browser.test.ts",
+      "test/next-section-breaks.browser.test.ts",
       "test/next-z22-account.test.ts",
       "test/next-z22-data.test.ts",
       "test/next-z22-read.test.ts",

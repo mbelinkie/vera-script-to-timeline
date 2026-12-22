@@ -33,12 +33,11 @@ async function assertFrameControls(page, saved) {
   assert.equal(await comment.getAttribute("aria-label"), "Start a discussion on the whole row " + name);
   assert.equal(await comment.innerText(), "+ Comment on row");
   const unwired = script.locator("[data-z20-unwired]");
-  // DF-57 (#1164) wires the row ⋯ in a writable session (the seed is an enrolled local Producer).
-  assert.equal(await unwired.count(), blocks.filter((block) => block.type === "section").length +
-    blocks.filter((block) => block.type !== "section").length);
+  // DF-57 (#1164) wires the row ⋯ and #1854 the section ⋯ in a writable session (the seed is an enrolled local Producer).
+  assert.equal(await unwired.count(), blocks.filter((block) => block.type !== "section").length);
   const before = await script.innerHTML();
   const url = page.url();
-  for (const [control, host] of [[more, heading], [comment, band]]) {
+  for (const [control, host] of [[comment, band]]) {
     await page.mouse.move(1, 1);
     assert.equal(await opacity(control), "0");
     assert.equal((await note(control)).display, "none");
@@ -73,8 +72,18 @@ async function assertFrameControls(page, saved) {
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("[data-cmt-rm]").count(), 0);
   await menu.evaluate((element) => element.blur());
+  // The section ⋯ is wired too (#1854). This opening heading is not a break, so it offers only Rename.
   await page.mouse.move(1, 1);
-  assert.equal(await script.innerHTML(), before, "unwired controls change nothing");
+  assert.equal(await opacity(more), "0");
+  await heading.hover({ position: { x: 4, y: 4 } });
+  assert.equal(await opacity(more), "1", "r36 shows the section ⋯ while its heading is hovered");
+  await more.click();
+  assert.deepEqual(await heading.locator("[data-secmenu] [role=menuitem]").allInnerTexts(), ["Rename\nEdit the title in place."]);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("[data-secmenu]").count(), 0);
+  await more.evaluate((element) => element.blur());
+  await page.mouse.move(1, 1);
+  assert.equal(await script.innerHTML(), before, "opening the menus and using unwired controls change nothing");
   assert.equal(page.url(), url);
 }
 
@@ -128,13 +137,15 @@ export default {
     await assertSavedBlocks(next, saved, viewport);
     assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type').count(), 1);
     assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type + [data-z20-kind="row"]').getAttribute("data-z20-block"), report.allRows.nrq30);
-    // The section ⋯ must not mutate or open editing UI. The row ⋯ opens DF-57's
-    // row menu (#1164), which saves nothing until an action is picked.
+    // The row ⋯ opens DF-57's row menu (#1164) and the section ⋯ its own (#1854).
+    // Neither saves anything until an action is picked.
     await next.locator("#z20-script [data-rowmenu]").first().dispatchEvent("click");
     assert.equal(await next.locator("#next-page-scroller [data-cmt-rm]").count(), 1);
     await next.keyboard.press("Escape");
     assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
     await next.locator("#z20-script [data-secmore]").first().dispatchEvent("click");
+    assert.equal(await next.locator("#z20-script [data-secmenu]").count(), 1);
+    await next.keyboard.press("Escape");
     assert.equal(await next.locator('#z20-script [aria-expanded="true"]').count(), 0);
     await assertFrameControls(next, saved);
   },
