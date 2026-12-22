@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import {
   ProjectAuthError,
   type ProjectAuthorizationService,
-  type SqlPool,
+  type SqlClient, type SqlPool,
 } from "@vera/project-authorization";
 
 type UserPrincipal = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
@@ -75,7 +75,23 @@ function validClock(now: Date): string {
   return now.toISOString();
 }
 
-interface OfferRow {
+export interface CredentialStamp {
+  catalog_generation: number | null;
+  admission_generation: string | null;
+}
+
+export function currentCredentialStamp(
+  authorization: ProjectAuthorizationService, row: CredentialStamp,
+  decision: Awaited<ReturnType<ProjectAuthorizationService["authorizeInTransaction"]>>,
+): boolean {
+  return !authorization.sharedCatalog || (
+    row.catalog_generation !== null && row.admission_generation !== null &&
+    row.catalog_generation === decision.membershipVersion &&
+    row.admission_generation === decision.admissionGeneration
+  );
+}
+
+interface OfferRow extends CredentialStamp {
   id: string;
   created_by: string;
   offer_digest: string;
@@ -106,13 +122,14 @@ export class ProjectAgentPairingService {
     const expiresAt = validClock(new Date(created.getTime() + PAIRING_TTL_MS));
     const offerToken = issueToken("stto_");
     const offerId = randomUUID();
-    await this.authorization.withAuthorizedMutation(projectId, producer, "manage_settings", async (db, actorId) => {
+    await this.authorization.withAuthorizedMutation(projectId, producer, "manage_settings", async (db, actorId, decision) => {
       await db.query(
         "INSERT INTO stt_build_pairing_offers" +
-          "(id,project_id,created_by,offer_digest,agent_label,protocol_version,created_at,expires_at) " +
-          "VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+          "(id,project_id,created_by,offer_digest,agent_label,protocol_version,created_at,expires_at,catalog_generation,admission_generation) " +
+          "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         [offerId, projectId, actorId, tokenDigest(offerToken), input.agentLabel,
-          AGENT_PROTOCOL_VERSION, createdAt, expiresAt],
+          AGENT_PROTOCOL_VERSION, createdAt, expiresAt,
+          this.authorization.sharedCatalog ? decision.membershipVersion : null, decision.admissionGeneration ?? null],
       );
     });
     return { offerId, offerToken, projectId, expiresAt };
@@ -136,28 +153,33 @@ export class ProjectAgentPairingService {
     try {
       await db.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
       try {
-        const found = await db.query<OfferRow>(
-          "SELECT id,created_by,offer_digest,protocol_version,expires_at,consumed_at,revoked_at " +
-            "FROM stt_build_pairing_offers WHERE project_id=$1 AND offer_digest=$2 FOR UPDATE",
+        const readOffer = (lock: boolean) => db.query<OfferRow>(
+          "SELECT id,created_by,offer_digest,protocol_version,expires_at,consumed_at,revoked_at," +
+            "catalog_generation,admission_generation::text FROM stt_build_pairing_offers " +
+            "WHERE project_id=$1 AND offer_digest=$2" + (lock ? " FOR UPDATE" : ""),
           [input.projectId, digest],
         );
-        const offer = found.rows[0];
-        if (!offer || !sameDigest(digest, offer.offer_digest) ||
-            offer.protocol_version !== AGENT_PROTOCOL_VERSION ||
-            offer.consumed_at !== null || offer.revoked_at !== null ||
-            new Date(offer.expires_at).getTime() <= new Date(now).getTime()) {
-          throw new PairingError("pairing_not_available", 401);
-        }
-        // An issued offer must NOT outlive the producer's current membership.
-        // Reuse the canonical #379 row locks under this consume transaction.
+        // Discover immutable issuer first; acquire catalog locks before the
+        // offer row. Re-read every mutable field under the row lock.
+        const candidate = (await readOffer(false)).rows[0];
+        if (!candidate) throw new PairingError("pairing_not_available", 401);
+        let decision;
         try {
-          await this.authorization.authorizeInTransaction(db, input.projectId,
-            { principalKind: "user", principalId: offer.created_by }, "manage_settings");
+          decision = await this.authorization.authorizeInTransaction(db, input.projectId,
+            { principalKind: "user", principalId: candidate.created_by }, "manage_settings");
         } catch (error) {
           if (error instanceof ProjectAuthError && error.status === 403) {
             throw new PairingError("pairing_not_available", 401);
           }
           throw error;
+        }
+        const offer = (await readOffer(true)).rows[0];
+        if (!offer || offer.id !== candidate.id || offer.created_by !== candidate.created_by ||
+            !sameDigest(digest, offer.offer_digest) || !currentCredentialStamp(this.authorization, offer, decision) ||
+            offer.protocol_version !== AGENT_PROTOCOL_VERSION ||
+            offer.consumed_at !== null || offer.revoked_at !== null ||
+            new Date(offer.expires_at).getTime() <= new Date(now).getTime()) {
+          throw new PairingError("pairing_not_available", 401);
         }
         const claimed = await db.query<{ id: string }>(
           "UPDATE stt_build_pairing_offers SET consumed_at=$2 " +
@@ -171,9 +193,10 @@ export class ProjectAgentPairingService {
         await db.query(
           "INSERT INTO stt_project_build_agents" +
             "(id,project_id,pairing_offer_id,credential_digest,credential_version," +
-            "protocol_version,capabilities,paired_at) VALUES($1,$2,$3,$4,1,$5,$6,$7)",
+            "protocol_version,capabilities,paired_at,catalog_generation,admission_generation) VALUES($1,$2,$3,$4,1,$5,$6,$7,$8,$9)",
           [agentId, input.projectId, offer.id, tokenDigest(agentToken),
-            AGENT_PROTOCOL_VERSION, JSON.stringify({ supported: capabilities }), now],
+            AGENT_PROTOCOL_VERSION, JSON.stringify({ supported: capabilities }), now,
+            offer.catalog_generation, offer.admission_generation],
         );
         await db.query("COMMIT");
         return { agentId, agentToken, credentialVersion: 1, projectId: input.projectId };
@@ -215,13 +238,76 @@ export class ProjectAgentPairingService {
     });
   }
 
+  private async withParticipants<T>(projectId: string, principal: UserPrincipal, action: string,
+    discover: (db: SqlClient) => Promise<readonly string[]>,
+    operation: (db: SqlClient) => Promise<T>,
+  ): Promise<T> {
+    if (!this.authorization.sharedCatalog) {
+      return await this.authorization.withAuthorizedMutation(projectId, principal, action, operation);
+    }
+    const db = await this.pool.connect();
+    try {
+      await db.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
+      try {
+        const ids = [...new Set([principal.principalId, ...await discover(db)])];
+        if (ids.length > 101) throw new ProjectAuthError("authorization_unavailable", 503);
+        await db.query("SELECT user_id FROM public.lock_authoring_memberships($1,$2::uuid[])", [projectId, ids]);
+        await this.authorization.authorizeInTransaction(db, projectId, principal, action);
+        const result = await operation(db);
+        await db.query("COMMIT");
+        return result;
+      } catch (error) {
+        await db.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      }
+    } finally { db.release?.(); }
+  }
+
+  private async assertAgentIssuer(db: SqlClient, projectId: string, agentId: string): Promise<void> {
+    if (!this.authorization.sharedCatalog) return;
+    const result = await db.query<CredentialStamp & {
+      created_by: string; offer_generation: number | null; offer_admission: string | null;
+    }>(
+      "SELECT o.created_by,a.catalog_generation,a.admission_generation::text," +
+      "o.catalog_generation AS offer_generation,o.admission_generation::text AS offer_admission " +
+      "FROM stt_project_build_agents a JOIN stt_build_pairing_offers o " +
+      "ON o.id=a.pairing_offer_id AND o.project_id=a.project_id " +
+      "WHERE a.project_id=$1 AND a.id=$2 AND a.revoked_at IS NULL",
+      [projectId, agentId],
+    );
+    const row = result.rows[0];
+    if (!row || row.catalog_generation !== row.offer_generation || row.admission_generation !== row.offer_admission) {
+      throw new PairingError("agent_not_available", 404);
+    }
+    try {
+      const decision = await this.authorization.authorizeInTransaction(db, projectId,
+        { principalKind: "user", principalId: row.created_by }, "manage_settings");
+      if (!currentCredentialStamp(this.authorization, row, decision)) throw new PairingError("agent_not_available", 404);
+    } catch (error) {
+      if (error instanceof ProjectAuthError && error.status === 403) throw new PairingError("agent_not_available", 404);
+      throw error;
+    }
+  }
+
+  private async issuers(db: SqlClient, projectId: string, agentId?: string): Promise<string[]> {
+    const result = await db.query<{ created_by: string }>(
+      "SELECT DISTINCT o.created_by FROM stt_project_build_agents a JOIN stt_build_pairing_offers o " +
+      "ON o.id=a.pairing_offer_id AND o.project_id=a.project_id " +
+      "WHERE a.project_id=$1 AND a.revoked_at IS NULL" + (agentId === undefined ? "" : " AND a.id=$2"),
+      agentId === undefined ? [projectId] : [projectId, agentId],
+    );
+    return result.rows.map(row => row.created_by);
+  }
+
   async rotateAgent(projectId: string, producer: UserPrincipal, agentId: string): Promise<{
     agentId: string; agentToken: string; credentialVersion: number;
   }> {
     if (!validProjectUuid(projectId) || !validProjectUuid(agentId)) {
       throw new PairingError("invalid_pairing_request", 400);
     }
-    return await this.authorization.withAuthorizedMutation(projectId, producer, "manage_settings", async (db) => {
+    return await this.withParticipants(projectId, producer, "manage_settings",
+      db => this.issuers(db, projectId, agentId), async (db) => {
+      await this.assertAgentIssuer(db, projectId, agentId);
       const agentToken = issueToken("sttag_");
       const changed = await db.query<{ credential_version: string | number }>(
         "UPDATE stt_project_build_agents SET credential_digest=$3," +
@@ -240,7 +326,8 @@ export class ProjectAgentPairingService {
     canBuild: false; nativeVerified: false;
   }> {
     if (!validProjectUuid(projectId)) throw new PairingError("invalid_pairing_request", 400);
-    return await this.authorization.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db) => {
+    return await this.withParticipants(projectId, viewer, "view_build_results",
+      db => this.issuers(db, projectId), async (db) => {
       const rows = await db.query<{
         id: string; protocol_version: string; last_heartbeat_at: Date | string | null;
         credential_version: string | number;
@@ -249,9 +336,18 @@ export class ProjectAgentPairingService {
           "FROM stt_project_build_agents WHERE project_id=$1 AND revoked_at IS NULL ORDER BY id",
         [projectId],
       );
+      const eligible = [];
+      for (const row of rows.rows) {
+        try { await this.assertAgentIssuer(db, projectId, row.id); }
+        catch (error) {
+          if (error instanceof PairingError && error.code === "agent_not_available") continue;
+          throw error;
+        }
+        eligible.push(row);
+      }
       const time = this.clock().getTime();
       return {
-        agents: rows.rows.map((row) => ({
+        agents: eligible.map((row) => ({
           agentId: row.id, protocolVersion: row.protocol_version,
           connected: row.last_heartbeat_at !== null &&
             time >= new Date(row.last_heartbeat_at).getTime() &&

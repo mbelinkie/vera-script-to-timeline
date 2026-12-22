@@ -60,4 +60,4 @@ export function fixture() {
   return { head, row, card };
 }
 
-export function captureFixture() { return encodeCaptureFixture(pins().capture); }
+export function captureFixture(width = 1280, height = 2880) { return encodeCaptureFixture(pins().capture, width, height); }

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request as nodeRequest } from "node:http";
@@ -15,7 +15,8 @@ import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { harness, longDocumentFor } from "../../project-documents/test/helpers.js";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
-import { listenQaHttp, QaHttpRefusal } from "../src/http.js";
+import { HttpMaintenanceDrain, listenQaHttp, QaHttpRefusal } from "../src/http.js";
+import { SharedAdmissionGate, type AdmissionIdentity } from "../src/shared-admission-fence.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
 const closers: Array<() => Promise<void>> = [];
@@ -478,4 +479,85 @@ describe("restricted Node HTTP to Web Request bridge", () => {
       }
     }
   });
+});
+
+it("maintenance drain waits for work after client disconnect and refuses new requests", async () => {
+  const port = await unusedLoopbackPort();
+  const drain = new HttpMaintenanceDrain();
+  let enter!: () => void;
+  let finish!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const finishing = new Promise<void>(resolve => { finish = resolve; });
+  const server = await listenQaHttp("127.0.0.1", port, async () => {
+    enter();
+    await finishing;
+    return new Response("done");
+  }, undefined, undefined, drain);
+  const req = nodeRequest({ hostname: "127.0.0.1", port, path: "/", method: "POST" });
+  req.on("error", () => undefined);
+  req.end();
+  try {
+    await entered;
+    req.destroy();
+    drain.stopAccepting();
+    let settled = false;
+    const draining = drain.settled().then(() => { settled = true; });
+    expect((await rawRequest(port, "/")).status).toBe(503);
+    expect(settled).toBe(false);
+    finish();
+    await draining;
+    expect(settled).toBe(true);
+  } finally {
+    finish();
+    await drain.settled();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+it("maintenance gate refuses new HTTP before local stop and holds the disconnected request lease", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "shared-http-listener-"));
+  const gate = new SharedAdmissionGate(root);
+  const identity: AdmissionIdentity = {
+    deployment: randomUUID(),
+    database: { systemIdentifier: "76543212345", databaseOid: "17890", databaseName: "synthetic" },
+    epoch: 1,
+  };
+  let finish!: () => void;
+  let enter!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const finishing = new Promise<void>(resolve => { finish = resolve; });
+  const drain = new HttpMaintenanceDrain(() => gate.admit(identity, "authoring", "http"));
+  let server: Awaited<ReturnType<typeof listenQaHttp>> | undefined;
+  try {
+    const initial = await gate.initializeClosed(identity, randomUUID());
+    await gate.openVerified(initial, () => Promise.resolve("a".repeat(64)));
+    const port = await unusedLoopbackPort();
+    let calls = 0;
+    server = await listenQaHttp("127.0.0.1", port, async () => {
+      calls++;
+      enter();
+      await finishing;
+      return new Response("done");
+    }, undefined, undefined, drain);
+    const req = nodeRequest({ hostname: "127.0.0.1", port, path: "/", method: "POST" });
+    req.on("error", () => undefined);
+    req.end();
+    await entered;
+    req.destroy();
+    const closed = await gate.close(identity, randomUUID());
+    expect(drain.isAccepting).toBe(true);
+    expect((await rawRequest(port, "/")).status).toBe(503);
+    expect(calls).toBe(1);
+    await expect(gate.assertDrained(closed)).rejects.toThrow();
+    drain.stopAccepting();
+    finish();
+    await drain.settled();
+    await gate.assertDrained(closed);
+  } finally {
+    finish();
+    drain.stopAccepting();
+    await drain.settled();
+    if (server) await new Promise<void>(resolve => server!.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
 });
