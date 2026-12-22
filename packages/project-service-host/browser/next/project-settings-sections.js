@@ -334,7 +334,7 @@ function delivery({ h, add, readOnly }) {
   const fact = (label, value) => [h("span", "ps-fact", null, label), h("span", "ps-anywhere", null, value)];
   add(card(h, "drive", cardTitle(h, "Drive uploads"),
     h("div", "ps-facts", null, fact("Drive account", "Not connected"), fact("Upload folder", "—")),
-    !readOnly && h("div", "ps-actions ps-wrap", null, unwired(button(h, "Connect Google Drive…", " ps-btn-gold ps-btn-drive"))),
+    !readOnly && h("div", "ps-actions ps-wrap", null, unwired(button(h, "Connect Google Drive…", " ps-btn-drive"))),
     note(h, "Each build still asks whether to upload. Uploads go to this folder and aren’t shared.")));
   add(card(h, "presets", cardHead(h, "Render presets"),
     note(h, "Presets are made and saved in DaVinci Resolve. Choose the few this project’s builds can use; only presets VERA has tested to render MP4 can be added. In Build, Render MP4 starts off, with the default already chosen for when someone turns it on. Applies from the next build."),
