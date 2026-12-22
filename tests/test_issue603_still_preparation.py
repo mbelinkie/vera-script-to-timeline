@@ -839,3 +839,91 @@ def test_solid_receipt_identity_authorization_and_recovery(
     with pytest.raises(MediaPreparationError, match="output missing"):
         prepare(background, verify=True)
     assert not solid.video_path.exists()
+
+
+@pytest.mark.slow
+def test_blurred_receipt_refuses_transparency_and_altered_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tools = MediaTools()
+    fingerprint = tools.fingerprint()
+    monkeypatch.setattr(MediaTools, "fingerprint", lambda _: fingerprint)
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    rate = Fraction(25)
+    background: PreparedStillBackgroundV1 = {
+        "mode": "blurred_copy",
+        "width": 64,
+        "height": 36,
+    }
+
+    def prepare(source: Path, matte: PreparedStillBackgroundV1 | None) -> PreparedMedia:
+        fd = os.open(source, os.O_RDONLY)
+        try:
+            facts = FFmpegDecoder(ffprobe=tools.ffprobe, ffmpeg=tools.ffmpeg).decode(
+                fd, "image"
+            )
+        finally:
+            os.close(fd)
+        return prep_media_inputs.prepare_still_media(
+            source,
+            cast(OccurrenceMediaResolutionV2, _descriptor(source, facts, rate)),
+            _request(rate),
+            cast(RationalRate, wire(rate)),
+            authorization=PreparationAuthorization(
+                reference="blurred-test",
+                read_roots=(tmp_path,),
+                write_root=tmp_path / "prepared",
+                tool_hash=identity_hash(fingerprint),
+                minimum_free_bytes=0,
+            ),
+            tools=tools,
+            still_background=matte,
+        )
+
+    # Transparent pictures are refused exactly as they are for black.
+    clear = tmp_path / "clear.png"
+    Image.new("RGBA", (32, 24), (200, 30, 10, 128)).save(clear)
+    for matte in (None, background):
+        with pytest.raises(MediaPreparationError, match="still must be opaque RGB"):
+            prepare(clear, matte)
+
+    source = tmp_path / "still.png"
+    png(source, 32, 24)
+    prepared = prepare(source, background)
+    assert prepared.binding["stillBackground"] == background
+    record = json.loads(prepared.receipt_path.read_bytes())
+
+    def check(value: dict[str, Any]) -> None:
+        _validate_still_preparation(
+            prepared.binding["requirementKey"],
+            value,
+            value["binding"],
+            value["sourceProbe"],
+            value["deliveredProbe"],
+        )
+
+    check(record)
+    for field in ("inputs", "stillEvidence", "binding"):
+        for change in ({"width": 65}, {"mode": "solid"}, {"color": "#000000"}):
+            damaged = json.loads(prepared.receipt_path.read_bytes())
+            damaged[field]["stillBackground"].update(change)
+            with pytest.raises(V2PackageError, match="invalid blurred still receipt"):
+                check(damaged)
+    damaged = json.loads(prepared.receipt_path.read_bytes())
+    damaged["commands"][0][-3] = "brightness 100%"
+    with pytest.raises(V2PackageError, match="invalid blurred still recipe"):
+        check(damaged)
+    setting = {"mode": "blurred_copy"}
+    treatment = {
+        "kind": "still_frame",
+        "framingPolicy": "contain",
+        "background": setting,
+    }
+    timeline = {"width": 64, "height": 36}
+    binding = record["binding"]
+    _check_still_background(treatment, binding, {"imageBackground": setting}, timeline)
+    for frozen in ({"mode": "black"}, {"mode": "solid", "color": "#336699"}):
+        with pytest.raises(V2PackageError, match="still background differs"):
+            _check_still_background(
+                treatment, binding, {"imageBackground": frozen}, timeline
+            )

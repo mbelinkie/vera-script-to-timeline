@@ -5750,10 +5750,10 @@ describe("#943 compiler encodedBars intent", () => {
       ]);
     });
 
-  it.each(["contain", "cover", "native", undefined] as const)(
-    "#1378 freezes solid preparation intent and treatment in all three occurrence paths (%s)",
-    (framing) => {
-      const background = { mode: "solid", color: "#336699" } as const;
+  const bakedBackgrounds = [{ mode: "solid", color: "#336699" }, { mode: "blurred_copy" }] as const;
+  it.each(bakedBackgrounds.flatMap(background => (["contain", "cover", "native", undefined] as const).map(framing => ({ background, framing }))))(
+    "#1378 #1380 freezes $background.mode preparation intent and treatment in all three occurrence paths ($framing)",
+    ({ background, framing }) => {
       for (const input of [frozen("narrated-image-still-holds"), frozen("visual-only-image-still-25fps-default")]) {
         const payloads = input.doc.activeDraft.blocks[0]!.type === "narration"
           ? narratedPayloads(input.doc) : [visualOnlyPayload(input.doc)];
@@ -5797,10 +5797,10 @@ describe("#943 compiler encodedBars intent", () => {
         }
         if (resolved === "contain") {
           for (const [index] of input.deps.preparedMedia.entries()) {
-            for (const patch of [{ color: "#112233" }, { width: input.deps.timeline.width + 1 }, { height: input.deps.timeline.height + 1 }]) {
+            for (const patch of [{ mode: "solid", color: "#112233" }, { width: input.deps.timeline.width + 1 }, { height: input.deps.timeline.height + 1 }]) {
               const mismatch = structuredClone(input);
               const binding = mismatch.deps.preparedMedia[index]!;
-              binding.stillBackground = { ...background, width: input.deps.timeline.width, height: input.deps.timeline.height, ...patch };
+              binding.stillBackground = { ...background, width: input.deps.timeline.width, height: input.deps.timeline.height, ...patch } as NonNullable<typeof binding.stillBackground>;
               const rejected = compileTimelineV2(mismatch.doc, mismatch.deps);
               expect(rejected.ok && rejected.report.status).toBe("blocked");
               if (rejected.ok) {
