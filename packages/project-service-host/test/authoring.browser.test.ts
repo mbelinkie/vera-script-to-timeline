@@ -982,11 +982,21 @@ describe("browser authoring over the local project service", () => {
       const scriptUrl = page.url();
       expect(new URL(scriptUrl).searchParams.get("project")).toBe(projectId);
       expect(await page.title()).toBe(`${title} · VERA Authoring`);
+      // Hold app.js so the home page is on screen before its form handlers exist: neither button may
+      // accept a click then, because the browser would block the native submission and do nothing.
+      let releaseApp = () => {};
+      const appHeld = new Promise<void>((resolve) => { releaseApp = resolve; });
+      await page.route("**/app.js", async (route) => { await appHeld; await route.continue(); });
       await page.locator("#project-home").click();
       await eyebrow.waitFor({ state: "visible" });
       expect(await page.title()).toBe("VERA Authoring");
+      const startScript = page.locator("#new-project-form button[type=submit]");
+      const openScript = page.locator("#open-project-form button[type=submit]");
       await page.locator("#open-script-link").fill(scriptUrl);
-      await page.locator("#open-project-form button[type=submit]").click();
+      expect(await startScript.isDisabled()).toBe(true);
+      expect(await openScript.isDisabled()).toBe(true);
+      releaseApp();
+      await openScript.click();
       await page.locator("#script-rows").waitFor({ state: "visible" });
       expect(page.url()).toBe(scriptUrl);
       expect(await page.title()).toBe(`${title} · VERA Authoring`);
