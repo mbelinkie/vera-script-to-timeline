@@ -213,7 +213,7 @@ export async function readHistory(saved, request, headers, signal, current = () 
         (nextBeforeCheckpointId === null ? "" : "&beforeCheckpointId=" + nextBeforeCheckpointId);
       const prefetched = i === 0 && firstCheckpoint ? await firstCheckpoint : null;
       if (prefetched && !prefetched.ok) return unavailable("History read failed");
-      if (!active()) return unavailable("Session changed");
+      if (prefetched && !active()) return unavailable("Session changed");
       const page = projectCheckpointPage(prefetched ? prefetched.body : await get(suffix),
         saved, revisions, nextBeforeCheckpointId, checkpoints);
       if (page.status !== "available") return page;
