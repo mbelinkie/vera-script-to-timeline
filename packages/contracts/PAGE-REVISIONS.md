@@ -72,7 +72,7 @@ pins is opt-in, per placement.
   The proposal must name the old confirmation and exact destination raster; the decision must name
   that proposal and the new confirmation. Missing or inconsistent linkage refuses the refresh. The
   caller must obtain these records independently from the evidence service, never synthesize them from
-  review outcomes. The
+  review outcomes.
   For a plain `carried_over` region (no remap decision) this module can't tell that a genuine confirmation
   belongs to that region: the caller must look it up by region id on the server, never take the pairing from
   a client (Research does this in `loadReviewedEvidence`). The
