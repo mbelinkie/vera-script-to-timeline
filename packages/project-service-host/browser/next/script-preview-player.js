@@ -23,6 +23,8 @@ const PIECE_SECONDS = 4;
 const WAV_HEAD_BYTES = 65536;
 const SAMPLE_RATE = 48000;
 const IDLE_SUSPEND_MS = 10000;
+/** `currentTime` moves in steps and lags the sound thread. A sound asked for sooner than this could start late and stay late. */
+const SOUND_LEAD = 0.03;
 const EPSILON = 1e-6;
 
 const fps = plan => plan.frameRate.numerator / plan.frameRate.denominator;
@@ -194,6 +196,8 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     latest = Math.max(latest, Math.min(base + Math.max(0, heardContextTime() - origin), limit()));
     return latest;
   }
+  /** Negative while the first sound is still on its way to the speakers; clips wait for it too. */
+  const untilHeard = () => Math.min(0, heardContextTime() - origin);
   const duration = () => plan ? plan.durationFrames / fps(plan) : 0;
   const limit = () => until?.seconds ?? duration();
   const contextTimeAt = seconds => origin + seconds - base;
@@ -324,10 +328,10 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
   }
 
   function movePictures(now) {
-    const current = segmentAt(now);
+    const current = segmentAt(now), wait = status === "playing" ? untilHeard() : 0;
     for (const surface of surfaces.values()) {
       if (surface.kind !== "video" || surface.state !== "ready" || surface.ended || status !== "playing" || surface.running) continue;
-      if (sourceAt(surface, now) + 0.02 < surface.element.currentTime) continue;
+      if (sourceAt(surface, now) + wait + 0.02 < surface.element.currentTime) continue;
       if (now >= surface.item.end) continue;
       surface.running = true;
       surface.element.play().catch(error => { if (surface.running && error.name !== "AbortError") fail(surface, error); });
@@ -455,7 +459,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
   function sound(voice, number, piece) {
     const { item } = voice;
     const starts = item.start + piece.at - voice.zero;
-    const soonest = base + context.currentTime - origin + 0.005;
+    const soonest = base + context.currentTime - origin + SOUND_LEAD;
     const from = Math.max(starts, item.start, base, soonest), to = Math.min(starts + piece.buffer.duration, item.end, limit());
     if (to - from <= 0.001) return;
     const node = context.createBufferSource(), gain = context.createGain();
@@ -610,7 +614,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
       await pause(10);
       if (mine !== run) return "replaced";
     }
-    origin = context.currentTime + 0.03;
+    origin = context.currentTime + SOUND_LEAD * 2;
     latest = base;
     clockSeen = context.currentTime;
     clockMoved = win.performance.now();
