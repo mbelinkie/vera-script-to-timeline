@@ -50,6 +50,7 @@
       "test/page-revision-adversary.test.ts",
       "test/page-revision-compat.test.ts",
       "test/page-revision-property.test.ts",
+      "test/pdf-page-representation.test.ts",
       "test/page-revision.test.ts",
       "test/presenter-framing-calibration.test.ts",
       "test/presenter-framing-request.test.ts",
