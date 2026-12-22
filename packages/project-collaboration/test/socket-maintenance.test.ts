@@ -34,7 +34,7 @@ it("keeps shared socket admission through disconnected setup, write-session rele
   const released = vi.fn(() => releasing.promise);
   const flushed = vi.fn(() => flushing.promise);
   const hub = new CollaborationHub({
-    sharedCatalog: true, open: opened, closeWriteSession: released, flush: flushed,
+    sharedCatalog: true, open: opened, closeWriteSession: released, settleLive: flushed,
     beginDrain: () => undefined, close: () => Promise.resolve(),
   } as unknown as ProjectCollaborationService, { revalidateIntervalMs: 0 });
   const server = createServer();
@@ -93,14 +93,20 @@ it("keeps shared socket admission through disconnected setup, write-session rele
   }
 });
 
-it("refuses strict hub drain when a disconnected shared write session cannot be released", async () => {
+it("finishes a departure whose cleanup failed, and retries the save instead of stopping everyone", async () => {
+  const retried = vi.fn();
+  const closed = vi.fn(() => Promise.resolve());
   const hub = new CollaborationHub({
     sharedCatalog: true, open: () => Promise.resolve(session),
-    closeWriteSession: () => Promise.reject(new Error("uncertain write session release")),
-    subscribe: () => () => undefined, flush: () => Promise.resolve(status), beginDrain: () => undefined, close: () => Promise.resolve(),
+    closeWriteSession: () => Promise.reject(new Error("database was busy")),
+    subscribe: () => () => undefined, settleLive: () => Promise.reject(new Error("database was busy")),
+    retryLive: retried, beginDrain: () => undefined, close: closed,
   } as unknown as ProjectCollaborationService, { revalidateIntervalMs: 0 });
   const connection = await hub.connect(projectId, principal, { send: () => undefined, close: () => undefined });
-  hub.beginDrain();
-  await expect(connection.departed()).rejects.toThrow("uncertain write session release");
-  await expect(hub.close(true)).rejects.toThrow("Shared maintenance departure incomplete");
+  connection.close(1001, "gone");
+  await connection.departed();
+  expect(retried).toHaveBeenCalledWith(projectId);
+  // The service's own strict close is what proves the durable edits.
+  await hub.close(true);
+  expect(closed).toHaveBeenCalledWith(true);
 });

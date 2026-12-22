@@ -30,6 +30,7 @@ type Person = (typeof people)[number];
 describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted PostgreSQL login", () => {
   let postgres: DisposablePostgres, admin: pg.Client, runtime: QaPgPool, server: QaRunningServer, root: string, origin: string;
   let config: SharedCatalogConfig;
+  let start: () => Promise<QaRunningServer>;
   let archive: Record<string, string>, legacyProject: string, legacyActor: string;
   const ids = {} as Record<Person, string>;
   const sessions = new Map<string, { sessionId: string; authorization: string; csrfToken: string }>();
@@ -161,7 +162,7 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const admissionIdentity = { deployment: randomUUID(), database: identity, epoch: 1 };
     await gate.openVerified(await gate.initializeClosed(admissionIdentity, randomUUID()), () => Promise.resolve("b".repeat(64)));
     origin = `http://127.0.0.1:${config.port}`;
-    server = await startSharedCatalogServer(config, {
+    start = () => startSharedCatalogServer(config, {
       countdownRoot, admission: { root: admission, identity: admissionIdentity }, collaborationMaterializeDelayMs: 50,
       verifiedIdentity: { verifyCatalogPerson: request => {
         const personId = bearers.get(request.headers.get("authorization") ?? "");
@@ -170,6 +171,7 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       sessions: { session: request => Promise.resolve(sessions.get(request.headers.get("cookie") ?? "") ?? null),
         signIn: () => Promise.reject(new Error("front door only")), signOut: () => Promise.reject(new Error("front door only")) },
     });
+    server = await start();
   });
   afterAll(async () => {
     await server?.stop(); await runtime?.close(); await admin?.end(); postgres?.stop();
@@ -221,6 +223,50 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const again = await join_("editor");
     expect(JSON.stringify(again.client.read())).toContain("After the removal.");
     for (const c of [second, viewer, again]) c.socket.close();
+  });
+
+  it("keeps serving when a script cannot be saved yet or a connection drops, and still stops cleanly", async () => {
+    const other = await join_("owner");
+    // A row emptied while pictures still wait on it cannot be saved as a script.
+    other.client.change(value => {
+      const { document } = value as unknown as { document: ScriptDocumentV2 };
+      const row = document.activeDraft.blocks.find(b => b.type === "narration" &&
+        b.primaryVisualSequence?.slots[0]?.kind === "content" && b.primaryVisualSequence.slots[0].payload.kind === "visual");
+      if (row?.type !== "narration") throw new Error("a pictured row is required");
+      const slot = row.primaryVisualSequence!.slots[0]!;
+      if (slot.kind !== "content") throw new Error("a picture is required");
+      row.unattachedVisuals = [{ slotId: randomUUID(), payload: { ...slot.payload, payloadId: randomUUID() }, version: 1 } as never];
+      row.text = "";
+    });
+    await vi.waitFor(() => { expect(other.client.status?.materialization).toBe("unstorable"); }, 5000);
+    const kept = JSON.stringify(other.client.read());
+    other.socket.terminate();
+    await other.closed;
+    // Everyone else carries on: requests, new live connections, and a backup's stop.
+    expect((await call("viewer", `/projects/${projectId}/access`)).status).toBe(200);
+    const again = await join_("owner");
+    expect(JSON.stringify(again.client.read())).toBe(kept);
+    again.socket.close();
+    await again.closed;
+    await server.stop();
+    server = await start();
+    const back = await join_("owner");
+    expect(JSON.stringify(back.client.read())).toBe(kept);
+    back.client.change(value => {
+      const { document } = value as unknown as { document: ScriptDocumentV2 };
+      const row = document.activeDraft.blocks.find(b => b.type === "narration" && b.text === "");
+      if (row?.type === "narration") row.text = "Savable again";
+    });
+    await vi.waitFor(() => { expect(back.client.status?.materialization).toBe("current"); }, 5000);
+    // An edit an earlier process accepted but never saved is saved on start.
+    back.socket.close();
+    await back.closed;
+    await server.stop();
+    await admin.query("UPDATE stt_authoring.stt_live_heads SET materialization='pending' WHERE project_id=$1", [projectId]);
+    server = await start();
+    await vi.waitFor(async () => {
+      expect((await admin.query("SELECT materialization AS m FROM stt_authoring.stt_live_heads WHERE project_id=$1", [projectId])).rows).toEqual([{ m: "current" }]);
+    }, 5000);
   });
 
   it("lets a save finish or a removal win, never both", async () => {

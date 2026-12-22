@@ -265,7 +265,6 @@ export class CollaborationHub {
   private readonly pendingLeaseReleases = new Map<string, PendingLeaseRelease>();
   private sweep: Promise<void> | undefined;
   private closing = false;
-  private uncertainDeparture = false;
 
   constructor(readonly service: ProjectCollaborationService, options: HubOptions = {}) {
     const interval = options.revalidateIntervalMs ?? 5_000;
@@ -387,9 +386,12 @@ export class CollaborationHub {
       ? (async () => {
         await connection.settled();
         await release;
-        const status = await this.service.flush(connection.projectId);
-        if (!status || status.materialization !== "current") throw new Error("Shared departure materialization incomplete");
-      })().catch((error: unknown) => { this.uncertainDeparture = true; throw error; })
+        await this.service.settleLive(connection.projectId);
+      })().catch(() => {
+        // Leaving is over either way. The edits are durable: retry in the
+        // background now, and the final drain proves them before it finishes.
+        this.service.retryLive(connection.projectId);
+      })
       : removed && !project!.connections.size ? this.service.flush(connection.projectId).then(() => undefined) : Promise.resolve();
     this.trackClose(work);
     return work;
@@ -524,6 +526,5 @@ export class CollaborationHub {
     await this.sweep;
     while (this.closingWork.size) await Promise.all(this.closingWork);
     await this.service.close(strict);
-    if (strict && this.uncertainDeparture) throw new Error("Shared maintenance departure incomplete");
   }
 }

@@ -102,14 +102,15 @@ it("holds a durable socket lease through its entire asynchronous departure", asy
   }
 });
 
-it("never releases an uncertain socket departure as a terminal drain", async () => {
+it("releases a socket that failed, and goes on accepting others", async () => {
   const drain = new HttpMaintenanceDrain();
   let releases = 0;
   const admit = () => Promise.resolve({ id: "socket", release: () => { releases++; return Promise.resolve(); } });
-  const work = drain.socket(admit, () => Promise.reject(new Error("departure failed")));
+  const work = drain.socket(admit, () => Promise.reject(new Error("connection reset")));
   drain.track(work);
-  await expect(work).rejects.toThrow("departure failed");
-  expect(releases).toBe(0);
-  expect(drain.isAccepting).toBe(false);
-  await expect(drain.settled()).rejects.toThrow();
+  await expect(work).rejects.toThrow("connection reset");
+  expect(releases).toBe(1);
+  expect(drain.isAccepting).toBe(true);
+  await drain.socket(admit, () => Promise.resolve());
+  await drain.settled();
 });

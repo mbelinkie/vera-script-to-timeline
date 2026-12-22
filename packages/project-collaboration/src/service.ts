@@ -294,15 +294,49 @@ export class ProjectCollaborationService {
     if (!lease) return;
     try {
       // A lease acquired before CLOSED is allowed to finish accepted work.
-      const status = await this.flush(projectId);
-      if (!status || status.materialization !== "current") throw new Error("Shared materialization incomplete");
-      await this.verifyMaterialized(status);
-      await lease.release();
-    } catch (error) {
-      // Never release an uncertain write or a failed readback as successful.
+      await this.settleLive(projectId);
+    } catch {
+      // The edits are in the durable log. Try again later, or at the final
+      // drain; one busy database must not stop everyone's editing.
+      this.waiting.add(projectId);
+    }
+    try { await lease.release(); }
+    catch (error) {
       this.markMaterializerUncertain();
       throw error;
     }
+  }
+
+  /** Save the live text, then read back that the stored rows account for every
+   * accepted edit: either in a saved revision, or kept as typed because the
+   * merged script cannot be saved yet. Nothing is lost in either case. */
+  async settleLive(projectId: string): Promise<void> {
+    const status = await this.flush(projectId);
+    if (status) await this.verifyMaterialized(status);
+    // Nobody has edited this project live, so there is nothing to retry.
+    else this.waiting.delete(projectId);
+  }
+
+  /** Try a failed save again in the background. */
+  retryLive(projectId: string): void {
+    this.waiting.add(projectId);
+    this.schedule(projectId);
+  }
+
+  /** Shared startup: save what an earlier process accepted but did not write. */
+  async resumePending(): Promise<void> {
+    for (const projectId of await this.unsettled()) this.retryLive(projectId);
+  }
+
+  private async unsettled(): Promise<string[]> {
+    const db = await this.pool.connect();
+    try {
+      return (await db.query<{ project_id: string }>(
+        "SELECT h.project_id FROM stt_live_heads h WHERE (h.materialization='pending' OR" +
+        " (h.materialization='current' AND h.materialized_sequence <> h.live_sequence))" +
+        (this.auth.sharedCatalog ? " AND NOT EXISTS (SELECT 1 FROM vera_archived_projects a WHERE a.project_id=h.project_id)" : ""),
+      )).rows.map(row => row.project_id);
+    } finally { db.release?.(); }
   }
 
   private markMaterializerUncertain(): void {
@@ -314,6 +348,13 @@ export class ProjectCollaborationService {
   private async verifyMaterialized(status: LiveStatus): Promise<void> {
     const db = await this.pool.connect();
     try {
+      if (status.materialization !== "current") {
+        const kept = await db.query<{ proven: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM stt_live_heads WHERE project_id=$1 AND live_sequence >= $2" +
+          " AND materialization='unstorable') AS proven", [status.projectId, status.liveSequence]);
+        if (kept.rows[0]?.proven !== true) throw new Error("Shared materialization readback incomplete");
+        return;
+      }
       const result = await db.query<{ proven: boolean }>(
         "SELECT EXISTS (SELECT 1 FROM stt_live_heads h JOIN stt_document_heads d USING(project_id)" +
         " LEFT JOIN stt_idea_heads i USING(project_id) WHERE h.project_id=$1" +
@@ -899,7 +940,7 @@ export class ProjectCollaborationService {
   }
 
   /** Stop timers. QA keeps its restart-recovery path; shared maintenance must
-   * positively prove every non-archived durable head was materialized. */
+   * positively prove every non-archived durable head accounts for its edits. */
   beginDrain(): void {
     this.closing = true;
     // Shared final drain reads durable pending heads under the startup lease.
@@ -919,21 +960,8 @@ export class ProjectCollaborationService {
         while (this.background.size) await Promise.allSettled([...this.background]);
         await Promise.allSettled([...this.chains.values()]);
         if (this.uncertainMaterialization) throw new Error("Shared background materialization incomplete");
-        const readPending = async () => {
-          const db = await this.pool.connect();
-          try {
-            return (await db.query<{ project_id: string }>(
-              "SELECT h.project_id FROM stt_live_heads h WHERE (h.materialization <> 'current' OR h.materialized_sequence <> h.live_sequence)" +
-              (this.auth.sharedCatalog ? " AND NOT EXISTS (SELECT 1 FROM vera_archived_projects a WHERE a.project_id=h.project_id)" : ""),
-            )).rows;
-          } finally { db.release?.(); }
-        };
-        for (const { project_id } of await readPending()) {
-          const status = await this.flush(project_id);
-          if (!status || status.materialization !== "current") throw new Error("Shared maintenance materialization incomplete");
-          await this.verifyMaterialized(status);
-        }
-        if ((await readPending()).length) throw new Error("Shared maintenance materialization incomplete");
+        for (const projectId of await this.unsettled()) await this.settleLive(projectId);
+        if ((await this.unsettled()).length) throw new Error("Shared maintenance materialization incomplete");
       } else {
         await Promise.all(pending.map((projectId) => this.flush(projectId).catch(() => undefined)));
       }

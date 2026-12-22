@@ -293,7 +293,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }),
     });
     const live = hub = new CollaborationHub(collaboration);
-    if (!shared) await collaboration.recover();
+    if (shared) await collaboration.resumePending();
+    else await collaboration.recover();
     const researchChoices = infrastructure.researchChoiceReadPort
       ? new ResearchChoiceReadService(documents, infrastructure.researchChoiceReadPort) : undefined;
     const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);

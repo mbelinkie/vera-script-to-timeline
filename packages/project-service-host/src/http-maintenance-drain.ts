@@ -24,8 +24,8 @@ export class HttpMaintenanceDrain {
       throw error;
     }
   }
-  /** Hold the lease until setup, transport and durable departure finish.
-   * A failed lifetime is not proof of drain; retain the marker. */
+  /** Hold the lease until setup, transport and durable departure finish. A
+   * connection that failed is still over, and must not stop everyone else. */
   async socket(admit: () => Promise<AdmissionLease>, work: () => Promise<void>): Promise<void> {
     if (!this.accepting) throw new SharedAdmissionRefusal();
     const lease = await admit();
@@ -34,12 +34,7 @@ export class HttpMaintenanceDrain {
       throw new SharedAdmissionRefusal();
     }
     try { await work(); }
-    catch (error) {
-      this.uncertainRelease = true;
-      this.stopAccepting();
-      throw error;
-    }
-    await this.release(lease);
+    finally { await this.release(lease); }
   }
   private readonly pending = new Set<Promise<void>>();
   stopAccepting(): void { this.accepting = false; }

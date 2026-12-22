@@ -740,6 +740,15 @@ identity, removal or migration rule.
   person back in.
 - **Replacement owner:** the operator names one per project. Without a name, or
   with a name for a project that did not lose its owner, the copy stays closed.
+- **Finished work never blocks a shutdown, however it ended.** A cancelled
+  request, a server error, a dropped connection or a failed background save used
+  to stop the service for good. The proof that nothing still runs is the closed
+  database. For scripts it is the stored edit log, which also accounts for a script
+  that cannot be saved yet. Work that has not finished still blocks.
+- **A crash can be recovered.** Leases of a process that is proved gone are
+  retired, with a permanent note. A service that dies during its own drain still
+  keeps both closed until the operator recovers that same operation.
+- **A restore also disconnects every paired Chrome.**
 - **Permanent closure** is replayed only through a supplied closing step (#286).
   Without one, a restore across a closure refuses.
 

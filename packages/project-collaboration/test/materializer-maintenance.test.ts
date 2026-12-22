@@ -70,19 +70,37 @@ it("cancels unadmitted timers at drain and refuses DB work on denied acquisition
   expect(flush).not.toHaveBeenCalled();
 });
 
-it.each(["write", "readback", "release"])("refuses terminal drain on uncertain %s", async failure => {
+it.each(["write", "readback"])("retries a failed %s without stopping the service, then drains", async failure => {
   vi.useFakeTimers();
-  const release = vi.fn(() => failure === "release" ? Promise.reject(new Error("uncertain release")) : Promise.resolve());
+  const release = vi.fn(() => Promise.resolve());
   const stopIntake = vi.fn();
+  let broken = true;
+  const query = vi.fn((sql: string) => Promise.resolve({ rows: sql.includes("AS proven") ?
+    [{ proven: !(failure === "readback" && broken) }] : [] }));
   const { service, schedule, flush } = fixture({ materializerAdmission: () => Promise.resolve({ release }),
-    onMaterializerUncertain: stopIntake }, failure !== "readback");
-  if (failure === "write") flush.mockRejectedValue(new Error("uncertain commit"));
+    onMaterializerUncertain: stopIntake });
+  (service as unknown as { pool: unknown }).pool = { connect: () => Promise.resolve({ query }) };
+  flush.mockImplementation(() => failure === "write" && broken ? Promise.reject(new Error("database was busy")) : Promise.resolve(status));
+  schedule();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(service.hasPending(projectId)).toBe(true);
+  await vi.advanceTimersByTimeAsync(50);
+  expect(flush).toHaveBeenCalledTimes(2);
+  broken = false;
+  await vi.advanceTimersByTimeAsync(50);
+  expect(stopIntake).not.toHaveBeenCalled();
+  await service.close(true);
+});
+
+it("refuses terminal drain after an uncertain lease release", async () => {
+  vi.useFakeTimers();
+  const stopIntake = vi.fn();
+  const { service, schedule } = fixture({
+    materializerAdmission: () => Promise.resolve({ release: () => Promise.reject(new Error("uncertain release")) }),
+    onMaterializerUncertain: stopIntake });
   schedule();
   await vi.advanceTimersByTimeAsync(50);
   expect(stopIntake).toHaveBeenCalledTimes(1);
-  expect(release).toHaveBeenCalledTimes(failure === "release" ? 1 : 0);
   await expect(service.close(true)).rejects.toThrow("Shared background materialization incomplete");
-  schedule();
-  await vi.advanceTimersByTimeAsync(100);
-  expect(flush).toHaveBeenCalledTimes(1);
 });
