@@ -132,7 +132,9 @@ describe("countdown sequence validation and format facts", () => {
     expect(countdownSeconds(120, { numerator: 30000, denominator: 1001 })).toBeCloseTo(4.004, 10);
     expect(countdownSeconds(120, { numerator: 25, denominator: 1 })).toBe(4.8);
     expect(countdownSeconds(120, { numerator: 30, denominator: 1 })).toBe(4);
-    expect(countdownThumbnailOrdinal(120)).toBe(1);
+    expect(countdownThumbnailOrdinal(120)).toBe(60);
+    expect(countdownThumbnailOrdinal(1)).toBe(1);
+    expect(countdownThumbnailOrdinal(5)).toBe(3);
     expect(countdownThumbnailOrdinal(120, 120)).toBe(120);
     for (const bad of [0, -1, 1.5, 121, Number.MAX_SAFE_INTEGER + 1]) {
       expect(() => countdownThumbnailOrdinal(120, bad)).toThrow(RangeError);

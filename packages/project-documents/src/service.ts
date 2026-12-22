@@ -1485,6 +1485,7 @@ export class ProjectDocumentService {
     project: ProjectView; documentRevision: number; documentDigest: string;
     duplicateDelivery: boolean;
   }> {
+    if (this.auth.sharedCatalog) throw new ProjectAuthError("action_not_allowed", 403);
     const projectId = requireUuid(input.projectId);
     const requestId = requireUuid(input.clientRequestId);
     const title = requireTitle(input.title);

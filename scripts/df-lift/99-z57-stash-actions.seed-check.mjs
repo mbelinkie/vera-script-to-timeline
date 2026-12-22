@@ -21,7 +21,7 @@ export async function fixture(page, pathname, method = "GET", body) {
 }
 
 const menuItems = next => next.locator("#next-page-scroller [data-cmt-rm] [data-cmt-rm-item]").evaluateAll(items =>
-  items.map(item => [item.getAttribute("data-cmt-rm-item"), item.children[0].textContent, item.children[1].textContent,
+  items.map(item => [item.getAttribute("data-cmt-rm-item"), item.children[0].textContent, item.children[1]?.textContent ?? "",
     item.hasAttribute("data-z57-unwired")]));
 const focused = next => next.evaluate(() => document.activeElement?.getAttribute("data-cmt-rm-item") ??
   document.activeElement?.id ?? document.activeElement?.getAttribute("data-undo"));

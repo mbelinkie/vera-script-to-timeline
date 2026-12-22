@@ -14,6 +14,7 @@ import type {
 } from "@vera/contracts/v2";
 
 import { ProjectAuthError } from "@vera/project-authorization";
+import { videoFormatTimeline, type SettingsView } from "@vera/project-documents";
 
 import type { AuthoringResearchAccess } from "./authoring.js";
 import { presentationOwner, projectYouTubePresentation,
@@ -549,6 +550,21 @@ async function handlePresentationRead(request: Request, value: Record<string, un
     const raster = pins && owner.payload.youtubePresentation?.enabled ?
       await port.readCapture?.(head.document, value.rowId, value.payloadId, pins.capture, request.signal) : undefined;
     const projection = projectYouTubePresentation(head, value.rowId, value.payloadId, evidence, pins, raster);
+    if (projection?.capture) {
+      // This advisory read uses the same project and authorization as the
+      // saved document. A missing format must not block the editor.
+      const settingsUrl = new URL(`/v1/projects/${config.projectId}/settings`, request.url);
+      const outputRaster = await projects(new Request(settingsUrl, { headers: { authorization }, signal: request.signal }))
+        .then(async (result) => {
+          if (!result.ok) return undefined;
+          const settings = await result.json() as SettingsView;
+          if (settings.projectId !== config.projectId || !settings.effective?.videoFormat) return undefined;
+          const { width, height } = videoFormatTimeline(settings.effective.videoFormat);
+          return { width, height };
+        })
+        .catch(() => undefined);
+      if (outputRaster) projection.outputRaster = outputRaster;
+    }
     // Provider reads can be slow. Recheck BOTH authorities and saved basis
     // before releasing any projection or capture bytes.
     await authorizePresentationPin(research, config.projectId, owner.researchClip);

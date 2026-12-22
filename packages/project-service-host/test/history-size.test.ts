@@ -87,6 +87,12 @@ describe("reading the size of saved history", () => {
     expect(HISTORY_TABLES.every((name) => ALLOWED_TABLES.has(name))).toBe(true);
   });
 
+  it("fails rather than calling history empty when a history table is missing", async () => {
+    await db.query("ALTER TABLE stt_live_clients RENAME TO moved_away");
+    try { await expect(readHistorySize(pool, tmpdir())).rejects.toThrow("history tables missing"); }
+    finally { await db.query("ALTER TABLE moved_away RENAME TO stt_live_clients"); }
+  });
+
   it("reports unknown free space instead of guessing", async () => {
     expect(await freeDiskBytes("/no/such/folder")).toBeUndefined();
     const size = await readHistorySize(pool, "/no/such/folder");

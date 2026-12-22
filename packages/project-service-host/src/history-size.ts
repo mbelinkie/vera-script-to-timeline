@@ -89,10 +89,11 @@ export function databaseDisk(env: NodeJS.ProcessEnv): string {
 }
 
 async function measure(db: SqlClient, now: number): Promise<Omit<HistorySize, "freeBytes">> {
-  const sizes = await db.query<{ name: string; bytes: string }>(
-    "SELECT name, pg_total_relation_size(to_regclass('public.'||name))::text AS bytes FROM unnest($1::text[]) AS name",
+  const sizes = await db.query<{ name: string; bytes: string | null }>(
+    "SELECT name, pg_total_relation_size(to_regclass(name))::text AS bytes FROM unnest($1::text[]) AS name",
     [HISTORY_TABLES]);
-  const disk = new Map(sizes.rows.map(({ name, bytes }) => [name, Number(bytes)]));
+  // A table that is not there has no size at all, which must not pass for an empty one.
+  const disk = new Map(sizes.rows.map(({ name, bytes }) => [name, bytes === null ? NaN : Number(bytes)]));
   if (HISTORY_TABLES.some((name) => !Number.isFinite(disk.get(name)))) throw new Error("history tables missing");
   const historyBytes = [...disk.values()].reduce((sum, bytes) => sum + bytes, 0);
   const database = await db.query<{ bytes: string }>("SELECT pg_database_size(current_database())::text AS bytes");
