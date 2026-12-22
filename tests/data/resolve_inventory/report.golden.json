@@ -1,0 +1,177 @@
+{
+  "schemaVersion": "vera-resolve-inventory/v1",
+  "checkId": "11111111-2222-4333-8444-555555555555",
+  "checkedAt": "2026-12-22T16:01:00.000Z",
+  "outcome": "checked",
+  "resolve": {
+    "edition": "studio",
+    "version": "21.2.0.6"
+  },
+  "lists": {
+    "builtin_transition": {
+      "status": "partial",
+      "reason": "no_enumeration"
+    },
+    "fusion_transition": {
+      "status": "complete",
+      "reason": null
+    },
+    "title_template": {
+      "status": "complete",
+      "reason": null
+    },
+    "render_preset": {
+      "status": "complete",
+      "reason": null
+    }
+  },
+  "items": [
+    {
+      "id": "resolve/native/simple/cross-dissolve",
+      "kind": "builtin_transition",
+      "name": "Cross Dissolve",
+      "fingerprint": null,
+      "unsupported": null,
+      "test": {
+        "outcome": "passed",
+        "reason": null,
+        "testedAt": "2026-12-22T16:00:00.000Z",
+        "resolveVersion": "21.2.0.6",
+        "fingerprint": null
+      }
+    },
+    {
+      "id": "resolve/native/simple/13",
+      "kind": "builtin_transition",
+      "name": "Edge Wipe",
+      "fingerprint": null,
+      "unsupported": null,
+      "test": null
+    },
+    {
+      "id": "resolve/native/simple/push",
+      "kind": "builtin_transition",
+      "name": "Push",
+      "fingerprint": null,
+      "unsupported": null,
+      "test": {
+        "outcome": "failed",
+        "reason": "not_accepted",
+        "testedAt": "2026-12-22T16:00:00.000Z",
+        "resolveVersion": "21.2.0.6",
+        "fingerprint": null
+      }
+    },
+    {
+      "id": "resolve/fusion/title/ev24-lower-third-434512bef7d4",
+      "kind": "title_template",
+      "name": "EV24 Lower Third",
+      "fingerprint": "sha256:7abb4e07a3c6472fd93e6b752a8623855f2fa03a8591fff10e6e33746e7ff2df",
+      "unsupported": null,
+      "test": {
+        "outcome": "passed",
+        "reason": null,
+        "testedAt": "2026-12-22T16:00:00.000Z",
+        "resolveVersion": "21.2.0.6",
+        "fingerprint": "sha256:7abb4e07a3c6472fd93e6b752a8623855f2fa03a8591fff10e6e33746e7ff2df"
+      }
+    },
+    {
+      "id": "resolve/fusion/title/harbor-name-strap-38a5d54a3893",
+      "kind": "title_template",
+      "name": "Harbor Name Strap",
+      "fingerprint": "sha256:fa58d3ee10f1b8427adc2eaaa285ea9e4351fd94cbb13630b911a5c77c27d158",
+      "unsupported": {
+        "code": "no_field_map",
+        "missing": []
+      },
+      "test": null
+    },
+    {
+      "id": "resolve/fusion/title/harbor-quote-card-c5825013a25c",
+      "kind": "title_template",
+      "name": "Harbor Quote Card",
+      "fingerprint": "sha256:859cc356fa105949d1828ca6e3d0d088b80bfd227ce06ee37e06c29803a9715f",
+      "unsupported": {
+        "code": "no_field_map",
+        "missing": [
+          "citation",
+          "italicEnd"
+        ]
+      },
+      "test": null
+    },
+    {
+      "id": "resolve/fusion/title/ready-quote-770edbc2d46c",
+      "kind": "title_template",
+      "name": "Ready Quote",
+      "fingerprint": "sha256:72340e2b5665f8e7dae35853ed3460625908c6ee3e1aa2d695e9aabf2caadaed",
+      "unsupported": {
+        "code": "quote_not_installed",
+        "missing": []
+      },
+      "test": null
+    },
+    {
+      "id": "resolve/fusion/transition/whip-pan-3ff36c5d827e",
+      "kind": "fusion_transition",
+      "name": "Whip Pan",
+      "fingerprint": "sha256:eaeeef0170ecaecb5ec9b3f95ecc0789aa9c1ab6bbde14e8a2c2ab816b853856",
+      "unsupported": null,
+      "test": {
+        "outcome": "failed",
+        "reason": "wrong_placement",
+        "testedAt": "2026-12-22T16:00:00.000Z",
+        "resolveVersion": "21.2.0.6",
+        "fingerprint": "sha256:eaeeef0170ecaecb5ec9b3f95ecc0789aa9c1ab6bbde14e8a2c2ab816b853856"
+      }
+    },
+    {
+      "id": "resolve/fusion/transition/cross-dissolve-c1fe811d015d",
+      "kind": "fusion_transition",
+      "name": "Cross Dissolve",
+      "fingerprint": "sha256:4c4164b5039c360603643de4507bf8a558e50513b01281aa5ecbe5c22be298c9",
+      "unsupported": null,
+      "test": null
+    },
+    {
+      "id": "resolve/render-preset/h-264-master-35bf0c2cc4c0",
+      "kind": "render_preset",
+      "name": "H.264 Master",
+      "fingerprint": "sha256:e5c95261ecda98ba2169b4caa5d2bec6422943b3130cf7413647be0fd8e56d01",
+      "unsupported": null,
+      "test": {
+        "outcome": "passed",
+        "reason": null,
+        "testedAt": "2026-12-22T16:00:00.000Z",
+        "resolveVersion": "21.2.0.6",
+        "fingerprint": "sha256:e5c95261ecda98ba2169b4caa5d2bec6422943b3130cf7413647be0fd8e56d01"
+      }
+    },
+    {
+      "id": "resolve/render-preset/prores-422-hq-84c38d430e1d",
+      "kind": "render_preset",
+      "name": "ProRes 422 HQ",
+      "fingerprint": "sha256:769e030ce4d46e63bae6d65a2948ea4883483fcca991779e756929c69e5844ca",
+      "unsupported": null,
+      "test": {
+        "outcome": "failed",
+        "reason": "not_mp4",
+        "testedAt": "2026-12-22T16:00:00.000Z",
+        "resolveVersion": "21.2.0.6",
+        "fingerprint": "sha256:769e030ce4d46e63bae6d65a2948ea4883483fcca991779e756929c69e5844ca"
+      }
+    },
+    {
+      "id": "resolve/render-preset/youtube-1080p-5f10e2e53f07",
+      "kind": "render_preset",
+      "name": "YouTube - 1080p",
+      "fingerprint": "sha256:e5c95261ecda98ba2169b4caa5d2bec6422943b3130cf7413647be0fd8e56d01",
+      "unsupported": {
+        "code": "may_upload",
+        "missing": []
+      },
+      "test": null
+    }
+  ]
+}

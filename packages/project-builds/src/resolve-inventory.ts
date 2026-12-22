@@ -155,6 +155,7 @@ const REASONS: Readonly<Record<string, string>> = {
   no_enumeration: "Resolve can't list its built-in transitions, so VERA shows only the ones it knows.",
   no_open_project: "Open a project in Resolve so VERA can read its render presets.",
   folder_unreadable: "VERA couldn't read every template folder on this computer.",
+  too_many_items: "This computer has more templates and presets than VERA can list.",
   read_failed: "VERA couldn't read this list from Resolve.",
   // Why one item can't be selected.
   missing: "It wasn't in Resolve at the last check.",
@@ -167,6 +168,8 @@ const REASONS: Readonly<Record<string, string>> = {
   no_field_map: "VERA doesn't know which of this template's fields to fill.",
   quote_not_installed: "It has the fields a quote needs, but it hasn't been installed as a quote template in VERA.",
   file_unreadable: "VERA couldn't read this template's file.",
+  preset_unreadable: "VERA couldn't read this preset's settings, so it couldn't tell if they change later.",
+  may_upload: "This preset can send the render to an online account, so VERA doesn't test it.",
   not_accepted: "Resolve refused to apply it.",
   wrong_placement: "Resolve placed it at the wrong length or position.",
   fields_not_kept: "Resolve didn't keep the text VERA filled in.",
