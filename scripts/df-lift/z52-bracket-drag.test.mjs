@@ -325,3 +325,39 @@ test("pending samples do not run after cancellation or disposal", async () => {
     } finally { if (action !== "dispose") f.dispose(); }
   }
 });
+
+test("closing cap changes only boundary siblings and retains the wash until the range shares a word", async () => {
+  const f = await previewFixture();
+  try {
+    f.press("end");
+    f.move(2);
+    const wash = f.prose.querySelector("[data-z52-wash]");
+    const originalStart = f.caps.start.nextElementSibling;
+    f.move(3);
+    assert.equal(f.prose.querySelector("[data-z52-wash]"), wash);
+    assert.equal(f.caps.start.nextElementSibling, originalStart);
+    f.move(3);
+    assert.equal(f.prose.querySelector("[data-z52-wash]"), wash, "unchanged word does not repaint");
+    f.move(0);
+    assert.ok(f.prose.querySelector("[data-z52-wash]").contains(f.caps.start));
+    assert.ok(f.prose.querySelector("[data-z52-wash]").contains(f.caps.end));
+    f.release();
+    assert.equal(f.calls.length, 1);
+    assert.deepEqual(f.calls[0][1], { kind: "set_visual_range", blockId: uid(1), slotId: uid(3),
+      startTokenId: uid(10), endTokenId: uid(10) });
+  } finally { f.dispose(); }
+});
+
+test("a burst returning to the original range before release never writes", async () => {
+  const f = await previewFixture();
+  try {
+    f.press("start");
+    f.move(2, false);
+    f.move(0, false);
+    f.release();
+    assert.equal(f.hits(), 1);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.pending(), 0);
+    assert.equal(f.caps.start.nextElementSibling, f.start);
+  } finally { f.dispose(); }
+});
