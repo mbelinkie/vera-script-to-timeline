@@ -1,4 +1,4 @@
-/* global Response */
+/* global AbortController, Response */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { changedTextRows, moveEdit, wordsMovedTo } from "../../packages/project-service-host/browser/next/live-script.js";

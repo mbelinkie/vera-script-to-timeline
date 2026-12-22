@@ -517,7 +517,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         const entry = entries.get(action), before = binding.readDocument();
         const refused = `${name} ${action.label} could not be applied because the affected edit changed.`;
         // Typing here while the host answered for the step before is newer, and was not asked for.
-        if (binding.history(direction).at(-1) !== action) { message = refused; break; }
+        if (binding.history(direction).at(-1) !== action || !writable()) { message = refused; break; }
         // Undoing "Add row" or a split, or redoing a deletion, removes a row.
         // Someone else's work in it is not this person's to remove.
         const theirs = (undoing ? entry?.created : entry?.removed)?.some(id => peerRows.has(id) && rowOf(before, id));
