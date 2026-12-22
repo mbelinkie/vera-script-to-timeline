@@ -10,6 +10,10 @@ const nonempty = value => typeof value === "string" && value.trim().length > 0;
 // Presentation values never replace the immutable actor/receipt fields.
 const presentationText = (value, max) => typeof value === "string" && value.trim() &&
   value.length <= max && !/[\p{Cc}\p{Cf}]/u.test(value) ? value.trim() : undefined;
+// Only recognized emoji ZWJ sequences may contain format characters in a summary.
+const presentationSummary = value => typeof value === "string" && value.trim() &&
+  value.length <= 160 && !/[\p{Cc}\p{Cf}]/u.test(value.replace(/\p{RGI_Emoji_ZWJ_Sequence}/gv, ""))
+  ? value.trim() : undefined;
 const displayName = (value, actor) => {
   const name = presentationText(value, 100);
   return name && name !== actor && !/@|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(name) ? name : undefined;
@@ -67,7 +71,7 @@ export function projectHistoryPage(body, saved, beforeRevision = null) {
       return unavailable("Invalid restore attribution");
     }
     const actorDisplayName = displayName(item.actorDisplayName, item.actorId);
-    const changeSummary = presentationText(item.changeSummary, 160);
+    const changeSummary = presentationSummary(item.changeSummary);
     revisions.push({
       ...(actorDisplayName ? { actorDisplayName } : {}),
       ...(changeSummary ? { changeSummary } : {}),

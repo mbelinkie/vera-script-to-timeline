@@ -11,9 +11,11 @@ export default {
     // Only a visible Library needs the full card catalog. Hidden Stash and
     // Comments use Z11's count-only pre-read instead.
     if (!ctx.savedProject || !shouldMountLibrary(ctx)) return;
-    const { readFootageCatalog } = await import("./z41-library-data.js");
     const saved = ctx.savedProject;
-    saved.libraryFootage = await readFootageCatalog(get, saved.project.projectId, saved.head.document);
+    const { readFootageCatalog } = await import("./z41-library-data.js");
+    const current = () => ctx.savedProject === saved;
+    const catalog = await readFootageCatalog(get, saved.project.projectId, saved.head.document, current);
+    if (current()) saved.libraryFootage = catalog;
   },
   styleStates(ctx) {
     const saved = ctx.savedProject;

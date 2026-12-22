@@ -112,6 +112,35 @@ test("optional presentation fields preserve verified attribution without exposin
   assertUnavailable(projectHistoryPage(body, saved()));
 });
 
+test("saved row edit summaries retain joined emoji without relaxing other presentation guards", () => {
+  const body = page();
+  const summary = "Edited “Meet the family 👨‍👩‍👧‍👦 today”";
+  body.revisions[0] = { ...row(2), changeSummary: summary, actorDisplayName: "Mira 👨‍👩‍👧‍👦" };
+  body.revisions[1].changeSummary = "Edited “Hello”";
+  const projected = projectHistoryPage(body, saved());
+  assert.equal(projected.status, "available");
+  assert.equal(projected.revisions[0].revision, 2);
+  assert.equal(projected.revisions[0].digest, hash("b"));
+  assert.equal(projected.revisions[0].changeSummary, summary);
+  assert.equal(projected.revisions[0].actorDisplayName, undefined);
+  assert.equal(projected.revisions[1].changeSummary, "Edited “Hello”");
+  assert.equal(projected.revisions[2].changeSummary, undefined);
+  for (const invalid of [null, 42, "", "   ", "x".repeat(161),
+    "bad\u200dtext", "👨\u200d", "\u200d👩", "👨\u200d\u200d👩",
+    summary + "\u202e", summary + "\u200b", summary + "\n"]) {
+    body.revisions[0].changeSummary = invalid;
+    assert.equal(projectHistoryPage(body, saved()).revisions[0].changeSummary, undefined, JSON.stringify(invalid));
+  }
+  const boundary = "x".repeat(160 - summary.length) + summary;
+  body.revisions[0].changeSummary = boundary;
+  assert.equal(projectHistoryPage(body, saved()).revisions[0].changeSummary, boundary);
+  body.revisions[0].changeSummary += "x";
+  assert.equal(projectHistoryPage(body, saved()).revisions[0].changeSummary, undefined);
+  body.revisions[0].changeSummary = summary;
+  body.revisions[0].digest = hash("d");
+  assertUnavailable(projectHistoryPage(body, saved()));
+});
+
 test("invalid or inconsistent receipt, attribution or cursor never publishes partial rows", () => {
   for (const change of [
     b => { b.projectId = checkpointId; },

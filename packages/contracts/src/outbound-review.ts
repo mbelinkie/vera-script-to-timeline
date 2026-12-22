@@ -25,6 +25,19 @@ export function buildOutboundReview(
     if (provenance.sourceId && missing.has(provenance.sourceId)) offlineRows.add(provenance.blockId);
   }
 
+  // A moved bed's card is owned by its baseline row, while its current
+  // source provenance belongs to the new row.
+  const baselineBeds = new Map(input.baselineManifest.events
+    .filter(event => event.kind === "music" || (event.kind === "resolve_clip" && event.trackRole === "music"))
+    .map(event => [event.eventId, event.music?.startRowId ?? event.provenance.blockId]));
+  for (const event of input.currentManifest.events) {
+    if ((event.kind === "music" || (event.kind === "resolve_clip" && event.trackRole === "music")) &&
+        event.provenance.sourceId && missing.has(event.provenance.sourceId)) {
+      const owner = baselineBeds.get(event.eventId);
+      if (owner) offlineRows.add(owner);
+    }
+  }
+
   const grouped = buildOutboundReviewCards(input).cards;
   const changes = grouped.map(({ rows, kinds }, order): OutboundChange => {
     const blocked = rows.some(row => conflicts.has(row)) ? resolveFirst

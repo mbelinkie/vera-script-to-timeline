@@ -69,6 +69,13 @@
   padding: 0;
 }
 
+/* A verified picture replaces the captured atlas coordinates, not the layout. */
+[data-df-family="z44-stash"][data-df-variant] [data-z44-picture] {
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
 /* Stash actions are not wired yet (DF-57). A control looks exactly as designed;
    only on hover or keyboard focus does it say so. The note is a pseudo-element on
    the control (or, for a checkbox or slider, on its row or label) and is placed

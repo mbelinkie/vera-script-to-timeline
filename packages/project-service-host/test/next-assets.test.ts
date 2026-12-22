@@ -70,6 +70,14 @@ it("serves the DF-53 planner and its existing shared pure helpers through same-o
   }
 });
 
+it("serves the rebuilt divider controller, planner and shared row helper", async () => {
+  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/rows-editor.js"]) {
+    const response = await get(path);
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get("content-type")).toContain("text/javascript");
+  }
+});
+
 it("refuses missing, nonpublic, encoded, nested and non-GET assets", async () => {
   for (const path of ["/next/missing.js", "/next/index.html", "/next/read-project.d.ts", "/next/app.js.map",
     "/next/.hidden.js", "/next/nested/app.js", "/next/%2e%2e%2fapp.js", "/next/..%5capp.js",
