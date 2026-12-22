@@ -28,6 +28,6 @@ export default {
     });
     ctx.slots.set("z20Root", root);
     // Its ▾ joins the divider controls mounted above, so it also closes before them.
-    ctx.defer(mountSectionControls(root, ctx.savedProject.head.document, ctx.edits));
+    ctx.defer(mountSectionControls(root, ctx.savedProject.head.document, ctx.edits, role));
   },
 };

@@ -42,7 +42,7 @@ function focusNow(document) {
 // A title being typed outlives a redraw that an earlier edit asked for.
 const carriedTitles = new WeakMap();
 
-export function mountSectionControls(root, savedDocument, edits, newId = () => crypto.randomUUID()) {
+export function mountSectionControls(root, savedDocument, edits, role, newId = () => crypto.randomUUID()) {
   if (!edits?.writable) return () => {};
   const document = root.ownerDocument, view = document.defaultView;
   // This page can outlive an edit (see beforeRedraw), so titles and headings are read when used.
@@ -180,7 +180,8 @@ export function mountSectionControls(root, savedDocument, edits, newId = () => c
         editor = null;
         input.remove();
         // The saved heading takes this one's place, with its own ⋯ under its new name.
-        const named = createZ20Block(document, { kind: "heading", id, title, menuTitle: title }, heading.getAttribute("data-df-variant"));
+        const named = createZ20Block(document, { kind: "heading", id, title, menuTitle: title },
+          heading.getAttribute("data-df-variant"), role);
         heading.replaceWith(named);
         wireHeading(named.querySelector("[data-secmore]"));
         letGo();
