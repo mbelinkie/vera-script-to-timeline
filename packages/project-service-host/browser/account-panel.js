@@ -105,6 +105,7 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
       remove.onclick = () => {
         if (window.confirm("Remove this member’s access immediately?")) void change(null);
       };
+      if (entry.displayName) row.append(node("span", entry.displayName));
       row.append(node("code", entry.actorId), select, save, remove); roster.append(row);
     }
   }

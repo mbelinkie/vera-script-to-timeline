@@ -428,3 +428,12 @@ test("#1681 a compact clip returned from a Draft row has a saved row gap, not an
     }
     assert.deepEqual(document, before);
   });
+
+test("Extras visual-only summaries prefer a saved placement label over the source filename", () => {
+  const saved = sample();
+  saved.head.document.stash.find(bundle => bundle.id === "b-vo").rows[0].payload = { displayName: "Wake close-up" };
+  const visual = projectZ68(saved.head.document).blocks.flatMap(block => block.items).find(item => item.id === "v1");
+  assert.equal(visual.text, "Wake close-up · 0:06");
+  assert.equal(visual.sum, "Visual-only row “Wake close-up”");
+  assert.equal(visual.aria, "From Arrival. Visual-only row “Wake close-up”. After “The ferry comes round the…”");
+});

@@ -277,6 +277,7 @@ let liveAuthoring;
 let collaborationPanel;
 let liveSavedHead;
 let observedRestoreRevision;
+let observedLibraryHead;
 let applyingLiveChange = false;
 let liveReadReady = false;
 
@@ -307,6 +308,7 @@ function closeLiveAuthoring() {
   liveAuthoring?.close();
   liveAuthoring = liveSavedHead = undefined;
   observedRestoreRevision = undefined;
+  observedLibraryHead = undefined;
   liveReadReady = false;
 }
 
@@ -420,10 +422,17 @@ function observeLiveAuthoring(binding) {
       digest: status.documentDigest, liveSequence: status.liveSequence,
       materialization: status.materialization, buildable: status.buildable };
   }
-  if (live.acknowledged && status?.restoreRevision !== observedRestoreRevision) {
+  // A status can advance before the live document is acknowledged. Track the
+  // last acknowledged basis separately so that the later acknowledgement also
+  // refreshes an open Library, without reading the flushing /document endpoint.
+  const libraryHead = liveHeadReady() ? JSON.stringify([documentRevision, documentDigest]) : undefined;
+  const libraryHeadChanged = libraryHead !== undefined && libraryHead !== observedLibraryHead;
+  if (libraryHeadChanged) observedLibraryHead = libraryHead;
+  const restored = live.acknowledged && status?.restoreRevision !== observedRestoreRevision;
+  if (libraryHeadChanged || restored) researchPanel?.update();
+  if (restored) {
     observedRestoreRevision = status?.restoreRevision;
     typingGroup = null;
-    researchPanel?.update();
     researchStillPanel?.update();
     void refreshMusicWarnings();
   }

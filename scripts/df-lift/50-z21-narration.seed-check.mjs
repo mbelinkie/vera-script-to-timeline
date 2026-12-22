@@ -166,8 +166,9 @@ async function assertTopology(next) {
 async function assertWhitespaceLayout(next, viewport) {
   const observed = await next.evaluate(async (size) => {
     const { createNarrationRow, narrationTemplate } = await import("/next/narration-region.js");
+    const { caretOffset, inputRange, placeCaret } = await import("/next/z50-typing.js");
     const mount = document.createElement("div");
-    document.querySelector("#next-narration").append(mount);
+    document.querySelector("#next-doc-body").append(mount);
     const text = "A  B\nC";
     try {
       const tokens = ["A", "B", "C"].map((value, index) => {
@@ -177,10 +178,11 @@ async function assertWhitespaceLayout(next, viewport) {
       const rows = [
         { type: "narration", id: "whitespace-probe", text, tokens },
         { type: "direction", id: "direction-probe", text },
+        { type: "narration", id: "editable-whitespace-probe", state: "active", text, tokens },
       ];
       const template = narrationTemplate(new URL(location.href).searchParams);
-      for (const row of rows) mount.append(createNarrationRow(document, row, size, template));
-      return [...mount.querySelectorAll("[data-prose]")].map(paragraph => {
+      for (const row of rows) mount.append(createNarrationRow(document, row, size, template, { editable: true }));
+      const whitespace = [...mount.querySelectorAll("[data-prose]")].map(paragraph => {
         const characters = [];
         const leaves = [...paragraph.querySelectorAll("span")].flatMap(span =>
           [...span.childNodes].filter(node => node.nodeType === 3));
@@ -194,12 +196,42 @@ async function assertWhitespaceLayout(next, viewport) {
               collapse: getComputedStyle(leaf.parentElement).getPropertyValue("white-space-collapse") });
           }
         }
-        return { text: paragraph.textContent, characters };
+        let selectionProbe = null;
+        if (paragraph.isContentEditable) {
+          const selection = document.getSelection();
+          placeCaret(paragraph, 1);
+          const start = [selection.anchorNode, selection.anchorOffset];
+          placeCaret(paragraph, 6);
+          selection.setBaseAndExtent(...start, selection.focusNode, selection.focusOffset);
+          selectionProbe = { text: selection.getRangeAt(0).toString(), range: inputRange(paragraph, {}),
+            caret: caretOffset(paragraph, selection) };
+          selection.removeAllRanges();
+          paragraph.blur();
+        }
+        return { text: paragraph.textContent, characters, editable: paragraph.isContentEditable, selectionProbe };
       });
+      // Same width, different amounts of text: no fixed paragraph height.
+      mount.style.width = "180px";
+      const heights = [1, 40].map(count => {
+        const text = Array(count).fill("word").join(" ");
+        const tokens = Array.from({ length: count }, (_, i) => ({
+          id: "length-" + i, value: "word", startOffset: i * 5, endOffset: i * 5 + 4, spoken: true,
+        }));
+        const paragraph = createNarrationRow(document, {
+          type: "narration", state: "active", id: "length-" + count, text, tokens,
+        }, size, template, { editable: true });
+        mount.append(paragraph);
+        return paragraph.getBoundingClientRect().height;
+      });
+      return { whitespace, heights };
     } finally { mount.remove(); }
   }, viewport);
-  assert.equal(observed.length, 2);
-  for (const row of observed) {
+  assert.equal(observed.whitespace.length, 3);
+  assert.ok(observed.heights[0] > 0 && observed.heights[1] > observed.heights[0] * 2,
+    "prose height grows with actual text");
+  assert.deepEqual(observed.whitespace.map(row => row.editable), [false, false, true]);
+  assert.deepEqual(observed.whitespace[2].selectionProbe, { text: "  B\nC", range: { start: 1, end: 6 }, caret: 6 });
+  for (const row of observed.whitespace) {
     assert.equal(row.text, "A  B\nC");
     assert.equal(row.characters.map(character => character.text).join(""), row.text);
     for (const character of row.characters.filter(character => /\s/u.test(character.text))) {
@@ -207,6 +239,71 @@ async function assertWhitespaceLayout(next, viewport) {
     }
     assert.ok(row.characters[1].width > 0 && row.characters[2].width > 0, "both literal spaces occupy layout width");
     assert.ok(row.characters[5].top > row.characters[3].top, "literal newline moves following text onto another line");
+  }
+}
+
+// Use the existing reference selector, not a special fixture or a forced
+// paragraph height. Inspect real text rectangles and the native editable focus.
+async function assertProseGeometry(next, region, state, viewport) {
+  const target = next.locator(region.app.selector);
+  assert.equal(await target.count(), 1);
+  const observed = await target.evaluate(async paragraph => {
+    const { caretOffset, inputRange, placeCaret } = await import("/next/z50-typing.js");
+    const style = getComputedStyle(paragraph);
+    const box = paragraph.getBoundingClientRect();
+    const zoom = paragraph.currentCSSZoom;
+    const walker = document.createTreeWalker(paragraph, 4);
+    const lines = new Set();
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) if (rect.width > 0) lines.add(Math.round(rect.top));
+    }
+    const wrap = style.textWrapStyle;
+    const font = parseFloat(style.fontSize) * zoom;
+    const text = paragraph.textContent;
+    const cap = paragraph.querySelector('[data-z22-cap="start"][data-z52-drag]');
+    let selectionProbe = null, outline = null;
+    if (paragraph.isContentEditable && cap) {
+      const selection = document.getSelection();
+      const prefix = document.createRange();
+      prefix.selectNodeContents(paragraph);
+      prefix.setEndBefore(cap);
+      const at = prefix.toString().length;
+      const start = Math.max(0, at - 1), end = Math.min(text.length, at + 1);
+      paragraph.focus({ preventScroll: true });
+      outline = getComputedStyle(paragraph).outlineWidth;
+      placeCaret(paragraph, start);
+      const from = [selection.anchorNode, selection.anchorOffset];
+      placeCaret(paragraph, end);
+      selection.setBaseAndExtent(...from, selection.focusNode, selection.focusOffset);
+      selectionProbe = { text: selection.getRangeAt(0).toString(), expected: text.slice(start, end),
+        range: inputRange(paragraph, {}), start, end, caret: caretOffset(paragraph, selection) };
+      selection.removeAllRanges();
+      paragraph.blur();
+    }
+    return { width: box.width, height: box.height, lines: [...lines], zoom, wrap, font, outline,
+      selectionProbe, unchanged: paragraph.textContent === text };
+  });
+  console.log("Z21 authoring prose geometry:", state, viewport, JSON.stringify(observed));
+  assert.ok(observed.unchanged);
+  assert.ok(observed.selectionProbe, "real editable representative has a wired visual start");
+  const selection = observed.selectionProbe;
+  assert.equal(selection.text, selection.expected);
+  assert.deepEqual(selection.range, { start: selection.start, end: selection.end });
+  assert.equal(selection.caret, selection.end);
+  assert.ok(observed.lines.length > 1, "representative prose wraps naturally");
+  if (state !== "default") assert.equal(observed.wrap, "auto", "authoring greedy wrap");
+  if (state !== "default") {
+    const [width, height, lines] = viewport === "1280x800" ? [502, 157, 6] : [387, 183, 7];
+    const label = state === "text-small" ? "small" : "thumbs-off";
+    assert.ok(Math.abs(observed.width - width) <= 2, label + " prose width: " + JSON.stringify(observed));
+    assert.ok(Math.abs(observed.height - height) <= 2, label + " prose height: " + JSON.stringify(observed));
+    assert.equal(observed.lines.length, lines, label + " prose line count: " + JSON.stringify(observed));
+    assert.ok(Math.abs(observed.font - 14.5) < 0.1, label + " prose font: " + JSON.stringify(observed));
+  }
+  if (state === "text-small") {
+    assert.ok(Math.abs(parseFloat(observed.outline) - 3) <= 0.5, "small prose focus: " + JSON.stringify(observed));
   }
 }
 
@@ -257,6 +354,81 @@ async function assertViewerClipCaps(page, region, saved) {
   assert.equal(close.lineHeight, "13.5px");
   assert.equal(close.color, "rgb(36, 79, 105)");
   assert.equal(close.align, "center");
+}
+
+async function assertAuthoringStartCaps(next) {
+  const caps = await next.locator('[data-prose][role="textbox"] [data-z22-cap="start"]').evaluateAll(nodes => nodes.map(node => {
+    const shell = getComputedStyle(node), glyph = getComputedStyle(node, "::after");
+    return { kind: node.dataset.dfFamily, drag: node.hasAttribute("data-z52-drag"),
+      glyph: glyph.content, ordinal: node.dataset.z22Ordinal, text: node.textContent,
+      font: [shell.fontFamily, glyph.fontFamily], color: [shell.color, glyph.color],
+      cursor: [shell.cursor, glyph.cursor], pointer: [shell.pointerEvents, glyph.pointerEvents] };
+  }));
+  assert.ok(caps.some(cap => cap.kind === "z22-cap-open" && cap.drag), "seed has a wired still start");
+  assert.ok(caps.some(cap => cap.kind === "z22-clip-cap-open" && cap.drag), "seed has a wired clip start");
+  for (const cap of caps) {
+    assert.equal(cap.glyph, JSON.stringify("⟦" + cap.ordinal));
+    assert.equal(cap.text, "", "glyph never enters saved text");
+    for (const font of cap.font) assert.match(font, /monospace/iu);
+    assert.deepEqual(cap.color, Array(2).fill("rgb(36, 79, 105)"), "authoring start blue");
+    assert.deepEqual(cap.cursor, Array(2).fill(cap.drag ? "ew-resize" : "default"));
+    assert.deepEqual(cap.pointer, Array(2).fill(cap.drag ? "auto" : "none"));
+  }
+}
+
+// Overlay caps are independent lifted chrome, not prose text runs. Their
+// actual glyph must retain its own font and tracking in both authoring states.
+async function assertOverlayCapTypography(next) {
+  const caps = await next.locator('[data-prose][role="textbox"] [data-z34-cap] [data-z34-glyph]').evaluateAll(nodes =>
+    nodes.map(node => {
+      const style = getComputedStyle(node), glyph = getComputedStyle(node, "::after");
+      return { edge: node.closest("[data-z34-cap]").dataset.overlayCap,
+        size: [style.fontSize, glyph.fontSize], tracking: [style.letterSpacing, glyph.letterSpacing] };
+    }));
+  assert.ok(caps.some(cap => cap.edge === "open") && caps.some(cap => cap.edge === "close"),
+    "seed includes both actual graphic overlay markers");
+  for (const cap of caps) {
+    assert.deepEqual(cap.size, ["13.5px", "13.5px"], "overlay glyph retains lifted font");
+    assert.deepEqual(cap.tracking, ["normal", "normal"], "overlay glyph retains lifted tracking");
+  }
+}
+
+// Remove actual local declarations from the mounted stylesheet, exercise the
+// same positive assertions, and restore their exact CSSOM representation before
+// taking any evidence. No source files, saved documents or fixtures are changed.
+async function assertStyleMutation(next, kind, check, failure) {
+  const changed = await next.evaluate(kind => {
+    const mutations = {
+      marker: ["data-z22-cap", "data-z22-slot", "role", ["color"]],
+      wrap: ["z21-prose-thumbs-off", "z21-prose-text-small", "role", ["text-wrap-style"]],
+      small: ["z21-prose-text-small", "data-prose", "role", ["inline-size", "font-size"]],
+      compact: ["z21-prose-text-small", "1024x768", "role", ["letter-spacing"]],
+      "compact-thumbs": ["z21-prose-thumbs-off", "1024x768", "role", ["letter-spacing"]],
+      focus: ["z21-prose-text-small", "data-prose", ":focus", ["outline-width"]],
+    };
+    const [a, b, c, properties] = mutations[kind];
+    return document.adoptedStyleSheets.flatMap((sheet, sheetIndex) =>
+      [...sheet.cssRules].flatMap((rule, ruleIndex) => {
+        const selector = rule.selectorText ?? "";
+        if (![a, b, c].every(value => selector.includes(value)) ||
+            !properties.some(property => rule.style.getPropertyValue(property))) return [];
+        const original = rule.style.cssText;
+        for (const property of properties) rule.style.removeProperty(property);
+        return [{ sheetIndex, ruleIndex, original }];
+      }));
+  }, kind);
+  try {
+    assert.ok(changed.length > 0, "mutation found actual local declarations: " + kind);
+    await assert.rejects(check, error => error.code === "ERR_ASSERTION" && failure.test(error.message));
+    console.log("Z21 style negative control rejected:", kind);
+  } finally {
+    assert.ok(await next.evaluate(changed => changed.every(({ sheetIndex, ruleIndex, original }) => {
+      const style = document.adoptedStyleSheets[sheetIndex].cssRules[ruleIndex].style;
+      style.cssText = original;
+      return style.cssText === original;
+    }), changed), "style mutation restored exactly: " + kind);
+  }
+  await check();
 }
 
 // Exercise the actual account rather than simulating role in the producer page.
@@ -373,10 +545,29 @@ export default {
         await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
         await next.evaluate(() => document.fonts.ready);
         await assertSavedProse(next, saved, camera, state, viewport);
+        await assertAuthoringStartCaps(next);
+        await assertOverlayCapTypography(next);
         await assertTopology(next);
         await assertWhitespaceLayout(next, viewport);
+        await assertProseGeometry(next, prose, state, viewport);
         const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
         assert.deepEqual(receipt.head, saved);
+      }
+      if (state === "default") {
+        await assertStyleMutation(next, "marker", () => assertAuthoringStartCaps(next), /authoring start blue/u);
+      } else {
+        const check = () => assertProseGeometry(next, prose, state, viewport);
+        await assertStyleMutation(next, "wrap", check, /authoring greedy wrap/u);
+        if (state === "thumbs-off" && viewport === "1024x768") {
+          await assertStyleMutation(next, "compact-thumbs", check, /thumbs-off prose height/u);
+        }
+        if (state === "text-small") {
+          await assertStyleMutation(next, "small", check, /small prose (width|height|font)/u);
+          await assertStyleMutation(next, "focus", check, /small prose focus/u);
+          if (viewport === "1024x768") {
+            await assertStyleMutation(next, "compact", check, /small prose height/u);
+          }
+        }
       }
       assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
       assert.ok(await next.locator(prose.app.selector).isVisible(), "saved prose renders");

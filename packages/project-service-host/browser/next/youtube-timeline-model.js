@@ -70,15 +70,27 @@ export function validateTimelineState(input) {
       (input.clockAvailable && input.sourceTimeSeconds === null) ||
       (input.playing && !input.clockAvailable)) return null;
   const selected = input.selected ?? null;
-  if (selected !== null && (!id(selected.id) ||
-      !["camera", "highlight"].includes(selected.kind))) return null;
+  const pairs = input.pairs ?? [];
+  const ordered = [...model.holds].sort((a, b) => a.startSeconds - b.startSeconds);
+  const starts = new Map(model.words.map((word, i) => [word.startSeconds, i]));
+  const ends = new Map(model.words.map((word, i) => [word.endSeconds, i]));
+  if (!Array.isArray(pairs) || pairs.some((p,i) => !p ||
+      p.from !== ordered[i]?.id || p.to !== ordered[i+1]?.id ||
+      !Number.isSafeInteger(p.gap) || p.gap < 0 ||
+      p.gap !== starts.get(ordered[i+1]?.startSeconds) - ends.get(ordered[i]?.endSeconds) - 1 ||
+      p.canMove !== (p.gap > 0) ||
+      !["ease", "linear", "cut"].includes(p.effective) || (!p.canMove && p.effective !== "cut")) ||
+      (input.pairs !== undefined && pairs.length !== Math.max(0, ordered.length-1))) return null;
+  if (selected !== null && (selected.kind === "transition"
+    ? !pairs.some(p => p.from === selected.from && p.to === selected.to)
+    : !id(selected.id) || !["camera", "highlight"].includes(selected.kind))) return null;
   return {
     ...model,
     sourceTimeSeconds: input.sourceTimeSeconds,
     playing: input.playing,
     clockAvailable: input.clockAvailable,
     editable: input.editable === true,
-    selected,
+    selected, pairs,
   };
 }
 
@@ -105,8 +117,10 @@ export function wordAction(model, wordId, kind, editable) {
   const word = model.words.find(w => w.id === wordId);
   if (!word || word.startSeconds < model.use.startSeconds ||
       word.startSeconds >= model.use.endSeconds) return false;
+  // Highlight anchors use the acoustic onset, not the clipped logged hold.
+  if (kind === "highlight") return (word.onsetSeconds ?? word.startSeconds) >= model.use.startSeconds;
   // A new hold uses the entire original word, even if Out clips it.
-  return kind === "highlight" || !model.holds.some(hold => overlaps(hold, word));
+  return !model.holds.some(hold => overlaps(hold, word));
 }
 
 export function wordSeek(model, wordId) {
@@ -241,4 +255,16 @@ export function endStopTransition(latched, state) {
   const range = state.clockAvailable && playbackRange(state, state.sourceTimeSeconds);
   const pause = !latched && !!range && state.sourceTimeSeconds >= range.endSeconds;
   return { latched: latched || pause, pause };
+}
+
+// Find the closest real source-word edge, including words outside the trim.
+export function nearestWordEdge(words, geometry, x, edge) {
+  if (!finite(x) || !["start", "end"].includes(edge) || !geometry || !words.length) return null;
+  let best = 0, distance = Infinity;
+  for (let i = 0; i < words.length; i++) {
+    const boundary = timeToX(geometry, words[i][edge + "Seconds"]);
+    const d = Math.abs(boundary - x);
+    if (d < distance) { best = i; distance = d; }
+  }
+  return best;
 }

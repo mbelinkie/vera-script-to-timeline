@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createFooter, footerBindings, pictureChangeCount, spokenWordCount, transitionCount } from "../../packages/project-service-host/browser/next/footer.js";
+import { URLSearchParams } from "node:url";
+import { createFooter, footerBindings, readRuntimePace, runtimeText, pictureChangeCount, spokenWordCount, transitionCount } from "../../packages/project-service-host/browser/next/footer.js";
 import { createPageScroller } from "../../packages/project-service-host/browser/next/page-scroller.js";
 import { createBodyRow } from "../../packages/project-service-host/browser/next/body-row.js";
 import shellRegion from "../../packages/project-service-host/browser/next/40-z12-shell.region.js";
@@ -43,6 +44,84 @@ test("footer counts only active spoken tokens", () => {
   assert.equal(spokenWordCount({ activeDraft: { blocks: [narration([{ spoken: false }])] } }), 0);
   assert.match(footerBindings(savedDocument)["0.3.1.1.0.0:text"], /^2 spoken words · no pace set$/);
   assert.match(footerBindings(emptyDocument)["0.3.1.1.0.0:text"], /^0 spoken words · no pace set$/);
+});
+
+test("authorized settings receipt projects only valid effective narration pace", async () => {
+  const projectId = "synthetic-project";
+  const manual = { source: "manual", manualWordsPerMinute: 150 };
+  const measured = { source: "measured", manualWordsPerMinute: 180, measured: {
+    sampleMediaReferenceId: "f1234567-1234-1234-1234-123456789abc", spokenWords: 100,
+    durationMs: 60000, wordsPerMinute: 100,
+  } };
+  const receipt = { projectId, settingsRevision: 0, settings: null, digest: null, effective: { narrationPace: manual } };
+  const read = (value, ok = true) => readRuntimePace(async path => {
+    assert.equal(path, "/authoring/projects/synthetic-project/settings");
+    return { ok, json: async () => value };
+  }, projectId);
+  assert.deepEqual(await read(receipt), { source: "manual", wpm: 150 });
+  const stored = { ...receipt, settingsRevision: 3, digest: "sha256:" + "a".repeat(64), settings: { narrationPace: measured }, effective: { narrationPace: measured } };
+  assert.deepEqual(await read(stored), { source: "measured", wpm: 100 });
+  for (const value of [null, {...receipt, projectId:"wrong"}, {...receipt, settingsRevision:-1},
+    {...receipt, digest:"sha256:"+"a".repeat(64)}, {...receipt, settings:{}}, {...stored, digest:"bad"},
+    {...receipt, effective:{}}, {...receipt, effective:{narrationPace:{...manual, manualWordsPerMinute:59}}},
+    {...stored, effective:{narrationPace:{...measured, measured:undefined}}},
+    {...stored, effective:{narrationPace:{...measured, measured:{...measured.measured,wordsPerMinute:101}}}},
+    {...stored, effective:{narrationPace:{...measured, measured:{...measured.measured,sampleMediaReferenceId:"bad"}}}},
+  ]) assert.equal(await read(value), null, JSON.stringify(value));
+  assert.equal(await read(receipt, false), null);
+  assert.equal(await readRuntimePace(async () => { throw new Error("denied"); }, projectId), null);
+  assert.equal(await readRuntimePace(async () => ({ok:true,json:async()=>{throw new Error("bad JSON");}}), projectId), null);
+});
+
+test("runtime uses precise timed visual-only rows, excludes incomplete rows, and rounds once", () => {
+  const still = timing => ({payload:{pictureKind:"image"},visualOnlyTiming:timing});
+  const clip = {payload:{pictureKind:"clip",source:{kind:"media_reference",mediaReferenceId:"m"}},
+    researchClip:{clipId:"c",clipVersion:2,loggedSelection:{exportStartMs:1000,exportEndMs:11000}},
+    frameBinding:{clipId:"c",clipVersion:2,mediaReferenceId:"m",loggedStartFrame:100,loggedEndFrame:400},
+    visualOnlyTiming:{selectedSourceRange:{startFrame:130,durationFrames:90}}};
+  const doc = (...blocks) => ({activeDraft:{blocks}});
+  const words = narration(Array.from({length:3117},()=>({spoken:true})));
+  const pace = {source:"manual",wpm:150};
+  const data = doc(words, visualOnly({...still({placementDuration:{numerator:273,denominator:5}}), additionalVisuals:[clip]}),
+    visualOnly({...still({durationOverrideMs:1000}),additionalVisuals:[still({})]}));
+  assert.deepEqual(runtimeText(data,pace), {main:"Est. 21:44 · excludes 1 untimed row",
+    sub:"3,117 spoken words · 150 wpm manual · 0:58 visual-only",
+    aria:"Est. 21:44 · excludes 1 untimed row. 3,117 spoken words · 150 wpm manual · 0:58 visual-only. Opens Project settings, Narration pace."});
+  assert.equal(runtimeText(doc(visualOnly(still({durationOverrideMs:4000}))),pace).main,"Est. 0:04");
+  assert.equal(runtimeText(doc(narration(Array.from({length:150},()=>({})))),{source:"measured",wpm:100}).main,"Est. 1:30");
+  assert.equal(runtimeText(data,null).sub,"3,117 spoken words · no pace set · 0:58 visual-only");
+  for (const untimed of [still({durationOverrideMs:4000,matchAudioDuration:{cueId:"cue"}}),
+    {...clip,frameBinding:{...clip.frameBinding,clipVersion:1}}, {...clip,frameBinding:undefined},
+    {...clip,visualOnlyTiming:{selectedSourceRange:{startFrame:350,durationFrames:90}}},
+    {...still({durationOverrideMs:4000}),payload:{pictureKind:"unresolved_visual"}},
+    still({placementDuration:{numerator:1,denominator:0},durationOverrideMs:4000})]) {
+    assert.equal(runtimeText(doc(visualOnly(untimed)),pace).main,"Est. 0:00 · excludes 1 untimed row");
+  }
+  assert.equal(runtimeText(emptyDocument,pace).main,"Est. 0:00");
+  assert.equal(runtimeText(data,{source:"manual",wpm:0}).main,"Runtime not estimated · no narration pace set");
+  const footer = createFooter(draftDom,"1280x800",{...receipt(data),runtimePace:pace});
+  assert.equal(footer.querySelector("[data-r34rt]").attrs["data-next-unwired"], "");
+  assert.equal(footer.querySelector("[data-r34rt]").attrs["aria-label"],runtimeText(data,pace).aria);
+});
+
+test("legacy blank narration with a placed still is untimed, not a four-second hold or an empty row", () => {
+  const pace = { source: "manual", wpm: 150 };
+  const still = slot("base", { payload: { kind: "visual", pictureKind: "image" } });
+  const blank = (slots, extra = {}) => narration([], { primaryVisualSequence: { slots }, ...extra });
+  const empty = blank([slot("base", { payload: { kind: "on_camera", presenterChoiceId: null } })]);
+  const cutaway = blank([slot("cutaway", { payload: still.payload })]);
+  const doc = { activeDraft: { blocks: [
+    narration(Array.from({ length: 3117 }, () => ({}))),
+    visualOnly({ payload: still.payload, visualOnlyTiming: { placementDuration: { numerator: 302, denominator: 5 } } }),
+    blank([still]), empty, cutaway,
+    blank([], { unattachedVisuals: [still], overlayEvents: [still] }),
+    blank([still], { state: "excluded" }),
+  ] } };
+  assert.deepEqual(runtimeText(doc, pace), {
+    main: "Est. 21:47 · excludes 1 untimed row",
+    sub: "3,117 spoken words · 150 wpm manual · 1:00 visual-only",
+    aria: "Est. 21:47 · excludes 1 untimed row. 3,117 spoken words · 150 wpm manual · 1:00 visual-only. Opens Project settings, Narration pace.",
+  });
 });
 
 // r36 trBounds(): a cut between each pair of main-level pictures in a row, one
@@ -174,13 +253,28 @@ test("shell region reapplies the query zoom while moving existing mounts on resi
     const parent = parents.get(node);
     if (parent) parent.children.splice(parent.children.indexOf(node), 1);
     parents.delete(node);
+    // A browser can lose native text selection when its focused node moves.
+    if (node === document.activeElement) {
+      document.activeElement = null;
+      node.setSelectionRange?.(0, 0, "none");
+    }
   };
   const document = {
     ...draftDom,
+    activeElement: null,
+    getSelection: () => ({
+      rangeCount: 1,
+      getRangeAt: () => ({ cloneRange: () => ({}) }),
+      removeAllRanges() {},
+      addRange() { document.activeElement?.setSelectionRange?.(0, 0, "none"); },
+    }),
     createElementNS(namespace, tag) {
       const element = draftDom.createElementNS(namespace, tag);
       return Object.assign(element, {
         childNodes: element.children,
+        contains: target => descendants(element).includes(target),
+        isConnected: true,
+        focus() { document.activeElement = this; },
         append(...nodes) {
           for (const node of nodes) {
             detach(node);
@@ -202,7 +296,14 @@ test("shell region reapplies the query zoom while moving existing mounts on resi
   for (const [query, zoom] of [["text=small", "0.8"], ["thumbs=0", undefined], ["", undefined]]) {
     const frame = document.createElementNS("", "div");
     const script = document.createElementNS("", "div");
-    const library = document.createElementNS("", "div");
+    const library = Object.assign(document.createElementNS("", "textarea"), {
+      selectionStart: 0, selectionEnd: 0, selectionDirection: "none",
+      setSelectionRange(start, end, direction) {
+        this.selectionStart = start;
+        this.selectionEnd = end;
+        this.selectionDirection = direction;
+      },
+    });
     let viewport = "1280x800", resize;
     const cleanup = [], slots = new Map();
     shellRegion.mount({
@@ -215,7 +316,11 @@ test("shell region reapplies the query zoom while moving existing mounts on resi
       if (variant !== viewport) {
         const previous = slots.get("rowMount");
         viewport = variant;
+        library.focus();
+        library.setSelectionRange(1, 4, "backward");
         resize();
+        assert.equal(document.activeElement, library);
+        assert.deepEqual([library.selectionStart, library.selectionEnd, library.selectionDirection], [1, 4, "backward"]);
         assert.notEqual(slots.get("rowMount"), previous);
         assert.deepEqual(previous.children, []);
       }
@@ -227,6 +332,7 @@ test("shell region reapplies the query zoom while moving existing mounts on resi
       assert.deepEqual(descendants(frame).filter(node => node.style?.zoom !== undefined),
         zoom === undefined ? [] : [body]);
     }
+    document.activeElement = null;
     for (const dispose of cleanup.reverse()) dispose();
     assert.deepEqual(frame.children, []);
     assert.equal(slots.size, 0);
