@@ -140,7 +140,7 @@ jobs:
   media-qualification:
     # #1909: the Producer's Mac refuses new stills and picture clips when
     # media_preparation.py changes without a new qualification. Red means rerun
-    # it on that Mac (docs/verification/issue-174/README.md); never edit the
+    # it on that Mac (docs/verification/issue-174/qualify.py); never edit the
     # records or skip this job.
     name: Media preparation qualification
     needs: classify

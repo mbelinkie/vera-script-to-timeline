@@ -43,8 +43,8 @@ def main() -> int:
         print(
             f"Media preparation is not qualified: {error}\n"
             "New stills and picture clips will be refused on the Producer's Mac.\n"
-            "Rerun the qualification there and commit its two records: "
-            "docs/verification/issue-174/README.md",
+            "Rerun the qualification there and commit the two records it names:\n"
+            "uv run --frozen python docs/verification/issue-174/qualify.py",
             file=sys.stderr,
         )
         return 1

@@ -2,7 +2,7 @@
 
 This file's bytes are part of the tool fingerprint: any edit here, even to a
 comment, refuses new stills and picture clips until the qualification is rerun on
-the Producer's Mac (docs/verification/issue-174/README.md). Keep only code that
+the Producer's Mac (docs/verification/issue-174/qualify.py). Keep only code that
 determines prepared output here. Refusals, file safety and the qualification gate
 belong in media_preparation_support.py; logged-clip audio in logged_clip_audio.py.
 """
