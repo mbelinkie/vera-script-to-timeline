@@ -164,7 +164,9 @@ type Point = NonNullable<TimedPlacement["start"]>;
 type Ranges = ReadonlyMap<string, FrameRangeV2>;
 interface WordTime { tokenId: string; start: RationalTime; end: RationalTime; startKnown: boolean; endKnown: boolean }
 interface ClipFacts { inFrame: number; outFrame: number | null; rate: RationalRate | null }
-interface PlannedRow { row: PreviewRowV2; block: Block; starts: Map<string, PreviewWordV2>; exactEnds: Map<string, { frame: number; known: boolean }> }
+interface PlannedRow { row: PreviewRowV2; block: Block; starts: Map<string, PreviewWordV2>; exactEnds: Map<string, { frame: number; known: boolean }>;
+  /** Where the build pins row audio: it does not subtract a Resolve head trim, although the words are heard that much earlier. */
+  pins: Map<string, { before: number; after: number }> }
 
 const ZERO: RationalTime = { numerator: 0, denominator: 1 };
 const NO_HASH = `sha256:${"0".repeat(64)}`;
@@ -369,7 +371,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     const wanted = payload.source.kind === "unresolved_visual" || payload.source.kind === "intentional_placeholder";
     const known = mediaReferenceId ? media.get(mediaReferenceId) : undefined;
     const status: PreviewStatusV2 = wanted ? "missing" : payload.source.kind === "wall_of_text" ? "available"
-      : payload.source.kind === "url" ? "unsupported" : known ?? "unchecked";
+      : payload.source.kind === "url" && !descriptor ? "unsupported" : known ?? "unchecked";
     const picture: PreviewPictureV2 = {
       ...entry, layer, payloadId: payload.payloadId, kind: payload.pictureKind, name, status,
       card: wanted ? `Need to find: ${name}` : status === "offline" ? `Media offline: ${name}` : status === "unsupported" ? `Page not captured yet: ${name}` : null,
@@ -378,8 +380,8 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     if (payload.pictureKind === "clip" && clip) {
       picture.clip = { sourceInFrame: clip.inFrame, sourceOutFrame: clip.outFrame, frameRate: clip.rate };
       if (clip.rate && clip.outFrame !== null) {
-        const playable = Number(BigInt(Math.max(0, clip.outFrame - clip.inFrame)) * BigInt(clip.rate.denominator) * BigInt(frameRate.numerator) /
-          (BigInt(clip.rate.numerator) * BigInt(frameRate.denominator)));
+        // Rounded up like a complete clip's own row: a frame the clip only partly covers still shows its last picture.
+        const playable = clip.outFrame > clip.inFrame ? sourceFramesForDurationV2(seconds(clip.outFrame - clip.inFrame, clip.rate), frameRate) : 0;
         if (entry.startFrame + playable < entry.endFrame) picture.runsOutAtFrame = entry.startFrame + playable;
       }
       if (payload.audioPolicy !== "mute" && !wanted) sounds.push({ ...entry, id: `sound:${entry.id}`, kind: "clip", pictureId: entry.id, name, level: payload.audioPolicy, status,
@@ -545,6 +547,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
         endFrame: following ? inRow(frameAt(following.start, frameRate)) : row.endFrame, timing: word.startKnown ? "measured" : "estimated" };
       row.words.push(planWord);
       entry.starts.set(word.tokenId, planWord);
+      entry.pins.set(word.tokenId, { before: row.startFrame + frameAt(word.start, frameRate), after: row.startFrame + frameAt(word.end, frameRate) });
       entry.exactEnds.set(word.tokenId, { frame: inRow(frameAt(word.end, frameRate)), known: word.endKnown });
     });
     row.wordTiming = words.every((word) => word.startKnown) ? "measured" : "estimated";
@@ -568,7 +571,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
         const range = ranges.get(slot.id);
         if (!range) { leave(slot.id, slotName(slot), "The word it starts on has changed or no longer has a place in this row."); continue; }
         addSlot({ id: slot.id, rowId: block.id, startFrame: row.startFrame + range.startFrame, endFrame: row.startFrame + range.endFrame,
-          timing: exact || row.timing === "measured" && slot.boundaryBefore.kind === "row_start" ? "measured" : "estimated" }, slot);
+          timing: exact || row.timing === "measured" && range.startFrame === 0 && range.endFrame === frames ? "measured" : "estimated" }, slot);
       }
     }
     planOverlays(block, row, words, duration, leave, overlayName);
@@ -649,7 +652,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     if (section) sectionOf.set(block.id, section.id);
     const row: PreviewRowV2 = { rowId: block.id, kind: block.type === "narration" ? "narration" : "wordless", section: section?.title ?? null,
       startFrame: cursor, endFrame: cursor, timing: "measured", wordTiming: null, narration: "none", voice: "silent", words: [], notices: [] };
-    const entry: PlannedRow = { row, block, starts: new Map(), exactEnds: new Map() };
+    const entry: PlannedRow = { row, block, starts: new Map(), exactEnds: new Map(), pins: new Map() };
     const before = [pictures.length, graphics.length, sounds.length, unplaced.length] as const;
     try {
       if (block.type === "visual_only") planWordless(block, row);
@@ -765,7 +768,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
         if (row) return point.edge === "start" ? row.startFrame : row.endFrame;
       } else {
         const found = scriptPoint({ kind: point.anchor.affinity === "before" ? "word" : "audible_word_end", anchor: point.anchor } as Point);
-        if (found) { known &&= found.known; return found.frame; }
+        if (found) { known &&= found.known; return byRow.get(point.anchor.blockId)!.pins.get(point.anchor.tokenId)![point.anchor.affinity]; }
       }
       throw new RangeError("The words this cue is tied to have changed.");
     };
@@ -785,12 +788,17 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
       } else if (matched) geometry = planAnchoredMusicFrames(timing.sourceInFrame, timing.sourceOutFrame, matched.startFrame, undefined, length, programEnd);
       else {
         const start = pin(timing.timelineIn); const end = pin(timing.timelineOut);
+        if (kind !== "music" && covered.some((row) => sectionOf.get(row.rowId) !== sectionOf.get(from.rowId))) throw new RangeError("The cue crosses a section boundary.");
         const all = timing.sourceInFrame !== undefined && start !== undefined && end !== undefined;
         const after = kind === "music" ? undefined : bounds.slice(bounds.findIndex((row) => row.id === to.rowId) + 1).find((row) => row.sectionId !== sectionOf.get(from.rowId));
         const programStart = kind === "music" ? 0 : bounds.find((row) => row.sectionId === sectionOf.get(from.rowId))!.startFrame;
         if (kind === "dialogue" && all && timing.sourceOutFrame !== undefined) geometry = planSpeechSpanFrames(timing.sourceInFrame!, timing.sourceOutFrame, start, end, length);
         else if (kind === "ambience" && all && span.settings.exactEnd === true) geometry = planAmbienceFrames(timing.sourceInFrame!, start, end, length, programEnd, true);
-        else geometry = planRowAudioFrames(timing.sourceInFrame, timing.sourceOutFrame, start, end, length, programStart, after?.startFrame ?? programEnd, ROW_AUDIO_LEGACY_FADE_FRAMES[kind]);
+        else {
+          const fitted = planRowAudioFrames(timing.sourceInFrame, timing.sourceOutFrame, start, end, length, programStart, after?.startFrame ?? programEnd, ROW_AUDIO_LEGACY_FADE_FRAMES[kind]);
+          if (kind === "effects" && after && timing.timelineOut === undefined && fitted.cutOffFrames > 0) throw new RangeError("The sound effect would cross a section boundary.");
+          geometry = fitted;
+        }
       }
       if (geometry) {
         range = geometry.recordRange;
@@ -845,7 +853,9 @@ function carriesOn(before: PreviewPictureV2, after: PreviewPictureV2, cut: numbe
   if (after.kind !== "clip") return true;
   if (!before.clip?.frameRate || !after.clip) return false;
   const played = sourceFramesForDurationV2(seconds(before.endFrame - before.startFrame, frameRate), before.clip.frameRate);
-  return before.clip.sourceInFrame + played === after.clip.sourceInFrame;
+  // A complete clip's row is rounded up to a whole frame, so also accept a clip that played out exactly where the next begins.
+  return before.clip.sourceInFrame + played === after.clip.sourceInFrame ||
+    before.clip.sourceOutFrame === after.clip.sourceInFrame && before.clip.sourceInFrame + played >= after.clip.sourceInFrame;
 }
 
 /** The plan as plain text for a person to read. */

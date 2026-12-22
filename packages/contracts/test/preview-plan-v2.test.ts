@@ -217,11 +217,16 @@ describe("preview plan against the build compiler", () => {
     const document = harborLights();
     const dependencies = buildInputs(document);
     const [, row] = narrationRows(document);
+    // The build pins row audio to a trimmed row's words without subtracting the trim; the plan must agree with it.
+    const cue = document.rowAudioSpans![0]!;
+    Object.assign(cue, { startRowId: row!.id, endRowId: row!.id, timing: { sourceInFrame: 0, timelineIn: { kind: "word", anchor: wordAnchor(row!, 4) },
+      timelineOut: { kind: "word", anchor: { ...wordAnchor(row!, 8), affinity: "after" } } } });
     row!.resolveCut = { narrationFrames: 200, narrationSourceStartFrame: 10, clips: [
       { trackKind: "video", trackIndex: 1, offset: 0, durationFrames: 120, mediaId: "m1", name: "Alternate take" }, { trackKind: "video", trackIndex: 1, offset: 5000, durationFrames: 80, mediaId: "m2" }] };
     const result = compileTimelineV2(document, dependencies);
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
     const plan = buildPreviewPlanV2(inputFor(document, dependencies));
+    expect(result.manifest.events.some((event) => event.music?.spanId === cue.id)).toBe(true);
     expectSameTimes(plan, { ...result.manifest, boundaryEvidence: [] }, false);
     const cut = result.manifest.events.filter((event) => event.kind === "resolve_clip").map((event) => event.recordRange);
     expect(plan.pictures.filter((picture) => picture.kind === "resolve_clip").map(({ startFrame, endFrame }) => ({ startFrame, endFrame }))).toEqual(cut);
@@ -369,7 +374,7 @@ describe("preview plan for an unfinished script", () => {
     const sentence = { ...input.timing![0]!, precision: "sentence_only" as const };
     const plan = buildPreviewPlanV2({ ...input, timing: [sentence] });
     expect(plan.rows[0]).toMatchObject({ timing: "measured", wordTiming: "estimated", voice: "generated", endFrame: first.rows[0]!.endFrame });
-    expect(plan.pictures.find((picture) => picture.name === "Green lamp")!.timing).toBe("estimated");
+    expect(plan.pictures.filter((picture) => picture.name === "Green lamp" || picture.id === baseId(rows.measured)).map((picture) => picture.timing).sort()).toEqual(["estimated", "measured"]);
   });
 });
 
@@ -418,6 +423,35 @@ describe("preview plan isolation", () => {
     const damaged = buildPreviewPlanV2(input);
     expect(damaged.pictures[0]).toMatchObject({ rowId: rows.measured.id, card: "This row could not be previewed" });
     expect(damaged.rows.slice(1).map((row) => row.endFrame - row.startFrame)).toEqual(before.rows.slice(1).map((row) => row.endFrame - row.startFrame));
+  });
+
+  it("joins two halves of one clip and does not cut its last frame short", () => {
+    const id = freshIds();
+    const mediaReferenceId = id();
+    const half = (startFrame: number) => {
+      const row = wordless(id, `h${startFrame}`, { kind: "visual", payloadId: id(), pictureKind: "clip", source: { kind: "media_reference", mediaReferenceId }, audioPolicy: "mute" }, { selectedSourceRange: { startFrame, durationFrames: 48 } });
+      row.researchClip = { video: { title: "Ferry" }, loggedSelection: { exportStartMs: 0, exportEndMs: 4000 } } as unknown as NonNullable<VisualOnlyBlockV2["researchClip"]>;
+      row.frameBinding = { clipId: id(), clipVersion: 1, mediaReferenceId, loggedStartFrame: 0, loggedEndFrame: 120 };
+      return row;
+    };
+    const plan = buildPreviewPlanV2({ document: documentOf(id, [half(0), half(48), half(10)]), frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: 3000 });
+    expect(plan.rows.map((row) => row.endFrame)).toEqual([39, 78, 117]);
+    expect(plan.pictures.some((picture) => "runsOutAtFrame" in picture)).toBe(false);
+    expect(plan.shots.map((shot) => shot.continuesPrevious)).toEqual([false, true, false]);
+  });
+
+  it("flags sounds that would cross a section, as the build does", () => {
+    const { input, document, rows, id } = unfinished();
+    const span = document.rowAudioSpans![0]!;
+    document.activeDraft.blocks.splice(3, 0, { type: "section", id: id(), orderKey: "bb", title: "Morning", version: 1 });
+    Object.assign(span, { role: "ambience", settings: {}, endRowId: rows.stale.id, timing: { sourceInFrame: 0, timelineIn: { kind: "word", anchor: wordAnchor(rows.unread, 1) },
+      timelineOut: { kind: "word", anchor: { ...wordAnchor(rows.stale, 2), affinity: "after" } } } });
+    const cue = () => buildPreviewPlanV2(input).sounds.find((sound) => sound.id === span.id)!;
+    expect(cue()).toMatchObject({ kind: "ambience", status: "missing", card: "Ambience: The cue crosses a section boundary." });
+    Object.assign(span, { role: "effects", endRowId: rows.unread.id, timing: { sourceInFrame: 0, sourceOutFrame: 400, timelineIn: { kind: "word", anchor: wordAnchor(rows.unread, 10) } } });
+    expect(cue().card).toContain("cross a section boundary");
+    (span.timing as { sourceOutFrame: number }).sourceOutFrame = 12;
+    expect(cue()).toMatchObject({ card: null, status: "unchecked" });
   });
 
   it("follows a complete clip whose media is not ready, using its own receipt", () => {
