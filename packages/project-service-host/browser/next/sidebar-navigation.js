@@ -24,6 +24,11 @@ export function row2Selected(role, requested) {
   return "default";
 }
 
+// Row 2's controls, by the marker each keeps when a redraw replaces the row.
+export const row2TabMarkers = Object.freeze({ library: "data-foot-btn", stash: "data-stash-btn", comments: "data-cmt-view-btn" });
+export const row2Markers = Object.freeze(["data-otosort", "data-oback", "data-undo", "data-undomenu", "data-r32hist-btn",
+  "data-cxbtn", ...Object.values(row2TabMarkers), "data-r32build-btn"]);
+
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
   return state === "viewer-comments" ? "comments" : state === "stash" || state === "comments" ? state : "library";

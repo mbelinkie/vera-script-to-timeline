@@ -3,10 +3,26 @@ import { instantiate as checkpointLabel } from "./z62-checkpoint-label.generated
 import { instantiate as checkpointControls } from "./z62-checkpoint-controls.generated.js";
 import { takeArrival } from "./sidebar-navigation.js";
 import { authorColor, displayAuthor, localShortTime } from "./author-presentation.js";
-import { acknowledgedHistoryBasis, readHistory, readHistoryContinuation } from "./z62-history-data.js";
+import { acknowledgedHistoryBasis, currentProjectId, readHistory, readHistoryContinuation, refreshVerifiedHistory } from "./z62-history-data.js";
 import { comparisonBasis, savedBasis, compareSaved, createCheckpointSession, createRestoreSession } from "./z62-history-actions.js";
 
 const sessions = new WeakMap();
+
+// UI state is scoped more narrowly than the mutation retry sessions.
+function sameRemountScope(previous, next) {
+  return !!currentProjectId(previous) && !!currentProjectId(next) &&
+    ["project", "headerContext", "requestHeaders", "actorId", "membershipVersion"]
+      .every(key => Object.is(previous[key], next[key])) &&
+    !!acknowledgedHistoryBasis(previous, { ...next.head, save: "saved" });
+}
+
+// A structural edit can remount with an optimistic document while its save
+// is still pending. This predicate scopes private UI handoff only; sync and
+// refresh still require a real acknowledged writer and fresh authorized read.
+function remountWriterMatches(basis, writer) {
+  const scope = writer?.save === "saving" ? { ...writer, save: "saved" } : writer;
+  return !!acknowledgedHistoryBasis(basis, scope);
+}
 
 const unavailable = { status: "unavailable", revisions: [], checkpoints: [] };
 const attribution = (row, current = false) => (current ? "revision " : "Revision ") + row.revision +
@@ -196,6 +212,16 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
   let basis = mounted, activeBasis = null, resultBasis = null, pendingRead = null, basisEpoch = 0;
   let arriving = takeArrival(ctx.document.defaultView, "history");
   let hadWriter = false, waiting = false, needsRefresh = true, pendingPage = null, pageFailed = false;
+  let carriedResult, desiredScroll;
+  const handoff = entry.handoff;
+  entry.handoff = undefined; // One use, even when the receipt fails validation.
+  if (handoff && ctx.scriptRemountToken && handoff.token === ctx.scriptRemountToken &&
+      current() && sameRemountScope(handoff.basis, mounted) &&
+      (!handoff.hadWriter || !!state()) && remountWriterMatches(mounted, state())) {
+    name = handoff.name;
+    desiredScroll = handoff.scrollTop;
+    carriedResult = handoff.result;
+  }
   const clear = () => { anchor?.remove(); anchor = undefined; };
   const cancelRead = () => {
     if (pendingRead) { pendingRead.abort(); needsRefresh = true; }
@@ -203,7 +229,22 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     pendingPage?.controller.abort();
     pendingPage = null;
   };
-  ctx.defer(() => { cancelRead(); clear(); });
+  ctx.defer(() => {
+    entry.handoff = undefined;
+    // The region aborts its controller before cleanup. Check the bound receipt
+    // and address rather than the now-false asynchronous owner predicate.
+    const token = ctx.scriptRemountToken;
+    const writer = state();
+    if (token && ctx.savedProject === mounted && ctx.params.get("float") === "history" &&
+        ctx.params.get("project") === mounted.project.projectId &&
+        (!hadWriter || writer) && remountWriterMatches(basis, writer)) {
+      entry.handoff = { token, basis, name, hadWriter,
+        scrollTop: desiredScroll ?? anchor?.querySelector("[data-z62-history]")?.scrollTop,
+        result: result.status === "available" ? result : carriedResult };
+    }
+    cancelRead();
+    clear();
+  });
   const exact = (saved, epoch) => {
     const writer = state();
     return current() && activeBasis === saved && epoch === basisEpoch &&
@@ -214,6 +255,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     if (!saved || !exact(saved, epoch)) return false;
     cancelRead();
     const retryingPage = pageFailed;
+    const prior = retryingPage ? undefined : result.status === "available" ? result : carriedResult;
     pageFailed = false;
     const pending = new AbortController();
     pendingRead = pending;
@@ -221,13 +263,19 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     const selected = () => pendingRead === pending && !signal.aborted && exact(saved, epoch);
     render();
     let next;
-    try { next = await read(saved, request, saved.requestHeaders, signal, selected); }
+    try {
+      next = await read(saved, request, saved.requestHeaders, signal, selected);
+      if (selected() && prior?.status === "available")
+        next = await refreshVerifiedHistory(saved, next, prior, request, saved.requestHeaders, signal, selected);
+    }
     catch { next = unavailable; }
     if (!current()) { clear(); return false; }
     if (!selected()) return false;
     pendingRead = null;
     result = next ?? unavailable;
-    pageFailed = retryingPage && result.status !== "available";
+    carriedResult = undefined;
+    if (result.status !== "available") desiredScroll = undefined;
+    pageFailed = (retryingPage || prior?.status === "available") && result.status !== "available";
     resultBasis = saved;
     needsRefresh = false;
     render();
@@ -255,6 +303,8 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       // A different document, regressing/malformed head or missing writer is
       // not a stale saved view. Drop protected rows rather than reuse them.
       result = unavailable;
+      carriedResult = undefined;
+      desiredScroll = undefined;
       resultBasis = null;
       pageFailed = false;
     }
@@ -284,11 +334,14 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     url.searchParams.delete("float");
     view.history.replaceState(view.history.state, "", url);
     ctx.params.delete("float");
+    entry.handoff = undefined;
+    carriedResult = undefined;
     controller.abort();
     cancelRead();
     clear();
     // r36 r32HistClose: the History button takes focus back.
     ctx.frame.querySelector("[data-r32hist-btn]")?.focus({ preventScroll: true });
+    void ctx.edits?.drainBlur?.();
   };
   // r36 r32CancelConfirm: focus returns to that checkpoint's Restore button.
   const cancelRestore = () => {
@@ -307,7 +360,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       .find(attr => focused.getAttribute?.(attr) != null) : null;
     const focusValue = focusKey && focused.getAttribute(focusKey);
     const selection = focusIndex >= 0 ? [focused.selectionStart, focused.selectionEnd] : [];
-    const scrollTop = oldRoot?.scrollTop;
+    const scrollTop = desiredScroll ?? oldRoot?.scrollTop;
     clear();
     if (!current()) return;
     const saved = activeBasis ?? basis, epoch = basisEpoch;
@@ -402,7 +455,6 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     anchor.setAttribute("data-z62-anchor", "1");
     anchor.append(root);
     ctx.frame.prepend(anchor);
-    if (Number.isFinite(scrollTop)) root.scrollTop = scrollTop;
     // Only restore focus that belonged to this dialog. In particular, never
     // touch the live script caret or the writer's temporary typing target.
     if (focusIndex >= 0 || (oldRoot && focused === oldRoot)) {
@@ -434,6 +486,8 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       const active = ctx.document.activeElement;
       if (!active || active === ctx.document.body) root.focus?.({ preventScroll: true });
     }
+    if (Number.isFinite(scrollTop)) root.scrollTop = scrollTop;
+    if (result.status === "available" && !pendingRead && !waiting) desiredScroll = undefined;
   }
   ctx.defer(session.subscribe(render));
   ctx.defer(restore.subscribe(render));

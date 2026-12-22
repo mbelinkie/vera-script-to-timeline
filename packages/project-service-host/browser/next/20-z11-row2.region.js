@@ -1,18 +1,13 @@
 import { mountRow2, row2StyleStates } from "./z11-row2.js";
 import { row2Counts, row2Selected, sidebarPanel, tabAddress, historyAddress } from "./z11-row2-data.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
-import { pressedWithoutPointer, rememberArrival, takeArrival } from "./sidebar-navigation.js";
+import { pressedWithoutPointer, rememberArrival, row2Markers, row2TabMarkers, takeArrival } from "./sidebar-navigation.js";
 import { shouldMountLibrary } from "./z40-library.js";
 import { decorateUndo } from "./z50-typing.js";
 import { mountUndoMenu } from "./z50-undo-menu.js";
 import { decorateSortRows, sortingRequested, createSortNavigation, consumeSortFocus, requestSortExit } from "./z56-sorting.js";
 
 import { canSort } from "./z56-sort-bar-model.js";
-
-const tabMarkers = { library: "data-foot-btn", stash: "data-stash-btn", comments: "data-cmt-view-btn" };
-// Every control that a redraw of the row replaces while it may hold focus.
-const focusMarkers = ["data-otosort", "data-oback", "data-undo", "data-undomenu", "data-r32hist-btn",
-  "data-cxbtn", ...Object.values(tabMarkers), "data-r32build-btn"];
 
 const selected = ctx => row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params));
 
@@ -44,7 +39,7 @@ export default {
     const rememberFocus = () => {
       const focused = ctx.document.activeElement;
       restoreMarker = focused && host.contains(focused) ?
-        focusMarkers.find(marker => focused.hasAttribute(marker)) : undefined;
+        row2Markers.find(marker => focused.hasAttribute(marker)) : undefined;
     };
     ctx.compact.addEventListener("change", rememberFocus);
     ctx.defer(() => ctx.compact.removeEventListener("change", rememberFocus));
@@ -84,7 +79,7 @@ export default {
         const button = marker && root.children[0]?.querySelectorAll("[" + marker + "]")[0];
         if (restoreMarker) button?.focus({ preventScroll: true });
         else if (first && !consumeSortFocus(view, button)) {
-          for (const [tab, tabMarker] of Object.entries(tabMarkers)) {
+          for (const [tab, tabMarker] of Object.entries(row2TabMarkers)) {
             if (takeArrival(view, tab)) root.querySelector("[" + tabMarker + "]")?.focus({ preventScroll: true });
           }
         }

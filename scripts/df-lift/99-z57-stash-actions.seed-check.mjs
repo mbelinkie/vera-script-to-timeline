@@ -34,6 +34,22 @@ export async function savedAfter(next, from) {
   assert.equal(await next.evaluate(() => globalThis.z57Edits().message), "");
 }
 
+// #1876: a redraw that restyles the page once per bracketed word (about 190 times
+// for this script) holds it for seconds, and the save receipt goes unread. A
+// count, not a time, so it does not depend on the runner's speed.
+async function countRestyles(next) {
+  const cdp = await next.context().newCDPSession(next);
+  await cdp.send("Performance.enable");
+  const read = async () => (await cdp.send("Performance.getMetrics")).metrics.find(metric => metric.name === "RecalcStyleCount").value;
+  const before = await read();
+  return async label => {
+    const count = await read() - before;
+    await cdp.detach();
+    console.log("Z57 " + label + " redraw restyles:", count);
+    assert.ok(count < 80, label + " restyled the page " + count + " times");
+  };
+}
+
 export default {
   id: "z57-stash-actions",
   async afterLoad({ next }) {
@@ -390,8 +406,10 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     // Stash: the row leaves the script for Stash, saved as one Undo step.
     const from = await next.evaluate(() => globalThis.z57Edits().revision);
     await button.click();
+    const restyles = await countRestyles(next);
     await next.locator('[data-cmt-rm-item="stash"]').click();
     await savedAfter(next, from);
+    await restyles("Stash");
     const head = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.ok(!head.document.activeDraft.blocks.some(block => block.id === row.id));
     assert.ok(head.document.stash.some(bundle => bundle.rows.some(saved => saved.id === row.id)));
