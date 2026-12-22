@@ -6,6 +6,7 @@ import dataclasses
 import hashlib
 import json
 import subprocess
+import sys
 import threading
 import wave
 from fractions import Fraction
@@ -395,3 +396,64 @@ def test_ffmpeg_failure_removes_partial_recipe(tmp_path: Path) -> None:
         prepare_preview(source, output, FailSound())
     assert not output.exists()
     assert _sha(source.path) == source.content_hash
+
+
+@pytest.mark.slow
+def test_private_preview_worker_resolve_prepare_pin_and_release(tmp_path: Path) -> None:
+    snapshot, reader = _case()
+    root = tmp_path / "Media"
+    materialized = materialize_research_still(snapshot, root, reader=reader)
+    config = {
+        "mediaRoot": str(root),
+        "cacheRoot": str(tmp_path / "cache"),
+        "protectedRoots": [str(root)],
+    }
+    argv = [sys.executable, "-m", "vera_timeline_agent.script_preview_worker"]
+
+    def run(command: dict[str, object]) -> dict[str, object] | None:
+        result = subprocess.run(
+            argv,
+            input=json.dumps({**config, **command}) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        return json.loads(result.stdout)  # type: ignore[no-any-return]
+
+    source = run(
+        {
+            "action": "resolve",
+            "selection": {
+                "kind": "still",
+                "snapshot": snapshot,
+                "item": reader.item,
+                "manifest": reader.manifest,
+            },
+        }
+    )
+    assert source is not None
+    assert source["path"] == str(materialized.original_path)
+    assert run({"action": "lookup", "source": source}) is None
+    prepared = run({"action": "prepare", "source": source})
+    assert prepared is not None
+    assert run({"action": "lookup", "source": source}) == prepared
+    command = {**config, "action": "pin", "source": source, "name": "photo.webp"}
+    with subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as child:
+        assert child.stdin is not None and child.stdout is not None
+        try:
+            child.stdin.write(json.dumps(command) + "\n")
+            child.stdin.flush()
+            metadata = json.loads(child.stdout.readline())
+            assert Path(metadata["path"]).is_file()
+            assert child.poll() is None
+        finally:
+            child.stdin.close()
+            assert child.wait(timeout=10) == 0
+    assert materialized.original_path.is_file()

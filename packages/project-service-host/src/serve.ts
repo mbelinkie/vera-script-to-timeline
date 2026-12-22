@@ -21,6 +21,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, 
   type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, PresenterRecordingsService, SubtitleCopyService,
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
+import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountMode, type BrowserAccountPort } from "./account-session.js";
@@ -78,6 +79,7 @@ export interface QaHostInfrastructure {
   pageAuthoringPort?: PageAuthoringPort;
   pageAuthoring?: PageAuthoringInfrastructure;
   researchMedia?: ResearchMediaConfig;
+  scriptPreview?: ScriptPreviewConfig;
   /** Optional trusted capture/template selection port; no client-supplied pins. */
   youtubePresentationSelection?: NonNullable<YouTubePresentationHostPort["selectedPins"]>;
   /** Optional authorized reader of an immutable pinned capture. No acquisition here. */
@@ -194,9 +196,11 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       /^\/v1\/agent\/projects\//u.test(path);
     return gate.admit(admission.identity, "authoring", agent ? "agent" : "http");
   }) : undefined;
+  let closePreview: (() => void) | undefined;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
       drain?.stopAccepting();
+      closePreview?.();
       if (shared) hub?.beginDrain();
       let listenerClosed = true;
       if (server?.listening) {
@@ -357,7 +361,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
         infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation,
           ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
-          ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}) });
+          ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}) },
+        infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
+          readSavedHead, origin, authorization) : undefined);
+    closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
     );
@@ -494,6 +501,8 @@ export async function serveQaFromEnvironment(
       researchMedia = { projectId, mediaRoot, python, cwd: REPOSITORY_ROOT,
         ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
     }
+    const cacheRoot = env.VERA_SCRIPT_PREVIEW_CACHE_ROOT;
+    if (cacheRoot !== undefined && (!researchMedia || !isAbsolute(cacheRoot))) throw new QaStartupRefusal();
     return await startQaServer({ ...config, authoringToken }, {
       problemReports,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
@@ -501,6 +510,7 @@ export async function serveQaFromEnvironment(
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchReaders ? { researchReaders } : {}),
       ...(researchMedia ? { researchMedia } : {}),
+      ...(researchMedia && cacheRoot ? { scriptPreview: { ...researchMedia, cacheRoot } } : {}),
     });
   } catch {
     throw new QaStartupRefusal();

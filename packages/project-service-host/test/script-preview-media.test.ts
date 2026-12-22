@@ -1,5 +1,13 @@
+import { ProjectAuthError } from "@vera/project-authorization";
+import type { ResearchStillSnapshotV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import { createScriptPreviewPort } from "../src/script-preview-port.js";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { selectPreviewBytes } from "../src/script-preview-range.js";
 import { describe, expect, it, vi } from "vitest";
-import { ScriptPreviewQueue, previewKey } from "../src/script-preview-media.js";
+import { ScriptPreviewQueue, previewKey, streamPreviewArtifact } from "../src/script-preview-media.js";
 import type { CachedPreview, VerifiedPreviewSource } from "../src/script-preview-media.js";
 
 const source = (digit: string): VerifiedPreviewSource => ({
@@ -125,5 +133,124 @@ describe("script preview background queue", () => {
     hold.resolve(result(a));
     expect(await second.completion).toEqual({ kind: "ready", preview: result(a) });
     expect(worker.prepare).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("script preview descriptor delivery", () => {
+  it("parses inclusive, open-ended and suffix ranges without numeric overflow", () => {
+    expect(selectPreviewBytes(10, null)).toEqual({ kind: "full", length: 10 });
+    for (const [header, start, end] of [["bytes=0-0", 0, 0], ["bytes=5-", 5, 9], ["bytes=-3", 7, 9],
+      ["bytes=-99", 0, 9], ["bytes=8-999", 8, 9]] as const) {
+      expect(selectPreviewBytes(10, header)).toEqual({ kind: "partial", start, end, length: end - start + 1 });
+    }
+    for (const header of ["bytes=10-", "bytes=7-6", "bytes=-0", "bytes=-", "bytes=0-1,3-4",
+      "items=0-1", "bytes=" + "9".repeat(130) + "-", "bytes=999999999999999999999-"]) {
+      expect(selectPreviewBytes(10, header)).toEqual({ kind: "unsatisfiable" });
+    }
+    expect(selectPreviewBytes(0, "bytes=0-")).toEqual({ kind: "unsatisfiable" });
+  });
+
+  it("releases the descriptor and pin on HEAD, invalid range, cancellation, changed bytes and denied reauthorization", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "script-preview-descriptor-"));
+    const path = join(dir, "file.mp4");
+    const bytes = Buffer.alloc(160_000, 7);
+    const artifact = { path, sizeBytes: bytes.length, contentHash: "sha256:" + createHash("sha256").update(bytes).digest("hex") };
+    const release = vi.fn(() => Promise.resolve());
+    const allowed = () => Promise.resolve();
+    try {
+      await writeFile(path, bytes);
+      const request = (init?: RequestInit) => new Request("http://localhost/preview", init);
+      const head = await streamPreviewArtifact(request({ method: "HEAD" }), { artifact, release }, "video/mp4", allowed);
+      expect(head.status).toBe(200);
+      expect(head.headers.get("content-length")).toBe(String(bytes.length));
+      expect(head.body).toBeNull();
+      const invalid = await streamPreviewArtifact(request({ headers: { range: "bytes=999999-" } }), { artifact, release }, "video/mp4", allowed);
+      expect(invalid.status).toBe(416);
+      const ranged = await streamPreviewArtifact(request({ headers: { range: "bytes=100-109" } }), { artifact, release }, "video/mp4", allowed);
+      expect(ranged.status).toBe(206);
+      expect(new Uint8Array(await ranged.arrayBuffer())).toEqual(new Uint8Array(10).fill(7));
+      const full = await streamPreviewArtifact(request(), { artifact, release }, "video/mp4", allowed);
+      const reader = full.body!.getReader();
+      expect((await reader.read()).value?.length).toBeLessThan(bytes.length);
+      await reader.cancel();
+      const abort = new AbortController();
+      const aborted = await streamPreviewArtifact(request({ signal: abort.signal }), { artifact, release }, "video/mp4", allowed);
+      abort.abort();
+      await expect(aborted.arrayBuffer()).rejects.toThrow();
+      await expect(streamPreviewArtifact(request(), { artifact, release }, "video/mp4",
+        () => Promise.reject(new Error("revoked")))).rejects.toThrow("revoked");
+      await writeFile(path, Buffer.alloc(bytes.length, 8));
+      await expect(streamPreviewArtifact(request(), { artifact, release }, "video/mp4", allowed)).rejects.toThrow("changed");
+      const link = join(dir, "link.mp4");
+      await symlink(path, link);
+      await expect(streamPreviewArtifact(request(), { artifact: { ...artifact, path: link }, release }, "video/mp4", allowed)).rejects.toThrow();
+      expect(release).toHaveBeenCalledTimes(8);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("production saved source resolver", () => {
+  it("does not consult the worker for a stale, waiting or forbidden occurrence and rechecks the catalog after resolution", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "script-preview-port-"));
+    try {
+      const { document } = JSON.parse(await readFile(new URL(
+        "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 };
+      const row = document.activeDraft.blocks.find(b => b.type === "narration");
+      if (!row || row.type !== "narration") throw new Error("Expected narration fixture");
+      const slot = row.primaryVisualSequence!.slots.find(s => s.kind === "content" && s.payload.kind === "visual");
+      if (!slot || slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected visual");
+      const still: ResearchStillSnapshotV2 = {
+        researchProjectId: "12345678-1234-1234-1234-123456789abc", itemId: "12345678-1234-1234-1234-123456789abd",
+        sourceId: "12345678-1234-1234-1234-123456789abe", itemVersion: 1, title: "Fixture",
+        provenance: { kind: "file", inputSha256: "a".repeat(64) },
+        original: { versionId: "v1", sha256: "b".repeat(64), byteCount: 10, mimeType: "image/png", width: 8, height: 8 },
+      };
+      slot.payload = { ...slot.payload, pictureKind: "image", researchStill: still, sourceUsage: null };
+      delete slot.payload.researchClip;
+      delete slot.payload.frameBinding;
+      const digest = "sha256:" + "c".repeat(64);
+      const basis = { timelineProjectId: document.projectId, payloadId: slot.payload.payloadId,
+        expectedRevision: 2, expectedRowEditRevision: document.rowEditRevision ?? 0, expectedDigest: digest };
+      const log = join(dir, "worker.log"), python = join(dir, "worker"), original = join(dir, "original.png");
+      await writeFile(log, "");
+      await writeFile(python, `#!${process.execPath}
+const fs = require("node:fs");
+const command = JSON.parse(fs.readFileSync(0, "utf8"));
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(command) + "\\n");
+console.log(JSON.stringify({path:${JSON.stringify(original)}, kind:"photo", content_hash:"sha256:"+"b".repeat(64), size_bytes:10, clock:null}));
+`, { mode: 0o700 });
+      let allowed = true, member = true, revision = 2, catalogReads = 0, changeOnSecondRead = false;
+      const authorize = vi.fn(() => allowed ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+      const read = vi.fn((request: Request) => {
+        expect(request.method).toBe("GET");
+        expect(request.headers.get("authorization")).toBe("Bearer synthetic");
+        return Promise.resolve(Response.json({ document, revision, digest }));
+      });
+      const catalog = {
+        projects: () => Promise.resolve(member ? [{ id: still.researchProjectId, name: "Fixture" }] : []),
+        clips: () => Promise.reject(new Error("Unexpected clip listing")),
+        clip: () => Promise.reject(new Error("Unexpected clip read")),
+        still: () => Promise.resolve({ ...still, itemVersion: changeOnSecondRead && ++catalogReads === 2 ? 2 : 1 }),
+      };
+      const port = createScriptPreviewPort({ projectId: document.projectId, cwd: dir, mediaRoot: dir,
+        cacheRoot: join(tmpdir(), "unused-preview-cache"), python }, { catalog, authorizeTimelineProject: authorize },
+      authorize, read, "http://127.0.0.1:38429", "Bearer synthetic");
+      const signal = new AbortController().signal;
+      allowed = false;
+      await expect(port.verify(basis, signal)).rejects.toMatchObject({ status: 403 });
+      allowed = true; revision = 3;
+      await expect(port.verify(basis, signal)).rejects.toMatchObject({ status: 409 });
+      revision = 2; member = false;
+      await expect(port.verify(basis, signal)).rejects.toMatchObject({ status: 403 });
+      member = true;
+      await expect(port.verify({ ...basis, payloadId: "12345678-1234-1234-1234-123456789aff" }, signal)).rejects.toMatchObject({ status: 404 });
+      expect(await readFile(log, "utf8")).toBe("");
+      changeOnSecondRead = true;
+      await expect(port.verify(basis, signal)).rejects.toMatchObject({ status: 409 });
+      changeOnSecondRead = false;
+      expect(await port.verify(basis, signal)).toMatchObject({ kind: "photo", original: { path: original }, mime: "image/png" });
+      expect(authorize).toHaveBeenCalledWith(document.projectId, "view_document");
+      expect((await readFile(log, "utf8")).trim().split("\n")).toHaveLength(2);
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
 });
