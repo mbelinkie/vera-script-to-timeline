@@ -133,6 +133,16 @@ export class ProjectAuthorizationService {
   get sharedCatalog(): boolean { return this.authorityMode === "shared-catalog"; }
 
   private async resolveCatalogActor(subject: string): Promise<PrincipalRef> {
+    // A person's first requests may arrive together and insert the same row.
+    for (let attempt = 0; ; attempt++) {
+      try { return await this.enrollCatalogActor(subject); }
+      catch (error) {
+        if (!(error instanceof ProjectSerializationConflictError) || attempt >= 2) throw error;
+      }
+    }
+  }
+
+  private async enrollCatalogActor(subject: string): Promise<PrincipalRef> {
     if (!validUuid(subject) || subject !== subject.toLowerCase()) {
       throw new ProjectAuthError("authentication_required", 401);
     }

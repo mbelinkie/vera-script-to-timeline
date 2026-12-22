@@ -31,7 +31,7 @@ import { catalogIdentity, loadQaIdentity, type VerifiedCatalogIdentityPort } fro
 import { parseQaConfig, type QaConfig, type SharedCatalogConfig } from "./qa-config.js";
 import { applyQaMigrations, verifySharedCatalogStartup } from "./migrate.js";
 import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "./pg-pool.js";
-import { createAuthoringHandler, DEFAULT_AUTHORING_PORT,
+import { createAuthoringHandler, DEFAULT_AUTHORING_PORT, isPublicAssetRequest,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
@@ -188,6 +188,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let startupLease: AdmissionLease | undefined;
   const drain = gate && admission ? new HttpMaintenanceDrain((incoming) => {
     const path = (incoming.url ?? "").split("?", 1)[0] ?? "";
+    // One page load reads hundreds of files; none of them can touch shared data.
+    if (isPublicAssetRequest(incoming.method, path)) return Promise.resolve(undefined);
     const agent = path === "/v1/agent-pairing/consume" ||
       /^\/v1\/agent\/projects\//u.test(path);
     return gate.admit(admission.identity, "authoring", agent ? "agent" : "http");
