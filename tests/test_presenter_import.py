@@ -85,6 +85,7 @@ def test_a_file_that_cannot_be_used_is_a_code_without_its_path(tmp_path: Path) -
         assert _step("check", path)[0] == {"event": "refused", "code": code}
 
 
+@pytest.mark.slow
 def test_previews_are_made_once_and_the_original_is_untouched(tmp_path: Path) -> None:
     clip = _clip(tmp_path / "A001.mov", *COLOUR)
     before = (clip.stat().st_mtime_ns, clip.read_bytes())
