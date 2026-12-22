@@ -73,6 +73,9 @@ pins is opt-in, per placement.
   that proposal and the new confirmation. Missing or inconsistent linkage refuses the refresh. The
   caller must obtain these records independently from the evidence service, never synthesize them from
   review outcomes. The
+  For a plain `carried_over` region (no remap decision) this module can't tell that a genuine confirmation
+  belongs to that region: the caller must look it up by region id on the server, never take the pairing from
+  a client (Research does this in `loadReviewedEvidence`). The
   marker's `evidenceId` is that confirmation's `recordId` and is required on every stored marker. Anything
   else, including malformed rectangles, is `invalid_review` with the previous history (never a throw).
   Conformance fixture: `test/fixtures/page-revision/spotlight-confirmations.json` (real #41 records).
@@ -123,6 +126,9 @@ Cue-only changes are Timeline-owned and use the same atomic conditional write ag
 (including placementVersion and ordered cuedGroupIds), and validate distinct cue membership in the
 pinned revision. Cue changes compete with other cue changes and explicit apply; on conflict refuse,
 preserve the winner, reload and recompute against that pin. Every actual cue-only change must advance the version, including changes to direction or word anchor, and compare the full cue snapshot. Use advancePageCuePin after validating the cue plan; never derive a version from client input.
+One exception: undoing the text edit that dropped a cue restores the exact saved pin, including its earlier
+version. So placementVersion alone doesn't make an approval single-use. Every Page command must also match the
+current document revision and digest, and that is what refuses an approval made before the edit (#1121).
 A pin and its placement must be persisted together; never expose a pin to a revision that did not
 commit. Per-placement capture
 switching UI is #319; composite materialisation is #165. This module does no storage, auth, UI or Resolve work.
