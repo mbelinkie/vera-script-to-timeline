@@ -202,12 +202,15 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
     assert.ok(assetLoads > 0, "actual reader module loaded");
     const openRequests = [...requests];
     const opening = await drainReads();
-    assert.equal(opening.length, 7);
-    // A page read early may answer before the one above it; the set is exact either way.
-    const cursor = (read: { path: string }) => Number(/=(\d+)$/u.exec(read.path.split("&")[1] ?? "")?.[1] ?? Infinity);
-    const historyReads = opening.filter(read => read.path.startsWith("/history?")).sort((a, b) => cursor(b) - cursor(a));
-    assert.deepEqual(historyReads.map(read => read.path), Array.from({ length: 5 }, (_, i) =>
-      "/history?limit=20" + (i ? "&beforeRevision=" + (head - 20 * i + 1) : "")));
+    assert.deepEqual(opening.map(read => read.path), openRequests.map(request => request.path), "one read at a time, in order");
+    // Main reads pages of 20; the candidate reads the rest of the opening at once.
+    const sizes = mode === "main-reader" ? [20, 20, 20, 20, 20] : [20, 80];
+    const cuts = "/checkpoints?limit=";
+    assert.deepEqual(opening.map(read => read.path), [
+      ...sizes.map((size, i) => "/history?limit=" + size + (i ? "&beforeRevision=" + (head - 20 * i + 1) : "")),
+      cuts + "20", cuts + sizes[1]! + "&beforeCheckpointId=" + fixture.checkpoints[19]!.checkpointId,
+    ]);
+    const historyReads = opening.filter(read => read.path.startsWith("/history?"));
     for (const read of historyReads) {
       assert.equal(read.status, 200);
       assert.equal(read.body.projectId, h.projectId);
@@ -219,18 +222,12 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
       [row.checkpointId, row.sourceRevision, row.sourceDigest])),
     fixture.checkpoints.map(row => [row.checkpointId, row.sourceRevision, row.sourceDigest]));
     assert.ok(checkpointReads.every(read => read.status === 200 && read.body.projectId === h.projectId));
-    const lastRevisionResponse = Math.max(...historyReads.map(read => read.responseAt));
-    const firstCheckpointStart = openRequests.find(request => request.path === "/checkpoints?limit=20")!.startedAt;
     // Separate navigation/render cost from the actual request interval. This
     // is diagnostic evidence, not a replacement for the visible-open metric.
     const openBeforeFirstRequestMs = Math.min(...openRequests.map(request => request.startedAt)) - start;
     const openRequestSpanMs = Math.max(...opening.map(read => read.responseAt)) - start - openBeforeFirstRequestMs;
     const openAfterLastResponseMs = openMs - openBeforeFirstRequestMs - openRequestSpanMs;
-    const checkpointLeadMs = lastRevisionResponse - firstCheckpointStart;
     const firstPageMs = opening.find(read => read.path === "/history?limit=20")!.responseAt - openRequests[0]!.startedAt;
-    assert.equal(checkpointLeadMs > 0, mode === "candidate-reader",
-      "only the candidate reads checkpoints before the last opening revision response");
-
     stage = "continue revisions";
     const nextCount = Math.min(head + 1, 120);
     const moreStart = performance.now();
@@ -281,7 +278,7 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
     assert.deepEqual(errors, []);
     assert.deepEqual(await h.documents.getDocument(h.projectId, h.actors.owner!), fixture.head);
     return { openMs, continuationMs, selectionMs, comparisonMs, openBeforeFirstRequestMs, openRequestSpanMs,
-      openAfterLastResponseMs, checkpointLeadMs, firstPageMs, opening: stats(opening),
+      openAfterLastResponseMs, firstPageMs, opening: stats(opening),
       continuation: stats(continuation), selection: stats(selectedReads), comparison: stats(compared),
       latest: head, oldestVisible: head - nextCount + 1, headDigest: fixture.head.digest,
       checkpointId: cp.checkpointId, checkpointRevision: cp.sourceRevision, checkpointDigest: cp.sourceDigest };
@@ -318,12 +315,12 @@ try {
           }
           pairs.push(pair);
         }
-        const evidence = (row: Sample) => [row.opening, row.continuation,
+        const evidence = (row: Sample) => [row.continuation,
           row.selection, row.comparison, row.latest, row.oldestVisible, row.headDigest, row.checkpointId,
           row.checkpointRevision, row.checkpointDigest];
         const expected = evidence(pairs[0]!["main-reader"]);
         for (const pair of pairs) for (const row of Object.values(pair))
-          assert.deepEqual(evidence(row), expected, "same requests, decoded response bytes and immutable identities in every sample");
+          assert.deepEqual(evidence(row), expected, "same later requests, decoded response bytes and immutable identities in every sample");
         // p50/p95 of each reader, and how each pair of neighbouring samples differs.
         const timings = Object.fromEntries(timed.map(key => {
           const values = (mode: Mode) => pairs.map(pair => pair[mode][key]);
@@ -333,7 +330,8 @@ try {
             savedP50: percentile(saved, .5), fasterPairs: saved.filter(ms => ms > 0).length }];
         }));
         console.log("HISTORY_BENCH_REPORT", JSON.stringify({ count, latency, samples, timings,
-          requestCountsAndBytes: { opening: expected[0], continuation: expected[1], selection: expected[2], comparison: expected[3] } }));
+          requestCountsAndBytes: { openingMain: pairs[0]!["main-reader"].opening, openingCandidate: pairs[0]!["candidate-reader"].opening,
+            continuation: expected[0], selection: expected[1], comparison: expected[2] } }));
       }
     } finally { await h.stop(); }
   }
