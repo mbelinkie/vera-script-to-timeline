@@ -1,12 +1,11 @@
-import { mountImageBackgroundCard } from "./image-background-settings.js";
-import { mountCountdownRow } from "./countdown-settings.js";
+import { builder, button as makeButton, card, cardTitle, note, show } from "./settings-dom.js";
 // The browser runs unbundled JS. Keep these input constraints in sync with
 // @vera/contracts/highlight-appearance (covered by the controller tests).
 export const appearanceLimits = Object.freeze({ dimPercent: 100, featherPageUnits: 40 });
 const keys = Object.keys(appearanceLimits);
+const validField = (key, value) => Number.isInteger(value) && value >= 0 && value <= appearanceLimits[key];
 const validPair = value => value && typeof value === "object" && Object.keys(value).length === 2 &&
-  keys.every(key => Object.hasOwn(value, key) && Number.isInteger(value[key]) &&
-    value[key] >= 0 && value[key] <= appearanceLimits[key]);
+  keys.every(key => Object.hasOwn(value, key) && validField(key, value[key]));
 const same = (a, b) => a === null || b === null ? a === b : keys.every(key => a?.[key] === b?.[key]);
 const digest = value => typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value);
 const revision = value => Number.isSafeInteger(value) && value >= 0;
@@ -139,128 +138,64 @@ export function createAppearanceSettings({ projectId, headers, role, request = f
   };
 }
 
-// Keep the actual panel and its focus with the project-scoped controller, not
-// the ephemeral row. The WeakMap releases the view when the controller dies.
-const appearanceViews = new WeakMap();
+const fields = { dimPercent: ["Dim", "Dim (%)"], featherPageUnits: ["Feather", "Feather (page units)"] };
 
-/** Only mounted on a verified live receipt; measurement fixtures stay inert. */
-export function attachAppearanceGear(wrap, controller, countdown, background) {
-  let view = appearanceViews.get(controller);
-  if (!view) {
-    view = createAppearanceView(wrap.ownerDocument, controller, countdown, background);
-    appearanceViews.set(controller, view);
-  }
-  return view.attach(wrap);
-}
-
-function createAppearanceView(document, controller, countdown, background) {
-  let wrap, gear, unsubscribe, heldFocus;
-  const create = (tag, text) => {
-    const node = document.createElement(tag);
-    if (text !== undefined) node.textContent = text;
-    return node;
+/** Dim and Feather, shared by YouTube highlights and article Spotlight (#1520). */
+export function mountAppearanceCard(parent, controller) {
+  const h = builder(parent.ownerDocument);
+  const inputs = {}, problems = {};
+  const button = (text, action, look = "") => {
+    const node = makeButton(h, text, look); node.addEventListener("click", action); return node;
   };
-  let releaseCountdown, releaseBackground;
-  let panel, inputs, save, reset, retry, retrySave, keep, useCurrent, currentText, status;
-  const button = (text, action) => {
-    const node = create("button", text); node.type = "button";
-    node.addEventListener("click", action); return node;
-  };
-  function build() {
-    panel = create("section");
-    panel.id = "highlight-appearance-dialog";
-    panel.className = "highlight-appearance-dialog";
-    panel.setAttribute("role", "dialog");
-    panel.tabIndex = -1;
-    panel.setAttribute("aria-labelledby", "highlight-appearance-title");
-    // The frame keeps its background and corners; everything in it scrolls together.
-    const body = create("div"); body.className = "highlight-appearance-body";
-    panel.append(body);
-    const title = create("h2", countdown || background ? "Project settings" : "Highlight appearance"); title.id = "highlight-appearance-title";
-    body.append(title);
-    if (countdown || background) body.append(create("h3", "Highlight appearance"));
-    body.append(create("p", "Shared by YouTube highlights and article Spotlight."));
-    inputs = {};
-    for (const [key, labelText] of [["dimPercent", "Dim (%)"], ["featherPageUnits", "Feather (page units)"]]) {
-      const label = create("label", labelText);
-      const input = create("input"); input.type = "number"; input.min = "0"; input.max = String(appearanceLimits[key]); input.step = "1";
-      input.addEventListener("input", () => controller.edit(key, input.valueAsNumber));
-      label.append(input); body.append(label); inputs[key] = input;
-    }
-    currentText = create("p");
-    status = create("p"); status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite");
-    const actions = create("div"); actions.className = "highlight-appearance-actions";
-    save = button("Save", () => void controller.save());
-    reset = button("Reset to defaults", () => void controller.save(true));
-    retry = button("Read current settings", () => void controller.reload());
-    retrySave = button("Retry same save", () => void controller.retry());
-    keep = button("Keep my draft", () => controller.resolveConflict(true));
-    useCurrent = button("Use current values", () => controller.resolveConflict(false));
-    actions.append(save, reset, retry, retrySave, keep, useCurrent, button("Close", close));
-    body.append(currentText, status, actions);
-    if (countdown) releaseCountdown = mountCountdownRow(body, countdown);
-    if (background) releaseBackground = mountImageBackgroundCard(body, background);
-  }
-  function draw(s) {
-    gear.setAttribute("aria-expanded", String(s.open));
-    if (!s.open) { releaseCountdown?.(); releaseCountdown = undefined; releaseBackground?.(); releaseBackground = undefined; panel?.remove(); panel = null; heldFocus = undefined; return; }
-    if (!panel) build();
-    if (panel.parentNode !== wrap) wrap.append(panel);
-    const ready = s.phase === "ready";
+  const rows = keys.map(key => {
+    const [name, label] = fields[key];
+    const input = inputs[key] = h("input", "ps-number", { type: "number", min: "0", max: String(appearanceLimits[key]), step: "1" });
+    input.addEventListener("input", () => controller.edit(key, input.valueAsNumber));
+    input.addEventListener("keydown", event => {
+      if (event.key === "Enter") { event.preventDefault(); void controller.save(); }
+    });
+    // Always present, so a screen reader announces the words when they appear.
+    const problem = h("span", "ps-problem", { id: "highlight-" + key + "-problem", role: "alert" });
+    problems[key] = { node: problem, text: name + " must be a whole number from 0 to " + appearanceLimits[key] + "." };
+    return h("div", "ps-appearance-field", null, h("label", "ps-choice", null, h("span", "ps-appearance-label", null, label), input), problem);
+  });
+  const save = button("Save", () => void controller.save(), " ps-btn-gold");
+  const reset = button("Reset to defaults", () => void controller.save(true));
+  const retry = button("Read current settings", () => void controller.reload());
+  const retrySave = button("Retry same save", () => void controller.retry());
+  const keep = button("Keep my draft", () => controller.resolveConflict(true));
+  const useCurrent = button("Use current values", () => controller.resolveConflict(false));
+  const currentText = note(h, ""), status = h("span", "ps-note", { role: "status", "aria-live": "polite" });
+  const actions = h("div", "ps-actions ps-wrap", null, save, reset, retry, retrySave, keep, useCurrent);
+  const row = card(h, "highlight", cardTitle(h, "Highlight appearance"),
+    note(h, "Shared by YouTube highlights and article Spotlight."), rows, currentText, status, actions);
+  parent.append(row);
+  const unsubscribe = controller.subscribe(s => {
+    const ready = s.phase === "ready", enabled = ready && s.writable;
     for (const key of keys) {
-      const input = inputs[key];
-      const value = Number.isFinite(s.draft?.[key]) ? String(s.draft[key]) : "";
-      if (input.value !== value) input.value = value;
-      input.disabled = !ready || !s.writable;
+      const input = inputs[key], value = s.draft?.[key];
+      // Rewrite the field only when its number differs, so typed text such as "5." is left alone.
+      if (value === undefined || value === null) input.value = "";
+      else if (!Object.is(input.valueAsNumber, value) && Number.isFinite(value)) input.value = String(value);
+      input.disabled = !enabled;
+      const { node, text } = problems[key];
+      const wrong = enabled && value !== undefined && !validField(key, value);
+      const message = wrong ? text : "";
+      if (node.textContent !== message) node.textContent = message;
+      if (wrong) { input.setAttribute("aria-invalid", "true"); input.setAttribute("aria-describedby", node.id); }
+      else { input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby"); }
     }
-    save.disabled = !ready || !s.writable || !validPair(s.draft) || same(s.draft, s.current?.value);
-    reset.disabled = !ready || !s.writable || s.current?.stored === null;
-    retry.hidden = !["unavailable", "uncertain"].includes(s.phase);
-    retrySave.hidden = s.phase !== "uncertain";
-    keep.hidden = useCurrent.hidden = s.phase !== "conflict";
+    save.disabled = !enabled || !validPair(s.draft) || same(s.draft, s.current?.value);
+    reset.disabled = !enabled || s.current?.stored === null;
+    show(save, s.writable, actions); show(reset, s.writable, actions);
+    show(retry, ["unavailable", "uncertain"].includes(s.phase), actions);
+    show(retrySave, s.phase === "uncertain", actions);
+    show(keep, s.phase === "conflict", actions); show(useCurrent, s.phase === "conflict", actions);
     currentText.textContent = s.phase === "conflict" && s.current ?
-      `Current: Dim ${s.current.value.dimPercent}%, Feather ${s.current.value.featherPageUnits} page units.` :
-      s.writable ? "" : "Read only — only a Producer can change project settings.";
-    status.textContent = s.phase === "loading" ? "Loading settings…" : s.message;
-  }
-  function close() { controller.close(); gear.focus(); }
-  function toggle() {
-    if (controller.state().open) close();
-    else { void controller.open(); panel?.focus(); }
-  }
-  function keydown(event) {
-    if (event.key === "Escape" && controller.state().open) { event.preventDefault(); close(); }
-    if (event.key === "Enter" && panel && Object.values(inputs).includes(event.target)) {
-      event.preventDefault(); void controller.save();
-    }
-  }
-  function detach() {
-    if (!wrap) return;
-    // A detached node loses browser focus. Remember the exact control so the
-    // next live row can restore it, without stealing focus from another dialog.
-    heldFocus = panel?.contains(document.activeElement) ? document.activeElement : undefined;
-    unsubscribe?.();
-    gear.removeEventListener("click", toggle);
-    wrap.removeEventListener("keydown", keydown);
-    panel?.remove();
-    wrap = gear = unsubscribe = undefined;
-  }
-  return {
-    attach(nextWrap) {
-      detach();
-      const focus = heldFocus;
-      heldFocus = undefined;
-      wrap = nextWrap;
-      gear = wrap.querySelector("[data-gear]");
-      gear.removeAttribute("aria-disabled");
-      gear.setAttribute("aria-controls", "highlight-appearance-dialog");
-      gear.addEventListener("click", toggle);
-      wrap.addEventListener("keydown", keydown);
-      unsubscribe = controller.subscribe(draw);
-      if (focus && panel?.contains(focus) &&
-          (!document.activeElement || document.activeElement === document.body ||
-           document.activeElement === document.documentElement)) focus.focus();
-      return () => { if (wrap === nextWrap) detach(); };
-    },
-  };
+      `Current: Dim ${s.current.value.dimPercent}%, Feather ${s.current.value.featherPageUnits} page units.` : "";
+    show(currentText, !!currentText.textContent, row);
+    status.textContent = s.message;
+  });
+  void controller.open();
+  return () => { unsubscribe(); controller.close(); row.remove(); };
 }

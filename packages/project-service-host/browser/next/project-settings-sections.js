@@ -1,0 +1,386 @@
+// The six sections of the approved r7 Project settings panel. Wired cards save through
+// project-settings.js; a control with no data behind it goes through unwired().
+import { mountAppearanceCard } from "./highlight-appearance-settings.js";
+import { mountCountdownRow } from "./countdown-settings.js";
+import { mountImageBackgroundCard } from "./image-background-settings.js";
+import { barsLabel, motionLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
+import { runtimeParts } from "./footer.js";
+import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
+
+export const sections = [
+  { id: "members", label: "Members", access: "View: everyone · Manage: Producers" },
+  { id: "general", label: "General", access: "Name, description, rights, archive" },
+  { id: "paid", label: "Paid services", access: "Who may spend, monthly limit",
+    subs: [["svc-asr", "Online transcription"], ["svc-mt", "Online translation"], ["svc-tts", "Narration voices"],
+      ["limit", "Monthly limit"], ["transcripts", "Transcripts"]] },
+  { id: "script", label: "Research & script", access: "Timing on each setting",
+    subs: [["keywords", "Keywords"], ["presenter", "Presenter image"], ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true]] },
+  { id: "video", label: "Video & audio", access: "Applies from the next build",
+    subs: [["fmt", "Video format"], ["voice", "Narrator voice"], ["trlist", "Transitions"], ["trans", "Default transitions"],
+      ["tpl", "Graphics templates"], ["wot", "Wall of Text countdown"], ["images", "Images"], ["bars", "Hide black bars"],
+      ["grade", "Grade and framing", true], ["color", "Color conversion", true]] },
+  { id: "delivery", label: "Delivery", access: "Drive uploads, render presets",
+    subs: [["drive", "Drive uploads"], ["presets", "Render presets"]] },
+];
+
+const heading = (h, title, about) => h("div", "ps-heading", null, h("span", "ps-section", null, title), h("span", "ps-about", null, about));
+const later = h => h("span", "ps-later", null, "Later");
+const select = (h, options, attrs = {}) => h("select", "ps-select", attrs,
+  options.map(option => h("option", "", null, option)));
+const field = (h, label, control) => h("label", "ps-field", null, h("span", "ps-label", null, label), control);
+const when = (h, text) => h("div", "ps-when", null, h("span", "ps-when-label", null, "When it applies"), h("span", "ps-when-text", null, text));
+const number = (h, attrs) => h("input", "ps-number", { type: "number", ...attrs });
+
+function general({ h, add, settings, readOnly, drafts }) {
+  add(heading(h, "General", "Name, description, rights basis, archiving and deleting."));
+  const input = h("input", "ps-text", { type: "text", "data-ps-name": "1", maxlength: "300" });
+  const save = button(h, "Save name", " ps-btn-gold", { "data-ps-name-save": "1" });
+  const cancel = button(h, "Cancel", "", { "data-ps-name-cancel": "1" });
+  const actions = h("div", "ps-actions", null, save, cancel);
+  const row = card(h, "name", h("label", "ps-field ps-field-title", null, cardTitle(h, "Project name"), input),
+    note(h, "One name, shown in Research, in Authoring and on the home page."));
+  add(row);
+  const dirty = () => settings.writable && drafts.name !== undefined && drafts.name !== settings.title.state().current?.value;
+  const drawActions = () => {
+    if (!dirty()) actions.remove(); else if (!actions.parentNode) row.insertBefore(actions, row.children[2] ?? null);
+  };
+  const setting = mountSetting(row, settings.title, { key: "name", label: titleLabel,
+    draw(s, enabled, value) {
+      // A failed save shows the attempted name through the setting's own draft.
+      if (s.phase === "saving" || s.phase === "conflict") drafts.name = undefined;
+      const text = drafts.name ?? value ?? "";
+      if (input.value !== text) input.value = text;
+      input.disabled = !enabled;
+      drawActions();
+    } });
+  const commit = () => {
+    const name = input.value.trim();
+    if (!name) { setting.invalid("Enter a name for the project.", input); input.focus(); return; }
+    drafts.name = undefined;
+    settings.title.edit(name);
+    // An unchanged name writes nothing, so redraw the field and buttons here.
+    void settings.title.save();
+    input.value = name;
+    drawActions();
+  };
+  input.addEventListener("input", () => { drafts.name = input.value; setting.invalid(""); drawActions(); });
+  input.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); commit(); } });
+  save.addEventListener("click", commit);
+  cancel.addEventListener("click", () => {
+    drafts.name = undefined; setting.invalid("");
+    input.value = settings.title.state().current?.value ?? "";
+    drawActions(); input.focus();
+  });
+  void settings.title.open();
+
+  add(card(h, "desc", h("label", "ps-field ps-field-title", null, cardTitle(h, "Description"),
+    unwired(h("textarea", "ps-textarea", { rows: "3" }), readOnly)),
+  note(h, "A few lines on what the video is for. Shown under the name on the home page.")));
+  const basis = (label, about) => h("label", "ps-option", null,
+    unwired(h("input", "", { type: "radio", name: "ps-rights" })), h("span", "ps-option-text", null,
+      h("span", "ps-option-name", null, label), note(h, about)));
+  add(card(h, "rights", cardHead(h, "Rights basis"),
+    note(h, "The project’s one confirmation of the basis for using its footage. A Producer confirms it once, for the whole project."),
+    readOnly ? note(h, "Only a Producer can change it.") : h("div", "ps-stack", { role: "radiogroup", "aria-label": "Rights basis" },
+      basis("Fair use (research and commentary)", "Short excerpts used to research, comment on or criticize."),
+      basis("Licensed or public domain", "The footage is licensed for this use, or is in the public domain."),
+      basis("Permission on file", "The rights holder gave permission, and it’s kept on file."),
+      h("div", "ps-actions", null, unwired(button(h, "Confirm for this project", " ps-btn-gold"))))));
+  add(card(h, "archive", cardTitle(h, "Archive"),
+    note(h, "Archiving makes the project read-only in Research and Authoring for everyone and takes it off the main list on the home page. Any Producer can bring it back."),
+    !readOnly && unwired(button(h, "Archive project…", " ps-start"))));
+  add(card(h, "delete", cardTitle(h, "Delete project"),
+    note(h, "Deleting is permanent. It closes the project for everyone and can’t be undone."),
+    !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
+  return () => setting.release();
+}
+
+const policies = ["Off", "Approval required", "Producers", "Producers and Editors", "Everyone except Viewers"];
+function paid({ h, add, readOnly }) {
+  add(heading(h, "Paid services", "What this project may spend money on, and who can."));
+  add(note(h, "Free tools on each person’s computer always come first and need no permission. Each paid service has its own permission, and nothing is charged until someone sees the estimate and starts a job."));
+  // No provider, price or spending figure: VERA has none to show yet.
+  const service = (sub, name, about, policy, meaning) => {
+    const who = select(h, policies, { "aria-label": "Who can start a job: " + name });
+    who.selectedIndex = policy;
+    add(card(h, sub, cardHead(h, name), note(h, about),
+      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), unwired(who, readOnly)), note(h, meaning, " ps-light")));
+  };
+  const approval = "Approval required: each job needs a Producer’s approval. Anyone except Viewers asks from the source, one job at a time, and sees the estimate first.";
+  service("svc-asr", "Online transcription", "For sources with no captions in a language the free local transcriber can’t read, or when it’s too slow.", 1, approval);
+  service("svc-mt", "Online translation", "For language pairs no free local pack covers.", 1, approval);
+  service("svc-tts", "Narration voices", "Natural paid voices for the temporary narration. A free basic voice on this computer comes later.", 3,
+    "Producers and Editors start jobs after seeing the estimate. Anyone else except Viewers can ask a Producer to approve one job.");
+  const limit = (label, checked) => h("label", "ps-limit", null,
+    unwired(h("input", "", { type: "radio", name: "ps-limit", checked }), readOnly), label);
+  add(card(h, "limit", cardTitle(h, "Monthly limit"),
+    note(h, "One limit for the whole project, across all three services. Running, queued and approved jobs hold their amount, so two people can’t both use the same dollars. At the limit, paid work pauses and VERA uses the free route wherever one exists; transcripts, translations and narration already made stay available."),
+    h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", true), limit("Limit to", false),
+      h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"),
+        h("input", "ps-number ps-dollars", { type: "text", disabled: true, "aria-label": "Monthly limit in dollars" }), note(h, "a month"))),
+    h("span", "ps-about ps-light", null, "No monthly limit is set.")));
+  add(card(h, "transcripts", cardTitle(h, "Transcripts"), note(h, "The order VERA tries for every source:"),
+    h("span", "ps-order", null, "Captions that come with the source → free transcription on this computer → paid online (if allowed above)"),
+    h("label", "ps-choice", null, unwired(h("input", "ps-flush", { type: "checkbox", checked: true }), readOnly), "Prefer captions that come with the source"),
+    note(h, "When a source comes with captions, VERA reads them first.")));
+}
+
+const minutes = seconds => { const s = Math.round(seconds); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+export function paceNow(document, pace) {
+  if (!document || !pace) return "";
+  const { words, seconds, untimed } = runtimeParts(document);
+  return words + (words === 1 ? " spoken word ÷ " : " spoken words ÷ ") + pace.wpm + " wpm = " + minutes(words * 60 / pace.wpm) + " of narration. Visual-only rows add " +
+    minutes(seconds) + "." + (untimed ? " " + (untimed === 1 ? "1 visual-only row has no set length and adds" :
+      untimed + " visual-only rows have no set length and add") + " nothing until timed." : "") +
+    " Visuals over narration add no time; stage directions aren’t counted.";
+}
+
+// The design's own neutral silhouettes. Set here because region CSS may not hold addresses.
+const silhouettes = {
+  Wide: "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22%20height%3D%2290%22%20fill%3D%22%232b3038%22%2F%3E%3Cpath%20d%3D%22M0%2071h160%22%20stroke%3D%22%233f4650%22%20stroke-width%3D%222%22%2F%3E%3Cpath%20d%3D%22M9%209h13M9%209v11M151%209h-13M151%209v11M9%2081h13M151%2081h-13%22%20stroke%3D%22%234b525c%22%20stroke-width%3D%222%22%20fill%3D%22none%22%2F%3E%3Ccircle%20cx%3D%2280%22%20cy%3D%2233%22%20r%3D%229%22%20fill%3D%22%23626b78%22%2F%3E%3Cpath%20d%3D%22M63%2090c0-12%207.6-19%2017-19s17%207%2017%2019z%22%20fill%3D%22%23626b78%22%2F%3E%3C%2Fsvg%3E",
+  Tight: "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22%20height%3D%2290%22%20fill%3D%22%232b3038%22%2F%3E%3Ccircle%20cx%3D%2280%22%20cy%3D%2229%22%20r%3D%2224%22%20fill%3D%22%23626b78%22%2F%3E%3Cpath%20d%3D%22M26%2090c0-23%2024-35%2054-35s54%2012%2054%2035z%22%20fill%3D%22%23626b78%22%2F%3E%3C%2Fsvg%3E",
+};
+
+function script({ h, add, settings, readOnly }) {
+  add(heading(h, "Research & script", "What people see while they research and write. Each setting says when a change shows up."));
+  add(card(h, "keywords", cardHead(h, "Keywords"),
+    note(h, "VERA marks these words in transcripts in Research, so the team can focus on what matters. They aren’t Labels: Labels are what people put on Library items. Matching ignores capitals and finds whole words and phrases; a phrase set to one language only matches transcripts in that language."),
+    when(h, "Marks Research transcripts after it’s saved. Match counts update in the background."),
+    !readOnly && h("div", "ps-keyword-add", null,
+      unwired(h("input", "ps-text ps-grow", { type: "text", "aria-label": "New keyword", placeholder: "Add a keyword, like rip current" })),
+      unwired(button(h, "Add", " ps-btn-gold ps-btn-tall")), unwired(button(h, "Add with details…", " ps-btn-tall")))));
+  const frame = name => {
+    const picture = h("div", "ps-silhouette", { role: "img", "aria-label": "No presenter image. Neutral " + name + " silhouette." });
+    picture.style.backgroundImage = 'url("' + silhouettes[name] + '")';
+    return h("div", "ps-crop", null, h("span", "ps-label", null, name), picture);
+  };
+  add(card(h, "presenter", cardTitle(h, "Presenter image"),
+    note(h, "One photo of the presenter, used for On Camera rows until real presenter footage exists."),
+    when(h, "Updates On Camera cards when it’s saved. Appears in the video from the next build."),
+    h("div", "ps-crops", null, frame("Wide"), frame("Tight")),
+    note(h, "Until there’s a photo, On Camera cards and the built video show these silhouettes."),
+    !readOnly && unwired(button(h, "Upload image…", " ps-btn-gold ps-start"))));
+
+  const inUse = h("div", "ps-in-use", { role: "status", "data-r34pace-inuse": "1" });
+  const manual = h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "manual" });
+  const wpm = number(h, { "data-r34pace-wpm": "1", min: String(paceLimits.low), max: String(paceLimits.high), step: "1",
+    "aria-label": "Manual narration pace, words per minute", placeholder: "e.g. 150" });
+  // Nothing lists or measures speech samples yet, so footage is only ever shown, never chosen.
+  const footage = unwired(h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "footage" }), readOnly);
+  const now = h("span", "ps-now-text", { "data-r34pace-now": "1" });
+  const row = card(h, "pace",
+    h("div", "ps-tight", null, cardTitle(h, "Narration pace"), note(h, "Used to estimate runtime from spoken words. The estimate shows in the Authoring footer."),
+      when(h, "Updates the script’s runtime estimate when it’s saved.")),
+    inUse,
+    h("fieldset", "ps-fieldset", null, h("legend", "ps-caps ps-legend", null, "Pace source"),
+      h("label", "ps-choice ps-wrap", null, manual, "Manual pace", wpm, h("span", "ps-unit", null, "words per minute")),
+      h("label", "ps-choice", null, footage, "Calculate from footage")),
+    h("div", "ps-now", null, h("span", "ps-caps", null, "This project now"), now));
+  add(row);
+  const save = value => {
+    const current = settings.pace.state().current?.value;
+    settings.pace.edit({ source: "manual", manualWordsPerMinute: value,
+      ...(current?.measured ? { measured: current.measured } : {}) });
+    void settings.pace.save();
+  };
+  const typed = typedField(wpm, { save, invalid: (...args) => setting.invalid(...args),
+    parse: input => /^\d+$/u.test(input.value) && Number(input.value) >= paceLimits.low && Number(input.value) <= paceLimits.high
+      ? { value: Number(input.value) } : { error: "Enter a whole number from 60 to 260 words per minute." } });
+  manual.addEventListener("change", () => { if (manual.checked) save(settings.pace.state().current.value.manualWordsPerMinute); });
+  const setting = mountSetting(row, settings.pace, { key: "pace", label: paceLabel,
+    draw(s, enabled, value) {
+      const pace = paceInUse(s.current?.value ?? null);
+      inUse.textContent = pace ? "Pace in use: " + pace.wpm + " wpm · " + pace.source : "";
+      inUse.hidden = !pace;
+      now.textContent = paceNow(settings.script?.(), pace);
+      manual.checked = value?.source === "manual"; footage.checked = value?.source === "measured";
+      typed.draw(value ? String(value.manualWordsPerMinute) : "");
+      manual.disabled = wpm.disabled = !enabled;
+    } });
+  void settings.pace.open();
+
+  const frames = value => number(h, { value, disabled: true });
+  add(card(h, "cutwarn", h("div", "ps-head", null, cardTitle(h, "B-roll cut warnings"), later(h)),
+    note(h, "Will warn when a chosen B-roll range comes close to a cut inside its source clip, and can slide the range clear of the cut."),
+    h("label", "ps-choice ps-wrap ps-muted", null, "Warn within", frames("12"), "frames of a cut"),
+    h("label", "ps-choice ps-wrap ps-muted", null, h("input", "", { type: "checkbox", disabled: true }),
+      "Slide the range automatically when it’s within", frames("3"), "frames")));
+  return () => { typed.release(); setting.release(); };
+}
+
+const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };
+const resolutions = { "1920x1080": "1920 × 1080 (default)", "3840x2160": "3840 × 2160" };
+const voices = { "inworld-arthur-tts-2-en-us-v1": "Arthur (default)" };
+function resolveRow(h, readOnly) {
+  // The design's own line names a computer and a time. Nothing has checked, so only the button shows.
+  return !readOnly && h("div", "ps-resolve", null, h("span"), unwired(button(h, "Check Resolve again", " ps-btn-small")));
+}
+function video({ h, add, settings, readOnly, parent }) {
+  let live = true;
+  add(heading(h, "Video & audio", "How the built video looks and sounds in DaVinci Resolve. Nothing here changes the script."));
+  add(h("div", "ps-scope", null, h("span", "ps-caps", null, "Applies from the next build"),
+    h("span", "ps-about ps-bright", null, "The next build and later use these settings. Earlier builds keep the settings they were built with.")));
+  const fps = select(h, Object.values(rates)), size = select(h, Object.values(resolutions)), sound = select(h, ["48 kHz"]);
+  const voice = select(h, Object.values(voices), { "aria-label": "Narrator voice", class: "ps-select ps-voice" });
+  for (const control of [fps, size, sound, voice]) { unwired(control, readOnly); control.selectedIndex = -1; }
+  add(card(h, "fmt", cardHead(h, "Video format"),
+    h("div", "ps-formats", null, field(h, "Frame rate", fps), field(h, "Resolution", size), field(h, "Audio sample rate", sound)),
+    note(h, "Timelines already built keep their format.")));
+  add(card(h, "voice", cardHead(h, "Narrator voice"),
+    note(h, "A temporary voice reads the narration until the real voice-over is recorded. Choosing a voice costs nothing: narration is voiced when someone builds, Build shows the estimate first, and rows already voiced are reused while their text is unchanged."),
+    h("div", "ps-actions ps-wrap", null, voice, unwired(button(h, "▶ Play sample")))));
+  settings.inUse().then(({ videoFormat, narratorVoice }) => {
+    if (!live) return;
+    fps.selectedIndex = Object.keys(rates).indexOf(videoFormat.frameRate);
+    size.selectedIndex = Object.keys(resolutions).indexOf(videoFormat.resolution);
+    sound.selectedIndex = videoFormat.audioSampleRateHz === 48000 ? 0 : -1;
+    voice.selectedIndex = Object.keys(voices).indexOf(narratorVoice.profileId);
+  }).catch(() => { /* The choices stay blank; an unread value is never shown as the default. */ });
+
+  const offered = () => h("span", "ps-offered", null, "In Authoring, this changes what’s offered as soon as it’s saved. The video uses it from the next build.");
+  add(card(h, "trlist", cardHead(h, "Transitions"), offered(),
+    note(h, "The short list this project uses, chosen from what DaVinci Resolve reports. Only effects VERA has tested in Resolve can be added. When someone applies a transition to a cut in the script, they choose from this list. Each has a starting duration."),
+    resolveRow(h, readOnly), !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"))));
+  const cut = name => h("div", "ps-cut", null, h("span", "ps-option-name", null, name),
+    unwired(select(h, ["No default"], { "aria-label": "Default transition, " + name }), readOnly),
+    h("span", "ps-inline", null, number(h, { disabled: true, "aria-label": "Duration in frames, " + name, class: "ps-number ps-short" }),
+      h("span", "ps-frames", null, "frames")));
+  add(card(h, "trans", cardHead(h, "Default transitions"), offered(),
+    note(h, "Every new cut in the script starts as a Cut. When someone applies a transition to a cut, the default for that kind of cut fills in the transition and its duration, and they can change either for that cut. Choose from the project’s available transitions, or No default."),
+    h("div", "ps-cuts", null, cut("Presenter → B-roll"), cut("B-roll → Presenter"), cut("B-roll → B-roll")),
+    !readOnly && h("div", "ps-row", null, unwired(button(h, "Apply to all three")))));
+  const template = (title, choice, needs) => h("div", "ps-template", null,
+    h("div", "ps-preview", { "aria-hidden": "true" }, h("span", "ps-preview-text", null, "preview")),
+    h("div", "ps-template-choice", null, h("label", "ps-field", null, h("span", "ps-label", null, title),
+      unwired(select(h, [choice], { class: "ps-select ps-start" }), readOnly), note(h, needs))));
+  add(card(h, "tpl", cardHead(h, "Graphics templates"),
+    note(h, "Read from DaVinci Resolve. To add a template, save it as a Fusion title template. Save in Resolve, then Check Resolve again. Each quote box or lower third in the script can still use its own."),
+    resolveRow(h, readOnly),
+    template("Quote box", "EV24 Quote Box (default)", "Needs fields for quote, speaker name, speaker title and citation."),
+    template("Lower third", "EV24 Lower Third (default)", "Needs fields for name and title.")));
+  add(card(h, "tplfile", h("div", "ps-head", null, cardTitle(h, "Add a template from a file"), later(h)),
+    note(h, "Will install a template file (.setting or .drfx) into Resolve, so it appears in the lists above."),
+    button(h, "Add from file…", " ps-start", { disabled: true })));
+  const releases = [mountCountdownRow(parent, settings.countdown)];
+
+  add(h("div", "ps-group", { "data-sub": "images", tabindex: "-1" }, h("span", "ps-caps", null, "Images"),
+    note(h, "How stills behave when nothing else sets it.")));
+  const still = number(h, { "data-ps-still": "1", min: "1", max: "30", step: "0.5", "aria-label": "Still length in seconds" });
+  const stillRow = card(h, "still", cardHead(h, "Still length"),
+    note(h, "How long a still with no narration lasts when nothing else sets its length."),
+    h("label", "ps-choice ps-wrap", null, "Lasts", still, h("span", "ps-unit", null, "seconds")));
+  add(stillRow);
+  const typed = typedField(still, { invalid: (...args) => stillSetting.invalid(...args),
+    parse: input => input.valueAsNumber >= 1 && input.valueAsNumber <= 30 ? { value: Math.round(input.valueAsNumber * 1000) } :
+      { error: "Enter a length from 1 to 30 seconds." },
+    save(value) { settings.still.edit(value); void settings.still.save(); } });
+  const stillSetting = mountSetting(stillRow, settings.still, { key: "still", title: "Still length", label: stillLabel,
+    isDefault: value => value === 3000,
+    draw(_s, enabled, value) { typed.draw(value === null ? "" : String(value / 1000)); still.disabled = !enabled; } });
+
+  const automatic = h("input", "", { type: "radio", name: "ps-motion", value: "automatic" });
+  const none = h("input", "", { type: "radio", name: "ps-motion", value: "none" });
+  const motionRow = card(h, "motion", cardHead(h, "Image motion"),
+    h("div", "ps-radios ps-plain", { role: "radiogroup", "aria-label": "Image motion" },
+      h("label", "ps-choice", null, automatic, "Automatic zoom (default)"), h("label", "ps-choice", null, none, "None")),
+    note(h, "Each visual can still override it."));
+  add(motionRow);
+  automatic.addEventListener("change", () => { if (automatic.checked) void settings.motion.save(true); });
+  none.addEventListener("change", () => { if (none.checked) { settings.motion.edit({ mode: "none" }); void settings.motion.save(); } });
+  const motion = mountSetting(motionRow, settings.motion, { key: "motion", title: "Image motion", label: motionLabel,
+    isDefault: value => value.mode === "automatic",
+    draw(_s, enabled, value) {
+      none.checked = value?.mode === "none"; automatic.checked = value !== null && value.mode !== "none";
+      none.disabled = automatic.disabled = !enabled;
+    } });
+  releases.push(mountImageBackgroundCard(parent, settings.background));
+
+  const bars = h("input", "", { type: "checkbox", "data-ps-bars": "1" });
+  const barsRow = card(h, "bars", h("div", "ps-head", null, h("label", "ps-choice ps-title", null, bars, "Hide black bars in footage")),
+    note(h, "When a clip or still already has black bars, VERA zooms and centers it to fill the frame without stretching. It skips clips where the bars are unclear or change, a framing set on a clip wins, and the source media is never changed. Build results list the clips it changed and the ones it skipped. Off by default."));
+  add(barsRow);
+  bars.addEventListener("change", () => { settings.bars.edit(bars.checked); void settings.bars.save(); });
+  const barsSetting = mountSetting(barsRow, settings.bars, { key: "bars", title: "Hide black bars", label: barsLabel,
+    isDefault: value => value === false,
+    draw(_s, enabled, value) { bars.checked = value === true; bars.disabled = !enabled; } });
+  for (const setting of [settings.still, settings.motion, settings.bars]) void setting.open();
+
+  add(card(h, "grade", h("div", "ps-head", null, cardTitle(h, "Grade and framing per recording"), later(h)),
+    note(h, "When presenter footage arrives, each recording will get its own color grade and its own Wide and Tight framing, set when it’s brought in. Recordings from the same shoot day start with the same settings."),
+    button(h, "Set up recordings…", " ps-start", { disabled: true })));
+  add(card(h, "color", h("div", "ps-head", null, cardTitle(h, "Color conversion"), later(h)),
+    note(h, "Will set how camera footage’s color is converted for the timeline."),
+    h("label", "ps-choice ps-muted", null, "Camera color", select(h, ["Automatic"], { disabled: true }))));
+  // Not in r7. Kept last so every approved card keeps its place.
+  releases.push(mountAppearanceCard(parent, settings.appearance));
+  return () => {
+    live = false; typed.release();
+    for (const setting of [stillSetting, motion, barsSetting]) setting.release();
+    for (const release of releases) release();
+  };
+}
+
+function delivery({ h, add, readOnly }) {
+  add(heading(h, "Delivery", "Where optional Drive uploads from Build go."));
+  const fact = (label, value) => [h("span", "ps-fact", null, label), h("span", "ps-anywhere", null, value)];
+  add(card(h, "drive", cardTitle(h, "Drive uploads"),
+    h("div", "ps-facts", null, fact("Drive account", "Not connected"), fact("Upload folder", "—")),
+    !readOnly && h("div", "ps-actions ps-wrap", null, unwired(button(h, "Connect Google Drive…", " ps-btn-gold ps-btn-drive"))),
+    note(h, "Each build still asks whether to upload. Uploads go to this folder and aren’t shared.")));
+  add(card(h, "presets", cardHead(h, "Render presets"),
+    note(h, "Presets are made and saved in DaVinci Resolve. Choose the few this project’s builds can use; only presets VERA has tested to render MP4 can be added. In Build, Render MP4 starts off, with the default already chosen for when someone turns it on. Applies from the next build."),
+    resolveRow(h, readOnly),
+    note(h, "No presets chosen. Builds still make the timeline; Render MP4 is unavailable in Build until a preset is chosen."),
+    !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"))));
+}
+
+const groups = [
+  ["producer", "Producers", "Everything in both modes, including settings, managing members, approving and releasing.", "Can write the script"],
+  ["editor", "Editors", "Write the script and do everything in Research. Can’t change settings or manage members."],
+  ["viewer", "Viewers", "Read both modes. Comment in Authoring.", "Research and read"],
+];
+const roleNames = { producer: "Producer", editor: "Editor", viewer: "Viewer" };
+function members({ h, add, settings, actorId, readOnly }) {
+  let live = true;
+  const summary = h("span", "ps-about", { role: "status" }, readOnly ? "Only Producers manage members." : "");
+  add(h("div", "ps-heading", null, h("span", "ps-section", null, "Members"), summary));
+  const list = h("div", "ps-roster");
+  if (!readOnly) {
+    add(h("div", "ps-invite", null, h("span", "ps-caps", null, "Invite by email"),
+      h("div", "ps-actions", null,
+        unwired(h("input", "ps-text ps-grow", { type: "email", "aria-label": "Email address to invite", placeholder: "name@example.org" })),
+        unwired(select(h, ["Researcher"], { "aria-label": "Role for the invitation", class: "ps-select ps-btn-tall" })),
+        unwired(button(h, "Invite", " ps-btn-gold ps-btn-tall"))),
+      note(h, "They get an email and show here as pending until they accept.")));
+    void settings.members().then(roster => {
+      if (!live) return;
+      const known = roster.filter(member => Object.hasOwn(roleNames, member.role));
+      const writers = known.filter(member => member.role !== "viewer").length;
+      summary.textContent = known.length + (known.length === 1 ? " member" : " members") + " · " + writers + " can write the script";
+      for (const [role, title, can, band] of groups) {
+        const people = known.filter(member => member.role === role);
+        if (band) list.append(h("span", "ps-band", null, band + " · " + (role === "viewer" ? people.length : writers)));
+        list.append(h("div", "ps-group-head", null, h("span", "ps-group-title", null, title + " · " + people.length), h("span", "ps-group-can", null, can)),
+          h("ul", "ps-people", { "aria-label": title + " · " + people.length }, people.map(member => {
+            const name = member.displayName ?? "Member " + member.actorId.slice(0, 8);
+            const initials = name.split(/\s+/u).map(word => word[0]).slice(0, 2).join("").toUpperCase();
+            return h("li", "ps-person", null, h("span", "ps-initials", { "aria-hidden": "true" }, initials),
+              h("span", "ps-person-name", null, name + (member.actorId === actorId ? " (you)" : "")),
+              unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name })));
+          })));
+      }
+    }).catch(() => { if (live) summary.textContent = "Could not read the members."; });
+  }
+  add(list);
+  add(h("div", "ps-card ps-own", null, cardTitle(h, "Ownership"),
+    note(h, "The owner can’t be removed or demoted. Only the owner can delete it or hand ownership on."),
+    !readOnly && h("div", "ps-actions", null, unwired(button(h, "Hand ownership on…")))));
+  add(h("div", "ps-card", null, h("label", "ps-choice ps-title", null, unwired(h("input", "", { type: "checkbox" }), readOnly), "Open to join"),
+    note(h, "When it’s on, anyone with a VERA account can join as a Researcher.")));
+  return () => { live = false; };
+}
+
+/** Fill the panel body with one section. Returns its cleanup. */
+export function mountSection(id, context) {
+  return ({ members, general, paid, script, video, delivery })[id](context) ?? (() => {});
+}

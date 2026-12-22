@@ -217,11 +217,8 @@ export function mountCountdownRow(parent, controller) {
     if (attr) node.setAttribute(attr, "1");
     return node;
   };
-  const section = make("section");
-  section.className = "countdown-settings";
-  section.setAttribute("aria-label", "Video & audio");
-  const heading = make("h3", "Video & audio");
   const row = make("div");
+  row.className = "ps-card countdown-settings"; row.tabIndex = -1;
   row.dataset.sub = "wot";
   const title = make("h4", "Wall of Text countdown");
   const description = make("p", "Plays full-frame over the end of the clip before each Wall of Text and ends on the cut. If that clip is shorter than the countdown, the start of the countdown is cut. Use a folder of numbered PNG frames with transparency.");
@@ -300,9 +297,8 @@ export function mountCountdownRow(parent, controller) {
   const read = btn("Read current settings", undefined, () => void controller.reload());
   const retry = btn("Retry same save", undefined, () => void controller.retry());
   recovery.append(read, retry);
-  const readonly = make("p", "Read only — only a Producer can change project settings.");
-  row.append(title, description, none, configured, picker, status, refusal, actions, confirmation, recovery, readonly);
-  section.append(heading, row); parent.append(section);
+  row.append(title, description, none, configured, picker, status, refusal, actions, confirmation, recovery);
+  parent.append(row);
   let previewKey, previewAbort, url;
   function clearPreview() {
     previewAbort?.abort(); previewAbort = undefined;
@@ -355,7 +351,6 @@ export function mountCountdownRow(parent, controller) {
       keep.textContent = value ? "Still using " + value.folderName + "." : "Builds still leave the countdown out.";
     }
     again.hidden = !s.writable; again.disabled = !enabled;
-    readonly.hidden = s.writable;
     status.textContent = s.message;
     if (s.phase === "checking") status.setAttribute("data-wot-chk", "1"); else status.removeAttribute("data-wot-chk");
     if (s.message === "Saved.") status.setAttribute("data-ps-saved", "wot"); else status.removeAttribute("data-ps-saved");
@@ -366,7 +361,7 @@ export function mountCountdownRow(parent, controller) {
   const unsubscribe = controller.subscribe(draw);
   if (["idle", "ready", "refused"].includes(controller.state().phase)) void controller.reload();
   const cleanup = () => {
-    active = false; unsubscribe(); clearPreview(); section.remove(); removeDispose();
+    active = false; unsubscribe(); clearPreview(); row.remove(); removeDispose();
   };
   const removeDispose = controller.onDispose(cleanup);
   return cleanup;

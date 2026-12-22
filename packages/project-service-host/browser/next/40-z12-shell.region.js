@@ -1,5 +1,6 @@
 import { createPageScroller } from "./page-scroller.js";
 import { createBodyRow } from "./body-row.js";
+import { paceInUse } from "./project-settings.js";
 import { createFooter, readRuntimePace, runtimeText } from "./footer.js";
 
 export default {
@@ -72,8 +73,8 @@ export default {
     };
     render();
     ctx.onResize(render);
-    if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(() => {
-      const latest = ctx.edits.state()?.document;
+    const redrawRuntime = () => {
+      const latest = ctx.edits?.state()?.document ?? ctx.savedProject?.head.document;
       if (!latest || !mounted) return;
       const { main, sub, aria } = runtimeText(latest, ctx.savedProject.runtimePace);
       const button = mounted.footer.querySelector("[data-r34rt]");
@@ -86,6 +87,14 @@ export default {
       update("[data-r34rt-main]", main);
       update("[data-r34rt-sub]", sub);
       button.setAttribute("aria-label", aria);
+    };
+    if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(redrawRuntime));
+    // A saved narration pace changes the estimate at once.
+    const pace = ctx.savedProject.projectSettings?.pace;
+    if (pace) ctx.defer(pace.subscribe(({ current }) => {
+      if (!current || !ctx.savedProject) return;
+      ctx.savedProject.runtimePace = paceInUse(current.value);
+      redrawRuntime();
     }));
   },
 };

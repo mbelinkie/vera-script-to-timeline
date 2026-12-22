@@ -85,7 +85,8 @@ function visualSeconds(visual) {
   return positive(timing.durationOverrideMs) ? timing.durationOverrideMs / 1000 : null;
 }
 
-export function runtimeText(document, pace) {
+/** The script's spoken words, timed visual-only seconds and rows with no length yet. */
+export function runtimeParts(document) {
   const words = spokenWordCount(document);
   let seconds = 0, untimed = 0;
   for (const row of cutRows(document)) {
@@ -104,6 +105,11 @@ export function runtimeText(document, pace) {
     if (durations.some(n => !Number.isFinite(n) || n <= 0)) untimed++;
     else seconds += durations.reduce((a, b) => a + b, 0);
   }
+  return { words, seconds, untimed };
+}
+
+export function runtimeText(document, pace) {
+  const { words, seconds, untimed } = runtimeParts(document);
   const fmt = n => {
     const s = Math.round(n);
     return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
@@ -132,8 +138,8 @@ export function footerBindings(document, pace) {
     "0.3.0.0.0.0:text": plural(pictureChangeCount(document), "picture change") + " · " +
       plural(transitionCount(document), "transition"),
     "0.3.1:data-r34rt": "1",
-    // r36's label. The button looks and reads as designed; until Project settings
-    // exist in /next/ it does nothing and says "Not available yet" on hover or focus.
+    // r36's label. Without a verified role there are no settings to open: the button
+    // then does nothing and says "Not available yet" on hover or focus.
     "0.3.1:aria-label": aria,
     "0.3.1:title": "",
     "0.3.1.0:data-r34rt-main": "1",
@@ -147,6 +153,8 @@ export function footerBindings(document, pace) {
 export function createFooter(document, viewport, savedProject) {
   const footer = instantiate(document, viewport, footerBindings(savedProject.head.document, savedProject.runtimePace));
   footer.id = "next-footer";
-  footer.querySelector("[data-r34rt]").setAttribute("data-next-unwired", "");
+  const settings = savedProject.projectSettings, button = footer.querySelector("[data-r34rt]");
+  if (settings) button.addEventListener("click", () => settings.show("script", "pace"));
+  else button.setAttribute("data-next-unwired", "");
   return footer;
 }

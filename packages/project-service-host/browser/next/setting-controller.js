@@ -1,0 +1,217 @@
+// One project setting, saved on its own: read, save, verified readback, exact retry and
+// conflict. A setting's kind says how to read, label and compare its value.
+const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const revision = value => Number.isSafeInteger(value) && value >= 0;
+const digest = value => typeof value === "string" && value.length === 71 && /^sha256:[0-9a-f]{64}$/u.test(value);
+export const uuid = value => typeof value === "string" && value.length === 36 && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
+const savedTime = date => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }).format(date);
+
+/** JSON equality that ignores key order. */
+export function sameJson(a, b) {
+  if (!record(a) || !record(b)) return Object.is(a, b);
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameJson(a[key], b[key]));
+}
+
+/**
+ * A key of the project settings document.
+ * effective: the server also returns this key with its default filled in, and must agree with ours.
+ */
+export function settingKind({ key, defaultValue, valid, label, same = sameJson, effective = false, note = "" }) {
+  const nullable = (a, b) => a === null || b === null ? a === b : same(a, b);
+  return {
+    defaultValue, valid, label, note, same: nullable,
+    path: projectId => "/authoring/projects/" + projectId + "/settings",
+    read(view, projectId) {
+      if (!uuid(projectId) || !record(view) || view.projectId !== projectId || !revision(view.settingsRevision) ||
+          (view.settingsRevision === 0 ? view.digest !== null || view.settings !== null :
+            !digest(view.digest) || !record(view.settings))) throw new Error("Invalid settings receipt");
+      const has = view.settings !== null && Object.hasOwn(view.settings, key);
+      const stored = has ? view.settings[key] : null;
+      const value = effective ? view.effective?.[key] : stored ?? defaultValue;
+      if (!valid(value) || (has && !valid(stored)) || !same(value, stored ?? defaultValue)) throw new Error("Invalid setting receipt");
+      return structuredClone({ revision: view.settingsRevision, digest: view.digest, value, stored });
+    },
+    patch(baseSettingsRevision, value, clientMutationId) {
+      if (!revision(baseSettingsRevision) || !uuid(clientMutationId) || (value !== null && !valid(value))) {
+        throw new TypeError("Invalid setting mutation.");
+      }
+      return structuredClone({ baseSettingsRevision, setting: key, value, clientMutationId });
+    },
+    valueOf: patch => patch.value,
+    accept(receipt, projectId, patch) {
+      if (!record(receipt) || receipt.projectId !== projectId || receipt.clientMutationId !== patch.clientMutationId ||
+          receipt.setting !== key || !nullable(receipt.value, patch.value) ||
+          !revision(receipt.settingsRevision) || receipt.settingsRevision <= patch.baseSettingsRevision ||
+          !digest(receipt.digest) || typeof receipt.duplicateDelivery !== "boolean") throw new Error("Invalid mutation receipt");
+      return { revision: receipt.settingsRevision, digest: receipt.digest };
+    },
+  };
+}
+
+/** One verified project/session lifetime; independent of the document writer and DOM remounts. */
+export function createSettingController(kind, { projectId, headers, role, request = fetch, mutationId = () => crypto.randomUUID(), now = () => new Date() }) {
+  if (!uuid(projectId)) throw new TypeError("Invalid project.");
+  const path = kind.path(projectId);
+  const writable = role === "producer";
+  const lifetime = new AbortController();
+  const listeners = new Set();
+  let data = { phase: "idle", current: null, draft: null, intended: null, open: false, message: "" };
+  let pendingPatch = null;
+  const disposed = () => lifetime.signal.aborted;
+  const state = () => structuredClone({ ...data, writable });
+  const emit = patch => {
+    if (disposed()) return;
+    data = { ...data, ...patch };
+    for (const listener of listeners) listener(state());
+  };
+  const send = (method, body) => request(path, {
+    method, credentials: "same-origin", cache: "no-store", redirect: "error",
+    signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]),
+    headers: { ...headers, ...(body ? { "Content-Type": "application/json" } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  async function read() {
+    const response = await send("GET");
+    if (!response.ok) throw new Error("Settings unavailable");
+    const current = kind.read(await response.json(), projectId);
+    // A previously verified head must never move backwards or change digest in place.
+    if (data.current && (current.revision < data.current.revision ||
+        (current.revision === data.current.revision && current.digest !== data.current.digest))) {
+      throw new Error("Stale settings receipt");
+    }
+    return current;
+  }
+  const editable = () => ["ready", "failed", "conflict"].includes(data.phase);
+  const confirm = current => emit({ phase: "ready", current, intended: null, draft: structuredClone(current.value),
+    message: "Saved " + savedTime(now()) + kind.note });
+  // The write got no usable answer. Only a verified readback may say whether it took effect.
+  async function settle(patch) {
+    const before = data.current;
+    let current;
+    try { current = await read(); } catch { return false; }
+    if (disposed()) return true;
+    if (current.revision > before.revision && kind.same(current.stored, kind.valueOf(patch))) confirm(current);
+    else if (!kind.same(current.stored, before.stored)) {
+      emit({ phase: "conflict", current, message: conflictMessage(kind, current.value, kind.valueOf(patch)) });
+    } else {
+      pendingPatch = patch; // The same envelope is safe to resend even if the first one lands late.
+      emit({ phase: "failed", current,
+        message: "Didn’t save. VERA couldn’t reach the server. Still in effect: " + kind.label(current.value) + "." });
+    }
+    return true;
+  }
+  const busy = () => data.phase === "loading" || data.phase === "saving";
+  async function reload() {
+    if (disposed() || busy()) return;
+    pendingPatch = null;
+    emit({ phase: "loading", intended: null, message: "" });
+    if (disposed()) return;
+    try {
+      const current = await read();
+      emit({ phase: "ready", current, draft: structuredClone(current.value), message: "" });
+    } catch {
+      emit({ phase: "unavailable", message: "Could not read project settings. Retry before saving." });
+    }
+  }
+  async function deliver(patch) {
+    if (disposed() || !writable || busy()) return;
+    const value = kind.valueOf(patch);
+    emit({ phase: "saving", intended: value, draft: structuredClone(value ?? kind.defaultValue), message: "Saving…" });
+    if (disposed()) return;
+    let response;
+    try {
+      response = await send("PATCH", patch);
+    } catch (error) {
+      // A timed-out write may still be running, so its outcome stays unknown.
+      if (disposed() || (error?.name !== "TimeoutError" && await settle(patch))) return;
+      if (disposed()) return;
+      pendingPatch = patch;
+      emit({ phase: "uncertain", message: "Connection lost. Retry the same save, or read current settings." });
+      return;
+    }
+    if (disposed()) return;
+    pendingPatch = null;
+    try {
+      if (response.status === 409) {
+        const current = await read();
+        emit({ phase: "conflict", current, message: conflictMessage(kind, current.value, value) });
+        return;
+      }
+      if (response.status >= 500 && await settle(patch)) return;
+      if (!response.ok) throw new Error("Write rejected");
+      const receipt = await response.json();
+      if (disposed()) return;
+      const accepted = kind.accept(receipt, projectId, patch);
+      const current = await read();
+      if (current.revision < accepted.revision ||
+          (current.revision === accepted.revision && current.digest !== accepted.digest)) throw new Error("Unverified readback");
+      if (!kind.same(current.stored, value)) {
+        emit({ phase: "conflict", current, message: "Now in effect: " + kind.label(current.value) +
+          ". Your change, " + kind.label(value) + ", was saved and then replaced. It’s kept here so you can apply it again." });
+        return;
+      }
+      confirm(current);
+    } catch {
+      emit({ phase: "unavailable", message: "Save could not be confirmed. Read current settings before trying again." });
+    }
+  }
+  async function save(reset = false) {
+    if (disposed() || !writable || !editable() || !data.current ||
+        (!reset && !kind.valid(data.draft))) return;
+    const value = reset ? null : data.draft;
+    if (reset ? data.current.stored === null : kind.same(value, data.current.value)) {
+      // Choosing the value already in effect drops a failed or conflicting change.
+      if (data.phase !== "ready") { pendingPatch = null; emit({ phase: "ready", intended: null, message: "" }); }
+      return;
+    }
+    await deliver(kind.patch(data.current.revision, value, mutationId()));
+  }
+  return {
+    state,
+    subscribe(listener) {
+      if (disposed()) return () => {};
+      listeners.add(listener);
+      listener(state());
+      return () => listeners.delete(listener);
+    },
+    open() {
+      if (disposed()) return;
+      emit({ open: true });
+      // A clean reopen refreshes; a pending draft/conflict/uncertain save survives remount.
+      if (data.phase === "idle" || (data.phase === "ready" && kind.same(data.draft, data.current?.value))) return reload();
+    },
+    close() { emit({ open: false }); },
+    edit(value) {
+      if (!disposed() && writable && editable() && kind.valid(value)) {
+        emit({ draft: structuredClone(value) });
+      }
+    },
+    save, reload,
+    async retry() {
+      if (!disposed() && writable && ["uncertain", "failed"].includes(data.phase) && pendingPatch) await deliver(pendingPatch);
+    },
+    async resolveConflict(applyAgain) {
+      if (disposed() || !writable || data.phase !== "conflict" || !data.current) return;
+      if (applyAgain && !kind.same(data.intended, data.current.stored)) {
+        await deliver(kind.patch(data.current.revision, data.intended, mutationId()));
+      } else {
+        emit({ phase: "ready", intended: null, draft: structuredClone(data.current.value), message: "" });
+      }
+    },
+    dispose() {
+      lifetime.abort();
+      pendingPatch = null;
+      listeners.clear();
+    },
+  };
+}
+
+// The server does not say who saved the newer value or when, so neither does this.
+const conflictMessage = (kind, current, mine) => "Now in effect: " + kind.label(current) + ". Your change, " +
+  kind.label(mine) + ", wasn’t saved. It’s kept here so you can apply it again.";
+
+/** A failed save keeps the attempted value on show; an unknown read is never presented as the default. */
+export function displayedValue(state) {
+  return ["unavailable", "uncertain", "loading", "conflict"].includes(state.phase) ? state.current?.value ?? null : state.draft;
+}

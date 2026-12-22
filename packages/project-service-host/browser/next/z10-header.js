@@ -13,7 +13,7 @@ import { createAccountController } from "./z10-account.js";
 import { createSaveStatus } from "./z10-save-status.js";
 import { wireRowTips } from "./z10-row1-tips.js";
 
-import { attachAppearanceGear } from "./highlight-appearance-settings.js";
+import { attachSettingsGear } from "./project-settings-panel.js";
 
 const templates = {
   "authoring-editor": editor, "authoring-producer": producer,
@@ -169,7 +169,7 @@ export function headerSaveStatus(host) { return reports.get(host)?.saveStatus; }
 // Use the existing mount's row replacement, not a second mount/listener.
 export function refreshHeader(host) { reports.get(host)?.render?.(); }
 
-export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings, viewFactory, edits) {
+export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), projectSettings, viewFactory, edits) {
   const model = headerModel(receipt);
   let entry = reports.get(host);
   if (!entry) {
@@ -195,8 +195,9 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     detach() { detachGear?.(); detachGear = undefined; },
     attach(wrap) {
       gear.detach();
-      const controller = receipt.appearanceSettings ?? appearanceSettings;
-      if (controller) detachGear = attachAppearanceGear(wrap, controller, receipt.countdownSettings, receipt.backgroundSettings);
+      const settings = receipt.projectSettings ?? projectSettings;
+      if (settings) detachGear = attachSettingsGear(wrap, settings,
+        { title: receipt.project.title, role: receipt.headerContext?.role, actorId: receipt.actorId });
     },
   };
   entry.gear = gear;
