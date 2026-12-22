@@ -112,6 +112,7 @@ export function createFootageCard(document, card, viewport, role) {
   });
   if (card.cue !== null) attributes["data-z31-cue"] = String(card.cue);
   if (card.waiting) attributes["data-z31-waiting"] = "true";
+  if (card.cutaway) attributes["data-z31-cutaway"] = "true";
   for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
   // Opening the clip (the card itself), ⋯ and the comment marker are not wired yet. They
   // look as designed, say "Not available yet" only on hover or focus (z31-footage.css),
