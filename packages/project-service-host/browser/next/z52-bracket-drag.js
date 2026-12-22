@@ -49,6 +49,7 @@ function span(first, last) {
 /** `size()` is the current viewport variant; a resize re-reads it. */
 export function mountBracketDrag(root, saved, edits, size) {
   const document = root.ownerDocument;
+  const view = document.defaultView;
   const disposers = [];
   let drag = null;
   // Hover is read from what is under the pointer, not enter/leave on the
@@ -90,10 +91,11 @@ export function mountBracketDrag(root, saved, edits, size) {
       let painting = false;
       const keepFocus = (change) => {
         const active = document.activeElement;
+        const wasPainting = painting;
         painting = true;
         try { change(); } finally {
           if (active && active !== document.activeElement && active.isConnected) active.focus({ preventScroll: true });
-          painting = false;
+          painting = wasPainting;
         }
       };
       const unwash = () => {
@@ -139,24 +141,91 @@ export function mountBracketDrag(root, saved, edits, size) {
         // Keep the last visible preview's splits until the drag ends. A new
         // endpoint may be unavailable after native typing; resolve both before
         // moving either cap, and undo only the splits made by this attempt.
-        const position = (next) => {
+        const resolve = (next) => {
           const checkpoint = splits.length;
           const start = word(next.startIndex);
           const end = start && word(next.endIndexExclusive - 1);
           if (!start || !end) {
             while (splits.length > checkpoint) splits.pop()();
-            return false;
+            return null;
           }
+          return { start, end };
+        };
+        const position = (next) => {
+          const words = resolve(next);
+          if (!words) return false;
+          const { start, end } = words;
           place(caps.start, "start", start);
           place(caps.end, "end", end);
           return true;
         };
+        // When both caps and the new endpoint share the wash's inline parent,
+        // change only the boundary siblings. Cross-style/chunk moves use the
+        // original structural paint path to preserve the locked range look.
+        const adjustWash = (words) => {
+          if (!wash || !wash.contains(caps.start) || !wash.contains(caps.end)) return false;
+          const childOf = (node, parent) => {
+            while (node && node.parentElement !== parent) node = node.parentElement;
+            return node;
+          };
+          const anchor = anchorOf(words[edge]);
+          if (!childOf(anchor, wash) && !childOf(anchor, wash.parentElement)) return false;
+          place(cap, edge, words[edge]);
+          let boundary = childOf(cap, wash);
+          const opposite = childOf(caps[edge === "start" ? "end" : "start"], wash);
+          // If both caps now share an inner wrapper, the canonical wash
+          // belongs inside that wrapper instead of at this level.
+          if (boundary === opposite) return false;
+          if (!boundary) {
+            boundary = childOf(cap, wash.parentElement);
+            if (!boundary || boundary === wash) return false;
+            const added = [];
+            if (edge === "start") {
+              for (let node = boundary; node && node !== wash; node = node.nextSibling) added.push(node);
+              if (added.at(-1)?.nextSibling !== wash) return false;
+              const first = wash.childNodes[0];
+              for (const node of added) wash.insertBefore(node, first);
+            } else {
+              for (let node = wash.nextSibling; node; node = node.nextSibling) {
+                added.push(node);
+                if (node === boundary) break;
+              }
+              if (added.at(-1) !== boundary) return false;
+              wash.append(...added);
+            }
+          }
+          if (edge === "start") {
+            while (wash.childNodes[0] !== boundary) wash.before(wash.childNodes[0]);
+          } else {
+            const removed = [];
+            for (let node = boundary.nextSibling; node; node = node.nextSibling) removed.push(node);
+            for (const node of removed.reverse()) wash.after(node);
+          }
+          return true;
+        };
         const preview = (next) => {
-          unwash();
           keepFocus(() => {
-            if (position(next)) drag.next = next;
+            const words = resolve(next);
+            if (!words) return;
+            if (!adjustWash(words)) {
+              unwash();
+              place(caps.start, "start", words.start);
+              place(caps.end, "end", words.end);
+              paint();
+            }
+            drag.next = next;
           });
-          paint();
+        };
+        const flush = () => {
+          const sample = drag.pending;
+          if (drag.frame !== null) view.cancelAnimationFrame(drag.frame);
+          drag.frame = null;
+          drag.pending = null;
+          if (!sample) return;
+          const at = index.get(tokenAtPoint(prose, sample.x, sample.y));
+          if (at === undefined) return;
+          const next = moveBracket(bracket, edge, bracketTarget(edge, at), spoken.length, brackets);
+          if (next.startIndex !== drag.next.startIndex || next.endIndexExclusive !== drag.next.endIndexExclusive) preview(next);
         };
         // While dragging, the page's pointer and Escape go to the drag. Pointer
         // capture is not used: washing the range re-parents the bracket, which drops it.
@@ -164,13 +233,11 @@ export function mountBracketDrag(root, saved, edits, size) {
           pointermove: (event) => {
             if (event.pointerId !== drag.pointerId) return;
             event.preventDefault();
-            const at = index.get(tokenAtPoint(prose,event.clientX,event.clientY));
-            if (at === undefined) return;
-            const next = moveBracket(bracket, edge, bracketTarget(edge, at), spoken.length, brackets);
-            if (next.startIndex !== drag.next.startIndex || next.endIndexExclusive !== drag.next.endIndexExclusive) preview(next);
+            drag.pending = { x: event.clientX, y: event.clientY };
+            if (drag.frame === null) drag.frame = view.requestAnimationFrame(flush);
           },
           pointerup: (event) => { if (event.pointerId === drag.pointerId) { event.preventDefault(); end(true); } },
-          pointercancel: () => end(false),
+          pointercancel: (event) => { if (event.pointerId === drag.pointerId) end(false); },
           keydown: (event) => {
             if (event.key !== "Escape") return;
             event.preventDefault();
@@ -185,7 +252,9 @@ export function mountBracketDrag(root, saved, edits, size) {
           }
         };
         const end = (commit) => {
+          if (commit) flush();
           const current = drag;
+          if (current.frame !== null) view.cancelAnimationFrame(current.frame);
           drag = null;
           listen(false);
           if (commit && save(current.next)) return;
@@ -217,7 +286,7 @@ export function mountBracketDrag(root, saved, edits, size) {
             const from = { startIndex: bracket.startTokenIndex, endIndexExclusive: bracket.endTokenIndexExclusive };
             unwash();
             const places = [caps.start, caps.end].map(cap => ({ cap, parent: cap.parentElement, next: cap.nextSibling }));
-            drag = { bracket, cap, pointerId: event.pointerId, from, next: from, places };
+            drag = { bracket, cap, pointerId: event.pointerId, from, next: from, places, pending: null, frame: null, cancel: () => end(false) };
             listen(true);
             paint();
           },
@@ -243,7 +312,7 @@ export function mountBracketDrag(root, saved, edits, size) {
     }
   }
   return {
-    dispose() { while (disposers.length) disposers.pop()(); drag = null; },
+    dispose() { drag?.cancel(); while (disposers.length) disposers.pop()(); drag = null; },
     resize() { for (const node of root.querySelectorAll("[data-z52-wash], [data-z52-focus]")) node.dataset.dfVariant = size(); },
   };
 }

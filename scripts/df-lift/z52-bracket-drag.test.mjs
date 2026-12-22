@@ -151,13 +151,17 @@ const uid = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 async function previewFixture() {
   const { createNarrationRow, locateWord, wordElement } = await import("../../packages/project-service-host/browser/next/narration-region.js");
   const { mountBracketDrag } = await import("../../packages/project-service-host/browser/next/z52-bracket-drag.js");
+  const frames = new Map();
+  let frameId = 0, hits = 0;
   const doc = {
+    defaultView: { requestAnimationFrame(fn) { frames.set(++frameId, fn); return frameId; },
+      cancelAnimationFrame(id) { frames.delete(id); } },
     listeners: new Map(),
     addEventListener(name, fn) { this.listeners.set(name, fn); },
     removeEventListener(name, fn) { if (this.listeners.get(name) === fn) this.listeners.delete(name); },
     createElementNS(_, tag) { return new Element(this, tag); },
     createTextNode(text) { return new Element(this, "#text", text); },
-    elementFromPoint() { return this.hit.node.parentElement; },
+    elementFromPoint() { hits++; return this.hit.node.parentElement; },
     caretPositionFromPoint() { return { offsetNode: this.hit.node, offset: this.hit.offset }; },
     createRange() {
       let start, end;
@@ -190,12 +194,13 @@ async function previewFixture() {
     { visual(...args) { calls.push(args); } }, () => "1280x800");
   const event = extra => ({ pointerId: 1, button: 0, preventDefault() {}, stopPropagation() {}, ...extra });
   const point = i => locateWord(prose, r.tokens[i].id);
+  const frame = () => { const pending = [...frames.values()]; frames.clear(); pending.forEach(fn => fn()); };
   return {
-    prose, doc, caps, calls, start, last, point,
+    prose, doc, caps, calls, start, last, point, frame, hits: () => hits, pending: () => frames.size,
     count: () => prose.querySelectorAll("[data-w]").length,
     press: edge => caps[edge].listeners.get("pointerdown")(event()),
-    move(i) { const p = point(i) ?? (i === 4 ? { node: last.nodes[0].nodes[0], offset: 0 } : null); assert.ok(p); doc.hit = { node: p.node, offset: p.offset + 1 };
-      doc.listeners.get("pointermove")(event({ clientX: (p.offset + 1) * 10 + 1, clientY: 5 })); },
+    move(i, flush = true) { const p = point(i) ?? (i === 4 ? { node: last.nodes[0].nodes[0], offset: 0 } : null); assert.ok(p); doc.hit = { node: p.node, offset: p.offset + 1 };
+      doc.listeners.get("pointermove")(event({ clientX: (p.offset + 1) * 10 + 1, clientY: 5 })); if (flush) frame(); },
     release: () => doc.listeners.get("pointerup")(event()),
     cancel: () => doc.listeners.get("keydown")(event({ key: "Escape" })),
     cancelPointer: () => doc.listeners.get("pointercancel")(event()),
@@ -279,4 +284,44 @@ test("cancel restores the original cap positions even if a saved endpoint no lon
     assert.equal(f.count(), 2);
     assert.equal(f.calls.length, 0);
   } finally { f.dispose(); }
+});
+
+test("a pointer burst reads live geometry once per frame and release flushes the latest sample", async () => {
+  const f = await previewFixture();
+  try {
+    f.press("start");
+    f.move(1, false); f.move(2, false); f.move(3, false);
+    assert.equal(f.hits(), 0);
+    assert.equal(f.pending(), 1);
+    assert.equal(f.caps.start.nextElementSibling, f.start);
+    f.frame();
+    assert.equal(f.hits(), 1);
+    assert.equal(f.caps.start.nextElementSibling.dataset.w, uid(13));
+    const wash = f.prose.querySelector("[data-z52-wash]");
+    f.move(2);
+    assert.equal(f.prose.querySelector("[data-z52-wash]"), wash, "same wash is reused");
+    f.move(1, false);
+    assert.equal(f.calls.length, 0);
+    f.release();
+    assert.equal(f.pending(), 0);
+    f.frame();
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0][1].startTokenId, uid(11));
+  } finally { f.dispose(); }
+});
+
+test("pending samples do not run after cancellation or disposal", async () => {
+  for (const action of ["cancel", "cancelPointer", "dispose"]) {
+    const f = await previewFixture();
+    try {
+      f.press("start");
+      f.move(1, false);
+      f[action]();
+      assert.equal(f.pending(), 0);
+      f.frame();
+      assert.equal(f.hits(), 0);
+      assert.equal(f.calls.length, 0);
+      assert.equal(f.caps.start.nextElementSibling, f.start);
+    } finally { if (action !== "dispose") f.dispose(); }
+  }
 });
