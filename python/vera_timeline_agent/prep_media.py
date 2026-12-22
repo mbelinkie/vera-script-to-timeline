@@ -16,7 +16,11 @@ from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .build_timeline_once import _companion
 from .media_preparation import MediaPreparationError, MediaTools
-from .music_input import resolve_music_bindings
+from .music_input import (
+    DEFAULT_ROW_AUDIO_TREATMENT,
+    freeze_row_audio_treatment,
+    resolve_music_bindings,
+)
 from .narration.cache import NarrationCache
 from .narration.cli import _validate_script
 from .narration.configuration import DEFAULT_PROFILE_ID, provider_for
@@ -420,6 +424,10 @@ def prepare_project(
     # Builds frozen here retain readable citation text in their report. Builds
     # frozen earlier carry no marker and keep their original report rules.
     dependencies["compiler"].setdefault("reportCitationText", "report-citation-text/v1")
+    # The sound rules work the same way: inputs prepared earlier carry none, so
+    # building them again gives the same fades.
+    if raw_document.get("rowAudioSpans"):
+        freeze_row_audio_treatment(dependencies, DEFAULT_ROW_AUDIO_TREATMENT)
     frozen = dependencies["document"]
     for document_key, frozen_key in (
         ("id", "documentId"),

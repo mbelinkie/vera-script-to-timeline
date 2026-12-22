@@ -25,6 +25,12 @@ const SUBTITLE_COPIES_SQL = readFileSync(new URL("../migrations/005_stt_subtitle
 export const PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST = createHash("sha256")
   .update(SUBTITLE_COPIES_SQL).digest("hex");
 
+// 006 is contribution-review.ts.
+export const PROJECT_PRESENTER_RECORDINGS_MIGRATION = "stt_presenter_recordings_007";
+const PRESENTER_RECORDINGS_SQL = readFileSync(new URL("../migrations/007_stt_presenter_recordings.sql", import.meta.url), "utf8");
+export const PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST = createHash("sha256")
+  .update(PRESENTER_RECORDINGS_SQL).digest("hex");
+
 /** Run after applyProjectAuthorizationMigration, using the same PostgreSQL database. */
 export async function applyProjectDocumentsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
@@ -161,6 +167,35 @@ export async function applyProjectSubtitleCopiesMigration(db: SqlClient): Promis
       await db.query(
         "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,5,decode($2,'hex'))",
         [PROJECT_SUBTITLE_COPIES_MIGRATION, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST],
+      );
+    }
+    await db.query("COMMIT");
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Forward-only presenter catalogue; run after 001. Existing tables are untouched. */
+export async function applyProjectPresenterRecordingsMigration(db: SqlClient): Promise<void> {
+  await db.query("BEGIN");
+  try {
+    await db.query("SELECT pg_advisory_xact_lock($1)", [38_000_007]);
+    const old = await db.query<{ checksum: string; schema_version: number }>(
+      "SELECT encode(checksum,'hex') AS checksum,schema_version FROM vera_schema_migrations WHERE migration_name=$1",
+      [PROJECT_PRESENTER_RECORDINGS_MIGRATION],
+    );
+    if (old.rows.length) {
+      if (old.rows[0]?.checksum !== PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST ||
+          Number(old.rows[0]?.schema_version) !== 7) {
+        throw new Error("project presenter recordings migration checksum mismatch");
+      }
+    } else {
+      if (db.exec) await db.exec(PRESENTER_RECORDINGS_SQL);
+      else await db.query(PRESENTER_RECORDINGS_SQL);
+      await db.query(
+        "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,7,decode($2,'hex'))",
+        [PROJECT_PRESENTER_RECORDINGS_MIGRATION, PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST],
       );
     }
     await db.query("COMMIT");

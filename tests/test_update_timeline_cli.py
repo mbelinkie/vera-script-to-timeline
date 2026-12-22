@@ -705,7 +705,7 @@ class Case:
         monkeypatch.setattr(
             timeline_baseline,
             "_load_readback_package",
-            lambda root: self.packages[root],
+            lambda root, *, allow_missing_media=False: self.packages[root],
         )
         monkeypatch.setattr(
             cli,

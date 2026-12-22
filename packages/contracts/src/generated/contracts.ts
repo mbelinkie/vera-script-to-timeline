@@ -1523,6 +1523,7 @@ export interface AuthorizationDecisionRef {
   projectId: string;
   role: "producer" | "editor" | "researcher" | "viewer" | "service";
   membershipVersion?: number;
+  admissionGeneration?: string;
   decidedAt: string;
   recheckMode: "every_request" | "commit_time" | "immutable_reference";
 }

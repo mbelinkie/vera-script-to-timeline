@@ -6,7 +6,7 @@ import * as Y from "yjs";
 
 import { CLOSE_ACCESS_REMOVED, CLOSE_ACCOUNT_SESSION_ENDED, CLOSE_MEMBERSHIP_CHANGED } from "./browser-socket.js";
 import { awarenessClientIds, decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
-import { CollaborationError, type AcceptedEdit, type LiveEvent, type LiveStatus, type ProjectCollaborationService } from "./service.js";
+import { CollaborationError, type AcceptedEdit, type LiveAuthority, type LiveEvent, type LiveStatus, type ProjectCollaborationService } from "./service.js";
 
 /** Whatever carries bytes to one client: a WebSocket in production, a function pair in tests. */
 export interface ConnectionTransport {
@@ -16,12 +16,14 @@ export interface ConnectionTransport {
 
 export { CLOSE_ACCESS_REMOVED } from "./browser-socket.js";
 export const CLOSE_SERVER_STOPPING = 1001;
+/** Setup was cancelled before any service or database work started. */
+export class CollaborationSetupCancelled extends Error {}
 const MAX_QUEUED_MESSAGES = 64;
 const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 // Six retries over roughly sixteen seconds, then discard the local tracking.
 const LEASE_RELEASE_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000, 8_000];
 
-interface PendingLeaseRelease { wake: (() => void) | undefined }
+interface PendingLeaseRelease { wake: (() => void) | undefined; work?: Promise<void> }
 
 export interface PresenceEntry { actorId: string; canEdit: boolean; states: unknown[] }
 
@@ -42,6 +44,10 @@ export class CollaborationConnection {
   private queuedBytes = 0;
   private processing: Promise<void> | undefined;
   private ackedSeq = 0;
+  private readonly outbox: Uint8Array[] = [];
+  private outboundBytes = 0;
+  private sending: Promise<void> | undefined;
+  private departure: Promise<void> | undefined;
   open = true;
 
   constructor(
@@ -53,11 +59,64 @@ export class CollaborationConnection {
     public writeSessionId: string | undefined,
     private readonly transport: ConnectionTransport,
     private readonly browserAuthority?: () => Promise<void>,
+    private readonly authority?: LiveAuthority,
   ) {}
 
   send(message: Message): void {
     if (!this.open) return;
-    try { this.transport.send(encodeMessage(message)); } catch { this.close(1013, "send_unavailable"); }
+    try { this.sendBytes(encodeMessage(message)); } catch { this.close(1013, "send_unavailable"); }
+  }
+
+  sendBytes(bytes: Uint8Array): void {
+    if (!this.open) return;
+    try {
+      if (!this.authority) { this.transport.send(bytes); return; }
+      if (this.outbox.length >= MAX_QUEUED_MESSAGES ||
+          this.outboundBytes + bytes.byteLength > MAX_QUEUED_BYTES) {
+        this.close(1013, "send_limit");
+        return;
+      }
+      this.outbox.push(bytes);
+      this.outboundBytes += bytes.byteLength;
+      if (!this.sending) {
+        this.sending = Promise.resolve().then(() => this.drainOutbound());
+        this.hub.trackOutbound(this.sending);
+      }
+    } catch { this.close(1013, "send_unavailable"); }
+  }
+
+  private async drainOutbound(): Promise<void> {
+    try {
+      while (this.open && this.outbox.length) {
+        await this.browserAuthority?.();
+        if (!this.open) return;
+        await this.hub.service.deliver(this.projectId, this.principal, this.authority!, () => {
+          // No await or deferred transport send while catalog locks are held.
+          for (let count = 0; this.open && count < 16 && this.outbox.length; count += 1) {
+            const bytes = this.outbox.shift()!;
+            this.outboundBytes -= bytes.byteLength;
+            this.transport.send(bytes);
+          }
+        }, this.writeSessionId);
+      }
+    } catch (error) {
+      // COMMIT/transport uncertainty must close, never replay an enqueued frame.
+      this.closeAuthorityFailure(error);
+    } finally {
+      this.sending = undefined;
+    }
+  }
+
+  private closeAuthorityFailure(error: unknown): void {
+    if (error instanceof ProjectAuthError && error.status === 401) {
+      this.close(CLOSE_ACCOUNT_SESSION_ENDED, "account_session_ended");
+    } else if (error instanceof ProjectAuthError && error.code === "version_conflict") {
+      this.close(CLOSE_MEMBERSHIP_CHANGED, "membership_changed");
+    } else if (error instanceof ProjectAuthError && error.status === 403) {
+      this.close(CLOSE_ACCESS_REMOVED, "access_removed");
+    } else {
+      this.close(1011, "unavailable");
+    }
   }
 
   sendStatus(status: LiveStatus, acceptedEdit?: AcceptedEdit): void {
@@ -74,11 +133,17 @@ export class CollaborationConnection {
     }
     this.inbox.push(bytes);
     this.queuedBytes += bytes.byteLength;
-    this.processing ??= this.drain();
+    if (!this.processing) {
+      this.processing = this.drain();
+      this.hub.trackOutbound(this.processing);
+    }
   }
 
   /** Resolves when everything received so far has been handled. */
-  settled(): Promise<void> { return this.processing ?? Promise.resolve(); }
+  async settled(): Promise<void> {
+    await this.processing;
+    await this.sending;
+  }
 
   private async drain(): Promise<void> {
     try {
@@ -131,7 +196,7 @@ export class CollaborationConnection {
         // Their role may have changed since this session opened: recheck
         // against current membership, and try once more if they may still edit.
         const access = error instanceof ProjectAuthError ? await this.hub.recheck(this) : "view";
-        if (!this.browserAuthority && attempt === 0 && error instanceof ProjectAuthError && access === "edit") continue;
+        if (!this.hasBrowserAuthority && attempt === 0 && error instanceof ProjectAuthError && access === "edit") continue;
         const code = error instanceof ProjectAuthError || error instanceof CollaborationError ||
           error instanceof ProjectDocumentError ? error.code : "service_unavailable";
         this.send({ type: "refused", body: { code, seq } });
@@ -144,29 +209,29 @@ export class CollaborationConnection {
   /** Browser sockets never acquire a replacement lease in place. */
   async checkBrowserAuthority(): Promise<boolean> {
     if (!this.open) return false;
-    if (!this.browserAuthority) return true;
+    if (!this.hasBrowserAuthority) return true;
     try {
-      await this.browserAuthority();
+      if (this.browserAuthority) await this.browserAuthority();
+      if (this.authority) await this.hub.service.deliver(this.projectId, this.principal,
+        this.authority, () => undefined, this.writeSessionId);
     } catch (error) {
-      if (error instanceof ProjectAuthError && error.status === 401) {
-        this.close(CLOSE_ACCOUNT_SESSION_ENDED, "account_session_ended");
-      } else if (error instanceof ProjectAuthError && error.code === "version_conflict") {
-        this.close(CLOSE_MEMBERSHIP_CHANGED, "membership_changed");
-      } else if (error instanceof ProjectAuthError && error.status === 403) {
-        this.close(CLOSE_ACCESS_REMOVED, "access_removed");
-      } else {
-        this.close(1011, "unavailable");
-      }
+      this.closeAuthorityFailure(error);
     }
     return this.open;
   }
 
-  get hasBrowserAuthority(): boolean { return this.browserAuthority !== undefined; }
+  get hasBrowserAuthority(): boolean { return this.browserAuthority !== undefined || this.authority !== undefined; }
 
   close(code: number, reason: string): void {
     if (!this.open) return;
     this.disconnected();
     try { this.transport.close(code, reason); } catch { /* already gone */ }
+  }
+
+  /** Wait for in-flight receive/send and durable departure, not just transport closure. */
+  async departed(): Promise<void> {
+    await this.settled();
+    await this.departure;
   }
 
   /** Call when the transport closed on its own. */
@@ -175,7 +240,10 @@ export class CollaborationConnection {
     this.open = false;
     this.inbox.length = 0;
     this.queuedBytes = 0;
-    this.hub.left(this);
+    this.outbox.length = 0;
+    this.outboundBytes = 0;
+    this.departure = this.hub.left(this);
+    void this.departure.catch(() => undefined);
   }
 }
 
@@ -222,14 +290,14 @@ export class CollaborationHub {
     projectId: string, principal: PrincipalRef, transport: ConnectionTransport,
     browserAuthority: (() => Promise<void>) | undefined, stillConnected: () => boolean,
   ): Promise<CollaborationConnection> {
-    if (this.closing || !stillConnected()) throw new Error("connection_closed");
+    if (this.closing || !stillConnected()) throw new CollaborationSetupCancelled("connection_closed");
     const session = await this.service.open(projectId, principal);
     const id = session.status.projectId;
     const connection = new CollaborationConnection(this, id, principal, session.actorId,
-      session.canEdit, session.writeSessionId, transport, browserAuthority);
+      session.canEdit, session.writeSessionId, transport, browserAuthority, session.authority);
     if (this.closing || !stillConnected()) { connection.disconnected(); return connection; }
     // Check again after creating the lease, before greeting the browser.
-    if (browserAuthority && !await connection.checkBrowserAuthority()) return connection;
+    if (connection.hasBrowserAuthority && !await connection.checkBrowserAuthority()) return connection;
     if (this.closing || !stillConnected()) { connection.disconnected(); return connection; }
     let project = this.projects.get(id);
     if (!project) {
@@ -295,37 +363,59 @@ export class CollaborationHub {
     if (connection.awarenessIds.size !== before) this.sendRoster(project);
   }
 
-  left(connection: CollaborationConnection): void {
-    this.releaseWriteSession(connection.projectId, connection.writeSessionId);
+  left(connection: CollaborationConnection): Promise<void> {
+    const release = this.releaseWriteSession(connection.projectId, connection.writeSessionId);
     connection.writeSessionId = undefined;
     const project = this.projects.get(connection.projectId);
-    if (!project?.connections.delete(connection)) return;
-    awarenessProtocol.removeAwarenessStates(project.awareness, [...connection.awarenessIds], connection);
-    for (const id of connection.awarenessIds) project.awareness.meta.delete(id);
-    connection.awarenessIds.clear();
-    if (project.connections.size) {
-      this.sendRoster(project);
-    } else {
-      project.unsubscribe();
-      project.awareness.doc.destroy();
-      this.projects.delete(connection.projectId);
-      // The last person left: make sure the saved script holds everything.
-      this.trackClose(this.service.flush(connection.projectId));
+    const removed = project?.connections.delete(connection);
+    if (project && removed) {
+      awarenessProtocol.removeAwarenessStates(project.awareness, [...connection.awarenessIds], connection);
+      for (const id of connection.awarenessIds) project.awareness.meta.delete(id);
+      connection.awarenessIds.clear();
+      if (project.connections.size) {
+        this.sendRoster(project);
+      } else {
+        project.unsubscribe();
+        project.awareness.doc.destroy();
+        this.projects.delete(connection.projectId);
+      }
     }
+    // Shared departures must prove write-session release and write-back, even
+    // when a different socket remains or setup ended before joining presence.
+    const work = this.service.sharedCatalog
+      ? (async () => {
+        await connection.settled();
+        await release;
+        await this.service.settleLive(connection.projectId);
+      })().catch(() => {
+        // Leaving is over either way. The edits are durable: retry in the
+        // background now, and the final drain proves them before it finishes.
+        this.service.retryLive(connection.projectId);
+      })
+      : removed && !project!.connections.size ? this.service.flush(connection.projectId).then(() => undefined) : Promise.resolve();
+    this.trackClose(work);
+    return work;
   }
+
+  trackOutbound(work: Promise<void>): void { this.trackClose(work); }
 
   private trackClose(work: Promise<unknown>): void {
     const tracked = work.catch(() => undefined).finally(() => { this.closingWork.delete(tracked); });
     this.closingWork.add(tracked);
   }
 
-  private releaseWriteSession(projectId: string, id: string | undefined): void {
-    if (id === undefined || this.pendingLeaseReleases.has(id)) return;
+  private releaseWriteSession(projectId: string, id: string | undefined): Promise<void> {
+    if (id === undefined) return Promise.resolve();
+    const existing = this.pendingLeaseReleases.get(id);
+    if (existing?.work) return existing.work;
     const pending: PendingLeaseRelease = { wake: undefined };
     this.pendingLeaseReleases.set(id, pending);
-    this.trackClose(this.retryLeaseRelease(projectId, id, pending).finally(() => {
+    const work = this.retryLeaseRelease(projectId, id, pending).finally(() => {
       this.pendingLeaseReleases.delete(id);
-    }));
+    });
+    pending.work = work;
+    this.trackClose(work);
+    return work;
   }
 
   private async retryLeaseRelease(projectId: string, id: string, pending: PendingLeaseRelease): Promise<void> {
@@ -336,11 +426,11 @@ export class CollaborationHub {
       try {
         await this.service.closeWriteSession(projectId, id);
         return;
-      } catch {
-        if (finalAttempt) return;
+      } catch (error) {
+        if (finalAttempt) { if (this.service.sharedCatalog) throw error; return; }
         if (this.closing) continue;
         const delay = LEASE_RELEASE_DELAYS_MS[attempt];
-        if (delay === undefined) return;
+        if (delay === undefined) { if (this.service.sharedCatalog) throw error; return; }
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => { pending.wake = undefined; resolve(); }, delay);
           timer.unref();
@@ -391,14 +481,14 @@ export class CollaborationHub {
       try {
         const session = await this.service.open(connection.projectId, connection.principal);
         if (!connection.open) {
-          this.releaseWriteSession(connection.projectId, session.writeSessionId);
+          void this.releaseWriteSession(connection.projectId, session.writeSessionId);
           return "gone";
         }
-        this.releaseWriteSession(connection.projectId, connection.writeSessionId);
+        void this.releaseWriteSession(connection.projectId, connection.writeSessionId);
         connection.canEdit = session.canEdit;
         connection.writeSessionId = session.writeSessionId;
       } catch {
-        this.releaseWriteSession(connection.projectId, connection.writeSessionId);
+        void this.releaseWriteSession(connection.projectId, connection.writeSessionId);
         connection.canEdit = false;
         connection.writeSessionId = undefined;
       }
@@ -420,15 +510,21 @@ export class CollaborationHub {
     for (const projectId of [...this.projects.keys()]) await this.revalidate(projectId);
   }
 
-  async close(): Promise<void> {
+  /** Stop new socket admissions synchronously before draining HTTP work. */
+  beginDrain(): void {
     this.closing = true;
+    this.service.beginDrain();
     if (this.timer) clearInterval(this.timer);
     for (const pending of this.pendingLeaseReleases.values()) pending.wake?.();
     for (const project of [...this.projects.values()]) {
       for (const connection of [...project.connections]) connection.close(CLOSE_SERVER_STOPPING, "server_stopping");
     }
+  }
+
+  async close(strict = false): Promise<void> {
+    this.beginDrain();
     await this.sweep;
     while (this.closingWork.size) await Promise.all(this.closingWork);
-    await this.service.close();
+    await this.service.close(strict);
   }
 }
