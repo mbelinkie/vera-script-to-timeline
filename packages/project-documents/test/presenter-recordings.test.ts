@@ -321,6 +321,7 @@ describe("what a submission must prove", () => {
     ["an unheard word not listed as a difference", "heard_words", (s) => {
       set(reading(s, 0, 0).words[2]!, { heard: null, timing: "missing", startMs: null, endMs: null });
     }],
+    ["a word matched to an added word", "heard_words", (s) => { set(reading(s, 2).words[2]!, { heard: { first: 32, last: 33 } }); }],
     ["a heard word that is neither matched nor listed", "said_words", (s) => { reading(s, 2).differences = []; }],
     ["differences out of range", "differences", (s) => { reading(s, 2).differences[0]!.saidTo = 40; }],
     ["an added word with script words", "differences", (s) => { reading(s, 2).differences[0]!.scriptTo = 3; }],

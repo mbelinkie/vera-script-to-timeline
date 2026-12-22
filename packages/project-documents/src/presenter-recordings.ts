@@ -148,7 +148,11 @@ function checkReading(
     if (word.heard) {
       if (word.heard.first < nextHeard || word.heard.last < word.heard.first ||
           word.heard.last >= said.firstHeard + said.words.length || omitted.has(i)) refuse("heard_words", at);
-      for (let n = word.heard.first; n <= word.heard.last; n++) placed.add(n - said.firstHeard);
+      for (let n = word.heard.first - said.firstHeard; n <= word.heard.last - said.firstHeard; n++) {
+        // A word said as written cannot rest on a changed or added one, or the reverse.
+        if (changedSaid.has(n) !== changedWords.has(i)) refuse("heard_words", at);
+        placed.add(n);
+      }
       nextHeard = word.heard.last + 1;
     } else if (!changedWords.has(i)) refuse("heard_words", at);
     if (word.timing === "missing") return;
