@@ -325,16 +325,28 @@ export async function runResearchRangeLiveCheck(checkout: string) {
     const standalone = structuredClone(updated.document);
     standalone.activeDraft.blocks = [createResearchClipOccurrenceV2({ rowId: randomUUID(), payloadId: randomUUID(),
       orderKey: "a", candidate: offFrame })];
-    const soundLeads: number[] = [];
-    for (const document of [onWords, standalone]) {
-      const early = await prepare(document);
-      assert(early.error === undefined, early.error);
-      const map = early.resolutions.find(item => item.sourceSnapshot.snapshotId === offFrame.id)!.sourceFrameMap;
-      const { numerator, denominator } = map.sourceAudioStreamMappings[0]!.loggedTimeAtPackageOrigin;
-      const { numerator: frames, denominator: seconds } = map.decodedPackageFrameRate;
-      assert(numerator < 0 && -numerator * frames <= denominator * seconds, `sound leads by ${-numerator}/${denominator} s`);
-      soundLeads.push(-numerator / denominator);
-    }
+    // Separate known gap, with or without early sound: a whole cut whose last picture
+    // outlasts its sound is refused. Using one second of this cut avoids that.
+    const wholeCut = await prepare(standalone);
+    assert(wholeCut.error !== undefined, "The short-sound gap has closed: update this check");
+    assert.match(wholeCut.error, /^source_shortage: /u);
+    const narrated = await prepare(onWords);
+    assert(narrated.error === undefined, narrated.error);
+    const [clip] = standalone.activeDraft.blocks;
+    const { frameBinding } = visual(narrated.document);
+    assert(clip?.type === "visual_only" && clip.payload.kind === "visual" && frameBinding);
+    clip.frameBinding = frameBinding;
+    clip.payload.pictureKind = "clip";
+    clip.payload.source = { kind: "media_reference", mediaReferenceId: frameBinding.mediaReferenceId };
+    clip.visualOnlyTiming.selectedSourceRange = { startFrame: 0, durationFrames: 25 };
+    const alone = await prepare(standalone);
+    assert(alone.error === undefined, alone.error);
+    const [narratedLead, aloneLead] = [narrated, alone].map(({ resolutions }) => {
+      const map = resolutions.find(item => item.sourceSnapshot.snapshotId === offFrame.id)!.sourceFrameMap;
+      return map.sourceAudioStreamMappings[0]!.loggedTimeAtPackageOrigin;
+    });
+    // At 25 fps the lead is exactly one frame: the most the build inputs accept.
+    assert.deepEqual([narratedLead, aloneLead], Array(2).fill({ numerator: -1, denominator: 25 }));
 
     return {
       services: "real Research API and cutter, real Timeline host, synthetic media",
@@ -345,7 +357,8 @@ export async function runResearchRangeLiveCheck(checkout: string) {
       prepMedia: { cutStartsAtSecond: Number(newSecond.toFixed(1)), oldCutStartsAtSecond: Number(oldSecond.toFixed(1)),
         sourceFrames: built[0]!.source, timelineFrames: built[0]!.record },
       prepRefused: { downloadFailed, accessFailed },
-      rangeStartsBetweenFrames: { onNarration: "built", standalone: "built", soundLeadsBySeconds: soundLeads },
+      notYetSupported: { wholeCutWithShortSound: "source_shortage" },
+      rangeStartsBetweenFrames: { onNarration: "built", standalone: "built", soundLeadsByFrames: 1 },
       retry: { reusedSavedUpdate: true, extraRevisions: 0, secondRunFetched: reused.acquired.length },
     };
   } finally {

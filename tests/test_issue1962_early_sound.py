@@ -74,7 +74,9 @@ def research_cut(source: Path, output: Path, start_ms: int, *extra: str) -> Path
         *("-map_metadata", "-1", "-map_chapters", "-1"),
         *("-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p"),
         *("-crf", "20", "-c:a", "aac", "-fps_mode:v", "passthrough"),
-        *("-movflags", "+faststart", *extra, output),
+        *("-movflags", "+faststart"),
+        *extra,
+        output,
     )
     return output
 
@@ -209,12 +211,9 @@ def _prepare(case: Case, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _compile(prepared: Path) -> Json:
-    return cast(
-        Json,
-        invoke_bridge(
-            "compile", prepared / "script.json", prepared / "compiler-dependencies.json"
-        ).result,
-    )
+    return invoke_bridge(
+        "compile", prepared / "script.json", prepared / "compiler-dependencies.json"
+    ).result
 
 
 def _package(prepared: Path, root: Path) -> Path:
