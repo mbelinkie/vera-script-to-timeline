@@ -17,15 +17,17 @@ export function createLibraryMediaRead({ requestHeaders, actorId, role, projectI
     signal.throwIfAborted();
   }
   return async (action, fields, signal) => {
+    if (action === "segment" && !cutId) throw new Error("The verified cut is unavailable.");
     await checkActor(signal);
     const body = { ...identity, action, ...(action === "frame" ? { frame: fields.frame } :
-      action === "preview" ? { startFrame: fields.start, endFrame: fields.end } : {}) };
+      action === "preview" || action === "segment" ? { startFrame: fields.start, endFrame: fields.end,
+        ...(action === "segment" ? { mediaReferenceId: cutId } : {}) } : {}) };
     const init = options(signal);
     const response = await request("/authoring/research-library-media", { ...init, method: "POST",
       headers: { ...init.headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!response.ok) throw new Error("Verified Library media unavailable.");
     const mime = response.headers.get("content-type")?.split(";")[0];
-    if (mime !== ({ describe: "application/json", frame: "image/png", preview: "video/mp4" })[action]) {
+    if (mime !== ({ describe: "application/json", frame: "image/png", preview: "video/mp4", segment: "video/mp4" })[action]) {
       throw new Error("Unexpected Library media response.");
     }
     if (action !== "describe" && (!cutId || response.headers.get("X-VERA-Library-Cut") !== cutId)) {

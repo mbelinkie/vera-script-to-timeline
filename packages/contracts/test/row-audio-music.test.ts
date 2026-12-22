@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { compileTimelineV2 } from "../src/compiler-core-v2.js";
 import type { CompilerDependenciesV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
-import { planMusicSpanFrames, resolveMusicFadeOutFrames, type MusicRowBounds } from "../src/row-audio-music.js";
+import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, type MusicRowBounds } from "../src/row-audio-music.js";
 
 const rows: MusicRowBounds[] = [
   { id: "A", startFrame: 0, endFrame: 48, sectionId: "first", active: true },
@@ -83,6 +83,53 @@ describe("music row-span frame placement", () => {
       [{ id: "A", startFrame: Number.MAX_SAFE_INTEGER, endFrame: Number.MAX_SAFE_INTEGER + 1 }],
       "A", "A", 48000, 48000, fps,
     )).toThrow(RangeError);
+  });
+});
+
+describe("#658 exact music source/timeline mapping at the standard rates", () => {
+  const rates = [
+    { label: "23.976", rate: { numerator: 24000, denominator: 1001 }, samplesPerFrame: 2002 },
+    { label: "24", rate: { numerator: 24, denominator: 1 }, samplesPerFrame: 2000 },
+    { label: "25", rate: { numerator: 25, denominator: 1 }, samplesPerFrame: 1920 },
+    { label: "30", rate: { numerator: 30, denominator: 1 }, samplesPerFrame: 1600 },
+  ] as const;
+
+  it.each(rates)("counts whole $label fps frames from the 48 kHz sample clock", ({ rate, samplesPerFrame }) => {
+    expect(availableMusicFrames(samplesPerFrame * 96, 48000, rate)).toBe(96);
+    expect(availableMusicFrames(samplesPerFrame * 96 - 1, 48000, rate)).toBe(95);
+    expect(availableMusicFrames(samplesPerFrame * 96 + samplesPerFrame - 1, 48000, rate)).toBe(96);
+    expect(availableMusicFrames(48000 * 5, 48000, rate)).toBe(Math.floor((5 * rate.numerator) / rate.denominator));
+  });
+
+  it.each(rates)("keeps a nonzero source trim exact at $label fps", ({ rate, samplesPerFrame }) => {
+    const sourceLength = availableMusicFrames(samplesPerFrame * 150, 48000, rate);
+    expect(sourceLength).toBe(150);
+    const plan = planAnchoredMusicFrames(24, 120, 12, undefined, sourceLength, 400);
+    expect(plan.sourceRange).toEqual({ startFrame: 24, endFrame: 120 });
+    expect(plan.recordRange).toEqual({ startFrame: 12, endFrame: 108 });
+    expect(plan.requestedEndFrame).toBe(108);
+    // Ending at the final whole source frame is allowed; one frame more is not.
+    expect(planAnchoredMusicFrames(24, 150, 0, undefined, sourceLength, 400).sourceRange).toEqual({ startFrame: 24, endFrame: 150 });
+    expect(() => planAnchoredMusicFrames(24, 151, 0, undefined, sourceLength, 400)).toThrow(/outside the source/);
+  });
+
+  it.each(rates)("refuses invalid or out-of-bounds music windows at $label fps", ({ rate, samplesPerFrame }) => {
+    const sourceLength = availableMusicFrames(samplesPerFrame * 150, 48000, rate);
+    expect(() => planAnchoredMusicFrames(120, 24, 0, undefined, sourceLength, 400)).toThrow(RangeError);
+    expect(() => planAnchoredMusicFrames(24, 24, 0, undefined, sourceLength, 400)).toThrow(RangeError);
+    expect(() => planAnchoredMusicFrames(-1, 24, 0, undefined, sourceLength, 400)).toThrow(RangeError);
+    expect(() => planAnchoredMusicFrames(24, 120, -1, undefined, sourceLength, 400)).toThrow(/outside the built timeline/);
+    expect(() => planAnchoredMusicFrames(24, 120, 330, undefined, sourceLength, 400)).toThrow(/outside the built timeline/);
+    expect(() => planAnchoredMusicFrames(24, 120, undefined, undefined, sourceLength, 400)).toThrow(/exactly three/);
+    expect(() => availableMusicFrames(samplesPerFrame * 96, 48000, { numerator: rate.numerator, denominator: 0 })).toThrow(RangeError);
+    expect(() => availableMusicFrames(0, 48000, rate)).toThrow(RangeError);
+    // A short cue still ends early and never loops: the row spans more than the source.
+    const short = planMusicSpanFrames(
+      [{ id: "A", startFrame: 0, endFrame: 200, sectionId: "s", active: true }],
+      "A", "A", samplesPerFrame * 96 + 1, 48000, rate,
+    );
+    expect(short?.recordRange).toEqual({ startFrame: 0, endFrame: 96 });
+    expect(short?.shorterThanRows).toBe(true);
   });
 });
 

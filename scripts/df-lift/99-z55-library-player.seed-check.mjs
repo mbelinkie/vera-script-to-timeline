@@ -71,7 +71,14 @@ export default {
       });
       await page.goto(url);
       await page.locator('#next-frame[data-state="ready"]').waitFor(wait);
+      const described = page.waitForResponse(response => response.url() === origin + "/authoring/research-library-media" &&
+        response.request().postDataJSON()?.action === "describe" && response.ok(), wait);
       let dialog = await open(page, clip.id);
+      const description = await (await described).json();
+      const segmentFrames = Math.ceil(3 * description.frameRate.numerator / description.frameRate.denominator);
+      const firstSegment = (start, end) => ({ startFrame: start, endFrame: Math.min(end, start + segmentFrames) });
+      const exactSegment = (r, start, end) => r.action === "segment" && r.mediaReferenceId === description.mediaReferenceId &&
+        r.startFrame === firstSegment(start, end).startFrame && r.endFrame === firstSegment(start, end).endFrame;
       const initial = await range(dialog);
       assert.equal(initial.start, 0);
       assert.ok(initial.end > 3, "seed has enough decoded frames to trim");
@@ -94,7 +101,17 @@ export default {
         const video = panel?.querySelector("video");
         return video?.videoWidth > 0 && video.currentTime > 0 && Number(panel.getAttribute("data-z55-frame")) > 0;
       }, player, wait);
-      assert.ok(media.some(r => r.action === "preview" && r.startFrame === 0 && r.endFrame === initial.end));
+      assert.ok(media.some(r => exactSegment(r, 0, initial.end)));
+      // Playback crosses its segment boundaries in the same element, up to and
+      // including the last logged frame, and reads each frame's media once.
+      assert.ok(initial.end > segmentFrames, "seed clip is longer than one segment");
+      await dialog.locator("video").evaluate(video => { video.dataset.firstElement = "1"; });
+      await dialog.getByRole("status").filter({ hasText: "Playback finished." }).waitFor(wait);
+      assert.equal(await dialog.locator("video").getAttribute("data-first-element"), "1");
+      assert.equal(await dialog.getAttribute("data-z55-frame"), String(initial.end - 1));
+      const segments = media.filter(r => r.action === "segment");
+      segments.forEach((r, index) => assert.equal(r.startFrame, segments[index - 1]?.endFrame ?? 0));
+      assert.equal(segments.at(-1).endFrame, initial.end);
       await close(dialog);
       dialog = await open(page, clip.id);
       const inHandle = dialog.getByRole("slider", { name: "Trim in" });
@@ -130,12 +147,46 @@ export default {
         const video = panel?.querySelector("video");
         return video?.videoWidth > 0 && video.currentTime > 0 && panel.hasAttribute("data-z55-frame");
       }, player, wait);
-      assert.ok(media.some(r => r.action === "preview" && r.startFrame === retained.start && r.endFrame === retained.end));
+      assert.ok(media.some(r => exactSegment(r, retained.start, retained.end)));
       await close(dialog);
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor(wait);
       dialog = await open(page, clip.id);
       assert.deepEqual(await range(dialog), retained, "reload retains personal trim");
+
+      // A continuation refused while a finished trim is still being verified
+      // stops playback, but the trim's own fresh verification decides its fate.
+      const mediaRoute = origin + "/authoring/research-library-media";
+      const gate = () => { let open; return { opened: new Promise(resolve => { open = resolve; }), open: () => open() }; };
+      const continuation = gate(), verification = gate();
+      const interfere = async route => {
+        const body = route.request().postDataJSON();
+        if (body.action === "segment" && body.startFrame > retained.start) {
+          await continuation.opened;
+          await route.fulfill({ status: 503, json: { error: "research_library_media_unavailable" } });
+          return;
+        }
+        if (body.action === "describe") await verification.opened;
+        await route.continue();
+      };
+      await page.route(mediaRoute, interfere);
+      try {
+        await dialog.getByRole("button", { name: "▶ Play" }).click();
+        await dialog.locator("video").waitFor(wait);
+        await dialog.getByRole("slider", { name: "Trim in" }).press("ArrowRight");
+        const refused = page.waitForResponse(response => response.url() === mediaRoute && response.status() === 503, wait);
+        continuation.open();
+        await refused;
+        await dialog.locator("video").waitFor({ state: "detached", ...wait });
+        verification.open();
+        await verifiedRange(page, { start: retained.start + 1, end: retained.end });
+      } finally {
+        continuation.open(); verification.open();
+        await page.unroute(mediaRoute, interfere);
+      }
+      dialog = await ready(page);
+      await dialog.getByRole("slider", { name: "Trim in" }).press("ArrowLeft");
+      await verifiedRange(page, retained);
 
       // Focus once: locator.press would refocus the handle and hide a native
       // disabled-button blur between verification rounds.

@@ -450,7 +450,9 @@ it("#955 keeps an IME composition alive when a conflicting peer change is report
     await owner.locator("#discard-edit").click();
     await expect.poll(() => owner.locator("#sorting-view").isVisible()).toBe(false);
     await expect.poll(() => draftOrder(owner), { timeout: 15_000 }).toEqual([first, middle, last]);
-    expect(await owner.locator("#script-rows [data-narration-editor]").allInnerTexts()).toEqual([...TEXTS]);
+    // The rows are drawn before the live script is ready, and only then get their editors.
+    await expect.poll(() => owner.locator("#script-rows [data-narration-editor]").allInnerTexts(), { timeout: 15_000 })
+      .toEqual([...TEXTS]);
     expect(await owner.locator("#discard-edit").isHidden()).toBe(true);
     await saved(owner);
     await expect.poll(() => owner.locator("#open-sorting").isEnabled(), { timeout: 15_000 }).toBe(true);
