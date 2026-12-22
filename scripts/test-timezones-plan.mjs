@@ -18,7 +18,7 @@ const browserFiles = {
   [host]: [
     "account.browser", "clip-breaker.browser", "collaboration-authoring.browser",
     "collaboration-card-reorder.browser", "countdown-settings.browser", "collaboration-sorting.browser", "comments-authoring.browser",
-    "history-authoring.browser", "history-m3.browser", "history-restore.browser", "live-authoring.browser", "next-save-receipt.browser",
+    "history-authoring.browser", "history-m3.browser", "history-restore.browser", "image-background-settings.browser", "live-authoring.browser", "next-save-receipt.browser",
     "research-still-panel.browser", "youtube-presentation-camera.browser", "youtube-timeline.browser", "youtube-viewport.browser",
     "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",
     "contributions-panel", "next-z22-account", "next-z45-account", "next-z58-account",
@@ -81,7 +81,6 @@ const mixedFiles = {
 // lift.test.mjs dynamically imports these mixed files. Skip only their
 // real Chromium cases; the fake-DOM and value tests stay in the lift invocation.
 const liftBrowserCases = {
-  "z50-history-pointer.test.mjs": ["first native pointer click after acknowledged typing reaches History and row2"],
   "z10-account.test.mjs": ["live account menu: keyboard, resize, outside dismissal and fake signout"],
   "z10-header-failed-color.test.mjs": ["Z10 failed dot is red in the enrolled synthetic capture at both sizes, with inert retry"],
   "z10-report.test.mjs": [
@@ -90,6 +89,7 @@ const liftBrowserCases = {
     "Report a problem survives a script remount and a viewport switch",
   ],
   "z10-row1-tips.test.mjs": ["header long title truncates before the switch and role at both sizes", "row 1 shows the gear tooltip and 'Not available yet' only on hover or focus"],
+  "z50-history-pointer.test.mjs": ["first native pointer click after acknowledged typing reaches History and row2"],
 };
 
 const rootBrowserFiles = {
