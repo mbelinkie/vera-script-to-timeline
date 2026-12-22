@@ -325,9 +325,11 @@ test("a lost approval answer repeats the same request; a refusal does not, and s
   assert.match(lost.session.snapshot().error, /uncertain/u);
   assert.equal(await lost.submit(), true);
   assert.equal(lost.calls[0].body, lost.calls[1].body);
-  const wrong = approvalFixture(body => response({ ...body, checkpointId: id(9) }, 201));
-  assert.equal(await wrong.submit(), false);
-  assert.match(wrong.session.snapshot().error, /uncertain/u);
+  for (const other of [{ checkpointId: id(9) }, { projectId: id(9) }, { clientMutationId: id(9) }, { approvedBy: "" }, { approvedAt: "soon" }]) {
+    const wrong = approvalFixture(body => response({ ...body, ...other }, 201));
+    assert.equal(await wrong.submit(), false);
+    assert.match(wrong.session.snapshot().error, /uncertain/u);
+  }
   for (const [status, refreshes] of [[409, 1], [403, 0]]) {
     const refused = approvalFixture(() => response({ error: "refused" }, status));
     assert.equal(await refused.submit(), false);
