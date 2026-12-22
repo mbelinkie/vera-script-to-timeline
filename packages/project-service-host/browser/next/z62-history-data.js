@@ -247,6 +247,92 @@ export async function readHistoryContinuation(saved, result, kind, request, head
   }
 }
 
+// Inputs are projected, verified results from the same authorized document.
+// Never use the cached tail to replace a fresh overlapping row.
+const revisionIdentity = (a, b) =>
+  a.digest === b.digest && a.expectedRevision === b.expectedRevision &&
+  a.actorId === b.actorId && a.clientMutationId === b.clientMutationId &&
+  a.createdAt === b.createdAt &&
+  (a.restoreOrigin === null ? b.restoreOrigin === null :
+    !!a.restoreOrigin && !!b.restoreOrigin &&
+    a.restoreOrigin.checkpointId === b.restoreOrigin.checkpointId &&
+    a.restoreOrigin.sourceRevision === b.restoreOrigin.sourceRevision &&
+    a.restoreOrigin.sourceDigest === b.restoreOrigin.sourceDigest);
+const checkpointIdentity = (a, b) =>
+  a.projectId === b.projectId && a.documentId === b.documentId &&
+  a.name === b.name && a.sourceRevision === b.sourceRevision &&
+  a.sourceDigest === b.sourceDigest && a.createdBy === b.createdBy &&
+  a.createdAt === b.createdAt;
+const revisionOlder = (a, b) => a.revision < b.revision;
+const checkpointOlder = (a, b) => Date.parse(a.createdAt) < Date.parse(b.createdAt) ||
+  (Date.parse(a.createdAt) === Date.parse(b.createdAt) && a.checkpointId < b.checkpointId);
+
+function mergeList(fresh, freshCursor, prior, priorCursor, key, same, older, follows, terminal) {
+  const valid = (rows, cursor) => rows.every((row, i) => !i || follows(row, rows[i - 1])) &&
+    new Set(rows.map(key)).size === rows.length &&
+    (cursor === null ? terminal(rows) : rows.length > 0 && cursor === key(rows.at(-1)));
+  if (!valid(fresh, freshCursor) || !valid(prior, priorCursor)) return { status: "invalid" };
+  const previous = new Map(prior.map((row, index) => [key(row), { row, index }]));
+  for (const row of fresh) {
+    const overlap = previous.get(key(row));
+    if (overlap && !same(row, overlap.row)) return { status: "invalid" };
+  }
+  const unchanged = { status: "ok", rows: fresh, cursor: freshCursor };
+  // Fresh exhaustion is authoritative, as is coverage beyond the old tail.
+  if (freshCursor === null || older(fresh.at(-1), prior.at(-1))) return unchanged;
+  const boundary = previous.get(key(fresh.at(-1)));
+  if (!boundary) return { status: "bridge" };
+  const suffix = prior.slice(boundary.index + 1);
+  if (!suffix.length) return unchanged;
+  const rows = [...fresh, ...suffix];
+  if (!valid(rows, priorCursor)) return { status: "invalid" };
+  return { status: "ok", rows, cursor: priorCursor };
+}
+
+const openingLimit = pageSize * maxPages;
+export function mergeVerifiedHistory(fresh, prior) {
+  if (fresh?.status !== "available") return fresh ?? unavailable("History read failed");
+  if (prior?.status !== "available") return fresh;
+  const keepRevisions = prior.revisions.length > openingLimit;
+  const keepCheckpoints = prior.checkpoints?.length > openingLimit;
+  if (!keepRevisions && !keepCheckpoints) return fresh;
+  const revisions = keepRevisions ? mergeList(fresh.revisions, fresh.nextBeforeRevision,
+    prior.revisions, prior.nextBeforeRevision, row => row.revision, revisionIdentity,
+    revisionOlder, (a, b) => a.revision === b.revision - 1,
+    rows => rows.at(-1)?.revision === 0) :
+    { status: "ok", rows: fresh.revisions, cursor: fresh.nextBeforeRevision };
+  const checkpoints = keepCheckpoints ? mergeList(fresh.checkpoints, fresh.nextBeforeCheckpointId,
+    prior.checkpoints, prior.nextBeforeCheckpointId, row => row.checkpointId, checkpointIdentity,
+    checkpointOlder, checkpointOlder, () => true) :
+    { status: "ok", rows: fresh.checkpoints, cursor: fresh.nextBeforeCheckpointId };
+  if ([revisions, checkpoints].some(list => list.status === "invalid"))
+    return unavailable("History changed inconsistently");
+  const kinds = [ ...(revisions.status === "bridge" ? ["revisions"] : []),
+    ...(checkpoints.status === "bridge" ? ["checkpoints"] : []) ];
+  if (kinds.length) return { status: "bridge", kinds };
+  const known = new Map(revisions.rows.map(row => [row.revision, row.digest]));
+  if (checkpoints.rows.some(row => known.has(row.sourceRevision) &&
+      known.get(row.sourceRevision) !== row.sourceDigest))
+    return unavailable("Checkpoint does not match saved revision");
+  return { status: "available", revisions: revisions.rows, checkpoints: checkpoints.rows,
+    nextBeforeRevision: revisions.cursor, nextBeforeCheckpointId: checkpoints.cursor };
+}
+
+// Bridge a disconnected prefix using only freshly verified continuation
+// cursors, never skipping to an old cursor. Bound extra reads per list.
+export async function refreshVerifiedHistory(saved, fresh, prior, request, headers, signal, current) {
+  const active = () => current() && !signal.aborted;
+  const remaining = { revisions: maxPages, checkpoints: maxPages };
+  while (active()) {
+    const merged = mergeVerifiedHistory(fresh, prior);
+    if (merged.status !== "bridge") return merged;
+    const kind = merged.kinds[0];
+    if (remaining[kind]-- <= 0) return unavailable("History changed beyond the refresh window");
+    fresh = await readHistoryContinuation(saved, fresh, kind, request, headers, signal, current);
+  }
+  return unavailable("Session changed");
+}
+
 // Detail and create receipts must identify the exact immutable source; the
 // summary's project identity comes from its enclosing page.
 export function matchesCheckpointDetail(saved, row, detail) {
