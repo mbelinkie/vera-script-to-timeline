@@ -24,8 +24,24 @@ describe("strict frozen build intent (input only; never authority)", () => {
       buildClass: "preview", mode: "free", selectedSources: [],
       render: false, delivery: false,
     });
-    expect(parseBuildIntent({ ...good(), mode: "studio", buildClass: "release" }))
-      .toMatchObject({ buildClass: "release", mode: "studio" });
+    const checkpointId = randomUUID();
+    expect(parseBuildIntent({ ...good(), mode: "studio", buildClass: "release",
+      checkpointId: checkpointId.toUpperCase() }))
+      .toMatchObject({ buildClass: "release", mode: "studio", checkpointId });
+  });
+
+  it("requires a checkpoint for Release only, and gives each checkpoint its own request identity", () => {
+    const base = good();
+    const release = { ...base, buildClass: "release" };
+    for (const input of [release, { ...release, checkpointId: null }, { ...release, checkpointId: "latest" },
+      { ...base, checkpointId: randomUUID() }, { ...base, checkpointId: undefined }]) {
+      expect(() => parseBuildIntent(input)).toThrow(BuildInputRefusal);
+    }
+    // Already stored Preview request digests must keep matching their replays.
+    expect(Object.keys(parseBuildIntent(base)).sort()).toEqual(Object.keys(base).sort());
+    const one = parseBuildIntent({ ...release, checkpointId: randomUUID() });
+    const two = parseBuildIntent({ ...release, checkpointId: randomUUID() });
+    expect(buildIntentFingerprint(one)).not.toBe(buildIntentFingerprint(two));
   });
 
   it("refuses extra/missing fields, caller roles, commands, paths and delivery", () => {

@@ -687,6 +687,42 @@ function verifiedCheckpoint(projectId: string, row: CheckpointRow): CheckpointVi
     createdBy: row.created_by, createdAt: asIso(row.created_at), approval };
 }
 
+async function selectCheckpointRow(
+  db: SqlClient, projectId: string, checkpointId: string,
+): Promise<CheckpointRow | undefined> {
+  return (await db.query<CheckpointRow>(
+    "SELECT " + CHECKPOINT_COLUMNS + CHECKPOINT_FROM +
+      " WHERE c.project_id=$1 AND c.checkpoint_id=$2",
+    [projectId, checkpointId],
+  )).rows[0];
+}
+
+/** A checkpoint's exact stored script bytes and identity, for a build to freeze. */
+export interface CheckpointSource {
+  readonly checkpointId: string;
+  readonly documentId: string;
+  readonly revision: number;
+  readonly digest: string;
+  readonly documentJson: string;
+  readonly approval: CheckpointApproval | null;
+}
+
+/**
+ * Call inside the caller's authorized transaction. Null when this project has
+ * no such checkpoint; throws when the stored checkpoint, its source revision or
+ * its approval does not verify.
+ */
+export async function readCheckpointSource(
+  db: SqlClient, projectIdInput: string, checkpointIdInput: string,
+): Promise<CheckpointSource | null> {
+  const projectId = requireUuid(projectIdInput);
+  const row = await selectCheckpointRow(db, projectId, requireUuid(checkpointIdInput));
+  if (!row) return null;
+  const { checkpointId, documentId, sourceRevision, sourceDigest, approval } = verifiedCheckpoint(projectId, row);
+  return { checkpointId, documentId, revision: sourceRevision, digest: sourceDigest,
+    documentJson: row.document_json, approval };
+}
+
 function checkpointSummary(view: CheckpointView): CheckpointSummary {
   const { checkpointId, name, sourceRevision, sourceDigest, documentId,
     createdBy, createdAt, approval } = view;
@@ -867,13 +903,9 @@ export class ProjectDocumentService {
   }
 
   private async selectCheckpoint(db: SqlClient, projectId: string, checkpointId: string): Promise<CheckpointView> {
-    const result = await db.query<CheckpointRow>(
-      "SELECT " + CHECKPOINT_COLUMNS + CHECKPOINT_FROM +
-        " WHERE c.project_id=$1 AND c.checkpoint_id=$2",
-      [projectId, checkpointId],
-    );
-    if (!result.rows[0]) throw missing();
-    return verifiedCheckpoint(projectId, result.rows[0]);
+    const row = await selectCheckpointRow(db, projectId, checkpointId);
+    if (!row) throw missing();
+    return verifiedCheckpoint(projectId, row);
   }
 
   /** Internal transaction-only cross-operation receipt guard shared with subtitle-copy writes.
