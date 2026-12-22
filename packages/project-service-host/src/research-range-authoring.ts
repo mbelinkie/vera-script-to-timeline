@@ -204,15 +204,17 @@ export async function handleResearchRange(request: Request, path: string, ports:
       const head = await response.json() as { document: ScriptDocumentV2; revision: number; digest: string };
       if (head.revision !== input.revision || head.digest !== input.digest) return reply(409, { error: "version_conflict" });
       use = savedResearchUse(head.document, view.occurrenceId.toLowerCase());
-      if (!use?.binding || !use.range) return reply(404, { error: "research_media_unavailable" });
+      if (!use) return reply(404, { error: "research_media_unavailable" });
     }
     const rowId = randomUUID(), payloadId = randomUUID();
     let bytes: Buffer;
     try {
       const cut = await (ports.resolveMedia ?? resolveResearchMedia)(media, pin, rowId, payloadId, false, false, request.signal, {});
       if (use?.binding && !isDeepStrictEqual(use.binding, cut.binding)) return reply(409, { error: "version_conflict" });
-      const startFrame = use?.range?.startFrame ?? 0;
-      const endFrame = use?.range ? startFrame + use.range.durationFrames : cut.binding.loggedEndFrame;
+      // Like Compare's own label: a use without a verified trim, as the Library adds it, plays its whole cut.
+      const trim = use?.binding && use.range;
+      const startFrame = trim ? trim.startFrame : cut.binding.loggedStartFrame;
+      const endFrame = trim ? startFrame + trim.durationFrames : cut.binding.loggedEndFrame;
       bytes = await (ports.runWorker ?? runResearchMediaWorker)(media, { action: "library_preview", pin, rowId, payloadId,
         binding: cut.binding, startFrame, endFrame, ...(cut.receipt ? { receipt: cut.receipt } : {}) }, undefined, request.signal);
       if (bytes.length <= 12 || bytes.toString("ascii", 4, 8) !== "ftyp") throw new Error("Unverified preview");

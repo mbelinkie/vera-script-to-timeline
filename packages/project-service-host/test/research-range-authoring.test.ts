@@ -126,6 +126,9 @@ describe("changed Research range routes", () => {
       const view = await json<Compare>(await f.browser(other));
       expect(view.kind).toBe("update_available");
       expect((await f.browser(other + "/preview", { ...previewBody("changed", view), savedVersion: 4, changedVersion: 5 })).status).toBe(200);
+      // Use left this clip untrimmed and unbound, like one just added from the Library: its saved preview is the whole cut.
+      expect((await f.browser(other + "/preview", { ...previewBody("saved", view), savedVersion: 4, changedVersion: 5 })).status).toBe(200);
+      expect((await readFile(join(f.mediaRoot, "previews"), "utf8")).trim().split("\n").at(-1)).toBe("[4,0,192]");
       const reads = f.reads;
       for (const [path, body] of [[other, next("update")], [other, next("keep")],
         [other + "/prepare", { clipVersion: 4 }], [`${f.path}/undo`, undo]] as const) {
@@ -233,6 +236,11 @@ it("previews both versions and prepares the new one through the real media worke
       const media = await send("preview", { side, revision: 1, digest, savedVersion: 3, changedVersion: 4 });
       expect([side, media.status, media.headers.get("content-type")]).toEqual([side, 200, "video/mp4"]);
     }
+    // A clip added from the Library has neither until the writer trims it.
+    delete row.frameBinding;
+    delete row.visualOnlyTiming.selectedSourceRange;
+    const unbound = await send("preview", { side: "saved", revision: 1, digest, savedVersion: 3, changedVersion: 4 });
+    expect([unbound.status, unbound.headers.get("content-type")]).toEqual([200, "video/mp4"]);
     assessment = { kind: "current", pinned: latest };
     const prepared = await send("prepare", { clipVersion: 4 });
     expect([prepared.status, await prepared.json()]).toEqual([200, { clipVersion: 4, buildable: true }]);
