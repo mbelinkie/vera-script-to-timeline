@@ -16,6 +16,9 @@ The pictures here put r14 above the pilot. **Differences that come from the scri
 - Number badges are smaller, and the first card starts lower.
 - The return strip has no picture, and its label is in capitals.
 - The last visual's closing bracket is shown.
+- Footage 1's closing bracket comes before "[more quietly]". r14 puts it after. The script page
+  closes a visual on its last spoken word, and a direction isn't spoken, so this is left as it
+  is. (r14 itself puts it before the direction in C07.)
 
 **Two things the review adds to the words,** because the script page doesn't draw them for
 a Viewer: the cutaway's opening bracket, and the brackets where Footage 1 pauses and resumes.
