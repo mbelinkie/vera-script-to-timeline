@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13,6 +13,7 @@ import { PNG } from "pngjs";
 
 import { inspectPublicUrl } from "../src/policy.js";
 import { bindVerifiedPageOccurrence, preparePublicWebpageVisuals, ProjectWebpageStillStore, type WebpagePrepMediaOptions } from "../src/prep-media.js";
+import { PAGE_CAPTURE_HANDOFF_FILE, writePageCaptureHandoff } from "../src/build-handoff.js";
 import { intakeSuppliedPicture, ProjectSuppliedPictureStore } from "../src/supplied-picture.js";
 import { CAPTURE_PROFILE_V2 } from "../src/profile.js";
 
@@ -372,4 +373,49 @@ it("prepares a saved Research Page through the actual occurrence path without ac
   await expect(preparePublicWebpageVisuals(document, opts)).rejects.toThrow("403");
   block.payload.pagePin = { ...block.payload.pagePin, placementId: ACTOR.principalId };
   await expect(preparePublicWebpageVisuals(document, opts)).rejects.toThrow("this placement");
+});
+
+describe("#319 page capture handoff for Prep Media", () => {
+  const readHandoff = async (inputs: string) =>
+    JSON.parse(await readFile(join(inputs, PAGE_CAPTURE_HANDOFF_FILE), "utf8")) as { captures: Record<string, unknown>[] };
+
+  it("records the verified capture beside the saved source and script identity", async () => {
+    const document = await authored();
+    const inputs = await root();
+    const service = new FakeCaptureService();
+    const [capture] = await writePageCaptureHandoff(document, options(await root(), service, document), inputs);
+    const block = document.activeDraft.blocks[0]!;
+    if (block.type !== "visual_only") throw new Error("fixture");
+    expect(await readHandoff(inputs)).toEqual({
+      schemaVersion: "page-capture-handoff/v1", projectId: PROJECT, documentId: document.id,
+      contentHash: document.liveContentHash,
+      captures: [{ payloadId: block.payload.payloadId, label: capture!.label, status: "ready", reason: null,
+        captureId: CAPTURE, revisionId: REVISION, rasterPath: capture!.rasterPath, rasterDigest: hash(raster),
+        authoredSource: { kind: "url", url: PAGE_URL } }],
+    });
+  });
+
+  it("includes page addresses among a row's additional visuals", async () => {
+    const document = await authored();
+    const block = document.activeDraft.blocks[0]!;
+    if (block.type !== "visual_only") throw new Error("fixture");
+    const extra = "77777777-7777-4777-8777-777777777778";
+    block.additionalVisuals = [{ payload: { ...structuredClone(block.payload), payloadId: extra },
+      visualOnlyTiming: structuredClone(block.visualOnlyTiming) }];
+    expect(validateScriptDocumentV2(document).valid).toBe(true);
+    const inputs = await root();
+    await writePageCaptureHandoff(document, options(await root(), new FakeCaptureService(), document), inputs);
+    expect((await readHandoff(inputs)).captures.map(capture => capture.payloadId)).toEqual([block.payload.payloadId, extra]);
+  });
+
+  it("withdraws the earlier handoff when access is revoked", async () => {
+    const document = await authored();
+    const inputs = await root();
+    const service = new FakeCaptureService();
+    const prep = options(await root(), service, document);
+    await writePageCaptureHandoff(document, prep, inputs);
+    service.readAllowed = false;
+    await expect(writePageCaptureHandoff(document, prep, inputs)).rejects.toThrow("authorization denied");
+    expect(await readdir(inputs)).toEqual([]);
+  });
 });

@@ -20,3 +20,4 @@ export { pillowDirectImageInspector, type DirectImageInspector } from "./direct-
 export { ProjectDirectImageStore } from "./direct-image-store.js";
 
 export * from "./authoring-capture.js";
+export * from "./build-handoff.js";

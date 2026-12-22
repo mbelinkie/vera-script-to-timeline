@@ -1,0 +1,359 @@
+"""Bind verified public-page captures and their saved framing for one build (#319).
+
+The trusted host re-authorizes each capture and writes ``page-captures.json`` next
+to the frozen compiler inputs. Nothing here fetches a page or chooses a revision:
+the handoff must name this exact script and each occurrence's exact saved identity.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import uuid
+from collections.abc import Iterator, Mapping
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from .build_jobs import NeedsAction, publish_immutable_output
+from .media_preparation import MediaTools
+from .narration.models import identity_hash
+from .native_image_motion import DEFAULT_IMAGE_MOTION, MAX_STILL_PNG_BYTES
+from .prep_media_inputs import read_json_object
+from .prep_media_research_still import (
+    MaterializedResearchStill,
+    bind_research_still_descriptor,
+)
+
+Json = dict[str, Any]
+HANDOFF_FILE = "page-captures.json"
+_SCHEMA = "page-capture-handoff/v1"
+_NONE: Json = {"mode": "none"}
+_PLACEHOLDER_STATUSES = {"pending", "failed", "review_required"}
+_ENTRY_KEYS = {
+    "payloadId",
+    "label",
+    "status",
+    "reason",
+    "captureId",
+    "revisionId",
+    "rasterPath",
+    "rasterDigest",
+    "authoredSource",
+}
+
+
+def selected_page(payload: Mapping[str, Any]) -> Json | None:
+    source = payload.get("source") or {}
+    if source.get("kind") == "research_page_revision":
+        return dict(source)
+    if source.get("kind") == "capture_revision":
+        return source.get("identity")
+    return None
+
+
+def page_occurrences(document: Json) -> list[tuple[Json, Json]]:
+    """Active pinned or URL page captures with their compiler occurrence owner."""
+
+    def visuals() -> Iterator[tuple[Json, Json]]:
+        for block in document["activeDraft"]["blocks"]:
+            if block["type"] == "visual_only":
+                owner = {"kind": "visual_only_block", "blockId": block["id"]}
+                yield block["payload"], owner
+                for extra in block.get("additionalVisuals", []):
+                    yield extra["payload"], owner
+            elif block["type"] == "narration" and block["state"] == "active":
+                sequence = block.get("primaryVisualSequence") or {}
+                for slot in sequence.get("slots", []):
+                    if slot["kind"] == "content":
+                        yield (
+                            slot["payload"],
+                            {
+                                "kind": "primary_slot",
+                                "sequenceId": sequence["id"],
+                                "slotId": slot["id"],
+                            },
+                        )
+                for overlay in block.get("overlayEvents", []):
+                    yield (
+                        overlay["payload"],
+                        {
+                            "kind": "overlay_event",
+                            "blockId": block["id"],
+                            "overlayEventId": overlay["id"],
+                        },
+                    )
+
+    return [
+        (payload, owner)
+        for payload, owner in visuals()
+        if payload.get("pictureKind") == "capture"
+        and (
+            selected_page(payload) is not None
+            or (payload.get("source") or {}).get("kind") == "url"
+        )
+    ]
+
+
+def resolve_page_motion(
+    payload: Mapping[str, Any],
+    raster: tuple[int, int],
+    timeline: tuple[int, int],
+    project_default: Json | None,
+) -> tuple[str, Json]:
+    """Return the measured framing and motion for the saved intent, or refuse.
+
+    Only the standard centered zoom and a still whole picture are measured in
+    Resolve. Every other saved choice stops here instead of being dropped.
+    """
+    where = f"Webpage visual {payload['payloadId']}"
+    if payload.get("pageCues"):
+        raise NeedsAction(
+            f"{where}: Spotlight cues can't be delivered to Resolve yet (#169). "
+            "Remove its cues to build it"
+        )
+    override = payload.get("imageMotion")
+    saved = payload.get("pageFraming")
+    standard = project_default or DEFAULT_IMAGE_MOTION
+    if override is not None:
+        motion = override
+    elif saved is None:
+        motion = standard
+    else:
+        start, end = saved["startPercent"], saved["endPercent"]
+        if saved["target"] != {"kind": "auto"} or (start, end) not in {
+            (0, 0),
+            (0, 100),
+        }:
+            raise NeedsAction(
+                f"{where}: this framing isn't measured in Resolve yet. Use Auto "
+                "from 0% to 100% for the standard zoom, or turn its motion off"
+            )
+        motion = standard if end else _NONE
+    source_aspect, frame_aspect = raster[0] * timeline[1], raster[1] * timeline[0]
+    if motion == _NONE:
+        # Whole-picture framing holds the same image as a full-width crop only
+        # when the page has the frame's shape.
+        cropped = (
+            payload.get("framingPolicy") == "cover"
+            if override is not None
+            else saved is not None and saved["endPercent"] == 0
+        )
+        if cropped and source_aspect != frame_aspect:
+            raise NeedsAction(
+                f"{where}: holding a cropped page still isn't measured in Resolve "
+                "yet. Turn its motion off with whole-picture framing"
+            )
+        return "contain", dict(_NONE)
+    if motion != DEFAULT_IMAGE_MOTION:
+        raise NeedsAction(
+            f"{where}: this zoom isn't measured in Resolve yet. Use the standard "
+            "zoom or None"
+        )
+    if source_aspect > frame_aspect:
+        raise NeedsAction(
+            f"{where}: the picture is wider than the video, so zooming would cut "
+            "off its sides. Turn its motion off to show the whole picture"
+        )
+    return "cover", dict(DEFAULT_IMAGE_MOTION)
+
+
+def _raster(entry: Json, project_root: Path) -> bytes:
+    path = Path(entry["rasterPath"])
+    if (
+        not path.is_absolute()
+        or ".." in path.parts
+        or not path.is_relative_to(project_root)
+        or any(part.is_symlink() for part in (path, *path.parents))
+    ):
+        raise ValueError("A webpage capture is outside the project folder")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            raw = stream.read(MAX_STILL_PNG_BYTES + 1)
+    except OSError as error:
+        raise NeedsAction(
+            f"The saved webpage capture for {entry['payloadId']} is missing; "
+            "prepare the page captures again"
+        ) from error
+    if (
+        len(raw) > MAX_STILL_PNG_BYTES
+        or "sha256:" + hashlib.sha256(raw).hexdigest() != entry["rasterDigest"]
+    ):
+        raise ValueError("A saved webpage capture changed on disk")
+    return raw
+
+
+def _entries(handoff: Json, document: Json) -> dict[str, Json]:
+    if (
+        set(handoff)
+        != {"schemaVersion", "projectId", "documentId", "contentHash", "captures"}
+        or handoff["schemaVersion"] != _SCHEMA
+        or not isinstance(handoff["captures"], list)
+    ):
+        raise ValueError(f"{HANDOFF_FILE} is not a page capture handoff")
+    if (handoff["projectId"], handoff["documentId"], handoff["contentHash"]) != (
+        document["projectId"],
+        document["id"],
+        document["liveContentHash"],
+    ):
+        raise NeedsAction(
+            "The script changed after its webpage captures were prepared; "
+            "prepare the page captures again"
+        )
+    entries: dict[str, Json] = {}
+    for entry in handoff["captures"]:
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != _ENTRY_KEYS
+            or entry["payloadId"] in entries
+        ):
+            raise ValueError(f"{HANDOFF_FILE} has an invalid capture entry")
+        entries[entry["payloadId"]] = entry
+    return entries
+
+
+def _placeholder(payload: Json, entry: Json) -> None:
+    payload.update(
+        pictureKind="intentional_placeholder",
+        source={
+            "kind": "intentional_placeholder",
+            "text": f"Webpage {entry['label']}: {entry['reason'] or 'Unavailable'}",
+        },
+        audioPolicy="mute",
+    )
+    if "sourceUsage" in payload:
+        payload["sourceUsage"] = None
+    for key in ("selectedSourceRange", "imageMotion"):
+        payload.pop(key, None)
+
+
+def _bind(
+    payload: Json,
+    owner: Json,
+    entry: Json,
+    dependencies: Json,
+    media_paths: Json,
+    media_root: Path,
+    tools: MediaTools,
+) -> tuple[int, int]:
+    raw = _raster(entry, media_root.parent)
+    digest = entry["rasterDigest"]
+    path = media_root / "Page Captures" / f"{digest.removeprefix('sha256:')}.png"
+    if any(part.is_symlink() for part in (path, *path.parents)):
+        raise ValueError("The Page Captures folder can't use links")
+    publish_immutable_output(path, raw)
+    with Image.open(BytesIO(raw), formats=["PNG"]) as image:
+        size = image.size
+    page = selected_page(payload)
+    # Per occurrence and exact identity, so two revisions with the same bytes
+    # never share one source, and a recapture never reuses an earlier one.
+    reference_id = str(
+        uuid.uuid5(
+            uuid.UUID(payload["payloadId"]),
+            identity_hash([entry["captureId"], entry["revisionId"], digest, page]),
+        )
+    )
+    descriptor = bind_research_still_descriptor(
+        {
+            "payloadId": payload["payloadId"],
+            "owner": owner,
+            "mediaReferenceId": reference_id,
+        },
+        MaterializedResearchStill(
+            snapshot={"itemId": entry["captureId"], "itemVersion": 1},
+            original_path=path,
+            source_path=path,
+            original_hash=digest,
+            source_hash=digest,
+            source_mime_type="image/png",
+            width=size[0],
+            height=size[1],
+        ),
+        tools=tools,
+        frame_rate=dependencies["timeline"]["frameRate"],
+    )
+    if page is not None:
+        descriptor["selectedPage"] = page
+    rows = dependencies["occurrenceResolutions"]
+    rows[:] = [row for row in rows if row["payloadId"] != payload["payloadId"]]
+    rows.append(descriptor)
+    media_paths[f"source:{reference_id}"] = str(path)
+    return size
+
+
+def prepare_page_captures(
+    document: Json,
+    dependencies: Json,
+    media_paths: Json,
+    media_root: Path,
+    handoff_path: Path | None,
+    *,
+    tools: MediaTools,
+) -> list[Json]:
+    """Project page captures into the build-only script and compiler inputs.
+
+    Returns one report row per occurrence. The authored script file is untouched;
+    the caller must rehash the projected document.
+    """
+    occurrences = page_occurrences(document)
+    if handoff_path is None:
+        entries: dict[str, Json] = {}
+    else:
+        entries = _entries(read_json_object(handoff_path), document)
+        if set(entries) != {payload["payloadId"] for payload, _ in occurrences}:
+            raise ValueError(f"{HANDOFF_FILE} doesn't match the script's page visuals")
+    bound = {
+        row["payloadId"]: row
+        for row in dependencies["occurrenceResolutions"]
+        if row.get("selectedPage") is not None
+    }
+    timeline = dependencies["timeline"]
+    default = dependencies["authoringDefaults"].get("imageMotionDefault")
+    report: list[Json] = []
+    for payload, owner in occurrences:
+        payload_id, page = payload["payloadId"], selected_page(payload)
+        entry = entries.get(payload_id)
+        if entry is None:
+            # A host may already have bound this exact saved selection itself.
+            if page is None or bound.get(payload_id, {}).get("selectedPage") != page:
+                raise NeedsAction(
+                    f"Webpage visual {payload_id} needs its verified capture; "
+                    "prepare the page captures first"
+                )
+            size = (page["width"], page["height"])
+            row = {"payloadId": payload_id, "status": "reused", "reason": None}
+        else:
+            row = {key: entry[key] for key in ("payloadId", "status", "reason")}
+            if entry["authoredSource"] != payload["source"] or (
+                page is not None
+                and (
+                    entry["status"] not in {"ready", "reused"}
+                    or entry["rasterDigest"] != page["rasterDigest"]
+                )
+            ):
+                raise ValueError(
+                    f"The prepared capture for {payload_id} isn't its saved selection"
+                )
+            if entry["status"] in _PLACEHOLDER_STATUSES:
+                _placeholder(payload, entry)
+                report.append(row)
+                continue
+            if entry["status"] not in {"ready", "reused"}:
+                raise ValueError(f"{HANDOFF_FILE} has an unknown capture status")
+            size = _bind(
+                payload, owner, entry, dependencies, media_paths, media_root, tools
+            )
+            if page is None:
+                payload["source"] = {
+                    "kind": "capture_revision",
+                    "captureId": entry["captureId"],
+                    "revisionId": entry["revisionId"],
+                }
+        payload["framingPolicy"], payload["imageMotion"] = resolve_page_motion(
+            payload, size, (timeline["width"], timeline["height"]), default
+        )
+        report.append(row)
+    return report

@@ -32,6 +32,11 @@ from .prep_media_inputs import (
     read_json_object,
     refuse_blurred_background,
 )
+from .prep_media_pages import (
+    HANDOFF_FILE,
+    page_occurrences,
+    prepare_page_captures,
+)
 from .prep_media_research_still import (
     KeptStillReader,
     ResearchStillError,
@@ -397,9 +402,11 @@ def prepare_project(
     preparations = companion("preparation-paths.json")
     media_paths = companion("media-paths.json")
     kept_stills = _research_still_occurrences(raw_document)
+    page_handoff = _companion(input_root, HANDOFF_FILE)
+    has_pages = page_handoff is not None or bool(page_occurrences(raw_document))
     document = (
         validated_document()
-        if kept_stills or raw_document.get("rowAudioSpans")
+        if kept_stills or has_pages or raw_document.get("rowAudioSpans")
         else None
     )
     if document is not None and (
@@ -423,6 +430,22 @@ def prepare_project(
             research_origin=catalog_origin,
             reader=research_still_reader,
         )
+    pages: list[Json] = []
+    if has_pages:
+        pages = prepare_page_captures(
+            raw_document,
+            dependencies,
+            media_paths,
+            media_root,
+            page_handoff,
+            tools=tools,
+        )
+        raw_document.pop("liveContentHash")
+        raw_document["liveContentHash"] = _compiler_hash(raw_document)
+        frozen["contentHash"] = raw_document["liveContentHash"]
+        for page in pages:
+            detail = f" ({page['reason']}); labelled slate" if page["reason"] else ""
+            report(f"Webpage {page['payloadId']}: {page['status']}{detail}")
     root = _plain(media_root / "Build Inputs")
     root.mkdir(exist_ok=True)
     key = identity_hash(
@@ -621,6 +644,7 @@ def prepare_project(
                     "reusable": not failed,
                     "authoredDocumentDigest": authored_digest,
                     "preparedScriptSha256": hash_file(prepared_script),
+                    **({"pageCaptures": pages} if pages else {}),
                     "assets": {
                         path: hash_file(_plain(Path(path))) for path in sorted(assets)
                     },

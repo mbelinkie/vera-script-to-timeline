@@ -1330,6 +1330,17 @@ def _validate_manifest_semantics(
                     f"visual event {event_id} selected Page identity differs "
                     "from frozen occurrence"
                 )
+            # The compiler doesn't read a Page's saved zoom or cues. Prep Media turns
+            # them into explicit image motion or refuses; never drop them here.
+            if selected_page is not None and (
+                payload is None
+                or payload.get("pageCues")
+                or "imageMotion" not in payload
+            ):
+                raise _error(
+                    f"visual event {event_id} has Page framing or cues that Prep "
+                    "Media did not resolve"
+                )
             expected_bars_intent: JsonObject | None = None
             if hide_encoded_bars and payload is not None:
                 picture_kind = payload.get("pictureKind")

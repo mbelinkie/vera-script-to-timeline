@@ -3,7 +3,7 @@ import { pageSource, ResearchReadError, type createResearchClient } from "@vera/
 import { ProjectDocumentError, type PageAuthoringPort, type ProjectDocumentService } from "@vera/project-documents";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { readPinnedResearchPage, readPinnedLocalCapture, stageAuthoringCapture, CaptureServiceError,
-  acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture,
+  acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture, writePageCaptureHandoff,
   type AuthoringReferencePort, type CaptureService } from "@vera/public-page-capture";
 
 type ResearchClient = Pick<ReturnType<typeof createResearchClient>, "latestPage" | "exactPageRaster">;
@@ -106,4 +106,34 @@ export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): Pag
       return stageAuthoringCapture(infra.capture, principal, reference, { commandId: operation.clientMutationId, ...operation.command });
     }),
   };
+}
+
+const noCapture = (): Promise<never> => Promise.reject(
+  new CaptureServiceError("capture_worker_unavailable", "Page capture is not set up."));
+const NO_CAPTURE = { createCapture: noCapture, getCapture: noCapture, requestCaptureJob: noCapture,
+  getRevision: noCapture, selectRevision: noCapture, readRasterArtifact: noCapture };
+
+/** Verify the saved script's page captures for Prep Media (#319). The caller names
+ * the exact saved revision it is building; a newer save refuses. */
+export async function preparePageBuildInputs(
+  documents: Pick<ProjectDocumentService, "getDocument">, infra: PageAuthoringInfrastructure,
+  input: { projectId: string; principal: PrincipalRef; expectedRevision: number; expectedDigest: string;
+    /** Trusted host paths, never request fields. */ projectRoot: string; inputDirectory: string },
+) {
+  return await checked(async () => {
+    const { projectId, principal } = input;
+    const head = await documents.getDocument(projectId, principal);
+    if (head.revision !== input.expectedRevision || head.digest !== input.expectedDigest)
+      throw new ProjectDocumentError("version_conflict", 409);
+    const { document } = head;
+    return await writePageCaptureHandoff(document, {
+      projectId, principal, projectRoot: input.projectRoot,
+      // Each occurrence replaces occurrenceId with its own payload ID.
+      reference: { kind: "draft_occurrence", projectId, resourceId: document.id,
+        resourceVersionDigest: document.liveContentHash, occurrenceId: document.id },
+      service: infra.capture ?? NO_CAPTURE,
+      ...(infra.capture && { pinnedLocal: infra.capture }),
+      ...(infra.researchFor && { researchPages: await infra.researchFor(principal) }),
+    }, input.inputDirectory);
+  });
 }

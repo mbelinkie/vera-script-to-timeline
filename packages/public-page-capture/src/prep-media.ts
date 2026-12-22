@@ -48,6 +48,8 @@ export interface WebpageCaptureResult {
   readonly highlightRects?: readonly PictureRect[];
   readonly owner?: OccurrenceMediaResolutionV2["owner"];
   readonly selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  /** The saved source this capture was verified for, before any projection. */
+  readonly authoredSource?: VisualPayload["source"];
 }
 
 export interface WebpagePrepMediaOptions {
@@ -369,7 +371,7 @@ export async function preparePublicWebpageVisuals(
       captures.push({ payloadId: payload.payloadId, label: "Pinned Page", status: still.reused ? "reused" : "ready",
         reason: null, rasterPath: still.path, captureId: identity.captureId,
         revisionId: "revisionId" in identity ? identity.revisionId : null, artifactDigest: identity.rasterDigest,
-        selectedPage: identity, owner });
+        selectedPage: identity, owner, authoredSource: source });
       return;
     }
     if (source.kind === "capture_revision" && options.suppliedPictures?.captureIds.has(source.captureId)) {
@@ -390,7 +392,7 @@ export async function preparePublicWebpageVisuals(
     // occurrence already requested this URL. #39 deduplicates capture jobs;
     // the verified disk cache deduplicates bytes.
     const result = await prepareUrl(payload as VisualPayload & { source: CaptureUrl }, options, store);
-    captures.push(result);
+    captures.push({ ...result, owner, authoredSource: source });
     if ((result.status === "ready" || result.status === "reused") && result.captureId && result.revisionId) {
       payload.source = { kind: "capture_revision", captureId: result.captureId, revisionId: result.revisionId };
     } else {
@@ -407,7 +409,7 @@ export async function preparePublicWebpageVisuals(
       const owner = { kind: "visual_only_block", blockId: block.id } as const;
       await preparePayload(block.payload, owner);
       for (const visual of block.additionalVisuals ?? []) {
-        if (selectedPageIdentity(visual.payload)) await preparePayload(visual.payload, owner);
+        if (selectedPageIdentity(visual.payload) || visual.payload.source.kind === "url") await preparePayload(visual.payload, owner);
       }
     }
     if (block.type === "narration" && block.state === "active") {
