@@ -257,20 +257,12 @@ async function assertDeniedProject(page: Page, h: Fixture, id: string) {
 }
 
 it("#896 Chromium rebuilt account History: three roles, paginated read, reload/restart and denied access", async () => {
-  // Exercise the real host's optional verified-name port, not a mocked browser
-  // reply or seed mode. Names are synthetic; absent a provider the UI honestly
-  // shows Unknown author. Raw actor IDs remain pinned by the HTTP oracles.
-  const names = new Map<string, string>();
-  let namedProject: string | undefined;
+  // Use the shared fixture's synthetic display-name provider, matching main's
+  // account identity wiring rather than overriding document history names.
   const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined,
-    (projectId, ids) => new Map(projectId === namedProject ? ids.flatMap(id => {
-      const name = names.get(id);
-      return name ? [[id, name] as const] : [];
-    }) : []));
+    namedActors);
   let browser: Browser | undefined;
   try {
-    namedProject = h.projectId;
-    for (const role of roles) names.set(h.actors[role]!.principalId, namedActors[role]);
     const evidence = await seedHistory(h);
     // A genuinely separate project, with an authorized outsider and an
     // immutable checkpoint to use in a single negative response injection.

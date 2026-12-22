@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 import vera_timeline_agent.research_cut_binding as binder
 from vera_timeline_agent import research_authoring_media as worker
+from vera_timeline_agent.media_preparation import MediaPreparationError, MediaTools
 from vera_timeline_agent.research_cut_binding import Json, cut_identity
 
 CLIP_ID = "d3e55d4a-72a9-4900-92a0-033d184a7cc8"
@@ -578,3 +579,169 @@ def test_frame_refuses_unverified_export_without_fallback_or_writes(
         "",
     )
     assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "rate,sample_rate,first,last",
+    [
+        (Fraction(24000, 1001), 48000, 2002, 6006),
+        (Fraction(30000, 1001), 44100, 1472, 4415),
+        (Fraction(25), 48000, 1920, 5760),
+    ],
+)
+def test_preview_absolute_sample_bounds(
+    rate: Fraction, sample_rate: int, first: int, last: int
+) -> None:
+    assert worker.preview_audio_bounds(1, 3, rate, sample_rate) == (first, last)
+    left = worker.preview_audio_bounds(1, 2, rate, sample_rate)
+    right = worker.preview_audio_bounds(2, 3, rate, sample_rate)
+    assert left[1] == right[0]
+    assert left[0] == first and right[1] == last
+
+
+@pytest.mark.parametrize("offset", [Fraction(1, 10), Fraction(-1, 10)])
+def test_long_library_segment_is_exact_and_bounded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    offset: Fraction,
+) -> None:
+    root, exports = tmp_path / "media", tmp_path / "exports"
+    root.mkdir()
+    digest = _cut(exports / f"{CLIP_ID}-v3", clock=False)
+    media = _media(digest)
+    media.video_frames = [None] * 14400
+    media.audio_origin = offset
+    monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: media)
+    common = {"pin": SNAPSHOT, "rowId": CLIP_ID, "payloadId": CLIP_ID}
+    code, out = _run(
+        monkeypatch,
+        capsys,
+        root,
+        exports,
+        request={**common, "action": "resolve", "materialize": False},
+    )
+    assert code == 0
+    binding = json.loads(out)["binding"]
+    request = {
+        **common,
+        "action": "library_segment",
+        "binding": binding,
+        "startFrame": 7,
+        "endFrame": 79,
+    }
+    before = _tree(tmp_path)
+    commands: list[list[str]] = []
+    counted = b"72\n"
+
+    def encode(_tools: MediaTools, args: list[str], *, timeout: float) -> bytes:
+        if args[0] == "ffprobe":
+            return counted
+        assert timeout == 90
+        assert (
+            args[args.index("-vf") + 1]
+            == "trim=start_frame=7:end_frame=79,setpts=PTS-STARTPTS"
+        )
+        assert (
+            f"({offset.numerator}/{offset.denominator})/TB"
+            in args[args.index("-af") + 1]
+        )
+        assert (
+            "atrim=start_sample=14014:end_sample=158158" in args[args.index("-af") + 1]
+        )
+        staged = Path(args[args.index("-i") + 1])
+        assert (
+            staged.read_bytes()
+            == (exports / f"{CLIP_ID}-v3" / f"{CLIP_ID}.mp4").read_bytes()
+        )
+        commands.append(args)
+        Path(args[-1]).write_bytes(b"fake mp4")
+        return b""
+
+    monkeypatch.setattr(MediaTools, "run", encode)
+    for bad in (
+        {"endFrame": 14400},
+        {"endFrame": 80},
+        {"startFrame": 79},
+        {"startFrame": -1},
+        {"endFrame": 14401},
+        {"binding": {**binding, "mediaReferenceId": "wrong"}},
+    ):
+        assert _run(monkeypatch, capsys, root, exports, request={**request, **bad}) == (
+            4,
+            "",
+        )
+    assert not commands
+    assert _run(monkeypatch, capsys, root, exports, request=request) == (0, "fake mp4")
+    assert len(commands) == 1 and not Path(commands[0][-1]).exists()
+    assert _tree(tmp_path) == before
+
+    # An encoder that lost or repeated a frame would shift every later one.
+    counted = b"71\n"
+    assert _run(monkeypatch, capsys, root, exports, request=request) == (4, "")
+    counted = b"72\n"
+    commands.clear()
+
+    # Oversized worker output must not escape as a truncated successful MP4.
+    monkeypatch.setattr(worker, "LIBRARY_SEGMENT_MAX_BYTES", 7)
+    assert _run(monkeypatch, capsys, root, exports, request=request) == (4, "")
+    assert len(commands) == 1 and not Path(commands[0][-1]).exists()
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_library_segment_refuses_changed_or_cancelled_private_copy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    cancelled: bool,
+) -> None:
+    import threading
+
+    root, exports = tmp_path / "media", tmp_path / "exports"
+    root.mkdir()
+    digest = _cut(exports / f"{CLIP_ID}-v3", clock=False)
+    monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
+    common = {"pin": SNAPSHOT, "rowId": CLIP_ID, "payloadId": CLIP_ID}
+    code, out = _run(
+        monkeypatch,
+        capsys,
+        root,
+        exports,
+        request={**common, "action": "resolve", "materialize": False},
+    )
+    assert code == 0
+    cancel = threading.Event()
+    original = shutil.copyfile
+    staged: list[Path] = []
+
+    def copy(source: Path, destination: Path) -> Path:
+        staged.append(destination)
+        if cancelled:
+            original(source, destination)
+            cancel.set()
+        else:
+            destination.write_bytes(b"wrong")
+        return destination
+
+    def unexpected(*_args: object, **_kwargs: object) -> bytes:
+        pytest.fail("Cancelled or unverified private copy reached FFmpeg")
+
+    monkeypatch.setattr(shutil, "copyfile", copy)
+    monkeypatch.setattr(MediaTools, "run", unexpected)
+    error = MediaPreparationError if cancelled else ValueError
+    with pytest.raises(error):
+        worker.resolve(
+            root,
+            exports,
+            {
+                **common,
+                "action": "library_segment",
+                "binding": json.loads(out)["binding"],
+                "startFrame": 1,
+                "endFrame": 3,
+            },
+            cancel,
+        )
+    assert len(staged) == 1 and not staged[0].exists()
+    assert capsys.readouterr().out == ""

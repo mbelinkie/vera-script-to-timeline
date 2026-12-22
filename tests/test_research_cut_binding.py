@@ -418,10 +418,10 @@ def test_visual_resolve_prefers_revisioned_export_but_retains_legacy_cache(
     seen: list[Path] = []
 
     def binding(
-        row: Json, folder: Path, _tools: MediaTools
+        row: Json, folder: Path, _tools: MediaTools, *, require_revision: bool = False
     ) -> tuple[Path, object, Json]:
         seen.append(folder)
-        video, _digest = verify_cut(folder, pin)
+        video, _digest = verify_cut(folder, pin, require_revision=require_revision)
         row["frameBinding"] = {}
         return video, object(), {"sourceFrameMap": {}}
 
@@ -637,7 +637,9 @@ def test_bound_research_use_range_survives_rebinding_without_changing_source(
     probe = "sha256:" + "b" * 64
     video = tmp_path / f"{CLIP_ID}.mp4"
     video.write_bytes(b"synthetic inspected fixture")
-    monkeypatch.setattr(binder, "verify_cut", lambda _folder, _snap: (video, digest))
+    monkeypatch.setattr(
+        binder, "verify_cut", lambda _folder, _snap, **_kwargs: (video, digest)
+    )
     media = SimpleNamespace(
         content_hash=digest,
         probe_hash=probe,
@@ -724,7 +726,7 @@ def test_narrated_occurrence_uses_actual_slot_and_independent_ranges(
     digest = "sha256:" + "a" * 64
     probe = "sha256:" + "b" * 64
     video = tmp_path / "fixture.mp4"
-    monkeypatch.setattr(binder, "verify_cut", lambda *_: (video, digest))
+    monkeypatch.setattr(binder, "verify_cut", lambda *_, **_kwargs: (video, digest))
     monkeypatch.setattr(
         binder,
         "inspect_media",

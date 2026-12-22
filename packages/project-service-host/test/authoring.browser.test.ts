@@ -1,3 +1,5 @@
+import { captureFixture } from "./youtube-presentation-capture-fixture.js";
+import { pins as presentationPins } from "./youtube-presentation-fixture.js";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -2872,8 +2874,15 @@ describe("browser authoring over the local project service", () => {
       }
       // Off/on keeps authored IDs; disabled trims carry no consequences.
       await expect.poll(() => toggle.isEnabled()).toBe(true);
+      const enabledPanel = await panel.elementHandle();
       await toggle.uncheck();
       await assertSaved(0, 8, false);
+      // Persistence precedes the toggle's region redraw. Start the synthetic
+      // drag on the replacement panel, not a rail that is about to detach.
+      await expect.poll(() => enabledPanel.evaluate(node => node.isConnected)).toBe(false);
+      await enabledPanel.dispose();
+      await expect.poll(() => toggle.isEnabled()).toBe(true);
+      expect(await toggle.isChecked()).toBe(false);
       const quiet = await propose("out", 1);
       expect(await preview.isHidden()).toBe(true);
       await commit(quiet);
@@ -2883,6 +2892,7 @@ describe("browser authoring over the local project service", () => {
       let releaseEnable: () => void = () => undefined;
       const heldEnable = new Promise<void>(resolve => { releaseEnable = resolve; });
       let enableRequested = false;
+      const disabledPanel = await panel.elementHandle();
       await page.route("**/authoring/youtube-presentation", async route => {
         enableRequested = true;
         await heldEnable;
@@ -2900,6 +2910,10 @@ describe("browser authoring over the local project service", () => {
         await page.unrouteAll({ behavior: "wait" });
       }
       await assertSaved(0, 1);
+      await expect.poll(() => disabledPanel.evaluate(node => node.isConnected)).toBe(false);
+      await disabledPanel.dispose();
+      await expect.poll(() => toggle.isEnabled()).toBe(true);
+      expect(await toggle.isChecked()).toBe(true);
       expect(await notice.isHidden()).toBe(true);
       await panel.getByRole("button", { name: "Reset to logged range" }).click();
       const head = await assertSaved(0, 8);
@@ -3182,6 +3196,177 @@ describe("browser authoring over the local project service", () => {
       }
     }, 240_000,
   );
+
+  it("#1516 real seeded Footage camera persists authored edits at both sizes", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const originalCatalog = researchClips;
+    const candidate = { ...loggedClip, selection: { ...loggedClip.selection,
+      exportStartMs: 500, exportEndMs: 834, transcriptStartMs: 542, transcriptEndMs: 792 } };
+    researchClips = [candidate];
+    try {
+      const projectId = await createProject(page, origin, "Camera authored gesture proof");
+      const rowId = randomUUID(), payloadId = randomUUID();
+      const row = createResearchClipOccurrenceV2({ rowId, payloadId, orderKey: "camera-seed", candidate });
+      const selection = row.researchClip!.loggedSelection;
+      const transcriptVersionId = randomUUID();
+      const clock = { schemaVersion: 1 as const, transcriptVersionId,
+        trackId: selection.trackId, trackVersion: selection.transcriptVersion,
+        trackContentSha256: "a".repeat(64), alignmentFingerprint: "b".repeat(64),
+        alignmentAudioSha256: `sha256:${"c".repeat(64)}`,
+        firstFrame: { numerator: 12004, denominator: 24000 },
+        frameDuration: { numerator: 1001, denominator: 24000 }, frameCount: 8 };
+      const mediaRoot = await realpath(await mkdtemp(join(directory, "camera-seed-")));
+      const media = await makeResearchBindingProofMedia(mediaRoot, row.researchClip!, rowId, payloadId,
+        clock, { numerator: 0, denominator: 1 });
+      const exportRoot = join(mediaRoot, "exports");
+      await mkdir(exportRoot, { recursive: true });
+      await cp(dirname(media.path), join(exportRoot, candidate.id), { recursive: true });
+      // Seed the verified, content-addressed project cut. Presentation reads
+      // are deliberately non-materializing and cannot acquire an export.
+      const cutParent = join(mediaRoot, "Research Clips", candidate.id, String(candidate.version));
+      await mkdir(cutParent, { recursive: true });
+      await cp(media.folder, join(cutParent, media.digest.slice("sha256:".length)), { recursive: true });
+      researchMedia = { projectId, mediaRoot, exportRoot, python: media.python, cwd: REPOSITORY_ROOT };
+      const tokens = [["Alpha", 550, 566], ["brief", 566, 581], ["beta", 587, 619],
+        ["gamma", 630, 661], ["delta", 667, 698], ["final", 714, 740]].map(([text, startMs, endMs], index) => ({
+        id: randomUUID(), segmentId: index < 3 ? selection.firstSegmentId : selection.lastSegmentId,
+        text, startMs, endMs, alignmentStatus: "acoustic",
+      }));
+      transcriptWorkspace = { schemaVersion: 1, catalogState: "active_verified", transcriptVersionId,
+        projectId: candidate.projectId, catalogVideoId: candidate.catalogVideoId, youtubeVideoId: candidate.video.youtubeVideoId,
+        english: { track: { id: selection.trackId, version: selection.transcriptVersion,
+          videoId: candidate.video.youtubeVideoId, contentSha256: clock.trackContentSha256,
+          alignment: { fingerprint: clock.alignmentFingerprint, audio: {
+            hash: clock.alignmentAudioSha256, sampleRate: 16000, durationSamples: 16000 } } },
+        segments: [
+          { id: selection.firstSegmentId, trackId: selection.trackId, startMs: 542, endMs: 650, text: "Alpha beta" },
+          { id: selection.lastSegmentId, trackId: selection.trackId, startMs: 650, endMs: 792, text: "Gamma delta final" },
+        ], tokens } };
+      const raster = captureFixture(presentationPins().capture);
+      presentationFixture = { projectId, rowId, payloadId, pins: { ...presentationPins(), capture: raster.pin }, raster };
+      await restartHostAndDatabase();
+      const seeded = editableDocumentFixture(projectId, "Camera fixture");
+      const bound = createResearchClipOccurrenceV2({ rowId, payloadId, orderKey: row.orderKey, candidate,
+        frameBinding: media.binding });
+      bound.payload.audioPolicy = "full";
+      seeded.document.activeDraft = { blocks: [bound], supportingItems: [] };
+      await saveDocumentFixture(page, projectId, seeded.document);
+      const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+      const projection = async () => {
+        const head = await read();
+        const result = await appRequest(page, "/authoring/research-media", "POST", { timelineProjectId: projectId,
+          expectedRevision: head.revision, expectedDigest: head.digest, expectedRowEditRevision: head.document.rowEditRevision ?? 0,
+          rowId, payloadId, action: "presentation" });
+        expect(result.status, JSON.stringify(result.body)).toBe(200);
+        return result.body as YouTubePresentationProjection;
+      };
+      for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+        await page.setViewportSize(viewport);
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await page.locator(`[data-z31-row="${rowId}"]`).click();
+        const toggle = page.getByLabel("Present on YouTube page");
+        await toggle.waitFor({ state: "visible" });
+        if (!(await projection()).saved?.enabled) {
+          const revision = (await read()).revision;
+          // The trusted write resets the control to the acknowledged state
+          // while pending, then remounts it on the saved projection.
+          await toggle.click();
+          await expect.poll(async () => (await read()).revision).toBe(revision + 1);
+          expect((await projection()).saved?.enabled).toBe(true);
+        }
+        await expect.poll(() => toggle.isChecked()).toBe(true);
+        await page.getByRole("button", { name: "Edit presentation" }).click();
+        const editor = page.getByRole("dialog", { name: "YouTube presentation editor" });
+        const lane = editor.getByLabel("Camera lane", { exact: true });
+        const details = editor.getByLabel("Presentation inspector");
+        const saved = async () => (await projection()).saved!;
+        const change = async (action: () => Promise<void>) => {
+          const revision = (await read()).revision;
+          await action();
+          await expect.poll(async () => (await read()).revision).toBe(revision + 1);
+          await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+        };
+        const add = async (index: number) => {
+          const wordId = tokens[index]!.id;
+          const basis = await projection();
+          expect(basis.cameraSamples[wordId]).toBeDefined();
+          await change(async () => {
+            await editor.getByRole("button", { name: "Add camera frame", exact: true }).click();
+            await editor.locator(`[data-word-id="${wordId}"]`).click();
+          });
+          const added = (await saved()).frames.find(frame => frame.first.ref.tokenId === wordId)!;
+          expect(added.crop).toEqual(basis.cameraSamples[wordId]);
+          return added;
+        };
+        const a = await add(0);
+        await editor.getByRole("button", { name: "Fit all frames" }).click();
+        const corner = editor.locator(`[data-overlay-id="${a.id}"][data-hit-role="se"]`);
+        const outline = editor.locator(`[data-overlay-id="${a.id}"][data-hit-role="body"]`);
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        const box = await corner.boundingBox(), frameBox = await outline.boundingBox();
+        if (!box || !frameBox) throw new Error("Missing selected camera corner");
+        const x = box.x + box.width / 2, y = box.y + box.height / 2;
+        const hit = await corner.evaluate((el, pt) => {
+          const describe = (node: Element | null) => node && ({ tag: node.tagName, className: node.getAttribute("class"),
+            rect: node.getBoundingClientRect().toJSON() as unknown, scrollTop: node.scrollTop });
+          const actual = document.elementFromPoint(pt.x, pt.y);
+          return { matches: actual === el, actual: describe(actual), handle: describe(el),
+            canvas: describe(el.closest(".yt-viewport__canvas")), upper: describe(el.closest(".yt-editor__upper")),
+            shell: describe(el.closest(".yt-editor")) };
+        }, { x, y });
+        expect(hit.matches, JSON.stringify(hit)).toBe(true);
+        await change(async () => {
+          await page.mouse.move(x, y);
+          await page.mouse.down();
+          await page.mouse.move(x - frameBox.width / 3, y - frameBox.height / 3, { steps: 4 });
+          await expect.poll(async () => (await outline.boundingBox())?.width ?? Infinity).toBeLessThan(frameBox.width);
+          expect((await saved()).frames[0]!.crop).toEqual(a.crop);
+          await page.mouse.up();
+        });
+        const cropped = (await saved()).frames[0]!;
+        expect(cropped.crop.width).toBeLessThan(a.crop.width);
+        await change(() => page.keyboard.press("Control+z"));
+        expect((await saved()).frames[0]!.crop).toEqual(a.crop);
+        await change(() => page.keyboard.press("Control+Shift+z"));
+        expect((await saved()).frames[0]!.crop).toEqual(cropped.crop);
+        const b = await add(2);
+        const pair = lane.locator(`[data-from="${a.id}"][data-to="${b.id}"]`);
+        await pair.click();
+        await change(() => details.getByRole("button", { name: "Linear", exact: true }).click());
+        expect(await pair.getAttribute("data-type")).toBe("linear");
+        await change(() => details.getByRole("button", { name: "Frame A end later" }).click());
+        expect(await pair.getAttribute("data-type")).toBe("touching");
+        expect(await details.getByRole("button", { name: "Linear", exact: true }).isDisabled()).toBe(true);
+        await change(() => details.getByRole("button", { name: "Frame A end earlier" }).click());
+        expect(await pair.getAttribute("data-type")).toBe("linear");
+        const linear = await saved();
+        await change(() => details.getByRole("button", { name: "Cut", exact: true }).click());
+        expect(await pair.getAttribute("data-type")).toBe("cut");
+        expect(await saved()).toEqual({ ...linear, frames: linear.frames.map(frame =>
+          frame.id === a.id ? { ...frame, outgoing: "cut" } : frame) });
+        await change(() => editor.getByRole("button", { name: "Undo", exact: true }).click());
+        expect(await saved()).toEqual(linear);
+        expect(await pair.getAttribute("data-type")).toBe("linear");
+        expect(await pair.getAttribute("aria-pressed")).toBe("true");
+        for (const id of [a.id, b.id]) {
+          await lane.locator(`[data-item-id="${id}"]`).click();
+          await change(() => details.getByRole("button", { name: "Delete camera frame" }).click());
+        }
+        expect((await saved()).frames).toEqual([]);
+        await editor.getByRole("button", { name: "Done", exact: true }).click();
+        expect(await editor.count()).toBe(0);
+        expect((await projection()).saved?.capture).toEqual(raster.pin);
+      }
+    } finally {
+      presentationFixture = undefined;
+      researchMedia = undefined;
+      transcriptWorkspace = undefined;
+      researchClips = originalCatalog;
+      await page.close();
+      await restartHostAndDatabase();
+    }
+  }, 180_000);
 
   it("#83 binds a Research clip after a wordless visual append preserves its default hold", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
@@ -3536,6 +3721,72 @@ describe("browser authoring over the local project service", () => {
       .toBe("Research · Playback unavailable");
     await page.close();
   }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "finds and inserts older Research footage after 500 clips at $width x $height",
+    async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      const previousClips = researchClips;
+      const oldest = { ...loggedClip, id: researchId(990001), version: 9,
+        createdAt: "2025-01-01T00:00:00Z", englishText: "Unique oldest testimony",
+        video: { ...loggedClip.video, title: "Oldest archive footage" } };
+      researchClips = [...Array.from({ length: 501 }, (_, i) => ({ ...loggedClip,
+        id: researchId(991000 + i), createdAt: "2026-01-01T00:00:00Z" })), oldest];
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Older footage catalog");
+        const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+        await saveDocumentFixture(page, projectId, seeded.document);
+        const count = await appRequest(page, `/authoring/research/${projectId}/library-counts`);
+        expect(count.body).toEqual({ quotes: loggedQuotes.length, clips: 502 });
+        // The lifted Library keeps hidden card nodes; check its exact visible
+        // badge, identity and search independently of the classic placement UI.
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await expect.poll(() => page.locator("#next-frame").getAttribute("data-state"), { timeout: 15_000 }).toBe("ready");
+        await expect.poll(() => page.locator("[data-foot-btn]").getAttribute("aria-label")).toBe(
+          `Library, ${loggedQuotes.length} quotes and 502 clips. Closes the library panel.`);
+        const nextClips = page.locator("[data-z41-card]:not([data-z40-hidden])");
+        await expect.poll(() => nextClips.count(), { timeout: 15_000 }).toBe(502);
+        await page.locator("[data-fp-q]").fill("unique oldest testimony");
+        await expect.poll(() => nextClips.count()).toBe(1);
+        expect(await nextClips.first().getAttribute("data-z41-card")).toBe(oldest.id);
+        expect(await nextClips.first().getAttribute("data-z41-version")).toBe(String(oldest.version));
+        await page.locator("[data-fp-q]").fill("");
+        await expect.poll(() => nextClips.count(), { timeout: 15_000 }).toBe(502);
+
+        await page.goto(`${origin}/?project=${projectId}`);
+        await page.getByRole("button", { name: "Library", exact: true }).click();
+        const search = page.getByRole("searchbox", { name: "Search Library" });
+        const visibleClips = page.locator(".footage-item--clip:visible");
+        await expect.poll(() => visibleClips.count(), { timeout: 15_000 }).toBe(502);
+        await search.fill("unique oldest testimony");
+        const card = page.getByRole("button", { name: "Choose footage: Oldest archive footage" });
+        await card.waitFor();
+        await expect.poll(() => visibleClips.count()).toBe(1);
+        await search.fill("");
+        await expect.poll(() => visibleClips.count(), { timeout: 15_000 }).toBe(502);
+        await search.fill("Oldest archive footage");
+        await expect.poll(() => visibleClips.count()).toBe(1);
+        await card.click();
+        await page.getByRole("combobox", { name: "Destination gap" }).selectOption({ index: 1 });
+        await page.getByRole("button", { name: "Place in script", exact: true }).click();
+        const savedPin = async () => {
+          const saved = await appRequest(page, `/authoring/projects/${projectId}/document`);
+          return (saved.body as SavedDocument).document.activeDraft.blocks.find(row =>
+            row.type === "visual_only" && row.researchClip?.clipId === oldest.id);
+        };
+        await expect.poll(savedPin).toMatchObject({ researchClip: { clipId: oldest.id, clipVersion: oldest.version } });
+        const placed = await savedPin();
+        expect(placed?.id).toBeTruthy();
+        await page.reload();
+        await expect.poll(savedPin).toMatchObject({ id: placed!.id, researchClip: { clipId: oldest.id, clipVersion: oldest.version } });
+        await expect.poll(() => page.locator(`[data-row-id="${placed!.id}"][data-row-kind="visual_only"] .visual-card`).count()).toBe(1);
+      } finally {
+        researchClips = previousClips;
+        await page.close();
+      }
+    }, 90_000);
 
   it("loads a sandboxed public YouTube preview only on Play, honors saved bounds, replays and tears down on switch/close", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
@@ -9794,6 +10045,162 @@ describe("browser authoring over the local project service", () => {
     await restartHostAndDatabase();
     return refresh;
   }
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#1853 rebuilt divider restores row and transition actions at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      const projectId = await createProject(page, origin, "Rebuilt divider fixture");
+      const seeded = multiNarrationDocumentFixture(projectId,
+        ["First clip", "Second clip", "Third clip", "Fourth clip", "Fifth clip"]);
+      prepareTransitionFixture(seeded.document);
+      await saveDocumentFixture(page, projectId, seeded.document);
+      const path = `/authoring/projects/${projectId}/document`;
+      const read = async () => {
+        const response = await appRequest(page, path);
+        expect(response.status).toBe(200);
+        return response.body as SavedDocument;
+      };
+      const before = await read();
+      try {
+        const refresh = await installTransitionEvidence(before);
+        let puts = 0;
+        page.on("request", request => {
+          if (request.method() === "PUT" && new URL(request.url()).pathname === path) puts++;
+        });
+        const frame = page.locator("#next-frame");
+        const ready = async () => {
+          await expect.poll(() => frame.getAttribute("data-state")).toBe("ready");
+        };
+        const waitRevision = async (revision: number) => {
+          await expect.poll(async () => (await read()).revision).toBe(revision);
+          await expect.poll(() => frame.getAttribute("data-revision")).toBe(String(revision));
+          await expect.poll(() => frame.getAttribute("data-save")).toBe("saved");
+          return read();
+        };
+        const divider = (index: number) => page.locator(
+          `[data-z20-gap-from="${seeded.rowIds[index]}"][data-z20-gap-to="${seeded.rowIds[index + 1]}"]`);
+        const chosen = divider(0);
+        const addRow = chosen.getByRole("button", { name: "Add row", exact: true });
+        const addTransition = chosen.getByRole("button", { name: /^Add transition between /u });
+        const remove = chosen.getByRole("button", { name: /^Remove transition /u });
+        const other = divider(2).getByRole("button", { name: /^Add transition between /u });
+        const geometry = () => page.locator("#z20-script > [data-rowband]").evaluateAll(rows =>
+          rows.map(row => ({ id: row.getAttribute("data-rowband"), top: (row as HTMLElement).offsetTop,
+            height: row.getBoundingClientRect().height })));
+        const opacity = (button: Locator) => button.evaluate(node => getComputedStyle(node).opacity);
+        const focused = (button: Locator) => expect.poll(() =>
+          button.evaluate(node => node === document.activeElement)).toBe(true);
+        const undo = () => page.keyboard.press("Control+z");
+        const redo = () => page.keyboard.press("Control+Shift+z");
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await ready();
+        await addRow.waitFor({ state: "attached" });
+        expect(await chosen.count()).toBe(1);
+        expect(await other.count()).toBe(1);
+        const resting = await geometry();
+        await page.mouse.move(0, 0);
+        expect(await opacity(addRow)).toBe("0");
+        await addRow.hover();
+        await expect.poll(() => opacity(addRow)).toBe("1");
+        await expect.poll(() => opacity(addTransition)).toBe("1");
+        expect(await geometry()).toEqual(resting);
+        await addRow.click();
+        const inserted = await waitRevision(before.revision + 1);
+        const oldIds = before.document.activeDraft.blocks.map(block => block.id);
+        const newBlocks = inserted.document.activeDraft.blocks;
+        const index = oldIds.indexOf(seeded.rowIds[1]!);
+        const blank = newBlocks[index]!;
+        expect(blank).toMatchObject({ type: "narration", text: "", tokens: [] });
+        expect(oldIds).not.toContain(blank.id);
+        expect(newBlocks.map(block => block.id)).toEqual([...oldIds.slice(0, index), blank.id, ...oldIds.slice(index)]);
+        const newProse = page.locator(`[data-prose="${blank.id}"]`);
+        await newProse.waitFor();
+        await focused(newProse);
+        expect(await newProse.evaluate(node => (node as HTMLElement).isContentEditable)).toBe(true);
+        expect(puts).toBe(1);
+        expect(await page.locator(`[data-z20-gap-from="${seeded.rowIds[0]}"][data-z20-gap-to="${blank.id}"] [data-z20-gap-action="add-transition"]`).count()).toBe(0);
+        await undo();
+        const restored = await waitRevision(before.revision + 2);
+        expect(restored.document.activeDraft).toEqual(before.document.activeDraft);
+        await focused(addRow);
+        expect(puts).toBe(2);
+        await redo();
+        expect((await waitRevision(before.revision + 3)).document.activeDraft).toEqual(inserted.document.activeDraft);
+        await focused(newProse);
+        await undo();
+        const transitionBasis = await waitRevision(before.revision + 4);
+        expect(transitionBasis.document.activeDraft).toEqual(before.document.activeDraft);
+        await refresh(transitionBasis);
+        await focused(addRow);
+        // Actual keyboard traversal within the same shared hover surface.
+        await page.keyboard.press("Tab");
+        await focused(addTransition);
+        expect(await opacity(addTransition)).toBe("1");
+        expect(await addTransition.evaluate(node => getComputedStyle(node).outlineStyle)).not.toBe("none");
+        await page.keyboard.press("Enter");
+        const applied = await waitRevision(before.revision + 5);
+        const intent = applied.document.rowTransitions?.[0];
+        expect(intent?.id).toEqual(expect.any(String));
+        expect(applied.document.rowTransitions).toEqual([{ id: intent?.id,
+          fromRowId: seeded.rowIds[0], toRowId: seeded.rowIds[1], effect: "Cross Dissolve",
+          settings: { durationFrames: 12, alignment: "center" }, state: "active" }]);
+        expect(applied.document.activeDraft).toEqual(transitionBasis.document.activeDraft);
+        expect(applied.document.rowEditRevision).toBe((transitionBasis.document.rowEditRevision ?? 0) + 1);
+        await focused(remove);
+        expect(await other.count()).toBe(1);
+        expect(await divider(1).locator('[data-z20-gap-action="add-transition"]').count()).toBe(0);
+        expect(puts).toBe(5);
+        await undo();
+        expect((await waitRevision(before.revision + 6)).document.rowTransitions ?? []).toEqual([]);
+        await focused(addTransition);
+        await redo();
+        expect((await waitRevision(before.revision + 7)).document.rowTransitions).toEqual([intent]);
+        await focused(remove);
+        await page.reload();
+        await ready();
+        await remove.waitFor();
+        expect(await chosen.locator("[data-z20-transition-id]").textContent()).toContain("Cross Dissolve");
+        expect(await chosen.locator("[data-z20-transition-id]").getAttribute("data-z20-transition-id")).toBe(intent?.id);
+        await remove.click();
+        expect((await waitRevision(before.revision + 8)).document.rowTransitions ?? []).toEqual([]);
+        await focused(addTransition);
+        await undo();
+        expect((await waitRevision(before.revision + 9)).document.rowTransitions).toEqual([intent]);
+        await focused(remove);
+        // A genuine unrelated structural edit makes the earlier trusted
+        // evidence stale. The other exact clip pair must not acquire an intent.
+        await divider(3).getByRole("button", { name: "Add row", exact: true }).click();
+        const staleBasis = await waitRevision(before.revision + 10);
+        const secondBlank = staleBasis.document.activeDraft.blocks.find(block => !oldIds.includes(block.id));
+        expect(secondBlank).toMatchObject({ type: "narration", text: "" });
+        await focused(page.locator(`[data-prose="${secondBlank?.id}"]`));
+        await other.waitFor();
+        await other.click();
+        await expect.poll(() => page.locator("#next-status").textContent()).toContain("Prepare current project timing and source evidence");
+        expect(await read()).toEqual(staleBasis);
+        expect(puts).toBe(10);
+        // The refused action did not create an Undo entry: the last real
+        // insertion, not a transition, is the next thing Undo removes.
+        await undo();
+        const afterRefusal = await waitRevision(before.revision + 11);
+        expect(afterRefusal.document.activeDraft).toEqual(applied.document.activeDraft);
+        expect(afterRefusal.document.rowTransitions).toEqual([intent]);
+        const accessPattern = `**/authoring/projects/${projectId}/access`;
+        await page.route(accessPattern, route => route.fulfill({ status: 200, contentType: "application/json",
+          body: JSON.stringify({ actorId: randomUUID(), role: "viewer", membershipVersion: 1 }) }));
+        await page.reload();
+        await ready();
+        expect(await page.locator("[data-z20-gap-action]").count()).toBe(0);
+        expect(puts).toBe(11);
+        expect(await read()).toEqual(afterRefusal);
+      } finally {
+        researchMedia = undefined;
+        await page.close();
+        await restartHostAndDatabase();
+      }
+    }, 120_000);
 
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;

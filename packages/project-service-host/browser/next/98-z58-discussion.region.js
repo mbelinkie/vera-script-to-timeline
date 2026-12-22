@@ -3,13 +3,25 @@ import { matchingCommentView } from "./z22-data.js";
 import { commentTargets } from "./z45-comments-model.js";
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
-import { discussionView, discussionPictureRequest, newDiscussionView } from "./z58-discussion-model.js";
+import { discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus } from "./z58-discussion-model.js";
 import { postReply, postStatus, postCreate, readDiscussions } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
 // r36's discussion view, with a real reply. It shares Z45's side panel.
 const showing = ctx => row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "comments";
 const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve"];
+
+export function canFocusReopen(status) {
+  return !!status && !status.disabled && status.getAttribute("aria-disabled") !== "true" &&
+    !status.hasAttribute("data-z58-unwired");
+}
+
+// Earlier regions can remove the focused discussion during a resize; an
+// unrelated, still-connected active element must never lose focus to Z58.
+export function restoredDiscussionFocus(active, body, node, place) {
+  const lost = !active || active === body || !active.isConnected || node?.contains(active);
+  return lost && place ? place : null;
+}
 
 export default {
   id: "z58-discussion",
@@ -54,7 +66,7 @@ function mountDiscussion(ctx) {
   const render = () => {
     clear();
     const view = openId === newId && createCapture ? newDiscussionView(createCapture, saved.head) : openId && discussionView(saved.commentDiscussions.view, saved.head, openId);
-    if (!view) { openId = null; return; }
+    if (!view) { openId = null; place = null; return; }
     const confirmed = saved.commentDiscussions.confirmed?.filter(reply => reply.threadId === openId) ?? [];
     for (const reply of confirmed) view.entries.push({ system: false, body: reply.body });
     const draft = drafts.get(openId);
@@ -89,19 +101,30 @@ function mountDiscussion(ctx) {
     if (body) void saved.pictures.load("/authoring/research-media", body).then(url => {
       if (node === drawn && drawn.isConnected) paintDiscussionPicture(document, drawn, url);
     });
+    return view;
   };
-  // r36 cmOpenD: the composer takes focus. cmClose: back on the thread's row in the list.
-  const open = id => { openId = id; render(); focus("data-cmt-composer"); place = "data-cmt-composer"; };
+  // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
+  // Ordinary redraws instead retain the active control and caret.
+  const open = id => {
+    openId = id;
+    place = null;
+    const view = render();
+    const status = node?.querySelector("[data-cmt-resolve]");
+    const name = initialDiscussionFocus(view, drafts.get(id)?.text ?? "", canFocusReopen(status));
+    if (name) focus(name);
+    place = control(document.activeElement) || null;
+  };
   const back = () => {
     const id = openId;
     if (id === newId && (sending || createRetry || refreshRequired)) return;
     openId = null;
+    place = null;
     clear();
     panel().querySelector(`[data-cmt-item="${CSS.escape(id)}"]`)?.focus();
   };
   const redraw = name => {
     const composer = node?.querySelector("[data-cmt-composer]");
-    const caret = composer ? [composer.selectionStart, composer.selectionEnd] : null;
+    const caret = composer ? [composer.selectionStart, composer.selectionEnd, composer.selectionDirection] : null;
     render();
     focus(name);
     if (name === "data-cmt-composer" && caret) node?.querySelector("[data-cmt-composer]")?.setSelectionRange(...caret);
@@ -274,9 +297,19 @@ function mountDiscussion(ctx) {
     const action = event.target.closest?.("[data-cmt-act]");
     place = action && action.closest("[data-z58-discussion]") === node
       ? 'data-cmt-act="' + CSS.escape(action.getAttribute("data-cmt-act")) + '"'
-      : control(event.target) ?? place;
+      : control(event.target) ?? null;
   };
-  const focusout = event => { if (event.relatedTarget && !node?.contains(event.relatedTarget)) place = null; };
+  const focusout = event => {
+    if (event.relatedTarget) {
+      if (!node?.contains(event.relatedTarget)) place = null;
+    } else {
+      const left = event.target;
+      // A blank click/blur is different from an old node being removed during a redraw.
+      queueMicrotask(() => {
+        if (left.isConnected && !node?.contains(document.activeElement)) place = null;
+      });
+    }
+  };
   for (const [type, handler] of [["click", click], ["input", input], ["keydown", keydown], ["focusin", focusin], ["focusout", focusout]]) {
     ctx.frame.addEventListener(type, handler);
     ctx.defer(() => ctx.frame.removeEventListener(type, handler));
@@ -284,9 +317,8 @@ function mountDiscussion(ctx) {
   // Z45 and Z12 rebuild the side panel first; the open discussion keeps its place and focus.
   const again = () => {
     if (!openId) return;
-    const active = document.activeElement;
-    const lost = !active || active === document.body || !active.isConnected || node?.contains(active);
-    if (lost && place) redraw(place);
+    const name = restoredDiscussionFocus(document.activeElement, document.body, node, place);
+    if (name) redraw(name);
     else render();
   };
   ctx.onResize(again);

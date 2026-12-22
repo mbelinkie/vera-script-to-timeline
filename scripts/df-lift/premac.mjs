@@ -44,7 +44,12 @@ export function mapChangedFiles(files, ids) {
       const recipe = /^regions\/([a-z0-9-]+)\.lift\.json$/u.exec(name);
       const focused = /^([a-z0-9-]+)\.test\.mjs$/u.exec(name);
       if (seed) matches = ids.filter(id => id === seed[1]);
-      else if (recipe) matches = familyMatches(ids, recipe[1]);
+      else if (recipe) {
+        matches = familyMatches(ids, recipe[1]);
+        // Named recipes can describe a subregion rather than the seed owner.
+        const family = /^(z\d+)-/u.exec(recipe[1]);
+        if (!matches.length && family) matches = familyMatches(ids, family[1]);
+      }
       else if (focused) {
         // Prefer an entire owner prefix when it identifies a specific seed.
         matches = ids.filter(id => focused[1] === id || focused[1].startsWith(id + "-"));

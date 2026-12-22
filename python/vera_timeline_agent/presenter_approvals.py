@@ -1407,14 +1407,18 @@ def _project_context(
                 remaining_new = [
                     ident for ident in current_scripts if ident not in mapping.values()
                 ]
-                old_signatures = {passage_signature(script) for _, script in old}
+                old_counts = Counter(passage_signature(script) for _, script in old)
+                # A newly inserted copy of a repeated passage is still
+                # unresolved until chosen, even when its text existed before.
                 if (
                     mapping
                     and remaining_new
                     and all(
-                        passage_signature(current_scripts[ident])
-                        and passage_signature(current_scripts[ident])
-                        not in old_signatures
+                        (signature := passage_signature(current_scripts[ident]))
+                        and (
+                            signature not in old_counts
+                            or current_counts[signature] > old_counts[signature]
+                        )
                         for ident in remaining_new
                     )
                 ):

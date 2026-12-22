@@ -1,5 +1,7 @@
 import type { TimelineKind, TimelineSelection, TimelineState } from "./youtube-timeline-model.js";
 
+export type HoldEdgeIntent = { id: string; edge: "start" | "end"; position: number;
+  pointerId: number; phase: "start" | "move" | "end" | "cancel" };
 export interface YoutubeTimelineCallbacks {
   onSeek(sourceSeconds: number): void;
   /** Parent owns the real clock and MUST enforce endSourceSeconds even without UI updates. */
@@ -8,6 +10,7 @@ export interface YoutubeTimelineCallbacks {
   /** Intent only; parent validates authorization and anchor against current saved data. */
   onAdd(intent: { kind: TimelineKind; wordId: string }): void;
   onSelect(selection: TimelineSelection): void;
+  onHoldEdge?(sample: HoldEdgeIntent): void;
   /** Null wordId on the end edge explicitly requests through-end. */
   onHighlightEdge?(intent: { id: string; edge: "start" | "end"; wordId: string | null }): void;
 }

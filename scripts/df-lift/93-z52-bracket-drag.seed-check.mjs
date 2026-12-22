@@ -266,6 +266,15 @@ export default {
       const style = getComputedStyle(node);
       return [style.outlineStyle, style.outlineWidth, style.outlineColor];
     }), ["solid", "2px", "rgb(184, 147, 63)"]);
+    assert.equal(await next.locator(cap).getAttribute("data-z52-focus"), "");
+    const focusedStyles = await next.locator(cap).evaluate(node => [getComputedStyle(node),
+      getComputedStyle(node, "::after")].map(style => [style.color, style.fontFamily, style.cursor, style.pointerEvents]));
+    for (const [color, font, cursor, pointer] of focusedStyles) {
+      assert.equal(color, "rgb(36, 79, 105)");
+      assert.match(font, /monospace/iu);
+      assert.equal(cursor, "ew-resize");
+      assert.equal(pointer, "auto");
+    }
     assert.equal(await wash.count(), 1);
     await saved(next, () => next.keyboard.press("ArrowLeft"));
     head = await fixture(page, `/authoring/projects/${copyId}/document`);

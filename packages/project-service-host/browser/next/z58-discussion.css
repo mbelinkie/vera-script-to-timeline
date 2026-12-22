@@ -27,7 +27,8 @@
 #next-side-panel [data-z58-discussion] [data-cmt-resolve]:hover {
   background: #f1f2f4;
 }
-#next-side-panel [data-z58-discussion] button:focus-visible {
+#next-side-panel [data-z58-discussion] button:focus-visible,
+#next-side-panel [data-z58-discussion]:has([data-cmt-status="res"]) [data-cmt-resolve]:focus {
   outline: 2px solid #c49b50;
   outline-offset: 2px;
 }
