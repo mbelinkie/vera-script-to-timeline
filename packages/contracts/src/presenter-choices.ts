@@ -162,7 +162,7 @@ function divide<T extends RunItem>(
       const whole = words === item.words;
       result[part.side].push(whole ? item : {
         ...item, id: order === 0 ? item.id : partId(item.id, words.startTokenId), words,
-      } as T);
+      });
     });
   }
   return result;
@@ -530,7 +530,10 @@ export function applyPresenterChoicesV2(
           return problem("PRESENTER_CUT_STALE", "This cut changed. Choose it again.", row.id);
         }
         if (existing.length === 0 && !claim(change.id)) return taken(row, change.id);
-        const cut: PresenterCutV2 = Object.assign({}, ...existing.toReversed(), { id: existing[0]?.id ?? change.id, at: { ...change.at } });
+        const cut: PresenterCutV2 = {
+          ...existing.toReversed().reduce<Partial<PresenterCutV2>>((all, one) => ({ ...all, ...one }), {}),
+          id: existing[0]?.id ?? change.id, at: { ...change.at },
+        };
         if (change.flag) cut.flag = { ...change.flag };
         else if (change.flag === null) delete cut.flag;
         if (change.keptJumpCut) cut.keptJumpCut = true;

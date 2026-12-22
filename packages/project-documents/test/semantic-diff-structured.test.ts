@@ -287,6 +287,28 @@ describe("structured History comparison", () => {
     expect(summarizeRevisionChange(before, after)).toBe("Sorted rows in Harbor Arrival");
   });
 
+  it("says in words what changed about takes", () => {
+    const [a, b] = [row(1), row(2)];
+    const before = doc(a, b);
+    const words = (item: NarrationBlockV2) => ({ startTokenId: item.tokens[0]!.id, endTokenId: item.tokens[1]!.id });
+    const use = (item: NarrationBlockV2, n: number) => ({ kind: "use_reading" as const, rowId: item.id, id: id(n), words: words(item),
+      readingId: id(n + 1), from: 0, to: 1, chosenBy: "editor" as const });
+    const change = (document: ScriptDocumentV2, ...changes: Extract<RowEditCommandV2, { kind: "edit_presenter_choices" }>["changes"]) =>
+      apply(document, { kind: "edit_presenter_choices", changes });
+    const chosen = change(before, use(a, 59000));
+    expect(summarizeRevisionChange(before, chosen)).toBe("Chose takes in “Hello world”");
+    expect(compareDocumentsStructured(before, chosen)).toMatchObject([{ surface: "row", entityId: a.id, kinds: ["edited"], fields: ["presenterReadings"] }]);
+    expect(summarizeRevisionChange(chosen, before)).toBe("Cleared take choices in “Hello world”");
+    expect(summarizeRevisionChange(chosen, change(chosen, use(a, 59010)))).toBe("Chose takes in “Hello world”");
+    expect(summarizeRevisionChange(before, change(before, use(a, 59000), use(b, 59010)))).toBe("Chose takes in 2 rows");
+    const marked = change(chosen, { kind: "set_pickup", rowId: a.id, id: id(59020), words: words(a), note: "slower" },
+      { kind: "set_shortlist", rowId: a.id, takeId: id(59030), shortlisted: true });
+    expect(summarizeRevisionChange(chosen, marked)).toBe("Marked for pickup, shortlisted a take in “Hello world”");
+    const renamed = structuredClone(chosen);
+    (renamed.activeDraft.blocks[0] as NarrationBlockV2).notes = ["note"];
+    expect(summarizeRevisionChange(before, renamed)).toBe("Edited 1 row");
+  });
+
   it("keeps joined graphemes whole at the existing summary excerpt bound", () => {
     const family = "👨‍👩‍👧‍👦";
     for (const [text, excerpt] of [

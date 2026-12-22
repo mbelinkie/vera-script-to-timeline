@@ -15,7 +15,7 @@ import { database, harness, link, settle, type Link } from "./helpers.js";
 const TEXT = "Ants build cities every evening. Foxes guard hills in January.";
 const T1 = randomUUID();
 const T2 = randomUUID();
-const NAMES = new Map([[T1, "T1"], [T2, "T2"]]);
+const NAMES = new Map<string, string>([[T1, "T1"], [T2, "T2"]]);
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => { for (const done of cleanup.splice(0)) await done(); });
 
