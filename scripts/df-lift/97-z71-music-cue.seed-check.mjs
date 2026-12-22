@@ -160,9 +160,14 @@ async function settledAs(next, rowId, text) {
 }
 async function remountedAs(next, oldBody, head) {
   await next.waitForFunction(old => !old.isConnected, oldBody, { timeout: 15_000 });
-  await waitForAsync(next, async revision => (await import("/next/app.js")).currentProject()?.head.revision === revision,
-    head.revision, { timeout: 15_000 });
-  const current = await next.evaluate(async () => (await import("/next/app.js")).currentProject().head);
+  await waitForAsync(next, async revision => {
+    const app = await import("/next/app.js"), state = app.currentEdits();
+    return state?.save === "saved" && state.revision === revision && app.currentProject()?.head.document === state.document;
+  }, head.revision, { timeout: 15_000 });
+  const current = await next.evaluate(async () => {
+    const app = await import("/next/app.js"), state = app.currentEdits();
+    return { revision: state.revision, digest: state.digest, document: app.currentProject().head.document };
+  });
   assert.equal(current.revision, head.revision);
   assert.equal(current.digest, head.digest);
   assert.deepEqual(current.document, head.document);
