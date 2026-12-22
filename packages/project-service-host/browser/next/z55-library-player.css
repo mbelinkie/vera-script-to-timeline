@@ -32,4 +32,4 @@
 .z55-player .z55-transcript button { display: inline; height: auto; padding: 2px 3px; border: 0; background: transparent; color: #8b929e; font-weight: 400; line-height: 1.5; }
 .z55-player .z55-transcript button.z55-in-range { color: #f4e1b9; background: #2a2318; }
 .z55-player .z55-resize { position: absolute; bottom: 3px; right: 3px; padding: 0; width: 17px; height: 17px; border: 0; background: transparent; color: #8b929e; cursor: nwse-resize; touch-action: none; }
-@media (max-width: 1024px) { .z55-player { gap: 6px; padding: 10px 12px; } }
+@media (max-width: 1151px) { .z55-player { gap: 6px; padding: 10px 12px; } }
