@@ -38,6 +38,13 @@ const FROZEN_BUILD_SOURCE_SQL = readFileSync(
 export const FROZEN_BUILD_SOURCE_MIGRATION_DIGEST =
   createHash("sha256").update(FROZEN_BUILD_SOURCE_SQL).digest("hex");
 
+export const SUBMITTER_ACCESS_MIGRATION = "stt_project_builds_007_submitter_access";
+const SUBMITTER_ACCESS_SQL = readFileSync(
+  new URL("../migrations/007_submitter_access.sql", import.meta.url), "utf8",
+);
+export const SUBMITTER_ACCESS_MIGRATION_DIGEST =
+  createHash("sha256").update(SUBMITTER_ACCESS_SQL).digest("hex");
+
 /** Apply *after* authorization, project-documents and project-history migrations on one DB. */
 export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
@@ -54,6 +61,8 @@ export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> 
         digest: CATALOG_CREDENTIAL_MIGRATION_DIGEST },
       { name: FROZEN_BUILD_SOURCE_MIGRATION, sql: FROZEN_BUILD_SOURCE_SQL,
         digest: FROZEN_BUILD_SOURCE_MIGRATION_DIGEST },
+      { name: SUBMITTER_ACCESS_MIGRATION, sql: SUBMITTER_ACCESS_SQL,
+        digest: SUBMITTER_ACCESS_MIGRATION_DIGEST },
     ]) {
       const previous = await db.query<{ checksum: string; schema_version: number }>(
         "SELECT encode(checksum,'hex') AS checksum,schema_version " +

@@ -10,7 +10,7 @@ import {
 import { type AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
 import { type BuildClock, validProjectUuid } from "./pairing.js";
 import {
-  appendEvent, assertReleaseSource, BuildServiceError, checkedNow, frozenSource, loadFrozen, retrySerializable, safeNumber,
+  appendEvent, assertReleaseSource, assertSubmitter, authorizeSubmitter, BuildServiceError, checkedNow, frozenSource, loadFrozen, retrySerializable, safeNumber,
   stillCurrent, type AcceptedSourceAuthority, type BuildStatus, verifiedPins,
 } from "./submission.js";
 
@@ -180,12 +180,6 @@ async function dispatchForUpdate(db: SqlClient, projectId: string, jobId: string
   )).rows[0];
   if (!row) throw new BuildServiceError("not_found", 404);
   return row;
-}
-async function checkSubmitter(db: SqlClient, auth: ProjectAuthorizationService,
-  projectId: string, actorId: string, buildClass: "preview" | "release"): Promise<void> {
-  await auth.authorizeInTransaction(db, projectId,
-    { principalKind: "user", principalId: actorId },
-    buildClass === "preview" ? "preview_build" : "release_build");
 }
 async function checkLease(db: SqlClient, projectId: string, jobId: string,
   agentId: string, epoch: number, now: string): Promise<DispatchRow> {
@@ -415,7 +409,7 @@ export class ProjectBuildStatusService {
           dispatch.lease_expires_at !== null) {
         throw new BuildServiceError("invalid_transition", 409);
       }
-      await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
+      await assertSubmitter(db, this.auth, frozen.row);
       const available = await stillCurrent(db, frozen.row);
       const sourcesVerified = available && await verifiedPins(db, projectId, frozen.pins, this.sources);
       if (!available || !sourcesVerified) {
@@ -463,7 +457,7 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       const dispatch = await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
+      await assertSubmitter(db, this.auth, frozen.row);
       // Recheck mutable head + selected accepted pins immediately before worker materialization.
       if (!await stillCurrent(db, frozen.row) ||
           !await verifiedPins(db, projectId, frozen.pins, this.sources)) {
@@ -502,9 +496,11 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       const dispatch = await checkLease(db, projectId, jobId, agentId, report.leaseEpoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
-      // Trouble may always be recorded; only provable work may go on.
-      if (report.status === "running") await assertReleaseSource(db, frozen.row);
+      // Trouble may be recorded; only provable work may go on.
+      if (report.status === "running") {
+        await assertSubmitter(db, this.auth, frozen.row);
+        await assertReleaseSource(db, frozen.row);
+      } else await authorizeSubmitter(db, this.auth, frozen.row);
       const expires = report.status === "running"
         ? new Date(new Date(now).getTime() + LEASE_MS).toISOString() : null;
       await db.query(
@@ -526,7 +522,7 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
+      await assertSubmitter(db, this.auth, frozen.row);
       await assertReleaseSource(db, frozen.row);
       const settings = JSON.parse(frozen.row.settings_json) as ProjectSettings;
       if (settings.hideEncodedBars !== true) throw new BuildServiceError("invalid_transition", 409);
@@ -565,7 +561,7 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
+      await assertSubmitter(db, this.auth, frozen.row);
       // Revalidate the authority that the local agent was required to retain
       // before every stage. Revoked sources or an advanced head cannot elevate
       // an old untrusted receipt, even if an inspector is installed later.
@@ -633,7 +629,7 @@ export class ProjectBuildStatusService {
     return await retrySerializable(async () =>
       await this.auth.withAuthorizedMutation(projectId, user, "view_build_results", async (db) => {
         const frozen = await loadFrozen(db, projectId, jobId);
-        await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
+        await authorizeSubmitter(db, this.auth, frozen.row);
         await this.auth.authorizeInTransaction(db, projectId, user,
           frozen.row.build_class === "preview" ? "preview_build" : "release_build");
         const dispatch = await dispatchForUpdate(db, projectId, jobId);

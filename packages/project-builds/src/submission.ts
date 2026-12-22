@@ -9,6 +9,7 @@ import { type CheckpointSource, fingerprint, ProjectDocumentError, readCheckpoin
 import { buildIntentFingerprint, parseBuildIntent, type BuildIntent, type SourcePin } from "./model.js";
 import { type BuildClock, validProjectUuid } from "./pairing.js";
 
+type Decision = Awaited<ReturnType<ProjectAuthorizationService["authorizeInTransaction"]>>;
 type UserPrincipal = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
 export type BuildStatus = "blocked" | "queued" | "leased" | "running" | "needs_action" |
   "stale_snapshot" | "waiting_reconcile" | "ready_to_import" | "import_confirmed" |
@@ -21,6 +22,7 @@ export class BuildServiceError extends Error {
       "stale_snapshot" | "tampered_snapshot" | "settings_unavailable" |
       "saved_head_pending" | "saved_head_unstorable" | "checkpoint_not_found" |
       "checkpoint_unapproved" | "checkpoint_mismatch" | "release_unapproved" |
+      "submitter_access_changed" |
       "source_unverified" | "invalid_transition" | "lease_conflict" | "service_unavailable",
     readonly status: 400 | 404 | 409 | 503,
   ) { super(code); }
@@ -68,6 +70,10 @@ export interface FrozenRow {
   /** Null only on rows older than migration 006. */
   source_kind: "saved_head" | "approved_checkpoint" | null;
   checkpoint_id: string | null;
+  /** Null only on rows older than migration 007. */
+  submitter_membership_version: number | null;
+  /** Shared mode only. */
+  submitter_admission_generation: string | null;
 }
 
 /** The immutable script a build froze. `kind` is null when an old row never recorded it. */
@@ -171,7 +177,8 @@ export async function loadFrozen(db: SqlClient, projectId: string, jobId: string
   const result = await db.query<FrozenRow>(
     "SELECT id,project_id,target_id,submitted_by,request_digest,build_class,mode," +
       "expected_revision,document_id,document_json,document_digest,settings_revision," +
-      "settings_json,settings_digest,snapshot_digest,source_kind,checkpoint_id FROM stt_build_submissions " +
+      "settings_json,settings_digest,snapshot_digest,source_kind,checkpoint_id," +
+      "submitter_membership_version,submitter_admission_generation::text FROM stt_build_submissions " +
       "WHERE project_id=$1 AND id=$2", [projectId, jobId],
   );
   const row = result.rows[0];
@@ -189,6 +196,33 @@ export async function loadFrozen(db: SqlClient, projectId: string, jobId: string
     throw new BuildServiceError("tampered_snapshot", 409);
   }
   return { row, pins };
+}
+
+/** Any change to the submitter's membership since submitting ends the build's
+ * authority, so removal is final even if the person is invited back. */
+function assertSameAccess(auth: ProjectAuthorizationService, row: FrozenRow, decision: Decision): void {
+  // Development databases may hold builds older than the record; shared mode never accepts one.
+  if (row.submitter_membership_version === null && !auth.sharedCatalog) return;
+  if (row.submitter_membership_version !== decision.membershipVersion ||
+      row.submitter_admission_generation !== (decision.admissionGeneration ?? null)) {
+    throw new BuildServiceError("submitter_access_changed", 409);
+  }
+}
+
+/** The submitter must still hold the permission. Returns their current decision. */
+export async function authorizeSubmitter(
+  db: SqlClient, auth: ProjectAuthorizationService, row: FrozenRow,
+): Promise<Decision> {
+  return await auth.authorizeInTransaction(db, row.project_id,
+    { principalKind: "user", principalId: row.submitted_by },
+    row.build_class === "preview" ? "preview_build" : "release_build");
+}
+
+/** Required before a build may have any effect: same permission, same membership. */
+export async function assertSubmitter(
+  db: SqlClient, auth: ProjectAuthorizationService, row: FrozenRow,
+): Promise<void> {
+  assertSameAccess(auth, row, await authorizeSubmitter(db, auth, row));
 }
 
 /** The approved checkpoint in this project, or a refusal. */
@@ -333,7 +367,7 @@ export class ProjectBuildSubmissionService {
     const requestDigest = buildIntentFingerprint(intent);
     const action = intent.buildClass === "preview" ? "preview_build" : "release_build";
     const outcome = await retrySerializable(async () =>
-      await this.authorization.withAuthorizedMutation(projectId, principal, action, async (db, actorId) => {
+      await this.authorization.withAuthorizedMutation(projectId, principal, action, async (db, actorId, decision) => {
         // An explicit key is exclusive across accepted jobs and preflight refusals.
         // Lock *before* checking either table; retry the whole SERIALIZABLE
         // transaction when a competing writer changed the initial snapshot.
@@ -354,6 +388,7 @@ export class ProjectBuildSubmissionService {
             throw new BuildServiceError("idempotency_conflict", 409);
           }
           const frozen = await loadFrozen(db, projectId, prior.id);
+          assertSameAccess(this.authorization, frozen.row, decision);
           const dispatch = (await db.query<{ status: BuildStatus; reason_code: string | null }>(
             "SELECT status,reason_code FROM stt_build_dispatches WHERE job_id=$1 AND project_id=$2",
             [prior.id, projectId],
@@ -415,12 +450,15 @@ export class ProjectBuildSubmissionService {
         await db.query(
           "INSERT INTO stt_build_submissions(id,project_id,target_id,submitted_by,idempotency_key," +
             "request_digest,build_class,mode,expected_revision,document_id,document_json," +
-            "document_digest,settings_revision,settings_json,settings_digest,snapshot_digest,submitted_at,source_kind,checkpoint_id) " +
-            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
+            "document_digest,settings_revision,settings_json,settings_digest,snapshot_digest,submitted_at,source_kind,checkpoint_id," +
+            "submitter_membership_version,submitter_admission_generation) " +
+            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)",
           [jobId, projectId, targetId, actorId, intent.idempotencyKey, requestDigest,
             row.build_class, row.mode, row.expected_revision, row.document_id, row.document_json,
             row.document_digest, row.settings_revision, row.settings_json,
-            row.settings_digest, snapshotDigest, now, row.source_kind, row.checkpoint_id],
+            row.settings_digest, snapshotDigest, now, row.source_kind, row.checkpoint_id,
+            // The column refuses 0, so an unversioned decision can never be stored.
+            decision.membershipVersion ?? 0, decision.admissionGeneration ?? null],
         );
         for (const pin of intent.selectedSources) {
           await db.query(
@@ -444,7 +482,8 @@ export class ProjectBuildSubmissionService {
   }
 
   /** Only pre-execution source blocks can be retried: failed/uncertain stages may
-   * have performed native effects and must remain for explicit reconciliation. */
+   * have performed native effects and must remain for explicit reconciliation.
+   * A retry that still cannot run is refused and changes nothing. */
   async resume(projectInput: string, principal: UserPrincipal, jobId: string): Promise<BuildStatus> {
     if (!validProjectUuid(projectInput) || !validProjectUuid(jobId)) {
       throw new BuildServiceError("invalid_build_request", 400);
@@ -457,9 +496,7 @@ export class ProjectBuildSubmissionService {
           // A Viewer can inspect status, but must never dispatch or resume.
           await this.authorization.authorizeInTransaction(db, projectId, principal,
             frozen.row.build_class === "preview" ? "preview_build" : "release_build");
-          await this.authorization.authorizeInTransaction(db, projectId,
-            { principalKind: "user", principalId: frozen.row.submitted_by },
-            frozen.row.build_class === "preview" ? "preview_build" : "release_build");
+          await assertSubmitter(db, this.authorization, frozen.row);
           const row = (await db.query<{ status: BuildStatus; lease_epoch: number | string }>(
             "SELECT status,lease_epoch FROM stt_build_dispatches " +
               "WHERE project_id=$1 AND job_id=$2 FOR UPDATE", [projectId, jobId],
@@ -467,18 +504,18 @@ export class ProjectBuildSubmissionService {
           if (!row || row.status !== "blocked") {
             throw new BuildServiceError("invalid_transition", 409);
           }
-          const current = await stillCurrent(db, frozen.row);
-          const verified = current && await verifiedPins(db, projectId, frozen.pins, this.sources);
-          const status: BuildStatus = !current ? "stale_snapshot" : verified ? "queued" : "blocked";
-          const reason = !current ? "stale_snapshot" : !verified ? "source_unverified" : null;
+          if (!await stillCurrent(db, frozen.row)) throw new BuildServiceError("stale_snapshot", 409);
+          if (!await verifiedPins(db, projectId, frozen.pins, this.sources)) {
+            throw new BuildServiceError("source_unverified", 409);
+          }
           const now = checkedNow(this.clock);
           await db.query(
-            "UPDATE stt_build_dispatches SET status=$3,reason_code=$4,assigned_agent_id=NULL," +
-              "lease_expires_at=NULL,updated_at=$5 WHERE project_id=$1 AND job_id=$2",
-            [projectId, jobId, status, reason, now],
+            "UPDATE stt_build_dispatches SET status='queued',reason_code=NULL,assigned_agent_id=NULL," +
+              "lease_expires_at=NULL,updated_at=$3 WHERE project_id=$1 AND job_id=$2",
+            [projectId, jobId, now],
           );
-          await appendEvent(db, projectId, jobId, status, safeNumber(row.lease_epoch), now, reason);
-          return status;
+          await appendEvent(db, projectId, jobId, "queued", safeNumber(row.lease_epoch), now);
+          return "queued" as const;
         }));
   }
 }

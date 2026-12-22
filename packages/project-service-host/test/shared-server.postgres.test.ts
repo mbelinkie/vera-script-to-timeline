@@ -20,6 +20,7 @@ import { digestAuthoringRecords, relocateAuthoringArchive } from "../src/relocat
 import { startSharedCatalogServer, type QaRunningServer } from "../src/serve.js";
 import { SharedAdmissionGate } from "../src/shared-admission-fence.js";
 import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from "./disposable-postgres.js";
+import { refusedWithoutChange } from "../../project-builds/test/all-rows.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 import { migrateShared, ownAuthoringSchema, provisionCatalog, seedPerson } from "./shared-postgres-fixture.js";
 
@@ -352,6 +353,69 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const claim = await status.claim(agent, built.jobId);
     expect(await status.frozenForAgent(agent, built.jobId, claim.leaseEpoch)).toMatchObject({
       documentDigest: checkpoint.sourceDigest, source: { kind: "approved_checkpoint", checkpointId: checkpoint.checkpointId } });
+  });
+
+  it("never revives a removed or disabled member's builds under the restricted login", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, shared);
+    const person = (who: Person) => ({ principalKind: "user" as const, principalId: ids[who] });
+    const pin = { sourceId: randomUUID(), revision: "v1", sha256: "sha256:" + "b".repeat(64) };
+    let accepted = false;
+    const sources = { verifySelected: () => Promise.resolve(accepted ? [pin] : null) };
+    const submissions = new ProjectBuildSubmissionService(runtime, shared, () => Promise.resolve(), sources);
+    const head = await documents.getDocument(projectId, person("owner"));
+    const intent = (selectedSources: typeof pin[] = []) => ({ buildClass: "preview", mode: "free",
+      expectedRevision: head.revision, expectedDigest: head.digest, idempotencyKey: randomUUID(), selectedSources,
+      render: false, delivery: false });
+    const pairing = new ProjectAgentPairingService(runtime, shared);
+    const { offerToken } = await pairing.createOffer(projectId, person("owner"),
+      { agentLabel: "Synthetic Mac", protocolVersion: AGENT_PROTOCOL_VERSION });
+    const agent = await pairing.consumeOffer({ projectId, offerToken, protocolVersion: AGENT_PROTOCOL_VERSION,
+      capabilities: ["free_package_v1"] });
+    const status = new ProjectBuildStatusService(runtime, shared, new ProjectAgentAuthenticationService(runtime, shared), sources);
+    const request = async (label: string, attempt: () => Promise<unknown>, refusal: Record<string, unknown>) =>
+      await refusedWithoutChange(admin, label, attempt, refusal);
+    const changed = { code: "submitter_access_changed", status: 409 };
+
+    const original = intent();
+    const queued = await submissions.submit(projectId, person("editor"), original);
+    const blocked = await submissions.submit(projectId, person("editor"), intent([pin]));
+    accepted = true;
+    const attempts = [
+      ["claim", () => status.claim(agent, queued.jobId)],
+      ["same-key retry", () => submissions.submit(projectId, person("editor"), original)],
+      ["retry by the owner", () => submissions.resume(projectId, person("owner"), blocked.jobId)],
+    ] as const;
+    await remove("editor");
+    for (const [label, attempt] of attempts) await request(label, attempt, { status: 403 });
+    await member(projectId, "editor", "editor");
+    for (const [label, attempt] of attempts) await request(label, attempt, changed);
+
+    // Disabling and re-enabling the account moves only the admission generation.
+    const beforeDisabling = await submissions.submit(projectId, person("editor"), intent());
+    const admit = (disabled: boolean) => admin.query(
+      "UPDATE public.users SET admission_disabled=$2,admission_generation=admission_generation+1 WHERE id=$1", [ids.editor, disabled]);
+    await admit(true);
+    await request("disabled", () => status.claim(agent, beforeDisabling.jobId), { status: 403 });
+    await admit(false);
+    await request("enabled again", () => status.claim(agent, beforeDisabling.jobId), changed);
+
+    // Shared mode never accepts a build without the record.
+    const unrecorded = await submissions.submit(projectId, person("editor"), intent());
+    await admin.query("ALTER TABLE stt_authoring.stt_build_submissions DISABLE TRIGGER tr_stt_build_submissions_immutable");
+    await admin.query("UPDATE stt_authoring.stt_build_submissions SET submitter_membership_version=NULL," +
+      "submitter_admission_generation=NULL WHERE id=$1", [unrecorded.jobId]);
+    await admin.query("ALTER TABLE stt_authoring.stt_build_submissions ENABLE TRIGGER tr_stt_build_submissions_immutable");
+    await request("no record", () => status.claim(agent, unrecorded.jobId), changed);
+
+    // A current member's blocked build can be retried by someone else and claimed.
+    accepted = false;
+    const waiting = await submissions.submit(projectId, person("editor"), intent([pin]));
+    await request("source not accepted", () => submissions.resume(projectId, person("owner"), waiting.jobId),
+      { code: "source_unverified", status: 409 });
+    accepted = true;
+    expect(await submissions.resume(projectId, person("owner"), waiting.jobId)).toBe("queued");
+    expect(await status.claim(agent, waiting.jobId)).toMatchObject({ leaseEpoch: 1 });
   });
 
   it("offers only current, enabled members as mentions", async () => {
