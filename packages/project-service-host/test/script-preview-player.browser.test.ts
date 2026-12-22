@@ -66,6 +66,12 @@ it("shows the exact frame when paused, on both sides of a cut", async () => {
     if (source !== null) await expect.poll(() => page.evaluate(() => (window as unknown as Page_).preview.barcode().frame)).toBe(source);
   }
   expect(await state()).toMatchObject({ status: "paused", frame: 7, rowId: row(0).rowId, card: null });
+  // A pause can land anywhere inside a frame, even its last instant. The picture is still the frame it reports.
+  for (const at of [30.985, 41.5, 52.999]) {
+    await page.evaluate(to => (window as unknown as Page_).preview.player.seek(to), at);
+    expect((await state()).frame).toBe(Math.floor(at));
+    await expect.poll(() => page.evaluate(() => (window as unknown as Page_).preview.barcode().frame)).toBe(Math.floor(at));
+  }
 }, 60_000);
 
 it("plays through cuts with the frame on screen matching the words being heard", async () => {

@@ -28,6 +28,8 @@ const SOUND_LEAD = 0.03;
 const EPSILON = 1e-6;
 
 const fps = plan => plan.frameRate.numerator / plan.frameRate.denominator;
+/** The project frame a moment falls in, as `state()` reports it. */
+const frameAt = (seconds, plan) => Math.floor(seconds * fps(plan) + 1e-4);
 const playable = item => item.status === "available" || item.status === "unchecked";
 const stopped = () => new DOMException("Stopped", "AbortError");
 
@@ -282,7 +284,9 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
   function parkingPlace(surface) {
     const now = position();
     if (now < surface.item.start - EPSILON) return Math.max(0, zeroOf(surface) - PREROLL);
-    return Math.max(0, sourceAt(surface, now) + (status === "playing" ? surface.margin : 0));
+    if (status === "playing") return Math.max(0, sourceAt(surface, now) + surface.margin);
+    // Stopped anywhere inside a frame, show that frame: the hair added when parking must not tip it into the next one.
+    return Math.max(0, sourceAt(surface, status === "loading" ? now : Math.max(surface.item.start, frameAt(now, plan) / fps(plan))));
   }
   function park(surface) {
     const { element } = surface, signal = surface.controller.signal, turn = ++surface.parking;
@@ -555,7 +559,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     const quiet = [...voices.values()].find(voice => voice.state === "failed" && voice.item.start <= now + EPSILON && now < voice.item.end &&
       // What was already handed to the speakers still plays; only a gap at the playhead is a problem.
       ![...voice.nodes.values()].some(entry => entry.zeroAt <= contextTimeAt(now) && contextTimeAt(now) < entry.endsAt));
-    return { status, seconds: now, frame: plan ? Math.min(plan.durationFrames, Math.floor(now * fps(plan) + 1e-4)) : 0, durationFrames: plan?.durationFrames ?? 0, rowId: row,
+    return { status, seconds: now, frame: plan ? Math.min(plan.durationFrames, frameAt(now, plan)) : 0, durationFrames: plan?.durationFrames ?? 0, rowId: row,
       card: shown === card ? card.textContent : null, soundProblem: quiet ? `Could not load the sound: ${quiet.item.sound.name}` : null };
   }
   function report(now) {
@@ -583,11 +587,13 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
   /** After a jump, a pause or a new plan, send loaded clips to where they are now needed. One already playing in step is left alone. */
   function replace() {
     // While paused the exact frame matters. When starting, a clip a frame out is quicker to correct than to move.
-    const near = status === "paused" || status === "blocked" ? 0.25 / fps(plan) : 0.05;
+    const exact = status === "paused" || status === "blocked", near = exact ? 0.25 / fps(plan) : 0.05;
     for (const surface of surfaces.values()) {
       if (surface.kind !== "video" || surface.shift === undefined || surface.controller.signal.aborted || surface.item.end <= base + EPSILON || !segments.includes(surface.item)) continue;
       if (surface.running && status === "playing") continue;
-      const parked = !surface.running && !surface.ended && surface.state === "ready" && Math.abs(surface.element.currentTime - 0.001 - parkingPlace(surface)) < near;
+      const off = surface.element.currentTime - 0.001 - parkingPlace(surface);
+      // Even slightly early would still show the frame before.
+      const parked = !surface.running && !surface.ended && surface.state === "ready" && off < near && off > (exact ? -0.0005 : -near);
       if (!parked) park(surface);
     }
   }
