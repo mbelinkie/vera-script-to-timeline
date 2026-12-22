@@ -100,6 +100,8 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   function focusCard(id) {
     const found = uses().find(item => item.id === id);
     const node = found && nodeFor(found.card);
+    // The message is the last thing on the card, so bring that end into view first.
+    node?.querySelector("[data-z36-card]")?.scrollIntoView({ block: "nearest" });
     (node?.querySelector('[data-z36-control="flag"]') ?? node)?.focus({ preventScroll: true });
   }
 

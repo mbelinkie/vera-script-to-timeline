@@ -246,6 +246,7 @@
   background: #f1f2f4;
 }
 [data-z36-choice] {
+  gap: normal;
   border-color: #4b525d;
   background: #2b2f36;
   color: #ffffff;
