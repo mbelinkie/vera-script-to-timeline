@@ -325,11 +325,9 @@ export async function runResearchRangeLiveCheck(checkout: string) {
     const standalone = structuredClone(updated.document);
     standalone.activeDraft.blocks = [createResearchClipOccurrenceV2({ rowId: randomUUID(), payloadId: randomUUID(),
       orderKey: "a", candidate: offFrame })];
-    // Separate known gap, with or without early sound: a whole cut whose last picture
-    // outlasts its sound is refused. Using one second of this cut avoids that.
+    // The whole cut builds too, though its last picture can outlast its sound (#1964).
     const wholeCut = await prepare(standalone);
-    assert(wholeCut.error !== undefined, "The short-sound gap has closed: update this check");
-    assert.match(wholeCut.error, /^source_shortage: /u);
+    assert(wholeCut.error === undefined, wholeCut.error);
     const narrated = await prepare(onWords);
     assert(narrated.error === undefined, narrated.error);
     const [clip] = standalone.activeDraft.blocks;
@@ -357,8 +355,7 @@ export async function runResearchRangeLiveCheck(checkout: string) {
       prepMedia: { cutStartsAtSecond: Number(newSecond.toFixed(1)), oldCutStartsAtSecond: Number(oldSecond.toFixed(1)),
         sourceFrames: built[0]!.source, timelineFrames: built[0]!.record },
       prepRefused: { downloadFailed, accessFailed },
-      notYetSupported: { wholeCutWithShortSound: "source_shortage" },
-      rangeStartsBetweenFrames: { onNarration: "built", standalone: "built", soundLeadsByFrames: 1 },
+      rangeStartsBetweenFrames: { onNarration: "built", standalone: "built", wholeCut: "built", soundLeadsByFrames: 1 },
       retry: { reusedSavedUpdate: true, extraRevisions: 0, secondRunFetched: reused.acquired.length },
     };
   } finally {

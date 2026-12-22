@@ -79,9 +79,10 @@ def sound_ends_too_early(
 
     Research keeps sound for the exact saved length and every picture that begins
     inside it, so the last picture overhangs by ceil(D) - D frames for a cut D
-    frames long: always less than one frame. The most measured, over 400 cuts at
-    the five supported rates including the worst lengths, was 0.999 of a frame
-    (41.6 ms at 23.976). A longer gap is a file that was really cut short.
+    frames long: always less than one frame. The most measured, in 400 cuts at the
+    five supported rates including the worst lengths, was 0.999 of a frame (41.6 ms
+    at 23.976). Decoded AAC padding can only shorten the gap. A longer one is a file
+    that was really cut short.
     """
     return picture_end - sound_end > 1 / rate
 

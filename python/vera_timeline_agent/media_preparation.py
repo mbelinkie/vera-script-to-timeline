@@ -1191,10 +1191,11 @@ def _prepare_audio(
     end = inspection.pts_origin + geometry.end - origin
     first, exclusive = math.ceil(start * 48000), math.ceil(end * 48000)
     available = Fraction(inspection.audio_samples, sample_rate)
+    sound_end = math.ceil(available * 48000)
     picture_end = inspection.pts_origin + len(inspection.video_frames) / inspection.rate
     if (
         start < 0
-        or start >= available
+        or first >= sound_end
         or (
             end > available
             and sound_ends_too_early(picture_end, origin + available, inspection.rate)
@@ -1205,7 +1206,7 @@ def _prepare_audio(
             "selected audio does not cover exact picture interval/handles",
         )
     # A last picture may outlast its sound: the rest of that frame is silence.
-    silent_tail = max(0, exclusive - max(first, math.ceil(available * 48000)))
+    silent_tail = max(0, exclusive - sound_end)
     offset = Fraction(first, 48000) - start
     expected_samples = exclusive - first
     output = attempt / "audio.wav"

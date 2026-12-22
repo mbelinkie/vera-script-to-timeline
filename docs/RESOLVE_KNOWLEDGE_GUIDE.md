@@ -404,7 +404,8 @@ The sparse ten-second Quiet fixture initially refused non-vacuity; the accepted
 fixture adds a separate Full reference, not looser thresholds.
 
 **Reuse/delta:** projection preserves selected PCM unchanged and adds only the
-terminal frame remainder, less than half a frame, for a complete prepared
+terminal frame remainder, less than one timeline frame (#1964; Studio has only
+rendered the two remainders above, both under half a frame), for a complete prepared
 interval with exact native start and authored rounded duration. Other fractional
 source ranges retain refusal. Recheck a changed source/interval/projection with
 the same-MOV edge/gain/zero-tail delta. This is source sound, not a spanning bed,
