@@ -39,6 +39,10 @@ from vera_timeline_agent.lower_third_native import (
     StudioGraphicError,
     lower_third_controls,
 )
+from vera_timeline_agent.media_preparation_support import (
+    sound_ends_too_early,
+    sound_starts_too_early,
+)
 from vera_timeline_agent.music_input import inspect_music, music_event_id
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.package_cache import (
@@ -2914,6 +2918,49 @@ def _validate_preparations(
                 raise _error(
                     f"prep {requirement_key} audio coordinates do not bind to P2"
                 )
+            video_rate = _fraction(
+                video_frame_map.get("decodedPackageFrameRate"),
+                f"prep {requirement_key} package-video frame rate",
+                positive=True,
+            )
+            if sound_starts_too_early(
+                video_logged_origin, audio_logged_origin, video_rate
+            ):
+                raise _error(
+                    f"prep {requirement_key} sound starts more than one source "
+                    "frame before the first picture"
+                )
+            if "silentTailSamples" in audio_record:
+                sound = Fraction(
+                    _source_sound_samples(
+                        source_probe, audio_stream_index, requirement_key
+                    ),
+                    source_rate,
+                )
+                if sound_ends_too_early(
+                    video_pts_origin
+                    + _safe_frame(
+                        video_frame_map.get("decodedPackageFrameCount"),
+                        f"prep {requirement_key} package-video frame count",
+                        positive=True,
+                    )
+                    / video_rate,
+                    audio_pts_origin + sound,
+                    video_rate,
+                ):
+                    raise _error(
+                        f"prep {requirement_key} sound ends more than one source "
+                        "frame before the last picture ends"
+                    )
+                silent_tail = resampled_exclusive - _ceil_fraction(sound * 48000)
+                if (
+                    not 0 < silent_tail < resampled_exclusive - resampled_first
+                    or audio_record["silentTailSamples"] != silent_tail
+                ):
+                    raise _error(
+                        f"prep {requirement_key} silent ending differs from its "
+                        "source sound"
+                    )
             if endpoint_error > Fraction(1, 48000):
                 raise _error(
                     f"prep {requirement_key} audio endpoint exceeds one sample"
@@ -2934,6 +2981,21 @@ def _validate_preparations(
 
     del document, report
     return prepared
+
+
+def _source_sound_samples(
+    probe: JsonObject, stream_index: int | None, requirement_key: str
+) -> int:
+    """Decoded samples in the source's sound, from its hash-bound probe."""
+    frames = probe.get("frames")
+    counts = [
+        frame.get("nb_samples")
+        for frame in (frames if isinstance(frames, list) else [])
+        if isinstance(frame, dict) and frame.get("stream_index") == stream_index
+    ]
+    if not counts or any(type(count) is not int or count <= 0 for count in counts):
+        raise _error(f"prep {requirement_key} has no decoded source-sound extent")
+    return sum(cast(list[int], counts))
 
 
 def _fusion_title_carrier(event_id: str, timeline: JsonObject) -> _InputArtifact:

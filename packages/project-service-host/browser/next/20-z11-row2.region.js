@@ -1,6 +1,8 @@
+import { canEditAuthoring, isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
 import { mountRow2, row2StyleStates } from "./z11-row2.js";
 import { row2Counts, row2Selected, sidebarPanel, tabAddress, historyAddress } from "./z11-row2-data.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
+import { pressedWithoutPointer, rememberArrival, row2Markers, row2TabMarkers, takeArrival } from "./sidebar-navigation.js";
 import { shouldMountLibrary } from "./z40-library.js";
 import { decorateUndo } from "./z50-typing.js";
 import { mountUndoMenu } from "./z50-undo-menu.js";
@@ -29,7 +31,7 @@ export default {
     // The tab state is presentation only; the panels read the same address.
     // DF-50: a writable session's Undo is wired (title, enabled state, click).
     const sorting = canSort(saved) && sortingRequested(ctx.params);
-    const edits = !sorting && ctx.edits?.writable ? ctx.edits : null;
+    const edits = !sorting && canEditAuthoring(saved.headerContext?.role) && ctx.edits?.writable ? ctx.edits : null;
     const menu = edits ? mountUndoMenu(host, edits, ctx.compact) : null;
     // DF-56: Sort rows opens the Sorting list for an Editor or Producer.
     // Capture focus before mountRow2 replaces the focused control, but never
@@ -38,7 +40,7 @@ export default {
     const rememberFocus = () => {
       const focused = ctx.document.activeElement;
       restoreMarker = focused && host.contains(focused) ?
-        ["data-otosort", "data-oback"].find(marker => focused.hasAttribute(marker)) : undefined;
+        row2Markers.find(marker => focused.hasAttribute(marker)) : undefined;
     };
     ctx.compact.addEventListener("change", rememberFocus);
     ctx.defer(() => ctx.compact.removeEventListener("change", rememberFocus));
@@ -46,31 +48,42 @@ export default {
     const libraryVisible = shouldMountLibrary(ctx);
     const row = mountRow2(host, selected(ctx), row2Counts(saved, null,
       libraryVisible ? undefined : (saved.libraryBadgeRead?.counts ?? null)), ctx.compact,
-      tab => {
-        const go = () => view.location.assign(tabAddress(view.location.href, tab));
+      (tab, event) => {
+        const go = () => {
+          const destination = tabAddress(view.location.href, tab);
+          if (pressedWithoutPointer(event)) rememberArrival(view, tab, destination);
+          view.location.assign(destination);
+        };
         if (sorting) requestSortExit(view, saved, go); else go();
       },
-      () => {
+      event => {
         const href = view.location.href;
         const destination = historyAddress(href);
         if (destination === href || ctx.edits?.state()?.restoreLocked) return;
         // Use the normal address navigation (including beforeunload for
         // unacknowledged edits) and the same sorting exit guard as tabs.
-        const go = () => view.location.assign(destination);
+        const go = () => {
+          if (pressedWithoutPointer(event)) rememberArrival(view, "history", destination);
+          view.location.assign(destination);
+        };
         if (sorting) requestSortExit(view, saved, go); else go();
       },
       root => {
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
-        if (saved.headerContext?.role === "viewer" && saved.commentAccount?.active && selected(ctx) === "role-viewer") {
+        if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role) && saved.commentAccount?.active && selected(ctx) === "role-viewer") {
           const button = root.querySelector("[data-cmt-view-btn]");
           button?.removeAttribute("data-z11-unwired");
           button?.setAttribute("data-z11-tab", "comments");
         }
         decorateSortRows(root, saved, sorting, ctx.compact.matches ? "1024x768" : "1280x800");
-        const marker = restoreMarker ?? (!sorting ? "data-otosort" : null);
+        const marker = restoreMarker ?? (sorting ? "data-oback" : "data-otosort");
         const button = marker && root.children[0]?.querySelectorAll("[" + marker + "]")[0];
         if (restoreMarker) button?.focus({ preventScroll: true });
-        else if (first && !sorting) consumeSortFocus(view, button);
+        else if (first && !consumeSortFocus(view, button)) {
+          for (const [tab, tabMarker] of Object.entries(row2TabMarkers)) {
+            if (takeArrival(view, tab)) root.querySelector("[" + tabMarker + "]")?.focus({ preventScroll: true });
+          }
+        }
         restoreMarker = undefined;
         first = false;
       });
