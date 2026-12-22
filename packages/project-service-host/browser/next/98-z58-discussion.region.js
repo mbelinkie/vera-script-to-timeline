@@ -2,7 +2,7 @@ import { sameCommentAnchor } from "../comments-composer.js";
 import { matchingCommentView } from "./z22-data.js";
 import { commentTargets } from "./z45-comments-model.js";
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
-import { canSaveEdit, discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
+import { canSaveEdit, commentToast, discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
 import { TYPE_ORDER } from "./comment-types.js";
 import { discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus, takenTypes } from "./z58-discussion-model.js";
 import { postReply, postStatus, postCreate, readDiscussions, saveEdit } from "./z58-discussion-state.js";
@@ -51,7 +51,12 @@ function mountDiscussion(ctx) {
   let statusRetry = null, statusNotice = "", refreshRequired = false;
   let createCapture = null, createRetry = null, createNotice = "", createStale = false, createType = "ordinary";
   // Your own message being changed, and the messages whose earlier versions are open.
-  let editing = null;
+  let editing = null, dropToast = () => {};
+  const toast = text => {
+    dropToast();
+    dropToast = commentToast(document, document.getElementById("next-page-scroller") ?? ctx.frame, text);
+  };
+  ctx.defer(() => dropToast());
   const versions = new Set();
   const newId = "new";
   ctx.defer(() => { alive = false; });
@@ -63,7 +68,9 @@ function mountDiscussion(ctx) {
   const control = target => CONTROLS.find(name => target?.closest?.(`[${name}]`)?.closest("[data-z58-discussion]") === node && node);
   // The chosen type is the group's one tab stop; a citation has no composer to return to.
   const focus = name => (name === "data-cmt-typeopt" ? node?.querySelector('[data-cmt-typeopt][aria-checked="true"]') :
-    node?.querySelector(`[${name}]`) ?? (name === "data-cmt-composer" ? node?.querySelector("[data-cmt-close]") : null))?.focus();
+    node?.querySelector(`[${name}]`) ?? node?.querySelector(name === "data-cmt-composer" ? "[data-cmt-close]" :
+      // The edit box closed by itself: back to that message's Edit.
+      `[${name.replace(/^data-cmt-(?:edit|editsave|editcancel)=/u, "data-cmt-editbtn=")}]`))?.focus();
   const keyed = target => {
     for (const name of KEYED) {
       const found = target?.closest?.(`[${name}]`);
@@ -92,7 +99,12 @@ function mountDiscussion(ctx) {
   const render = () => {
     clear();
     const view = openId === newId && createCapture ? newDiscussionView(createCapture, saved.head, createType, saved.commentDiscussions.view) : openId && discussionView(saved.commentDiscussions.view, saved.head, openId, saved.commentAccount?.actorId);
-    if (editing && !view?.entries.some(entry => entry.message?.id === editing.messageId)) editing = null;
+    if (editing?.threadId === openId) {
+      const entry = view?.entries.find(item => item.message?.id === editing.messageId);
+      // Gone, or saved after all: the answer was lost, but the text is there now.
+      if (!entry || editing.status === "failed" && entry.body === editing.text.trim()) editing = null;
+      else editing.unseen = false;
+    }
     if (!view) { openId = null; place = null; showOpen(); return; }
     showOpen();
     const confirmed = saved.commentDiscussions.confirmed?.filter(reply => reply.threadId === openId) ?? [];
@@ -136,7 +148,7 @@ function mountDiscussion(ctx) {
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
   // Ordinary redraws instead retain the active control and caret.
   const open = id => {
-    if (openId !== id) editing = null;
+    if (openId !== id) leave();
     openId = id;
     place = null;
     const view = render();
@@ -145,11 +157,21 @@ function mountDiscussion(ctx) {
     if (name) focus(name);
     place = control(document.activeElement) || null;
   };
+  // Leaving a thread drops an unfinished edit (r2), but never one still being saved, nor one that
+  // failed after the reader left.
+  const leave = () => { if (editing?.status !== "saving" && !editing?.unseen) editing = null; };
+  // A save settles whenever it settles: only move focus that is still on it, or was lost.
+  const settle = name => {
+    const active = document.activeElement;
+    if (!active || active === document.body || active.closest?.("[data-cmt-msg]") && node?.contains(active)) redraw(name);
+    else if (place) redraw(place);
+    else render();
+  };
   const back = () => {
     const id = openId;
     if (id === newId && (sending || createRetry || refreshRequired)) return;
     openId = null;
-    editing = null;
+    leave();
     place = null;
     clear();
     showOpen();
@@ -338,7 +360,10 @@ function mountDiscussion(ctx) {
       sending = false;
       if (alive && openId === edit.threadId) {
         if (edit.status === "saving" && editing === edit) edit.status = "failed";
-        redraw(at(editing === edit ? "data-cmt-editsave" : "data-cmt-editbtn", edit.messageId));
+        settle(at(editing === edit ? "data-cmt-editsave" : "data-cmt-editbtn", edit.messageId));
+      } else if (alive && edit.status === "failed") {
+        edit.unseen = true;
+        toast("Couldn’t save your edit. Open the comment to try again.");
       }
     }
   };

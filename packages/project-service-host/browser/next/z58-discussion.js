@@ -62,6 +62,18 @@ function messageLinks(document, meta, facts, own) {
   }
 }
 
+/** r2's toast, over the script. Returns the function that takes it away. */
+export function commentToast(document, scroller, text, holdMs = 3_200) {
+  const root = element(document, "div", {role: "status", "aria-live": "polite", "data-cmt-toast": "1", "data-z58-toast": ""});
+  const close = element(document, "button", {type: "button", "aria-label": "Dismiss"}, "✕");
+  root.append(element(document, "span", {}, text), close);
+  const timer = setTimeout(dismiss, holdMs);
+  function dismiss() { clearTimeout(timer); root.remove(); }
+  close.addEventListener("click", dismiss);
+  scroller.append(root);
+  return dismiss;
+}
+
 /** Save is there once the text differs from what is saved. */
 export const canSaveEdit = (editing, body) => editing.status !== "saving" && !!editing.text.trim() && editing.text.trim() !== body;
 

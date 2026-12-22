@@ -90,7 +90,12 @@ export default {
     render();
     ctx.defer(clear);
     // Z58 posts a reply and reads the saved comments again: list them anew.
-    const changed = () => render();
+    // An open page refreshes at any moment (#1075), so keep a keyboard reader on their thread.
+    const changed = () => {
+      const held = owned?.some(node => node.contains(ctx.document.activeElement));
+      render();
+      if (held) focusPlace();
+    };
     ctx.frame.addEventListener("vera-comments-changed", changed);
     ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", changed));
     ctx.onResize(() => {

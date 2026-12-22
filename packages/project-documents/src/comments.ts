@@ -136,6 +136,20 @@ async function retry<T>(work: () => Promise<T>): Promise<T> {
   throw unavailable();
 }
 
+// Open pages read comments every few seconds, and a replay costs more the longer the history. The
+// digest names the exact saved bytes, so an unchanged state is replayed once per process. Applying an
+// operation never changes the state it is given. One entry per project: a newer state replaces it.
+const replayed = new Map<string, { digest: string; state: CommentStateV2 }>();
+const MAX_REPLAYED_PROJECTS = 32;
+function replay(projectId: string, row: CommentRow): CommentStateV2 {
+  const known = replayed.get(projectId);
+  replayed.delete(projectId);
+  const entry = known?.digest === row.state_digest ? known : { digest: row.state_digest, state: deserializeCommentStateV2(row.state_json) };
+  replayed.set(projectId, entry);
+  if (replayed.size > MAX_REPLAYED_PROJECTS) replayed.delete(replayed.keys().next().value!);
+  return entry.state;
+}
+
 /** The caller must hold the document row lock before accessing a comment head. */
 async function readCommentState(
   db: SqlClient, projectId: string, document: ScriptDocumentV2,
@@ -153,7 +167,7 @@ async function readCommentState(
       sha256(row.state_json) !== row.state_digest) throw unavailable();
   let state: CommentStateV2;
   try {
-    state = deserializeCommentStateV2(row.state_json);
+    state = replay(projectId, row);
   } catch {
     throw unavailable();
   }

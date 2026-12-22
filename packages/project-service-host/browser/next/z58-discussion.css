@@ -420,3 +420,45 @@
   text-wrap: pretty;
   overflow-wrap: anywhere;
 }
+
+/* r2's toast, over the script. */
+[data-z58-toast] {
+  box-sizing: border-box;
+  position: sticky;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: min(560px, calc(100% - 32px));
+  padding: 7px 7px 7px 14px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #171a20;
+  color: #e7e4dd;
+  box-shadow: 0 14px 34px rgb(0 0 0 / 46%);
+  font: 500 12.5px/1.4 Inter, sans-serif;
+}
+[data-z58-toast] > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-wrap: pretty;
+}
+[data-z58-toast] > button {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font: 500 12px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+[data-z58-toast] > button:focus-visible {
+  outline: 2px solid #f4e1b9;
+  outline-offset: 2px;
+}
