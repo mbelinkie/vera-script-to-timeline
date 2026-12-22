@@ -65,11 +65,17 @@ def _run(*command: str | Path) -> bytes:
     ).stdout
 
 
-def research_cut(source: Path, output: Path, start_ms: int, *extra: str) -> Path:
+def research_cut(
+    source: Path,
+    output: Path,
+    start_ms: int,
+    *extra: str,
+    duration_ms: int = DURATION_MS,
+) -> Path:
     """Research's renderer arguments (packages/media/src/video.ts), unchanged."""
     _run(
         *("ffmpeg", "-v", "error", "-nostdin", "-i", source),
-        *("-ss", f"{start_ms / 1000:.3f}", "-t", f"{DURATION_MS / 1000:.3f}"),
+        *("-ss", f"{start_ms / 1000:.3f}", "-t", f"{duration_ms / 1000:.3f}"),
         *("-map", "0:v:0", "-map", "0:a:0", "-sn", "-dn"),
         *("-map_metadata", "-1", "-map_chapters", "-1"),
         *("-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p"),
@@ -81,7 +87,7 @@ def research_cut(source: Path, output: Path, start_ms: int, *extra: str) -> Path
     return output
 
 
-def _snapshot(start_ms: int) -> Json:
+def _snapshot(start_ms: int, duration_ms: int) -> Json:
     return {
         "clipId": CLIP_ID,
         "clipVersion": 7,
@@ -98,9 +104,9 @@ def _snapshot(start_ms: int) -> Json:
             "firstSegmentId": CLIP_ID,
             "lastSegmentId": CLIP_ID,
             "exportStartMs": start_ms,
-            "exportEndMs": start_ms + DURATION_MS,
+            "exportEndMs": start_ms + duration_ms,
             "transcriptStartMs": start_ms,
-            "transcriptEndMs": start_ms + DURATION_MS,
+            "transcriptEndMs": start_ms + duration_ms,
             "timingPrecision": "cue",
             "text": "Generated caption",
         },
@@ -131,6 +137,8 @@ def _case(
     *extra: str,
     sample_rate: int = 48000,
     selection: tuple[int, int] | None = None,
+    duration_ms: int = DURATION_MS,
+    audio_policy: str = "full",
 ) -> Case:
     frames = tuple(range(8, SOURCE_FRAMES, 8))
     source = generate_synthetic_media(
@@ -144,10 +152,16 @@ def _case(
     assert source.muxed_path is not None
     export = root / "export"
     export.mkdir(parents=True)
-    cut = research_cut(source.muxed_path, export / f"{CLIP_ID}.mp4", start_ms, *extra)
+    cut = research_cut(
+        source.muxed_path,
+        export / f"{CLIP_ID}.mp4",
+        start_ms,
+        *extra,
+        duration_ms=duration_ms,
+    )
     subtitle = export / f"{CLIP_ID}.en.srt"
     subtitle.write_text("1\n00:00:00,000 --> 00:00:01,000\nGenerated caption\n")
-    snapshot = _snapshot(start_ms)
+    snapshot = _snapshot(start_ms, duration_ms)
     artifacts = [
         {
             "name": path.name,
@@ -167,7 +181,7 @@ def _case(
     document, dependencies = fixture["document"], fixture["dependencies"]
     row = document["activeDraft"]["blocks"][0]
     row["researchClip"] = snapshot
-    row["payload"]["audioPolicy"] = "full"
+    row["payload"]["audioPolicy"] = audio_policy
     bind_research_cut(row, export, MediaTools())
     if selection is not None:
         start, end = selection
@@ -336,11 +350,6 @@ def test_every_start_and_rate_builds_in_sync(
     assert sound["recordRange"]["startFrame"] == 0
     first = sound["audio"]["sampleRange"]["startFrame"]
     assert first == math.ceil(case.lead * 48000)
-    if rate == RATES[2]:
-        # A whole 2 s cut can miss the package's half-frame sound tolerance (#249),
-        # early sound or not. 55 frames at 29.97 are exactly 44 timeline frames.
-        case = _case(tmp_path / "part", rate, start_ms, selection=(0, 55))
-        prepared = _prepare(case, monkeypatch)
     _assert_sync(case, _package(prepared, tmp_path))
 
 

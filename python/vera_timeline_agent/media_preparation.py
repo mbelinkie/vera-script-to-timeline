@@ -40,6 +40,7 @@ from vera_timeline_agent.media_preparation_support import (
     _fsync_directory,
     _write_record,
     require_qualification,
+    sound_ends_too_early,
     sound_starts_too_early,
 )
 from vera_timeline_agent.media_preparation_support import (
@@ -1189,11 +1190,22 @@ def _prepare_audio(
     start = inspection.pts_origin + geometry.start - origin
     end = inspection.pts_origin + geometry.end - origin
     first, exclusive = math.ceil(start * 48000), math.ceil(end * 48000)
-    if start < 0 or end > Fraction(inspection.audio_samples, sample_rate):
+    available = Fraction(inspection.audio_samples, sample_rate)
+    picture_end = inspection.pts_origin + len(inspection.video_frames) / inspection.rate
+    if (
+        start < 0
+        or start >= available
+        or (
+            end > available
+            and sound_ends_too_early(picture_end, origin + available, inspection.rate)
+        )
+    ):
         raise MediaPreparationError(
             "source_shortage",
             "selected audio does not cover exact picture interval/handles",
         )
+    # A last picture may outlast its sound: the rest of that frame is silence.
+    silent_tail = max(0, exclusive - max(first, math.ceil(available * 48000)))
     offset = Fraction(first, 48000) - start
     expected_samples = exclusive - first
     output = attempt / "audio.wav"
@@ -1213,7 +1225,8 @@ def _prepare_audio(
             "-dn",
             "-af",
             f"aresample=48000:async=0,atrim=start_sample={first}:end_sample={exclusive},"
-            "asetpts=PTS-STARTPTS",
+            + (f"apad=whole_len={expected_samples}," if silent_tail else "")
+            + "asetpts=PTS-STARTPTS",
             "-c:a",
             "pcm_s24le",
             "-ar",
@@ -1276,6 +1289,7 @@ def _prepare_audio(
         ),
         "boundaryOffset": wire(offset),
         "endpointError": wire(endpoint_error),
+        **({"silentTailSamples": silent_tail} if silent_tail else {}),
     }
 
 
