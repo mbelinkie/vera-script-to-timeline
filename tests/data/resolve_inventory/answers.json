@@ -1,5 +1,5 @@
 {
-  "provenance": "Written by hand, not recorded from Resolve. Version and product shapes follow studio_spike.connected_facts; transition spans follow RK-40; the preset that loads without changing the format follows docs/verification/issue-329-studio-render.md. Preset names and exports are invented. Replace with the output of `resolve_inventory_cli record` from a Mac.",
+  "provenance": "Written by hand, not recorded from Resolve. Version and product shapes follow studio_spike.connected_facts; transition spans follow RK-40; the preset that loads without changing the format follows the #329 render check. Preset names and exports are invented. Replace with the output of `resolve_inventory_cli record` from a Mac.",
   "installed": true,
   "running": true,
   "productName": "DaVinci Resolve Studio",

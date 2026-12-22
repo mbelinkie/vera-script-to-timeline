@@ -1,6 +1,6 @@
 """#1317: the thin Resolve layer makes the calls it means to, in a safe order.
 
-``FakeResolve`` is written from docs/RESOLVE_KNOWLEDGE_GUIDE.md. Passing here
+``FakeResolve`` is written from the Resolve knowledge guide. Passing here
 shows the calls fit together. It is not evidence that Resolve behaves this way.
 """
 

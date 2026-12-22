@@ -2,7 +2,7 @@
 
 It fetches raw answers and makes no decision about them. It was written without
 access to Resolve and has not run there. Calls marked ASSUMED have no earlier
-result in docs/RESOLVE_KNOWLEDGE_GUIDE.md; docs/verification/issue-1317.md lists
+result in the Resolve knowledge guide; the #1317 verification note lists
 them with the steps that check each one.
 """
 
