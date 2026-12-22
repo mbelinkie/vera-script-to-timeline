@@ -173,6 +173,11 @@ narration timing and checks the audio against its saved hash. Refresh the
 prepared inputs after changing the narration. A replacement also needs a
 verified Research cut in the configured project media or export root.
 
+The script preview plays that same prepared narration while it matches a row's
+words. On a Mac, other spoken rows use the built-in `say` voice, made and kept
+on that computer; elsewhere they are silent for their estimated length. The
+computer voice is never used in a build.
+
 Narration uses the selected voice profile and the same project-local cache on
 each run. If the script needs narration, pass the matching `--data-policy`.
 To generate audio missing from the cache, also pass `--confirm-provider-call`

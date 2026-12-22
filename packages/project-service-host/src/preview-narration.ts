@@ -89,6 +89,8 @@ export class PreviewNarration {
   private waiting: Job[] = [];
   private speaking: Promise<void> | null = null;
   private readonly failed = new Map<string, number>();
+  /** Sounds the script planned last needs; they are never removed to save space. */
+  private inUse = new Set<string>();
   /** Hashes of narration files already read, by path. */
   private readonly hashes = new Map<string, { stamp: string; hash: string }>();
   private prepared: { stamp: string; value: Prepared } | null = null;
@@ -108,17 +110,19 @@ export class PreviewNarration {
 
     // The plan decides which rows have usable narration, so there is one rule for "still matches the words".
     const blocks = new Map(document.activeDraft.blocks.map((block) => [block.id, block]));
-    const ready: PreviewComputerVoiceV2[] = []; const missing: (Job & { row: number })[] = [];
+    const ready: PreviewComputerVoiceV2[] = []; const missing: (Job & { row: number })[] = []; const inUse = new Set<string>();
     for (const [row, { rowId, voice, words }] of plan.rows.entries()) {
       if (voice !== "silent" || !words.length) continue;
       const block = blocks.get(rowId) as NarrationBlockV2;
       const text = this.spoken(block);
       if (!text) continue;
       const key = sha256(JSON.stringify(["preview-voice/v1", this.voice.id, text]));
+      inUse.add(this.path(projectId, key));
       const durationSamples = await this.cachedSamples(projectId, key);
       if (durationSamples) ready.push({ blockId: rowId, textHash: `sha256:${sha256(block.text)}`, audioId: key, durationSamples, sampleRate: PREVIEW_VOICE_SAMPLE_RATE });
       else if ((this.failed.get(key) ?? 0) <= Date.now()) missing.push({ projectId, key, text, row });
     }
+    this.inUse = inUse;
     // Playback runs forward: rows from the playhead on, then earlier ones, nearest first.
     const from = Math.max(0, plan.rows.findIndex((row) => row.rowId === fromRowId));
     const distance = (row: number): number => row >= from ? row - from : plan.rows.length + from - row;
@@ -226,6 +230,8 @@ export class PreviewNarration {
   private async speakWaiting(): Promise<void> {
     // One at a time: the preview may be playing on the same computer.
     for (let job = this.waiting.shift(); job; job = this.waiting.shift()) {
+      // It may have been asked for again while it was failing.
+      if ((this.failed.get(job.key) ?? 0) > Date.now()) continue;
       try { await this.speak(job); this.failed.delete(job.key); } catch { this.failed.set(job.key, Date.now() + RETRY_MS); }
     }
     this.speaking = null;
@@ -260,7 +266,7 @@ export class PreviewNarration {
     let bytes = files.reduce((sum, file) => sum + file.size, 0);
     for (const file of files.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
       if (bytes <= (this.options.maximumBytes ?? 512 * 1024 * 1024)) return;
-      if (file.path === keep) continue;
+      if (file.path === keep || this.inUse.has(file.path)) continue;
       await rm(file.path, { force: true });
       bytes -= file.size;
     }

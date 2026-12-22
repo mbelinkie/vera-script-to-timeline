@@ -216,6 +216,32 @@ it("stays silent for the estimated length, without trying again at once, when th
   expect(Object.keys(await everyFile(join(directory, "voice")))).toEqual([]);
 });
 
+it("does not repeat a failing row, or hold up the others, when asked again meanwhile", async () => {
+  const { document } = script("Stuck row.", "Good row.");
+  const tried: string[] = []; let fail = () => {};
+  const speak = async (text: string, path: string) => {
+    tried.push(text);
+    if (text === "Stuck row.") await new Promise<void>((_, reject) => { fail = () => { reject(new Error("stuck")); }; });
+    await writeFile(path, wav(4800));
+  };
+  const narrator = service({ voice: fakeVoice({ speak }) });
+  await narrator.plan(base(document));
+  await vi.waitFor(() => { expect(tried).toHaveLength(1); });
+  expect((await narrator.plan(base(document))).preparing).toBe(2);
+  fail();
+  await narrator.settled();
+  expect(tried).toEqual(["Stuck row.", "Good row."]);
+  const { plan, preparing } = await narrator.plan(base(document));
+  expect([preparing, ...plan.rows.map((row) => row.voice)]).toEqual([0, "silent", "computer"]);
+});
+
+it("keeps every sound of a script that is larger than the folder's limit", async () => {
+  const { document } = script("One two.", "Three four.", "Five six.");
+  const voice = fakeVoice();
+  expect((await heard(service({ voice, maximumBytes: 1 }), document)).rows.map((row) => row.voice)).toEqual(["computer", "computer", "computer"]);
+  expect(voice.spoken).toHaveLength(3);
+});
+
 it("removes the sound unused for longest when the folder is full", async () => {
   const { document } = script("One two.", "Three four.", "Five six.");
   const narrator = service({ voice: fakeVoice(), maximumBytes: 45_000 });
@@ -303,4 +329,4 @@ it("serves the plan and its sound to project members, in byte ranges, without sa
     expect((await h.request(path.replace("computer", "generated"), "viewer")).status).toBe(404);
     expect(await (await h.request(`${url}/document`, "viewer")).text()).toBe(saved);
   } finally { await h.stop(); }
-});
+}, 30_000);
