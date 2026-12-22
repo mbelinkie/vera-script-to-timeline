@@ -618,6 +618,39 @@ export async function captureState(page, screenSelector, regions) {
   return { screen, captures };
 }
 
+// #1768: Producer approved removing the reference's mock browser chrome.
+// Reflow only the affected locked Comments comparison, after recording the
+// unmodified state and all its other regions. No pixel masks or size waivers.
+export function needsChromeFreeComments(region) {
+  return region.id === "s03.dfz-z45-comments.comments" &&
+    region.reference?.design === "s03-r36" && region.state === "s03.comments";
+}
+
+export async function reflowCommentsReference(page, viewport) {
+  return page.evaluate(({ width, height }) => {
+    const frame = document.querySelector('[data-frame="1"]');
+    const nav = frame?.querySelector(':scope > [data-product-nav="1"]');
+    const strip = nav?.previousElementSibling;
+    const panel = frame?.querySelector('[data-cmt-sidebar="1"]');
+    const check = (condition, message) => { if (!condition) throw new Error(`#1768: ${message}`); };
+    check(frame && nav && strip && panel, "missing reference frame, nav, strip or Comments panel");
+    check(strip.style.height === "var(--titlebar-h)" && strip.getBoundingClientRect().height === 30 &&
+      strip.textContent.includes("vera.suite / script-to-timeline / harbor-lights-explainer"), "unexpected mock chrome");
+    const before = panel.getBoundingClientRect();
+    const frameBefore = frame.getBoundingClientRect();
+    check(frameBefore.width === width && frameBefore.height === height, "unexpected reference viewport");
+    check(before.width === (width === 1280 ? 340 : 300) && before.height === (height === 800 ? 610 : 580),
+      "unexpected original Comments geometry");
+    strip.style.setProperty("display", "none", "important");
+    const after = panel.getBoundingClientRect();
+    const frameAfter = frame.getBoundingClientRect();
+    check(frameAfter.width === width && frameAfter.height === height && after.width === before.width &&
+      after.height === before.height + 30 && after.y === before.y - 30 && after.x === before.x,
+      "Comments did not reflow by exactly the approved 30 px");
+    return { original: { width: before.width, height: before.height }, reflowed: { width: after.width, height: after.height } };
+  }, VIEWPORTS[viewport]);
+}
+
 export async function selectNextCaptureApp(app, plan) {
   if (plan?.provisionFixture === undefined) return app;
   if (plan.signedIn || !app.selectFixture) throw Error("selected fixture needs the enrolled seed");
@@ -1158,6 +1191,24 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           capture = { screen: side.base, captures: new Map([[region.id, side]]) };
         } else {
           capture = await captureState(opened.page, group.screen, group.regions);
+          const comments = group.regions.find(needsChromeFreeComments);
+          if (comments) {
+            const original = capture.captures.get(comments.id);
+            try {
+              if (!original?.base) throw new Error("#1768: original Comments reference capture missing");
+              const reflow = await reflowCommentsReference(opened.page, viewportName);
+              const selector = comments.design.selector;
+              // Already settled above; do not advance reference fixture timers again.
+              const settled = await settle(opened.page, selector, { advance: async () => {} });
+              const png = PNG.sync.read(settled.bytes);
+              invariant(png.width === reflow.reflowed.width && png.height === reflow.reflowed.height,
+                "#1768: reflowed Comments capture changed size");
+              capture.captures.set(comments.id, { base: { stable: settled.stable && original.base.stable, bytes: settled.bytes, png,
+                structure: await collectStructure(opened.page, selector) }, routes: [], original: original.base, reflow });
+            } catch (error) {
+              capture.captures.set(comments.id, { error: errorLine(error), original: original?.base });
+            }
+          }
         }
         renders.push({ ...capture, log: opened.log });
       } catch (error) {
@@ -1236,6 +1287,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       const allowed = exceptionsFor(exceptions, region.id, viewportName);
       const firstCapture = renders[0]?.captures.get(region.id);
       const secondCapture = renders[1]?.captures.get(region.id);
+      if (firstCapture?.original) await writeFile(path.join(regionPath, "design-original.png"), firstCapture.original.bytes);
+      if (secondCapture?.original) await writeFile(path.join(regionPath, "design-original-repeat.png"), secondCapture.original.bytes);
       let selfCheck;
       if (reachError || !firstCapture || !secondCapture || firstCapture.error || secondCapture.error) {
         selfCheck = { pass: false, summary: reachError ?? `the region could not be captured: ${firstCapture?.error ?? secondCapture?.error ?? "missing"}` };
@@ -1309,6 +1362,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         reference: `${region.reference.design}/${region.reference.entry}`,
         state: region.state ?? null,
         viewport: viewportName,
+        ...(firstCapture?.reflow ? { referenceReflow: firstCapture.reflow } : {}),
         selfCheck,
         designLog,
         app: appResult,

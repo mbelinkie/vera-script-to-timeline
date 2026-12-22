@@ -12,8 +12,35 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
 import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/library-badge-read.js";
-import { LAUNCH_ARGS, compareCaptures, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, compareCaptures, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, needsChromeFreeComments, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowCommentsReference, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
+
+test("#1768 reference reflow is confined to the locked r36 Comments region", () => {
+  const region = { id: "s03.dfz-z45-comments.comments", reference: { design: "s03-r36" }, state: "s03.comments" };
+  assert.equal(needsChromeFreeComments(region), true);
+  assert.equal(needsChromeFreeComments({ ...region, id: "s03.dfz-z45-comments.header" }), false);
+  assert.equal(needsChromeFreeComments({ ...region, reference: { design: "s03-r29" } }), false);
+  assert.equal(needsChromeFreeComments({ ...region, state: "s03.default" }), false);
+});
+
+test("#1768 mock chrome reflow grows the entire Comments crop by exactly 30 px", async () => {
+  const browser = await chromium.launch({ args: LAUNCH_ARGS });
+  try {
+    for (const [name, { width, height }] of Object.entries(VIEWPORTS)) {
+      const page = await browser.newPage({ viewport: { width, height } });
+      const sidebarWidth = width === 1280 ? 340 : 300;
+      const sidebarHeight = height === 800 ? 610 : 580;
+      await page.setContent(`<div data-frame="1" style="--titlebar-h:30px;width:${width}px;height:${height}px;display:flex;flex-direction:column">
+        <div style="height:var(--titlebar-h);flex:none">vera.suite / script-to-timeline / harbor-lights-explainer</div>
+        <div data-product-nav="1" style="height:${height - sidebarHeight - 30}px;flex:none"></div>
+        <aside data-cmt-sidebar="1" style="width:${sidebarWidth}px;flex:1"></aside></div>`);
+      const expected = { original: { width: sidebarWidth, height: sidebarHeight }, reflowed: { width: sidebarWidth, height: sidebarHeight + 30 } };
+      assert.deepEqual(await reflowCommentsReference(page, name), expected);
+      await assert.rejects(reflowCommentsReference(page, name), /unexpected mock chrome/);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
 const fakePage = (state) => ({ context: () => ({ storageState: async () => state }) });
