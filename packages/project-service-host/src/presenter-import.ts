@@ -2,7 +2,7 @@ import { type ChildProcessByStdio, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
   rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { basename, delimiter, isAbsolute, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 
@@ -102,6 +102,8 @@ interface ImportFile {
   hold: { state: HoldState; reason: string | null } | null;
   facts: Facts | null;
   previews: Record<string, string | null> | null;
+  /** Why there is no preview. The takes are found all the same. */
+  previewProblem: string | null;
   /** A sound file is either separate sound for a clip or a recording of its own. */
   role: "separate_sound" | "recording" | null;
   sync: Sync | null;
@@ -221,7 +223,7 @@ function runWorker(
       !/TOKEN|BEARER|SECRET|PASSWORD|DATABASE_URL|^PG/u.test(key)));
     const errors = openSync(log, "w", 0o600);
     const child = spawn(config.python, [...(config.worker ?? ["-m", "vera_timeline_agent.presenter_import"])],
-      { cwd: config.cwd, env: { ...env, PYTHONPATH: join(config.cwd, "python") }, stdio: ["pipe", "pipe", errors] }) as ChildProcessByStdio<Writable, Readable, null>;
+      { cwd: config.cwd, env: { ...env, PYTHONPATH: join(config.cwd, "python") + delimiter + config.cwd }, stdio: ["pipe", "pipe", errors] }) as ChildProcessByStdio<Writable, Readable, null>;
     closeSync(errors);
     let last: WorkerReply | undefined, limit: NodeJS.Timeout | undefined;
     const stop = () => {
@@ -326,7 +328,7 @@ export class PresenterImport {
       }
       added++;
       list.files.push({ fileId: randomUUID(), pickId, path, name: basename(path), size, mtimeMs, by: principal,
-        stage: "check", hold: null, facts: null, previews: null, role: null, sync: null, allSounds: false,
+        stage: "check", hold: null, facts: null, previews: null, previewProblem: null, role: null, sync: null, allSounds: false,
         analysed: null, published: null, workMs: 0 });
     }
     this.save(projectId);
@@ -438,7 +440,7 @@ export class PresenterImport {
           sync: file.sync && { state: file.sync.state, confirmed: file.sync.confirmed, useCameraSound: file.sync.useCameraSound,
             soundFileId: file.sync.soundId, soundName: files.find((other) => other.fileId === file.sync!.soundId)?.name ?? null,
             offsetMs: file.sync.offsetMs, nudgeFrames: file.sync.nudgeFrames, frameRate: file.sync.frameRate },
-          published: file.published,
+          previewProblem: file.previewProblem, published: file.published,
         };
       }),
     };
@@ -585,14 +587,14 @@ export class PresenterImport {
       return;
     }
     Object.assign(file, { size: before!.size, mtimeMs: before!.mtimeMs, facts, stage: "prepare",
-      previews: null, role: null, sync: null, analysed: null, published: null, workMs: 0 });
+      previews: null, previewProblem: null, role: null, sync: null, analysed: null, published: null, workMs: 0 });
   }
 
   private async prepare(projectId: string, file: ImportFile): Promise<void> {
     const { sha256, kind, videoStream, audioStream } = file.facts!;
-    const { previews } = await this.step<{ previews: Record<string, string | null> }>(projectId, file, { action: "prepare",
+    const { previews, previewProblem } = await this.step<Pick<ImportFile, "previews" | "previewProblem">>(projectId, file, { action: "prepare",
       sha256, kind, videoStream, audioStream, cache: join(this.root, projectId, "previews"), folder: this.folder(projectId, file) });
-    Object.assign(file, { previews, stage: "pair" });
+    Object.assign(file, { previews, previewProblem, stage: "pair" });
   }
 
   private async pair(projectId: string, file: ImportFile): Promise<void> {

@@ -19,6 +19,7 @@ import type { AuthoringResearchCatalog } from "../src/authoring.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import type { PageAuthoringInfrastructure } from "../src/page-authoring.js";
 import type { ProblemReportConfig } from "../src/problem-reports.js";
+import type { PresenterImportConfig } from "../src/presenter-import.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
 /** Only the disposable runtime proof uses the legacy QA authoring mount. */
@@ -30,7 +31,8 @@ interface QaAuthoringFixture {
 /** Synthetic credentials never accepted outside this disposable harness. */
 export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number,
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
-  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false) {
+  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false,
+  presenter?: { imports: PresenterImportConfig; edit: (document: ScriptDocumentV2) => void }) {
   const localMode = qaAuthoring !== undefined || localIdentity;
   const db = new PGlite(); await db.waitReady;
   let previous = Promise.resolve();
@@ -99,6 +101,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(problemReports && { problemReports }),
       ...(pageAuthoring && { pageAuthoring }),
       ...(countdownRoot && { countdownRoot }),
+      ...(presenter && { presenterImport: presenter.imports }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
       if (!migrate) return [];
@@ -118,6 +121,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     const document = (JSON.parse(readFileSync(new URL(
       "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 }).document;
     document.projectId = projectId; document.id = randomUUID(); document.title = "Synthetic account script";
+    presenter?.edit(document);
     await documents.createProject(actors.owner!, { projectId, title: document.title, clientRequestId: randomUUID(), document });
     await auth.changeMembership(projectId, actors.owner!, actors.editor!.principalId, "editor");
     await auth.changeMembership(projectId, actors.owner!, actors.viewer!.principalId, "viewer");

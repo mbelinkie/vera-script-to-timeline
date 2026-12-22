@@ -29,6 +29,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, cast
 
@@ -148,13 +149,14 @@ def check(request: Json, reply: Reply) -> Json:
 
 
 def _sound_preview(source: Path, sha256: str, cache: Path) -> Json:
+    """A small listening version. Plain samples would be the original again."""
     folder = cache / "sound" / sha256.removeprefix("sha256:")
     if not folder.is_dir():
         folder.parent.mkdir(parents=True, exist_ok=True)
         # Built aside and moved into place, so a folder here is always whole.
         pending = Path(tempfile.mkdtemp(prefix=".pending-", dir=folder.parent))
         try:
-            wav = pending / "audio.wav"
+            wav = pending / "samples.wav"
             run_tool(
                 [
                     *("ffmpeg", "-v", "error", "-nostdin", "-i", str(source)),
@@ -164,24 +166,69 @@ def _sound_preview(source: Path, sha256: str, cache: Path) -> Json:
                 ]
             )
             (pending / "waveform.json").write_text(json.dumps(_read_audio_peaks(wav)))
+            run_tool(
+                [
+                    *("ffmpeg", "-v", "error", "-nostdin", "-i", str(wav)),
+                    *("-c:a", "aac", "-b:a", "128k", str(pending / "audio.m4a")),
+                ]
+            )
+            wav.unlink()
             os.rename(pending, folder)
         finally:
             shutil.rmtree(pending, ignore_errors=True)
     return {
-        "audio": str((folder / "audio.wav").relative_to(cache)),
+        "audio": str((folder / "audio.m4a").relative_to(cache)),
         "waveform": str((folder / "waveform.json").relative_to(cache)),
     }
 
 
+def _evenly_timed(path: Path, stream: int) -> bool:
+    """Whether frame N is always shown at N / rate. Cuts are counted in frames,
+    so in a recording where that is not true they would land in the wrong place."""
+    probe = json.loads(
+        run_tool(
+            [
+                *("ffprobe", "-v", "error", "-select_streams", str(stream)),
+                *("-show_entries", "stream=r_frame_rate,time_base:packet=pts"),
+                *("-of", "json", str(path)),
+            ]
+        )
+    )
+    (video,) = probe["streams"]
+    rate, tick = Fraction(video["r_frame_rate"]), Fraction(video["time_base"])
+    times = sorted(p["pts"] for p in probe["packets"] if "pts" in p)
+    # One tick either way is rounding in the file's own clock.
+    return len(times) == len(probe["packets"]) and all(
+        abs((pts - times[0]) * tick - n / rate) <= tick for n, pts in enumerate(times)
+    )
+
+
 def prepare(request: Json, reply: Reply) -> Json:
-    """Previews. Finished ones are verified and used again, never remade."""
+    """Previews. Finished ones are verified and used again, never remade.
+
+    A picture the preview maker cannot take, such as one with no colour details,
+    still has takes to find. Then there is no preview, and the reason is given.
+    """
     path, cache = _present(Path(request["path"])), Path(request["cache"])
     sha256 = request["sha256"]
     if request["kind"] == "sound":
         _unchanged(path, sha256)
         previews = _sound_preview(path, sha256, cache)
         _unchanged(path, sha256)
-        return {"previews": previews}
+        return {"previews": previews, "previewProblem": None}
+    if not _evenly_timed(path, request["videoStream"]):
+        raise Refused("uneven_frame_rate")
+    try:
+        previews = _clip_previews(path, request, cache, reply)
+    except MediaPreparationError as error:
+        if error.code in _PREVIEW_CODES:
+            raise
+        traceback.print_exc()
+        return {"previews": None, "previewProblem": error.code}
+    return {"previews": previews, "previewProblem": None}
+
+
+def _clip_previews(path: Path, request: Json, cache: Path, reply: Reply) -> Json:
     steps = len(REVIEW_STAGES) + 1
     progress = {"event": "progress", "stage": "preparing", "steps": steps}
     reply({**progress, "step": 1})
@@ -191,7 +238,7 @@ def prepare(request: Json, reply: Reply) -> Json:
         audio_stream_index=request["audioStream"],
         tools=_LongTools(),
     )
-    if source.inspection.content_hash != sha256:
+    if source.inspection.content_hash != request["sha256"]:
         raise Refused("changed")
     previews = {}
     for number, stage in enumerate(REVIEW_STAGES, 2):
@@ -204,7 +251,7 @@ def prepare(request: Json, reply: Reply) -> Json:
         )
         artifact = done.artifact_path
         previews[stage] = artifact and str(artifact.relative_to(cache.resolve()))
-    return {"previews": previews}
+    return previews
 
 
 def pair(request: Json, reply: Reply) -> Json:
@@ -275,11 +322,10 @@ STEPS: dict[str, Callable[[Json, Reply], Json]] = {
     "pair": pair,
     "find": find,
 }
+# The preview maker's reasons that stop the file, not only its preview.
 _PREVIEW_CODES = {
     "changed_media": "changed",
     "missing_media": "missing",
-    "decode_or_tool_failure": "unreadable",
-    "unsupported_vfr_or_timebase": "uneven_frame_rate",
     "tool_unavailable": "tools_missing",
     "unsupported_tools": "tools_missing",
 }
@@ -300,7 +346,7 @@ def run_step(request: Json, reply: Reply) -> Json:
         code = "engine_missing" if error.code == "runtime-missing" else "engine_failed"
     except MediaPreparationError as error:
         traceback.print_exc()
-        code = _PREVIEW_CODES.get(error.code, "preview_failed")
+        code = _PREVIEW_CODES[error.code]
     except (TakesError, OSError, ValueError):
         traceback.print_exc()
         if shutil.which("ffprobe") is None or shutil.which("ffmpeg") is None:
@@ -319,7 +365,10 @@ def run_step(request: Json, reply: Reply) -> Json:
 def _descendants(parent: int) -> list[int]:
     """Every process below this one, whatever process group it is in."""
     listing = subprocess.run(
-        ["ps", "-A", "-o", "pid=,ppid=,stat="], capture_output=True, text=True, check=False
+        ["ps", "-A", "-o", "pid=,ppid=,stat="],
+        capture_output=True,
+        text=True,
+        check=False,
     ).stdout
     children: dict[int, list[int]] = {}
     for line in listing.splitlines():
@@ -334,7 +383,7 @@ def _descendants(parent: int) -> list[int]:
     return found
 
 
-def _alive(pid: int) -> bool:
+def _running(pid: int) -> bool:
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -356,7 +405,7 @@ def stop_everything() -> None:
                 os.kill(pid, signal.SIGTERM)
         told |= new
         time.sleep(0.1)
-        left = {pid for pid in told if _alive(pid)}
+        left = {pid for pid in told if _running(pid)}
         if time.monotonic() >= deadline or not left & set(_descendants(os.getpid())):
             break
     for pid in left | set(_descendants(os.getpid())):
@@ -365,9 +414,10 @@ def stop_everything() -> None:
     os._exit(130)
 
 
-def _stop_when_closed(stream: int) -> None:
+def _stop_when_closed(stream: int, stopping: threading.Event) -> None:
     while os.read(stream, 1024):
         pass
+    stopping.set()
     stop_everything()
 
 
@@ -383,12 +433,19 @@ def main() -> int:
         if not byte:
             return 2
         line += byte
-    threading.Thread(target=_stop_when_closed, args=(requests,), daemon=True).start()
+    stopping = threading.Event()
+    watcher = threading.Thread(
+        target=_stop_when_closed, args=(requests, stopping), daemon=True
+    )
+    watcher.start()
 
     def reply(event: Json) -> None:
         os.write(replies, (json.dumps(event) + "\n").encode())
 
-    reply(run_step(json.loads(line), reply))
+    done = run_step(json.loads(line), reply)
+    if stopping.is_set():
+        watcher.join()  # it ends this process once every engine has stopped
+    reply(done)
     return 0
 
 
