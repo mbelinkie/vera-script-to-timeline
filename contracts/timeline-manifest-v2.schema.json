@@ -1289,7 +1289,7 @@
           "description": "Resolved frozen image-motion intent; absent only for historical compiler input without a motion default or override."
         },
         "background": {
-          "$ref": "compiler-dependencies-v2.schema.json#/$defs/SolidStillBackgroundV1"
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/StillBackgroundV1"
         }
       },
       "if": {

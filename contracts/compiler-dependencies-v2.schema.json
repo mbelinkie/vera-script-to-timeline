@@ -1546,7 +1546,29 @@
         }
       }
     },
-    "PreparedStillBackgroundV1": {
+    "BlurredCopyStillBackgroundV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "const": "blurred_copy"
+        }
+      }
+    },
+    "StillBackgroundV1": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SolidStillBackgroundV1"
+        },
+        {
+          "$ref": "#/$defs/BlurredCopyStillBackgroundV1"
+        }
+      ]
+    },
+    "PreparedSolidStillBackgroundV1": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1570,6 +1592,36 @@
           "$ref": "#/$defs/PositiveSafeInteger"
         }
       }
+    },
+    "PreparedBlurredCopyStillBackgroundV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "mode": {
+          "const": "blurred_copy"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "PreparedStillBackgroundV1": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/PreparedSolidStillBackgroundV1"
+        },
+        {
+          "$ref": "#/$defs/PreparedBlurredCopyStillBackgroundV1"
+        }
+      ]
     },
     "PreparedMediaBindingV1": {
       "type": "object",

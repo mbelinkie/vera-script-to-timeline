@@ -99,9 +99,9 @@ export interface MediaRequirementsInputV2 {
   frameRate: RationalRate;
 }
 
-type SolidStillBackground = Extract<NonNullable<AuthoringDefaultsV2["imageBackground"]>, { mode: "solid" }>;
+type StillBackground = Exclude<NonNullable<AuthoringDefaultsV2["imageBackground"]>, { mode: "black" }>;
 type StillFraming = "contain" | "cover" | "native";
-type StillPrepIntent = { framingPolicy: "contain"; background: SolidStillBackground }
+type StillPrepIntent = { framingPolicy: "contain"; background: StillBackground }
   | { framingPolicy: "cover" | "native"; background?: never };
 
 export interface MediaRequirementV2 {
@@ -1380,7 +1380,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
             if (!sufficient) diagnostics.push(diagnostic("SOURCE_INSUFFICIENT", "The visual-only source does not cover its exact selected duration.", entity("media_reference", descriptor.mediaReferenceId, "sourceSufficiency"), { kind: "source_sufficiency", requiredRange: required, availableRange: available }, ["prepare_media"]));
             if (!binding) {
               if (requirePrepared) diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The visual-only occurrence has no verified preparation binding.", entity("occurrence", descriptor.payloadId, requirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
-            } else if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !solidBindingMatches(binding, stillIntent, dependencies.timeline)) {
+            } else if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !backgroundBindingMatches(binding, stillIntent, dependencies.timeline)) {
               diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The visual-only preparation binding does not match its source identity, mapping, target rate or decoded samples.", entity("occurrence", descriptor.payloadId, requirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
             } else {
               try {
@@ -1770,7 +1770,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         }
         if (!binding) {
           if (requirePrepared) diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The source descriptor has no matching verified preparation binding.", entity("occurrence", descriptor.payloadId, requirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
-        } else if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !solidBindingMatches(binding, stillIntent, dependencies.timeline)) {
+        } else if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !backgroundBindingMatches(binding, stillIntent, dependencies.timeline)) {
           diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The verified preparation binding does not match its source identity, mapping, target rate or decoded samples.", entity("occurrence", descriptor.payloadId, requirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
         } else if (sufficient && requiredEnd) {
           try {
@@ -1990,7 +1990,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         if (requirePrepared) diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The overlay has no verified preparation binding.", entity("overlay_event", overlay.id, "preparedMedia"), undefined, ["prepare_media"]));
         continue;
       }
-      if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !solidBindingMatches(binding, stillIntent, dependencies.timeline)) {
+      if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !backgroundBindingMatches(binding, stillIntent, dependencies.timeline)) {
         diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The overlay preparation binding does not match its source identity, mapping, target rate or decoded samples.", entity("occurrence", descriptor.payloadId, descriptor.preparedMediaRequirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
         continue;
       }
@@ -2190,14 +2190,14 @@ function stillPreparationIntent(
   background: AuthoringDefaultsV2["imageBackground"],
 ): StillPrepIntent | undefined {
   // Historical black needs stay byte-identical, including absence of this field.
-  if (background?.mode !== "solid") return undefined;
+  if (background === undefined || background.mode === "black") return undefined;
   const framing = stillFramingPolicy(pictureKind, framingPolicy);
   if (!framing) return undefined;
   return framing === "contain" ? { framingPolicy: framing, background: structuredClone(background) }
     : { framingPolicy: framing };
 }
 
-function solidBindingMatches(
+function backgroundBindingMatches(
   binding: CompilerDependenciesV2["preparedMedia"][number],
   intent: StillPrepIntent | undefined,
   timeline: Pick<CompilerDependenciesV2["timeline"], "width" | "height">,
@@ -2707,7 +2707,7 @@ function makeReport(diagnostics: BuildDiagnosticV2[], manifest: TimelineManifest
       && sameJson(descriptor.sourceFrameMap, firstDescriptor.sourceFrameMap));
     const validBinding = !!binding && sameSource && items.every((item, index) => item.sourceSufficiency === "sufficient"
       && validPreparedBinding(descriptors[index]!, binding, manifest.timeline.frameRate, item.requestedRange)
-      && solidBindingMatches(binding, item.stillIntent, manifest.timeline));
+      && backgroundBindingMatches(binding, item.stillIntent, manifest.timeline));
     const diagnosticIds = sorted
       .filter((diagnostic) => items.some((item) => diagnostic.entity.id === item.payloadId || diagnostic.entity.id === item.mediaReferenceId))
       .map((diagnostic) => diagnostic.id);

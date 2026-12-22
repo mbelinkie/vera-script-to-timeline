@@ -783,7 +783,7 @@ def _validate_view(
         expected_area = "Narration" if kind == "audio" else "Resolved"
         source_basename = PurePosixPath(parts[2]).name if len(parts) == 3 else ""
         # Preserve the attested legacy names. Newly derived stills with motion
-        # or a solid background use an alphabet-only UUID stem, since Resolve
+        # or a baked background use an alphabet-only UUID stem, since Resolve
         # treats ANY decimal run in a PNG filename as a numbered sequence.
         safe_name = source_basename.startswith(source_id + ".") or (
             (
