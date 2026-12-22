@@ -313,7 +313,10 @@ export async function retrySerializable<T>(callback: () => Promise<T>): Promise<
   for (let n = 0; n < 3; n++) {
     try { return await callback(); } catch (error) {
       if (error instanceof ProjectSerializationConflictError ||
-          pgCode(error) === "40001" || pgCode(error) === "40P01") {
+          pgCode(error) === "40001" || pgCode(error) === "40P01" ||
+          // Another copy of this request committed first. Its row was invisible to this
+          // attempt's snapshot; the next attempt finds it and answers from it.
+          pgCode(error) === "23505") {
         if (n < 2) continue;
         throw new BuildServiceError("service_unavailable", 503);
       }
