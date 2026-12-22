@@ -5,12 +5,17 @@
 -- can be deleted, and a redacted event can never be written again.
 CREATE FUNCTION stt_comment_event_guard() RETURNS trigger LANGUAGE plpgsql AS $body$
 DECLARE
+  -- Saved JSON may escape a NUL or half a surrogate pair, which jsonb refuses to read. Compare with
+  -- those replaced, so a comment that contains one can still be deleted.
+  unreadable constant text := '\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2})';
   before jsonb;
+  after jsonb;
 BEGIN
   IF TG_OP = 'UPDATE' THEN
-    before := OLD.operation_json::jsonb;
+    before := regexp_replace(OLD.operation_json, unreadable, '\\u0020', 'g')::jsonb;
+    after := regexp_replace(NEW.operation_json, unreadable, '\\u0020', 'g')::jsonb;
     IF before->>'kind' IN ('create', 'reply', 'edit') AND NOT before ? 'redacted'
-       AND NEW.operation_json::jsonb = (before - 'body' - 'mentionActorIds') || '{"redacted": true}'::jsonb
+       AND after = (before - 'body' - 'mentionActorIds') || '{"redacted": true}'::jsonb
        AND to_jsonb(NEW) - 'operation_json' = to_jsonb(OLD) - 'operation_json' THEN
       RETURN NEW;
     END IF;

@@ -66,6 +66,17 @@ it("deletes a first message, a reply and a whole thread for good, live for every
     await editor.locator("[data-cmt-delok]").click();
     await editor.locator("[data-cmt-delerr]").waitFor();
     expect((await f.read()).threads.find(item => item.id === thread)!.messages[0]!.body).toMatch(/^Record a clean/u);
+    // Leaving while a deletion fails must not look like it worked.
+    let release = () => {};
+    const held = new Promise<void>(done => { release = done; });
+    await editor.route("**/comments/operations", async route => { await held; await route.abort(); }, { times: 1 });
+    await editor.locator("[data-cmt-delok]").click();
+    await editor.locator('[data-cmt-delok][aria-disabled="true"]').waitFor();
+    await editor.locator("[data-cmt-close]").click();
+    release();
+    await editor.locator("[data-cmt-toast]", { hasText: "Couldn’t delete your comment" }).waitFor();
+    await openThread(editor, thread);
+    await editor.locator("[data-cmt-delerr]").waitFor();
     await editor.locator("[data-cmt-delok]").click();
     await editor.locator(`[data-cmt-deleted="${first}"]`).waitFor();
     expect(await focused(editor)).toBe("data-cmt-deleted");

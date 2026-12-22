@@ -95,7 +95,8 @@ export function trustedCommentOperation(
 
   const messageId = requireUuid(input.messageId);
   if (kind === "delete") return { kind, id, actorId, threadId, messageId };
-  if (typeof input.body !== "string" || !input.body.trim() ||
+  // PostgreSQL cannot process these characters, so such a comment could never be deleted (#1351).
+  if (typeof input.body !== "string" || !input.body.trim() || /[\0\p{Surrogate}]/u.test(input.body) ||
       Buffer.byteLength(input.body, "utf8") > MAX_COMMENT_BODY_BYTES) {
     throw new ProjectDocumentInputError("Invalid comment message body.");
   }

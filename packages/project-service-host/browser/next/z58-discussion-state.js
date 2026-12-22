@@ -77,7 +77,7 @@ export async function postReply(saved, threadId, draft, { request = fetch, makeI
       if (error?.status !== 409) return { posted: false, retry: input };
       conflict = error.body;
     }
-    const view = await client.read(projectId, AbortSignal.timeout(12_000)).catch(() => null);
+    const view = viewForHead(await client.read(projectId, AbortSignal.timeout(12_000)).catch(() => null), saved.head, current.view);
     const next = discussions(view, saved.head);
     // Do not replace the composer with a stale view or one that would close it.
     const safe = next?.openable.has(threadId) && view.commentRevision > expectedCommentRevision &&
@@ -127,7 +127,7 @@ export async function postStatus(saved, threadId, kind, {makeId, retry} = {}) {
   }
   const committed = acceptsMutationReceipt(receipt, projectId, body);
   if (!committed && conflict === undefined) return {changed: false, retry: body};
-  const view = await cap.read().catch(() => null);
+  const view = viewForHead(await cap.read().catch(() => null), saved.head, current.view);
   if (!cap.active) return {changed: false, denied: true};
   const next = discussions(view, saved.head);
   if (!next?.openable.has(threadId) || view.commentRevision < Math.max(

@@ -8,7 +8,7 @@ import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  ProjectCommentService, reconcileCommentsForDocumentRevision,
+  MAX_COMMENT_OPERATIONS, ProjectCommentService, reconcileCommentsForDocumentRevision,
   type CommentMutationInput,
 } from "../src/comments.js";
 import { checkedDocument, sha256 } from "../src/model.js";
@@ -694,5 +694,28 @@ describe("deleting your own comments (#1351)", () => {
     const { kind, threadId, messageId, anchor } = create(h.anchors[0]!);
     await expect(operation(h, h.owner, 0, { kind, threadId, messageId, anchor, redacted: true })).rejects.toMatchObject({ status: 400 });
     await expect(operation(h, h.owner, 0, { ...create(h.anchors[0]!), redacted: true })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("can always delete: text jsonb cannot read, and a history already at its limit", async () => {
+    const h = await setup();
+    for (const body of ["a\0b", "half \ud83d"]) {
+      await expect(operation(h, h.editor, 0, { ...create(h.anchors[0]!), body })).rejects.toMatchObject({ status: 400 });
+    }
+    // Saved before that check existed, in a project that has used up its whole history.
+    const threadId = id(), messageId = id(), mutation = id();
+    const first = { kind: "create" as const, id: mutation, actorId: h.editor.principalId, threadId, messageId,
+      body: "SECRET \0 half \ud83d", mentionActorIds: [], anchor: h.anchors[0]! };
+    const operations = [first, ...Array.from({ length: MAX_COMMENT_OPERATIONS - 1 }, (_, n) =>
+      ({ kind: n % 2 ? "reopen" : "resolve", id: "op-" + n, actorId: h.owner.principalId, threadId }))];
+    const state = JSON.stringify({ schemaVersion: "authoring-comments/v1", initialDocument: h.document, operations });
+    await h.db.query("INSERT INTO stt_comment_heads(project_id,document_id,document_revision,comment_revision,state_json,state_digest,updated_by) " +
+      "VALUES($1,$2,0,$3,$4,$5,$6)", [h.projectId, h.document.id, MAX_COMMENT_OPERATIONS, state, sha256(state), h.owner.principalId]);
+    await h.db.query("INSERT INTO stt_comment_events(project_id,comment_revision,expected_comment_revision,document_revision,actor_id," +
+      "client_mutation_id,request_digest,operation_json) VALUES($1,1,0,0,$2,$3,$4,$5)",
+    [h.projectId, h.editor.principalId, mutation, "sha256:" + "a".repeat(64), JSON.stringify(first)]);
+    await expect(operation(h, h.owner, MAX_COMMENT_OPERATIONS, reply(threadId))).rejects.toMatchObject({ status: 400 });
+    await operation(h, h.editor, MAX_COMMENT_OPERATIONS, remove(threadId, messageId));
+    expect((await h.comments.getComments(h.projectId, h.owner)).threads).toEqual([]);
+    expect(await everything(h)).not.toMatch(/SECRET/u);
   });
 });

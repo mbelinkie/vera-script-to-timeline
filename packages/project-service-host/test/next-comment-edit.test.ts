@@ -115,6 +115,12 @@ it("saves a Viewer's edit once after a lost receipt, shows it live to someone el
     const head = await f.h.documents.getDocument(f.h.projectId, f.h.actors.owner!);
     await f.h.documents.putDocument(f.h.projectId, f.h.actors.owner!, { expectedRevision: head.revision, clientMutationId: crypto.randomUUID(),
       document: { ...head.document, title: "Renamed meanwhile" } });
+    // A reply and a status change work on the older script too, and do not stop the page refreshing.
+    await producerDraft.press("Control+Enter");
+    await producer.locator("[data-cmt-msgs]", { hasText: "Half a reply" }).waitFor();
+    await producer.locator("[data-cmt-resolve]").click();
+    await producer.locator("[data-cmt-resolve]", { hasText: "Reopen" }).waitFor();
+    expect(await producer.locator("[data-z58-discussion] [role=alert]").count()).toBe(0);
     await viewer.locator(`[data-cmt-editbtn="${messageId}"]`).click();
     await viewer.locator("[data-cmt-edit]").fill("Friday at nine works.");
     await viewer.locator("[data-cmt-editsave]").click();
@@ -127,4 +133,61 @@ it("saves a Viewer's edit once after a lost receipt, shows it live to someone el
     expect(await message.locator("[data-cmt-version] > span:last-child").allInnerTexts()).toEqual(["Friday morning works.", original]);
     expect(errors).toEqual([]);
   } finally { await Promise.all([viewer.context().close(), producer.context().close()]); }
+}, 90_000);
+
+it("never loses an edit or the reader's place while a save or a refresh settles", async () => {
+  const page = await f.open(browser, "editor");
+  try {
+    const threadId = f.threads.t5!, messageId = f.messages.t5![0]!;
+    const failSlowly = async (operations = 1) => {
+      let release = () => {};
+      const held = new Promise<void>(done => { release = done; });
+      await page.route("**/comments/operations", async route => { await held; await route.abort(); }, { times: operations });
+      return release;
+    };
+    await openThread(page, threadId);
+    await page.locator(`[data-cmt-editbtn="${messageId}"]`).click();
+    await page.locator("[data-cmt-edit]").fill("A long correction");
+    let release = await failSlowly();
+    await page.locator("[data-cmt-editsave]").click();
+    await page.locator("[data-cmt-editsave]", { hasText: "Saving…" }).waitFor();
+    // Leaving while it saves keeps the text, says it failed, and shows it again on return.
+    await page.locator("[data-cmt-close]").click();
+    release();
+    await page.locator("[data-cmt-toast]", { hasText: "Couldn’t save your edit" }).waitFor();
+    await openThread(page, threadId);
+    expect(await page.locator("[data-cmt-edit]").inputValue()).toBe("A long correction");
+    await page.locator("[data-cmt-editerr]").waitFor();
+    await page.locator("[data-cmt-editcancel]").click();
+    await page.locator("[data-cmt-close]").click();
+
+    // Moving on to the reply box while an edit saves: focus and typing stay there.
+    const other = f.threads.t4!, mine = f.messages.t4![2]!;
+    await openThread(page, other);
+    await page.locator(`[data-cmt-editbtn="${mine}"]`).click();
+    await page.locator("[data-cmt-edit]").fill("Another correction");
+    release = await failSlowly();
+    await page.locator("[data-cmt-editsave]").click();
+    await page.locator("[data-cmt-editsave]", { hasText: "Saving…" }).waitFor();
+    await page.locator("[data-cmt-composer]").click();
+    await page.keyboard.type("Meanwhile");
+    release();
+    await page.locator("[data-cmt-editerr]").waitFor();
+    expect(await focused(page)).toBe("data-cmt-composer");
+    await page.keyboard.type(", more");
+    expect(await page.locator("[data-cmt-composer]").inputValue()).toBe("Meanwhile, more");
+    // The failed edit was saved after all, from another tab: the box closes by itself.
+    expect((await f.post("editor", { kind: "edit", threadId: other, messageId: mine, body: "Another correction", mentionActorIds: [] })).status).toBe(200);
+    await page.locator("[data-cmt-editbox]").waitFor({ state: "detached", timeout: 10_000 });
+    expect(await page.locator(`[data-cmt-msg="${mine}"] p`).innerText()).toBe("Another correction");
+    expect(await focused(page)).toBe("data-cmt-composer");
+
+    // In the list, a refresh leaves a keyboard reader on the same thread.
+    await page.locator("[data-cmt-close]").click();
+    const item = page.locator(`[data-cmt-item="${threadId}"]`);
+    await item.focus();
+    expect((await f.post("viewer", { kind: "reply", threadId: other, messageId: crypto.randomUUID(), body: "One more", mentionActorIds: [] })).status).toBe(200);
+    await expect.poll(() => page.locator(`[data-cmt-item="${other}"]`).innerText(), { timeout: 10_000 }).toContain("4 comments");
+    expect(await item.evaluate(node => node === document.activeElement)).toBe(true);
+  } finally { await page.context().close(); }
 }, 90_000);

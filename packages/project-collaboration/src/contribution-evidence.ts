@@ -5,7 +5,7 @@ import type { PrincipalRef } from "@vera/contracts";
 import { deserializeAuthoringDocumentV2, isRedactedCommentOperationV2, type CommentOperationV2, type CommentRecordV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectSerializationConflictError, type ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
-import { fingerprint, MAX_COMMENT_OPERATIONS, ProjectDocumentError, requireUuid, sha256 } from "@vera/project-documents";
+import { fingerprint, MAX_SAVED_COMMENT_OPERATIONS, ProjectDocumentError, requireUuid, sha256 } from "@vera/project-documents";
 import * as Y from "yjs";
 
 import { documentContributionFacts, EvidenceLimitError, type ContributionFact } from "./contribution-evidence-normalize.js";
@@ -387,7 +387,7 @@ async function commentHistory(db: SqlClient, projectId: string): Promise<{
     if (sha256(row.payload) !== row.state_digest) throw unavailable();
     const { operations } = JSON.parse(row.payload) as { operations?: { kind: string }[] };
     if (!Array.isArray(operations) || operations.length !== number(row.revision) ||
-        operations.length > MAX_COMMENT_OPERATIONS) throw unavailable();
+        operations.length > MAX_SAVED_COMMENT_OPERATIONS) throw unavailable();
     return { operations, reason: "missing_history" };
   } catch {
     return { operations: null, reason: "invalid_history" };

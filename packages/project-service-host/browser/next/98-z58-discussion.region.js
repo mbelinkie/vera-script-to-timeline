@@ -69,7 +69,9 @@ function mountDiscussion(ctx) {
   const control = target => CONTROLS.find(name => target?.closest?.(`[${name}]`)?.closest("[data-z58-discussion]") === node && node);
   // The chosen type is the group's one tab stop; a citation has no composer to return to.
   const focus = name => (name === "data-cmt-typeopt" ? node?.querySelector('[data-cmt-typeopt][aria-checked="true"]') :
-    node?.querySelector(`[${name}]`) ?? (name === "data-cmt-composer" ? node?.querySelector("[data-cmt-close]") : null))?.focus();
+    node?.querySelector(`[${name}]`) ?? node?.querySelector(name === "data-cmt-composer" ? "[data-cmt-close]" :
+      // The edit box closed by itself: back to that message's Edit.
+      `[${name.replace(/^data-cmt-(?:edit|editsave|editcancel)=/u, "data-cmt-editbtn=")}]`))?.focus();
   const keyed = target => {
     for (const name of KEYED) {
       const found = target?.closest?.(`[${name}]`);
@@ -101,8 +103,16 @@ function mountDiscussion(ctx) {
   const render = () => {
     clear();
     const view = openId === newId && createCapture ? newDiscussionView(createCapture, saved.head, createType, saved.commentDiscussions.view) : openId && discussionView(saved.commentDiscussions.view, saved.head, openId, saved.commentAccount?.actorId);
-    if (editing && !view?.entries.some(entry => entry.message?.id === editing.messageId)) editing = null;
-    if (deleting && !view?.entries.some(entry => entry.message?.id === deleting.messageId && !entry.deleted)) deleting = null;
+    if (editing?.threadId === openId) {
+      const entry = view?.entries.find(item => item.message?.id === editing.messageId);
+      // Gone, or saved after all: the answer was lost, but the text is there now.
+      if (!entry || editing.status === "failed" && entry.body === editing.text.trim()) editing = null;
+      else editing.unseen = false;
+    }
+    if (deleting?.threadId === openId) {
+      if (!view?.entries.some(entry => entry.message?.id === deleting.messageId && !entry.deleted)) deleting = null;
+      else deleting.unseen = false;
+    }
     if (!view) { openId = null; place = null; showOpen(); return; }
     showOpen();
     const confirmed = saved.commentDiscussions.confirmed?.filter(reply => reply.threadId === openId) ?? [];
@@ -146,7 +156,7 @@ function mountDiscussion(ctx) {
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
   // Ordinary redraws instead retain the active control and caret.
   const open = id => {
-    if (openId !== id) editing = deleting = null;
+    if (openId !== id) leave();
     openId = id;
     place = null;
     const view = render();
@@ -155,11 +165,24 @@ function mountDiscussion(ctx) {
     if (name) focus(name);
     place = control(document.activeElement) || null;
   };
+  // Leaving a thread drops an unfinished edit (r2), but never one still being saved, nor one that
+  // failed after the reader left.
+  const leave = () => {
+    if (editing?.status !== "saving" && !editing?.unseen) editing = null;
+    if (deleting?.status !== "deleting" && !deleting?.unseen) deleting = null;
+  };
+  // A save settles whenever it settles: only move focus that is still on it, or was lost.
+  const settle = name => {
+    const active = document.activeElement;
+    if (!active || active === document.body || active.closest?.("[data-cmt-msg]") && node?.contains(active)) redraw(name);
+    else if (place) redraw(place);
+    else render();
+  };
   const back = () => {
     const id = openId;
     if (id === newId && (sending || createRetry || refreshRequired)) return;
     openId = null;
-    editing = deleting = null;
+    leave();
     place = null;
     clear();
     showOpen();
@@ -349,7 +372,10 @@ function mountDiscussion(ctx) {
       sending = false;
       if (alive && openId === edit.threadId) {
         if (edit.status === "saving" && editing === edit) edit.status = "failed";
-        redraw(at(editing === edit ? "data-cmt-editsave" : "data-cmt-editbtn", edit.messageId));
+        settle(at(editing === edit ? "data-cmt-editsave" : "data-cmt-editbtn", edit.messageId));
+      } else if (alive && edit.status === "failed") {
+        edit.unseen = true;
+        toast("Couldn’t save your edit. Open the comment to try again.");
       }
     }
   };
@@ -394,8 +420,13 @@ function mountDiscussion(ctx) {
       if (alive && openId === target.threadId) {
         if (target.status === "deleting" && deleting === target) target.status = "failed";
         const message = at("data-cmt-deleted", target.messageId);
-        if (deleting === target) redraw(at("data-cmt-delok", target.messageId));
-        else { render(); focus(node?.querySelector(`[${message}]`) ? message : "data-cmt-composer"); }
+        const left = saved.commentDiscussions.view.threads.find(thread => thread.id === target.threadId)
+          ?.messages.some(item => item.id === target.messageId);
+        settle(deleting === target ? at("data-cmt-delok", target.messageId) : left ? message : "data-cmt-composer");
+      } else if (alive && target.status === "failed") {
+        // Never let someone believe their words are gone when they are not.
+        target.unseen = true;
+        toast("Couldn’t delete your comment. Open it to try again.");
       }
     }
   };

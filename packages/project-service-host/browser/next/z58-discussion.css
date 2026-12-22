@@ -464,6 +464,8 @@
   cursor: pointer;
   white-space: nowrap;
 }
+
+/* r2's toast, over the script. */
 [data-z58-toast] {
   box-sizing: border-box;
   position: sticky;

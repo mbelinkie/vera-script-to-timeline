@@ -481,6 +481,13 @@ postgres("independent PostgreSQL connections", () => {
       expect(stored.rows.length).toBeGreaterThan(10);
       expect(stored.rows.map(({ text }) => text).join()).not.toContain("SECRET");
       expect((await comments.getComments(projectId, owner)).threads).toEqual([]);
+      // Text saved before such characters were refused can still be removed: the guard reads it.
+      const legacy = JSON.stringify({ kind: "reply", body: "SECRET \0 \ud83d", mentionActorIds: [] });
+      const added = async (json: string) => await server.query("INSERT INTO stt_comment_events SELECT project_id,900,899,document_revision," +
+        "actor_id,gen_random_uuid(),request_digest,$2 FROM stt_comment_events WHERE project_id=$1 LIMIT 1", [projectId, json]);
+      await added(legacy);
+      await server.query("UPDATE stt_comment_events SET operation_json=$2 WHERE project_id=$1 AND comment_revision=900",
+        [projectId, JSON.stringify({ kind: "reply", redacted: true })]);
       await expect(server.query("UPDATE stt_comment_events SET operation_json='{}' WHERE project_id=$1", [projectId])).rejects.toThrow(/append-only/u);
       await expect(server.query("DELETE FROM stt_comment_events WHERE project_id=$1", [projectId])).rejects.toThrow(/append-only/u);
     } finally { await server.end(); }
