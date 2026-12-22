@@ -1,3 +1,5 @@
+import * as header from "./z40-library-header.generated.js";
+import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { sidebarPanel } from "./z11-row2-data.js";
 import { projectZ44, stashPictureRequest } from "./z44-stash-model.js";
 import { paintZ44Picture, renderZ44Shell, z44Template } from "./z44-stash.js";
@@ -22,17 +24,22 @@ export default {
     mounted.add(ctx);
     const saved = ctx.savedProject;
     const pictures = new Map();
-    let root, viewport, disposed = false;
+    let title, root, viewport, disposed = false;
     ctx.defer(() => {
       disposed = true;
+      title?.remove();
       root?.remove();
     });
     const render = () => {
       if (disposed) return;
       viewport = ctx.viewport();
       const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(ctx.edits?.writable), pictures);
+      const nextTitle = renderSidePanelHeader(ctx.document, viewport, header, "Stash");
+      nextTitle.querySelectorAll("button")[0].setAttribute("data-z40-unwired", "");
+      ctx.requireSlot("sidePanel").append(nextTitle, next);
+      title?.remove();
       root?.remove();
-      ctx.requireSlot("sidePanel").append(next);
+      title = nextTitle;
       root = next;
     };
     render();

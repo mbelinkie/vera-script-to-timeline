@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import test from "node:test";
 import { PNG } from "pngjs";
 import { assertApprovedRevisionFrame, assertMountedClipBreaker, clipBreakerMeasurementFailures, isFixtureBuildRead, makeSyntheticDisplay, readSavedClipBreakerDocument } from "./clip-breaker-fidelity-state.mjs";
-import { captureRegionApp, compareCaptures } from "./visual-fidelity-capture.mjs";
+import { captureRegionApp, compareCaptures, settle } from "./visual-fidelity-capture.mjs";
 import { loadFidelityInputs, validateRegionMap } from "./visual-fidelity.mjs";
 import { matchingBuild, advanceOffer, stageDisplay } from "../packages/project-service-host/browser/clip-breaker-model.js";
 
@@ -195,4 +196,16 @@ test("Clip Breaker needs one stable real measurement for every selected viewport
     assert.equal(clipBreakerMeasurementFailures(work, [{ ...results[0], app }, results[1]]).length, 1);
   }
   assert.deepEqual(clipBreakerMeasurementFailures(work, [], true), []);
+});
+
+test("settle moves the clock only through a page's own advance when it has one", async () => {
+  const run = async options => {
+    const moved = [];
+    const page = { evaluate: async () => {}, waitForTimeout: async () => {}, screenshot: async () => Buffer.from("same"),
+      clock: { runFor: async ms => { moved.push(["clock", ms]); } } };
+    assert.equal((await settle(page, null, options?.(moved))).stable, true);
+    return moved;
+  };
+  assert.deepEqual(await run(), [["clock", 20_000]]);
+  assert.deepEqual(await run(moved => ({ advance: async ms => { moved.push(["advance", ms]); } })), [["advance", 20_000]]);
 });

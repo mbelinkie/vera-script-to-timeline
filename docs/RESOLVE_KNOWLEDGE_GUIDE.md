@@ -1071,7 +1071,7 @@ timeline points fixed, Resolve reopened A5 with source `[72,192)` and timeline
 matched the gain and fades, and a separate SDK readback confirmed both ranges
 and the cut. Save, close, and reopen took 9.35 seconds. This qualifies the
 bounded music route on that build with moving picture. Mixed still treatments
-and other music rates keep their existing gates.
+and other music rates keep their existing gates (#658 adds the matched-still rates below).
 
 **#576 short music on 21.2.** Studio **21.2.0 build 6** with Local
 scripting saved, closed, and reopened a disposable 24 fps timeline with
@@ -1090,8 +1090,47 @@ Fill/Dynamic Zoom and one generated mono PCM16 WAV on A5. Both clips occupied
 record frames `[0,96)` and A5 retained source frames `[24,120)` with verified
 gain and fades. This measures the mixed still/music route on that build and
 rate. [Native result](https://github.com/mbelinkie/vera-script-to-timeline/issues/586#issuecomment-6998102361).
-[Other standard music rates](https://github.com/mbelinkie/vera-script-to-timeline/issues/658)
-require separate native verification.
+
+**#658 music rate delta, Studio 21.2.0 build 6, Local scripting.** One normal
+Build per rate (`--resolve-app`, new project, fresh generated media) saved,
+closed and reopened a matched still and A5 music at exact **24000/1001, 25/1
+and 30/1**, with a fresh 24 fps control on the same fixture. The fixture is one
+generated 1600×900 RGB PNG (default Fill/Dynamic Zoom) and one generated mono
+48 kHz PCM16 WAV (six seconds) trimmed to source frames `[24,120)` and pinned
+at timeline frame 12 before the match moved it. At every rate the reopened V1
+still and A5 cue occupied record frames `[0,96)`, A5 read `GetSourceStartFrame`
+24 and `GetSourceEndFrame` 120 (the exclusive end, as at 24 fps in #576),
+source start/end times were the exact rational `24·d/n` and `120·d/n` seconds
+(1.001/5.005, 0.96/4.8, 0.8/4.0, and 1.0/5.0 at 24 fps), speed was 100%, gain
+−12 dB and fades 6/6 frames. Timeline rate settings read 23.976, 25.0, 30.0
+and 24.0. No markers were expected or found. The disposable projects were
+deleted afterwards. The verifier accepts the exclusive source end only when the
+independent source times match that exact rational mapping, at 100% speed.
+
+**Admitted:** `workflow_v2._native_music_rate_qualified` admits 23.976, 25 and
+30 fps music only beside prepared stills (no video, credit or other graphic) on Studio **21.2.0
+build 6**; 24 fps keeps its earlier #574/#576 profile. **Not measured, so
+refused before any write:** those rates with moving picture or other build, 29.97
+(also refused by #597's normal-Build gate), existing projects, stereo, looping
+and renders. Only a 96-frame matched hold (inside the #508/#603 recipes) and
+the default-zoom PNG were run per rate; the count of whole source frames is
+`floor(samples·n / (48000·d))` (2002, 2000, 1920, 1600 samples per frame),
+covered offline by exact-boundary tests. Rendered audio was not decoded.
+
+**Resolve can hold audio between frames and hide it.** On 2026-12-21, in
+Studio 21.2.0 build 6 at 23.976, 25 and 30 fps, a WAV appended at record frame
+200.25 still sat there after save, close and reopen. `GetStart()` and
+`GetStart(False)` returned 200; `GetStart(True)` returned 200.25. VERA now
+checks A5 start and length with `True`, before the gain and fade writes and
+after reopen. On those saved timelines the check refused the shifted cue and
+accepted the aligned `[0,96)` cue at each rate.
+
+The three full Builds were then repeated with this check, on the same build
+and fixture recipe. Each passed, and a separate readback after another reopen
+matched the figures above at every rate: V1 and A5 `[0.0,96.0)` below frame
+precision, source frames 24 to 120, exact source seconds, −12 dB and 6/6
+fades. Resolve had to be on the Edit page first: a freshly started Resolve
+opens on the Media page, where the Build stops before creating anything.
 
 [#307 / PR #308](https://github.com/mbelinkie/vera-script-to-timeline/pull/308)
 and [#310 / PR #315](https://github.com/mbelinkie/vera-script-to-timeline/pull/315)
@@ -1184,6 +1223,8 @@ but rendered black. Direct start/end/background properties refused. Opaque
 key labels are not frame coordinates; normalized focus, safe arbitrary geometry,
 reverse direction, contain/background composition, nonlinear easing, native
 in-place trimming and Free import remain unqualified.
+
+**2026-12-18 #1509:** An explicitly imported Fusion graph in Studio 21.2.1 build 7 produced the eased and linear moves, cut, animated inset and overlapping feathered text highlights over two tall page densities. On the denser timeline, reopening shifted MediaIn one frame earlier while timeline trim readback stayed stable. A nearest-frame source binding compensated for that observed normalization. The corrected run reproduced all 50 sampled PNGs exactly after reopen. Keep the fit, source In and frame-rate envelope bounded to the [investigation](investigations/issue-1509-moving-page.md). A 1920×4320 nested control accepted linear Dynamic Zoom and refused explicit start/end property writes.
 
 **Reuse/delta:** #336 should reuse this motion/None/duration/persistence evidence
 and qualify only focus/output mapping and demonstrated composition/ease gaps
