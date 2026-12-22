@@ -1,3 +1,4 @@
+import { PRESENTER_CHOICE_FIELDS } from "./presenter-choices.js";
 import type { ErrorObject } from "ajv/dist/2020.js";
 import { validateStructure } from "./authoring-v2-structure.js";
 import type {
@@ -371,6 +372,9 @@ function validateDocumentV2(
   const registerTree = (value: unknown, path: string): void => {
     if (!value || typeof value !== "object" || projectedPresentations.has(path)) return;
     for (const [key, child] of Object.entries(value)) {
+      // A take can be shortlisted in two rows, and two people splitting one row
+      // at once make the same half twice. Neither may make the script unusable.
+      if ((PRESENTER_CHOICE_FIELDS as readonly string[]).includes(key)) continue;
       const childPath = `${path}/${key}`;
       if ((key === "id" || key === "payloadId") && typeof child === "string") {
         if (ids.get(child) !== childPath) addId(child, childPath);
@@ -792,7 +796,7 @@ function validatePresenterChoices(row: NarrationBlockV2, path: string, diagnosti
       jsonPath: `${path}/presenterReadings`, blockId: row.id, entityId: id,
     });
   }
-  for (const field of ["presenterReadings", "presenterPickups", "presenterCuts", "presenterShortlist", "presenterRemoved"] as const) {
+  for (const field of PRESENTER_CHOICE_FIELDS) {
     const seen = new Set<string>();
     row[field]?.forEach(({ id }, index) => {
       if (seen.has(id)) diagnostics.push({

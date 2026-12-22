@@ -635,7 +635,8 @@ export function settlePresenterChoicesV2(before: ScriptDocumentV2, after: Script
     let above = false;
     if (!same) {
       const index = active.indexOf(old);
-      if (index < 0) continue;
+      // A joined row's words, and their choices, already live in the other row.
+      if (index < 0 || old.tokens.some((token) => alive.has(token.id))) continue;
       const previous = active.slice(0, index).findLast((row) => scriptRows.has(row.id));
       const next = active.slice(index + 1).find((row) => scriptRows.has(row.id));
       above = previous !== undefined;
@@ -644,6 +645,15 @@ export function settlePresenterChoicesV2(before: ScriptDocumentV2, after: Script
     if (!holder) continue;
 
     const lists = listsOf(same ?? old);
+    if (!same) {
+      // An empty row that was joined has no words to show it, but its lists have moved too.
+      const moved = new Set([...kept.values()].flatMap((row) => PRESENTER_CHOICE_FIELDS.flatMap((field) => (row[field] ?? []).map((item) => item.id))));
+      const left = <T extends { id: string }>(items: T[]) => items.filter((item) => !moved.has(item.id));
+      lists.presenterReadings = left(lists.presenterReadings);
+      lists.presenterPickups = left(lists.presenterPickups);
+      lists.presenterCuts = left(lists.presenterCuts);
+      lists.presenterRemoved = left(lists.presenterRemoved);
+    }
     const entries: PresenterRemovedSentenceV2[] = [];
     for (const sentence of sentencesOf(old)) {
       if (sentence.saying.some((id) => alive.has(id))) continue;
