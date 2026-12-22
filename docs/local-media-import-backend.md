@@ -188,7 +188,11 @@ with `wrong_project`.
 
 **Never** overwrites a present copy, or moves or deletes media. Undo therefore
 leaves the restored copy in place. A failed step 2 can be retried from step 1.
-Rare robustness cases are in #1016; Research clips are #84.
+A retry publishes a recorded copy that a crash left unpublished instead of making
+a second one. If the asset folder is renamed while the worker decodes, it refuses
+with `needs_inspection`; pick again. When several imports share a media
+reference, the relink record names the import that was restored; if their content
+differs, the verifier confirms none. Research clips are #84.
 
 ## Repeatable focused checks
 

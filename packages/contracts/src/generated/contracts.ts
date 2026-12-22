@@ -1521,7 +1521,7 @@ export interface AuthorizationDecisionRef {
   action: string;
   principal: PrincipalRef;
   projectId: string;
-  role: "producer" | "editor" | "viewer" | "service";
+  role: "producer" | "editor" | "researcher" | "viewer" | "service";
   membershipVersion?: number;
   decidedAt: string;
   recheckMode: "every_request" | "commit_time" | "immutable_reference";
@@ -1988,7 +1988,7 @@ export interface IdentityRecord {
 }
 export interface AuthorizationRecord {
   principal: PrincipalRef1;
-  role: "producer" | "editor" | "viewer" | "service";
+  role: "producer" | "editor" | "researcher" | "viewer" | "service";
   action:
     | "capture.create"
     | "capture.configure"
