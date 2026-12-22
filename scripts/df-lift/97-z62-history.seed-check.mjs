@@ -729,9 +729,13 @@ export default {
       }
       const start = requests.length, responseStart = responses.length;
       await next.goto(url + "&float=history");
-      // The canonical seed can require five sequential revision reads before checkpoints.
+      // The canonical seed needs five revision pages as well as its checkpoints.
       await ready(next, frame, saved, 90_000);
-      const actualResponses = responses.slice(responseStart).filter(res => historyPath(res.url));
+      // Older pages are read together and may answer in any order (#1821).
+      // Pair each answer with its request; the cursor chain is checked below.
+      const sent = requests.slice(start).filter(req => historyPath(req.url)).map(req => req.url);
+      const actualResponses = responses.slice(responseStart).filter(res => historyPath(res.url))
+        .sort((a, b) => sent.indexOf(a.url) - sent.indexOf(b.url));
       assert.deepEqual(requests.slice(start).filter(req => historyPath(req.url)),
         actualResponses.map(res => ({ method: "GET", url: res.url })), "only the real ordered History reads");
       const expected = await historyOracle(actualResponses, historyURL, saved);
