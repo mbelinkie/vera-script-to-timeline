@@ -1,4 +1,4 @@
-import { validateCommentAnchorCaptureV2, type CommentAnchorCaptureV2, type CommentAnchorV2, type CommentOperationV2 } from "@vera/contracts/authoring-v2";
+import { isCommentTypeV2, validateCommentAnchorCaptureV2, type CommentAnchorCaptureV2, type CommentAnchorV2, type CommentOperationV2 } from "@vera/contracts/authoring-v2";
 
 import { ProjectDocumentInputError, requireObject, requireUuid } from "./model.js";
 
@@ -81,7 +81,8 @@ export function trustedCommentOperation(
   }
   const shape = SHAPES[kind as keyof typeof SHAPES];
   const hasCapture = (kind === "create" || kind === "reattach") && Object.hasOwn(input, "anchorCapture");
-  exactKeys(input, hasCapture ? [...shape, "anchorCapture"] : shape);
+  const hasType = kind === "create" && Object.hasOwn(input, "type");
+  exactKeys(input, [...shape, ...(hasCapture ? ["anchorCapture"] : []), ...(hasType ? ["type"] : [])]);
   const threadId = requireUuid(input.threadId);
 
   if (kind === "resolve") return { kind, id, actorId, threadId };
@@ -105,6 +106,11 @@ export function trustedCommentOperation(
   }
   const message = { id, actorId, threadId, messageId, body: input.body, mentionActorIds };
   if (kind === "reply") return { ...message, kind };
-  if (kind === "create") return { ...message, kind, ...trustedSelection(input) };
+  if (kind === "create") {
+    if (hasType && !isCommentTypeV2(input.type)) throw new ProjectDocumentInputError("Unsupported comment type.");
+    // Ordinary is stored untyped, so it is one request with, and saves the same bytes as, a client that sends no type.
+    const type = isCommentTypeV2(input.type) && input.type !== "ordinary" ? { type: input.type } : {};
+    return { ...message, kind, ...type, ...trustedSelection(input) };
+  }
   throw new ProjectDocumentInputError("Unsupported comment operation kind.");
 }

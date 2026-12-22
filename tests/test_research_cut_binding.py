@@ -799,6 +799,55 @@ def test_narrated_occurrence_uses_actual_slot_and_independent_ranges(
         )
 
 
+def _narrated(payload: Json, **row: object) -> Json:
+    slot = {"id": "slot", "kind": "content", "payload": payload}
+    narration = {
+        "id": "row",
+        "type": "narration",
+        "state": "active",
+        "primaryVisualSequence": {"id": "sequence", "slots": [slot]},
+        **row,
+    }
+    return {"activeDraft": {"blocks": [narration]}}
+
+
+def test_only_a_wholly_unbound_narrated_use_waits_for_its_first_binding() -> None:
+    from vera_timeline_agent.prep_media import _check_narrated_research
+
+    snapshot = {**SNAPSHOT, "video": {**SNAPSHOT["video"], "title": "Updated clip"}}
+    unbound = {
+        "researchClip": snapshot,
+        "pictureKind": "unresolved_visual",
+        "sourceUsage": None,
+    }
+    clip = {"researchClip": snapshot, "visualOnlyTiming": {}}
+    # Rows without any Research clip are none of this check's business.
+    _check_narrated_research(_narrated({"kind": "on_camera"}))
+    _check_narrated_research(_narrated({"kind": "visual", "pictureKind": "image"}))
+    _check_narrated_research(_narrated(unbound))
+    _check_narrated_research(_narrated(unbound, attachedFootage={"clip": clip}))
+
+    trimmed = {"startFrame": 1, "durationFrames": 2}
+    other = {**snapshot, "clipVersion": 2}
+    for document in (
+        # Leftover claims about earlier media are never completed with new media.
+        _narrated({**unbound, "pictureKind": "clip"}),
+        _narrated({**unbound, "selectedSourceRange": trimmed}),
+        _narrated({**unbound, "sourceUsage": {"sourceInFrame": 1}}),
+        # The attached note and the slot that is built from it must agree.
+        _narrated(unbound, attachedFootage={"clip": {**clip, "researchClip": other}}),
+        _narrated(
+            unbound,
+            attachedFootage={
+                "clip": {**clip, "visualOnlyTiming": {"selectedSourceRange": trimmed}}
+            },
+        ),
+        _narrated({"kind": "on_camera"}, attachedFootage={"clip": clip}),
+    ):
+        with pytest.raises(ValueError, match="RESEARCH_MEDIA_UNRESOLVED"):
+            _check_narrated_research(document)
+
+
 @pytest.mark.slow
 def test_cached_numbered_research_cut_reaches_delivery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

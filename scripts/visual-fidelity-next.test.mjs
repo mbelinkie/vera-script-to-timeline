@@ -594,6 +594,28 @@ test("Z32 gate enrolls only the exact still Viewer and rechecks the capture rece
   }
 });
 
+test("the settings card's read-only captures need real Editor and Viewer accounts (#1170)", async () => {
+  const { captureAccount } = await import("./visual-fidelity-capture.mjs");
+  const { needsEditor, needsViewer, withEditorSession } = await import("./df-lift/measure-seed.mjs");
+  const { stateHook } = await import("./df-lift/z10-image-background.measure-state.mjs");
+  const { regions } = (await loadFidelityInputs()).regions;
+  const card = regions.filter(region => region.id.startsWith("tl1106.image-background."));
+  const role = name => card.find(region => region.id.endsWith(".role-" + name));
+  assert.deepEqual(regions.filter(needsEditor), [role("editor")]);
+  assert.equal(needsViewer(role("viewer")), true);
+  const editor = { origin: "http://127.0.0.1:2", actorId: "editor", storageState: {} };
+  const app = { origin: "http://127.0.0.1:1", editor };
+  assert.equal(await captureAccount(app, role("editor"), {}), editor);
+  await assert.rejects(captureAccount({ ...app, editor: undefined }, role("editor"), {}), /separate/);
+  await assert.rejects(withEditorSession({}, { ...app, editor: undefined }, () => {}), /separate seeded Editor/);
+  // Every state is driven except Researcher, which this app cannot sign in as.
+  for (const region of card) {
+    const wanted = /\.role-(\w+)$/u.exec(region.id)?.[1] ?? "producer";
+    assert.equal(stateHook.plan(region, { role: wanted }) !== null, wanted !== "researcher", region.id);
+    if (wanted !== "producer") assert.equal(stateHook.plan(region, { role: "producer" }), null, region.id);
+  }
+});
+
 test("Z33 gate enrolls only the exact standalone graphic Viewer", async () => {
   const { captureAccount, viewerCaptureSession } = await import("./visual-fidelity-capture.mjs");
   const { needsViewer } = await import("./df-lift/measure-seed.mjs");
