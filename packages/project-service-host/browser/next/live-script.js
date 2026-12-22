@@ -657,6 +657,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
 
   // Never redraw under a gesture, an open menu or dialog, or a field being filled in.
   function inTheMiddle() {
+    // The Sorting list stands in for the script and follows it by itself. A pending
+    // Restore reloads this page once it is confirmed.
+    const { sorting, restoreLocked } = writer.read();
+    if (sorting || restoreLocked) return true;
     if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage ||
         frame.dataset.state !== "ready" || overlayOpen(document)) return true;
     const active = document.activeElement;

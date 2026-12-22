@@ -219,6 +219,11 @@ async function start() {
         access: { projectId, ...accountAccess, csrfToken: pictureHeaders["X-VERA-CSRF"] },
         mounted: () => savedProject, opening: () => openingComment, createWriter: writeScript }).catch(() => undefined);
       if (liveScript) { sessionGet = liveScript.reading; edits.attach(scriptWriter); }
+      if (liveScript && params.get("z56-state") === "sorting") {
+        sortTrial = createSortingTrial({ projectId, head: project.head, context: project.headerContext, headers: pictureHeaders,
+          writer: scriptWriter, request: scriptWriter.request });
+        edits.subscribe(() => sortTrial?.sync());
+      }
     }
     const load = beginLoad(project);
     await runtime.readRegions(project, sessionGet);

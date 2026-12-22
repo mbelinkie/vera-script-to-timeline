@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { caret, prose, savedTexts, shows, status, studio, texts } from "./next-live-studio.js";
+import { caret, prose, savedTexts, shows, status, studio, texts, type Fixture } from "./next-live-studio.js";
 
 // #1979: edits the host saves itself (Stash placement, Restore) and Sorting, with
 // two signed-in people on /next/. Each arrives on the other page without a reload.
@@ -76,3 +77,113 @@ it("refuses to undo a Return once the other person has written in the row", asyn
     expect((await texts(b)).includes("beta two kept")).toBe(true);
   });
 }, 90_000);
+
+const sortOrder = (page: Page) => page.locator("[data-orow]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-orow")));
+const sortStatus = (page: Page) => page.locator("#next-frame").innerText();
+async function moveBefore(page: Page, rowId: string, beforeRowId: string) {
+  await page.locator(`[data-ohandle="${rowId}"]`).click();
+  await page.locator(`[data-z56-dialog] [data-before-row-id="${beforeRowId}"]`).click();
+}
+async function acceptSorting(page: Page) {
+  await page.locator("[data-oback]").click();
+  await page.locator("[data-z56-dialog] [data-oaccept]").click();
+  await page.locator("#z20-script [data-prose]").first().waitFor();
+}
+
+it("sorts rows under the other person's typing, and accepting keeps their words", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner", "&z56-state=sorting"), open("editor")]);
+    await expect.poll(() => sortOrder(a)).toEqual(rows);
+    await caret(b, rows[0]!, 9);
+    const typing = b.keyboard.type(" typed during sorting", { delay: 60 });
+    await moveBefore(a, rows[2]!, rows[0]!);
+    const sorted = [rows[2], rows[0], rows[1]];
+    await expect.poll(() => sortOrder(a), { timeout: 15_000 }).toEqual(sorted);
+    await typing;
+    // The open list takes B's newer words, and B sees nothing until A accepts.
+    await expect.poll(() => a.locator(`[data-orow="${rows[0]!}"]`).innerText(), { timeout: 10_000 }).toContain("during sorting");
+    expect(await sortOrder(a)).toEqual(sorted);
+    expect(await texts(b)).toEqual(["alpha one typed during sorting", "beta two", "gamma three"]);
+    await acceptSorting(a);
+    const after = ["gamma three", "alpha one typed during sorting", "beta two"];
+    await shows(b, after);
+    await shows(a, after);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(after);
+  });
+}, 90_000);
+
+it("keeps a pending order when the other person removes a row it moves, and goes on if they undo that", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner", "&z56-state=sorting"), open("editor")]);
+    await moveBefore(a, rows[2]!, rows[0]!);
+    const sorted = [rows[2], rows[0], rows[1]];
+    await expect.poll(() => sortOrder(a), { timeout: 15_000 }).toEqual(sorted);
+    await stashRow(b, rows[2]!);
+    await expect.poll(() => sortStatus(a), { timeout: 15_000 }).toContain("Someone else changed a row you are also moving.");
+    expect(await sortOrder(a)).toEqual(sorted);
+    await b.locator("[data-undo]").click();
+    await expect.poll(() => sortStatus(a), { timeout: 15_000 }).toContain("Sorting changes pending.");
+    await acceptSorting(a);
+    await shows(b, ["gamma three", "alpha one", "beta two"]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["gamma three", "alpha one", "beta two"]);
+  });
+}, 90_000);
+
+async function restore(page: Page, checkpointId: string) {
+  await page.locator("[data-r32hist-btn]").click();
+  const history = page.locator('[data-z62-history="available"]');
+  await history.locator(`[data-r32cp="${checkpointId}"] [data-r32cp-restore]:not([disabled])`).click();
+  await history.locator("[data-z62-restore-confirm]").click();
+}
+async function checkpoint(h: Fixture, name: string) {
+  const checkpointId = randomUUID();
+  const { revision } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+  await h.documents.createCheckpoint(h.projectId, h.actors.owner!, { checkpointId, clientMutationId: randomUUID(), sourceRevision: revision, name });
+  return checkpointId;
+}
+
+it("restores a checkpoint for both people, and both go on editing the restored script", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const checkpointId = await checkpoint(h, "Before");
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await caret(b, rows[0]!, 9);
+    await b.keyboard.type(" later words");
+    await shows(a, ["alpha one later words", "beta two"]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["alpha one later words", "beta two"]);
+    await restore(a, checkpointId);
+    await expect.poll(() => texts(b), { timeout: 15_000 }).toEqual(["alpha one", "beta two"]);
+    await expect.poll(() => texts(a), { timeout: 15_000 }).toEqual(["alpha one", "beta two"]);
+    await a.locator('#next-frame[data-state="ready"]').waitFor();
+    // Nothing from before the Restore can be undone back into it.
+    expect(await b.locator("[data-undo]").getAttribute("aria-disabled")).toBe("true");
+    await caret(b, rows[1]!, 8);
+    await b.keyboard.type(" after");
+    await shows(a, ["alpha one", "beta two after"]);
+    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(document.activeDraft.blocks).toHaveLength(2);
+    expect(await status(b)).toBe("");
+  });
+}, 90_000);
+
+it("tells someone who was offline during a Restore that their edits were kept as a draft", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const checkpointId = await checkpoint(h, "Before");
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await caret(a, rows[1]!, 8);
+    await a.keyboard.type(" more");
+    await shows(b, ["alpha one", "beta two more"]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["alpha one", "beta two more"]);
+    await b.route("**/collaboration-ticket", route => route.abort());
+    await b.evaluate(() => { window.dispatchEvent(new Event("test-cut-sockets")); });
+    await caret(b, rows[0]!, 9);
+    await b.keyboard.type(" written offline");
+    await expect.poll(() => status(b)).toBe("Couldn’t save the script. Your unsaved changes are still here.");
+    await restore(a, checkpointId);
+    await expect.poll(() => savedTexts(h), { timeout: 15_000 }).toEqual(["alpha one", "beta two"]);
+    await b.unroute("**/collaboration-ticket");
+    await expect.poll(() => status(b), { timeout: 45_000 })
+      .toBe("A checkpoint was restored while you were offline. Your edits were kept as a draft.");
+    await expect.poll(() => texts(b), { timeout: 10_000 }).toEqual(["alpha one", "beta two"]);
+    expect(await savedTexts(h)).toEqual(["alpha one", "beta two"]);
+  });
+}, 120_000);

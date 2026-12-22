@@ -332,6 +332,7 @@ export function createEdits({ document, status, remount }) {
     // catch up on the redraw that follows, as they do after typing here.
     get live() { return !!writer?.live; },
     get request() { return writer?.request; },
+    settledHead: () => writer?.settledHead?.(),
     get openPresence() { return writer?.openPresence; },
     onPaintedText(paint) { paintTyping = paint; },
     paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },

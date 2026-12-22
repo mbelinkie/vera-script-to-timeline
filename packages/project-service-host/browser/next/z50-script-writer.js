@@ -225,12 +225,16 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const blocked = () => disposed || failure === "conflict" || failure === "uncertain";
   const blockedMessage = () => failure === "uncertain" ? uncertainPlacement
     : failure === "conflict" ? refusal || conflictSave : "The script editor has closed.";
+  // The page stands still under a pending Restore, as it does in a local session:
+  // the shared script moves on to the restored one before its receipt is checked.
+  let restoring = null;
   const readLive = () => {
+    if (restoreLock) return { ...restoring, writable: false, restoreLocked: true, restoreVerified };
     const state = live.state();
     return { document: live.document() ?? document, settled: state.settled && !queued, revision: state.revision, digest: state.digest, undoEpoch,
       undo: live.labels("undo"), redo: live.labels("redo"),
       save: queued && state.save === "saved" ? "saving" : state.save,
-      message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && state.writable, restoreLocked: false, restoreVerified: false };
+      message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && !sortingOwner && state.writable, sorting: !!sortingOwner, restoreLocked: false, restoreVerified: false };
   };
   const unsaved = () => !!(queued || saving || dirty || pending || trustedPending || placementPending);
   // `settled`: the document is exactly the saved revision named beside it.
@@ -713,6 +717,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     live: !!live,
     openPresence: live?.openPresence,
     request: live?.send,
+    settledHead: live?.settledHead,
     busy: () => queued > 0,
     redrawSoon: () => live?.redrawSoon(),
     presentationHistoryAvailable(card, direction) {
@@ -730,10 +735,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // Synchronous admission closes the gap between checking the saved head and
     // enqueueing an edit. The opaque token is retained through uncertain delivery.
     beginRestore(basis, token) {
-      if (live || !token || basis?.projectId !== projectId || basis.documentId !== document.id ||
-          basis.revision !== revision || basis.digest !== digest ||
+      const at = live ? read() : { revision, digest };
+      if (!token || basis?.projectId !== projectId || basis.documentId !== document.id ||
+          basis.revision !== at.revision || basis.digest !== at.digest || live && !at.writable && !restoreLock ||
           queued || saving || dirty || pending || failure || sortingOwner || placementPending) return false;
       if (restoreLock) return restoreLock === token;
+      if (live) restoring = at;
       restoreLock = token;
       group = null;
       changed();
@@ -754,8 +761,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // The trial owns the saved writer for the entire Sorting page, including
     // its read-only acceptance preview. Acquire only an idle, durable basis.
     acquireSorting(basis) {
-      if (live || sortingOwner || restoreLock || queued || saving || dirty || pending || failure ||
-          basis.revision !== revision || basis.digest !== digest ||
+      if (sortingOwner || restoreLock || queued || saving || dirty || pending || failure ||
+          !live && (basis.revision !== revision || basis.digest !== digest) ||
           basis.document?.id !== document.id || basis.document?.projectId !== projectId) return null;
       const token = {};
       sortingOwner = token;
@@ -764,6 +771,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       changed();
       return {
         current,
+        // #1979: a shared script goes on changing under the trial (sorting-trial.js).
+        head: () => live.settledHead(),
+        acknowledged: () => live.acknowledged(),
+        commit(prior, next) {
+          if (!current() || !live.commit(prior, next, { label: "Sort rows", focus: null })) return false;
+          historyChanged();
+          document = latest();
+          return true;
+        },
         adopt(saved) {
           if (!current() || revision !== basis.revision || digest !== basis.digest) return false;
           undo.push({ document, label: "Sort rows", focus: null });

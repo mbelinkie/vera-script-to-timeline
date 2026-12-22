@@ -23,6 +23,13 @@ export function savedBasis(saved, state) {
   return comparisonBasis(saved, state);
 }
 
+/** Restore also works in a signed-in session's shared script (#1979); `live` is its edit controller. */
+export function restoreBasis(saved, state, live) {
+  if (saved?.headerContext?.mode !== "account") return savedBasis(saved, state);
+  return live && ["producer", "editor"].includes(saved.headerContext.role) && state?.writable === true
+    ? comparisonBasis(saved, state) : null;
+}
+
 export function checkpointIntent(basis, rawName, makeId = () => crypto.randomUUID()) {
   if (!basis || typeof rawName !== "string") return null;
   const name = rawName.trim();
@@ -167,7 +174,7 @@ export function matchesRestoredHead(attempt, receipt, head, revision, detail) {
 // Own the intent outside the transient view. Never unlock an ambiguous write;
 // exact replay and verified readback are the only successful exit.
 export function createRestoreSession() {
-  let pending = null, busy = false, error = "", uncertain = false;
+  let pending = null, busy = false, error = "", uncertain = false, sharedHead = null;
   const listeners = new Set();
   const notify = () => { for (const fn of listeners) fn(); };
   return {
@@ -175,15 +182,18 @@ export function createRestoreSession() {
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     async submit({ saved, state, checkpoint, request, signal, current, edits, reload, makeId }) {
       if (busy || !current() || signal.aborted) return false;
-      const basis = pending ? comparisonBasis(saved, state()) : savedBasis(saved, state());
+      const live = saved?.headerContext?.mode === "account" && edits?.live === true;
+      const basis = pending ? comparisonBasis(saved, state()) : restoreBasis(saved, state(), live);
       if (!basis || !edits?.beginRestore || !edits?.releaseRestore || !edits?.completeRestore ||
-          saved.headerContext.mode !== "local" || !["producer", "editor"].includes(saved.headerContext.role)) return false;
+          !live && saved.headerContext.mode !== "local" || !["producer", "editor"].includes(saved.headerContext.role)) return false;
       const attempt = pending ?? restoreIntent(basis, checkpoint, makeId);
       if (!attempt || attempt.basis.projectId !== basis.projectId || attempt.basis.documentId !== basis.documentId ||
           attempt.basis.revision !== basis.revision || attempt.basis.digest !== basis.digest) return false;
       const active = () => current() && !!comparisonBasis(saved, state()) && state()?.restoreLocked === true;
       const get = historyTransport(saved, request, saved.requestHeaders, signal, active);
-      if (!get) return false;
+      // A shared script is restored under this person's own write session.
+      const write = live ? historyTransport(saved, edits.request, saved.requestHeaders, signal, active) : get;
+      if (!get || !write) return false;
       // Set session state before beginRestore notifies the edit listeners.
       pending = attempt; busy = true; error = "";
       if (!edits.beginRestore(basis, attempt)) {
@@ -196,11 +206,19 @@ export function createRestoreSession() {
         const path = "/checkpoints/" + attempt.checkpoint.checkpointId;
         const detail = await get(path);
         if (!matchesCheckpointDetail(saved, attempt.checkpoint, detail)) throw Error("Checkpoint changed");
+        if (live && !sharedHead) {
+          // Everyone's words up to now are in this exact revision, or nothing is restored.
+          const at = await edits.settledHead();
+          if (at?.revision !== attempt.basis.revision || at.digest !== attempt.basis.digest) throw Error("The script changed");
+          sharedHead = { digest: at.digest, liveSequence: at.liveSequence };
+        }
         sent = true;
-        const receipt = await get(path + "/restore", attempt.body);
+        const receipt = await write(path + "/restore", live ? { ...attempt.body, liveHead: sharedHead } : attempt.body);
         if (!matchesRestoreReceipt(attempt, receipt)) throw Error("Unexpected restore receipt");
         acknowledged = true;
-        const [head, revision] = await Promise.all([get("/document"), get("/history/" + receipt.revision)]);
+        // Someone else may already be writing on the restored script. Its own revision cannot change.
+        const [saveHead, revision] = await Promise.all([live ? null : get("/document"), get("/history/" + receipt.revision)]);
+        const head = saveHead ?? revision;
         if (!active() || !matchesRestoredHead(attempt, receipt, head, revision, detail) || !edits.completeRestore(attempt)) throw Error("Restore readback differs");
         // Do not release even on success: the old writer and Undo must never
         // write after restore. Reload the same URL with the authoritative head.
@@ -208,7 +226,7 @@ export function createRestoreSession() {
         return true;
       } catch (failure) {
         if (!uncertain && (!sent || (!acknowledged && [400, 401, 403, 404, 409, 422].includes(failure?.status)))) {
-          pending = null;
+          pending = sharedHead = null;
           edits.releaseRestore(attempt);
           error = "Restore rejected. Review the saved revision before trying again.";
         } else {
