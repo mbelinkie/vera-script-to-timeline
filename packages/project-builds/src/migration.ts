@@ -24,7 +24,14 @@ const BAR_RESULTS_SQL = readFileSync(
 export const BUILD_BAR_RESULTS_MIGRATION_DIGEST =
   createHash("sha256").update(BAR_RESULTS_SQL).digest("hex");
 
-// 005-007 are taken by the unmerged #785 and #76 branches.
+export const CATALOG_CREDENTIAL_MIGRATION = "stt_project_builds_005_catalog_credential_stamps";
+const CATALOG_CREDENTIAL_SQL = readFileSync(
+  new URL("../migrations/005_catalog_credential_stamps.sql", import.meta.url), "utf8",
+);
+export const CATALOG_CREDENTIAL_MIGRATION_DIGEST =
+  createHash("sha256").update(CATALOG_CREDENTIAL_SQL).digest("hex");
+
+// 006 and 007 are left for #785 and #76.
 export const RESOLVE_INVENTORY_MIGRATION = "stt_project_builds_008_resolve_inventory";
 const RESOLVE_INVENTORY_SQL = readFileSync(
   new URL("../migrations/008_resolve_inventory.sql", import.meta.url), "utf8",
@@ -44,6 +51,8 @@ export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> 
         digest: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
       { name: BUILD_BAR_RESULTS_MIGRATION, sql: BAR_RESULTS_SQL,
         digest: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
+      { name: CATALOG_CREDENTIAL_MIGRATION, sql: CATALOG_CREDENTIAL_SQL,
+        digest: CATALOG_CREDENTIAL_MIGRATION_DIGEST },
       { name: RESOLVE_INVENTORY_MIGRATION, sql: RESOLVE_INVENTORY_SQL,
         digest: RESOLVE_INVENTORY_MIGRATION_DIGEST },
     ]) {

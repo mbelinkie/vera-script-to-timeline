@@ -37,6 +37,7 @@ const migrationFiles = [
   ["stt_project_builds_002_preflight_refusals", 1, "packages/project-builds/migrations/002_preflight_refusals.sql"],
   ["stt_project_builds_003_latest_music_warnings", 1, "packages/project-builds/migrations/003_latest_music_warnings.sql"],
   ["stt_project_builds_004_build_bar_results", 1, "packages/project-builds/migrations/004_build_bar_results.sql"],
+  ["stt_project_builds_005_catalog_credential_stamps", 1, "packages/project-builds/migrations/005_catalog_credential_stamps.sql"],
   ["stt_project_builds_008_resolve_inventory", 1, "packages/project-builds/migrations/008_resolve_inventory.sql"],
   ["stt_project_collaboration_001", 1, "packages/project-collaboration/migrations/001_stt_live_collaboration.sql"],
   ["stt_project_collaboration_002", 1, "packages/project-collaboration/migrations/002_document_basis.sql"],
