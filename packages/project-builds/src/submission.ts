@@ -225,6 +225,26 @@ export async function assertSubmitter(
   assertSameAccess(auth, row, await authorizeSubmitter(db, auth, row));
 }
 
+/** Act on an existing build as `principal`, holding its submitter's membership too.
+ * The shared catalog requires every person to be locked before any membership,
+ * so the immutable submitter is found first, without locks. */
+export async function withBuildParticipants<T>(
+  pool: SqlPool, auth: ProjectAuthorizationService, projectId: string, principal: UserPrincipal,
+  jobId: string, operation: (db: SqlClient) => Promise<T>,
+): Promise<T> {
+  let participants: string[] = [];
+  if (auth.sharedCatalog) {
+    const db = await pool.connect();
+    try {
+      participants = (await db.query<{ submitted_by: string }>(
+        "SELECT submitted_by FROM stt_build_submissions WHERE project_id=$1 AND id=$2", [projectId, jobId],
+      )).rows.map((row) => row.submitted_by);
+    } finally { db.release?.(); }
+  }
+  return await auth.withAuthorizedMutation(projectId, principal, "view_build_results", operation,
+    undefined, participants);
+}
+
 /** The approved checkpoint in this project, or a refusal. */
 async function approvedCheckpoint(
   db: SqlClient, projectId: string, checkpointId: string,
@@ -490,7 +510,7 @@ export class ProjectBuildSubmissionService {
     }
     const projectId = projectInput.toLowerCase();
     return await retrySerializable(async () =>
-      await this.authorization.withAuthorizedMutation(projectId, principal, "view_build_results",
+      await withBuildParticipants(this.pool, this.authorization, projectId, principal, jobId,
         async (db) => {
           const frozen = await loadFrozen(db, projectId, jobId);
           // A Viewer can inspect status, but must never dispatch or resume.

@@ -988,9 +988,13 @@ describe("#76 who may start or continue a build", () => {
       ["bar results", () => status.reportBarResults(agent, running.jobId, 1, { changed: [], skipped: [] })],
       ["inspection", () => status.inspectEvidence(agent, running.jobId, 1, report.stageKey, report.receiptDigest)],
     ] as const;
+    expect(await status.pollQueued(agent)).toEqual([queued.jobId]);
     await member(between);
+    expect(await status.pollQueued(agent)).toEqual([]);
     for (const [label, attempt] of attempts) await refusedWithoutChange(h.db, label, attempt, forbidden);
     await member(role);
+    // A dead build must not sit in the queue ahead of newer work.
+    expect(await status.pollQueued(agent)).toEqual([]);
     for (const [label, attempt] of attempts) {
       await refusedWithoutChange(h.db, label, attempt, refused("submitter_access_changed"));
     }
@@ -1001,6 +1005,7 @@ describe("#76 who may start or continue a build", () => {
     expect(await status.cancel(h.projectId, h.producer, queued.jobId)).toBe("cancelled");
     expect(await status.get(h.projectId, h.viewer, blocked.jobId)).toMatchObject({ status: "blocked", buildClass });
     const fresh = await submit(input());
+    expect(await status.pollQueued(agent)).toEqual([fresh.jobId]);
     expect(await status.claim(agent, fresh.jobId)).toMatchObject({ leaseEpoch: 1 });
   });
 });

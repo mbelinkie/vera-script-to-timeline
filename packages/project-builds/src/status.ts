@@ -12,6 +12,7 @@ import { type BuildClock, validProjectUuid } from "./pairing.js";
 import {
   appendEvent, assertReleaseSource, assertSubmitter, authorizeSubmitter, BuildServiceError, checkedNow, frozenSource, loadFrozen, retrySerializable, safeNumber,
   stillCurrent, type AcceptedSourceAuthority, type BuildStatus, verifiedPins,
+  withBuildParticipants,
 } from "./submission.js";
 
 type UserPrincipal = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
@@ -296,6 +297,17 @@ export class ProjectBuildStatusService {
           "JOIN stt_build_submissions s ON s.project_id=d.project_id AND s.id=d.job_id " +
           "WHERE d.project_id=$1 AND (s.build_class='preview' OR s.source_kind='approved_checkpoint') " +
           "AND d.status='queued' AND d.assigned_agent_id IS NULL AND d.lease_expires_at IS NULL " +
+          // Nor can a build whose submitter's membership has changed. Listing one
+          // would hide newer work behind it.
+          (this.auth.sharedCatalog
+            ? "AND EXISTS (SELECT 1 FROM public.project_members m JOIN public.users u ON u.id=m.user_id " +
+              "WHERE m.project_id=s.project_id AND m.user_id=s.submitted_by AND u.admission_disabled=false " +
+              "AND m.version=s.submitter_membership_version " +
+              "AND u.admission_generation=s.submitter_admission_generation) "
+            : "AND EXISTS (SELECT 1 FROM vera_project_members m JOIN vera_identity_actors a ON a.id=m.actor_id " +
+              "WHERE m.project_id=s.project_id AND m.actor_id=s.submitted_by AND m.active=true " +
+              "AND a.disabled_at IS NULL " +
+              "AND (s.submitter_membership_version IS NULL OR m.version=s.submitter_membership_version)) ") +
           "ORDER BY d.updated_at,d.job_id LIMIT 50",
         [input.projectId],
       );
@@ -627,7 +639,7 @@ export class ProjectBuildStatusService {
   async cancel(projectId: string, user: UserPrincipal, jobId: string): Promise<BuildStatus> {
     if (!validId(projectId) || !validId(jobId)) return invalid();
     return await retrySerializable(async () =>
-      await this.auth.withAuthorizedMutation(projectId, user, "view_build_results", async (db) => {
+      await withBuildParticipants(this.pool, this.auth, projectId, user, jobId, async (db) => {
         const frozen = await loadFrozen(db, projectId, jobId);
         await authorizeSubmitter(db, this.auth, frozen.row);
         await this.auth.authorizeInTransaction(db, projectId, user,

@@ -386,18 +386,24 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       ["same-key retry", () => submissions.submit(projectId, person("editor"), original)],
       ["retry by the owner", () => submissions.resume(projectId, person("owner"), blocked.jobId)],
     ] as const;
+    expect(await status.pollQueued(agent)).toContain(queued.jobId);
     await remove("editor");
+    expect(await status.pollQueued(agent)).not.toContain(queued.jobId);
     for (const [label, attempt] of attempts) await request(label, attempt, { status: 403 });
     await member(projectId, "editor", "editor");
+    expect(await status.pollQueued(agent)).not.toContain(queued.jobId);
     for (const [label, attempt] of attempts) await request(label, attempt, changed);
 
     // Disabling and re-enabling the account moves only the admission generation.
     const beforeDisabling = await submissions.submit(projectId, person("editor"), intent());
     const admit = (disabled: boolean) => admin.query(
       "UPDATE public.users SET admission_disabled=$2,admission_generation=admission_generation+1 WHERE id=$1", [ids.editor, disabled]);
+    expect(await status.pollQueued(agent)).toContain(beforeDisabling.jobId);
     await admit(true);
+    expect(await status.pollQueued(agent)).not.toContain(beforeDisabling.jobId);
     await request("disabled", () => status.claim(agent, beforeDisabling.jobId), { status: 403 });
     await admit(false);
+    expect(await status.pollQueued(agent)).not.toContain(beforeDisabling.jobId);
     await request("enabled again", () => status.claim(agent, beforeDisabling.jobId), changed);
 
     // Shared mode never accepts a build without the record.
@@ -406,6 +412,7 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     await admin.query("UPDATE stt_authoring.stt_build_submissions SET submitter_membership_version=NULL," +
       "submitter_admission_generation=NULL WHERE id=$1", [unrecorded.jobId]);
     await admin.query("ALTER TABLE stt_authoring.stt_build_submissions ENABLE TRIGGER tr_stt_build_submissions_immutable");
+    expect(await status.pollQueued(agent)).not.toContain(unrecorded.jobId);
     await request("no record", () => status.claim(agent, unrecorded.jobId), changed);
 
     // A current member's blocked build can be retried by someone else and claimed.
@@ -414,8 +421,33 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     await request("source not accepted", () => submissions.resume(projectId, person("owner"), waiting.jobId),
       { code: "source_unverified", status: 409 });
     accepted = true;
-    expect(await submissions.resume(projectId, person("owner"), waiting.jobId)).toBe("queued");
+    // Neither retry nor cancel may hold a membership while it waits for a person's
+    // row: a catalog change to both people would deadlock.
+    const inOrder = async (attempt: () => Promise<unknown>) => {
+      const catalog = new pg.Client({ connectionString: postgres.url("operator", CATALOG) });
+      await catalog.connect();
+      let result: Promise<unknown> | undefined;
+      try {
+        await catalog.query("BEGIN");
+        await catalog.query("SELECT 1 FROM public.users WHERE id=$1 FOR UPDATE", [ids.editor]);
+        result = attempt();
+        await vi.waitFor(async () => {
+          expect((await admin.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' " +
+            "AND query LIKE '%lock_authoring_membership%'")).rows).toHaveLength(1);
+        }, 5000);
+        await catalog.query("SELECT 1 FROM public.project_members WHERE project_id=$1 AND user_id=$2 FOR UPDATE NOWAIT",
+          [projectId, ids.owner]);
+      } finally {
+        await catalog.query("ROLLBACK");
+        await catalog.end();
+        await result?.catch(() => undefined);
+      }
+      return await result;
+    };
+    expect(await inOrder(() => submissions.resume(projectId, person("owner"), waiting.jobId))).toBe("queued");
     expect(await status.claim(agent, waiting.jobId)).toMatchObject({ leaseEpoch: 1 });
+    const unwanted = await submissions.submit(projectId, person("editor"), intent());
+    expect(await inOrder(() => status.cancel(projectId, person("owner"), unwanted.jobId))).toBe("cancelled");
   });
 
   it("offers only current, enabled members as mentions", async () => {
