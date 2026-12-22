@@ -4,7 +4,7 @@
     {
       "id": "s03.dfz-z23-music-face.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -156,7 +156,7 @@
     {
       "id": "s03.dfz-z23-music-tick-start.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -232,7 +232,7 @@
     {
       "id": "s03.dfz-z23-music-cap-start.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -308,7 +308,7 @@
     {
       "id": "s03.dfz-z23-music-tick-end.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -376,7 +376,7 @@
     {
       "id": "s03.dfz-z23-music-cap-end.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -481,7 +481,7 @@
           }
         ]
       },
-      "note": "The second bed's face in its first row, over the visuals-only row (s02 to s03), on the separate two-bed seed."
+      "note": "The second bed's face in its first row, over the visuals-only row (s02 to s03), on the separate two-bed seed. Measured on Validate 50850947783: 718 px at 1280x800 (max 181), 1031 px at 1024x768 (max 233), 12 structure differences. Same title and ~171.0s; duration width 50.42 px design vs 50.58 px app moves rest of face 0.15–0.16 px left. Omitted Activate for settings label is approved, but width is not explained by real data and is not approved. Cause unestablished; Z32 #1463 approval does not extend to Z23."
     },
     {
       "id": "s03.dfz-z23-music-spine.audio-visual-only",
@@ -522,12 +522,12 @@
           }
         ]
       },
-      "note": "The second bed's spine in its first row, over the visuals-only row (s02 to s03), on the separate two-bed seed. 1280 only: at 1024 the design's spine is not whole inside its scroller, so a reveal cannot show it."
+      "note": "The second bed's spine in its first row, over the visuals-only row (s02 to s03), on the separate two-bed seed. 1280 only: at 1024 the design's spine is not whole inside its scroller, so a reveal cannot show it. Measured on Validate 50850947783: identical at 1280x800 (0 px, 0 structure). Not enrolled at 1024x768 because the design spine is not whole inside its scroller; a lock must cover both sizes."
     },
     {
       "id": "s03.dfz-z23-music-tick-start.audio-visual-only",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -606,12 +606,12 @@
           }
         ]
       },
-      "note": "The second bed's start cap, over the visuals-only row (s02 to s03), on the separate two-bed seed."
+      "note": "The second bed's start cap, over the visuals-only row (s02 to s03), on the separate two-bed seed. Measured on Validate 50850947783: 59 px at both sizes, all in the left bracket stroke (2,0,5,15; max delta 45); note glyph identical. Three cap structure differences. Both sides start on “When”, so the approved different-neighbouring-word cap pixel reason does not cover this."
     },
     {
       "id": "s03.dfz-z23-music-tick-end.audio-visual-only",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -653,7 +653,7 @@
     {
       "id": "s03.dfz-z23-music-cap-end.audio-visual-only",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
