@@ -18,6 +18,7 @@ import type { AccountMode } from "../src/account-session.js";
 import type { AuthoringResearchCatalog } from "../src/authoring.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import type { PageAuthoringInfrastructure } from "../src/page-authoring.js";
+import type { ResearchReaders } from "../src/research-readers.js";
 import type { ProblemReportConfig } from "../src/problem-reports.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
@@ -30,7 +31,7 @@ interface QaAuthoringFixture {
 /** Synthetic credentials never accepted outside this disposable harness. */
 export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number,
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
-  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false) {
+  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders) {
   const localMode = qaAuthoring !== undefined || localIdentity;
   const db = new PGlite(); await db.waitReady;
   let previous = Promise.resolve();
@@ -96,6 +97,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(researchMedia && { researchMedia }),
       ...(collaborationMaterializeDelayMs !== undefined && { collaborationMaterializeDelayMs }),
       ...(researchChoiceReadPort && { researchChoiceReadPort }),
+      ...(researchReaders && { researchReaders }),
       ...(problemReports && { problemReports }),
       ...(pageAuthoring && { pageAuthoring }),
       ...(countdownRoot && { countdownRoot }),
