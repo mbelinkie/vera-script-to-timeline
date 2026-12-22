@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { waitForAsync } from "./wait-async.mjs";
+import { assertNamedFocus } from "./z81-focus-order.mjs";
 
 async function fixture(page, pathname, method = "GET", body) {
   const result = await page.evaluate(async ({ pathname, method, body }) => {
@@ -43,9 +44,22 @@ export default {
         assert.equal(await view.getAttribute("aria-expanded"), "false");
         assert.ok(await view.evaluate(el => el === document.activeElement));
       }
-      await view.click();
+      await view.focus();
+      await next.keyboard.press("Enter");
       await panel.waitFor();
-      assert.equal(await panel.getAttribute("role"), "dialog");
+      assert.equal(await panel.and(next.getByRole("dialog", { name: "View settings", exact: true })).count(), 1);
+      const sizeStop = { locator: panel.locator("[data-topaa]"), role: "slider", name: "Authoring size, percent of default", disabled: true };
+      const thumbsStop = { locator: panel.locator("[data-topthumb]"), role: "slider", name: "Thumbnail size. 0% shows words only", disabled: true };
+      await assertNamedFocus(next, sizeStop, "View settings initial");
+      const values = await panel.locator("input").evaluateAll(nodes => nodes.map(node => node.value));
+      await next.keyboard.press("ArrowRight");
+      await next.keyboard.press("Tab");
+      await assertNamedFocus(next, thumbsStop, "View settings forward");
+      await next.keyboard.press("End");
+      await next.keyboard.press("Shift+Tab");
+      await assertNamedFocus(next, sizeStop, "View settings reverse");
+      assert.deepEqual(await panel.locator("input").evaluateAll(nodes => nodes.map(node => node.value)), values);
+      assert.deepEqual((await fixture(page, path)).document, original.document);
       await next.keyboard.press("Escape");
       await expectViewClosed();
 
@@ -75,7 +89,16 @@ export default {
         const stashed = await fixture(page, path);
         assert.ok(!stashed.document.activeDraft.blocks.some(b => b.id === row.id));
         assert.ok(stashed.document.stash.some(b => b.rows.some(r => r.id === row.id)));
-        await notice.locator("[data-cmt-undo]").click();
+        assert.equal(await notice.getAttribute("aria-live"), "polite");
+        await notice.hover();
+        const undo = notice.locator("[data-cmt-undo]");
+        const dismiss = notice.locator("[data-cmt-toast-x]");
+        await undo.focus();
+        await next.keyboard.press("Tab");
+        await assertNamedFocus(next, { locator: dismiss, role: "button", name: "Dismiss notification" }, "Toast forward");
+        await next.keyboard.press("Shift+Tab");
+        await assertNamedFocus(next, { locator: undo, role: "button", name: "Undo" }, "Toast reverse");
+        await next.keyboard.press("Enter");
         await notice.waitFor();
         await next.waitForFunction(() => document.querySelector("[data-cmt-toast]")?.textContent.includes("Action undone."));
         assert.equal(await notice.locator("[data-cmt-undo]").count(), 0);

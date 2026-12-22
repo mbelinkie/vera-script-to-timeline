@@ -21,6 +21,7 @@ MUSIC_CODES = frozenset(
         "MUSIC_SOURCE_SHORTER",
         "MUSIC_SPAN_INVALID",
         "MUSIC_SETTINGS_UNSUPPORTED",
+        "SPEECH_OVER_NARRATION",
     }
 )
 UUID = re.compile(

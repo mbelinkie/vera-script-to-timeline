@@ -50,9 +50,9 @@ export function mountRow2(host, state, counts, media, openTab, openHistory, deco
   };
   const click = (event) => {
     const tab = event.target.closest?.("button[data-z11-tab]");
-    if (tab && host.contains(tab)) { openTab(tab.getAttribute("data-z11-tab")); return; }
+    if (tab && host.contains(tab)) { openTab(tab.getAttribute("data-z11-tab"), event); return; }
     const history = event.target.closest?.("button[data-r32hist-btn]");
-    if (history && host.contains(history)) openHistory();
+    if (history && host.contains(history)) openHistory(event);
   };
   render();
   media.addEventListener("change", resize);

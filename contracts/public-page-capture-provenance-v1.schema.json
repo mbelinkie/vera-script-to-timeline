@@ -90,6 +90,7 @@
           "enum": [
             "producer",
             "editor",
+            "researcher",
             "viewer",
             "service"
           ]
