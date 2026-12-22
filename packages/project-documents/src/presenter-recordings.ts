@@ -250,6 +250,8 @@ function checkSentences(sentences: readonly ScriptSentence[], document: ScriptDo
 interface Position {
   cut: readonly [number, number] | null;
   speech: readonly [number, number] | null;
+  /** Its first word's place among the words heard: all there is to go by without a cut or a timed word. */
+  heard: number;
 }
 
 function positionOf(reading: ReadingEvidence, facts: RecordingFacts): Position & { sound: string | null } {
@@ -261,12 +263,14 @@ function positionOf(reading: ReadingEvidence, facts: RecordingFacts): Position &
     sound: paired ? paired.sha256 : null,
     cut: reading.cut && [reading.cut.startFrame * frame + shift, reading.cut.endFrame * frame + shift],
     speech: timed.length ? [timed[0]!.startMs + shift, timed.at(-1)!.endMs + shift] : null,
+    heard: reading.said.firstHeard,
   };
 }
 
 /** How many frames apart two readings are, or null when they are not the same place. */
 function framesApart(a: ReturnType<typeof positionOf>, b: ReturnType<typeof positionOf>, frame: number): number | null {
   if (a.sound !== b.sound) return null;
+  if (![a.cut, a.speech, b.cut, b.speech].some(Boolean)) return a.heard === b.heard ? 0 : null;
   const [one, two] = a.cut && b.cut ? [a.cut, b.cut] : [a.speech, b.speech];
   if (!one || !two) return null;
   const apart = Math.max(Math.abs(one[0] - two[0]), Math.abs(one[1] - two[1])) / frame;
@@ -498,9 +502,10 @@ export class PresenterRecordingsService {
     // Takes: the same performance in the same row keeps its number. A shared
     // reading proves it; otherwise most of the shorter take must overlap.
     const rowIds = [...new Set(submission.takes.map(({ rowId }) => rowId.toLowerCase()))];
+    // Order by the column: the bare name would mean the text selected beside it.
     const oldTakes = (await db.query<KnownTake>(
       "SELECT take_id,row_id,take_number::text,recording_id,start_frame::text,end_frame::text FROM stt_presenter_takes " +
-        "WHERE project_id=$1 AND row_id=ANY($2::uuid[]) ORDER BY row_id,take_number",
+        "WHERE project_id=$1 AND row_id=ANY($2::uuid[]) ORDER BY row_id,stt_presenter_takes.take_number",
       [projectId, rowIds],
     )).rows;
     const takeOfReading = new Map(oldReadings.map((old) => [old.reading_id, old.take_id]));
