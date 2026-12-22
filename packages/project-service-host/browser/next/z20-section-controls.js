@@ -154,7 +154,13 @@ export function mountSectionControls(root, savedDocument, edits, newId = () => c
     const save = async stay => {
       if (mine.saving || editor !== mine) return;
       const title = sectionTitle(input.value, saved);
-      if (title === null) { cancel(stay); return; }
+      if (title === null) {
+        // Removing an unnamed heading moves the rows below it, so a press on one of them finishes first.
+        mine.saving = true;
+        if (!stay && pressed) await new Promise(done => { pressed.done = done; });
+        cancel(stay);
+        return;
+      }
       const id = sectionId ?? newId();
       const command = sectionId ? { kind: "rename_section", sectionId, title }
         : { kind: "create_section", sectionId: id, title, destination: { ...capture.destination } };

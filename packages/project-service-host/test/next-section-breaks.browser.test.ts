@@ -242,8 +242,11 @@ it("treats an empty name as the old editor does, and saves a name the writer cli
     expect(await page.locator("[data-sechead]").count()).toBe(1);
     await add(b, c);
     await page.keyboard.type("   ");
-    await page.mouse.click(5, 795);
-    expect(await page.locator("[data-sechead]").count()).toBe(1);
+    // The click that leaves it still reaches the row below, although that row then moves up.
+    const below = (await page.locator(`[data-prose="${c}"]`).boundingBox())!;
+    await page.mouse.click(below.x + 20, below.y + below.height / 2, { delay: 60 });
+    await expect.poll(() => page.locator("[data-sechead]").count()).toBe(1);
+    await focused(page.locator(`[data-prose="${c}"]`));
     const rename = async () => {
       await page.locator("[data-sechead]").first().hover();
       await more(page, "Opening").click();
