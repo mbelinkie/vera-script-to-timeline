@@ -228,7 +228,12 @@ async function verify(next, viewport, saved, expected, writable) {
   assert.equal(await root.locator("form, a[href], [contenteditable]").count(), 0);
   assert.equal(await root.locator('[data-z62-more="checkpoints"]').count(), expected.nextBeforeCheckpointId ? 1 : 0);
   assert.equal(await root.locator('[data-z62-more="revisions"]').count(), expected.nextBeforeRevision != null ? 1 : 0);
-  assert.equal(await root.locator("button, input").count(), 3 + 2 * expected.checkpoints.length +
+  // The enrolled account is the Producer: Approve, only where nobody has approved.
+  const unapproved = expected.checkpoints.filter(row => row.approval === "Not approved");
+  assert.deepEqual(await root.locator("[data-r32cp-approve]").evaluateAll(nodes =>
+    nodes.map(node => [node.getAttribute("data-r32cp-approve"), node.textContent, node.nextElementSibling.textContent])),
+  unapproved.map(row => [row.id, "Approve", "Restore…"]));
+  assert.equal(await root.locator("button, input").count(), 3 + 2 * expected.checkpoints.length + unapproved.length +
     Number(!!expected.nextBeforeCheckpointId) + Number(expected.nextBeforeRevision != null));
   for (const control of await root.locator("button, input").all()) {
     const close = await control.getAttribute("data-r32hist-close") !== null;

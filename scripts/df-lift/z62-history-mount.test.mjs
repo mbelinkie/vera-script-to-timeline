@@ -26,6 +26,10 @@ class Element {
   setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
   removeAttribute(key) { delete this.attrs[key]; }
   append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
+  before(...nodes) {
+    for (const node of nodes) node.parent = this.parent;
+    this.parent.children.splice(this.parent.children.indexOf(this), 0, ...nodes);
+  }
   prepend(...nodes) { for (const node of nodes) node.parent = this; this.children.unshift(...nodes); }
   remove() {
     if (this.document?.activeElement && this.querySelectorAll("button, input").includes(this.document.activeElement))
@@ -861,4 +865,31 @@ test("same-head checkpoint refresh and script-only remount retain both verified 
   assert.equal(revisions().length, 100, "failed refresh must not resurrect a prior tail");
   assert.equal(checkpoints().length, 100);
   f.dispose();
+});
+
+test("each role sees the checkpoint controls the design gives it, in its order", () => {
+  const approved = { ...available.checkpoints[0], checkpointId: "approved",
+    approval: { approvedBy: "dana", approvedAt: "2026-12-01T00:00:00Z" } };
+  const result = { ...available, checkpoints: [available.checkpoints[0], approved] };
+  for (const mode of ["local", "account"]) for (const [role, open, done, form] of [
+    ["producer", ["Compare with now", "Approve", "Restore…"], ["Compare with now", "Restore…"], true],
+    ["editor", ["Compare with now", "Restore…"], ["Compare with now", "Restore…"], true],
+    ["researcher", ["Compare with now"], ["Compare with now"], false],
+    ["viewer", ["Compare with now"], ["Compare with now"], false],
+  ]) {
+    const f = fixture();
+    const root = renderHistory(f.ctx.document, "1280x800", { ...saved, headerContext: { mode, role } }, result, { canApprove: true });
+    const buttons = id => root.querySelectorAll('[data-r32cp="' + id + '"]')[0].querySelectorAll("button");
+    assert.deepEqual(buttons("real-checkpoint").map(node => node.textContent), open, role);
+    assert.deepEqual(buttons("approved").map(node => node.textContent), done, role);
+    assert.equal(!!root.querySelector("input"), form, role);
+    assert.equal(!!root.querySelector("[data-r32cp-save]"), form, role);
+    const approve = root.querySelector("[data-r32cp-approve]");
+    assert.equal(!!approve, role === "producer");
+    if (approve) {
+      assert.equal(approve.attrs["data-r32cp-approve"], "real-checkpoint");
+      assert.equal(approve.attrs["data-r32cp-restore"], undefined);
+      assert.equal(approve.attrs.disabled, undefined);
+    }
+  }
 });

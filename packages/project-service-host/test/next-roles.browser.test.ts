@@ -60,8 +60,15 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             expect(await history.locator('[data-z62-revision="1"]').count()).toBe(1);
             const checkpoint = history.locator(`[data-r32cp="${checkpointId}"]`);
             expect(await checkpoint.innerText()).toContain("Before review");
-            expect(await checkpoint.locator("[data-r32cp-restore]").isDisabled()).toBe(readOnly);
-            expect(await history.locator("[data-r32cp-save]").isDisabled()).toBe(true);
+            // #896: Producer and Editor name and restore, only the Producer approves, and
+            // the design gives the read-only roles none of these.
+            const controls = [checkpoint.locator("[data-r32cp-restore]"), history.locator("#r32-cp-name"), history.locator("[data-r32cp-save]"),
+              ...(who === "owner" ? [checkpoint.locator("[data-r32cp-approve]")] : [])];
+            for (const control of controls) {
+              if (readOnly) expect(await control.count()).toBe(0);
+              else await expect.poll(() => control.isEnabled()).toBe(true);
+            }
+            expect(await history.locator("[data-r32cp-approve]").count()).toBe(who === "owner" ? 1 : 0);
             await checkpoint.locator("[data-r32cp-compare]").click();
             await expect.poll(() => history.locator("[data-z62-comparison]").innerText()).toContain("Compare saved revision 0 with saved revision 1");
             await history.locator("[data-r32hist-close]").click();

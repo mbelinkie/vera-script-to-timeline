@@ -46,7 +46,8 @@ const mixedFiles = {
     },
     "history-acceptance.browser": {
       names: ["#896 authenticated saved History seam: three real roles, exclusive paging and immutable approved checkpoint"],
-      omitted: ["#896 Chromium rebuilt account History: three roles, paginated read, reload/restart and denied access"],
+      omitted: ["#896 Chromium rebuilt account History: three roles, paginated read, reload/restart and denied access",
+        "#896 walkthrough: an Editor names a checkpoint, the Producer approves it, and both restore it on the rebuilt screen"],
     },
     "history-compare": {
       names: [

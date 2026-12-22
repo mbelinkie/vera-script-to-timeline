@@ -7,7 +7,9 @@ import type {
   DocumentHistoryPage, DocumentRevisionView, DocumentView,
 } from "@vera/project-documents";
 import { expect, it } from "vitest";
+import { ProjectCommentService } from "@vera/project-documents";
 import { accountFixture } from "./account-fixture.js";
+import { caret, prose, savedTexts, shows, studio, texts } from "./next-live-studio.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 type Actor = "owner" | "editor" | "viewer";
@@ -145,9 +147,8 @@ async function assertAccountHistory(h: Fixture, evidence: Awaited<ReturnType<typ
   expect(await send(h, "outsider", "/history?limit=20", 403)).toEqual({ error: "action_not_allowed" });
 }
 
-// Phase 1 exercises authenticated host routes only. The rebuilt account
-// writer/Approve control and Researcher role do not exist on the pinned main.
-// Do not mistake these successful HTTP mutations for a mounted walkthrough.
+// Authenticated host routes only. The last test here does the same through the
+// real controls.
 it("#896 authenticated saved History seam: three real roles, exclusive paging and immutable approved checkpoint", async () => {
   const h = await accountFixture();
   try {
@@ -168,20 +169,22 @@ const time = (iso: string) => new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC",
 }).format(new Date(iso));
 
-async function readMountedHistory(page: Page, h: Fixture, evidence: Awaited<ReturnType<typeof seedHistory>>,
+async function readMountedHistory(page: Page, h: Fixture, role: Actor, evidence: Awaited<ReturnType<typeof seedHistory>>,
   navigate: () => Promise<unknown>) {
   const root = historyRoot(page);
   const base = h.origin + projectPath(h);
+  // The second page asks for the rest of the opening, or 20 rows if the host was slow (#1821).
+  const plain = (path: string) => path.replace("limit=80&", "limit=20&");
   const paths = ["/history?limit=20", "/history?limit=20&beforeRevision=2", "/checkpoints?limit=20"];
   const observed: string[] = [];
   const track = (request: import("playwright").Request) => {
     if (request.url().startsWith(base + "/history?") || request.url().startsWith(base + "/checkpoints?"))
-      observed.push(request.method() + " " + request.url().slice(base.length));
+      observed.push(request.method() + " " + plain(request.url().slice(base.length)));
   };
   page.on("request", track);
   try {
     const responses = paths.map(path => page.waitForResponse(response =>
-      response.url() === base + path && response.request().method() === "GET"));
+      plain(response.url()) === base + path && response.request().method() === "GET"));
     const [first, last, cuts] = await Promise.all([...responses.map(async response => {
       const received = await response;
       expect(received.status()).toBe(200);
@@ -223,10 +226,11 @@ async function readMountedHistory(page: Page, h: Fixture, evidence: Awaited<Retu
     expect(await card.innerText()).toContain(summary.name);
     expect(await card.innerText()).toContain("Revision " + summary.sourceRevision + " · " + namedActors.editor + " · " + time(summary.createdAt));
     expect(await card.innerText()).toContain("Approved by " + namedActors.owner);
-    // Z62 has no account writer and no Approve action for any role.
+    // Whoever may edit can name and restore; a read-only member has neither control.
+    // Nobody is offered Approve on a checkpoint that is already approved.
     for (const control of [root.locator("#r32-cp-name"), root.locator("[data-r32cp-save]"), card.locator("[data-r32cp-restore]")]) {
-      expect(await control.isDisabled()).toBe(true);
-      expect(await control.getAttribute("tabindex")).toBe("-1");
+      if (role === "viewer") expect(await control.count()).toBe(0);
+      else await expect.poll(() => control.isEnabled()).toBe(true);
     }
     expect(await root.getByRole("button", { name: /^Approve$/i }).count()).toBe(0);
     expect(await root.getByText("More revisions are available.").count()).toBe(0);
@@ -297,7 +301,7 @@ it("#896 Chromium rebuilt account History: three roles, paginated read, reload/r
       await context.addCookies([{ name: "qa_account", value: h.cookies[role]!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await trackPage(context);
-      const first = await readMountedHistory(page, h, evidence, async () => {
+      const first = await readMountedHistory(page, h, role, evidence, async () => {
         // #1713 wired the rebuilt toolbar for all three native roles. Open
         // from the real account shell, without a float parameter or seed mode.
         await page.goto(h.origin + "/next/?project=" + h.projectId);
@@ -312,7 +316,7 @@ it("#896 Chromium rebuilt account History: three roles, paginated read, reload/r
         await page.waitForURL(historyUrl(h));
       });
       receipts.set(role, first);
-      expect(await readMountedHistory(page, h, evidence, () => page.reload())).toEqual(first);
+      expect(await readMountedHistory(page, h, role, evidence, () => page.reload())).toEqual(first);
       await assertClosed(page, role === "editor" ? "Enter" : "Escape");
       await page.close();
     }
@@ -320,7 +324,7 @@ it("#896 Chromium rebuilt account History: three roles, paginated read, reload/r
     await h.restart();
     for (const role of roles) {
       const page = await trackPage(contexts.get(role)!);
-      expect(await readMountedHistory(page, h, evidence, () => page.goto(historyUrl(h)))).toEqual(receipts.get(role));
+      expect(await readMountedHistory(page, h, role, evidence, () => page.goto(historyUrl(h)))).toEqual(receipts.get(role));
       if (role === "owner") {
         // Optional final-phase synthetic interaction evidence, not a seed or a
         // fidelity comparison. Only capture after actual mounted assertions.
@@ -374,7 +378,7 @@ it("#896 Chromium rebuilt account History: three roles, paginated read, reload/r
           expect(await root.locator("[data-z62-revision], [data-r32cp]").count()).toBe(0);
           expect(await root.innerText()).not.toContain("Foreign checkpoint sentinel");
         } finally { await page.unroute(path); }
-        await readMountedHistory(page, h, evidence, () => page.reload());
+        await readMountedHistory(page, h, role, evidence, () => page.reload());
         await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.viewer!.principalId, null);
         expect(await send(h, "viewer", "/history?limit=20", 403)).toEqual({ error: "action_not_allowed" });
         await assertDeniedProject(page, h, h.projectId);
@@ -389,3 +393,200 @@ it("#896 Chromium rebuilt account History: three roles, paginated read, reload/r
     try { await browser?.close(); } finally { await h.stop(); }
   }
 }, 120_000);
+
+/** Keep synthetic screenshots of the open panel at both sizes, only when a folder is named. */
+async function capture(page: Page, name: string) {
+  const directory = process.env.VERA_DESIGN_EVIDENCE_DIR;
+  if (directory) await mkdir(directory, { recursive: true });
+  for (const size of [{ width: 1024, height: 768 }, { width: 1280, height: 800 }]) {
+    await page.setViewportSize(size);
+    const root = historyRoot(page);
+    await expect.poll(() => root.getAttribute("data-df-variant")).toBe(size.width + "x" + size.height);
+    expect(await root.evaluate(node => node.scrollWidth <= node.clientWidth), name + " fits sideways").toBe(true);
+    if (directory) await page.screenshot({ path: join(directory, name + "-" + size.width + "x" + size.height + ".png") });
+  }
+}
+
+it("#896 walkthrough: an Editor names a checkpoint, the Producer approves it, and both restore it on the rebuilt screen", async () => {
+  const started = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, namedActors);
+  await studio(["The harbour opens at dawn", "Boats leave before the fog"], async ({ h, rows, open }) => {
+    const [editor, producer, viewer] = await Promise.all([open("editor"), open("owner"), open("viewer")]);
+    const writes: string[] = [];
+    for (const [who, page] of [["editor", editor], ["producer", producer], ["viewer", viewer]] as const)
+      page.on("request", request => {
+        const operation = /\/checkpoints(?:\/[^/]+\/(approve|restore))?$/u.exec(new URL(request.url()).pathname);
+        if (request.method() === "POST" && operation) writes.push(who + " " + (operation[1] ?? "name"));
+      });
+    const head = () => send<DocumentView>(h, "owner", "/document");
+    const openHistory = async (page: Page) => {
+      await page.locator("button[data-r32hist-btn]").click();
+      await historyRoot(page).waitFor();
+    };
+    /** The panel shows this saved revision and nothing is loading. */
+    const settled = (page: Page, revision: number) => page.locator(
+      `[data-z62-history="available"] [data-z62-revision="${revision}"]:first-child`).waitFor();
+    const comments = new ProjectCommentService(h.pool, h.auth);
+    const threadId = randomUUID();
+    await comments.applyOperation(h.projectId, h.actors.viewer!, {
+      expectedCommentRevision: (await comments.getComments(h.projectId, h.actors.viewer!)).commentRevision,
+      clientMutationId: randomUUID(), operation: { kind: "create", threadId, messageId: randomUUID(),
+        body: "Is dawn right in winter?", mentionActorIds: [], anchor: { kind: "block", blockId: rows[0]! } },
+    });
+
+    // The Editor writes, then names exactly the saved revision they see.
+    const cutTexts = ["The harbour opens at dawn every day", "Boats leave before the fog"];
+    await caret(editor, rows[0]!, 25);
+    await editor.keyboard.type(" every day");
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(cutTexts);
+    const source = await head();
+    await openHistory(editor);
+    await settled(editor, source.revision);
+    const name = editor.getByRole("textbox", { name: "Name a checkpoint of revision " + source.revision });
+    await expect.poll(() => name.isEnabled()).toBe(true);
+    await name.fill("Cut for Dana");
+    const naming = editor.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/checkpoints"));
+    await name.press("Enter");
+    const named = await naming;
+    expect(named.status()).toBe(201);
+    const created = await named.json() as CheckpointCreateReceipt;
+    expect(created).toMatchObject({ name: "Cut for Dana", sourceRevision: source.revision, sourceDigest: source.digest,
+      createdBy: h.actors.editor!.principalId, approval: null, duplicateDelivery: false });
+    const path = "/checkpoints/" + created.checkpointId;
+    const card = (page: Page) => historyRoot(page).locator(`[data-r32cp="${created.checkpointId}"]`);
+    const buttons = (page: Page) => card(page).getByRole("button").allInnerTexts();
+    await historyRoot(editor).getByText("Named checkpoint “Cut for Dana” (revision " + source.revision + ").").waitFor();
+    expect(await card(editor).innerText()).toContain("Not approved");
+    expect(await buttons(editor)).toEqual(["Compare with now", "Restore…"]);
+    await capture(editor, "1-editor-named");
+
+    // The Viewer reads and compares, and has no other checkpoint control.
+    await openHistory(viewer);
+    await settled(viewer, source.revision);
+    expect(await buttons(viewer)).toEqual(["Compare with now"]);
+    expect(await historyRoot(viewer).locator("input, [data-r32cp-form]").count()).toBe(0);
+    await capture(viewer, "2-viewer-read-only");
+
+    // Only the Producer has Approve. It works from the keyboard.
+    await openHistory(producer);
+    await settled(producer, source.revision);
+    expect(await buttons(producer)).toEqual(["Compare with now", "Approve", "Restore…"]);
+    await capture(producer, "3-producer-before-approval");
+    const approve = card(producer).getByRole("button", { name: "Approve", exact: true });
+    await approve.focus();
+    const approving = producer.waitForResponse(response => response.url().endsWith(path + "/approve"));
+    await producer.keyboard.press("Enter");
+    expect((await approving).status()).toBe(201);
+    await historyRoot(producer).getByText("Approved “Cut for Dana”.").waitFor();
+    expect(await card(producer).innerText()).toContain("Approved by " + namedActors.owner);
+    expect(await buttons(producer)).toEqual(["Compare with now", "Restore…"]);
+    await capture(producer, "4-producer-approved");
+    const checkpoint = await send<CheckpointView>(h, "viewer", path);
+    expect(checkpoint.approval?.approvedBy).toBe(h.actors.owner!.principalId);
+    expect(checkpoint.document).toEqual(source.document);
+
+    // Three open panels leave each other alone: nobody is acting, so nothing is drawn again.
+    const drawn = await Promise.all([editor, producer, viewer].map(page => page.evaluate(async () => {
+      let count = 0;
+      const frame = document.querySelector("#next-frame")!;
+      const watch = new MutationObserver(changes => { count += changes.length; });
+      watch.observe(frame, { childList: true });
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      watch.disconnect();
+      return count;
+    })));
+    expect(Math.max(...drawn)).toBeLessThan(10);
+
+    // A Restore that waits for its answer is withdrawn when someone else's words arrive.
+    await card(producer).locator("[data-r32cp-restore]").click();
+    await producer.locator("[data-z62-restore-confirm]").waitFor();
+    await caret(editor, rows[1]!, 26);
+    await editor.keyboard.type(" and return at noon");
+    const laterTexts = [cutTexts[0]!, "Boats leave before the fog and return at noon"];
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(laterTexts);
+    const later = await head();
+    await settled(producer, later.revision);
+    expect(await producer.locator("[data-z62-restore-confirm]").count()).toBe(0);
+    expect(await send(h, "viewer", path)).toEqual(checkpoint);
+
+    // While the Editor's own words are not saved, their Restore is closed and the words stay.
+    await editor.route("**/collaboration-ticket", route => route.abort());
+    await editor.evaluate(() => { window.dispatchEvent(new Event("test-cut-sockets")); });
+    await caret(editor, rows[1]!, 45);
+    await editor.keyboard.type(" unsent");
+    await expect.poll(() => card(editor).locator("[data-r32cp-restore]:not([disabled])").count()).toBe(0);
+    await expect.poll(() => editor.locator("#next-status").innerText()).toContain("Your unsaved changes are still here.");
+    expect(await prose(editor, rows[1]!).innerText()).toBe(laterTexts[1] + " unsent");
+    expect(await savedTexts(h)).toEqual(laterTexts);
+    await editor.unroute("**/collaboration-ticket");
+    const sentTexts = [cutTexts[0]!, laterTexts[1] + " unsent"];
+    await expect.poll(() => savedTexts(h), { timeout: 45_000 }).toEqual(sentTexts);
+    const before = await head();
+
+    // Requests the screen does not offer are refused, and change nothing.
+    const fresh = () => ({ clientMutationId: randomUUID() });
+    const refused = { error: "action_not_allowed" };
+    expect(await send(h, "viewer", "/checkpoints", 403, { ...fresh(), checkpointId: randomUUID(), name: "Forced", sourceRevision: 0 })).toEqual(refused);
+    expect(await send(h, "viewer", path + "/approve", 403, fresh())).toEqual(refused);
+    expect(await send(h, "editor", path + "/approve", 403, fresh())).toEqual(refused);
+    for (const [who, expectedRevision] of [["viewer", before.revision], ["editor", source.revision]] as const) {
+      const forced = await h.request(projectPath(h) + path + "/restore", who, { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ ...fresh(), expectedRevision,
+          liveHead: { digest: source.digest, liveSequence: 0 } }) });
+      expect([403, 409], who + " forced restore").toContain(forced.status);
+    }
+    expect(await head()).toEqual(before);
+    expect(writes).toEqual(["editor name", "producer approve"]);
+
+    // The Editor, then the Producer, restores. Each adds one newer revision for everyone.
+    let from = before;
+    for (const [who, page, actor] of [["editor", editor, "editor"], ["producer", producer, "owner"]] as const) {
+      await settled(page, from.revision);
+      const restore = card(page).locator("[data-r32cp-restore]");
+      await expect.poll(() => restore.isEnabled(), { timeout: 15_000 }).toBe(true);
+      await restore.click();
+      const confirm = page.locator("[data-z62-restore-confirm]");
+      expect(await confirm.evaluate(node => node === document.activeElement)).toBe(true);
+      if (who === "editor") await capture(page, "5-editor-restore-question");
+      await confirm.click();
+      await expect.poll(async () => (await head()).revision, { timeout: 15_000 }).toBe(from.revision + 1);
+      const restored = await head();
+      expect(restored.digest).toBe(source.digest);
+      expect(restored.document).toEqual(source.document);
+      await settled(page, restored.revision);
+      const newest = historyRoot(page).locator(`[data-z62-revision="${restored.revision}"]`);
+      expect(await newest.innerText()).toContain("Restored from revision " + source.revision);
+      expect(await newest.innerText()).toContain(namedActors[actor]);
+      for (const other of [editor, producer, viewer]) await shows(other, cutTexts);
+      const history = await send<DocumentHistoryPage>(h, "viewer", "/history?limit=100");
+      expect(history.revisions.map(row => row.revision)).toEqual(Array.from({ length: restored.revision + 1 }, (_, i) => restored.revision - i));
+      expect(history.revisions.find(row => row.revision === from.revision)?.digest).toBe(from.digest);
+      expect(await send(h, "viewer", path)).toEqual(checkpoint);
+      const { threads } = await comments.getComments(h.projectId, h.actors.viewer!);
+      expect(threads.map(thread => [thread.id, thread.messages.map(message => message.body)]))
+        .toEqual([[threadId, ["Is dawn right in winter?"]]]);
+      if (who === "editor") {
+        await capture(page, "6-editor-restored");
+        // The script goes on from the restored revision.
+        await caret(producer, rows[1]!, 26);
+        await producer.keyboard.type(" today");
+        await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual([cutTexts[0], cutTexts[1] + " today"]);
+        from = await head();
+        await shows(viewer, [cutTexts[0]!, cutTexts[1]! + " today"]);
+      }
+    }
+    expect(writes).toEqual(["editor name", "producer approve", "editor restore", "producer restore"]);
+
+    // The comment is still beside the script, and everything is there after a restart.
+    await viewer.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");
+    await viewer.locator(`[data-cmt-item="${threadId}"]`).click();
+    expect(await viewer.locator("[data-cmt-msgs]").innerText()).toContain("Is dawn right in winter?");
+    const last = await head();
+    // The host stops only once nobody is connected.
+    await Promise.all([editor, producer, viewer].map(page => page.close()));
+    await h.restart();
+    const again = await open("owner", "&float=history");
+    await settled(again, last.revision);
+    expect(await card(again).innerText()).toContain("Approved by " + namedActors.owner);
+    expect(await texts(again)).toEqual(cutTexts);
+  }, started);
+}, 240_000);
