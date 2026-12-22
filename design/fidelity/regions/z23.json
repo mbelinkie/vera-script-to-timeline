@@ -606,7 +606,7 @@
           }
         ]
       },
-      "note": "The second bed's start cap, over the visuals-only row (s02 to s03), on the separate two-bed seed. Measured on Validate 50850947783: 59 px at both sizes, all in the left bracket stroke (2,0,5,15; max delta 45); note glyph identical. Three cap structure differences. Both sides start on “When”, so the approved different-neighbouring-word cap pixel reason does not cover this."
+      "note": "The second bed's start cap, over the visuals-only row (s02 to s03), on the separate two-bed seed. Measured on Validate 50850947783: 59 px at both sizes, all in the left bracket stroke (2,0,5,15; max delta 45); note glyph identical. Three cap structure differences. Both sides start on “When”, so the approved different-neighbouring-word cap pixel reason does not cover this. The cause of the 59 px stroke difference is not established, so this remains pending rather than being fixed speculatively or excepted without Producer approval (issue comment 7933224849)."
     },
     {
       "id": "s03.dfz-z23-music-tick-end.audio-visual-only",
