@@ -76,6 +76,7 @@ export function mountSetting(row, controller, { key, label, isDefault, title, dr
     }
     if (message && input) {
       input.setAttribute("aria-invalid", "true"); input.setAttribute("aria-describedby", refusal.id);
+      refusal.scrollIntoView({ block: "nearest" });
     }
   }
   const unsubscribe = controller.subscribe(s => {

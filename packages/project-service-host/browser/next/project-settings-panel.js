@@ -19,8 +19,8 @@ export function attachSettingsGear(wrap, settings, project = {}) {
 function createPanel(doc, settings) {
   const h = builder(doc);
   const drafts = {};
-  let wrap, gear, unsubscribe, heldFocus, project = {}, opener;
-  let scrim, dialog, body, nav, tip, title, release, shown, tipFor, stopTitle;
+  let wrap, gear, unsubscribe, held, project = {}, opener;
+  let scrim, dialog, body, nav, tip, title, release, shown, drawn, tipFor, stopTitle;
   function drawTitle() {
     const text = "Project settings · " + (project.title ?? "");
     title.textContent = text; title.setAttribute("title", project.title ?? ""); dialog.setAttribute("aria-label", text);
@@ -57,7 +57,7 @@ function createPanel(doc, settings) {
     dialog.addEventListener("mouseleave", () => point(null));
     dialog.addEventListener("focusin", event => point(event.target));
     dialog.addEventListener("focusout", () => point(null));
-    dialog.addEventListener("scroll", () => point(null), true);
+    dialog.addEventListener("scroll", () => { if (tipFor) placeTip(); }, true);
     stopTitle = settings.title?.subscribe(({ current }) => { if (current) project = { ...project, title: current.value }; drawTitle(); });
     drawTitle();
   }
@@ -77,11 +77,18 @@ function createPanel(doc, settings) {
     if (!control) { tip.remove(); return; }
     control.setAttribute("aria-describedby", tip.id);
     scrim.append(tip);
-    const at = control.getBoundingClientRect(), size = tip.getBoundingClientRect(), edge = dialog.getBoundingClientRect();
+    placeTip();
+  }
+  function placeTip() {
+    const at = tipFor.getBoundingClientRect(), size = tip.getBoundingClientRect(), edge = dialog.getBoundingClientRect();
     tip.style.left = Math.max(edge.left + 4, Math.min(at.left, edge.right - size.width - 4)) + "px";
     tip.style.top = (at.bottom + 4 + size.height > edge.bottom ? at.top - size.height - 4 : at.bottom + 4) + "px";
   }
-  function drawSection({ section, sub }) {
+  function drawSection(view) {
+    // A replaced header row hands over the same view again: leave the reader where they are.
+    if (view === drawn) return;
+    drawn = view;
+    const { section, sub } = view;
     if (section !== shown) {
       release?.(); point(null);
       body.replaceChildren(); body.scrollTop = 0;
@@ -103,7 +110,7 @@ function createPanel(doc, settings) {
     if (!view.open) {
       if (!dialog) return;
       release?.(); stopTitle?.(); scrim.remove();
-      release = stopTitle = dialog = shown = heldFocus = tipFor = undefined;
+      release = stopTitle = dialog = shown = drawn = held = tipFor = undefined;
       const back = opener?.isConnected ? opener : gear;
       opener = undefined;
       back.focus();
@@ -137,7 +144,7 @@ function createPanel(doc, settings) {
     if (!wrap) return;
     // A detached node loses browser focus. Remember the exact control so the
     // next live row can restore it, without stealing focus from another dialog.
-    heldFocus = dialog?.contains(doc.activeElement) ? { node: doc.activeElement, top: body.scrollTop } : undefined;
+    held = dialog && { node: dialog.contains(doc.activeElement) ? doc.activeElement : null, top: body.scrollTop };
     unsubscribe?.();
     gear.removeEventListener("click", toggle);
     wrap.removeEventListener("keydown", keydown);
@@ -147,8 +154,8 @@ function createPanel(doc, settings) {
   return {
     attach(nextWrap, nextProject) {
       detach();
-      const held = heldFocus;
-      heldFocus = undefined;
+      const was = held;
+      held = undefined;
       project = nextProject;
       wrap = nextWrap;
       gear = wrap.querySelector("[data-gear]");
@@ -157,9 +164,9 @@ function createPanel(doc, settings) {
       gear.addEventListener("click", toggle);
       wrap.addEventListener("keydown", keydown);
       unsubscribe = settings.subscribe(draw);
-      if (held && dialog?.contains(held.node)) {
-        body.scrollTop = held.top;
-        if (!doc.activeElement || [doc.body, doc.documentElement].includes(doc.activeElement)) held.node.focus();
+      if (was && dialog) {
+        body.scrollTop = was.top;
+        if (was.node && dialog.contains(was.node) && (!doc.activeElement || [doc.body, doc.documentElement].includes(doc.activeElement))) was.node.focus();
       }
       return () => { if (wrap === nextWrap) detach(); };
     },

@@ -13,7 +13,7 @@ const fakeDocument = {
   createTextNode: (text) => ({ text }),
   createElementNS(namespace, tag) {
     return {
-      namespace, tag, ownerDocument: fakeDocument, attrs: {}, children: [], style: {},
+      namespace, tag, tagName: tag.toUpperCase(), ownerDocument: fakeDocument, attrs: {}, children: [], style: {},
       setAttribute(key, value) { this.attrs[key] = value; },
       getAttribute(key) { return this.attrs[key] ?? null; },
       hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
@@ -30,6 +30,7 @@ const fakeDocument = {
         value.parent = this;
         this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, value);
       },
+      replaceChildren(...values) { for (const child of [...this.children]) child.remove?.(); this.children = []; this.append(...values); },
       get textContent() { return textOf(this); },
       set textContent(value) { this.children = []; this.append(fakeDocument.createTextNode(value)); },
       matches(selector) { return selector.startsWith("[") && this.hasAttribute(selector.slice(1, -1)); },
@@ -312,10 +313,10 @@ test("live Z10 mount enables the gear and account and reattaches it without anot
   let resize;
   const media = { matches: false, addEventListener(_name, fn) { resize = fn; }, removeEventListener() {} };
   let subscribed = 0;
-  const controller = { subscribe(listener) {
+  const settings = { subscribe(listener) {
     subscribed++; listener({ open: false }); return () => { subscribed--; };
   } };
-  const cleanup = mountHeader(host, receipt({ mode: "local", role: "producer" }), media, controller);
+  const cleanup = mountHeader(host, receipt({ mode: "local", role: "producer" }), media, settings);
   const check = () => {
     const gear = find(host.children[0], "data-gear");
     assert.equal(gear.attrs["aria-disabled"], undefined);
@@ -351,34 +352,36 @@ test("live row tooltip listeners detach and reattach after a synthetic header re
   assert.equal(replacement.listeners.has("mouseover"), false);
 });
 
-test("open Highlight appearance panel and focused control survive resize and script remount", () => {
+test("the open Project settings panel and focused control survive resize and script remount", () => {
   const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
     querySelector(selector) { return this.children[0].querySelector(selector); } };
   let resize;
   const media = { matches: false, addEventListener(_name, fn) { resize = fn; }, removeEventListener() {} };
   const saved = receipt({ mode: "local", role: "producer" });
-  const state = { open: true, phase: "ready", writable: true, draft: { dimPercent: 70, featherPageUnits: 9 },
-    current: { value: { dimPercent: 55, featherPageUnits: 5 }, stored: null }, message: "" };
-  const controller = { subscribe(listener) { listener(state); return () => {}; } };
+  const name = { phase: "ready", writable: true, draft: "Saved name", intended: null,
+    current: { value: "Saved name", stored: "Saved name" }, message: "" };
+  const title = { state: () => name, subscribe(listener) { listener(name); return () => {}; }, open() {}, close() {} };
+  const view = { open: true, section: "general", sub: null };
+  const settings = { writable: true, title, view: () => view, subscribe(listener) { listener(view); return () => {}; } };
   const panel = () => host.querySelector("section");
-  let cleanup = mountHeader(host, saved, media, controller);
+  let cleanup = mountHeader(host, saved, media, settings);
   const original = panel();
-  const dim = original.querySelector("input");
-  assert.equal(dim.value, "70");
-  dim.focus();
+  const input = original.querySelector("input");
+  assert.equal(input.value, "Saved name");
+  input.focus();
   media.matches = true; resize();
   assert.equal(panel(), original, "resize moves the existing panel");
-  assert.equal(fakeDocument.activeElement, dim, "resize restores exact focus");
+  assert.equal(fakeDocument.activeElement, input, "resize restores exact focus");
   cleanup();
   assert.equal(fakeDocument.activeElement, fakeDocument.body);
-  cleanup = mountHeader(host, saved, media, controller);
+  cleanup = mountHeader(host, saved, media, settings);
   assert.equal(panel(), original, "script remount moves the same panel");
-  assert.equal(fakeDocument.activeElement, dim, "script remount restores exact focus");
+  assert.equal(fakeDocument.activeElement, input, "script remount restores exact focus");
   // A deliberate focus move outside the dialog must not be stolen.
   const other = {};
   cleanup();
   fakeDocument.activeElement = other;
-  cleanup = mountHeader(host, saved, media, controller);
+  cleanup = mountHeader(host, saved, media, settings);
   assert.equal(fakeDocument.activeElement, other);
   cleanup();
   fakeDocument.activeElement = null;

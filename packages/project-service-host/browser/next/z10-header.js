@@ -196,8 +196,19 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     attach(wrap) {
       gear.detach();
       const settings = receipt.projectSettings ?? projectSettings;
-      if (settings) detachGear = attachSettingsGear(wrap, settings,
+      if (!settings) return;
+      const detachPanel = attachSettingsGear(wrap, settings,
         { title: receipt.project.title, role: receipt.headerContext?.role, actorId: receipt.actorId });
+      // A name saved in the panel shows here at once; the page keeps it for later rows.
+      const stopTitle = settings.title?.subscribe(({ current }) => {
+        const heading = current && host.querySelector("[data-toptitle]");
+        if (!heading || heading.textContent === current.value) return;
+        let text = heading;
+        while (text.firstElementChild) text = text.firstElementChild;
+        text.textContent = current.value;
+        heading.setAttribute("title", current.value);
+      });
+      detachGear = () => { stopTitle?.(); detachPanel(); };
     },
   };
   entry.gear = gear;

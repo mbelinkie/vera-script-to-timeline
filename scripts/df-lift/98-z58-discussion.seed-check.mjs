@@ -83,6 +83,7 @@ export async function accountDiscussionSeed({browser,account,projectId,viewports
       await draft.waitFor();
       await page.locator("[data-gear]").click();
       const settings = page.locator("#highlight-appearance-dialog");
+      await settings.locator('[data-set-nav="video"]').click();
       assert.equal(await settings.getByRole("heading", { name: "Wall of Text countdown" }).count(), 1);
       await settings.getByRole("button", { name: "Close", exact: true }).click();
       assert.equal(writes.length,count,"selection opens a draft without posting");

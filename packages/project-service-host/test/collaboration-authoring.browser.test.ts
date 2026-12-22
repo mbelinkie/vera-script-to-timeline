@@ -891,12 +891,13 @@ it("refreshes /next/ presence and Producer-only settings authority on promotion 
     const dim = panel.getByLabel("Dim (%)");
     const background = panel.locator('[data-sub="bg"]');
     const blur = background.getByRole("radio", { name: "Blurred copy of the image", exact: true });
+    const openVideo = async () => { await gear.click(); await panel.locator('[data-set-nav="video"]').click(); };
     const change = (role: "producer" | "viewer") => h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
       method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role }),
     });
     await page.bringToFront();
-    await gear.click();
-    await expect.poll(() => panel.textContent()).toContain("Read only");
+    await openVideo();
+    await expect.poll(() => panel.textContent()).toContain("Only a Producer can change project settings.");
     await expect.poll(() => dim.inputValue()).not.toBe("");
     expect(await dim.isDisabled()).toBe(true);
     await expect.poll(() => background.getAttribute("data-phase")).toBe("ready");
@@ -905,7 +906,7 @@ it("refreshes /next/ presence and Producer-only settings authority on promotion 
     await expect.poll(() => ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 }]);
     await expect.poll(() => roleChip.getAttribute("aria-label")).toBe("Your role: Producer");
     await expect.poll(() => serverSockets.size).toBe(1);
-    await gear.click();
+    await openVideo();
     await expect.poll(() => dim.isEnabled()).toBe(true);
     await expect.poll(() => background.getAttribute("data-phase")).toBe("ready");
     expect(await blur.isEnabled()).toBe(true);
@@ -916,13 +917,13 @@ it("refreshes /next/ presence and Producer-only settings authority on promotion 
     ]);
     await expect.poll(() => roleChip.getAttribute("aria-label")).toBe("Your role: Viewer, read only");
     await expect.poll(() => serverSockets.size).toBe(1);
-    await gear.click();
-    await expect.poll(() => panel.textContent()).toContain("Read only");
+    await openVideo();
+    await expect.poll(() => panel.textContent()).toContain("Only a Producer can change project settings.");
     await expect.poll(() => dim.inputValue()).not.toBe("");
     expect(await dim.isDisabled()).toBe(true);
     await expect.poll(() => background.getAttribute("data-phase")).toBe("ready");
     expect(await blur.isDisabled()).toBe(true);
-    expect(await panel.getByRole("button", { name: "Save", exact: true }).isDisabled()).toBe(true);
+    expect(await panel.getByRole("button", { name: "Save", exact: true }).count()).toBe(0);
     expect(await page.evaluate("import('/next/app.js').then(app => app.currentProject().headerContext)")).toMatchObject({ role: "viewer", memberCount: null });
     expect(editor.opened()).toBe(3);
     expect(editor.sockets.size).toBe(1);
