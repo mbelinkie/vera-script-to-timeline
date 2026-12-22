@@ -14,7 +14,7 @@ import { ProjectCommentService } from "../src/comments.js";
 import {
   applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
   applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration,
-  PROJECT_COMMENTS_MIGRATION_DIGEST, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
+  PROJECT_COMMENTS_MIGRATION_DIGEST, PROJECT_COMMENT_DELETION_MIGRATION_DIGEST, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
   PROJECT_HISTORY_MIGRATION, PROJECT_HISTORY_MIGRATION_DIGEST,
   PROJECT_IDEAS_MIGRATION_DIGEST, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
 } from "../src/migration.js";
@@ -42,7 +42,7 @@ async function migrate(db: PGlite) {
 const migrationScriptDigests = [
   MIGRATION_DIGEST,
   PROJECT_DOCUMENTS_MIGRATION_DIGEST,
-  PROJECT_COMMENTS_MIGRATION_DIGEST,
+  PROJECT_COMMENTS_MIGRATION_DIGEST, PROJECT_COMMENT_DELETION_MIGRATION_DIGEST,
   PROJECT_HISTORY_MIGRATION_DIGEST,
   PROJECT_IDEAS_MIGRATION_DIGEST,
   PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
@@ -263,7 +263,7 @@ it("retains attributed history, approved pinned checkpoint and restored head acr
       expect(saved.head).toEqual({ projectId: project.projectId, revision: 3, digest: first.digest, document: pinned });
       expect(await counts(db, project.projectId)).toEqual(expectedCounts);
       const migrations = await receipts(db);
-      expect(migrations).toHaveLength(6);
+      expect(migrations).toHaveLength(7);
       expect(migrations.filter((row) => row.name === PROJECT_HISTORY_MIGRATION)).toEqual([
         expect.objectContaining({ version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST }),
       ]);
