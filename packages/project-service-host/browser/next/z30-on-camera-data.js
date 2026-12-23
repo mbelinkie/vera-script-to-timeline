@@ -9,8 +9,23 @@ const startOf = (row, slot) => {
 };
 
 // Narrow read-only subset of projectPrimarySequenceV2: recover the visible
-// slot at each spoken word, coalesce contiguous camera passages, and omit
-// compact returns. The canonical projection is the independent seed oracle.
+// slot at each spoken word, coalesce contiguous camera passages unless their
+// explicit framings differ, and omit compact returns. The canonical projection is the independent seed oracle.
+/**
+ * Where the camera passage starting at `start` ends, and its framing. A slot
+ * with no framing joins its neighbour; two different explicit framings stay
+ * apart. This is cameraRuns in authoring-v2-coverage.ts, for the page.
+ */
+export function cameraPassage(slots, start) {
+  let explicit = slots[start].payload.framing, end = start + 1;
+  for (; end < slots.length && isCamera(slots[end]); end++) {
+    const framing = slots[end].payload.framing;
+    if (framing && explicit && framing !== explicit) break;
+    explicit ??= framing;
+  }
+  return { end, framing: explicit ?? "wide" };
+}
+
 export function fullCameraCards(row) {
   if (row.type !== "narration" || row.state !== "active" || row.plainDirection) return [];
   const slots = row.primaryVisualSequence?.slots ?? [];
@@ -63,16 +78,12 @@ export function fullCameraCards(row) {
   for (let start = 0; start < visible.length;) {
     const slot = visible[start];
     if (!slot) { start++; continue; }
-    let end = start + 1;
-    while (end < visible.length && (visible[end] === slot ||
-      (isCamera(slot) && isCamera(visible[end])))) end++;
-    const framing = isCamera(slot)
-      ? visible.slice(start, end).find(item => item.payload.framing)?.payload.framing ?? "wide"
-      : null;
-    const previous = appearances.findLastIndex(item => item.framing === framing);
-    const compact = framing !== null && previous >= 0 &&
-      appearances.slice(previous + 1).some(item => item.framing === null) &&
-      appearances.at(-1).endTokenIndexExclusive === start;
+    let end = start + 1, framing = null;
+    if (isCamera(slot)) ({ end, framing } = cameraPassage(visible, start));
+    else while (end < visible.length && visible[end] === slot) end++;
+    const before = appearances.at(-1);
+    const compact = framing !== null && before?.framing === null && before.endTokenIndexExclusive === start &&
+      appearances.some(item => item.framing === framing);
     appearances.push({ ...card(slot, framing, start, end), compact });
     start = end;
   }

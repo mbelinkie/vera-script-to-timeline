@@ -175,3 +175,18 @@ test("saved active removal uses exactly the captured intent even after shape cha
   }
   assert.equal(remove({ ...prior, activeDraft: { blocks: [clip("a"), clip("x"), clip("b")] } }, capture), null);
 });
+
+test("#1854 section titles and menus follow r36 and the old editor", async () => {
+  const { mountSectionControls, sectionMenuItems, sectionTitle } =
+    await import("../../packages/project-service-host/browser/next/z20-section-controls.js");
+  assert.equal(sectionTitle("  Act   two ", ""), "Act two");
+  // Nothing to save: no name, or the name it already has, however it was spaced.
+  for (const [typed, saved] of [["", ""], ["  ", "Act one"], ["Act one", "Act one"], [" Act one ", "Act one"], ["Act  one", "Act  one"]])
+    assert.equal(sectionTitle(typed, saved), null);
+  const blocks = [{ id: "h1", type: "section" }, { id: "a", type: "narration" }, { id: "h2", type: "section" }];
+  assert.deepEqual(sectionMenuItems(blocks, "h1").map(item => item.label), ["Rename"]);
+  assert.deepEqual(sectionMenuItems(blocks, "h2").map(item => item.label), ["Rename", "Delete break"]);
+  assert.deepEqual(sectionMenuItems(blocks.slice(1), "h2").map(item => item.key), ["rename", "delete"]);
+  // Read-only sessions get no controls, listeners or lookups at all.
+  for (const edits of [undefined, { writable: false }]) assert.doesNotThrow(() => mountSectionControls(null, null, edits)());
+});
