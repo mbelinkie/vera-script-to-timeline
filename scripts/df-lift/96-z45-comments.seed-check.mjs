@@ -7,6 +7,10 @@ async function verify(next, viewport, saved) {
   await panel.waitFor();
   await panel.locator(`[data-cmt-list][data-df-variant="${viewport}"]`).waitFor();
   assert.equal(await panel.count(),1);
+  assert.equal((await next.locator("#next-status").boundingBox()).height, 0, "Comments has no empty status band");
+  const nav = await next.locator("[data-product-nav]").boundingBox();
+  const row = await next.locator("#next-body-row").boundingBox();
+  assert.equal(row.y, nav.y + nav.height, "Comments body begins immediately below nav");
   assert.equal(await panel.getAttribute("aria-label"),"Comments");
   assert.equal(await panel.locator("[data-cmt-list]").getAttribute("data-df-variant"),viewport);
   assert.equal(await panel.locator("[data-cmt-item]").count(),0,"local enrollment cannot read account comments");
