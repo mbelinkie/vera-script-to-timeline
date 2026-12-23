@@ -121,3 +121,23 @@
 [data-df-family="z44-stash"] [data-sitem]:has(button[data-z44-unwired]:is(:hover, :focus-visible))::after {
   display: none;
 }
+
+/* #1984: the approximate-times mark takes the empty space under the item's own ⋯. At 1024 px
+   a clip's title and time lines have no room to spare, so nothing beside it moves or shrinks. */
+[data-df-family="z44-stash"] :is([data-sbox], [data-foot]):has(> [data-approximate-times]) {
+  position: relative;
+}
+[data-df-family="z44-stash"] [data-approximate-times] {
+  position: absolute;
+  bottom: -7px;
+  left: calc(100% + 5px);
+  height: 16px;
+  margin: 0;
+}
+[data-df-family="z44-stash"] [data-approximate-times]::before {
+  inset: 0 -2px;
+}
+[data-df-family="z44-stash"] [data-foot] > [data-approximate-times] {
+  bottom: 0;
+  left: calc(100% + 13px);
+}
