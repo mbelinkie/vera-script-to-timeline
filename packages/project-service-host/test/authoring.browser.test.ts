@@ -18,6 +18,7 @@ import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-pro
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
 import { exportPrompter } from "@vera/contracts/prompter-export";
+import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { boundPrimaryFixture, researchCandidate, researchId, researchNestedNote, researchNote, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 import type { CompilerDependenciesV2, ResearchMusicSelectionV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { applyProjectAuthorizationMigration, type SqlClient } from "@vera/project-authorization";
@@ -1092,7 +1093,7 @@ describe("browser authoring over the local project service", () => {
     } finally { await page.close(); }
   });
 
-  it("downloads the exact saved #37 text and sidecar bytes with matching hashes, without Stash or directions", async () => {
+  it("downloads the exact saved #37 text and sidecar bytes with matching hashes: directions in the text only, Stash in neither", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     const projectId = await createProject(page, origin, "Saved prompter pair");
@@ -1137,7 +1138,9 @@ describe("browser authoring over the local project service", () => {
     expect(sidecar.sourceDocument.liveHeadSequence)
       .toBe(saved.document.liveHeadSequence);
     expect(textBytes.toString("utf8")).toContain("Spoken words.");
-    expect(textBytes.toString("utf8")).not.toMatch(/STASH PRIVATE|NEVER SPEAK THIS DIRECTION|\[SECTION:|\[BEAT /u);
+    // TL#2009: the presenter sees every stage direction, in brackets. Take matching must not.
+    expect(textBytes.toString("utf8")).toContain("\n[NEVER SPEAK THIS DIRECTION]\n");
+    expect(textBytes.toString("utf8")).not.toMatch(/STASH PRIVATE|\[SECTION:|\[BEAT /u);
     expect(sidecarBytes.toString("utf8")).not.toMatch(/STASH PRIVATE|NEVER SPEAK THIS DIRECTION/u);
 
     await page.locator("#prompter-sections").check();
@@ -1282,10 +1285,7 @@ describe("browser authoring over the local project service", () => {
     await page.locator("#close-prompter").click();
 
     const newest = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
-    const invalid = structuredClone(newest.document);
-    const narration = invalid.activeDraft.blocks.find((block) => block.type === "narration");
-    if (narration?.type !== "narration" || !narration.primaryVisualSequence) throw new Error("Missing narration");
-    narration.primaryVisualSequence.slots = [];
+    const invalid = withClashingPassage(newest.document);
     expect((await appRequest(page, `/authoring/projects/${projectId}/document`, "PUT", {
       expectedRevision: newest.revision, clientMutationId: randomUUID(), document: invalid,
     })).status).toBe(200);
@@ -1293,7 +1293,7 @@ describe("browser authoring over the local project service", () => {
     await page.locator("#open-prompter").click();
     await page.locator("#prepare-prompter").click();
     await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("Prompter validation failed");
-    await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("primary visual");
+    await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("must have distinct UUID identities");
     await expect.poll(() => page.locator("#download-prompter-text").isDisabled()).toBe(true);
     await page.close();
   });

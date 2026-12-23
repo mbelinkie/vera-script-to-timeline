@@ -23,6 +23,7 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { checkedDocument, createProjectApiHandler, type DocumentView } from "@vera/project-documents";
 import { harness } from "../../project-documents/test/helpers.js";
+import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { boundPrimaryFixture, noSpeechResearchCandidate, playerResearchCandidate, researchCandidate, researchId, researchNote, researchStashFixture, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
@@ -673,18 +674,28 @@ describe("saved prompter export HTTP boundary", () => {
     }
     upstream = new Response("broken", { status: 200, headers: { "Content-Type": "application/json" } });
     expect((await authorized(path, body)).status).toBe(503);
-    const unexportable = structuredClone(view.document);
-    const row = unexportable.activeDraft.blocks[0];
+    const unresolved = structuredClone(view.document);
+    const row = unresolved.activeDraft.blocks[0];
     if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("missing fixture narration");
     row.primaryVisualSequence.slots = [];
-    const savedInvalid = checkedDocument(unexportable, projectId);
+    // TL#2009: words with no camera choice no longer stop the export. They come back with a warning.
+    const savedUnresolved = checkedDocument(unresolved, projectId);
+    upstream = Response.json({ ...view, digest: savedUnresolved.digest, document: savedUnresolved.document });
+    const exported = await authorized(path, { ...body, expectedDigest: savedUnresolved.digest });
+    expect(exported.status).toBe(200);
+    const pair = await exported.json() as { text: string; warnings: Array<{ code: string; blockId: string }> };
+    expect(pair.text).toContain("hello");
+    expect(pair.warnings).toEqual([expect.objectContaining({
+      code: "PROMPTER_HOST_VISIBILITY_UNRESOLVED", blockId: row.id,
+    })]);
+    const savedInvalid = checkedDocument(withClashingPassage(view.document), projectId);
     upstream = Response.json({ ...view, digest: savedInvalid.digest, document: savedInvalid.document });
     const refused = await authorized(path, { ...body, expectedDigest: savedInvalid.digest });
     expect(refused.status).toBe(422);
     const validation = await refused.json() as { error: string; diagnostics: Array<{ code: string }>;
       text?: string; sidecarJson?: string };
     expect(validation.error).toBe("prompter_validation_failed");
-    expect(validation.diagnostics.map(({ code }) => code)).toContain("PRIMARY_SEQUENCE_EMPTY");
+    expect(validation.diagnostics.map(({ code }) => code)).toEqual(["PERFORMANCE_BEAT_ID_DUPLICATE"]);
     expect(validation).not.toHaveProperty("text");
     expect(validation).not.toHaveProperty("sidecarJson");
     expect(projects).toHaveBeenCalled();
