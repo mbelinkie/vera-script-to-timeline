@@ -256,6 +256,13 @@ test("Z11 reads only real panel addresses, not role queries or invalid panel val
     ["role=administrator&panel=stash", "stash"], ["panel=administrator", "library"],
   ]) assert.equal(sidebarPanel(new URLSearchParams(query)), panel, query);
   assert.equal(sidebarPanel(undefined), "library");
+  // r36's srtStart: Sorting replaces an open Library with Stash and keeps Stash or Comments.
+  for (const [query, panel] of [["z56-state=sorting", "stash"], ["z56-state=sorting&panel=stash", "stash"],
+    ["z56-state=sorting&panel=comments", "comments"], ["z56-state=other", "library"]]) {
+    assert.equal(sidebarPanel(new URLSearchParams(query)), panel, query);
+  }
+  assert.equal(row2Selected("viewer", sidebarPanel(new URLSearchParams("z56-state=sorting"))), "role-viewer",
+    "the Sorting address opens no Stash for a Viewer");
   const href = "https://local.example/next/?project=p&role=producer#row";
   for (const tab of ["stash", "comments", "library"]) {
     const address = new URL(tabAddress(href, tab));

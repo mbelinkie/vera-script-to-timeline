@@ -190,6 +190,7 @@ describe("outbound review structural and row-local cards", () => {
     const baseline = event("a", "r1", 0);
     for (const changed of [
       { ...baseline, pictureTreatment: { scale: 2 } },
+      { ...baseline, youtubePageComposite: { version: 1 } },
       { ...baseline, sourceRange: { startFrame: 1, endFrame: 11 } },
       { ...baseline, provenance: { blockId: "r1", deliveredSourceHash: "media-b" } },
       { ...baseline, recordRange: { startFrame: 0, endFrame: 11 } },

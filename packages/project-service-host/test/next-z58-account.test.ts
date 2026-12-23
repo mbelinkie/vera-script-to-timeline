@@ -644,7 +644,8 @@ it("creates selected-word discussions as owner, Researcher and Viewer, reopens t
       expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
       expect(await page.locator("[data-cmt-echo]").innerText()).toBe("“"+token.value+"”");
       expect(await page.locator("[data-cmt-resolve]").count()).toBe(0);
-      expect(await page.locator("[data-prose][contenteditable]").count()).toBe(0);
+      // #1979: a signed-in Producer types here; a Researcher and a Viewer still cannot.
+      expect(await page.locator("[data-prose][contenteditable]").count()).toBe(who==="owner"?1:0);
       await page.locator("[data-cmt-composer]").fill("Selected "+who);
       await page.locator("[data-cmt-post]").click();
       await expect.poll(()=>page.locator("[data-cmt-msgs]").innerText(),{timeout:20_000}).toContain("Selected "+who);
