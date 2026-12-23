@@ -2374,7 +2374,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-frame"
       },
-      "note": "Whole outer frame. It locks only after every region inside it does (#1137). The app draws no window strip (Q2, #692 F2); its empty status line holds the strip's 30 px (frame.css), so every row below it has r36's height. The strip's pixels still differ until the gate compares the design below its strip."
+      "note": "Whole outer frame. It locks only after every region inside it does (#1137). Producer decision #1768: the app draws no window strip and an empty live status reserves zero height. The gate compares r36 with only its drawn strip hidden, so the freed 30 px belongs to the content on both sides. Pending until every region inside it is locked (#1591)."
     },
     {
       "id": "s03.dfz-z11-header-row2.default",
@@ -3237,7 +3237,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-page-scroller"
       },
-      "note": "#1649 ancestor CI run 49669626445: equal 933x610 and 717x580 crops, but unexplained descendant pixel/structure differences at both sizes. Pending until fresh full-region comparisons pass; no approved exception."
+      "note": "Measured for #1768, which made the scroller 30 px taller: equal 933x640 and 717x610 design and app crops, but unexplained descendant pixel/structure differences at both sizes (CI run 51396543635: 35573 px and 47029 structure at 1280x800; 67114 px and 46960 at 1024x768). Pending until fresh full-region comparisons pass; no approved exception."
     },
     {
       "id": "s03.dfz-z21-prose.default",
@@ -3643,7 +3643,7 @@
     {
       "id": "s03.dfz-z22-open-cap.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -3667,7 +3667,7 @@
     {
       "id": "s03.dfz-z22-close-cap.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
