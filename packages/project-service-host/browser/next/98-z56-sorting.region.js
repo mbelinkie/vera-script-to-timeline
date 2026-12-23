@@ -106,6 +106,8 @@ export default {
       ctx.defer(() => document.removeEventListener("keydown", keys, true));
       ctx.defer(trial.subscribe(render));
     }
+    // A view opened in place already has the page's fonts: draw its rows at once.
+    measurable = !!ctx.opensView?.("sorting") && measuredFonts.every(font => ctx.document.fonts.check(font + " Inter"));
     // Replace chrome immediately; the controller survives every redraw.
     render();
     ctx.onResize(render);
@@ -123,10 +125,11 @@ export default {
     // The list needs only the fonts. Pictures can be slow, so they fill in as they arrive (#1856);
     // the page still reports ready only once they have.
     const shown = fonts.then(() => {
-      if (cancelled) return;
+      if (cancelled || measurable) return;
       measurable = true;
       render();
     });
-    return Promise.all([shown, loadPictures(saved, found, () => { if (!cancelled) mounted?.fillPictures(); })]);
+    const reads = Promise.all([shown, loadPictures(saved, found, () => { if (!cancelled) mounted?.fillPictures(); })]);
+    if (!ctx.readyAfter?.(reads)) return reads;
   },
 };

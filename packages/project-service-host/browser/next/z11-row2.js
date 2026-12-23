@@ -65,6 +65,7 @@ export function mountRow2(host, state, counts, media, openTab, openHistory, deco
       // badge. Keep the live button, Undo menu and all other controls intact.
       const fresh = renderRow2(host.ownerDocument, renderedViewport, state, current);
       const button = host.children[0].querySelectorAll("[data-foot-btn]")[0];
+      if (!button) return; // Sorting has no Library tab.
       const next = fresh.querySelectorAll("[data-foot-btn]")[0];
       button.setAttribute("aria-label", next.getAttribute("aria-label"));
       for (const badge of button.querySelectorAll("[data-fpcount]")) badge.remove();

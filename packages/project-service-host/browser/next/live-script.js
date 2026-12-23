@@ -212,10 +212,10 @@ function holdControl(document) {
 /**
  * Connect a signed-in session to its shared script. `mounted()` is the saved
  * project the regions were last drawn from; `opening()` is true while the page
- * replaces its regions for another reason.
+ * replaces its regions for another reason, and `drawn()` once it has first been drawn.
  */
 export async function openLiveScript({ document, frame, edits, access, project, headers, get, params,
-  mounted, opening = () => false, createWriter, request = fetch }) {
+  mounted, opening = () => false, drawn = () => frame.dataset.state === "ready", createWriter, request = fetch }) {
   const { openLiveAuthoring } = await import("/live-authoring.js");
   const view = document.defaultView;
   const lifetime = new AbortController(), { signal } = lifetime;
@@ -713,7 +713,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const { sorting, restoreLocked } = writer.read();
     if (sorting || restoreLocked) return true;
     if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage ||
-        frame.dataset.state !== "ready" || overlayOpen(document)) return true;
+        !drawn() || overlayOpen(document)) return true;
     const active = document.activeElement;
     if (active?.matches?.("input, textarea, select") && frame.contains(active) && !active.closest(staysOpen)) return true;
     if (document.querySelector("[data-cmt-selbar], [data-z54-dragging]")) return true;

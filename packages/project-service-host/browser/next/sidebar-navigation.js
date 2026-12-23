@@ -51,11 +51,17 @@ export function shouldMountLibrary(ctx) {
   return Boolean(ctx.savedProject) && selected !== "stash" && selected !== "comments";
 }
 
-// Opening a tab or History from the keyboard loads a new address. The arriving
-// page puts focus back where the design's single page would have left it, once,
+/** Show another view of this project: in place (#1982) when the page can, else by loading it. */
+export function openAddress(saved, view, destination) {
+  if (saved?.openView) void saved.openView(destination);
+  else view.location.assign(destination);
+}
+
+// Opening a tab or History from the keyboard changes the address. The arriving
+// view puts focus back where the design's single page would have left it, once,
 // and only at the exact address that was opened.
-// A keyboard or screen-reader press reports no pointer. A real pointer press keeps
-// the plain page load, as the design draws no ring for it.
+// A keyboard or screen-reader press reports no pointer. A real pointer press asks for
+// no focus of its own, as the design draws no ring for it.
 export const pressedWithoutPointer = (event) => !event?.pointerType;
 const arrivalKey = (target) => "vera.next.arrival-focus." + target;
 export function rememberArrival(view, target, destination) {

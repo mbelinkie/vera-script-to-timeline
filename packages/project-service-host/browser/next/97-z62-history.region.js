@@ -42,15 +42,17 @@ export function mountZ62(ctx, load = () => import("./z62-history.js")) {
     onResize: render => { redraw = render; },
   });
   if (!current()) return;
-  return load().then(module => {
+  const reads = load().then(module => {
     if (current()) return module.mountHistory(late, saved, current, controller);
   });
+  if (!ctx.readyAfter?.(reads)) return reads;
 }
 
 export default {
   id: "z62-history",
   // It follows the script by itself, so a redraw never closes it or drops what is in it.
   persistOnScriptRemount: true,
+  view: "float",
   styleOrder: 162,
   shouldLoadStyles: ctx => Boolean(ctx.savedProject) && requestedFloat(ctx.params) === "history",
   styles: [

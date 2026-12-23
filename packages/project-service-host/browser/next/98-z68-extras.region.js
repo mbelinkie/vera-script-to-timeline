@@ -1,3 +1,4 @@
+import { openAddress } from "./sidebar-navigation.js";
 import { renderZ68, viewAddress, z68Template } from "./z68-extras.js";
 
 // DF-68 (#1171): Stash's From the script view (TL1107 r4), on the Stash tab when
@@ -20,7 +21,7 @@ export default {
     const render = () => {
       const next = renderZ68(ctx.document, ctx.viewport(), ctx.savedProject, {
         section,
-        pick: picked => { if (picked !== "script") view.location.assign(viewAddress(view.location.href, picked)); },
+        pick: picked => { if (picked !== "script") openAddress(ctx.savedProject, view, viewAddress(view.location.href, picked)); },
         filter: key => { section = key; focusFilter = true; render(); },
       });
       root?.remove();

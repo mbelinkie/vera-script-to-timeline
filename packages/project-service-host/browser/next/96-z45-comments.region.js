@@ -122,7 +122,7 @@ export default {
       render();
       if (lost) focusPlace();
     });
-    if (ctx.scriptRemountToken) {
+    if (ctx.scriptRemountToken && !ctx.opensView?.("panel")) {
       const active = ctx.document.activeElement;
       if (kept?.place && (!active || active === ctx.document.body)) {
         ({ place, opened } = kept);

@@ -95,6 +95,14 @@ export function createSortNavigation(view, savedProject, sorting) {
       if (sorting || pressedWithoutPointer(event)) {
         try { view.sessionStorage.setItem(focusKey, destination); } catch { /* Navigation still works. */ }
       }
+      if (savedProject.openView) {
+        // In place. If the page has to load after all, a cancelled load must not leave this latched.
+        void savedProject.openView(destination, { replace: sorting }).then(shown => {
+          if (shown) reset(attempt);
+          else view.setTimeout?.(() => reset(attempt), 1500);
+        });
+        return;
+      }
       try {
         // Chromium's Navigation API reports a cancelled beforeunload instead of
         // leaving the button latched for the lifetime of this document.

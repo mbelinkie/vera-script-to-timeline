@@ -239,20 +239,25 @@ export default {
         await toggleAll();
         await assertSorting(next, viewport);
         assert.deepEqual(await excerpts(), initialExcerpts);
-        // A dismissed beforeunload must not leave Back latched or a stale
-        // focus intent. This is a transient synthetic guard, not an edit.
-        await next.evaluate(() => globalThis.addEventListener("beforeunload", event => {
-          event.preventDefault();
-          event.returnValue = "";
-        }, { once: true }));
-        const dismissed = next.waitForEvent("dialog").then(async dialog => {
-          assert.equal(dialog.type(), "beforeunload");
-          await dialog.dismiss();
+        // #1982: Back never leaves the page, so a page guarded against leaving asks nothing.
+        // (A cancelled full load releasing Back is z56-sort-bar.test.mjs.)
+        const asked = [];
+        const onDialog = dialog => { asked.push(dialog.type()); void dialog.accept(); };
+        next.on("dialog", onDialog);
+        await next.evaluate(() => {
+          globalThis.guard = event => { event.preventDefault(); event.returnValue = ""; };
+          globalThis.addEventListener("beforeunload", globalThis.guard);
         });
-        await Promise.all([dismissed, next.locator("#next-z11-row2 [data-oback]").click({ noWaitAfter: true })]);
-        assert.match(next.url(), /z56-state=sorting/u);
-        await next.waitForFunction(() => !globalThis.sessionStorage.getItem("vera.next.sort-back-focus"));
+        await next.locator("#next-z11-row2 [data-oback]").click();
+        await assertScript(next, url, frame, saved);
+        await next.locator("#next-z11-row2 [data-otosort]").click();
+        await next.waitForURL(/z56-state=sorting/u);
+        await ready(next, frame);
         await assertSorting(next, viewport);
+        await next.waitForFunction(() => !globalThis.sessionStorage.getItem("vera.next.sort-back-focus"));
+        await next.evaluate(() => globalThis.removeEventListener("beforeunload", globalThis.guard));
+        next.off("dialog", onDialog);
+        assert.deepEqual(asked, []);
         // Explicit keyboard Back leaves Sorting, restores the footer and focus.
         await next.locator("#next-z11-row2 [data-oback]").focus();
         await next.keyboard.press("Enter");

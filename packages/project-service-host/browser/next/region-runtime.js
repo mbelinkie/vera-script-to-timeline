@@ -208,6 +208,8 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
   const settles = new Map();
   const resizes = [];
   let mounted = false, closed = false, owner, pendingRemount, allStyles;
+  // #1982: set only while another view (panel, Sorting, History) is mounted by a redraw.
+  let views, late = [];
   // In mount order, whichever of them a script redraw has mounted again since.
   const resize = () => {
     for (const { render } of [...resizes].sort((a, b) => a.at - b.at)) render();
@@ -256,16 +258,25 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
       ctx.defer(() => settles.delete(own));
       settles.set(own, measure);
     },
+    /** Whether this mount opens a view the page was not showing: "panel", "float" or "sorting". */
+    opensView: name => !!views?.has(name),
+    /** While a view opens, readiness waits for `read` but the script's redraw does not. */
+    readyAfter(read) {
+      if (views) late.push(read);
+      return !!views;
+    },
     onResize(render) {
       const entry = { render, at: regions.indexOf(owner) };
       ctx.defer(() => resizes.splice(resizes.indexOf(entry), 1));
       resizes.push(entry);
     },
   };
+  // An owner that stays through a script redraw is replaced when its own view changes.
+  const stays = region => region.persistOnScriptRemount && !views?.has(region.view);
   function cleanOwners(scriptOnly = false) {
     const errors = [];
     for (const region of [...regions].reverse()) {
-      if (scriptOnly && region.persistOnScriptRemount) continue;
+      if (scriptOnly && stays(region)) continue;
       const stack = disposals.get(region);
       if (!stack) continue;
       while (stack.length) {
@@ -288,17 +299,17 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     try { return action(); }
     finally { ctx.savedProject = previous; }
   }
-  function eligibleRegions() {
+  function eligibleRegions(on = ctx) {
     return regions.filter(region => region.shouldLoadStyles === undefined ||
-      (ctx.savedProject != null && region.shouldLoadStyles(ctx)));
+      (on.savedProject != null && region.shouldLoadStyles(on)));
   }
-  function loadBaseStyles(savedProject) {
+  function loadBaseStyles(savedProject, on = ctx) {
     if (!allStyles) throw new Error("Regions not prepared");
-    const files = withProject(savedProject, () => eligibleRegions().flatMap(region => [...region.styles, ...(region.sharedStyles ?? [])]));
+    const files = withProject(savedProject, () => eligibleRegions(on).flatMap(region => [...region.styles, ...(region.sharedStyles ?? [])]));
     return loadStyles(document, allStyles, [...new Set(files)]);
   }
-  function stateStyles(savedProject) {
-    const templates = withProject(savedProject, () => eligibleRegions().flatMap(region => region.styleStates?.(ctx) ?? []));
+  function stateStyles(savedProject, on = ctx) {
+    const templates = withProject(savedProject, () => eligibleRegions(on).flatMap(region => region.styleStates?.(on) ?? []));
     return loadStateStyleBatch(document, templates);
   }
   function mountOwners(savedProject, scriptOnly = false) {
@@ -310,7 +321,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     try {
       for (const region of regions) {
         owner = region;
-        if (scriptOnly && region.persistOnScriptRemount) {
+        if (scriptOnly && stays(region)) {
           // Loose ends of an update belong to the mount it updates.
           redraws.get(region)?.();
           continue;
@@ -361,6 +372,14 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
         ctx.savedProject = undefined;
       }
     },
+    /** Read and style another view while the present one stays mounted and in use. */
+    async prepareView(savedProject, params, get) {
+      const next = Object.create(ctx, { savedProject: { value: savedProject }, params: { value: params } });
+      const scope = new Map();
+      if (get) for (const region of regions) await region.read?.(next, get, scope);
+      await loadBaseStyles(savedProject, next);
+      await stateStyles(savedProject, next);
+    },
     // Regions name the family templates their live mount will render; load just those deltas.
     loadBaseStyles,
     loadStateStyles: stateStyles,
@@ -372,7 +391,8 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     },
     // A script edit can refresh script-side projections, but not the stable
     // project/session data and services captured by the persistent header.
-    async remount(savedProject) {
+    // With `changed`, the views in it are opened by the same redraw; `settled` is their readiness.
+    async remount(savedProject, changed) {
       if (closed || !mounted || pendingRemount) throw new Error("Regions cannot remount");
       const previous = ctx.savedProject;
       const stable = ["project", "headerContext", "requestHeaders", "actorId", "projectSettings", "pictures"];
@@ -381,6 +401,8 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
       }
       const token = {};
       pendingRemount = token;
+      views = changed;
+      late = [];
       try {
         carried = new Map([...carries].map(([region, save]) => [region, save()]));
         cleanOwners(true);
@@ -393,6 +415,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
         await mountOwners(savedProject, true);
         if (pendingRemount !== token) throw new Error("Region remount cancelled");
         for (const region of regions) settles.get(region)?.();
+        return { settled: Promise.allSettled(late) };
       } catch (error) {
         // A style or mount failure is terminal for this project. Do not leave
         // the old header or its captured session alive on a failed redraw.
@@ -404,6 +427,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
         throw error;
       } finally {
         carried = new Map();
+        views = undefined;
         if (pendingRemount === token) pendingRemount = undefined;
       }
     },
