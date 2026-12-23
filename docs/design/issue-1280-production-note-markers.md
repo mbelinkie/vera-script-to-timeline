@@ -16,10 +16,10 @@ comments write nothing. Spec: section 6.13.
   has selection evidence, otherwise the saved one. `getComments` and the build
   share that code.
 - A **resolved** note is dismissed: no marker and no warning.
-- Stored in a nullable column, `production_notes_json`. With no notes it is
-  NULL, and the snapshot fingerprint, the agent's manifest and `submission.json`
-  leave the field out, so their bytes are today's. If the comment history holds
-  no production note at all, it is not replayed.
+- Stored in a nullable column, `production_notes_json`. If the
+  script never had a production note it is NULL, and the snapshot fingerprint, the agent's manifest and `submission.json`
+  leave the field out, so their bytes are today's, and the comment history is not even replayed. Once
+  the last note is resolved it is `[]`, so an update knows to remove the marker.
 - Over 512 KiB of notes (the document's own limit) the submission is refused
   with `production_notes_too_large`. Nothing is dropped silently.
 - Migration **009**. 006 is #785 (PR #1999), 007 is #76, 008 is #1317.
@@ -41,7 +41,8 @@ when present" pattern, so both additions compose.
   overrides or removes it, as with `hideEncodedBars`. The report's
   `dependenciesHash` and the signed package then cover the notes.
 - Position: a word anchor is the first frame of its first word that has a time
-  (a note on a stage direction takes the next spoken word in the row); a card is
+  (a note on a stage direction takes the next spoken word in the row), counted from the start of an accepted
+  Resolve trim; a word trimmed away is not in the programme. A card is
   the card's first frame; a row is the row's first frame; a section break or a
   gap between rows is the start of the next timed row.
 - Event: `script_marker`, `eventId = stableId("production-note:<document>:<thread>")`,
@@ -74,7 +75,9 @@ stay YELLOW. Every frozen note must have exactly one of a marker or a warning.
 - Each note is looked up by ID on the live timeline before anything is added. A
   note that did not change is left as the editor has it. If the editor deleted
   its marker, it stays deleted. If only its position changed, the marker moves
-  with the editor's own wording and colour.
+  with the editor's own wording, colour and duration. A length change also keeps
+  the distance the editor had shifted it by.
+- A second live copy of a note marker is removed only after a named "yes".
 - A note that is gone, stale, dismissed or changed has its marker removed or
   replaced, and the plan and report name it. If the editor had reworded that
   marker, the plan says so first and the archive copy keeps the old one.
@@ -86,7 +89,8 @@ stay YELLOW. Every frozen note must have exactly one of a marker or a warning.
 - Length change: notes go with the grouped change. Order: take off the note
   markers that will change, place the script's markers, add the notes.
 - Both paths read the note markers back, before and after reopening.
-- The next baseline takes its notes from the build whose notes were applied.
+- The next baseline takes its notes from the build whose notes were applied. An
+  update that was told nothing about notes carries the earlier ones on.
 - Row comparison leaves note events out of both rows and unowned events.
 
 Both command-line tools print `PRODUCTION_NOTE_OMITTED` warnings.
@@ -114,3 +118,12 @@ A fresh agent attacked the first draft. All eleven findings were accepted.
 | An update that changed nothing ended as STOPPED | the line exists only for a real change |
 | The editor's rewording was lost without notice | conflict line, warning, archive copy |
 | The next free frame could pass the end | search backwards, then omit |
+
+## Review of the code
+
+A second fresh agent reviewed the code and found eight defects. All are fixed
+and tested: a note over 4,096 characters blocked the build; frames ignored an
+accepted narration trim; an extra copy of a marker went without a word; a marker
+moved or lengthened by hand was reset; the prompt could not take "Production
+notes"; a dismissed last note read as "unknown"; an update without note data
+forgot deleted markers; unreadable markers were noticed only after a change.

@@ -75,7 +75,7 @@ describe("#1280 production notes become point markers", () => {
       const line = document.activeDraft.blocks[0] as NarrationBlockV2;
       line.text = "one two three";
       line.tokens = [[0, 3], [4, 7], [8, 13]].map(([startOffset, endOffset], n) =>
-        ({ id: id(700 + n), value: line.text.slice(startOffset, endOffset), startOffset: startOffset!, endOffset: endOffset! })) as NarrationBlockV2["tokens"];
+        ({ id: id(700 + n), value: line.text.slice(startOffset, endOffset), startOffset: startOffset!, endOffset: endOffset! }));
       const edit = applyStageDirectionEditV2(document, line.version, { kind: "make_stage_direction", blockId: line.id,
         startOffset: line.tokens[silent]!.startOffset, endOffset: line.tokens[silent]!.endOffset });
       if (!edit.ok) throw new Error("The direction fixture must be valid.");
@@ -96,6 +96,29 @@ describe("#1280 production notes become point markers", () => {
     };
     expect(direct(1)).toBe(24);
     expect(direct(2)).toBe(47);
+  });
+
+  it("follows an accepted Resolve trim, and leaves out a note on trimmed words", () => {
+    const { document, dependencies } = load("media-end-at-word-start");
+    const line = document.activeDraft.blocks[0] as NarrationBlockV2;
+    const audioHash = dependencies.narrationTimingMaps[0]!.audioHash;
+    line.primaryVisualSequence = { id: id(103), version: 1, slots: [{ id: id(104), kind: "content", version: 1,
+      relation: { kind: "base" }, boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval",
+      payload: { kind: "on_camera", presenterChoiceId: null } }] };
+    Object.assign(dependencies, { occurrenceResolutions: [], preparedMedia: [] });
+    // The words start at 0, 240 and 264.
+    line.resolveCut = { narrationAudioHash: audioHash, narrationSourceStartFrame: 250, narrationFrames: 10, clips: [] };
+    const built = compile(document, dependencies, [note(1, words(line, 0)), note(2, words(line, 1)), note(3, words(line, 2)), note(4, words(line, 0, 1))]);
+    expect(markers(built).map((event) => [event.marker!.supportingItemId, event.recordRange.startFrame])).toEqual([[id(2), 0], [id(4), 1]]);
+    expect(omitted(built).map((item) => item.entity.id).sort()).toEqual([id(1), id(3)]);
+    line.resolveCut = { narrationAudioHash: audioHash, narrationSourceStartFrame: 12, narrationFrames: 253, clips: [] };
+    expect(markers(compile(document, dependencies, [note(1, words(line, 1)), note(2, words(line, 2))]))
+      .map((event) => event.recordRange.startFrame)).toEqual([228, 252]);
+  });
+
+  it("takes the longest comment that can be saved", () => {
+    const text = "x".repeat(20_000);
+    expect(markers(compile(spoken.document, spoken.dependencies, [note(1, words(row, 1), text)]))[0]!.marker!.text).toBe(text);
   });
 
   it("finds cards, rows, section breaks and the gaps between rows", () => {

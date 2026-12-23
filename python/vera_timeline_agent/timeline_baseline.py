@@ -95,6 +95,19 @@ def compose(
     return composed_manifest, composed_view
 
 
+def _with_note_markers(
+    manifest: Mapping[str, Any],
+    view: Mapping[str, Any],
+    notes: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The note markers a length change left alone, because it was not told of any."""
+    events = [event for event in manifest["events"] if not is_note_event(event)]
+    return (
+        {**manifest, "events": [*events, *(marker["provenance"] for marker in notes)]},
+        {**view, "markers": [*split_markers(view)[1], *notes]},
+    )
+
+
 def read_record(root: Path) -> dict[str, Any] | None:
     path = root / RECORD_NAME
     if not path.exists() and not path.is_symlink():
@@ -166,6 +179,7 @@ def load_baseline(
     if record is not None and record.get("buildId") != package.manifest["buildId"]:
         raise ValueError("timeline update record is for a different build")
     if record is None or record.get("mode") == "full":
+        manifest, view = package.manifest, package.view
         # A build, or an update that brought the whole timeline to its script.
         validate_saved_row_map(package.manifest, package.view, saved)
         if record is None and (
@@ -185,9 +199,14 @@ def load_baseline(
             ),
             "attested original script",
         )
-        return Baseline(
-            root, package.manifest, package.view, saved, document, record is not None
-        )
+        kept = (record or {}).get("keptNoteMarkers")
+        if kept is not None:
+            if not isinstance(kept, list) or not all(
+                is_note_event(marker["provenance"]) for marker in kept
+            ):
+                raise ValueError("timeline update record is invalid")
+            manifest, view = _with_note_markers(manifest, view, kept)
+        return Baseline(root, manifest, view, saved, document, record is not None)
     try:
         earlier = load_baseline(
             Path(record["previousBaseline"]),

@@ -178,12 +178,15 @@ def plan_note_changes(
     stamps: Mapping[str, str],
     duration: int,
     taken: Collection[int],
+    retiming: bool = False,
 ) -> NoteChanges:
     """How the live note markers must change to match the current script.
 
     ``taken`` holds the frames every other marker will have. A note that did not
     change stays as the editor left it, also when that is deleted; if only its
-    place changed it moves with the editor's own wording and colour.
+    place changed it moves with the editor's own wording and colour. A length
+    change (``retiming``) carries it as far as its words go, so a marker the
+    editor shifted keeps its distance. Otherwise a new place is a new anchor.
     """
     live: dict[str, list[tuple[int, Mapping[str, Any]]]] = {}
     by_frame = _by_frame(live_markers)
@@ -192,10 +195,19 @@ def plan_note_changes(
         if event_id is not None:
             live.setdefault(event_id, []).append((frame, mark))
     before = {marker["id"]: marker for marker in old}
+    for event_id, places in live.items():
+        # VERA wrote one. Among copies, that is the one nearest its own frame.
+        was = before.get(event_id)
+        if was is not None:
+            home = int(was["frame"])
+            nearest = min(places, key=lambda place: abs(place[0] - home))
+            live[event_id] = [nearest, *(p for p in places if p is not nearest)]
     changes = NoteChanges()
     placed: list[tuple[bool, int, dict[str, Any]]] = []
 
     def reword_check(event_id: str, title: str) -> None:
+        for _, copy in live[event_id][1:]:
+            changes.lines.append(f"Removed a second copy: “{copy.get('name')}”")
         # Without VERA's own earlier wording, assume the editor's hand was in it.
         was = before.get(event_id)
         if any(
@@ -205,12 +217,12 @@ def plan_note_changes(
 
     for marker in new:
         event_id, was = marker["id"], before.get(marker["id"])
-        here = live.get(event_id)
+        here = live.get(event_id, [])
         same = was is not None and _written(was) == _written(marker)
         if same and not here:
             continue  # The editor deleted it. An unchanged note does not come back.
         title = f"“{marker['name']}”"
-        stays = same and was is not None and was["frame"] == marker["frame"]
+        stays = was is not None and was["frame"] == marker["frame"]
         if same and here:
             frame, mark = here[0]
             color, name, note = _words(mark)
@@ -223,24 +235,28 @@ def plan_note_changes(
             }
             if not stays:
                 changes.lines.append(f"Moved: {title}")
+            if len(here) > 1:
+                reword_check(event_id, title)
         else:
             color, name, note = _written(marker)
             value = {
                 "color": color,
                 "name": name,
                 "note": note,
-                "duration": 1,
+                "duration": here[0][1].get("duration", 1) if here else 1,
                 "customData": stamps[event_id],
             }
-            if here and all(_words(mark) == (color, name, note) for _, mark in here):
+            if len(here) == 1 and _words(here[0][1]) == (color, name, note):
                 pass  # Already right on the timeline; nothing to tell.
             elif here:
                 changes.lines.append(f"Changed: {title}")
                 reword_check(event_id, title)
             else:
                 changes.lines.append(f"Added: {title}")
-        wanted = here[0][0] if stays and here else marker["frame"]
-        placed.append((not stays, wanted, value))
+        wanted = marker["frame"]
+        if here and was is not None and (stays or retiming):
+            wanted += here[0][0] - was["frame"]
+        placed.append((not stays, min(max(wanted, 0), duration - 1), value))
 
     current = {marker["id"] for marker in new}
     for event_id in live.keys() - current:

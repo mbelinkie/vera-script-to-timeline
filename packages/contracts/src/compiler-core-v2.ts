@@ -2743,10 +2743,22 @@ function productionNoteFrame(
   const row = rows.find((candidate): candidate is TimedRow => candidate.kind === "narration" && candidate.block.id === anchor.blockId);
   if (!row) return null;
   const start = row.block.tokens.findIndex((token) => token.id === anchor.startTokenId);
-  if (start < 0 || row.block.tokens.findIndex((token) => token.id === anchor.endTokenId) < start) return null;
+  if (start < 0) return null;
+  const end = row.block.tokens.findIndex((token) => token.id === anchor.endTokenId);
+  // Words are timed on the whole recording. An accepted Resolve trim starts it later and can end it sooner.
+  const head = narrationTrimV2(row.block, row.map.audio!.audioHash).startFrame ?? 0;
+  const timed = row.block.tokens.flatMap((token, index) => {
+    const frame = row.tokenFrames.get(token.id);
+    return frame === undefined ? [] : [{ index, frame: frame - head }];
+  });
+  if (end < start) return null;
+  const heard = timed.filter(({ frame }, n) => frame < row.durationFrames && (timed[n + 1]?.frame ?? row.durationFrames) > 0);
+  const own = heard.find(({ index }) => index >= start && index <= end);
+  if (own) return row.startFrame + Math.max(own.frame, 0);
+  if (timed.some(({ index }) => index >= start && index <= end)) return null; // Its words were trimmed away.
   // A stage direction is not spoken, so its note goes to the next spoken word, or to the row's end.
-  const frame = row.block.tokens.slice(start).map((token) => row.tokenFrames.get(token.id)).find((value) => value !== undefined);
-  return row.startFrame + (frame ?? row.durationFrames - 1);
+  const next = heard.find(({ index }) => index > end);
+  return row.startFrame + (next ? Math.max(next.frame, 0) : row.durationFrames - 1);
 }
 
 /** One point marker for each frozen production note, on frames no other marker uses.

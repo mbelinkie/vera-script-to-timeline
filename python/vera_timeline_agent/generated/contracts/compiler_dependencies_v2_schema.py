@@ -289,7 +289,7 @@ class Anchor3(TypedDict):
 
 class FrozenProductionNoteV2(TypedDict):
     threadId: EntityId
-    note: NonEmptyString
+    note: str
     status: Literal["attached", "stale"]
     anchor: Anchor | Anchor1 | Anchor2 | Anchor3
 

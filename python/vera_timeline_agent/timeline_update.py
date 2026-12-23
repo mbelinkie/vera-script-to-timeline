@@ -730,7 +730,7 @@ def plan_notes_row(changes: NoteChanges) -> dict[str, Any]:
         "You changed "
         + ", ".join(changes.reworded)
         + " in Resolve. This replaces or removes your wording; the archive copy "
-        "keeps it."
+        "keeps it. To do it, name it as: notes"
     )
     return {
         "rowId": NOTES_ROW,
@@ -779,6 +779,8 @@ def choose_rows(
     for plan in plans:
         by_name[plan["rowId"]] = plan
         by_name[plan["label"].split("“")[0].strip().removeprefix("Row ")] = plan
+        if plan["rowId"] == NOTES_ROW:
+            by_name["notes"] = plan  # One word, because the prompt splits on spaces.
     chosen: list[str] = []
     for name in choice:
         found = by_name.get(name.strip().removeprefix("Row ").strip())

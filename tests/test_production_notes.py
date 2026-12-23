@@ -23,6 +23,7 @@ from test_update_timeline_cli import (
 )
 from test_workflow_v2 import _native_audio_fixture
 from vera_timeline_agent import timeline_baseline
+from vera_timeline_agent import update_timeline_cli as cli
 from vera_timeline_agent.build_agent_service import (
     AgentTransportRefusal,
     _checked_frozen,
@@ -390,6 +391,81 @@ def test_the_editors_own_changes_to_a_note_marker_are_kept_or_asked_about(
     assert archive.markers[3]["note"] == "Grade - half done"
 
 
+def test_a_shifted_or_lengthened_note_keeps_its_place_when_the_text_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted = Noted(tmp_path, monkeypatch, {0: (3, "Old")}, {0: (3, "New")})
+    markers = noted.case.timeline.markers
+    markers[15] = {**markers.pop(3), "duration": 10}
+    assert noted.case.run("safe")["status"] == "updated"
+    assert noted.names == {15: "New"} and markers[15]["duration"] == 10
+
+
+def test_a_second_copy_of_a_note_marker_is_never_removed_unasked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted = Noted(tmp_path, monkeypatch, {0: (12, "Grade")}, {0: (12, "Grade")})
+    markers = noted.case.timeline.markers
+    markers[2] = {**markers[12], "name": "My copy"}
+    assert noted.case.run("safe")["status"] == "unchanged"
+    assert noted.names == {2: "My copy", 12: "Grade"}
+    noted.case.output = tmp_path / "named"
+    # Typed at the prompt, which splits an answer on spaces.
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda _: "notes")
+    case = noted.case
+    report = cli.update_once(
+        cli.UpdateOptions(case.baseline, case.script, case.output),
+        cli._ask,
+        emit=lambda _: None,
+        resolve_factory=lambda: case.resolve,
+        prepare=case.prepare,
+    )
+    assert report["noteChanges"] == ["Removed a second copy: “My copy”"]
+    assert noted.names == {12: "Grade"}
+
+
+def test_unreadable_markers_refuse_before_anything_is_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted = Noted(tmp_path, monkeypatch, {}, {0: (3, "Grade")})
+    monkeypatch.setattr(noted.case.timeline, "GetMarkers", lambda: None)
+    with pytest.raises(NeedsAction, match="did not return this timeline's markers"):
+        noted.case.run("safe")
+    assert len(noted.case.project.timelines) == 1
+
+
+def test_a_length_change_without_note_data_still_remembers_the_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = {0: (3, "Done"), 1: (22, "Keep")}
+    noted = Noted(tmp_path, monkeypatch, old, None, LONGER, version=V212)
+    del noted.case.timeline.markers[3]  # Done, so deleted.
+    report = noted.case.run("safe")
+    assert report["status"] == "updated" and noted.names == {22: "Keep"}
+    assert not report["baselineComplete"]
+    noted.again("build-3", {0: (3, "Done"), 1: (26, "Keep")})
+    report = noted.case.run("safe")
+    assert report["status"] == "updated" and noted.names == {26: "Keep"}
+
+
+def test_a_length_change_keeps_the_distance_of_a_marker_moved_by_hand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted = Noted(
+        tmp_path,
+        monkeypatch,
+        {0: (22, "Grade")},
+        {0: (26, "Grade")},
+        LONGER,
+        version=V212,
+    )
+    markers = noted.case.timeline.markers
+    markers[25] = markers.pop(22)
+    assert noted.case.run("safe")["status"] == "updated"
+    assert noted.names == {29: "Grade"}
+
+
 def test_inputs_that_say_nothing_about_notes_leave_every_marker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -489,8 +565,6 @@ def test_a_marker_added_while_the_plan_is_shown_is_noticed(
     def choose(_plans: Any) -> str:
         noted.case.timeline.markers[3] = dict(HAND)
         return "safe"
-
-    from vera_timeline_agent import update_timeline_cli as cli
 
     case = noted.case
     with pytest.raises(NeedsAction, match="changed while the plan was shown"):

@@ -725,10 +725,7 @@ describe("#1280 production notes frozen with the build", () => {
     await h.add("Just talking about \"type\":\"productionNote\"");
     await h.add("A source", "citation");
     const commented = await h.submit();
-    const dismissed = await h.add("Handled", "productionNote");
-    await h.apply({ kind: "resolve", threadId: dismissed });
-    const resolved = await h.submit();
-    for (const { row, receipt } of [untouched, commented, resolved]) {
+    for (const { row, receipt } of [untouched, commented]) {
       expect(row.production_notes_json).toBeNull();
       expect(receipt.snapshotDigest).toBe(fingerprint({
         projectId: row.project_id, targetId: row.target_id, submittedBy: row.submitted_by, buildClass: row.build_class,
@@ -740,6 +737,14 @@ describe("#1280 production notes frozen with the build", () => {
     expect(Object.keys(await h.agentSees(commented.receipt.jobId)).sort()).toEqual(["buildClass", "documentDigest", "documentJson",
       "documentRevision", "jobId", "mode", "projectId", "selectedSources", "settingsDigest", "settingsJson",
       "settingsRevision", "snapshotDigest", "targetId"]);
+  });
+
+  it("says that no note is left once the last one is resolved, so an update can take its marker off", async () => {
+    const h = await noteHarness();
+    await h.apply({ kind: "resolve", threadId: await h.add("Handled", "productionNote") });
+    const { row, receipt } = await h.submit();
+    expect(row.production_notes_json).toBe("[]");
+    expect((await h.agentSees(receipt.jobId)).productionNotesJson).toBe("[]");
   });
 
   it("never changes a sent build when notes are added, moved to stale or resolved later", async () => {
@@ -801,7 +806,7 @@ describe("#1280 production notes frozen with the build", () => {
     const row = await h.add("On the old row", "productionNote", { kind: "block", blockId: h.row.id });
     const newer = await h.add("On the new section", "productionNote", { kind: "block", blockId: added.id });
     const placed = await readProductionNotes(h.db, h.projectId, old);
-    expect(placed.map(({ threadId, status }) => [threadId, status]))
+    expect(placed!.map(({ threadId, status }) => [threadId, status]))
       .toEqual([[kept, "attached"], [row, "attached"], [newer, "stale"]]);
   });
 

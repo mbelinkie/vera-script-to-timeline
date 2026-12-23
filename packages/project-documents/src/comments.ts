@@ -308,18 +308,20 @@ async function eventTimes(db: SqlClient, projectId: string): Promise<Map<number,
  * freezes. Call inside the submitting SERIALIZABLE transaction: its one snapshot is
  * what keeps the notes and the script together, so no comment row is locked.
  * A resolved note is dismissed. Citations and ordinary comments are never returned.
+ * Null when this script never had a production note; empty when it has none left, so
+ * that a later update knows to take their markers off.
  */
 export async function readProductionNotes(
   db: SqlClient, projectIdInput: string, frozen: { revision: number; documentJson: string },
   resolveAnchors?: CommentAnchorResolver,
-): Promise<FrozenProductionNoteV2[]> {
+): Promise<FrozenProductionNoteV2[] | null> {
   const projectId = requireUuid(projectIdInput);
   const stored = (await db.query<Pick<CommentRow, "state_json" | "state_digest">>(
     "SELECT state_json,state_digest FROM stt_comment_heads WHERE project_id=$1", [projectId])).rows[0];
-  if (!stored) return [];
+  if (!stored) return null;
   if (sha256(stored.state_json) !== stored.state_digest) throw unavailable();
   // The saved log is plain JSON.stringify output, so this skips replaying a history without notes.
-  if (!stored.state_json.includes('"type":"productionNote"')) return [];
+  if (!stored.state_json.includes('"type":"productionNote"')) return null;
   const head = await checkedDocumentHead(db, projectId, "");
   const { state } = await readCommentState(db, projectId, head.document, head.revision, "");
   const threads = state.threads.filter(({ type, resolved }) => type === "productionNote" && !resolved);

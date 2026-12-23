@@ -58,7 +58,7 @@ export interface FrozenRow {
   settings_json: string;
   settings_digest: string;
   snapshot_digest: string;
-  /** Null when the build froze no production notes. */
+  /** Null when the script never had a production note. */
   production_notes_json: string | null;
 }
 
@@ -184,7 +184,7 @@ async function frozenProductionNotes(
     if (error instanceof ProjectDocumentError) throw new BuildServiceError("service_unavailable", 503);
     throw error;
   }
-  if (notes.length === 0) return null;
+  if (notes === null) return null;
   const json = JSON.stringify(notes);
   if (Buffer.byteLength(json, "utf8") > MAX_PRODUCTION_NOTES_BYTES) {
     throw new BuildServiceError("production_notes_too_large", 409);

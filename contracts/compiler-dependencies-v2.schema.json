@@ -259,7 +259,12 @@
       "required": ["threadId", "note", "anchor", "status"],
       "properties": {
         "threadId": { "$ref": "#/$defs/EntityId" },
-        "note": { "$ref": "#/$defs/NonEmptyString" },
+        "note": {
+          "description": "The whole comment. Comments are limited to 20,000 bytes when they are saved.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
         "status": { "enum": ["attached", "stale"] },
         "anchor": {
           "oneOf": [

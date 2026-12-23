@@ -2538,6 +2538,9 @@ export interface QuoteBoxTemplateBindingV2 {
 }
 export interface FrozenProductionNoteV2 {
   threadId: string;
+  /**
+   * The whole comment. Comments are limited to 20,000 bytes when they are saved.
+   */
   note: string;
   status: "attached" | "stale";
   anchor:

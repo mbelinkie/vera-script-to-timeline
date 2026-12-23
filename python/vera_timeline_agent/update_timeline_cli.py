@@ -205,8 +205,14 @@ def _write_full_baseline(
     uid_by_event: Mapping[str, str],
     items: Mapping[str, tuple[str, int, Any]],
     archive_name: str,
+    *,
+    keep_notes: bool,
 ) -> None:
-    """After a length change the whole timeline matches the current build."""
+    """After a length change the whole timeline matches the current build.
+
+    With ``keep_notes`` the build knew nothing of production notes, so the
+    record carries the earlier ones on for the next update.
+    """
     saved = baseline.saved
     observed = []
     for event in current.view["events"]:
@@ -247,6 +253,11 @@ def _write_full_baseline(
             "timelineName": saved["timelineName"],
             "timelineId": saved["timelineId"],
             "archiveTimeline": archive_name,
+            **(
+                {"keptNoteMarkers": split_markers(baseline.view)[0]}
+                if keep_notes
+                else {}
+            ),
         },
     )
     load_baseline(output)
@@ -275,7 +286,7 @@ def _note_changes(
     new, new_script = split_markers(current.view)
     ours = {marker["frame"]: _marker_stamp(marker) for marker in old_script}
     others = {
-        int(float(frame)): marker for frame, marker in without_notes(live or {}).items()
+        int(float(frame)): marker for frame, marker in without_notes(live).items()
     }
     taken = set(others)
     if retiming:  # The script's own markers are taken off and put on afresh.
@@ -285,12 +296,13 @@ def _note_changes(
             if marker.get("customData") != ours.get(frame)
         } | {marker["frame"] for marker in new_script}
     return plan_note_changes(
-        live or {},
+        live,
         old,
         new,
         stamps={marker["id"]: _marker_stamp(marker) for marker in new},
         duration=current.view["timeline"]["durationFrames"],
         taken=taken,
+        retiming=retiming,
     )
 
 
@@ -359,6 +371,8 @@ def update_once(
             )
 
         manager, timeline, observation, before = read()
+        if not isinstance(before["markers"], Mapping):
+            raise NeedsAction("Resolve did not return this timeline's markers")
         takes = {row["id"]: row["takes"] for row in before["items"]}
 
         def make_plan(
@@ -722,6 +736,7 @@ def update_once(
                     uid_by_event,
                     native.live_items(timeline),
                     archive_name,
+                    keep_notes=not knows_notes,
                 )
             except Exception as error:
                 for name in ("row-timeline-map.json", RECORD_NAME):
