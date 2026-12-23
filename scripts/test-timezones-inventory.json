@@ -224,6 +224,7 @@
       "test/comments-panel.test.ts",
       "test/contributions-annotations.test.ts",
       "test/contributions-panel.test.ts",
+      "test/capture-pdf-selection.browser.test.ts",
       "test/capture-pdf-selection.test.ts",
       "test/export-authoring.test.ts",
       "test/footage-trim-timing.test.ts",
