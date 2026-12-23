@@ -2,6 +2,8 @@
 // Full synthetic fixture setup is outside all drag timing. A step deadline identifies stalls.
 // Large is a test-only 125% document-body zoom, not an exposed product setting.
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { AppSession } from '../seed-design-script.mjs';
 import { withSeed, enrolledContext, isNextFrameRequest, isNextLibraryRead } from './measure-seed.mjs';
@@ -9,6 +11,8 @@ import { openTypedCopy, typeInside } from './typed-bracket-fixture.mjs';
 import { LAUNCH_ARGS } from '../visual-fidelity-capture.mjs';
 import { bracketEndpoints } from '../../packages/project-service-host/browser/next/z22-data.js';
 const unresolved = process.argv.includes("--unresolved");
+const evidenceDir = process.argv.find(arg => arg.startsWith("--evidence-dir="))?.slice("--evidence-dir=".length);
+if (evidenceDir) mkdirSync(evidenceDir, { recursive: true });
 const cases = [
   {name:'desktop',size:{width:1280,height:800}},
   {name:'compact',size:{width:1024,height:768}},
@@ -38,6 +42,21 @@ const seedStart=performance.now();
 console.log('SEED_START',process.version);
 const percentile = (values,p) => { const sorted=[...values].sort((a,b)=>a-b); return sorted[Math.max(0,Math.ceil(p*sorted.length)-1)] ?? null; };
 const summarize = values => ({n:values.length,p50:percentile(values,.5),p95:percentile(values,.95),max:percentile(values,1)});
+const expectedPin = c => Math.max(0,Math.min(Math.round(c.cellHeight/c.zoom)-18,Math.round((c.capTop-c.cellTop)/c.zoom+3)));
+// Capture actual Chromium renderer events in the warm-up trial only, so
+// recording overhead is not mixed into the reported non-warm-up timings.
+async function beginTrace(context, page) {
+  const session=await context.newCDPSession(page), events=[];
+  session.on('Tracing.dataCollected',({value})=>events.push(...value));
+  await session.send('Tracing.start',{categories:'devtools.timeline,disabled-by-default-devtools.timeline.frame,blink.user_timing,benchmark',options:'record-as-much-as-possible'});
+  return async () => {
+    const complete=new Promise(resolve=>session.once('Tracing.tracingComplete',resolve));
+    await session.send('Tracing.end'); await complete;
+    writeFileSync(join(evidenceDir,'desktop-warmup-trace.json'),JSON.stringify({traceEvents:events}));
+    console.log('PROFILE_TRACE',JSON.stringify({events:events.length,names:[...new Set(events.map(e=>e.name))].sort()}));
+    await session.detach();
+  };
+}
 await withSeed(async seed => {
   seedReady=true;
   console.log('SEED_READY',JSON.stringify({ms:Math.round(performance.now()-seedStart),requests:seedRequests,project:seed.projectId,revision:seed.saved.revision}));
@@ -87,6 +106,15 @@ await withSeed(async seed => {
       const cap=prose.locator(`[data-z22-cap="start"][data-z22-slot="${bracket.slotId}"]`);
       const a=bracket.startTokenIndex, b=bracket.endTokenIndexExclusive;
       const adjacent=()=>cap.evaluate(node=>{for(let n=node.nextElementSibling;n;n=n.nextElementSibling){const id=n.dataset.w??n.querySelector('[data-w]')?.dataset.w;if(id)return id;}return null;});
+      const connectorSnapshot=()=>cap.evaluate(node=>{
+        const lane=document.querySelector('[data-z34-lane="'+CSS.escape(node.dataset.z22Slot)+'"]');
+        const cell=lane?.parentElement,card=cell&&[...cell.children].find(n=>n.dataset.nextCardSlot===node.dataset.z22Slot&&n.dataset.nextCardPayload===lane.dataset.z34Payload);
+        if(!lane||!card)return null;
+        const cellBox=cell.getBoundingClientRect(),dot=lane.children[5].getBoundingClientRect(),cardBox=card.getBoundingClientRect();
+        return {capTop:node.getBoundingClientRect().top,cellTop:cellBox.top,cellHeight:cellBox.height,zoom:cell.currentCSSZoom,
+          pin:parseFloat(lane.style.top),dotRight:dot.right-cardBox.left,dotTop:dot.top-cardBox.top,dotBottom:cardBox.bottom-dot.bottom,
+          offsets:[...cell.children].filter(n=>n.hasAttribute('data-z34-offset')).map(n=>[n.dataset.z34Offset,n.style.height])};
+      });
       const commands=[],network=[],requestTimes=new WeakMap();const request=req=>{
         const entry={method:req.method(),path:new URL(req.url()).pathname};
         requestTimes.set(req,{entry,start:performance.now()});
@@ -106,9 +134,13 @@ await withSeed(async seed => {
           const words=row.tokens.filter(t=>t.spoken!==false), initial=words[a].id;
           await cap.scrollIntoViewIfNeeded();
           const idleFrames=await next.evaluate(async()=>{const times=[];for(let i=0;i<4;i++)times.push(await new Promise(r=>requestAnimationFrame(r)));return times.slice(1).map((t,i)=>t-times[i]);});
+          const originalConnector=unresolved?await connectorSnapshot():null;
+          const originalLane=unresolved&&trial===0?await next.locator('[data-z34-lane="'+bracket.slotId+'"]').elementHandle():null;
+          const stopTrace=evidenceDir&&name==='desktop'&&kind==='dense'&&trial===0?await beginTrace(context,next):null;
           const before=commands.length,networkBefore=network.length;
           await cap.evaluate(node=>node.dispatchEvent(new PointerEvent('pointerdown',{pointerId:77,button:0,bubbles:true,cancelable:true})));
           const samples=[];
+          try {
           for(let frame=0;frame<4;frame++){
             if(trial===3&&frame===3){
               await step(key+' resize',()=>next.setViewportSize({width:size.width===1024?1280:1024,height:size.height}));
@@ -199,7 +231,8 @@ await withSeed(async seed => {
                 const cell=lane?.parentElement, card=cell&&[...cell.children].find(n=>n.dataset.nextCardSlot===slot&&n.dataset.nextCardPayload===lane.dataset.z34Payload);
                 const capBox=node.getBoundingClientRect(), washBox=wash?.getBoundingClientRect(), laneBox=lane?.getBoundingClientRect();
                 const pinBox=lane?.children[1]?.getBoundingClientRect(),dotBox=lane?.children[5]?.getBoundingClientRect();
-                const connector=lane&&card?{slot,capTop:capBox.top,cellTop:cell.getBoundingClientRect().top,cellHeight:cell.getBoundingClientRect().height,zoom:cell.currentCSSZoom,pin:parseFloat(lane.style.top),dotRight:dotBox?.right-card.getBoundingClientRect().left}:null;
+                const cardBox=card?.getBoundingClientRect();
+                const connector=lane&&cardBox?{slot,capTop:capBox.top,cellTop:cell.getBoundingClientRect().top,cellHeight:cell.getBoundingClientRect().height,zoom:cell.currentCSSZoom,pin:parseFloat(lane.style.top),dotRight:dotBox?.right-cardBox.left,dotTop:dotBox?.top-cardBox.top,dotBottom:cardBox.bottom-dotBox?.bottom}:null;
                 return {connector,feedback:{cap:capBox.width>0&&capBox.height>0,wash:!!washBox&&washBox.width>0&&washBox.height>0&&wash.dataset.z52Wash===slot,lane:!!laneBox&&laneBox.width>0&&pinBox?.width>0&&pinBox?.height>0&&dotBox?.width>0&&dotBox?.height>0},previous,synchronous,visible:firstFrame.id,planned:last.id,desired,oracleMs,latencyMs:firstFrame.observed,dispatchMs:elapsed.reduce((a,b)=>a+b,0),rafWorkMs:work.reduce((a,b)=>a+b,0),frameIntervalMs:secondFrame-firstFrame.t,hits,longTasksMs:tasks,crossLine:Math.abs(first.p[1]-alternate.p[1])>5};
               }finally{document.elementFromPoint=point;window.requestAnimationFrame=raf;observer.disconnect();}
             },{first,alternate,last,words:words.slice(a,b),initial}),15_000);
@@ -212,11 +245,14 @@ await withSeed(async seed => {
               // Z34 seed expects the pin three CSS pixels below the live cap.
               const c=sample.connector;
               assert.ok(sample.feedback.lane&&c&&c.zoom>0&&c.dotRight>=1,key+' real connector reaches matching card');
-              const expectedPin=Math.max(0,Math.min(Math.round(c.cellHeight/c.zoom)-18,Math.round((c.capTop-c.cellTop)/c.zoom+3)));
-              if(Math.abs(c.pin-expectedPin)>1)
+              if(Math.abs(c.pin-expectedPin(c))>1)
                 failures.push({key,trial,frame,error:'connector pin does not follow live cap',connector:c});
+              if(c.dotTop< -1||c.dotBottom< -1)
+                failures.push({key,trial,frame,error:'connector dot misses the card vertically',connector:c});
             }
           }
+          } finally { if(stopTrace) await stopTrace(); }
+          if(evidenceDir&&trial===0) await next.screenshot({path:join(evidenceDir,name+'-dense-held.png')});
           assert.equal(commands.length,before,'no writes while pointer held');
           const shown=await adjacent();
           let releaseMs=null,releaseCommands=[];
@@ -227,7 +263,19 @@ await withSeed(async seed => {
             await next.waitForFunction(([app,revision])=>{const s=app.currentEdits();return s.message||s.save==='saved'&&s.revision>revision;},[app,revision],{timeout:15000});await app.dispose();releaseMs=performance.now()-started;
             releaseCommands=commands.slice(before).filter(x=>x.command?.kind==='set_visual_range');
             assert.equal(releaseCommands.length,1);assert.equal(releaseCommands[0].command.startTokenId,shown);
-          }else{await next.keyboard.press('Escape');assert.equal(await adjacent(),initial);assert.equal(commands.length,before);}
+          }else{
+            await next.keyboard.press('Escape');assert.equal(await adjacent(),initial);assert.equal(commands.length,before);
+            if(unresolved){
+              const restored=await connectorSnapshot();
+              assert.ok(restored&&Math.abs(restored.pin-expectedPin(restored))<=1,'cancel restores connector to live saved cap');
+              assert.deepEqual(restored.offsets,originalConnector.offsets,'cancel restores original alignment offsets');
+              if(originalLane){
+                assert.ok(await originalLane.evaluate(node=>node.isConnected),'held drag and cancel do not replace the existing lane');
+                await originalLane.dispose();
+              }
+              if(evidenceDir) await next.screenshot({path:join(evidenceDir,name+'-dense-cancelled.png')});
+            }
+          }
           console.log('PROFILE_TRIAL',JSON.stringify({kind,name,size,zoom:zoom??1,trial,warmup:trial===0,idleFrames,typed,shown,initial,releaseMs,releaseCommands:releaseCommands.length,network:network.slice(networkBefore),latency:summarize(samples.map(s=>s.latencyMs)),dispatch:summarize(samples.map(s=>s.dispatchMs)),rafWork:summarize(samples.map(s=>s.rafWorkMs)),frameInterval:summarize(samples.map(s=>s.frameIntervalMs)),frameIntervalsOver25:samples.filter(s=>s.frameIntervalMs>25).length,hitTests:samples.reduce((n,s)=>n+s.hits,0),longTasks:samples.flatMap(s=>s.longTasksMs),crossLineBursts:samples.filter(s=>s.crossLine).length,matchingTarget:samples.filter(s=>s.desired===s.visible).length,samples}));
           if(trial===3)await next.setViewportSize(size);
           },120_000);

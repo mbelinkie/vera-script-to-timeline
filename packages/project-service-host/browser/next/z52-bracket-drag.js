@@ -11,6 +11,7 @@ import { wordElement, tokenAtPoint } from "./narration-region.js";
 import { isFootage } from "./z20-card-order.js";
 import { bracketEndpoints } from "./z22-data.js";
 import { bracketTarget, moveBracket, rangeCommand, rangeLabel } from "./z52-bracket-model.js";
+import { refreshConnectorRow } from "./z34-connectors.js";
 import * as washStill from "./z52-wash-still.generated.js";
 import * as washClip from "./z52-wash-clip.generated.js";
 import * as focusOpen from "./z52-cap-open-focus.generated.js";
@@ -215,6 +216,7 @@ export function mountBracketDrag(root, saved, edits, size) {
             }
             drag.next = next;
           });
+          if (drag.next === next) refreshConnectorRow(root, row.id);
         };
         const flush = () => {
           const sample = drag.pending;
@@ -274,6 +276,7 @@ export function mountBracketDrag(root, saved, edits, size) {
             });
           }
           paint();
+          refreshConnectorRow(root, row.id);
         };
         const listeners = {
           focus: () => { if (painting) return; focused = edge; look(true); paint(); },
@@ -286,9 +289,10 @@ export function mountBracketDrag(root, saved, edits, size) {
             const from = { startIndex: bracket.startTokenIndex, endIndexExclusive: bracket.endTokenIndexExclusive };
             unwash();
             const places = [caps.start, caps.end].map(cap => ({ cap, parent: cap.parentElement, next: cap.nextSibling }));
-            drag = { bracket, cap, pointerId: event.pointerId, from, next: from, places, pending: null, frame: null, cancel: () => end(false) };
+            drag = { bracket, cap, rowId: row.id, pointerId: event.pointerId, from, next: from, places, pending: null, frame: null, cancel: () => end(false) };
             listen(true);
             paint();
+            refreshConnectorRow(root, row.id);
           },
           keydown: (event) => {
             // The bracket is not text: keys typed on it never reach the row's typing (DF-50).
@@ -313,6 +317,9 @@ export function mountBracketDrag(root, saved, edits, size) {
   }
   return {
     dispose() { drag?.cancel(); while (disposers.length) disposers.pop()(); drag = null; },
-    resize() { for (const node of root.querySelectorAll("[data-z52-wash], [data-z52-focus]")) node.dataset.dfVariant = size(); },
+    resize() {
+      for (const node of root.querySelectorAll("[data-z52-wash], [data-z52-focus]")) node.dataset.dfVariant = size();
+      if (drag) refreshConnectorRow(root, drag.rowId);
+    },
   };
 }
