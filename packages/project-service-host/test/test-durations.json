@@ -44,6 +44,7 @@
   "test/next-history.test.ts": 2.1,
   "test/next-narration.test.ts": 0.0,
   "test/next-read.test.ts": 6.7,
+  "test/next-section-breaks.browser.test.ts": 60.0,
   "test/next-z22-account.test.ts": 8.0,
   "test/next-z22-data.test.ts": 0.0,
   "test/next-z22-read.test.ts": 2.1,
