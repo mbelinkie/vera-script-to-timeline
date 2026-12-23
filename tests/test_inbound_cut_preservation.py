@@ -574,8 +574,14 @@ def rebound(script: bytes, sources: Json) -> Json:
     return {"document": document, "dependencies": dependencies}
 
 
-def recorded_again(inputs: Json, text: str, audio: str, frames: int) -> Json:
-    """The next saved script: these words, spoken in this recording."""
+def recorded_again(
+    inputs: Json, text: str, audio: str, frames: int, direction: str | None = None
+) -> Json:
+    """The next saved script: these words, spoken in this recording.
+
+    ``direction`` marks one already bracketed word as a stage direction, as the
+    product does: the text stays, but the word is no longer spoken.
+    """
     after = deepcopy(inputs)
     document, dependencies = after["document"], after["dependencies"]
     block = document["activeDraft"]["blocks"][0]
@@ -583,7 +589,9 @@ def recorded_again(inputs: Json, text: str, audio: str, frames: int) -> Json:
     if text != block["text"]:
         # Words are added at the end, so the visuals keep the words they hang on.
         assert text.startswith(block["text"] + " ")
-        for word in text[len(block["text"]) :].split():
+        for word in (
+            text[len(block["text"]) :].replace("[", "").replace("]", "").split()
+        ):
             token = {
                 "value": word,
                 "startOffset": text.index(word),
@@ -602,6 +610,10 @@ def recorded_again(inputs: Json, text: str, audio: str, frames: int) -> Json:
             )
         block["text"] = text
         timing["textHash"] = digest(text)
+    if direction:
+        (token,) = [t for t in block["tokens"] if t["value"] == direction]
+        token["spoken"] = False
+        timing["tokens"] = [t for t in timing["tokens"] if t["tokenId"] != token["id"]]
     # Narration makes a new asset for every row revision, even for the same audio.
     block["version"] += 1
     timing["blockRevision"] = block["version"]
@@ -639,11 +651,13 @@ def spoken(manifest: Json) -> tuple[int, int]:
     return first, span["endFrame"] - span["startFrame"]
 
 
-def narration_trim_built(folder: Path) -> tuple[Json, Json]:
+def narration_trim_built(folder: Path, text: str | None = None) -> tuple[Json, Json]:
     """Accept a 12 frame head trim of a 96 frame narration, then build it."""
     frozen = json.loads(
         (COMPILER / "root-child-overlay-return.input.golden.json").read_text()
     )
+    if text:
+        frozen = recorded_again(frozen, text, "f", 96)
     built = compile_inputs(frozen)
     case = review_of(frozen, built, frozen, built)
     narration = next(e for e in built["events"] if e["kind"] == "narration")
@@ -666,6 +680,23 @@ def narration_trim_built(folder: Path) -> tuple[Json, Json]:
     manifest = compile_inputs(accepted)
     assert spoken(manifest) == (12, 80)
     return accepted, manifest
+
+
+def trim_overlay(case: Json, built: Json) -> int:
+    """The editor ends the overlay 10 frames early. Returns its old length."""
+    overlay = next(i for i in native_items(built) if i["name"] == "overlay_visual")
+    length: int = overlay["durationFrames"]
+    seen_item(case, overlay["eventId"]).update(
+        status=["trimmed"],
+        changes={
+            "durationFrames": {"before": length, "after": length - 10},
+            "sourceEndFrame": {
+                "before": overlay["sourceEndFrame"],
+                "after": overlay["sourceEndFrame"] - 10,
+            },
+        },
+    )
+    return length
 
 
 SAME_WORDS = "alpha beta gamma"
@@ -699,18 +730,7 @@ def test_an_earlier_narration_cut_applies_only_to_its_own_recording(
     accepted, built = narration_trim_built(tmp_path)
     current = recorded_again(accepted, text, audio, frames)
     case = review_of(accepted, built, current, compile_inputs(current))
-    overlay = next(i for i in native_items(built) if i["name"] == "overlay_visual")
-    length = overlay["durationFrames"]
-    seen_item(case, overlay["eventId"]).update(
-        status=["trimmed"],
-        changes={
-            "durationFrames": {"before": length, "after": length - 10},
-            "sourceEndFrame": {
-                "before": overlay["sourceEndFrame"],
-                "after": overlay["sourceEndFrame"] - 10,
-            },
-        },
-    )
+    length = trim_overlay(case, built)
     row = current["document"]["activeDraft"]["blocks"][0]["id"]
     (card,) = inbound_review(case, {})["cards"]
     assert card["state"] == "both_compatible"
@@ -726,3 +746,64 @@ def test_an_earlier_narration_cut_applies_only_to_its_own_recording(
     manifest = compile_inputs(rebound(script, sources["dependencies"]))
     assert spoken(manifest) == expected
     assert lengths(manifest, row)["overlay_visual"][1] == length - 10
+
+
+@pytest.mark.parametrize(
+    ("text", "audio", "frames", "expected"),
+    [
+        pytest.param(NEW_WORDS, "d", 144, (0, 144), id="rewritten"),
+        pytest.param(SAME_WORDS, "d", 100, (0, 100), id="new voice"),
+        pytest.param(SAME_WORDS, "d", 76, (0, 76), id="shorter"),
+        pytest.param(SAME_WORDS, "f", 96, (12, 80), id="same audio"),
+    ],
+)
+def test_the_next_build_cuts_only_the_recording_the_trim_was_made_for(
+    text: str, audio: str, frames: int, expected: tuple[int, int], tmp_path: Path
+) -> None:
+    """Accept a narration trim, change the row, build. No second review (#1995)."""
+    accepted, _ = narration_trim_built(tmp_path)
+    current = recorded_again(accepted, text, audio, frames)
+    assert spoken(compile_inputs(current)) == expected
+
+
+BRACKETED = SAME_WORDS + " [softly]"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "direction", "voice", "expected"),
+    [
+        # The old words come back, but the voice is new: nothing may be cut.
+        pytest.param(SAME_WORDS, NEW_WORDS, None, "e", (0, 100), id="words and voice"),
+        # Only what is spoken changed. The old recording comes back with its trim.
+        pytest.param(BRACKETED, BRACKETED, "softly", "f", (12, 80), id="direction"),
+    ],
+)
+def test_accept_resolve_restores_a_trim_only_with_its_recording(
+    before: str,
+    after: str,
+    direction: str | None,
+    voice: str,
+    expected: tuple[int, int],
+    tmp_path: Path,
+) -> None:
+    """Follow-ups from #1989: ``voice`` speaks the restored row in the next build."""
+    accepted, built = narration_trim_built(tmp_path, before)
+    current = recorded_again(accepted, after, "d", 144, direction)
+    case = review_of(accepted, built, current, compile_inputs(current))
+    trim_overlay(case, built)
+    row = current["document"]["activeDraft"]["blocks"][0]["id"]
+    script = save_and_reload(
+        reconcile_script(
+            json.dumps(current["document"]).encode(), case, {row: "Accept Resolve"}
+        ),
+        tmp_path,
+    )
+    saved = json.loads(script)["activeDraft"]["blocks"][0]
+    assert saved["tokens"] == accepted["document"]["activeDraft"]["blocks"][0]["tokens"]
+    sources = deepcopy(accepted["dependencies"])
+    (timing,) = sources["narrationTimingMaps"]
+    timing["blockRevision"] = saved["version"]
+    if voice != "f":
+        timing["audioHash"] = timing["audio"]["audioHash"] = "sha256:" + voice * 64
+        timing["audio"]["durationSamples"] = 100 * 2000
+    assert spoken(compile_inputs(rebound(script, sources))) == expected
