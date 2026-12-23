@@ -32,6 +32,7 @@ from .build_timeline_once import (
 )
 from .observe_timeline_cli import observe_current
 from .package_cache import default_cache_root
+from .presenter_warning_validation import narration_trim_warnings
 from .row_timeline_map import (
     make_row_timeline_map,
     observe_item_details,
@@ -386,10 +387,13 @@ def update_once(
             else planning.global_gaps(baseline.view, current.view, comparison)
         )
         emit(planning.render_plan(plans, gaps))
-        # The same music warnings the build prints, so a short file is not missed.
+        # The same warnings the build prints, so a short file is not missed.
         report_path = output / "build-report.json"
         if report_path.is_file():
-            for diagnostic in _read_json(report_path).get("diagnostics", []):
+            build_report = _read_json(report_path)
+            for warning in narration_trim_warnings(build_report):
+                emit(f"Narration trim not used: {warning}")
+            for diagnostic in build_report.get("diagnostics", []):
                 if diagnostic.get("code") in {
                     "MUSIC_FILE_MISSING",
                     "MUSIC_SOURCE_SHORTER",

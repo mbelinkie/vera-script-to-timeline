@@ -16,6 +16,7 @@
     "shared:migrate": "tsx src/migrate-shared.ts",
     "export:script": "tsx src/export-authoring.ts",
     "smoke:qa": "tsx src/qa-smoke.ts",
+    "history:size": "tsx src/history-size.ts",
     "smoke:research-range": "tsx test/research-range-runtime-check.ts",
     "smoke:research-range:live": "tsx test/research-range-live-check.ts"
   },

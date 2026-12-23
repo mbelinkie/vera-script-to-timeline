@@ -23,7 +23,7 @@ function rowOccurrences(row) {
   if (row.type !== "narration") return [];
   const primary = (row.primaryVisualSequence?.slots ?? [])
     .filter(slot => slot.kind === "content").map(slot => ({
-      id: slot.id, payload: slot.payload, kind: "primary", timing: slot.boundaryBefore,
+      id: slot.id, payload: slot.payload, kind: "primary", cutaway: slot.relation?.kind === "cutaway", timing: slot.boundaryBefore,
       start: startIndex(row, slot.boundaryBefore),
     }));
   const overlays = (row.overlayEvents ?? []).map(event => ({
@@ -84,7 +84,7 @@ export function savedGraphics(document) {
     // visual-only row keeps its stored position.
     const ordinals = row.type === "narration" ? visualOrdinals(row, document) : null;
     for (const [index, occurrence] of rowOccurrences(row).entries()) {
-      const { id, payload, lowerThird, kind, timing } = occurrence;
+      const { id, payload, lowerThird, kind, timing, cutaway = false } = occurrence;
       if (!isGraphic(payload)) continue;
       if (!validId(id) || identities.has(id) || !validId(payload.payloadId)) {
         throw Error("Invalid or duplicate saved graphic occurrence identity");
@@ -96,7 +96,7 @@ export function savedGraphics(document) {
         pictureText: saved(payload.displayName) ? title : pictureText(title),
         id, rowId: row.id, rowType: row.type, rowText: typeof row.text === "string" ? row.text : "",
         rowWords: row.type === "narration" && /\S/u.test(row.text ?? ""),
-        payloadId: payload.payloadId, kind, number: ordinals ? ordinals.get(id) ?? null : index + 1, title, source, timing, lowerThird,
+        payloadId: payload.payloadId, kind, cutaway, number: ordinals ? ordinals.get(id) ?? null : index + 1, title, source, timing, lowerThird,
       });
     }
   }
