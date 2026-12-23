@@ -204,11 +204,19 @@ export default {
     await reselect.waitFor({ state: "visible" });
     assert.equal(await reselect.getAttribute("data-reselect"), primary.placementId);
     assert.deepEqual(await more.boundingBox(), header, "Footage Reselect leaves header in place");
+    await reselect.hover();
+    assert.equal(await note(anchored), null, "no unavailable note over working Reselect");
     await reselect.press("Enter");
     const review = next.locator("[data-z51-reselect-panel]");
-    await review.waitFor({ state: "visible" });
+    await next.waitForFunction(() => document.activeElement?.hasAttribute("data-prose") &&
+      !!document.querySelector('[data-reselect][aria-pressed="true"]'));
+    assert.equal(await reselect.getAttribute("aria-pressed"), "true");
+    assert.equal(await reselect.innerText(), "Select new words · Enter to review · Esc keeps the current range");
+    assert.equal(await review.count(), 1, "review owner is mounted");
+    assert.equal(await review.isVisible(), false, "no confirmation before selecting a range");
     await next.keyboard.press("Escape");
     await review.waitFor({ state: "detached" });
+    assert.equal(await reselect.getAttribute("aria-pressed"), "false");
     assert.equal(await reselect.evaluate(el => document.activeElement === el), true);
     await next.evaluate(() => document.activeElement?.blur());
     await next.mouse.move(0, 0);
