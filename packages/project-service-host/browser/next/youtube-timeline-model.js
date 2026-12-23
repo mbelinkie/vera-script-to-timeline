@@ -248,15 +248,20 @@ export function layoutLane(items, use) {
 }
 
 // Paint only: preserve the authored item, status, gap and word eligibility.
+// The camera holds the outermost blocks inside the trim through to its edges,
+// as evaluateYouTubeCamera does, even when a trim leaves out the outer frames.
+// An edge painted away from its saved word has no handle.
 export function cameraDisplayLane(holds, use) {
   const ordered = [...holds].sort((a,b) => a.startSeconds-b.startSeconds);
   const first = ordered[0]?.id, last = ordered.at(-1)?.id;
-  return layoutLane(holds, use).map(span => {
-    const isFirst = span.item.id === first, isLast = span.item.id === last;
-    return { ...span,
-      startSeconds: isFirst && span.status !== "inactive" ? use.startSeconds : span.startSeconds,
-      endSeconds: isLast && span.status !== "inactive" ? use.endSeconds : span.endSeconds,
-      startEditable: !isFirst, endEditable: !isLast };
+  const lane = layoutLane(holds, use);
+  const visible = lane.filter(span => span.status !== "inactive");
+  return lane.map(span => {
+    const startSeconds = span === visible[0] ? use.startSeconds : span.startSeconds;
+    const endSeconds = span === visible.at(-1) ? use.endSeconds : span.endSeconds;
+    return { ...span, startSeconds, endSeconds,
+      startEditable: span.item.id !== first && startSeconds === span.startSeconds,
+      endEditable: span.item.id !== last && endSeconds === span.endSeconds };
   });
 }
 

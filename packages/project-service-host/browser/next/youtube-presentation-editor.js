@@ -390,10 +390,10 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   divider.setAttribute("aria-orientation", "vertical");
   divider.setAttribute("aria-valuemin", "260"); divider.setAttribute("aria-valuemax", "560");
   const inspector = make("aside", "yt-editor__inspector", upper);
-  make("h3", "yt-editor__heading", inspector, "Preview");
   const transitionDetails = make("section", "yt-editor__transition", inspector);
   transitionDetails.setAttribute("aria-label", "Camera transition");
   transitionDetails.hidden = true;
+  make("h3", "yt-editor__heading", inspector, "Preview");
   const preview = make("div", "yt-editor__preview", inspector);
   const shot = make("img", "yt-editor__shot", preview); shot.alt = "Static audience camera view"; shot.hidden = true;
   const previewStatus = make("p", "yt-editor__preview-status", preview, "Capture unavailable");
@@ -457,10 +457,13 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       make("p", "", transitionDetails, pair.gap + " intervening words · " + pair.duration.toFixed(2) + " s");
       const choices = make("div", "yt-editor__transition-types", transitionDetails);
       for (const [type, label] of [["ease", "Eased"], ["linear", "Linear"], ["cut", "Cut"]]) {
-        const choice = button(choices, label, () => controller.setTransition(type));
+        const choice = button(choices, label, () => {
+          if (choice.getAttribute("aria-disabled") !== "true") controller.setTransition(type);
+        });
         choice.dataset.action = "transition:" + pair.from + ":" + pair.to + ":" + type;
         choice.setAttribute("aria-pressed", String(pair.effective === type));
-        choice.disabled = !state.viewport.editable || !pair.canMove;
+        // While saving, stay focusable so keyboard undo remains inside the editor.
+        choice.disabled = !pair.canMove;
         choice.setAttribute("aria-disabled", String(!state.viewport.editable || !pair.canMove));
       }
       if (pair.status === "inactive") make("p", "yt-editor__hint", transitionDetails,
@@ -492,9 +495,11 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       if (state.selection.kind === "camera") {
         make("p", "", details, "Crop: " + item.crop.width + " × " + item.crop.width * 9 / 16);
         if (commit) {
-          const remove = button(details, "Delete camera frame", () => controller.deleteCamera());
+          const remove = button(details, "Delete camera frame", () => {
+            if (remove.getAttribute("aria-disabled") !== "true") controller.deleteCamera();
+          });
           remove.dataset.action = "delete:" + item.id;
-          remove.disabled = !state.viewport.editable;
+          remove.setAttribute("aria-disabled", String(!state.viewport.editable));
         }
       } else {
         const box = item.boxes.find(value => value.id === state.selection.boxId);

@@ -225,7 +225,7 @@ describe("YouTube word timeline", () => {
       { item: first, row: 0, status: "active", startSeconds: 10, endSeconds: 15, startEditable: false, endEditable: false },
     ]);
     expect(cameraDisplayLane(model.holds, { startSeconds: 11.6, endSeconds: 13 })).toEqual([
-      { item: first, row: 0, status: "clipped", startSeconds: 11.6, endSeconds: 11.9, startEditable: false, endEditable: true },
+      { item: first, row: 0, status: "clipped", startSeconds: 11.6, endSeconds: 13, startEditable: false, endEditable: false },
       { item: last, row: 0, status: "inactive", startSeconds: 14, endSeconds: 15, startEditable: true, endEditable: false },
     ]);
     expect(cameraDisplayLane(model.holds, { startSeconds: 12, endSeconds: 13 })).toEqual([
@@ -240,6 +240,12 @@ describe("YouTube word timeline", () => {
     expect(cameraDisplayLane([first, middle], model.use)[1]).toMatchObject({
       item: middle, startSeconds: 12, endSeconds: 15, endEditable: false,
     });
+    // Trimming out both outer frames holds the middle one across the whole trim.
+    expect(cameraDisplayLane([last, middle, first], { startSeconds: 11.95, endSeconds: 13.5 })).toEqual([
+      { item: first, row: 0, status: "inactive", startSeconds: 11.4, endSeconds: 11.9, startEditable: false, endEditable: true },
+      { item: middle, row: 0, status: "active", startSeconds: 11.95, endSeconds: 13.5, startEditable: false, endEditable: false },
+      { item: last, row: 0, status: "inactive", startSeconds: 14, endSeconds: 15, startEditable: true, endEditable: false },
+    ]);
   });
 
   it("retains excluded camera and overlapping highlights at exact source locations across both edges", () => {

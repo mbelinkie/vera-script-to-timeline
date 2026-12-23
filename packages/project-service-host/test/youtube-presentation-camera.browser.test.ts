@@ -273,6 +273,90 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
   });
 }
 
+for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+  it(`undoes each easing choice inside the editor from the keyboard at ${viewport.width}×${viewport.height}`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage({ viewport });
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      const { calls, row, authored, historyDepth } = await mount(page);
+      const [a, b] = row.payload.youtubePresentation!.frames;
+      // Hold each save open, and count undo keys the script behind the editor would take (z50-typing.js mountUndoKeys).
+      await page.evaluate(() => {
+        const save = window.saveCamera;
+        const held = window as unknown as { releaseSave: () => void; scriptUndo: number };
+        held.scriptUndo = 0;
+        window.saveCamera = async (...args) => {
+          await new Promise<void>(resolve => { held.releaseSave = resolve; });
+          return save(...args);
+        };
+        document.addEventListener("keydown", event => {
+          if (event.key === "z" && !(event.target as Element).closest(".yt-editor")) held.scriptUndo++;
+        }, true);
+      });
+      const release = () => page.evaluate(() => (window as unknown as { releaseSave: () => void }).releaseSave());
+      const settled = () => page.waitForFunction(() =>
+        document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+      const editor = page.getByRole("dialog", { name: "YouTube presentation editor" });
+      const details = page.getByLabel("Camera transition", { exact: true });
+      const focused = () => page.evaluate(() => document.activeElement?.textContent);
+      await page.getByLabel("Camera lane", { exact: true }).locator(`[data-from="${a!.id}"][data-to="${b!.id}"]`).click();
+      expect(await page.getByRole("heading", { name: "Preview", exact: true })
+        .evaluate(node => node.nextElementSibling?.className)).toBe("yt-editor__preview");
+
+      // The move starts eased, so Linear and Cut come first; Eased then follows a saved Linear.
+      const choose = async (name: string, type: string, again?: string) => {
+        const before = calls.length;
+        await details.getByRole("button", { name, exact: true }).click();
+        expect(await editor.getAttribute("aria-busy")).toBe("true");
+        const choices = details.getByRole("button", { name: /^(Eased|Linear|Cut)$/ });
+        for (const choice of await choices.all()) expect(await choice.getAttribute("aria-disabled")).toBe("true");
+        expect(await focused()).toBe(name);
+        if (again) {
+          // Neither the keyboard nor the mouse can choose again while this one saves.
+          await page.keyboard.press("Enter");
+          const other = (await details.getByRole("button", { name: again, exact: true }).boundingBox())!;
+          await page.mouse.click(other.x + other.width / 2, other.y + other.height / 2);
+        }
+        await release();
+        await settled();
+        expect(calls).toHaveLength(before + 1);
+        expect(authored().frames[0]!.outgoing).toBe(type);
+        expect(await focused()).toBe(again ?? name);
+      };
+      const undoes = async (name: string, type: string) => {
+        const before = authored(), depth = historyDepth();
+        await choose(name, type);
+        await page.keyboard.press("Meta+z");
+        await expect.poll(authored).toEqual(before);
+        await settled();
+        expect(historyDepth()).toEqual({ undo: depth.undo, redo: 1 });
+        expect(await editor.isVisible()).toBe(true);
+        expect(await focused()).toBe(name);
+      };
+      await undoes("Linear", "linear");
+      await undoes("Cut", "cut");
+      await choose("Linear", "linear", "Cut");
+      await undoes("Eased", "ease");
+      // Deleting a frame removes its button; keyboard undo still belongs to the editor.
+      const beforeDelete = authored();
+      await page.getByLabel("Camera lane", { exact: true }).locator(`[data-item-id="${a!.id}"]`).click();
+      await details.getByRole("button", { name: "Linear", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Delete camera frame", exact: true }).click();
+      await release();
+      await settled();
+      expect(authored().frames.some(frame => frame.id === a!.id)).toBe(false);
+      await page.keyboard.press("Meta+z");
+      await expect.poll(authored).toEqual(beforeDelete);
+      await settled();
+      expect(await editor.isVisible()).toBe(true);
+      expect(await page.evaluate(() => (window as unknown as { scriptUndo: number }).scriptUndo)).toBe(0);
+      expect(errors).toEqual([]);
+    } finally { await browser.close(); }
+  });
+}
+
 it("restores both authored lanes with one Undo and Redo per unselected edge drag", async () => {
   const browser = await chromium.launch({ headless: true });
   try {
