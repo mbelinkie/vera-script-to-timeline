@@ -25,6 +25,7 @@ export function approximateTimesMark(document) {
   mark.setAttribute("role", "img");
   mark.setAttribute("aria-label", APPROXIMATE_TIMES);
   mark.setAttribute("tabindex", "0");
+  mark.setAttribute("title", ""); // Not the browser's tooltip for whatever the mark sits in.
   mark.append(document.createTextNode("⚠\uFE0E")); // The text glyph, never a color emoji.
   let tip = null;
   const hide = () => {
