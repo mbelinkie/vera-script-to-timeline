@@ -16,9 +16,8 @@ export default {
     "z10-presence.generated.css",
     "z10-header.css",
     "z10-sync-retry.generated.css",
-    "highlight-appearance-settings.css",
+    "project-settings.css",
     "countdown-settings.css",
-    "image-background-settings.css",
     // After the header's own sheets: the panel and tooltip sit inside row 1.
     "z10-report-base.generated.css",
     "z10-report-tip.generated.css",
@@ -37,7 +36,7 @@ export default {
     mountHeaderShell(ctx);
     const host = ctx.requireSlot("header");
     ctx.defer(() => host.replaceChildren());
-    ctx.defer(mountHeader(host, ctx.savedProject, ctx.compact, ctx.savedProject.appearanceSettings, reportOpen =>
+    ctx.defer(mountHeader(host, ctx.savedProject, ctx.compact, ctx.savedProject.projectSettings, reportOpen =>
       createViewSettings({ document: ctx.document, params: ctx.params, reportOpen }), ctx.edits));
     const receipt = ctx.savedProject;
     const document = ctx.document;

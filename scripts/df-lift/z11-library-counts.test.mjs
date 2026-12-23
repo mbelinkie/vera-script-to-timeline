@@ -92,6 +92,18 @@ const researchA = "00000000-0000-4000-8000-00000000000a";
 const researchB = "00000000-0000-4000-8000-00000000000b";
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
+test("a refused or superseded count read releases its unread body instead of holding the request open", async () => {
+  const body = cancelled => new ReadableStream({ cancel() { cancelled.push(true); } });
+  const refused = [];
+  assert.equal(await readLibraryBadgeCounts(() => new Response(body(refused), { status: 503 }), timelineId), null);
+  assert.equal(refused.length, 1);
+  let live = true;
+  const superseded = [];
+  assert.equal(await readLibraryBadgeCounts(() => { live = false; return new Response(body(superseded)); },
+    timelineId, () => live), null);
+  assert.equal(superseded.length, 1);
+});
+
 test("hidden badge task starts one authorized GET and settles independently of narration edits", async () => {
   const held = Promise.withResolvers(), calls = [], seen = [];
   const task = startLibraryBadgeRead((path, options) => {

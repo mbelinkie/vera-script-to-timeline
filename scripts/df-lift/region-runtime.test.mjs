@@ -310,7 +310,7 @@ test("script redraw retains only opted-in owners through state styles and closes
   assert.equal(liveContext.scriptRemountToken, null);
   assert.notEqual(liveContext.savedProject, oldReceipt);
   env.compact.dispatchEvent(new Event("change"));
-  for (const key of ["project", "headerContext", "requestHeaders", "actorId", "appearanceSettings", "pictures"]) {
+  for (const key of ["project", "headerContext", "requestHeaders", "actorId", "projectSettings", "pictures"]) {
     await assert.rejects(runtime.remount({ ...next, [key]: {} }), /receipt|project/i);
   }
   runtime.close();

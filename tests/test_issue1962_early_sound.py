@@ -293,30 +293,53 @@ def _assert_sync(case: Case, build: Path) -> None:
         assert track.range_of_child(clip).start_time.value == 0
         return package / clip.media_reference.target_url, clip.source_range
 
-    picture, picture_range = only_clip(timeline.video_tracks())
-    sound, sound_range = only_clip(timeline.audio_tracks())
+    document = json.loads(case.script.read_bytes())
+    timing = document["activeDraft"]["blocks"][0]["visualOnlyTiming"]
+    assert_clip_sync(
+        case.cut,
+        case.media,
+        case.source_frames,
+        only_clip(timeline.video_tracks()),
+        only_clip(timeline.audio_tracks()),
+        selected=timing["selectedSourceRange"]["startFrame"],
+    )
+
+
+def assert_clip_sync(
+    cut: Path,
+    media: MediaInspection,
+    source_frames: tuple[int, ...],
+    delivered_picture: tuple[Path, Any],
+    delivered_sound: tuple[Path, Any],
+    *,
+    selected: int = 0,
+) -> int:
+    """Compare one delivered picture and sound with the cut they came from.
+
+    Returns how many flash-and-click pairs were compared.
+    """
+    picture, picture_range = delivered_picture
+    sound, sound_range = delivered_sound
     assert sound_range.duration.value == picture_range.duration.value
     first = int(picture_range.start_time.value)
     shown = decode_frame_ordinals(picture)[
         first : first + int(picture_range.duration.value)
     ]
-    cut_frames = decode_frame_ordinals(case.cut)
-    rate = case.media.rate
-    document = json.loads(case.script.read_bytes())
-    timing = document["activeDraft"]["blocks"][0]["visualOnlyTiming"]
-    selected = timing["selectedSourceRange"]["startFrame"]
+    cut_frames = decode_frame_ordinals(cut)
+    rate = media.rate
     # Each timeline frame shows the cut picture that is on screen at that instant.
     assert shown == tuple(
         cut_frames[selected + math.floor(index / NTSC * rate)]
         for index in range(len(shown))
     )
-    cut_pcm, delivered_pcm = _pcm(case.cut), _pcm(sound)
+    cut_pcm, delivered_pcm = _pcm(cut), _pcm(sound)
     sound_in = Fraction(int(sound_range.start_time.value)) / NTSC * 48000
-    lead_in = case.lead + selected / rate
+    assert media.audio_origin is not None
+    lead_in = media.pts_origin - media.audio_origin + selected / rate
     checked = 0
     for index, ordinal in enumerate(cut_frames[selected:]):
         on_screen = index / rate
-        if ordinal not in case.source_frames or not (
+        if ordinal not in source_frames or not (
             1 / rate <= on_screen < len(shown) / NTSC - 1 / rate
         ):
             continue
@@ -332,6 +355,7 @@ def _assert_sync(case: Case, build: Path) -> None:
         assert abs(delivered - sound_in - after_picture * 48000) <= 1
         checked += 1
     assert checked >= 3
+    return checked
 
 
 @pytest.mark.slow

@@ -1,8 +1,6 @@
 import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
-import { createImageBackgroundSettings } from "./image-background-settings.js";
-import { createCountdownSettings } from "./countdown-settings.js";
-import { createAppearanceSettings } from "./highlight-appearance-settings.js";
+import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
@@ -39,9 +37,7 @@ let sessionGet;
 let badgeGet;
 let activeLoad;
 let openingComment = false;
-let appearanceSettings;
-let countdownSettings;
-let backgroundSettings;
+let projectSettings;
 let sortTrial;
 let scriptWriter;
 export function currentProject() { return savedProject; }
@@ -68,9 +64,24 @@ function finishLoad(load, mounted) {
   });
 }
 
+// One set of settings for the page's life; a live role change only renews its access. A confirmed
+// name or pace also updates the page's own copy, so a later redraw keeps it.
+function openSettings(options, loading) {
+  const project = () => savedProject ?? loading;
+  projectSettings = createProjectSettings({ ...options,
+    script: () => edits.state()?.document ?? project()?.head.document,
+    onTitle: title => { const saved = project(); if (saved) saved.project.title = title; },
+    onPace: pace => {
+      const saved = project(), detail = paceInUse(pace);
+      if (saved) saved.runtimePace = detail;
+      frame.dispatchEvent(new CustomEvent("vera-narration-pace", { detail }));
+    },
+  });
+}
+
 function regionReceipt(project) {
   const receipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    appearanceSettings, countdownSettings, backgroundSettings, sortTrial, commentAccount, openComment,
+    projectSettings, sortTrial, commentAccount, openComment,
     refreshPresenceAccess(fresh) {
       // Only the guarded, same-actor presence refresh reaches this callback.
       // Keep later region receipts current without renewing other capabilities.
@@ -85,19 +96,11 @@ function regionReceipt(project) {
         activeLoad?.badge?.cancel();
       }
       const headers = { ...receipt.requestHeaders, "X-VERA-CSRF": fresh.csrfToken };
-      if ((context.role === "producer") !== (fresh.role === "producer")) {
-        appearanceSettings?.dispose();
-        countdownSettings?.dispose();
-        backgroundSettings?.dispose();
-        const options = { projectId: fresh.projectId, headers, role: fresh.role };
-        appearanceSettings = createAppearanceSettings(options);
-        countdownSettings = createCountdownSettings(options);
-        backgroundSettings = createImageBackgroundSettings(options);
-      }
+      projectSettings?.setAccess({ headers, role: fresh.role });
       membershipVersion = fresh.membershipVersion;
       admissionGeneration = fresh.admissionGeneration;
       requestHeaders = headers;
-      Object.assign(receipt, { membershipVersion, admissionGeneration, requestHeaders, appearanceSettings, countdownSettings, backgroundSettings });
+      Object.assign(receipt, { membershipVersion, admissionGeneration, requestHeaders });
       if (changed) {
         context.role = fresh.role;
         // This lightweight refresh does not read the producer roster.
@@ -203,7 +206,7 @@ async function start() {
     const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     sessionRead.catch(() => {});
     await styles;
-    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess } = await sessionRead;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog } = await sessionRead;
     sessionGet = badgeGet = get;
     const load = beginLoad(project);
     await runtime.readRegions(project, get);
@@ -218,11 +221,8 @@ async function start() {
     // use live collaboration for presence only on this saved snapshot.
     const context = project.headerContext;
     if (context?.role) {
-      const options = { projectId, headers: requestHeaders, role: context.role };
-      appearanceSettings = createAppearanceSettings(options);
-      countdownSettings = createCountdownSettings(options);
-      backgroundSettings = createImageBackgroundSettings(options);
-      addEventListener("pagehide", event => { if (!event.persisted) backgroundSettings?.dispose(); });
+      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog }, project);
+      addEventListener("pagehide", event => { if (!event.persisted) projectSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
       const writer = scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
@@ -280,12 +280,8 @@ function failProject() {
   try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
   sortTrial?.dispose();
   sortTrial = undefined;
-  appearanceSettings?.dispose();
-  appearanceSettings = undefined;
-  countdownSettings?.dispose();
-  countdownSettings = undefined;
-  backgroundSettings?.dispose();
-  backgroundSettings = undefined;
+  projectSettings?.dispose();
+  projectSettings = undefined;
   pictures?.dispose();
   pictures = undefined;
   requestHeaders = undefined;
