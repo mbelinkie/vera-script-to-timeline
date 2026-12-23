@@ -56,7 +56,7 @@ await withSeed(async seed => {
     assert.ok(long && dense && dense.brackets.length>=2,'distinct long and multi-range rows');
     console.log('PROFILE_ENV',JSON.stringify({browser:browser.version(),node:process.version,rows:[long,dense].map(r=>({id:r.row.id,words:r.words.length,brackets:r.brackets.length,range:r.bracket.endTokenIndexExclusive-r.bracket.startTokenIndex}))}));
     for (const scenario of cases) for (const [kind,selection] of (unresolved
-      ? (scenario.name === 'compact' ? [] : scenario.name === 'desktop' ? [['dense',dense],['connector',null]] : [['dense',dense]])
+      ? (scenario.name === 'compact' ? [] : [['dense',dense]])
       : [['long',long],['dense',dense]])) {
       const {size,name,zoom}=scenario;
       const key=name+'/'+kind;
@@ -66,24 +66,22 @@ await withSeed(async seed => {
       try {
       const copy=await step(key+' copy and navigation',()=>openTypedCopy({...seed,next},size),90_000);
       if(zoom) await step(key+' enlarge',()=>next.locator('#next-doc-body').evaluate((el,z)=>{el.style.zoom=String(z);},zoom));
-      // Wait for the actual Z34 lanes after sibling mounts and fonts. Select a
-      // rendered full card, not merely a long saved visual range.
+      // Wait for actual Z34 lanes after sibling mounts and fonts. The lane
+      // root itself has zero height because its pin/dot are positioned
+      // children; require visible child geometry and a matching full card.
       await next.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
       const lanes=await next.locator('[data-z34-lane]').evaluateAll(nodes=>nodes.flatMap(n=>{
         const cell=n.parentElement,id=n.dataset.z34Lane,box=n.getBoundingClientRect();
         const cards=[...cell.children].filter(c=>c.dataset.nextCardSlot===id&&['z31','z32','z33'].includes(c.dataset.nextCardOwner));
-        return box.width>0&&box.height>0&&cards.length===1&&cards[0].dataset.nextCardPayload===n.dataset.z34Payload
+        const pin=n.children[1]?.getBoundingClientRect(),dot=n.children[5]?.getBoundingClientRect();
+        return box.width>0&&pin?.width>0&&pin?.height>0&&dot?.width>0&&dot?.height>0&&cards.length===1&&cards[0].dataset.nextCardPayload===n.dataset.z34Payload
           ? [{rowId:n.dataset.z34Row,slotId:id,payload:n.dataset.z34Payload}]:[];
       }));
       console.log('PROFILE_LANES',JSON.stringify({key,lanes}));
-      let chosen=selection;
-      if(kind==='connector'){
-        const candidates=rows.flatMap(r=>r.brackets.filter(b=>b.endTokenIndexExclusive-b.startTokenIndex>=4&&r.brackets.every(o=>o===b||o.startTokenIndex!==b.startTokenIndex)).map(b=>({...r,bracket:b})));
-        chosen=candidates.find(r=>lanes.some(l=>l.rowId===r.row.id&&l.slotId===r.bracket.slotId&&l.payload===r.bracket.payloadId));
-        assert.ok(chosen,'seed must expose a real rendered connector and matching full card for an eligible bracket');
-      }
-      let row=copy.head.document.activeDraft.blocks.find(r=>r.id===chosen.row.id);
-      const bracket=bracketEndpoints(row).find(b=>b.slotId===chosen.bracket.slotId);
+      let row=copy.head.document.activeDraft.blocks.find(r=>r.id===selection.row.id);
+      const bracket=bracketEndpoints(row).find(b=>b.slotId===selection.bracket.slotId);
+      if(unresolved) assert.ok(lanes.some(l=>l.rowId===row.id&&l.slotId===bracket.slotId&&l.payload===bracket.payloadId),
+        'dense stress fixture must expose the real connector and matching full card');
       console.log('PROFILE_SELECTED',JSON.stringify({key,row:row.id,slot:bracket.slotId,range:[bracket.startTokenIndex,bracket.endTokenIndexExclusive]}));
       const prose=next.locator(`[data-prose="${row.id}"]`);
       const cap=prose.locator(`[data-z22-cap="start"][data-z22-slot="${bracket.slotId}"]`);
@@ -200,20 +198,22 @@ await withSeed(async seed => {
                 const lane=document.querySelector('[data-z34-lane="'+CSS.escape(slot)+'"]');
                 const cell=lane?.parentElement, card=cell&&[...cell.children].find(n=>n.dataset.nextCardSlot===slot&&n.dataset.nextCardPayload===lane.dataset.z34Payload);
                 const capBox=node.getBoundingClientRect(), washBox=wash?.getBoundingClientRect(), laneBox=lane?.getBoundingClientRect();
-                const connector=lane&&card?{slot,capTop:capBox.top,cellTop:cell.getBoundingClientRect().top,zoom:cell.currentCSSZoom,pin:parseFloat(lane.style.top),dotRight:lane.children[5]?.getBoundingClientRect().right-card.getBoundingClientRect().left}:null;
-                return {connector,feedback:{cap:capBox.width>0&&capBox.height>0,wash:!!washBox&&washBox.width>0&&washBox.height>0&&wash.dataset.z52Wash===slot,lane:!!laneBox&&laneBox.width>0&&laneBox.height>0},previous,synchronous,visible:firstFrame.id,planned:last.id,desired,oracleMs,latencyMs:firstFrame.observed,dispatchMs:elapsed.reduce((a,b)=>a+b,0),rafWorkMs:work.reduce((a,b)=>a+b,0),frameIntervalMs:secondFrame-firstFrame.t,hits,longTasksMs:tasks,crossLine:Math.abs(first.p[1]-alternate.p[1])>5};
+                const pinBox=lane?.children[1]?.getBoundingClientRect(),dotBox=lane?.children[5]?.getBoundingClientRect();
+                const connector=lane&&card?{slot,capTop:capBox.top,cellTop:cell.getBoundingClientRect().top,cellHeight:cell.getBoundingClientRect().height,zoom:cell.currentCSSZoom,pin:parseFloat(lane.style.top),dotRight:dotBox?.right-card.getBoundingClientRect().left}:null;
+                return {connector,feedback:{cap:capBox.width>0&&capBox.height>0,wash:!!washBox&&washBox.width>0&&washBox.height>0&&wash.dataset.z52Wash===slot,lane:!!laneBox&&laneBox.width>0&&pinBox?.width>0&&pinBox?.height>0&&dotBox?.width>0&&dotBox?.height>0},previous,synchronous,visible:firstFrame.id,planned:last.id,desired,oracleMs,latencyMs:firstFrame.observed,dispatchMs:elapsed.reduce((a,b)=>a+b,0),rafWorkMs:work.reduce((a,b)=>a+b,0),frameIntervalMs:secondFrame-firstFrame.t,hits,longTasksMs:tasks,crossLine:Math.abs(first.p[1]-alternate.p[1])>5};
               }finally{document.elementFromPoint=point;window.requestAnimationFrame=raf;observer.disconnect();}
             },{first,alternate,last,words:words.slice(a,b),initial}),15_000);
             samples.push(sample);
             console.log('PROFILE_BURST',JSON.stringify({key,trial,frame,...sample}));
             assert.equal(sample.visible,sample.desired,key+' latest displayed word');
             assert.ok(sample.feedback.cap && sample.feedback.wash,key+' visible cap and wash');
-            if(kind==='connector'){
+            if(unresolved){
               // Same exact identity as the selected full card; the locked
               // Z34 seed expects the pin three CSS pixels below the live cap.
               const c=sample.connector;
               assert.ok(sample.feedback.lane&&c&&c.zoom>0&&c.dotRight>=1,key+' real connector reaches matching card');
-              if(Math.abs(c.pin-Math.round((c.capTop-c.cellTop)/c.zoom+3))>1)
+              const expectedPin=Math.max(0,Math.min(Math.round(c.cellHeight/c.zoom)-18,Math.round((c.capTop-c.cellTop)/c.zoom+3)));
+              if(Math.abs(c.pin-expectedPin)>1)
                 failures.push({key,trial,frame,error:'connector pin does not follow live cap',connector:c});
             }
           }
