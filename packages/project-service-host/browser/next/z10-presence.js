@@ -150,9 +150,9 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess, o
         if (!current()) return;
         // The ended client's ticket can never be used again. Even a normal
         // bfcache resume must not roll back to an older membership receipt.
-        // Archiving a project and bringing it back (Research #286) keep the number and change
-        // only what the person may do, so an unchanged number is final only if that is too.
-        const same = fresh?.role === access.role && !!fresh?.archived === !!access.archived;
+        // Archiving a project and bringing it back (Research #286) keep the number. Only the
+        // server's own word for that counts: any other answer under an old number is stale.
+        const same = !!fresh?.archived === !!access.archived;
         if (!fresh || (same && fresh.membershipVersion <= invalidatedVersion &&
             fresh.admissionGeneration === invalidatedAdmission) ||
             fresh.membershipVersion < access.membershipVersion ||
