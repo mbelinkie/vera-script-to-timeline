@@ -632,41 +632,82 @@ export async function captureState(page, screenSelector, regions) {
   return { screen, captures };
 }
 
-// #1768: Producer approved removing the reference's mock browser chrome.
-// Reflow only the affected locked Comments comparison, after recording the
-// unmodified state and all its other regions. No pixel masks or size waivers.
-export function needsChromeFreeComments(region) {
-  return region.id === "s03.dfz-z45-comments.comments" &&
-    region.reference?.design === "s03-r36" && region.state === "s03.comments";
-}
+// #1768: Producer approved removing the reference's mock browser chrome. These are the
+// r36 regions whose height is the window's: the frame itself, and the script page and
+// side panels under the header, which gain the strip's 30 px. After the unmodified state
+// and all its regions are recorded, they are captured again with only the drawn strip
+// hidden. No pixel masks or size waivers.
+const CHROME_FREE = [
+  { id: /^s03\.dfz-next-frame\.default$/, width: { "1280x800": 1280, "1024x768": 1024 }, whole: true },
+  { id: /^s03\.dfz-page-scroller\.default$/, width: { "1280x800": 933, "1024x768": 717 } },
+  { id: /^s03\.dfz-(?:z45-comments\.comments|z40-library\.[\w-]+)$/, width: { "1280x800": 340, "1024x768": 300 } },
+];
+const chromeFree = (region) => region.reference?.design === "s03-r36" && region.state?.startsWith("s03.")
+  ? CHROME_FREE.find(({ id }) => id.test(region.id)) : undefined;
+export const needsChromeFreeReference = (region) => chromeFree(region) !== undefined;
 
-export async function reflowCommentsReference(page, viewport) {
-  return page.evaluate(({ width, height }) => {
+/** Hide the drawn strip once and prove each region moved by exactly its 30 px. Sizes are by region id. */
+export async function reflowChromeFreeReference(page, regions, viewport) {
+  const targets = regions.map((region) => {
+    const { width, whole = false } = chromeFree(region);
+    return { id: region.id, selector: region.design.selector, width: width[viewport], whole };
+  });
+  return page.evaluate(({ targets, width, height }) => {
+    const check = (condition, message) => { if (!condition) throw new Error(`#1768: ${message}`); };
     const frame = document.querySelector('[data-frame="1"]');
     const nav = frame?.querySelector(':scope > [data-product-nav="1"]');
     const strip = nav?.previousElementSibling;
-    const panel = frame?.querySelector('[data-cmt-sidebar="1"]');
-    const check = (condition, message) => { if (!condition) throw new Error(`#1768: ${message}`); };
-    check(frame && nav && strip && panel, "missing reference frame, nav, strip or Comments panel");
+    check(frame && nav && strip, "missing reference frame, nav or strip");
     check(strip.style.height === "var(--titlebar-h)" && strip.getBoundingClientRect().height === 30 &&
       strip.textContent.includes("vera.suite / script-to-timeline / harbor-lights-explainer"), "unexpected mock chrome");
-    const before = panel.getBoundingClientRect();
-    const frameBefore = frame.getBoundingClientRect();
-    check(frameBefore.width === width && frameBefore.height === height, "unexpected reference viewport");
+    const measured = targets.map((target) => {
+      const node = document.querySelector(target.selector);
+      check(node && frame.contains(node), `missing reference region ${target.id}`);
+      return { ...target, node, before: node.getBoundingClientRect() };
+    });
+    const sized = (rect) => rect.width === width && rect.height === height;
+    check(sized(frame.getBoundingClientRect()), "unexpected reference viewport");
     // Match wholePixelClip's CSS-pixel raster dimensions. The r36 flex layout
     // has a fractional height; keep the exact layout deltas checked below.
-    const rasterSize = (rect) => ({ width: Math.round(rect.width), height: Math.round(rect.height) });
-    const original = rasterSize(before);
-    check(original.width === (width === 1280 ? 340 : 300) && original.height === (height === 800 ? 610 : 580),
-      "unexpected original Comments geometry");
+    const raster = (rect) => ({ width: Math.round(rect.width), height: Math.round(rect.height) });
+    for (const { id, before, whole, width: expected } of measured) {
+      const { width: w, height: h } = raster(before);
+      check(w === expected && h === (whole ? height : height === 800 ? 610 : 580), `unexpected original geometry of ${id}: ${w}x${h}`);
+    }
     strip.style.setProperty("display", "none", "important");
-    const after = panel.getBoundingClientRect();
-    const frameAfter = frame.getBoundingClientRect();
-    check(frameAfter.width === width && frameAfter.height === height && after.width === before.width &&
-      after.height === before.height + 30 && after.y === before.y - 30 && after.x === before.x,
-      "Comments did not reflow by exactly the approved 30 px");
-    return { original, reflowed: rasterSize(after) };
-  }, VIEWPORTS[viewport]);
+    check(sized(frame.getBoundingClientRect()), "the reference viewport changed");
+    return Object.fromEntries(measured.map(({ id, node, before, whole }) => {
+      const after = node.getBoundingClientRect();
+      const grown = whole ? 0 : 30;
+      check(after.width === before.width && after.height === before.height + grown && after.y === before.y - grown &&
+        after.x === before.x, `${id} did not reflow by exactly the approved 30 px`);
+      return [id, { original: raster(before), reflowed: raster(after) }];
+    }));
+  }, { targets, ...VIEWPORTS[viewport] });
+}
+
+/** Replace the captures of a state's full-height regions with ones taken below the drawn strip. */
+async function captureChromeFree(page, regions, viewport, captures) {
+  const originals = new Map(regions.map((region) => [region.id, captures.get(region.id)?.base]));
+  try {
+    for (const [id, original] of originals) if (!original) throw new Error(`#1768: original capture missing for ${id}`);
+    const reflows = await reflowChromeFreeReference(page, regions, viewport);
+    for (const region of regions) {
+      const original = originals.get(region.id);
+      const reflow = reflows[region.id];
+      const { selector } = region.design;
+      const matches = (png, size) => png.width === size.width && png.height === size.height;
+      invariant(matches(original.png, reflow.original), `#1768: the original capture of ${region.id} changed size`);
+      // Already settled above; do not advance reference fixture timers again.
+      const settled = await settle(page, selector, { advance: async () => {} });
+      const png = PNG.sync.read(settled.bytes);
+      invariant(matches(png, reflow.reflowed), `#1768: the reflowed capture of ${region.id} changed size`);
+      captures.set(region.id, { base: { stable: settled.stable && original.stable, bytes: settled.bytes, png,
+        structure: await collectStructure(page, selector) }, routes: [], original, reflow });
+    }
+  } catch (error) {
+    for (const [id, original] of originals) captures.set(id, { error: errorLine(error), original });
+  }
 }
 
 export async function selectNextCaptureApp(app, plan) {
@@ -1229,26 +1270,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           capture = { screen: side.base, captures: new Map([[region.id, side]]) };
         } else {
           capture = await captureState(opened.page, group.screen, group.regions);
-          const comments = group.regions.find(needsChromeFreeComments);
-          if (comments) {
-            const original = capture.captures.get(comments.id);
-            try {
-              if (!original?.base) throw new Error("#1768: original Comments reference capture missing");
-              const reflow = await reflowCommentsReference(opened.page, viewportName);
-              invariant(original.base.png.width === reflow.original.width && original.base.png.height === reflow.original.height,
-                "#1768: original Comments capture changed size");
-              const selector = comments.design.selector;
-              // Already settled above; do not advance reference fixture timers again.
-              const settled = await settle(opened.page, selector, { advance: async () => {} });
-              const png = PNG.sync.read(settled.bytes);
-              invariant(png.width === reflow.reflowed.width && png.height === reflow.reflowed.height,
-                "#1768: reflowed Comments capture changed size");
-              capture.captures.set(comments.id, { base: { stable: settled.stable && original.base.stable, bytes: settled.bytes, png,
-                structure: await collectStructure(opened.page, selector) }, routes: [], original: original.base, reflow });
-            } catch (error) {
-              capture.captures.set(comments.id, { error: errorLine(error), original: original?.base });
-            }
-          }
+          const chromeFreeRegions = group.regions.filter(needsChromeFreeReference);
+          if (chromeFreeRegions.length) await captureChromeFree(opened.page, chromeFreeRegions, viewportName, capture.captures);
         }
         renders.push({ ...capture, log: opened.log });
       } catch (error) {

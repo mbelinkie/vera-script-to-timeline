@@ -4,6 +4,29 @@
   margin-block: 0;
   flex: 0 0 0;
 }
+/* While the script is on screen, a message lies over the script page's dark top margin
+   instead of pushing the page down, so the caret and the scroll position stay where they
+   are when it appears or clears (without the reserved band that push was 52 px). It stops
+   at the side panel; a longer message scrolls inside it. Before the script mounts, and in
+   Sorting, a message keeps its own space in the page. */
+#next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status:not(:empty) {
+  position: relative;
+  z-index: 8;
+  box-sizing: border-box;
+  flex: 0 0 32px;
+  margin: 0 345px -32px 0;
+  padding: 6px 14px;
+  overflow-y: auto;
+  background: #0f1116;
+}
+#next-status:not(:empty) ~ #next-body-row > #next-page-scroller {
+  scroll-padding-top: 32px;
+}
+@media (max-width: 1151px) {
+  #next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status:not(:empty) {
+    margin-right: 305px;
+  }
+}
 /* r36 and TL1104 r3 both draw one page-wide ring: ":focus-visible { outline: 2px solid gold }".
    Every lifted node carries the design's resting "outline-style: none", which hid it. The
    repeated attribute is just enough to beat that rest state (three attributes) while any

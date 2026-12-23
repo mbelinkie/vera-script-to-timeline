@@ -49,6 +49,16 @@ async function assertSorting(page, viewport) {
   assert.ok(nav.y - top < 2, "no blank band above the nav");
   assert.equal(toolbar.y, nav.y + nav.height, "toolbar starts immediately below nav");
   assert.equal(toolbar.y - top, 104);
+  // A message keeps its own space above the toolbar, so it never covers Sorting's controls.
+  try {
+    await page.locator("#next-status").evaluate(node => { node.textContent = "Loading project…"; });
+    const message = await page.locator("#next-status").boundingBox();
+    assert.ok(message.height > 0, "a Sorting message still shows");
+    assert.ok((await page.locator("#next-sort-toolbar").boundingBox()).y >= message.y + message.height);
+  } finally {
+    await page.locator("#next-status").evaluate(node => { node.textContent = ""; });
+  }
+  assert.deepEqual(await page.locator("#next-sort-toolbar").boundingBox(), toolbar, "the message leaves no gap");
   assert.equal((await page.locator("#next-z11-row2 [data-oback]").boundingBox()).y - top,
     viewport === "1280x800" ? 64.5 : 65.5);
   assert.match(await page.locator("#next-sort-toolbar").innerText(), /No changes yet/u);

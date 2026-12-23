@@ -12,32 +12,51 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
 import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/library-badge-read.js";
-import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, needsChromeFreeComments, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowCommentsReference, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, needsChromeFreeReference, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowChromeFreeReference, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
 
-test("#1768 reference reflow is confined to the locked r36 Comments region", () => {
-  const region = { id: "s03.dfz-z45-comments.comments", reference: { design: "s03-r36" }, state: "s03.comments" };
-  assert.equal(needsChromeFreeComments(region), true);
-  assert.equal(needsChromeFreeComments({ ...region, id: "s03.dfz-z45-comments.header" }), false);
-  assert.equal(needsChromeFreeComments({ ...region, reference: { design: "s03-r29" } }), false);
-  assert.equal(needsChromeFreeComments({ ...region, state: "s03.default" }), false);
+const PANEL = { id: "s03.dfz-z45-comments.comments", reference: { design: "s03-r36" }, state: "s03.comments", design: { selector: "[data-cmt-sidebar]" } };
+const SCROLLER = { ...PANEL, id: "s03.dfz-page-scroller.default", state: "s03.default", design: { selector: "[data-scroller]" } };
+const FRAME = { ...SCROLLER, id: "s03.dfz-next-frame.default", design: { selector: '[data-frame="1"]' } };
+
+test("#1768 reference reflow is confined to the full-height r36 regions", async () => {
+  assert.equal(needsChromeFreeReference(PANEL), true);
+  assert.equal(needsChromeFreeReference({ ...PANEL, id: "s03.dfz-z45-comments.header" }), false);
+  assert.equal(needsChromeFreeReference({ ...PANEL, reference: { design: "s03-r29" } }), false);
+  const { regions } = await loadFidelityInputs();
+  const chosen = regions.regions.filter(needsChromeFreeReference);
+  assert.deepEqual(chosen.map(({ id }) => id).filter((id) => !id.startsWith("s03.dfz-z40-library.")).sort(),
+    [FRAME.id, SCROLLER.id, PANEL.id].sort());
+  assert.deepEqual(chosen.filter(({ status }) => status === "locked").map(({ id }) => id), [PANEL.id]);
+  for (const region of chosen) assert.ok(!region.route?.length, `${region.id}: a routed region is captured another way`);
 });
 
-test("#1768 mock chrome reflow grows the entire fractional Comments crop by exactly 30 px", async () => {
+test("#1768 hiding the drawn strip gives the page and panel exactly its 30 px, and the frame none", async () => {
   const browser = await chromium.launch({ args: LAUNCH_ARGS });
   try {
     for (const [name, { width, height }] of Object.entries(VIEWPORTS)) {
       const page = await browser.newPage({ viewport: { width, height } });
-      const sidebarWidth = width === 1280 ? 340 : 300;
-      const sidebarHeight = height === 800 ? 610 : 580;
-      await page.setContent(`<div data-frame="1" style="--titlebar-h:30px;width:${width}px;height:${height}px;display:flex;flex-direction:column">
-        <div style="height:var(--titlebar-h);flex:none">vera.suite / script-to-timeline / harbor-lights-explainer</div>
-        <div data-product-nav="1" style="height:${height - sidebarHeight - 30 - 0.421875}px;flex:none"></div>
-        <aside data-cmt-sidebar="1" style="width:${sidebarWidth}px;flex:1"></aside></div>`);
-      assert.equal((await page.locator('[data-cmt-sidebar="1"]').boundingBox()).height, sidebarHeight + 0.421875);
-      const expected = { original: { width: sidebarWidth, height: sidebarHeight }, reflowed: { width: sidebarWidth, height: sidebarHeight + 30 } };
-      assert.deepEqual(await reflowCommentsReference(page, name), expected);
-      await assert.rejects(reflowCommentsReference(page, name), /unexpected mock chrome/);
+      const panelWidth = width === 1280 ? 340 : 300, pageWidth = width === 1280 ? 933 : 717;
+      const contentHeight = height === 800 ? 610 : 580;
+      const show = (strip = "height:var(--titlebar-h)", panel = "") => page.setContent(`<body style="margin:0"><div data-frame="1" style="--titlebar-h:30px;width:${width}px;height:${height}px;display:flex;flex-direction:column">
+        <div style="${strip};flex:none">vera.suite / script-to-timeline / harbor-lights-explainer</div>
+        <div data-product-nav="1" style="height:${height - contentHeight - 30 - 0.421875}px;flex:none"></div>
+        <div style="flex:1;display:flex"><div data-scroller style="width:${pageWidth}px"></div><aside data-cmt-sidebar="1" style="width:${panelWidth}px;${panel}"></aside></div></div>`);
+      const all = [FRAME, SCROLLER, PANEL];
+      await show();
+      assert.equal((await page.locator('[data-cmt-sidebar="1"]').boundingBox()).height, contentHeight + 0.421875);
+      const size = (w) => ({ original: { width: w, height: contentHeight }, reflowed: { width: w, height: contentHeight + 30 } });
+      assert.deepEqual(await reflowChromeFreeReference(page, all, name), {
+        [FRAME.id]: { original: { width, height }, reflowed: { width, height } },
+        [SCROLLER.id]: size(pageWidth), [PANEL.id]: size(panelWidth),
+      });
+      await assert.rejects(reflowChromeFreeReference(page, all, name), /unexpected mock chrome/);
+      await show("height:30px");
+      await assert.rejects(reflowChromeFreeReference(page, all, name), /unexpected mock chrome/);
+      await show(undefined, `height:${contentHeight}px`);
+      await assert.rejects(reflowChromeFreeReference(page, [PANEL], name), /did not reflow by exactly the approved 30 px/);
+      await show(undefined, `width:${panelWidth - 1}px`);
+      await assert.rejects(reflowChromeFreeReference(page, [PANEL], name), /unexpected original geometry/);
       await page.close();
     }
   } finally { await browser.close(); }

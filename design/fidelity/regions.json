@@ -2374,7 +2374,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-frame"
       },
-      "note": "Whole outer frame. It locks only after every region inside it does (#1137). Producer decision #1768: the app draws no window strip and an empty live status reserves zero height. Compare the design below its drawn strip; the freed 30 px belongs to the live content. Pending until the comparison and all child locks pass (#1591)."
+      "note": "Whole outer frame. It locks only after every region inside it does (#1137). Producer decision #1768: the app draws no window strip and an empty live status reserves zero height. The gate compares r36 with only its drawn strip hidden, so the freed 30 px belongs to the content on both sides. Pending until every region inside it is locked (#1591)."
     },
     {
       "id": "s03.dfz-z11-header-row2.default",
