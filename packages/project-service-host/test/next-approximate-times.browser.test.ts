@@ -2,7 +2,7 @@
 // clip, on script Footage cards and in Stash. The real host, real Chromium and real cut media.
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createResearchClipOccurrenceV2, snapshotResearchCandidateV2, validateScriptDocumentV2,
@@ -216,7 +216,7 @@ describe.each(views)("for a signed-in %s at %i x %i", (role, width, height) => {
     const cards = page.locator("#z20-script [data-z31-footage]");
     await expect.poll(() => cards.count()).toBe(8);
     const seen = await cards.evaluateAll((nodes, mark) => nodes.map(node => [node.getAttribute("data-z31-kind"),
-      node.querySelector("[data-df-node='0.1.1.0']")!.textContent!.replace(/^“| says a full.*$/gu, "").replace(/”$/u, ""),
+      node.querySelector("[data-df-node='0.1.1.0']")!.textContent.replace(/^“| says a full.*$/gu, "").replace(/”$/u, ""),
       node.querySelectorAll(mark).length, node.getAttribute("aria-label")!.includes("Approximate times. Set In and Out by ear.")]), MARK);
     expect(seen).toEqual([...clips.map(({ notes }) => ["visual_only", notes, Number(approximate.includes(notes)), approximate.includes(notes)]),
       ["visual_only", "Player marked", 0, false], ["primary", "Cue", 1, true], ["overlay", "Cue", 1, true]]);
@@ -275,7 +275,7 @@ describe.each(views)("for a signed-in %s at %i x %i", (role, width, height) => {
     await page.locator('#next-frame[data-state="ready"]').waitFor();
     const from = '[data-df-family="z68-extras"][data-cmt-stash]';
     expect(await page.locator(from + " [data-sitem]").evaluateAll((nodes, mark) => nodes.map(node =>
-      [node.querySelector("[data-clipopen]")!.textContent!.includes("Word"), node.querySelectorAll(mark).length]), MARK)).toEqual([[false, 1], [true, 0], [false, 1]]);
+      [node.querySelector("[data-clipopen]")!.textContent.includes("Word"), node.querySelectorAll(mark).length]), MARK)).toEqual([[false, 1], [true, 0], [false, 1]]);
     await marksMoveNothing(page, from);
     expect(await covered(page, from)).toEqual([]);
     await saysItself(page, page.locator(from + " " + MARK).first(), `stash-from-script-${role}-${width}`);
@@ -342,7 +342,7 @@ describe("the clip still works, and only the writer's own choice of a newer vers
             expectedClipVersion: 3, expectedLatestVersion: 4, ...(choice === "update" ? { clientMutationId: randomUUID() } : {}) }) });
         expect(response.status, await response.clone().text()).toBe(200);
       };
-      const { document } = await saved(), placed = document.activeDraft.blocks[1]!, stashed = document.stash![0]!.rows[0]!;
+      const { document } = await saved(), placed = document.activeDraft.blocks[1]!, stashed = document.stash![0]!.rows[0];
       const card = page.locator(`#z20-script [data-z31-row="${placed.id}"]`), item = page.locator(`[data-sitem="${stashed.id}"]`);
       const marks = page.locator("#z20-script " + MARK), stashMarks = page.locator("[data-sitem] " + MARK);
       await load("&panel=stash");
