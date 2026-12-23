@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 import { mountUndoMenu, renderUndoMenu } from "../../packages/project-service-host/browser/next/z50-undo-menu.js";
 
 const menuDom = {
@@ -914,6 +915,134 @@ test("trim receipt survives redraw only for exact acknowledged occurrence and hi
   edits.attach(writer);
   assert.equal(edits.footage.trimReceipt, null);
   });
+
+// #1839: the real writer and the real controller, against a host whose first PUT fails.
+async function retriedTrim({ statuses = [503], before: change = value => value, trimmed = "r" } = {}) {
+  const digestAt = n => "sha256:" + n.toString(16).padStart(64, "0");
+  const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
+  const clip = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin, payload: { payloadId: id + "-p" } });
+  const cardOf = id => ({ kind: "visual_only", rowId: id, placementId: id, payloadId: id + "-p" });
+  const saved = { id: "d", projectId: "project", rowEditRevision: 0, activeDraft: { blocks: [
+    { type: "narration", id: "n", version: 1, state: "active", text: "words" }, clip("r"), clip("sibling")] } };
+  const puts = [], draws = [];
+  let revision = 1, hold;
+  const request = async (path, init) => {
+    const body = JSON.parse(init.body);
+    const answer = (value, status = 200) => ({ ok: status === 200, status, json: async () => structuredClone(value) });
+    if (init.method === "PUT") {
+      puts.push(body);
+      const status = statuses[puts.length - 1] ?? 200;
+      if (hold && status === 200) await hold;
+      return status === 200 ? answer({ revision: ++revision, digest: digestAt(revision) }) : answer({}, status);
+    }
+    const document = body.document ?? structuredClone(saved);
+    if (path === "/authoring/command") document.activeDraft.blocks[0].text = body.command.insertedText;
+    else {
+      document.activeDraft.blocks.find(block => block.id === body.command.clipRowId).range = [body.command.startFrame, body.command.endFrame];
+      document.rowEditRevision += 1;
+    }
+    return answer({ ok: true, document });
+  };
+  const edits = createEdits({ document: { querySelector: () => null }, status: {}, remount: async () => { draws.push(edits.footage?.trimReceipt); } });
+  let seen = 0, serial = 0;
+  const makeWriter = () => createScriptWriter({ projectId: "project", head: { document: saved, revision, digest: digestAt(revision) },
+    headers: {}, request, newId: () => "mutation-" + ++serial, onChange: () => edits.changed(),
+    scheduleRetry: () => 1, cancelRetry: () => {} });
+  const writer = makeWriter();
+  edits.attach(writer);
+  edits.subscribe(() => { if (edits.footage?.trimReceipt) seen += 1; });
+  await edits.openFootage(cardOf(trimmed), true);
+  const head = writer.read();
+  const before = change({ saved: { enabled: true }, identity: { projectId: "project", documentId: "d", revision: head.revision,
+    digest: head.digest, rowEditRevision: 0, rowId: trimmed, placementId: trimmed, payloadId: trimmed + "-p", rowVersion: 1,
+    sequenceVersion: null, slotVersion: null, ...pin } });
+  const command = { kind: "trim_research_clip", clipRowId: trimmed, edge: "range", startFrame: 1, endFrame: 2 };
+  const drawn = draws.length;
+  assert.equal(await edits.trimFootage(head, command, null, before), false);
+  return { edits, writer, puts, before, command, cardOf, makeWriter, saved,
+    seen: () => seen, redraws: () => draws.length - drawn,
+    holdPut() { let release; hold = new Promise(resolve => { release = resolve; }); return () => { hold = null; release(); }; } };
+}
+
+test("#1839 Try again publishes the exact trim receipt once the same change is saved, with a working Undo trim", async () => {
+  const f = await retriedTrim();
+  assert.equal(f.writer.read().save, "failed");
+  assert.equal(f.edits.footage.trimReceipt, undefined);
+  const epoch = f.writer.read().undoEpoch, release = f.holdPut();
+  const retry = f.edits.retrySave();
+  assert.equal(f.writer.read().save, "saving");
+  assert.equal(f.edits.footage.trimReceipt, undefined);
+  assert.equal(f.seen(), 0);
+  release();
+  await retry;
+  assert.equal(f.puts.length, 2);
+  assert.equal(f.puts[0].clientMutationId, f.puts[1].clientMutationId);
+  assert.deepEqual(f.puts[0], f.puts[1]);
+  const receipt = f.edits.footage.trimReceipt, state = f.writer.read();
+  assert.ok(receipt, "the acknowledged retry has a receipt");
+  assert.ok(f.seen() > 0, "the open panel is told");
+  assert.equal(receipt.before, f.before);
+  assert.equal(receipt.command, f.command);
+  assert.equal(receipt.undoToken, epoch);
+  assert.deepEqual(receipt.head, { document: state.document, revision: 2, digest: state.digest });
+  assert.deepEqual(state.undo, [{ label: "Trim footage" }]);
+  assert.equal(f.redraws(), 0, "a retry still does not redraw the script");
+  assert.equal((await f.edits.undoTrim(receipt)).ok, true);
+  await f.writer.settled();
+  assert.equal(f.edits.footage.trimReceipt, null);
+  assert.deepEqual(f.writer.read().document.activeDraft, f.saved.activeDraft);
+  assert.equal(f.puts.length, 3);
+  assert.notEqual(f.puts[2].clientMutationId, f.puts[0].clientMutationId);
+});
+
+test("#1839 repeated failures wait for the save that succeeds", async () => {
+  const f = await retriedTrim({ statuses: [503, 503] });
+  await f.edits.retrySave();
+  assert.equal(f.writer.read().save, "failed");
+  assert.equal(f.edits.footage.trimReceipt, undefined);
+  await f.edits.retrySave();
+  assert.ok(f.edits.footage.trimReceipt);
+  assert.equal(new Set(f.puts.map(put => put.clientMutationId)).size, 1);
+});
+
+test("#1839 a retried trim that no longer belongs to the open panel never shows a notice", async () => {
+  const cases = {
+    "closed panel": f => f.edits.closeFootage(),
+    "closed and reopened on the same clip": async f => { f.edits.closeFootage(); await f.edits.openFootage(f.cardOf("r"), true); },
+    "another clip": f => f.edits.openFootage(f.cardOf("sibling"), true),
+    "replaced writer": f => f.edits.attach(f.makeWriter()),
+    "same writer attached again": f => f.edits.attach(f.writer),
+    "newer edit": async f => { await f.edits.type("n", "words", "newer"); },
+    "undone before it was saved": f => f.edits.undo(),
+    "disposed writer": f => f.writer.dispose(),
+  };
+  for (const [name, invalidate] of Object.entries(cases)) {
+    for (const during of [false, true]) {
+      const f = await retriedTrim(), label = name + (during ? " during the retry" : " before the retry");
+      const release = during && f.holdPut(), retry = during && f.writer.retry();
+      const changing = invalidate(f);
+      if (during) { release(); await retry; }
+      await changing;
+      await f.writer.retry();
+      await f.writer.settled();
+      assert.ok(!f.edits.footage?.trimReceipt, label);
+      assert.equal(f.seen(), 0, label);
+    }
+  }
+});
+
+test("#1839 a conflicting retry, an unproven basis or a presentation that is off never shows a notice", async () => {
+  for (const options of [{ statuses: [503, 409] },
+    { before: value => ({ ...value, identity: { ...value.identity, payloadId: "other" } }) },
+    { before: value => ({ ...value, identity: { ...value.identity, revision: 9 } }) },
+    { before: value => ({ ...value, saved: { enabled: false } }) }, { before: () => null }]) {
+    const f = await retriedTrim(options);
+    await f.edits.retrySave();
+    assert.equal(f.writer.read().save, options.statuses ? "conflict" : "saved");
+    assert.ok(!f.edits.footage.trimReceipt);
+    assert.equal(f.seen(), 0);
+  }
+});
 
 test("Footage readiness is notified only after the replacement redraw and focus restore finish", async () => {
   const entered = deferred(), finish = deferred();
