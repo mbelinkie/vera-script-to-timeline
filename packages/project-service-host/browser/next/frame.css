@@ -1,11 +1,38 @@
-/* DF-13 (#1137): the empty status line holds the place of r36's 30 px window strip. Its
-   default paragraph margins (two em, 32 px) made every row below it 2 px short, so the page
-   scroller was 608 px tall instead of r36's 610 px (580 px at 1024 × 768). Comments (z45)
-   and Sorting (z56) already reserve the strip this way; this is the same rule for every
-   state. A status with text (loading, a failed read) keeps its margins. */
+/* #1768: Authoring uses the real window chrome. An empty live status
+   reserves no space; keep the element mounted for subsequent announcements. */
 #next-status:empty {
   margin-block: 0;
-  flex: 0 0 var(--titlebar-h);
+  flex: 0 0 0;
+}
+/* While the script is on screen, a message lies over the script page's dark top margin
+   instead of pushing the page down, so the caret and the scroll position stay where they
+   are when it appears or clears (without the reserved band that push was 52 px). It stops
+   at the side panel; a longer message scrolls inside it. While the line being typed is
+   under it, it shows at the page's bottom edge instead (status-place.js). Before the script mounts, and in
+   Sorting, a message keeps its own space in the page. */
+#next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status:not(:empty) {
+  position: relative;
+  z-index: 8;
+  box-sizing: border-box;
+  flex: 0 0 32px;
+  margin: 0 345px -32px 0;
+  padding: 6px 14px;
+  overflow-y: auto;
+  background: #0f1116;
+}
+#next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status[data-low]:not(:empty) {
+  top: var(--status-drop);
+}
+#next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status[data-through] {
+  pointer-events: none;
+}
+#next-status:not(:empty, [data-low]) ~ #next-body-row > #next-page-scroller {
+  scroll-padding-top: 32px;
+}
+@media (max-width: 1151px) {
+  #next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status:not(:empty) {
+    margin-right: 305px;
+  }
 }
 /* Words offered to copy keep each row on its own line. */
 #next-status {
