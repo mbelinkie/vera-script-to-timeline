@@ -1,5 +1,6 @@
 /* global document, getComputedStyle, DataTransfer, InputEvent, StaticRange, CompositionEvent */
 import assert from "node:assert/strict";
+import { assertStatusKeepsPlace, writingPlace } from "./status-line.mjs";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { setTimeout, clearTimeout } from "node:timers";
@@ -633,6 +634,9 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     await next.keyboard.insertText(" syncprobe");
     await enteredPut(0);
     records.held = await snapshot("saving", "Saving…", 0);
+    // #1768: the real failed save below shows its message without moving the writer.
+    await assertStatusKeepsPlace(next, "Script typing at " + viewport);
+    const place = await writingPlace(next);
     assert.equal(records.held.revision, original.revision);
     assert.equal(attempts[0].expectedRevision, original.revision);
     assert.ok(attempts[0].clientMutationId);
@@ -643,6 +647,8 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     await snapshot("saving", "Saving…", 0);
     gates[0].resolve();
     records.failed = await snapshot("failed", "Sync failed", 1);
+    assert.equal(await next.locator("#next-status").innerText(), records.failed.message);
+    assert.deepEqual(await writingPlace(next), place, "a failed save keeps the caret and scroll position");
     assert.match(records.failed.message, /unsaved changes are still here/i);
     assert.equal(records.failed.revision, original.revision);
     assert.deepEqual(await headOf(page, copyId), original, "failed PUT has not committed");
