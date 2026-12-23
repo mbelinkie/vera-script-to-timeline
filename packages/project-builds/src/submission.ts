@@ -30,9 +30,9 @@ export class BuildServiceError extends Error {
  * Host-installed. Runs in the submitting transaction, before the saved script is
  * read. Must hold live edits off until commit, and refuse with the live state in
  * `metadata.liveHead` while an accepted live edit is not in the saved script, or
- * when a live script is at any other sequence than the one given (null: none was).
+ * when a live sequence is given and the live script is at another one.
  */
-export type SavedHeadBuildGuard = (db: SqlClient, projectId: string, liveSequence: number | null) => Promise<void>;
+export type SavedHeadBuildGuard = (db: SqlClient, projectId: string, liveSequence?: number) => Promise<void>;
 
 export interface AcceptedSourceAuthority {
   /** Trusted backend adapter. Must read *accepted*, versioned records using this exact SQL transaction.
@@ -308,7 +308,7 @@ export class ProjectBuildSubmissionService {
         document_json: checkpoint.documentJson, content_digest: checkpoint.digest };
     }
     try {
-      await this.savedHead(db, projectId, intent.expectedLiveSequence ?? null);
+      await this.savedHead(db, projectId, intent.expectedLiveSequence);
     } catch (error) {
       if (!(error instanceof ProjectDocumentError)) throw error;
       const state = error.metadata?.liveHead;

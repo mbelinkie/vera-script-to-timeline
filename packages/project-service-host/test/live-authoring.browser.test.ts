@@ -1046,6 +1046,66 @@ it("#785 previews the typed words promptly after typing stops, on the scheduled 
     await h.stop();
   }
 }, 60_000);
+
+it("#785 names the live edit in the page's own Preview, which a client outside the editor need not", async () => {
+  // Nothing is saved on a schedule here, so typed words stay unsaved until a request needs them.
+  const h = await accountFixture(false, 3_600_000);
+  let browser: Browser | undefined;
+  try {
+    await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0,
+      clientMutationId: randomUUID(), settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(),
+        projectId: h.projectId, version: 1, settingsHash: "sha256:" + "a".repeat(64) } });
+    const live = async () => (await h.db.query<{ live_sequence: string | number; materialization: string }>(
+      "SELECT live_sequence,materialization FROM stt_live_heads WHERE project_id=$1", [h.projectId])).rows[0]!;
+    const call = async (path: string, body?: string) => {
+      const response = await fetch(`${h.origin}/v1/projects/${h.projectId}${path}`, { method: body ? "POST" : "GET",
+        headers: { authorization: h.bearers.editor!, "content-type": "application/json" }, ...(body && { body }) });
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    };
+    const saved = async () => (await call("/document")).body as { revision: number; digest: string };
+    const outside = (head: { revision: number; digest: string }) => call("/builds", JSON.stringify({
+      buildClass: "preview", mode: "free", expectedRevision: head.revision, expectedDigest: head.digest,
+      idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false }));
+
+    browser = await chromium.launch();
+    const first = await editorPage(browser, h, "editor");
+    await first.context().close();
+    // Opened and closed without an edit: the saved script is still all there is to name.
+    expect(await outside(await saved())).toMatchObject({ status: 202, body: { status: "queued" } });
+
+    const page = await editorPage(browser, h, "editor");
+    await page.route("**/builds/latest-display", (route) => route.abort());
+    const sent: Record<string, unknown>[] = [];
+    await page.route(`**/authoring/projects/${h.projectId}/builds`, async (route) => {
+      const raw = route.request().postData()!;
+      sent.push(JSON.parse(raw) as Record<string, unknown>);
+      const answer = await call("/builds", raw);
+      await route.fulfill({ status: answer.status, json: answer.body });
+    });
+    const preview = () => page.evaluate<Record<string, unknown>>("import('/app.js').then(app => app.submitPreview())");
+    expect(await preview()).toMatchObject({ status: "queued" });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.expectedLiveSequence).toBe(Number((await live()).live_sequence));
+
+    // Unsaved words are saved first, so a request for the script before them is out of date.
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    await setOffsets(page, (await firstNarration(page).innerText()).length);
+    await page.keyboard.type(" unsaved");
+    await expect.poll(async () => (await live()).materialization).toBe("pending");
+    expect(await outside(before)).toEqual({ status: 409, body: { error: "stale_snapshot" } });
+    expect(await outside(await saved())).toMatchObject({ status: 202, body: { status: "queued" } });
+
+    // The page's next request names the newer edit.
+    expect(await preview()).toMatchObject({ status: "queued" });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.expectedLiveSequence).toBe(Number((await live()).live_sequence));
+    expect(sent[1]!.expectedLiveSequence).toBeGreaterThan(sent[0]!.expectedLiveSequence as number);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
+
 it("#785 asks again by itself, once, when a colleague types just before Preview arrives", async () => {
   const h = await accountFixture();
   let browser: Browser | undefined;

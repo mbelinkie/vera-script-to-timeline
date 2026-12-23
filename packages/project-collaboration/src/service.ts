@@ -779,8 +779,8 @@ export class ProjectCollaborationService {
     if (stored.rows.length) throw new ProjectDocumentError("version_conflict", 409, { liveHead: "room_exists" });
   }
 
-  /** With `liveSequence`, also refuse unless that is the live script's own (null never is). */
-  async assertNoPendingPageWrite(db: SqlClient, projectId: string, liveSequence?: number | null): Promise<void> {
+  /** With `liveSequence`, also refuse unless that is the live script's own. */
+  async assertNoPendingPageWrite(db: SqlClient, projectId: string, liveSequence?: number): Promise<void> {
     // Same live-row-before-saved-head lock order as materialization.
     const result = await db.query<{ materialization: string; live_sequence: string | number }>(
       "SELECT materialization,live_sequence FROM stt_live_heads WHERE project_id=$1 FOR UPDATE", [projectId]);

@@ -702,6 +702,9 @@ describe("#785 frozen Preview and Release source", () => {
     const built = await h.submissions.submit(h.projectId, h.editor, input);
     expect(transaction).toBe("serializable");
     expect(h.savedHead).toHaveBeenLastCalledWith(expect.anything(), h.projectId, 7);
+    // A request that names no live edit says so to the guard, rather than naming a wrong one.
+    await h.submissions.submit(h.projectId, h.editor, h.intent());
+    expect(h.savedHead).toHaveBeenLastCalledWith(expect.anything(), h.projectId, undefined);
     expect((await h.status().get(h.projectId, h.viewer, built.jobId)).source).toEqual({
       kind: "saved_head", documentId: h.document.id, revision: 0,
       digest: input.expectedDigest, checkpointId: null,

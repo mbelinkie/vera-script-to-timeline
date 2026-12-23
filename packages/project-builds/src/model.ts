@@ -22,7 +22,8 @@ interface BuildIntentFields {
 /** Expects the current saved script to be this revision and digest. */
 export interface PreviewBuildIntent extends BuildIntentFields {
   readonly buildClass: "preview";
-  /** The live edit the requesting page last heard was saved. Needed once a script has been open live. */
+  /** The live edit the requesting page last heard was saved. The live editor always sends it;
+   * without it, the saved revision and digest alone say which script is meant. */
   readonly expectedLiveSequence?: number;
 }
 /** Expects this checkpoint to have been made from this revision and digest. */
