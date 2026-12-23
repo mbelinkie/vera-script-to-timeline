@@ -1,0 +1,183 @@
+/* global AbortController, Response */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { changedTextRows, moveEdit, wordsMovedTo } from "../../packages/project-service-host/browser/next/live-script.js";
+import { createSortingTrial } from "../../packages/project-service-host/browser/next/sorting-trial.js";
+import { createRestoreSession, restoreBasis } from "../../packages/project-service-host/browser/next/z62-history-actions.js";
+import { createScriptWriter, textEditAt } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
+
+// #1979: how someone else's change and this person's typing meet. The two-page
+// behavior is in next-live-edits.browser.test.ts.
+const row = (id, text, more = {}) => ({ id, type: "narration", state: "active", version: 1, text, tokens: [], ...more });
+const doc = (...blocks) => ({ projectId: "p", id: "d", rowEditRevision: 1, activeDraft: { blocks, supportingItems: [] } });
+const apply = (text, edit) => text.slice(0, edit.startOffset) + edit.insertedText + text.slice(edit.endOffset);
+
+test("a typed character ends where the caret is, also beside the same character", () => {
+  assert.deepEqual(textEditAt("Row 19 has", "Row 19  has", 7), { startOffset: 6, endOffset: 6, insertedText: " " });
+  assert.deepEqual(textEditAt("Row 19 has", "Row 19  has", 8), { startOffset: 7, endOffset: 7, insertedText: " " });
+  assert.deepEqual(textEditAt("hello", "helo", 2), { startOffset: 2, endOffset: 3, insertedText: "" });
+  // A caret that cannot explain the change is ignored.
+  assert.deepEqual(textEditAt("abc", "abXc", 1), { startOffset: 2, endOffset: 2, insertedText: "X" });
+});
+
+test("an edit moves with the other person's change, keeps typed words, and removes nothing on a guess", () => {
+  const insert = (at, insertedText) => ({ startOffset: at, endOffset: at, insertedText });
+  assert.equal(apply("Oh one two", moveEdit("one two", "Oh one two", insert(7, "!"))), "Oh one two!");
+  assert.equal(apply("one two!", moveEdit("one two", "one two!", insert(0, "Oh "))), "Oh one two!");
+  // Their replacement took the words this caret was in: the typed word is still kept.
+  assert.equal(apply("one X three", moveEdit("one two three", "one X three", insert(5, "mine"))), "one Xmine three");
+  // Replacing words they already changed keeps both people's words.
+  assert.equal(apply("one X three", moveEdit("one two three", "one X three", { startOffset: 4, endOffset: 7, insertedText: "mine" })), "one Xmine three");
+  assert.equal(moveEdit("one two three", "one X three", { startOffset: 4, endOffset: 7, insertedText: "" }), null);
+});
+
+test("a caret follows its words into the row that took them", () => {
+  const before = doc(row("a", "one two"), row("b", "three four"));
+  assert.deepEqual(wordsMovedTo(before, doc(row("a", "one two\nthree four")), "b", "three four", 5), { rowId: "a", offset: 13 });
+  assert.deepEqual(wordsMovedTo(before, doc(row("a", "one two"), row("b", "three"), row("c", "four")), "b", "three four", 8), { rowId: "c", offset: 2 });
+  assert.equal(wordsMovedTo(before, doc(row("a", "one two"), row("b", "three"), row("c", "four")), "b", "three four", 3), null);
+  assert.equal(wordsMovedTo(before, doc(row("a", "one two")), "b", "three four", 3), null);
+});
+
+test("only a change of words can be painted without a redraw", () => {
+  const before = doc(row("a", "one"), row("b", "two"));
+  assert.deepEqual(changedTextRows(before, { ...doc(row("a", "one"), row("b", "two!", { version: 2 })), rowEditRevision: 9 }), ["b"]);
+  assert.equal(changedTextRows(before, doc(row("a", "one"))), null);
+  assert.equal(changedTextRows(before, doc(row("b", "two"), row("a", "one"))), null);
+  assert.equal(changedTextRows(before, doc(row("a", "one", { state: "excluded" }), row("b", "two"))), null);
+});
+
+test("a live command prepared on an older script is prepared again", async () => {
+  let shared = doc(row("a", "one")), commands = 0;
+  const peer = doc(row("a", "one"), row("b", "from someone else"));
+  const committed = [];
+  const live = { document: () => shared, state: () => ({ revision: 1, digest: "d", save: "saved", message: "", writable: true }),
+    labels: () => [], commit(basis, next, entry) { if (basis !== shared) return false; shared = next; committed.push(entry.label); return true; } };
+  const writer = createScriptWriter({ projectId: "p", head: { document: shared, revision: 1, digest: "d" }, headers: {}, live,
+    request: async (path, init) => {
+      assert.equal(path, "/authoring/command");
+      const { document } = JSON.parse(init.body);
+      if (++commands === 1) shared = peer;
+      return Response.json({ ok: true, document: { ...document, activeDraft: { ...document.activeDraft, blocks: [...document.activeDraft.blocks, row("new", "")] } } });
+    } });
+  assert.equal((await writer.action({ kind: "create_row" }, "Add row")).ok, true);
+  assert.deepEqual(shared.activeDraft.blocks.map(block => block.id), ["a", "b", "new"]);
+  assert.deepEqual([commands, committed], [2, ["Add row"]]);
+});
+
+// Trim is checked by the host against one saved revision, then lands in the shared script.
+function trimming(answer) {
+  const footage = (id, frames) => row(id, undefined, { type: "visual_only", frames });
+  const at = { document: doc(row("a", "one"), footage("clip", 1)), revision: 1, digest: "d" };
+  const requests = [], live = { document: () => at.document, state: () => ({ revision: at.revision, digest: at.digest, save: "saved", message: "", writable: true }),
+    labels: () => [], settledHead: async () => ({ ...at }), shownHead: async () => ({ ...at }),
+    commit(basis, next) { if (basis !== at.document) return false; at.document = next; return true; } };
+  const writer = createScriptWriter({ projectId: "p", head: { ...at }, headers: {}, live, request: async (path, init) => {
+    const body = JSON.parse(init.body);
+    requests.push([path, body.expectedRevision]);
+    return answer({ at, requests, footage }) ?? Response.json({ ok: true, document: { ...at.document, liveHeadSequence: 9,
+      activeDraft: { ...at.document.activeDraft, blocks: at.document.activeDraft.blocks.map(item => item.id === "clip" ? footage("clip", 2) : item) } } });
+  } });
+  return { at, requests, basis: { ...at }, trim: basis => writer.trim(basis, { kind: "trim_research_clip", clipRowId: "clip", edge: "reset" }, null), writer };
+}
+test("a trim follows someone else's save, and keeps the host's own bookkeeping out of the shared script", async () => {
+  const { at, requests, basis, trim } = trimming(({ at: now, requests: sent }) => {
+    if (sent.length > 1) return undefined;
+    now.document = { ...now.document, activeDraft: { ...now.document.activeDraft, blocks: [row("a", "one and theirs"), now.document.activeDraft.blocks[1]] } };
+    now.revision = 2;
+    return Response.json({ error: "research_trim_stale" }, { status: 409 });
+  });
+  assert.equal((await trim(basis)).ok, true);
+  assert.deepEqual(requests, [["/authoring/research-trim", 1], ["/authoring/research-trim", 2]]);
+  assert.deepEqual(at.document.activeDraft.blocks.map(item => item.text ?? item.frames), ["one and theirs", 2]);
+  assert.equal("liveHeadSequence" in at.document, false);
+});
+test("a trim stops when someone else changed that footage, or the host refuses, and editing goes on", async () => {
+  const changed = trimming(() => undefined);
+  changed.at.document = doc(row("a", "one"), row("clip", undefined, { type: "visual_only", frames: 7 }));
+  assert.deepEqual(await changed.trim(changed.basis), { ok: false, message: "This footage changed. Reopen it." });
+  assert.deepEqual(changed.requests, []);
+  const refused = trimming(() => Response.json({ error: "action_not_allowed" }, { status: 403 }));
+  assert.equal((await refused.trim(refused.basis)).ok, false);
+  assert.equal(refused.writer.read().writable, true);
+});
+
+// ---- Sorting and Restore over a shared script ----------------------------------------
+const projectId = "11111111-2222-4333-8444-555555555555", sha = letter => "sha256:" + letter.repeat(64);
+const documentId = "33333333-2222-4333-8444-555555555555";
+const script = (...blocks) => ({ id: documentId, projectId, schemaVersion: "script-document/v2", rowEditRevision: 1, activeDraft: { blocks, supportingItems: [] } });
+const account = { "X-VERA-Authoring": "1", "X-VERA-CSRF": "token" };
+
+test("a Sorting trial replays its moves on someone else's newer script, and accepts into the shared one", async () => {
+  const at = { document: script(row("a", "one"), row("b", "two")), revision: 1, digest: sha("a") }, sent = [];
+  const live = { document: () => at.document, state: () => ({ revision: at.revision, digest: at.digest, settled: true, save: "saved", message: "", writable: true }),
+    labels: () => [], settledHead: async () => ({ ...at }), acknowledged: async () => true, committed: [],
+    commit(basis, next, entry) { if (basis !== at.document) return false; at.document = next; live.committed.push(entry.label); return true; } };
+  const request = async (path, init) => {
+    const { action, operations, expectedRevision } = JSON.parse(init.body);
+    sent.push([action, expectedRevision]);
+    if (expectedRevision !== at.revision) return Response.json({ ok: false, diagnostics: [] }, { status: 409 });
+    const blocks = operations.length ? [...at.document.activeDraft.blocks].reverse() : at.document.activeDraft.blocks;
+    return Response.json({ ok: true, changed: operations.length > 0, movedRowIds: operations.length ? ["b"] : [], undoDepth: operations.length,
+      document: { ...at.document, liveHeadSequence: 4, rowEditRevision: at.document.rowEditRevision + operations.length,
+        activeDraft: { ...at.document.activeDraft, blocks } } });
+  };
+  const head = { projectId, ...at }, writer = createScriptWriter({ projectId, head, headers: account, live, request });
+  const trial = createSortingTrial({ projectId, head, context: { mode: "account", role: "editor" }, headers: account, writer, request });
+  assert.equal(writer.read().writable, false);
+  assert.equal((await trial.move({ kind: "move_rows", rowIds: ["b"], destination: {} })).ok, true);
+  Object.assign(at, { document: script(row("a", "one, and theirs"), row("b", "two")), revision: 2, digest: sha("b") });
+  assert.equal((await trial.accept()).ok, true);
+  assert.deepEqual(at.document.activeDraft.blocks.map(item => item.text), ["two", "one, and theirs"]);
+  assert.equal("liveHeadSequence" in at.document, false);
+  assert.deepEqual(live.committed, ["Sort rows"]);
+  assert.deepEqual(sent.at(-1), ["accept", 2]);
+  assert.equal(trial.read().accepted, true);
+});
+
+test("Restore names the exact shared revision, and sends nothing once the script has moved on", async () => {
+  const document = script(row("a", "one")), basis = { projectId, revision: 3, digest: sha("a"), document };
+  const saved = { project: { projectId }, head: basis, headerContext: { mode: "account", role: "producer" }, requestHeaders: account };
+  const checkpoint = { projectId, checkpointId: "22222222-2222-4333-8444-555555555555", documentId, name: "Before", sourceRevision: 1, sourceDigest: sha("c"),
+    createdBy: "someone", createdAt: "2026-12-01T00:00:00.000Z", approval: null };
+  const state = { document, revision: 3, digest: sha("a"), save: "saved", writable: true };
+  assert.equal(restoreBasis(saved, state, false), null);
+  assert.equal(restoreBasis({ ...saved, headerContext: { mode: "account", role: "viewer" } }, state, true), null);
+  for (const at of [{ revision: 3, digest: sha("a"), liveSequence: 8 }, { revision: 4, digest: sha("b"), liveSequence: 9 }]) {
+    let locked = false, released = false, body;
+    const answer = async (path, init) => {
+      if (init.method === "POST") { body = JSON.parse(init.body); return Response.json({ error: "version_conflict" }, { status: 409 }); }
+      return Response.json({ ...checkpoint, document });
+    };
+    const session = createRestoreSession();
+    const ok = await session.submit({ saved, state: () => ({ ...state, restoreLocked: locked }), checkpoint, request: answer, signal: new AbortController().signal,
+      current: () => true, reload: assert.fail, edits: { live: true, request: answer, settledHead: async () => at,
+        beginRestore: () => (locked = true), releaseRestore: () => (released = true), completeRestore: () => true } });
+    assert.equal(ok, false);
+    assert.equal(released, true);
+    if (at.revision === 3) assert.deepEqual([body.expectedRevision, body.liveHead], [3, { digest: sha("a"), liveSequence: 8 }]);
+    else assert.equal(body, undefined);
+  }
+});
+
+test("a Restore whose request was lost lets go once the host says it was never saved", async () => {
+  const document = script(row("a", "one")), basis = { projectId, revision: 3, digest: sha("a"), document };
+  const saved = { project: { projectId }, head: basis, headerContext: { mode: "account", role: "producer" }, requestHeaders: account };
+  const checkpoint = { projectId, checkpointId: "22222222-2222-4333-8444-555555555555", documentId, name: "Before", sourceRevision: 1, sourceDigest: sha("c"),
+    createdBy: "someone", createdAt: "2026-12-01T00:00:00.000Z", approval: null };
+  let locked = false, answer = () => { throw new Error("lost"); };
+  const request = async (path, init) => init.method === "POST" ? answer() : Response.json({ ...checkpoint, document });
+  const session = createRestoreSession();
+  const submit = () => session.submit({ saved, state: () => ({ document, revision: 3, digest: sha("a"), save: "saved", writable: !locked, restoreLocked: locked }),
+    checkpoint, request, signal: new AbortController().signal, current: () => true, reload: assert.fail,
+    edits: { live: true, request, settledHead: async () => ({ revision: 3, digest: sha("a"), liveSequence: 8 }),
+      beginRestore: () => (locked = true), releaseRestore: () => { locked = false; }, completeRestore: () => true } });
+  await submit();
+  assert.deepEqual([locked, !!session.snapshot().pending], [true, true]);
+  answer = () => Response.json({ error: "idempotency_conflict" }, { status: 409 });
+  await submit();
+  assert.equal(locked, true);
+  answer = () => Response.json({ error: "version_conflict" }, { status: 409 });
+  await submit();
+  assert.deepEqual([locked, session.snapshot().pending], [false, null]);
+});

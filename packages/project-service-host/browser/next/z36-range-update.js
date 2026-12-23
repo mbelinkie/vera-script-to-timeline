@@ -31,7 +31,8 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   let mounted = null, listed = null, reading = null, readAt = -Infinity, askedFor = "", dialog = null, opening = null, disposed = false;
 
   const path = suffix => "/authoring/projects/" + mounted.saved.project.projectId + "/research-choices" + suffix;
-  const send = (suffix, { body, signal, timeout = 40_000 } = {}) => request(path(suffix), {
+  // #1979: in a signed-in session a POST needs this person's write session, which the shared script holds.
+  const send = (suffix, { body, signal, timeout = 40_000 } = {}) => (body && mounted.edits?.request || request)(path(suffix), {
     method: body ? "POST" : "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
     headers: { ...mounted.saved.requestHeaders, ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -342,9 +343,17 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       const mine = loading = new AbortController();
       draw();
       let blob = null, denied = false;
+      const preview = at => send("/" + id + "/preview", { signal: mine.signal, timeout: 150_000, body: { side: key,
+        revision: at.revision, digest: at.digest, savedVersion: view.saved.clipVersion, changedVersion: view.changed.clipVersion } });
       try {
-        const response = await send("/" + id + "/preview", { signal: mine.signal, timeout: 150_000, body: { side: key,
-          revision: view.revision, digest: view.digest, savedVersion: view.saved.clipVersion, changedVersion: view.changed.clipVersion } });
+        let response = await preview(view);
+        // Someone else's words move the shared script on under this dialog. The host
+        // still refuses if either reviewed version is no longer the one shown.
+        for (let again = 0; response.status === 409 && mounted?.edits?.live && again < 3; again++) {
+          const now = await send("/" + id, { signal: mine.signal });
+          if (!now.ok) { response = now; break; }
+          response = await preview(await now.json());
+        }
         if (response.ok && response.headers.get("content-type")?.startsWith("video/mp4")) blob = await response.blob();
         else denied = response.status === 403 && (await response.json())?.error === "action_not_allowed";
       } catch { /* unavailable */ }

@@ -11,12 +11,16 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from .build_compiler_bridge import invoke_bridge
+from .build_compiler_bridge import BlockedMediaNeeds, invoke_bridge
 from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .build_timeline_once import _companion
 from .media_preparation import MediaPreparationError, MediaTools
-from .music_input import resolve_music_bindings
+from .music_input import (
+    DEFAULT_ROW_AUDIO_TREATMENT,
+    freeze_row_audio_treatment,
+    resolve_music_bindings,
+)
 from .narration.cache import NarrationCache
 from .narration.cli import _validate_script
 from .narration.configuration import DEFAULT_PROFILE_ID, provider_for
@@ -220,6 +224,27 @@ def _narrated_research_occurrences(document: Json) -> list[tuple[Json, Json]]:
     ]
 
 
+def _shorter_than_narration(document: Json, error: BlockedMediaNeeds) -> str | None:
+    """Name the narrated clips when their length is the only thing refused."""
+    clips = {
+        payload["frameBinding"]["mediaReferenceId"]: _label(payload["researchClip"])
+        for payload, _ in _narrated_research_occurrences(document)
+    }
+    names = []
+    for item in error.diagnostics:
+        name = clips.get(item.get("entityId"))
+        if item.get("code") != "SOURCE_INSUFFICIENT" or name is None:
+            return None
+        names.append(f'"{name}"')
+    if not names:
+        return None
+    return (
+        f"SOURCE_INSUFFICIENT: The range used from {', '.join(dict.fromkeys(names))} "
+        "is shorter than the narration it covers. "
+        "Use a longer range or shorten the narration."
+    )
+
+
 def _bind_updated_narration(
     document: Json, payload: Json, folder: Path, tools: MediaTools
 ) -> None:
@@ -421,6 +446,10 @@ def prepare_project(
     # Builds frozen here retain readable citation text in their report. Builds
     # frozen earlier carry no marker and keep their original report rules.
     dependencies["compiler"].setdefault("reportCitationText", "report-citation-text/v1")
+    # The sound rules work the same way: inputs prepared earlier carry none, so
+    # building them again gives the same fades.
+    if raw_document.get("rowAudioSpans"):
+        freeze_row_audio_treatment(dependencies, DEFAULT_ROW_AUDIO_TREATMENT)
     frozen = dependencies["document"]
     for document_key, frozen_key in (
         ("id", "documentId"),
@@ -600,7 +629,12 @@ def prepare_project(
         prepared_script = stage / "script.json"
         prepared_script.write_bytes(canonical_json(document))
         narration(prepared_script, dependencies, media_paths, media_root)
-        needs = compiler_media_needs(prepared_script, dependencies, media_root)
+        try:
+            needs = compiler_media_needs(prepared_script, dependencies, media_root)
+        except BlockedMediaNeeds as error:
+            if short := _shorter_than_narration(document, error):
+                raise ValueError(short) from error
+            raise
         dependencies["timeline"]["durationFrames"] = needs["durationFrames"]
         still_delivery = prepare_still_inputs(
             needs,

@@ -1,6 +1,7 @@
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { caret, opened as signedIn, savedTexts, status, type Studio } from "./next-live-studio.js";
 import { changedRange, researchRangeFixture } from "./research-range-fixture.js";
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
@@ -334,3 +335,105 @@ it("asks Research nothing in Sorting, which has no clip cards, and flags again o
     expect(asked).toHaveLength(1);
   });
 });
+
+// #1979: the same script open live for two signed-in people.
+async function together(run: (f: Fixture, s: Studio) => Promise<void>) {
+  const f = await researchRangeFixture({ signedIn: true });
+  f.change();
+  await signedIn(f.host, s => run(f, s));
+}
+const plays = (page: Page, f: Fixture) => card(page, f).locator("[data-z36-plays]").innerText();
+const pinned = async (f: Fixture) => {
+  const row = (await f.head()).document.activeDraft.blocks.find(block => block.id === f.rowId);
+  const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+  return slot?.kind === "content" && slot.payload.kind === "visual"
+    ? [slot.payload.researchClip?.clipVersion, slot.payload.selectedSourceRange?.durationFrames] : null;
+};
+const undoButton = (page: Page) => page.locator("#next-z11-row2 [data-undo]");
+
+it("compares, previews, uses, undoes and redoes a changed range in a shared script while the other person types", async () => {
+  await together(async (f, { h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const refused: string[] = [];
+    a.on("response", response => {
+      if (response.url().includes("/research-choices") && response.status() === 403) refused.push(response.url());
+    });
+    const other = (await f.head()).document.activeDraft.blocks.at(-1);
+    await compare(a, f);
+    // The script moves on under the open dialog; the two ranges on show do not.
+    await caret(b, rows[1]!, 0);
+    await b.keyboard.type("Truly, ");
+    await expect.poll(async () => (await savedTexts(h))[1], { timeout: 10_000 }).toMatch(/^Truly, Crews/u);
+    for (const [side, text] of [["saved", "Saved in this script · 00:26–00:30"], ["changed", "Changed in Research · 02:14–02:22"]]) {
+      await a.locator(`[data-z36-preview="${side}"]`).click();
+      await a.locator("[data-z36-label]", { hasText: "Playing: " + text }).waitFor({ timeout: 20_000 });
+    }
+    const typing = b.keyboard.type("and always, ", { delay: 60 });
+    await a.locator('[data-z36-choice="update"]').click();
+    await card(a, f).locator('[data-z36-message="ok"]', { hasText: "Clip range updated to match Research." }).waitFor({ timeout: 20_000 });
+    await typing;
+    // The other person sees the new range too, and their words are all kept.
+    expect(await plays(a, f)).toBe("Plays 02:14–02:22");
+    await expect.poll(() => card(b, f).locator(flag).count(), { timeout: 15_000 }).toBe(0);
+    expect(await pinned(f)).toEqual([4, undefined]);
+    await expect.poll(async () => (await savedTexts(h))[1], { timeout: 10_000 }).toMatch(/^Truly, and always, Crews/u);
+    // One use changed, not the other use of the same clip.
+    expect((await f.head()).document.activeDraft.blocks.at(-1)).toEqual(other);
+
+    // Nothing has been saved since a second Use, so Undo and Redo are exact.
+    const second = a.locator(`[data-z31-row="${f.otherId}"]`);
+    const otherVersion = async () => {
+      const row = (await f.head()).document.activeDraft.blocks.at(-1);
+      return row?.type === "visual_only" ? [row.researchClip?.clipVersion, row.visualOnlyTiming.selectedSourceRange?.durationFrames] : null;
+    };
+    await second.locator(flag).click();
+    await a.locator('[data-z36-choice="update"]').click();
+    await second.locator('[data-z36-message="ok"]').waitFor({ timeout: 20_000 });
+    expect(await otherVersion()).toEqual([4, undefined]);
+    await undoButton(a).click();
+    await expect.poll(otherVersion, { timeout: 15_000 }).toEqual([3, 96]);
+    await expect.poll(() => b.locator(`[data-z31-row="${f.otherId}"] ${flag}`).count(), { timeout: 15_000 }).toBe(1);
+    await a.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(otherVersion, { timeout: 15_000 }).toEqual([4, undefined]);
+    expect(await pinned(f)).toEqual([4, undefined]);
+    expect([await status(a), refused]).toEqual(["", []]);
+  });
+}, 150_000);
+
+it("keeps a saved range in a shared script, and never undoes a Use over someone else's later words", async () => {
+  await together(async (f, { h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await compare(a, f);
+    await caret(b, rows[1]!, 0);
+    await b.keyboard.type("Oh ");
+    await a.locator('[data-z36-choice="keep"]').click();
+    await card(a, f).locator('[data-z36-message="ok"]', { hasText: "Kept the saved range." }).waitFor({ timeout: 20_000 });
+    expect(await pinned(f)).toEqual([3, 96]);
+    expect(await card(a, f).locator(flag).count()).toBe(1);
+    expect(await undoButton(a).getAttribute("aria-disabled")).toBe("true");
+
+    await compare(a, f);
+    await a.locator('[data-z36-choice="update"]').click();
+    await card(a, f).locator('[data-z36-message="ok"]', { hasText: "updated" }).waitFor({ timeout: 20_000 });
+    await b.keyboard.type("yes ");
+    await expect.poll(async () => (await savedTexts(h))[1], { timeout: 10_000 }).toMatch(/^Oh yes Crews/u);
+    await undoButton(a).click();
+    await expect.poll(() => status(a), { timeout: 15_000 }).toContain("Undo Use changed range could not be applied");
+    expect(await pinned(f)).toEqual([4, undefined]);
+    expect((await savedTexts(h))[1]).toMatch(/^Oh yes Crews/u);
+  });
+}, 150_000);
+
+it("gives a signed-in Viewer no choice buttons, and leaves the choice alone when Research access ends", async () => {
+  await together(async (f, { open }) => {
+    const [a, viewer] = await Promise.all([open("owner"), open("viewer")]);
+    await compare(viewer, f);
+    expect(await viewer.locator("[data-z36-choice]").count()).toBe(0);
+    await compare(a, f);
+    const before = await f.head();
+    f.allow(false);
+    await a.locator('[data-z36-choice="update"]').click();
+    await card(a, f).locator('[data-z36-message="deny"]', { hasText: "You no longer have access to this Research project." }).waitFor();
+    expect(await f.head()).toEqual(before);
+  });
+}, 120_000);

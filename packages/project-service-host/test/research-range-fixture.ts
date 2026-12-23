@@ -1,13 +1,13 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { createResearchClipOccurrenceV2, validateScriptDocumentV2, type ResearchLoggedCandidateInputV2 } from "@vera/contracts/authoring-v2";
 import { ResearchReadError } from "@vera/contracts/research-clip-client";
-import type { NarrationBlockV2 } from "@vera/contracts/v2";
+import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ResearchReadDeniedError, type ResearchAuthorizedReadPort } from "@vera/project-documents";
 import type { Page } from "playwright";
 
@@ -61,7 +61,7 @@ const trimmed = (id: number) => createResearchClipOccurrenceV2({ rowId: research
   orderKey: "clip-" + id, candidate: loggedRange, frameBinding: binding(3), selectedRange: { startFrame: 48, endFrame: 144 } });
 
 /** A real host with one trimmed narrated use and a second, separate use of the same clip. */
-export async function researchRangeFixture(options: { rows?: string[] } = {}) {
+export async function researchRangeFixture(options: { rows?: string[]; signedIn?: boolean } = {}) {
   let current = loggedRange;
   let allowed = true, reads = 0;
   const read = () => {
@@ -86,8 +86,17 @@ export async function researchRangeFixture(options: { rows?: string[] } = {}) {
       `testsrc2=size=320x180:rate=12:duration=${seconds}`, "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
       "-movflags", "+faststart", join(mediaRoot, `v${version}.mp4`)])),
   ]);
-  const host = await accountFixture(false, undefined, port, { catalog,
-    media: (projectId) => ({ projectId, mediaRoot, python, cwd: root }) });
+  const media = (projectId: string) => ({ projectId, mediaRoot, python, cwd: root });
+  // #1979: signed-in people each read Research as themselves; the local writer uses the host's one enrolled browser.
+  const seed = async () => {
+    const { document } = JSON.parse(await readFile(new URL(
+      "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 };
+    return { ...document, projectId: randomUUID() };
+  };
+  const seeded = options.signedIn ? await seed() : undefined;
+  const host = seeded ? await accountFixture(false, undefined, port, undefined, undefined, undefined, undefined, undefined, false,
+    undefined, undefined, { accountResearchCatalog: () => allowed ? catalog : undefined, researchMedia: media(seeded.projectId) }, seeded)
+    : await accountFixture(false, undefined, port, { catalog, media });
   const owner = host.actors.owner!;
   const document = structuredClone(host.document);
   const words = options.rows ?? ["Before the cargo ships wake, the pilot boat is already out, threading the gap in the breakwater.",

@@ -8,6 +8,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import type { PrincipalRef } from "@vera/contracts";
 import { ProjectAuthError, ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
@@ -23,16 +24,17 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, 
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
-import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
+import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
-import { listenQaHttp, presenterAnalysisProject } from "./http.js";
-import { loadQaIdentity } from "./qa-identity.js";
-import { parseQaConfig, type QaConfig } from "./qa-config.js";
-import { applyQaMigrations } from "./migrate.js";
-import { createQaPgPool, type QaPgPool } from "./pg-pool.js";
-import { createAuthoringHandler, DEFAULT_AUTHORING_PORT,
+import { HttpMaintenanceDrain, listenQaHttp, presenterAnalysisProject } from "./http.js";
+import { catalogIdentity, loadQaIdentity, type VerifiedCatalogIdentityPort } from "./qa-identity.js";
+import { parseQaConfig, type QaConfig, type SharedCatalogConfig } from "./qa-config.js";
+import { applyQaMigrations, verifySharedCatalogStartup } from "./migrate.js";
+import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "./pg-pool.js";
+import { createAuthoringHandler, DEFAULT_AUTHORING_PORT, isPublicAssetRequest,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
+import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 
 export class QaStartupRefusal extends Error {
@@ -77,6 +79,13 @@ export interface QaHostInfrastructure {
   pageAuthoringPort?: PageAuthoringPort;
   pageAuthoring?: PageAuthoringInfrastructure;
   researchMedia?: ResearchMediaConfig;
+  /**
+   * #1979: a signed-in person's own Research catalog, read with that person's own
+   * credential, for quotes, trim, binding and presentation. Never the host catalog.
+   * Absent, or undefined for a person, those routes refuse as they always have. Asked
+   * on every request: return the same object for as long as the person's access is the same.
+   */
+  accountResearchCatalog?: (principal: PrincipalRef) => AuthoringResearchCatalog | undefined;
   /** Optional trusted capture/template selection port; no client-supplied pins. */
   youtubePresentationSelection?: NonNullable<YouTubePresentationHostPort["selectedPins"]>;
   /** Optional authorized reader of an immutable pinned capture. No acquisition here. */
@@ -138,7 +147,41 @@ export async function startQaServer(
   config: QaConfig,
   infrastructure: QaHostInfrastructure = {},
 ): Promise<QaRunningServer> {
-  if (config.deploymentMode !== "development-qa" || config.bindHost !== "127.0.0.1" ||
+  if (config.deploymentMode !== "development-qa") throw new QaStartupRefusal();
+  return await startServer(config, infrastructure);
+}
+
+/** Only an explicitly integrated front door can start shared mode. No CLI,
+ * local token or automatic migration path exposes this seam. */
+export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot"> {
+  readonly verifiedIdentity: VerifiedCatalogIdentityPort;
+  readonly sessions: BrowserAccountPort;
+  readonly countdownRoot: string;
+  /** Independently provisioned host-private fence, never derived from a request. */
+  readonly admission: { readonly root: string; readonly identity: AdmissionIdentity };
+}
+
+export async function startSharedCatalogServer(config: SharedCatalogConfig,
+  infrastructure: SharedCatalogHostInfrastructure): Promise<QaRunningServer> {
+  if (config.deploymentMode !== "shared-catalog" ||
+      config.databaseUser !== "vera_authoring_runtime" ||
+      !isAbsolute(infrastructure.countdownRoot) || !infrastructure.admission ||
+      !isAbsolute(infrastructure.admission.root) ||
+      infrastructure.admission.identity.database.databaseName !== config.databaseName ||
+      infrastructure.admission.identity.database.databaseOid !== config.databaseOid ||
+      infrastructure.admission.identity.database.systemIdentifier !== config.systemIdentifier) throw new QaStartupRefusal();
+  const identity = catalogIdentity(infrastructure.verifiedIdentity);
+  // The existing browser gateway consumes a trusted session and forwards only
+  // independently verified bearer credentials. Sign-in is front-door-owned.
+  return await startServer(config, { ...infrastructure,
+    accountMode: { identity, sessions: infrastructure.sessions } }, infrastructure.admission);
+}
+
+async function startServer(config: QaConfig | SharedCatalogConfig,
+  infrastructure: QaHostInfrastructure,
+  admission?: SharedCatalogHostInfrastructure["admission"]): Promise<QaRunningServer> {
+  const shared = config.deploymentMode === "shared-catalog";
+  if (config.bindHost !== "127.0.0.1" ||
       !Number.isSafeInteger(config.port) || config.port < 1024 || config.port > 65535) {
     throw new QaStartupRefusal();
   }
@@ -147,34 +190,60 @@ export async function startQaServer(
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
   let idleFailed = false;
+  let started = false;
+  if (shared && !admission) throw new QaStartupRefusal();
+  const gate = admission && new SharedAdmissionGate(admission.root);
+  let startupLease: AdmissionLease | undefined;
+  const drain = gate && admission ? new HttpMaintenanceDrain((incoming) => {
+    const path = (incoming.url ?? "").split("?", 1)[0] ?? "";
+    // One page load reads hundreds of files; none of them can touch shared data.
+    if (isPublicAssetRequest(incoming.method, path)) return Promise.resolve(undefined);
+    const agent = path === "/v1/agent-pairing/consume" ||
+      /^\/v1\/agent\/projects\//u.test(path);
+    return gate.admit(admission.identity, "authoring", agent ? "agent" : "http");
+  }) : undefined;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
+      drain?.stopAccepting();
+      if (shared) hub?.beginDrain();
+      let listenerClosed = true;
       if (server?.listening) {
         await new Promise<void>((resolve) => {
           // Bound shutdown even if a client stops reading an active response.
           const timeout = setTimeout(() => { server?.closeAllConnections(); }, 5_000);
           timeout.unref();
           try {
-            server!.close(() => { clearTimeout(timeout); resolve(); });
+            server!.close((error) => { listenerClosed = !error; clearTimeout(timeout); resolve(); });
           } catch {
+            listenerClosed = false;
             clearTimeout(timeout);
             resolve();
           }
         });
       }
       // Disconnect live editors and write any pending merged text before the pool closes.
-      await hub?.close().catch(() => undefined);
-      await pool?.close();
+      try {
+        try { await drain?.settled(); }
+        finally {
+          if (shared) await hub?.close(true);
+          else await hub?.close().catch(() => undefined);
+        }
+      } finally { await pool?.close(); }
+      if (shared && !listenerClosed) throw new QaStartupRefusal();
+      // Failed drain or pool close must leave the durable startup lease.
+      await startupLease?.release();
     })();
     return closing;
   };
   try {
+    if (gate && admission) startupLease = await gate.admit(admission.identity, "authoring", "startup");
     const checkoutRoots = protectedCheckoutRoots();
-    const qaIdentity = await loadQaIdentity(config.identityFile, checkoutRoots);
+    const qaIdentity = config.deploymentMode === "development-qa" ?
+      await loadQaIdentity(config.identityFile, checkoutRoots) : undefined;
     const accountIdentity = infrastructure.accountMode?.identity;
     // Account cookies are consumed only by the browser gateway and its ticketed upgrade.
     // Raw API and WebSocket identity adapters receive bearer credentials only.
-    const identity: SuiteIdentityPort = accountIdentity ? { authenticate: async (request: Request) =>
+    const identity: SuiteIdentityPort | undefined = accountIdentity ? { authenticate: async (request: Request) =>
       await accountIdentity.authenticate(new Request(request.url, { headers: {
         authorization: request.headers.get("authorization") ?? "",
       } })),
@@ -182,25 +251,34 @@ export async function startQaServer(
         displayNameFor: (issuer: string, subject: string) => accountIdentity.displayNameFor!(issuer, subject),
       }),
     } : qaIdentity;
+    if (!identity) throw new QaStartupRefusal();
     const host = `127.0.0.1:${config.port}`;
     const origin = `http://${host}`;
-    const authorization = config.authoringToken === undefined ? undefined :
+    const authorization = config.deploymentMode !== "development-qa" || config.authoringToken === undefined ? undefined :
       `Bearer ${config.authoringToken}`;
-    if (authorization !== undefined) {
+    if (authorization !== undefined && qaIdentity) {
       await qaIdentity.authenticate(new Request(origin, { headers: { authorization } }));
     }
-    pool = (infrastructure.createPool ?? createQaPgPool)(config, () => {
+    const onIdleError = () => {
       idleFailed = true;
-      void stop().catch(() => undefined);
-    });
-    await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
+      // During startup the catch path owns teardown; an early idle error
+      // must not release the startup lease before listen/pool setup settles.
+      if (started) void stop().catch(() => undefined);
+    };
+    if (config.deploymentMode === "shared-catalog") {
+      pool = createSharedCatalogPgPool(config, onIdleError);
+      await verifySharedCatalogStartup(pool, config);
+    } else {
+      pool = (infrastructure.createPool ?? createQaPgPool)(config, onIdleError);
+      await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
+    }
     if (idleFailed) throw new QaStartupRefusal();
-    const auth = new ProjectAuthorizationService(pool, identity);
+    const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode);
     // Keep the default beside the verified private identity, not in the
     // checkout or a temporary directory. Distinct databases use distinct roots.
     let countdownRoot = infrastructure.countdownRoot;
     if (countdownRoot === undefined) {
-      if (!/^vera_stt_qa_[a-z0-9_]+$/u.test(config.databaseName)) throw new QaStartupRefusal();
+      if (config.deploymentMode !== "development-qa" || !/^vera_stt_qa_[a-z0-9_]+$/u.test(config.databaseName)) throw new QaStartupRefusal();
       countdownRoot = resolve(dirname(realpathSync(config.identityFile)), "countdowns-" + config.databaseName);
       try { mkdirSync(countdownRoot, { mode: 0o700 }); }
       catch (error) {
@@ -213,7 +291,7 @@ export async function startQaServer(
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
-    const builds = createProjectBuildHttpHandler({ identity, authorization: auth,
+    const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       submissions: new ProjectBuildSubmissionService(pool, auth, infrastructure.acceptedSources),
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector) });
@@ -222,9 +300,14 @@ export async function startQaServer(
     // needs the saved script to be current.
     const collaboration = new ProjectCollaborationService(pool, auth, documents, {
       materializeDelayMs: infrastructure.collaborationMaterializeDelayMs ?? 2_000,
+      ...(gate && admission && drain && {
+        materializerAdmission: () => gate.admit(admission.identity, "authoring", "materializer"),
+        onMaterializerUncertain: () => drain.stopAccepting(),
+      }),
     });
     const live = hub = new CollaborationHub(collaboration);
-    await collaboration.recover();
+    if (shared) await collaboration.resumePending();
+    else await collaboration.recover();
     const researchChoicePort = infrastructure.researchChoiceReadPort ??
       (infrastructure.researchReaders && createResearchReaderPort(infrastructure.researchReaders, pool));
     const researchChoices = researchChoicePort
@@ -262,29 +345,53 @@ export async function startQaServer(
     const research = authorization && infrastructure.researchCatalog ? {
       catalog: infrastructure.researchCatalog, authorizeTimelineProject,
     } : undefined;
-    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) => {
-      const principal = await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity);
+    const saveFootageReplacementAs = async (principal: PrincipalRef, projectId: string, input: FootageReplacementSave) => {
       if (collaboration.hasPending(projectId)) await collaboration.flush(projectId);
       const saved = await documents.saveFootageReplacement(projectId, principal, input);
-      if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
+      if (collaboration.isActive(projectId)) {
+        await live.revalidate(projectId).catch(() => undefined);
+        // As after any other save made here: it reaches the people editing live now.
+        await collaboration.flush(projectId).catch(() => undefined);
+      }
       return saved;
     };
-    const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) => {
-      const principal = await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity);
+    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) => saveFootageReplacementAs(
+      await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity), projectId, input);
+    const savePresentationAs = async (principal: PrincipalRef, projectId: string, input: YouTubePresentationSave) => {
       const status = await collaboration.flush(projectId);
       const saved = await documents.saveYouTubePresentation(projectId, principal, input,
         status ? (db) => collaboration.assertSavedHead(db, { projectId, revision: input.expectedRevision,
           digest: input.expectedDigest, liveSequence: status.liveSequence }) : undefined);
-      if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
+      if (collaboration.isActive(projectId)) {
+        await live.revalidate(projectId).catch(() => undefined);
+        // As after any other save made here: it reaches the people editing live now.
+        await collaboration.flush(projectId).catch(() => undefined);
+      }
       return saved;
+    };
+    const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) => savePresentationAs(
+      await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity), projectId, input);
+    const presentationPorts = {
+      ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
+      ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
+    };
+    const accountAuthoringFor = (principal: PrincipalRef): AccountAuthoring => {
+      const authorizeTimelineProject = async (projectId: string, action: "view_document" | "edit_document" = "view_document") => {
+        await auth.authorizeRequest(projectId, principal, action);
+      };
+      const catalog = infrastructure.accountResearchCatalog?.(principal);
+      return { authorizeTimelineProject,
+        saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
+        ...(catalog && { research: { catalog, authorizeTimelineProject } }),
+        ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
+        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
     };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation,
-          ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
-          ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}) });
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts });
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
-      origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
+      origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
+      infrastructure.accountResearchCatalog && infrastructure.researchMedia,
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The
@@ -302,11 +409,24 @@ export async function startQaServer(
       }
     };
     server = await listenQaHttp(config.bindHost, config.port,
-      async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),
+      async (request) => {
+        // Shared machine endpoints accept only scoped agent/offer credentials;
+        // other raw user API routes stay behind the front-door browser adapter.
+        const path = new URL(request.url).pathname;
+        if (shared && (path === "/v1/agent-pairing/consume" ||
+            /^\/v1\/agent\/projects\/[^/]+\/(?:jobs(?:\/|$)|heartbeat$|queue$)/u.test(path))) {
+          return await handleApi(request);
+        }
+        return await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ??
+          (shared ? Response.json({ error: "not_found" }, { status: 404 }) : await handleApi(request));
+      },
       createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
-        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }),
-      canReadLargeBody);
+        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }),
+        ...(drain && gate && admission && { trackUpgrade: (work) => drain.track(work), isAccepting: () => drain.isAccepting,
+          withSocketAdmission: (work) => drain.socket(() => gate.admit(admission.identity, "authoring", "socket"), work) }) }),
+      canReadLargeBody, drain);
     if (idleFailed) throw new QaStartupRefusal();
+    started = true;
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
     await stop().catch(() => undefined);
@@ -338,6 +458,7 @@ export async function serveQaFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
   authoring = false,
 ): Promise<QaRunningServer> {
+  if (env.VERA_STT_MODE === "shared-catalog") throw new QaStartupRefusal();
   const problemReports = problemReportsFromEnvironment(env);
   const countdownRoot = env.VERA_STT_COUNTDOWN_ROOT;
   try {
