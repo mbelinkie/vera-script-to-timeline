@@ -3,9 +3,9 @@ import { instantiate as checkpointLabel } from "./z62-checkpoint-label.generated
 import { instantiate as checkpointControls } from "./z62-checkpoint-controls.generated.js";
 import { takeArrival } from "./sidebar-navigation.js";
 import { authorColor, displayAuthor, localShortTime } from "./author-presentation.js";
-import { acknowledgedHistoryBasis, currentProjectId, readHistory, readHistoryContinuation, refreshVerifiedHistory } from "./z62-history-data.js";
+import { acknowledgedHistoryBasis, currentProjectId, readHistory, readHistoryContinuation, refreshCheckpointRow, refreshVerifiedHistory } from "./z62-history-data.js";
 import { isAuthoringReadOnly, isAuthoringRole } from "./authoring-role.js";
-import { comparisonBasis, restoreBasis, canApproveCheckpoint, compareSaved, createApprovalSession, createCheckpointSession, createRestoreSession } from "./z62-history-actions.js";
+import { comparisonBasis, mayNameCheckpoint, restoreBasis, canApproveCheckpoint, compareSaved, createApprovalSession, createCheckpointSession, createRestoreSession } from "./z62-history-actions.js";
 
 const sessions = new WeakMap();
 
@@ -202,7 +202,7 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
     const isCancel = control.hasAttribute("data-z62-restore-cancel");
     const pagingControl = control.getAttribute("data-z62-more");
     const enabled = pagingControl ? (pagingControl === "reload" ? view.canReload : view.canPage) : isConfirm && view.restorePending ? !view.restoreBusy && view.canRetryRestore : available && (isConfirm ? !view.restoreBusy && view.canRestore :
-      isCancel ? !view.restoreBusy : isApprove ? view.canApprove : isRestore ? view.canRestore && !view.restorePending : isName ? view.canCreate && !view.busy && !view.pending :
+      isCancel ? !view.restoreBusy : isApprove ? view.canApprove : isRestore ? view.canRestore && !view.restorePending : isName ? (view.canCreate || view.canName) && !view.busy && !view.pending :
       isSave ? view.canCreate && !view.busy : isCompare && view.canCompare);
     if (enabled) {
       for (const attr of ["disabled", "aria-disabled", "tabindex", "title"]) control.removeAttribute(attr);
@@ -219,7 +219,7 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
 // The region entry owns the lifetime from before the lazy import. Only this
 // module owns the read and render; the returned promise holds the ready signal.
 export async function mountHistory(ctx, mounted, current, controller, read = readHistory) {
-  let anchor, result = unavailable, name = "", comparison, compareEpoch = 0, returnFocus, restoreSelection, notice = "";
+  let anchor, result = unavailable, name = "", comparison, compareEpoch = 0, returnFocus, restoreSelection, notice = "", recheck;
   let entry = sessions.get(ctx.frame);
   const key = mounted.project.projectId + ":" + mounted.head.document?.id;
   if (entry?.key !== key) {
@@ -287,6 +287,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       next = await read(saved, request, saved.requestHeaders, signal, selected);
       if (selected() && prior?.status === "available")
         next = await refreshVerifiedHistory(saved, next, prior, request, saved.requestHeaders, signal, selected);
+      if (selected() && recheck) next = await refreshCheckpointRow(saved, next, recheck, request, saved.requestHeaders, signal, selected);
     }
     catch { next = unavailable; }
     if (!current()) { clear(); return false; }
@@ -296,10 +297,17 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     carriedResult = undefined;
     if (result.status !== "available") desiredScroll = undefined;
     pageFailed = (retryingPage || prior?.status === "available") && result.status !== "available";
+    if (result.status === "available") recheck = undefined;
     resultBasis = saved;
     needsRefresh = false;
     render();
     return result.status === "available";
+  }
+  /** For a write that is already done. A newer save meanwhile reads the lists again itself. */
+  async function refreshAfterWrite() {
+    if (!activeBasis) { needsRefresh = true; return true; }
+    const at = basisEpoch;
+    return await refresh() || at !== basisEpoch;
   }
   /** Everything a live notification can change in this panel. */
   const drawable = () => {
@@ -403,14 +411,18 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     const canCreate = available() && !restoreState.pending && !approvalState.busy && !!restoreBasis(saved, state(), ctx.edits?.live);
     const canApprove = available() && !restoreState.pending && !approvalState.busy && !mutation.busy;
     const canRestore = available() && !approvalState.busy && !restoreState.pending && !!restoreBasis(saved, state(), ctx.edits?.live) && !!ctx.edits?.beginRestore && !!ctx.edits?.completeRestore && !mutation.busy && !mutation.pending;
-    if (!canRestore && !restoreState.pending) restoreSelection = undefined;
+    // Someone else's save is still being read. Typing a name writes nothing, so it goes on.
+    const refreshing = waiting || !!pendingRead;
+    const canName = refreshing && !restoreState.pending && !approvalState.busy && mayNameCheckpoint(saved, state(), ctx.edits?.live);
+    const withdrawn = !canRestore && !restoreState.pending ? restoreSelection : undefined;
+    if (withdrawn) restoreSelection = undefined;
     const canCompare = available() && !restoreState.pending && !!comparisonBasis(saved, state());
     if (!canCompare) { compareEpoch++; comparison = undefined; }
     const root = renderHistory(ctx.document, ctx.viewport(), resultBasis ?? basis, result, {
-      updating: waiting || !!pendingRead, waiting, canRetryRestore: actionCurrent(),
+      updating: refreshing, waiting, canRetryRestore: actionCurrent(),
       paging: pendingPage?.kind, pageFailed, canPage: available() && !restoreState.pending && !mutation.busy && !approvalState.busy,
       canReload: actionCurrent() && !pendingRead && !pendingPage && !restoreState.pending && !mutation.busy && !approvalState.busy,
-      ...mutation, name: mutation.pending?.body.name ?? name, canCreate, canApprove, approveError: approvalState.error, notice, canCompare, comparison, canRestore, restoreSelection,
+      ...mutation, name: mutation.pending?.body.name ?? name, canCreate, canName, canApprove, approveError: approvalState.error, notice, canCompare, comparison, canRestore, restoreSelection,
       restorePending: restoreState.pending, restoreBusy: restoreState.busy, restoreError: restoreState.error,
     });
     const attached = () => root === anchor?.querySelector("[data-z62-history]");
@@ -429,8 +441,8 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       if (!canAct() || restore.snapshot().pending || !restoreBasis(saved, state(), ctx.edits?.live)) return;
       notice = "";
       const intended = session.snapshot().pending?.body ?? { name: name.trim(), sourceRevision: saved.head.revision };
-      const ok = await session.submit({ saved, state, live: ctx.edits?.live, name, request, signal: controller.signal, current: actionCurrent, refresh });
-      if (ok && actionCurrent()) {
+      const ok = await session.submit({ saved, state, live: ctx.edits?.live, name, request, signal: controller.signal, current, refresh: refreshAfterWrite });
+      if (ok && current()) {
         name = "";
         notice = "Named checkpoint “" + intended.name + "” (revision " + intended.sourceRevision + ").";
         render();
@@ -470,13 +482,9 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
         if (!canAct() || !canApprove || !canApproveCheckpoint(saved, state(), checkpoint)) return;
         notice = "";
         restoreSelection = undefined;
-        // The checkpoint cannot change, so somebody's newer save does not undo this
-        // approval. That save reads the lists again itself.
-        const ok = await approval.submit({ saved, state, checkpoint, request, signal: controller.signal, current, refresh: async () => {
-          if (!activeBasis) { needsRefresh = true; return true; }
-          const at = basisEpoch;
-          return await refresh() || at !== basisEpoch;
-        } });
+        recheck = checkpoint.checkpointId;
+        // The checkpoint cannot change, so somebody's newer save does not undo this approval.
+        const ok = await approval.submit({ saved, state, checkpoint, request, signal: controller.signal, current, refresh: refreshAfterWrite });
         if (ok && current()) { notice = "Approved “" + checkpoint.name + "”."; render(); }
       });
     }
@@ -515,24 +523,24 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     // touch the live script caret or the writer's temporary typing target.
     if (focusIndex >= 0 || (oldRoot && focused === oldRoot)) {
       const next = Array.from(root.querySelectorAll("button, input"));
-      let target = focusIndex < 0 ? root : (focusKey
-        ? next.find(control => control.getAttribute?.(focusKey) === focusValue) : next[focusIndex]);
-      let range = selection;
+      const usable = node => !!node && !node.hasAttribute?.("disabled");
       const busy = mutation.busy || approvalState.busy || restoreState.busy || !!pendingPage;
-      if (busy && target?.hasAttribute?.("disabled") &&
-          ["id", "data-r32cp-save", "data-r32cp-approve", "data-z62-restore-confirm", "data-z62-more"].includes(focusKey)) {
-        returnFocus = { key: focusKey, value: focusValue, selection };
-      } else if (!busy && returnFocus) {
-        if (focused === oldRoot || focusKey === "data-r32hist-close") {
-          target = next.find(control => control.getAttribute?.(returnFocus.key) === returnFocus.value);
-          range = returnFocus.selection;
-        }
-        returnFocus = undefined;
-      }
       const closeControl = root.querySelector("[data-r32hist-close]");
-      const focus = target && !target.hasAttribute?.("disabled") ? target :
-        closeControl.hasAttribute("disabled") ? root : closeControl;
+      // A control that is closed for a moment gets focus back when it opens again.
+      // Until then this person's own action waits on Close, as before. Someone else's
+      // save waits on the dialog itself, where Enter and Space do nothing.
+      const parked = returnFocus && (focusIndex < 0 || returnFocus.own && focusKey === "data-r32hist-close");
+      // A withdrawn Restore question goes back to the Restore button that asked it.
+      const asked = withdrawn && ["data-z62-restore-confirm", "data-z62-restore-cancel"].includes(focusKey);
+      const wanted = parked ? returnFocus : !focusKey ? null : asked
+        ? { key: "data-r32cp-restore", value: withdrawn.checkpointId, selection: [], own: busy }
+        : { key: focusKey, value: focusValue, selection, own: busy };
+      const target = wanted ? next.find(control => control.getAttribute?.(wanted.key) === wanted.value)
+        : focusIndex < 0 ? root : next[focusIndex];
+      returnFocus = wanted && !usable(target) && (busy || refreshing) ? wanted : undefined;
+      const focus = usable(target) ? target : wanted?.own && (busy || !refreshing) && usable(closeControl) ? closeControl : root;
       focus.focus?.({ preventScroll: true });
+      const range = wanted?.selection ?? selection;
       if (focus === target && range.length === 2 && range.every(Number.isInteger)) focus.setSelectionRange?.(...range);
     } else returnFocus = undefined;
     // r36 r32HistToggle: opening History moves focus into its dialog.

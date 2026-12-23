@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page, type Route } from "playwright";
 import type {
   CheckpointApprovalReceipt, CheckpointCreateReceipt, CheckpointPage, CheckpointView,
   DocumentHistoryPage, DocumentRevisionView, DocumentView,
@@ -590,3 +590,129 @@ it("#896 walkthrough: an Editor names a checkpoint, the Producer approves it, an
     expect(await texts(again)).toEqual(cutTexts);
   }, started);
 }, 240_000);
+
+it("#896 someone else's save leaves the checkpoint name, Approve and Restore under the person's hands", async () => {
+  const started = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, namedActors);
+  await studio(["The harbour opens at dawn", "Boats leave before the fog"], async ({ h, rows, open }) => {
+    const first = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const checkpointId = randomUUID();
+    await h.documents.createCheckpoint(h.projectId, h.actors.editor!, {
+      checkpointId, clientMutationId: randomUUID(), sourceRevision: first.revision, name: "Early cut" });
+    const [editor, producer] = await Promise.all([open("editor"), open("owner")]);
+    for (const page of [editor, producer]) {
+      await page.locator("button[data-r32hist-btn]").click();
+      await page.locator('[data-z62-history="available"]').waitFor();
+    }
+    const settled = (page: Page, revision: number) => page.locator(
+      `[data-z62-history="available"] [data-z62-revision="${revision}"]:first-child`).waitFor();
+    /** What the keyboard would act on now. */
+    const hands = (page: Page) => page.evaluate(() => {
+      const at = document.activeElement!, input = at instanceof HTMLInputElement ? at : null;
+      return { on: ["data-r32cp-approve", "data-r32cp-restore", "data-r32hist-close", "data-z62-history"].find(name => at.hasAttribute(name)) ?? at.id,
+        value: input?.value ?? null, caret: input && [input.selectionStart, input.selectionEnd] };
+    });
+    /** The colleague's words are saved while this page's History read is held open for as long as `during` runs. */
+    let line = "Boats leave before the fog";
+    const whileRefreshing = async (page: Page, colleague: Page, words: string, during: () => Promise<void>) => {
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      let reads = 0;
+      const hold = async (route: Route) => { reads++; await gate; await route.continue().catch(() => undefined); };
+      await page.route("**/history?*", hold);
+      try {
+        await caret(colleague, rows[1]!, line.length);
+        await colleague.keyboard.type(words);
+        line += words;
+        await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["The harbour opens at dawn", line]);
+        await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThan(0);
+        await page.locator('[data-z62-history="stale"]').waitFor();
+        await during();
+      } finally { release(); }
+      const { revision } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      await settled(page, revision);
+      await page.unroute("**/history?*", hold);
+    };
+
+    // The Editor is in the middle of a name, with the caret between two words.
+    const name = editor.locator("#r32-cp-name");
+    await expect.poll(() => name.isEnabled()).toBe(true);
+    await name.click();
+    await editor.keyboard.type("Cut Dana");
+    for (let i = 0; i < 4; i++) await editor.keyboard.press("ArrowLeft");
+    await whileRefreshing(editor, producer, " and return", async () => {
+      expect(await hands(editor)).toEqual({ on: "r32-cp-name", value: "Cut Dana", caret: [4, 4] });
+      await editor.keyboard.type("for ");
+      expect(await hands(editor)).toEqual({ on: "r32-cp-name", value: "Cut for Dana", caret: [8, 8] });
+      // Nothing is sent, closed or lost by an early Enter.
+      await editor.keyboard.press("Enter");
+      expect(await hands(editor)).toEqual({ on: "r32-cp-name", value: "Cut for Dana", caret: [8, 8] });
+    });
+    // The same typing goes on across the moment when the colleague's save arrives and is read.
+    await caret(producer, rows[1]!, line.length);
+    await editor.keyboard.press("End");
+    const last = " and everyone else";
+    await Promise.all([editor.keyboard.type(last, { delay: 120 }), producer.keyboard.type(" at noon", { delay: 40 })]);
+    line += " at noon";
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["The harbour opens at dawn", line]);
+    let head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    await settled(editor, head.revision);
+    const full = "Cut for Dana" + last;
+    expect(await hands(editor)).toEqual({ on: "r32-cp-name", value: full, caret: [full.length, full.length] });
+
+    // The name is stored, and a colleague's save lands before the answer does.
+    let answer!: () => void;
+    const answered = new Promise<void>(resolve => { answer = resolve; });
+    const stored = new Promise<void>(resolve => {
+      void editor.route("**/checkpoints", async route => {
+        const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+        expect(response.status()).toBe(201);
+        resolve();
+        await answered;
+        await route.fulfill({ response });
+      }, { times: 1 });
+    });
+    const source = head.revision;
+    await editor.keyboard.press("Enter");
+    await stored;
+    await caret(producer, rows[1]!, line.length);
+    await producer.keyboard.type(" sharp");
+    line += " sharp";
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["The harbour opens at dawn", line]);
+    head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    await settled(editor, head.revision);
+    answer();
+    await historyRoot(editor).getByText(`Named checkpoint “${full}” (revision ${source}).`).waitFor();
+    expect(await historyRoot(editor).innerText()).not.toContain("uncertain");
+    expect((await send<CheckpointPage>(h, "editor", "/checkpoints")).checkpoints.map(row => row.name)).toEqual([full, "Early cut"]);
+
+    // Approve and Restore cannot act on a list that is being read again. Until
+    // then Enter and Space do nothing; then focus is back where it was.
+    for (const attribute of ["data-r32cp-approve", "data-r32cp-restore"]) {
+      const control = historyRoot(producer).locator(`[${attribute}="${checkpointId}"]`);
+      await expect.poll(() => control.isEnabled(), { timeout: 10_000 }).toBe(true);
+      await control.focus();
+      await whileRefreshing(producer, editor, " " + attribute.slice(10), async () => {
+        expect((await hands(producer)).on).toBe("data-z62-history");
+        await producer.keyboard.press("Enter");
+        await producer.keyboard.press("Space");
+      });
+      await expect.poll(async () => (await hands(producer)).on).toBe(attribute);
+      expect(await control.evaluate(node => node === document.activeElement)).toBe(true);
+      expect(await producer.locator("[data-z62-restore-confirm]").count()).toBe(0);
+    }
+    // A withdrawn Restore question goes back to its own button.
+    await producer.keyboard.press("Enter");
+    await producer.locator("[data-z62-restore-confirm]").waitFor();
+    await whileRefreshing(producer, editor, " today", async () => {
+      expect(await producer.locator("[data-z62-restore-confirm]").count()).toBe(0);
+      expect((await hands(producer)).on).toBe("data-z62-history");
+    });
+    await expect.poll(async () => (await hands(producer)).on).toBe("data-r32cp-restore");
+    const early = await send<CheckpointView>(h, "viewer", "/checkpoints/" + checkpointId);
+    expect(early.approval).toBeNull();
+    // It still works from the keyboard afterwards.
+    await historyRoot(producer).locator(`[data-r32cp-approve="${checkpointId}"]`).focus();
+    await producer.keyboard.press("Enter");
+    await historyRoot(producer).getByText("Approved “Early cut”.").waitFor();
+  }, started);
+}, 120_000);

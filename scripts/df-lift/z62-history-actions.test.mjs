@@ -120,20 +120,37 @@ test("invalid, denied and dirty paths cannot falsely acknowledge or allocate a m
   assert.equal(f.session.snapshot().pending,null);
 });
 
-test("foreign receipt and stale mount or writer response retain uncertain intent without acknowledgement", async () => {
-  for (const stale of ["foreign","mount","dirty","closed"]) {
+test("foreign receipt and closed panel retain uncertain intent without acknowledgement", async () => {
+  for (const stale of ["foreign","mount","closed"]) {
     const f = fixture();
     const held = deferred();
     f.opts.request = async () => held.promise;
     const pending = f.submit();
     if (stale === "mount") f.invalidate();
-    if (stale === "dirty") f.setState({...writer,save:"saving"});
     if (stale === "closed") f.abort();
     held.resolve(response({...receipt(f.session.snapshot().pending.body),...(stale==="foreign"?{projectId:id(9)}:{})}));
     assert.equal(await pending,false);
     assert.equal(f.refreshes(),0);
     assert.ok(f.session.snapshot().pending);
     assert.equal(f.session.snapshot().busy,false);
+  }
+});
+
+test("someone else's save while a checkpoint is on its way does not make it uncertain; a lost answer still does", async () => {
+  for (const meanwhile of [{ ...writer, save: "saving" }, { ...writer, revision: 3, digest: digest(3) }]) {
+    for (const [answer, ok] of [["created", true], ["foreign", false], ["lost", false]]) {
+      const f = fixture(), held = deferred();
+      f.opts.request = () => held.promise;
+      const submitting = f.submit();
+      f.setState(meanwhile);
+      const { body } = f.session.snapshot().pending;
+      held.resolve(answer === "lost" ? response(null, 503) : response({ ...receipt(body), ...(answer === "foreign" ? { sourceDigest: digest(3) } : {}) }));
+      assert.equal(await submitting, ok, answer);
+      assert.equal(f.refreshes(), Number(ok));
+      assert.equal(!!f.session.snapshot().pending, !ok);
+      if (ok) assert.equal(f.session.snapshot().error, "");
+      else assert.match(f.session.snapshot().error, /uncertain/u);
+    }
   }
 });
 

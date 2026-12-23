@@ -23,6 +23,12 @@ export function savedBasis(saved, state) {
   return comparisonBasis(saved, state);
 }
 
+/** Who may type a checkpoint name, including while a newer save is still being read. */
+export function mayNameCheckpoint(saved, state, live) {
+  return ["producer", "editor"].includes(saved?.headerContext?.role) && state?.writable === true &&
+    (saved.headerContext.mode === "account" ? !!live : saved.headerContext.mode === "local");
+}
+
 /** Naming a checkpoint and Restore also work in a signed-in session's shared script (#1979); `live` is its edit controller. */
 export function restoreBasis(saved, state, live) {
   if (saved?.headerContext?.mode !== "account") return savedBasis(saved, state);
@@ -56,8 +62,10 @@ export function matchesCheckpointReceipt(saved, attempt, receipt) {
   return matchesCheckpointDetail(saved, receipt, receipt);
 }
 
-// Retain the immutable mutation across resize, close and remount. A stale or
-// uncertain completion cannot acknowledge a write; retry replays the same body.
+// Retain the immutable mutation across resize, close and remount. An uncertain
+// completion cannot acknowledge a write; retry replays the same body. `current`
+// is whether this panel is still the owner: the checkpoint keeps its own
+// revision, so a newer save while its answer travels does not make it uncertain.
 export function createCheckpointSession() {
   let pending = null, busy = false, error = "";
   const listeners = new Set();
@@ -66,14 +74,12 @@ export function createCheckpointSession() {
     snapshot: () => ({ pending, busy, error }),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     async submit({ saved, state, live = false, name, request, signal, current, makeId, refresh }) {
-      const writable = () => restoreBasis(saved, state(), live);
-      const basis = writable();
+      const basis = restoreBasis(saved, state(), live);
       if (busy || !basis || !current() || signal.aborted) return false;
       if (pending && (pending.basis.projectId !== basis.projectId || pending.basis.documentId !== basis.documentId ||
           pending.basis.revision > basis.revision ||
           (pending.basis.revision === basis.revision && pending.basis.digest !== basis.digest))) return false;
-      const get = historyTransport(saved, request, saved.requestHeaders, signal,
-        () => current() && !!writable());
+      const get = historyTransport(saved, request, saved.requestHeaders, signal, current);
       if (!get) return false;
       if (!pending) {
         const body = checkpointIntent(basis, name, makeId);
@@ -84,7 +90,7 @@ export function createCheckpointSession() {
       busy = true; error = ""; notify();
       try {
         const receipt = await get("/checkpoints", attempt.body);
-        if (!current() || !writable() || !matchesCheckpointReceipt(saved, attempt, receipt))
+        if (!current() || !matchesCheckpointReceipt(saved, attempt, receipt))
           throw Error("Unexpected or stale checkpoint receipt");
         pending = null;
         // The creation receipt is real, but only the authoritative list can
@@ -93,7 +99,7 @@ export function createCheckpointSession() {
         if (!refreshed) error = "Checkpoint saved; History could not be refreshed. Reopen History to see it.";
         return true;
       } catch (failure) {
-        if (current() && writable() && [400, 401, 403, 404, 409, 422].includes(failure?.status)) {
+        if (current() && [400, 401, 403, 404, 409, 422].includes(failure?.status)) {
           pending = null;
           error = "Checkpoint rejected (HTTP " + failure.status + "). Review the saved revision and try again.";
         } else {
