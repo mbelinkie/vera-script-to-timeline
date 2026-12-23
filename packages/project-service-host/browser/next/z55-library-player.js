@@ -1,5 +1,6 @@
 import { mountLibraryPlayback } from "./z55-library-playback.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
+import { APPROXIMATE_TIMES } from "./approximate-times.js";
 import { createLibraryMediaRead } from "./z55-library-media.js";
 import { commitVerifiedTrim, createTrimModel, trimKey, verifiedDescription } from "./z55-library-trim-model.js";
 
@@ -93,6 +94,13 @@ export function mountLibraryPlayer(ctx) {
     node("span", "", card.title, header);
     button("✕", header, () => close(), "Close the clip player");
     node("span", "z55-muted", "Library · Logged clip");
+    if (card.approximateTimes) {
+      const approximate = node("div", "z55-approximate");
+      node("span", "", "⚠\uFE0E", approximate).setAttribute("aria-hidden", "true");
+      node("span", "", APPROXIMATE_TIMES, approximate).id = "z55-approximate";
+      // Opening moves focus to the dialog, which then reads the sentence out.
+      panel.setAttribute("aria-describedby", "z55-approximate");
+    }
     const stage = node("div", "z55-stage");
     const media = node("div", "z55-media", undefined, stage);
     const stamp = node("span", "z55-time", "—", stage);

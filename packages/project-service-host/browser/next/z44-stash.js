@@ -2,6 +2,7 @@ import { sourceSection } from "./z57-placement-model.js";
 import * as populated from "./z44-stash-populated.generated.js";
 import * as empty from "./z44-stash-empty.generated.js";
 import { row2Selected } from "./z11-row2-data.js";
+import { approximateTimesMark } from "./approximate-times.js";
 import { projectZ44, stashBreakdown, stashName, clipPresentation } from "./z44-stash-model.js";
 
 export function z44Template(savedProject, requested) {
@@ -272,6 +273,7 @@ function renderEntry(document, viewport, entry, model) {
     const clip = entryPart(document, viewport, paths.clip, entry, { skip: noAttribution });
     clip.querySelectorAll("[aria-hidden]")[0].setAttribute("data-z44-picture-row", entry.rowId);
     content.append(clip);
+    if (clipPresentation(entry.row).approximateTimes) content.append(approximateTimesMark(document));
   } else {
     content = entryPart(document, viewport, entry.attachment ? paths.footBox : paths.box, entry, { shallow: true });
     // r36 draws saved rows and groups (ROW badge) with no captured sample. A row's
@@ -282,6 +284,7 @@ function renderEntry(document, viewport, entry, model) {
       const thumb = foot.querySelectorAll("[data-footthumb]")[0];
       thumb.setAttribute("data-z44-nothumb", "");
       thumb.setAttribute("data-z44-picture-row", entry.attachment.row.id);
+      if (entry.attachment.approximateTimes) foot.append(approximateTimesMark(document));
       content.append(foot);
     }
   }

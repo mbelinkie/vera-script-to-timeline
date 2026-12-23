@@ -103,3 +103,8 @@
 #z20-script [data-z31-footage] [data-z31-unwired]:focus-visible::after {
   display: block;
 }
+
+/* One tip at a time: the approximate-times mark's own sentence (#1984) wins over the card's note. */
+#z20-script [data-z31-footage][data-z31-unwired]:has([data-approximate-times]:is(:hover, :focus))::after {
+  display: none;
+}

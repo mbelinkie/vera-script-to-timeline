@@ -1,5 +1,6 @@
 import { catalogJson, catalogResponse, retryLibraryRead } from "./library-read-retry.js";
 import { savedLibraryUses } from "./saved-research-uses.js";
+import { hasApproximateTimes } from "./approximate-times.js";
 export { savedLibraryUses } from "./saved-research-uses.js";
 
 // The catalog, not a saved placement or design fixture, authorizes each card.
@@ -50,7 +51,7 @@ export function footageCatalogCards(projectId, clips, uses = []) {
       labels: Array.isArray(clip.tags) && clip.tags.every(tag => text(tag)) ? clip.tags.map(text) : [],
       scriptCount: matching.filter(u => u.surface === "script").length,
       stashCount: matching.filter(u => u.surface === "stash").length,
-      mediaUnavailable: true,
+      approximateTimes: hasApproximateTimes(clip.selection), mediaUnavailable: true,
     });
   }
   // Z40 displays newest logged first. Unknown dates sort last; ties use real identity.

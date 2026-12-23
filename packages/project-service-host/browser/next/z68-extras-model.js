@@ -108,7 +108,7 @@ export function projectZ68(document) {
       order: anchor ? liveIndex.get(anchor.id) : next ? liveIndex.get(next.id) - 0.5 : Infinity,
       badge: group ? members.length + " ROWS" : clip ? "CLIP" : visual ? "VISUAL ROW" : "ROW",
       text: group ? "" : clip ? line.title : visual ? line.text : row.text,
-      ...(clip ? { duration: line.duration } : {}),
+      ...(clip ? { duration: line.duration, approximateTimes: line.approximateTimes } : {}),
       first: group ? members[0].row.text ?? "" : "", last: group ? members.at(-1).row.text ?? "" : "",
       sum, where: plain,
       restore: restoreOne ? "Restore" : "Restore in Sorting…",
