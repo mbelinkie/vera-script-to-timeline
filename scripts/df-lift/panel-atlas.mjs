@@ -44,6 +44,13 @@ async function samplePanel(root, itemSelector, expectedCount) {
       clientHeight: shell.clientHeight, scrollTop: shell.scrollTop,
       overflowY: getComputedStyle(shell).overflowY };
     const content = items.map(box);
+    const addNote = node.querySelector("[data-addnote]");
+    const addNoteFocus = addNote ? (() => {
+      const style = getComputedStyle(addNote);
+      return { focused: addNote === document.activeElement, focusVisible: addNote.matches(":focus-visible"),
+        outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth, outlineColor: style.outlineColor,
+        outlineOffset: style.outlineOffset, boxShadow: style.boxShadow };
+    })() : undefined;
     let scrollReach;
     if (shell !== node && (panel.bottom > scrollContainer.bottom + 1 || panel.top < scrollContainer.top - 1)) {
       const initial = shell.scrollTop;
@@ -58,7 +65,7 @@ async function samplePanel(root, itemSelector, expectedCount) {
     return {
       viewport: { width: globalThis.innerWidth, height: globalThis.innerHeight },
       panel: { ...panel, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth },
-      scrollContainer, scrollReach, content, expectedCount, actualCount: items.length,
+      scrollContainer, scrollReach, addNoteFocus, content, expectedCount, actualCount: items.length,
     };
   }, { itemSelector, expectedCount });
 }
@@ -88,6 +95,13 @@ export async function panelAtlas(page, { evidence, state, role, selector, items,
     visualReview: "NEEDS_EVIDENCE", sample,
   }, null, 2) + "\n");
   assertPanelComposition(sample, stem);
+  if (state.startsWith("stash-") || state.startsWith("extras-")) {
+    const expectedWidth = sample.viewport.width < 1152 ? 300 : 340;
+    assert.ok(Math.abs(sample.scrollContainer.width - expectedWidth) <= 1,
+      stem + ": expected " + expectedWidth + "px sidebar, got " + sample.scrollContainer.width);
+  }
+  if (state === "stash-add-note-focused") assert.ok(sample.addNoteFocus?.focused && sample.addNoteFocus?.focusVisible,
+    stem + ": Add note keyboard focus");
   if (state === "stash-populated") assert.ok(sample.scrollContainer.scrollTop <= 1,
     stem + ": freshly opened Stash starts scrolled down");
   if (negative) {

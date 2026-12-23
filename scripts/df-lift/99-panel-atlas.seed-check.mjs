@@ -10,7 +10,7 @@ import { panelAtlas } from "./panel-atlas.mjs";
 const stash = '[data-df-family="z44-stash"][data-cmt-stash]';
 const extras = '[data-df-family="z68-extras"][data-cmt-stash]';
 const comments = '[data-z45-comments-panel]';
-const sizes = [...Object.values(VIEWPORTS), { width: 1152, height: 784 }];
+const sizes = [...Object.values(VIEWPORTS), { width: 1152, height: 784 }, { width: 1100, height: 784 }];
 const ready = page => page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 120_000 });
 const countItems = "[data-sitem]";
 const cmtItems = "[data-cmt-item]";
@@ -96,6 +96,14 @@ export default {
         assert.equal(await next.locator("[data-stash-btn]").getAttribute("aria-pressed"), "true");
         await capture(next, evidence, "stash-populated", stash, countItems, saved.document.stashOutline.length,
           { negative: size.width === 1024 });
+        const addNote = next.locator(stash + " [data-addnote]");
+        const resting = await addNote.evaluate(node => ({ focused: node === document.activeElement,
+          focusVisible: node.matches(":focus-visible") }));
+        assert.equal(resting.focused, false, "Add note is not focused when Stash opens");
+        await next.keyboard.press("Tab");
+        await addNote.focus();
+        assert.ok(await focusIs(addNote), "Add note can receive focus");
+        await capture(next, evidence, "stash-add-note-focused", stash, countItems, saved.document.stashOutline.length);
         await next.locator("[data-cmt-view-btn]").click();
         await next.locator(comments).waitFor();
         assert.equal(await next.locator(stash).count(), 0);
