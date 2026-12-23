@@ -3,7 +3,7 @@
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
-import { barsLabel, motionLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
+import { motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
@@ -15,7 +15,8 @@ export const sections = [
     subs: [["svc-asr", "Online transcription"], ["svc-mt", "Online translation"], ["svc-tts", "Narration voices"],
       ["limit", "Monthly limit"], ["transcripts", "Transcripts"]] },
   { id: "script", label: "Research & script", access: "Timing on each setting",
-    subs: [["keywords", "Keywords"], ["presenter", "Presenter image"], ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true]] },
+    subs: [["keywords", "Keywords"], ["presenter", "Presenter image"], ["jumpcuts", "Allow jump cuts"],
+      ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true]] },
   { id: "video", label: "Video & audio", access: "Applies from the next build",
     subs: [["fmt", "Video format"], ["voice", "Narrator voice"], ["trlist", "Transitions"], ["trans", "Default transitions"],
       ["tpl", "Graphics templates"], ["wot", "Wall of Text countdown"], ["images", "Images"], ["bars", "Hide black bars"],
@@ -174,6 +175,18 @@ function script({ h, add, settings, readOnly, drafts }) {
     crops, photo,
     !readOnly && unwired(button(h, "Upload image…", " ps-btn-gold ps-start"))));
 
+  // Not in r7. Presenter takes (#90) will read it.
+  const jumpCuts = h("input", "", { type: "checkbox", "data-ps-jump-cuts": "1" });
+  const jumpCutsRow = card(h, "jumpcuts", h("div", "ps-head", null, h("label", "ps-choice ps-title", null, jumpCuts, "Allow jump cuts")),
+    note(h, "A jump cut joins two takes of the presenter on camera with the same framing. While this is off, VERA will flag jump cuts and suggest ways to avoid them. Turning it on stops only those flags and suggestions: every cut is still listed. Off by default."),
+    when(h, "When you choose presenter takes, once they arrive in VERA. It never changes the script or the built video."));
+  add(jumpCutsRow);
+  jumpCuts.addEventListener("change", () => { settings.jumpCuts.edit(jumpCuts.checked); void settings.jumpCuts.save(); });
+  const jumpCutsSetting = mountSetting(jumpCutsRow, settings.jumpCuts, { key: "jumpcuts", title: "Allow jump cuts", label: onOffLabel,
+    isDefault: value => value === false,
+    draw(_s, enabled, value) { jumpCuts.checked = value === true; jumpCuts.disabled = !enabled; } });
+  void settings.jumpCuts.open();
+
   const inUse = h("div", "ps-in-use", { role: "status", "data-r34pace-inuse": "1" });
   const manual = h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "manual" });
   const wpm = number(h, { "data-r34pace-wpm": "1", min: String(paceLimits.low), max: String(paceLimits.high), step: "1",
@@ -218,7 +231,7 @@ function script({ h, add, settings, readOnly, drafts }) {
     h("label", "ps-choice ps-wrap ps-muted", null, "Warn within", frames("12"), "frames of a cut"),
     h("label", "ps-choice ps-wrap ps-muted", null, h("input", "", { type: "checkbox", disabled: true }),
       "Slide the range automatically when it’s within", frames("3"), "frames")));
-  return keep => { live = false; typed.release(keep); setting.release(); };
+  return keep => { live = false; typed.release(keep); setting.release(); jumpCutsSetting.release(); };
 }
 
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };
@@ -315,7 +328,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     note(h, "When a clip or still already has black bars, VERA zooms and centers it to fill the frame without stretching. It skips clips where the bars are unclear or change, a framing set on a clip wins, and the source media is never changed. Build results list the clips it changed and the ones it skipped. Off by default."));
   add(barsRow);
   bars.addEventListener("change", () => { settings.bars.edit(bars.checked); void settings.bars.save(); });
-  const barsSetting = mountSetting(barsRow, settings.bars, { key: "bars", title: "Hide black bars", label: barsLabel,
+  const barsSetting = mountSetting(barsRow, settings.bars, { key: "bars", title: "Hide black bars", label: onOffLabel,
     isDefault: value => value === false,
     draw(_s, enabled, value) { bars.checked = value === true; bars.disabled = !enabled; } });
   for (const setting of [settings.still, settings.motion, settings.bars]) void setting.open();

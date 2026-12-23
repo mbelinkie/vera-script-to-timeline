@@ -72,6 +72,27 @@ it.each(sizes)("a Producer saves every setting that has data, at $width x $heigh
     await card(page, "pace").evaluate(el => el.scrollIntoView({ block: "end" }));
     await capture(page, "pace-saved");
 
+    const jumpCuts = card(page, "jumpcuts").getByRole("checkbox", { name: "Allow jump cuts", exact: true });
+    await page.locator('[data-set-sub="jumpcuts"]').click();
+    await expect.poll(() => jumpCuts.isEnabled()).toBe(true);
+    expect(await jumpCuts.isChecked()).toBe(false);
+    expect(await stored()).not.toHaveProperty("allowJumpCuts");
+    // Straight after Presenter image.
+    expect(await card(page, "presenter").evaluate(el => el.nextElementSibling?.getAttribute("data-sub"))).toBe("jumpcuts");
+    await capture(page, "jump-cuts-off");
+    await jumpCuts.check(); await saved(page, "jumpcuts");
+    expect((await stored()).allowJumpCuts).toBe(true);
+    await capture(page, "jump-cuts-on");
+    // The choice is still there after the page is loaded again.
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await page.locator("[data-gear]").click();
+    await section(page, "script");
+    await expect.poll(() => jumpCuts.isChecked()).toBe(true);
+    await card(page, "jumpcuts").getByRole("button", { name: "Reset Allow jump cuts to default" }).click(); await saved(page, "jumpcuts");
+    expect(await jumpCuts.isChecked()).toBe(false);
+    expect(await stored()).not.toHaveProperty("allowJumpCuts");
+
     await section(page, "video");
     const still = card(page, "still").locator("input"), seconds = size.width === 1280 ? 5.5 : 6;
     await expect.poll(() => still.isEnabled()).toBe(true);
@@ -205,6 +226,34 @@ it.each([{ width: 1024, height: 768, nav: 168 }, { width: 1100, height: 800, nav
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(errors).toEqual([]);
   } finally { await context.close(); }
+}, 60_000);
+
+it.each(["editor", "researcher", "viewer"])("shows %s whether jump cuts are allowed, read-only, and the server refuses a change", async role => {
+  const change = async (who: string, value: boolean | null) => {
+    const { settingsRevision } = await (await h.request(settingsPath())).json() as { settingsRevision: number };
+    return h.request(settingsPath(), who, { method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ baseSettingsRevision: settingsRevision, clientMutationId: crypto.randomUUID(), setting: "allowJumpCuts", value }) });
+  };
+  expect((await change("owner", true)).status).toBe(200);
+  try {
+    for (const size of sizes) {
+      const { context, page, writes, errors } = await open(role, size);
+      try {
+        await page.locator("[data-gear]").click();
+        await page.locator('[data-set-sub="jumpcuts"]').click();
+        const box = card(page, "jumpcuts").getByRole("checkbox", { name: "Allow jump cuts", exact: true });
+        await expect.poll(() => box.isChecked()).toBe(true);
+        expect(await box.isDisabled()).toBe(true);
+        expect(await card(page, "jumpcuts").getByRole("button").count()).toBe(0);
+        await box.click({ force: true });
+        expect(await box.isChecked()).toBe(true);
+        await capture(page, role + "-jump-cuts");
+        expect(writes).toEqual([]); expect(errors).toEqual([]);
+      } finally { await context.close(); }
+    }
+    for (const value of [false, null]) expect((await change(role, value)).status).toBe(403);
+    expect((await stored()).allowJumpCuts).toBe(true);
+  } finally { expect((await change("owner", null)).status).toBe(200); }
 }, 60_000);
 
 it.each(["editor", "researcher", "viewer"])("shows %s the real values read-only and the server refuses a rename", async role => {

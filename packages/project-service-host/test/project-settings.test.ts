@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { barsKind, createProjectSettings, motionKind, paceInUse, paceKind, stillKind, titleKind } from "../browser/next/project-settings.js";
+import { barsKind, createProjectSettings, jumpCutsKind, motionKind, paceInUse, paceKind, stillKind, titleKind } from "../browser/next/project-settings.js";
 import { createSettingController, type SettingKind } from "../browser/next/setting-controller.js";
 
 const projectId = randomUUID();
@@ -14,6 +14,7 @@ describe("project settings kinds", () => {
     expect(stillKind.read(view(0, null), projectId)).toMatchObject({ value: 3000, stored: null });
     expect(barsKind.read(view(2, {}), projectId)).toMatchObject({ value: false, stored: null });
     expect(motionKind.read(view(2, {}), projectId)).toMatchObject({ value: { mode: "automatic" }, stored: null });
+    expect(jumpCutsKind.read(view(0, null, { allowJumpCuts: false }), projectId)).toMatchObject({ value: false, stored: null });
     const pace = { source: "manual", manualWordsPerMinute: 150 };
     expect(paceKind.read(view(0, null, { narrationPace: pace }), projectId)).toMatchObject({ value: pace, stored: null });
   });
@@ -36,6 +37,7 @@ const cases: [string, SettingKind<never>, unknown, unknown][] = [
   ["visualOnlyStillDurationMs", stillKind as never, 5500, 3000],
   ["imageMotionDefault", motionKind as never, { mode: "none" }, { mode: "automatic" }],
   ["hideEncodedBars", barsKind as never, true, false],
+  ["allowJumpCuts", jumpCutsKind as never, true, false],
   ["narrationPace", paceKind as never, { source: "manual", manualWordsPerMinute: 172 }, { source: "manual", manualWordsPerMinute: 150 }],
 ];
 describe.each(cases)("%s", (key, kind, next, unset) => {

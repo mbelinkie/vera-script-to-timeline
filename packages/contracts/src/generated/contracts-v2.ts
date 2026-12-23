@@ -3259,6 +3259,10 @@ export interface AuthoringProjectSettingsV2 {
    * Opt in to detecting and removing stable baked-in bars from eligible video clips during new builds; absent means off.
    */
   hideEncodedBars?: boolean;
+  /**
+   * Do not flag or suggest against jump cuts between on-camera takes; absent means jump cuts are not allowed. Every join is still reported.
+   */
+  allowJumpCuts?: boolean;
   narrationPace?: SettingsNarrationPaceV2;
   narratorVoice?: SettingsNarratorVoiceV2;
   videoFormat?: SettingsVideoFormatV2;
