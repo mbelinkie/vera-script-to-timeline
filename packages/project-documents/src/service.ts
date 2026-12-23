@@ -1602,8 +1602,12 @@ export class ProjectDocumentService {
       };
       const saved = await existing();
       if (saved) return saved;
-      const name = (await db.query<{ name: string }>("SELECT name FROM public.projects WHERE id=$1", [projectId])).rows[0]?.name;
-      if (name === undefined) throw missing();
+      // Nothing new starts in an archived project, not even its empty script (Research #286).
+      const project = (await db.query<{ name: string; state: string }>(
+        "SELECT name,state FROM public.projects WHERE id=$1", [projectId])).rows[0];
+      if (!project) throw missing();
+      if (project.state !== "active") throw new ProjectAuthError("project_archived", 409);
+      const { name } = project;
       const requestId = randomUUID();
       const document = checkedDocument({
         schemaVersion: "script-document/v2", id: randomUUID(), projectId, title: name,

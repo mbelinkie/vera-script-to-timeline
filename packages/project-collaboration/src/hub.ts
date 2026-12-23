@@ -110,7 +110,8 @@ export class CollaborationConnection {
   private closeAuthorityFailure(error: unknown): void {
     if (error instanceof ProjectAuthError && error.status === 401) {
       this.close(CLOSE_ACCOUNT_SESSION_ENDED, "account_session_ended");
-    } else if (error instanceof ProjectAuthError && error.code === "version_conflict") {
+    } else if (error instanceof ProjectAuthError && (error.code === "version_conflict" || error.code === "project_archived")) {
+      // The browser reconnects with the access it has now: read-only once archived.
       this.close(CLOSE_MEMBERSHIP_CHANGED, "membership_changed");
     } else if (error instanceof ProjectAuthError && error.status === 403) {
       this.close(CLOSE_ACCESS_REMOVED, "access_removed");

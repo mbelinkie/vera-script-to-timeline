@@ -86,7 +86,7 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
   try {
     await db.exec(`
       CREATE TABLE public.users(id uuid PRIMARY KEY, display_name text NOT NULL DEFAULT '', admission_disabled boolean NOT NULL DEFAULT false, admission_generation bigint NOT NULL DEFAULT 0);
-      CREATE TABLE public.projects(id uuid PRIMARY KEY);
+      CREATE TABLE public.projects(id uuid PRIMARY KEY,state text NOT NULL DEFAULT 'active');
       CREATE TABLE public.project_members(project_id uuid REFERENCES public.projects(id), user_id uuid REFERENCES public.users(id),
         role text NOT NULL, version integer NOT NULL, PRIMARY KEY(project_id,user_id));
       -- This is a synthetic catalog contract; restricted-role and lock-order

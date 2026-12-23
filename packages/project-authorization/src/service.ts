@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { AuthorizationDecisionRef, PrincipalRef } from "@vera/contracts";
 
-import { canPerformProjectAction, type ProjectRole } from "./policy.js";
+import { allowedWhileArchived, canPerformProjectAction, type ProjectRole } from "./policy.js";
 
 export interface SqlResult<R> { readonly rows: readonly R[] }
 export interface SqlClient {
@@ -51,7 +51,9 @@ export class ProjectAuthError extends Error {
   override readonly name = "ProjectAuthError";
   constructor(
     readonly code: "authentication_required" | "action_not_allowed" |
-      "authorization_unavailable" | "version_conflict",
+      "authorization_unavailable" | "version_conflict" |
+      // Never 403: a build agent takes that to mean its pairing is dead.
+      "project_archived",
     readonly status: 401 | 403 | 409 | 503,
   ) {
     super(code);
@@ -125,6 +127,9 @@ function validAdmissionGeneration(value: unknown): value is string {
   return typeof value === "string" && /^(0|[1-9][0-9]*)$/u.test(value) &&
     value.length <= 19 && BigInt(value) <= 9223372036854775807n;
 }
+
+/** A decision, and whether the catalog has archived the project (Research #286). */
+export type ProjectDecision = AuthorizationDecisionRef & { readonly archived?: true };
 
 export class ProjectAuthorizationService {
   constructor(private readonly pool: SqlPool, private readonly identity?: SuiteIdentityPort,
@@ -202,6 +207,17 @@ export class ProjectAuthorizationService {
     const row = result.rows[0];
     if (!row) throw denied();
     return row;
+  }
+
+  /** Research #286. Always a statement of its own, after any catalog lock: the lock may
+   * have waited for an archive, and only a new statement sees what that wrote. An older
+   * SERIALIZABLE snapshot cannot get here, because archiving touches every member row. */
+  private async catalogArchived(db: SqlClient, projectId: string): Promise<boolean> {
+    const { rows } = await db.query<{ state: string }>(
+      "SELECT state FROM public.projects WHERE id=$1", [projectId]);
+    if (rows[0]?.state === "archived") return true;
+    if (rows[0]?.state !== "active") throw denied();
+    return false;
   }
 
   /** Project-scoped mention reads do not require Authoring actor enrollment. */
@@ -333,11 +349,12 @@ export class ProjectAuthorizationService {
     sessionId?: string,
     lock = false,
     mentionIds: readonly string[] = [],
-  ): Promise<AuthorizationDecisionRef> {
+  ): Promise<ProjectDecision> {
     if (!validUuid(projectId)) throw denied();
     const actorId = userId(principal);
     let member: MembershipRow;
     let admissionGeneration: string | undefined;
+    let archived = false;
     if (this.sharedCatalog) {
       const current = await this.catalogMembership(db, projectId, actorId, lock, mentionIds);
       const role = catalogProjectRole(current.stored_role);
@@ -345,6 +362,7 @@ export class ProjectAuthorizationService {
           !validAdmissionGeneration(current.admission_generation)) throw denied();
       member = { role, active: true, version: current.generation, disabled_at: null };
       admissionGeneration = current.admission_generation;
+      archived = await this.catalogArchived(db, projectId);
     } else {
       const result = await db.query<MembershipRow>(
         "SELECT m.role,m.active,m.version,a.disabled_at FROM vera_project_members m " +
@@ -359,6 +377,7 @@ export class ProjectAuthorizationService {
       if (member.active !== true || member.disabled_at !== null) throw denied();
     }
     if (!canPerformProjectAction(member.role, action)) throw denied();
+    if (archived && !allowedWhileArchived(action)) throw new ProjectAuthError("project_archived", 409);
     if (sessionId !== undefined) {
       if (!validUuid(sessionId)) throw denied();
       const session = await db.query<SessionRow>(
@@ -390,6 +409,7 @@ export class ProjectAuthorizationService {
       role: member.role,
       membershipVersion: Number(member.version),
       ...(admissionGeneration !== undefined && { admissionGeneration }),
+      ...(archived && { archived }),
       decidedAt: new Date().toISOString(),
       recheckMode: "every_request",
     };
@@ -410,7 +430,7 @@ export class ProjectAuthorizationService {
     principal: PrincipalRef,
     action: string,
     sessionId?: string,
-  ): Promise<AuthorizationDecisionRef> {
+  ): Promise<ProjectDecision> {
     return await this.withClient(async (db) =>
       await this.guard(async () =>
         await this.check(db, projectId, principal, action, sessionId)));
@@ -419,8 +439,8 @@ export class ProjectAuthorizationService {
   /** Hold the catalog locks through synchronous outbound enqueue. Never retry
    * after enqueue, even when COMMIT fails. The callback must not await I/O. */
   async withAuthorizedDelivery(
-    projectId: string, principal: PrincipalRef, expected: Pick<AuthorizationDecisionRef,
-      "membershipVersion" | "admissionGeneration" | "role">, enqueue: () => void,
+    projectId: string, principal: PrincipalRef, expected: Pick<ProjectDecision,
+      "membershipVersion" | "admissionGeneration" | "role" | "archived">, enqueue: () => void,
     sessionId?: string,
   ): Promise<void> {
     await this.withClient(async (db) => {
@@ -430,7 +450,7 @@ export class ProjectAuthorizationService {
           sessionId === undefined ? "view_document" : "edit_document", sessionId, true));
         if (current.membershipVersion !== expected.membershipVersion ||
             current.admissionGeneration !== expected.admissionGeneration ||
-            current.role !== expected.role) throw new ProjectAuthError("version_conflict", 409);
+            current.role !== expected.role || current.archived !== expected.archived) throw new ProjectAuthError("version_conflict", 409);
         enqueue();
         await this.guard(async () => { await db.query("COMMIT"); });
       } catch (error) {

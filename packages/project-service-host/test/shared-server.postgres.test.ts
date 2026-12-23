@@ -37,7 +37,8 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
   const ids = {} as Record<Person, string>;
   const sessions = new Map<string, { sessionId: string; authorization: string; csrfToken: string }>();
   const bearers = new Map<string, string>();
-  const projectId = randomUUID(), otherId = randomUUID(), rolesId = randomUUID();
+  const projectId = randomUUID(), otherId = randomUUID(), rolesId = randomUUID(),
+    archivedId = randomUUID(), deletedId = randomUUID();
   let generation = 100;
 
   const member = async (project: string, who: Person, role: string) => {
@@ -131,12 +132,14 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     }
     // A catalog person whose id happens to equal an old actor's.
     await admin.query("INSERT INTO public.users(id,handle) VALUES($1,'collision')", [legacyActor]);
-    for (const id of [projectId, otherId, rolesId, legacyProject]) await admin.query("INSERT INTO public.projects VALUES($1,'Synthetic')", [id]);
+    for (const id of [projectId, otherId, rolesId, archivedId, deletedId, legacyProject]) await admin.query("INSERT INTO public.projects VALUES($1,'Synthetic')", [id]);
     await member(projectId, "owner", "owner");
     for (const who of ["administrator", "editor", "researcher", "viewer"] as const) await member(projectId, who, who);
     await member(projectId, "second", "editor");
     await member(otherId, "outsider", "owner");
-    for (const who of ["owner", "editor", "researcher", "viewer"] as const) await member(rolesId, who, who);
+    for (const id of [rolesId, archivedId, deletedId]) {
+      for (const who of ["owner", "editor", "researcher", "viewer"] as const) await member(id, who, who);
+    }
     await member(legacyProject, "editor", "editor");
     await admin.query("INSERT INTO public.project_members VALUES($1,$2,'editor',$3)", [projectId, legacyActor, generation++]);
 
@@ -146,7 +149,8 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     // F3's first open of a script, through the same restricted login.
     const db = await runtime.connect();
     try {
-      for (const [id, who] of [[projectId, "owner"], [otherId, "outsider"], [rolesId, "owner"]] as const) {
+      for (const [id, who] of [[projectId, "owner"], [otherId, "outsider"], [rolesId, "owner"],
+        [archivedId, "owner"], [deletedId, "owner"]] as const) {
         const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
         await shared.resolveActor({ issuer: "vera-catalog", subject: ids[who] });
         const checked = checkedDocument(extrasDocumentFor(id).document, id), create = randomUUID();
@@ -454,6 +458,222 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(await beat()).toBe(401);
     expect((await consume(unused)).status).toBe(401);
     expect((await consume(await offer())).status).toBe(201);
+  });
+
+  // Research #286. The statements are the catalog command's own; its test runs that command against this service.
+  const setState = async (db: pg.Client, id: string, state: "active" | "archived") => {
+    await db.query("BEGIN");
+    await db.query("UPDATE public.projects SET state=$2,version=version+1 WHERE id=$1", [id, state]);
+    await db.query("UPDATE public.project_members SET role=role WHERE project_id=$1", [id]);
+    await db.query("COMMIT");
+  };
+  const closeProject = async (db: pg.Client, id: string) => {
+    await db.query("BEGIN");
+    await db.query("SELECT 1 FROM public.project_members WHERE project_id=$1 ORDER BY user_id FOR UPDATE", [id]);
+    await db.query("UPDATE public.projects SET state='closed',version=version+1 WHERE id=$1", [id]);
+    await db.query("DELETE FROM public.project_members WHERE project_id=$1", [id]);
+    await db.query("COMMIT");
+  };
+  const pair = async (id: string) => {
+    const offer = async () => (await (await call("owner", `/projects/${id}/agent-pairing-offers`, "POST",
+      { agentLabel: "Synthetic Mac", protocolVersion: AGENT_PROTOCOL_VERSION })).json() as { offerToken: string }).offerToken;
+    const consume = (offerToken: string) => fetch(origin + "/v1/agent-pairing/consume", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: id, offerToken,
+        protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["free_package_v1"] }) });
+    const paired = await consume(await offer());
+    expect(paired.status).toBe(201);
+    const { agentToken } = await paired.json() as { agentToken: string };
+    const agent = async (path: string, method = "POST", body?: unknown) => (await fetch(`${origin}/v1/agent/projects/${id}${path}`, { method,
+      headers: { authorization: "Bearer " + agentToken, "x-agent-credential-version": "1", "content-type": "application/json" },
+      ...(body !== undefined && { body: JSON.stringify(body) }) })).status;
+    return { agent, consume, unusedOffer: await offer() };
+  };
+  const storedFor = async (id: string) => {
+    const { rows: tables } = await admin.query<{ name: string; key: string }>(
+      `SELECT c.relname AS name,a.attname AS key FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname='project_id'
+       WHERE c.relnamespace='stt_authoring'::regnamespace AND c.relkind='r' AND c.relname<>'vera_project_write_sessions' ORDER BY 1`);
+    const contents: Record<string, string[]> = {};
+    for (const { name } of tables) contents[name] =
+      (await admin.query<{ row: string }>(`SELECT t::text AS row FROM stt_authoring.${name} t WHERE project_id=$1 ORDER BY 1`, [id])).rows.map(r => r.row);
+    return contents;
+  };
+  const queueBuild = async (id: string) => {
+    const head = await (await call("owner", `/projects/${id}/document`)).json() as { revision: number; digest: string };
+    const built = await (await call("owner", `/projects/${id}/builds`, "POST", { buildClass: "preview", mode: "free",
+      expectedRevision: head.revision, expectedDigest: head.digest, idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false }))
+      .json() as { jobId: string };
+    expect(built).toMatchObject({ status: "queued" });
+    return built.jobId;
+  };
+
+  it("makes an archived project read-only for everyone and gives it all back on restore", async () => {
+    const auth = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, auth);
+    const owner = { principalKind: "user" as const, principalId: ids.owner };
+    const { document } = await documents.getDocument(archivedId, owner);
+    const attempts = await projectWrites({ documents, projectId: archivedId, document, owner, outsiderId: ids.outsider });
+    const { agent, consume, unusedOffer } = await pair(archivedId);
+    expect(await agent("/heartbeat")).toBe(200);
+    const editor = await join_("editor", archivedId), viewer = await join_("viewer", archivedId);
+    const held = await lease("owner", archivedId);
+
+    await setState(admin, archivedId, "archived");
+    // Both sockets learn it and are told to come back with the access they have now.
+    expect(await editor.closed).toBe(4409);
+    expect(await viewer.closed).toBe(4409);
+    const before = await storedFor(archivedId);
+    for (const who of ["owner", "editor", "viewer"] as const) {
+      expect(await (await call(who, `/projects/${archivedId}/access`)).json(), who).toMatchObject({ role: "viewer", archived: true });
+      for (const path of ["", "/document", "/settings", "/comments"]) expect((await call(who, `/projects/${archivedId}${path}`)).status, who + path).toBe(200);
+      expect((await lease(who, archivedId)).status, who).toBe(who === "viewer" ? 403 : 409);
+    }
+    for (const { method, path, body } of attempts) {
+      const response = await call("owner", `/projects/${archivedId}${path}`, method, body, { "x-vera-write-session": held.id });
+      // Members and the name are never changed through Authoring at all.
+      expect(response.status, `${method} ${path}`).toBe(path.startsWith("/members/") || path === "" ? 403 : 409);
+    }
+    expect((await call("viewer", `/projects/${archivedId}/comments`, "POST", {})).status).not.toBe(201);
+    await expect(auth.authorizeRequest(archivedId, { principalKind: "user", principalId: ids.viewer }, "comment"))
+      .rejects.toMatchObject({ code: "project_archived", status: 409 });
+    // A build agent waits. It is not told that its pairing is dead.
+    expect(await agent("/heartbeat")).toBe(409);
+    expect((await consume(unusedOffer)).status).toBe(409);
+    // An Editor may still look, live, and changes nothing.
+    const reader = await join_("editor", archivedId);
+    expect(reader.client.canEdit).toBe(false);
+    type(reader.client, " Refused while archived.");
+    await vi.waitFor(() => { expect(reader.client.failure).toBeTruthy(); }, 5000);
+    expect(await storedFor(archivedId)).toEqual(before);
+
+    await setState(admin, archivedId, "active");
+    expect(await reader.closed).toBe(4409);
+    expect(await (await call("owner", `/projects/${archivedId}/access`)).json()).toMatchObject({ role: "producer" });
+    // Nobody was signed out or unpaired: the old lease and the old agent work again.
+    expect(await agent("/heartbeat")).toBe(200);
+    await auth.authorizeRequest(archivedId, owner, "edit_document", held.id);
+    const again = await join_("editor", archivedId);
+    type(again.client, " Back again.");
+    await vi.waitFor(async () => {
+      expect(JSON.stringify(await (await call("editor", `/projects/${archivedId}/document`)).json())).toContain("Back again.");
+    }, 5000);
+    again.socket.close();
+  });
+
+  it("orders an archive against a save, and stops a save that began before it", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const principal = { principalKind: "user" as const, principalId: ids.editor };
+    const session = await shared.openWriteSession(archivedId, principal);
+    const other = new pg.Client({ connectionString: postgres.url("operator", CATALOG) });
+    await other.connect();
+    try {
+      // The save holds the member; the archive waits for it.
+      let archived = false, archive: Promise<void> | undefined;
+      await shared.withAuthorizedMutation(archivedId, principal, "edit_document", async () => {
+        archive = setState(other, archivedId, "archived").then(() => { archived = true; });
+        await vi.waitFor(async () => {
+          expect((await admin.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'UPDATE public.project_members%'")).rows).toHaveLength(1);
+        }, 5000);
+        expect(archived).toBe(false);
+      }, session);
+      await archive;
+      await expect(shared.withAuthorizedMutation(archivedId, principal, "edit_document", () => Promise.resolve(), session))
+        .rejects.toMatchObject({ code: "project_archived" });
+
+      // This transaction's snapshot is older than the archive, so it still sees an active project.
+      await setState(other, archivedId, "active");
+      const db = await runtime.connect();
+      try {
+        await db.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
+        expect((await db.query<{ state: string }>("SELECT state FROM public.projects WHERE id=$1", [archivedId])).rows).toEqual([{ state: "active" }]);
+        await setState(other, archivedId, "archived");
+        expect((await db.query<{ state: string }>("SELECT state FROM public.projects WHERE id=$1", [archivedId])).rows).toEqual([{ state: "active" }]);
+        await expect(shared.authorizeInTransaction(db, archivedId, principal, "edit_document")).rejects.toMatchObject({ retryable: true });
+      } finally { await db.query("ROLLBACK"); db.release?.(); }
+
+      // Delivery checks run at READ COMMITTED and wait for an archive in progress. Only a statement after the wait sees it.
+      await setState(other, archivedId, "active");
+      await other.query("BEGIN");
+      await other.query("UPDATE public.projects SET state='archived' WHERE id=$1", [archivedId]);
+      await other.query("UPDATE public.project_members SET role=role WHERE project_id=$1", [archivedId]);
+      const authority = await shared.authorizeRequest(archivedId, principal, "view_document");
+      const enqueue = vi.fn();
+      const delivery = shared.withAuthorizedDelivery(archivedId, principal, authority, enqueue).catch((error: unknown) => error);
+      await vi.waitFor(async () => {
+        expect((await admin.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%lock_authoring_membership(%'")).rows).toHaveLength(1);
+      }, 5000);
+      await other.query("COMMIT");
+      expect(await delivery).toMatchObject({ code: "version_conflict" });
+      expect(enqueue).not.toHaveBeenCalled();
+    } finally { await other.end(); }
+  });
+
+  it("does not start a script in an archived project", async () => {
+    const id = randomUUID();
+    await admin.query("INSERT INTO public.projects(id,name,state) VALUES($1,'Never opened','archived')", [id]);
+    await member(id, "owner", "owner");
+    const opened = await call("owner", `/projects/${id}/open`, "POST", {});
+    expect(opened.status).toBe(409);
+    expect(await opened.json()).toEqual({ error: "project_archived" });
+    expect((await admin.query("SELECT 1 FROM stt_authoring.stt_projects WHERE id=$1", [id])).rows).toEqual([]);
+    await admin.query("UPDATE public.projects SET state='active' WHERE id=$1", [id]);
+    expect((await call("owner", `/projects/${id}/open`, "POST", {})).status).toBe(201);
+  });
+
+  it("closes a deleted project for people, live connections and a build agent holding a job, and keeps its History", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const { agent, consume, unusedOffer } = await pair(deletedId);
+    const { settingsRevision } = await (await call("owner", `/projects/${deletedId}/settings`)).json() as { settingsRevision: number };
+    expect((await call("owner", `/projects/${deletedId}/settings`, "PATCH", { baseSettingsRevision: settingsRevision, clientMutationId: randomUUID(),
+      setting: "hideEncodedBars", value: true })).status).toBe(200);
+    const job = await queueBuild(deletedId), waiting = await queueBuild(deletedId);
+    expect(await agent(`/jobs/${job}/claim`)).toBe(200);
+    expect(await agent(`/jobs/${job}/leases/1/frozen`, "GET")).toBe(200);
+    const editor = await join_("editor", deletedId), viewer = await join_("viewer", deletedId);
+    const held = await lease("owner", deletedId), ticket = await live("viewer", deletedId);
+    type(editor.client, " Accepted before the deletion.");
+    await vi.waitFor(() => { expect(JSON.stringify(viewer.client.read())).toContain("Accepted before the deletion."); }, 5000);
+
+    // A save already under way finishes first; the deletion waits for it.
+    const other = new pg.Client({ connectionString: postgres.url("operator", CATALOG) });
+    await other.connect();
+    let gone = false, deletion: Promise<void> | undefined;
+    await shared.withAuthorizedMutation(deletedId, { principalKind: "user", principalId: ids.owner }, "edit_document", async () => {
+      deletion = closeProject(other, deletedId).then(() => { gone = true; });
+      await vi.waitFor(async () => {
+        expect((await admin.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%FOR UPDATE%'")).rows).toHaveLength(1);
+      }, 5000);
+      expect(gone).toBe(false);
+    }, held.id);
+    await deletion;
+    await other.end();
+
+    expect(await editor.closed).toBe(4403);
+    expect(await viewer.closed).toBe(4403);
+    const refused = ticket.connect();
+    expect(await new Promise(resolve => { refused.on("unexpected-response", (_q, r) => { resolve(r.statusCode); }); refused.on("open", () => { resolve("open"); }); })).toBe(403);
+    // Text accepted while they had access reaches History once. Then nothing moves again.
+    await vi.waitFor(async () => {
+      expect((await admin.query("SELECT materialization AS m FROM stt_authoring.stt_live_heads WHERE project_id=$1", [deletedId])).rows).toEqual([{ m: "current" }]);
+    }, 5000);
+    expect((await admin.query<{ d: string }>("SELECT document_json AS d FROM stt_authoring.stt_document_heads WHERE project_id=$1", [deletedId])).rows[0]?.d)
+      .toContain("Accepted before the deletion.");
+    const before = await storedFor(deletedId);
+    for (const who of ["owner", "editor", "researcher", "viewer"] as const) {
+      for (const path of ["", "/document", "/history", "/comments", "/access"]) expect((await call(who, `/projects/${deletedId}${path}`)).status, who + path).toBeOneOf([403, 404]);
+      expect((await call(who, `/projects/${deletedId}/access`)).status).toBe(403);
+      expect((await lease(who, deletedId)).status).toBe(403);
+      expect((await call(who, `/projects/${deletedId}/open`, "POST", {})).status).toBe(403);
+    }
+    expect((await call("owner", `/projects/${deletedId}/document`, "PUT", { document: {}, expectedRevision: 0, clientMutationId: randomUUID(), liveHead: {} },
+      { "x-vera-write-session": held.id })).status).toBe(403);
+    expect(await agent("/heartbeat")).toBe(401);
+    expect(await agent("/queue", "GET")).toBe(401);
+    expect(await agent(`/jobs/${job}/leases/1/frozen`, "GET")).toBe(401);
+    expect(await agent(`/jobs/${job}/leases/1/progress`, "POST", { status: "running", stageKey: "prepare", receiptDigest: null, reasonCode: null })).toBe(401);
+    expect(await agent(`/jobs/${waiting}/claim`)).toBe(401);
+    expect((await consume(unusedOffer)).status).toBe(401);
+    expect(await storedFor(deletedId)).toEqual(before);
+    expect(before.stt_document_revisions!.length).toBeGreaterThan(1);
   });
 
   it("offers only current, enabled members as mentions", async () => {

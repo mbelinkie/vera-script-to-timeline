@@ -26,6 +26,14 @@ const PRODUCER: readonly string[] = [
   "apply_regeneration_plan", "capture_use_release", "capture_pin",
 ];
 
+/** What an archived project still allows, whatever the role (Research #286). */
+const ARCHIVED: readonly string[] = [
+  "view_document", "view_history", "view_comments", "view_build_results", "capture_read",
+];
+export function allowedWhileArchived(action: unknown): boolean {
+  return typeof action === "string" && ARCHIVED.includes(action);
+}
+
 // This is a CLOSED permission matrix. Unknown fields/actions/roles are denied.
 // In particular, "read_research" is NEVER a valid authorization result.
 export function canPerformProjectAction(

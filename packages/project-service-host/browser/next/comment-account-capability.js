@@ -6,8 +6,9 @@ import { isAuthoringRole, canEditAuthoring } from "./authoring-role.js";
 const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
 const denied = () => Object.assign(new Error("Comment editing access changed."), {status: 403});
 
+// An archived project takes no comments, so it gets no capability (Research #286).
 export function createCommentAccountCapability({mode, projectId, access, headers, request = fetch, capture = captureSavedCommentAnchor}) {
-  if (mode !== "account" || !uuid(projectId) || !uuid(access?.actorId) || !isAuthoringRole(access.role) ||
+  if (mode !== "account" || !uuid(projectId) || !uuid(access?.actorId) || !isAuthoringRole(access.role) || access.archived ||
       !Number.isSafeInteger(access.membershipVersion) || access.membershipVersion < 1 ||
       typeof headers?.["X-VERA-CSRF"] !== "string" || !headers["X-VERA-CSRF"]) return null;
   const basis = {...access};
