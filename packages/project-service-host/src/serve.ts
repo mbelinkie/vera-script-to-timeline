@@ -22,6 +22,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, 
   type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, PresenterRecordingsService, SubtitleCopyService,
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
+import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
@@ -85,6 +86,7 @@ export interface QaHostInfrastructure {
   pageAuthoringPort?: PageAuthoringPort;
   pageAuthoring?: PageAuthoringInfrastructure;
   researchMedia?: ResearchMediaConfig;
+  scriptPreview?: ScriptPreviewConfig;
   /**
    * #1979: a signed-in person's own Research catalog, read with that person's own
    * credential, for quotes, trim, binding and presentation. Never the host catalog.
@@ -232,9 +234,11 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       /^\/v1\/agent\/projects\//u.test(path);
     return gate.admit(admission.identity, "authoring", agent ? "agent" : "http");
   }) : undefined;
+  let closePreview: (() => void) | undefined;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
       drain?.stopAccepting();
+      closePreview?.();
       if (shared) hub?.beginDrain();
       let listenerClosed = true;
       if (server?.listening) {
@@ -378,13 +382,18 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const research = authorization && infrastructure.researchCatalog ? {
       catalog: infrastructure.researchCatalog, authorizeTimelineProject,
     } : undefined;
-    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) => {
-      const principal = await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity);
+    const saveFootageReplacementAs = async (principal: PrincipalRef, projectId: string, input: FootageReplacementSave) => {
       if (collaboration.hasPending(projectId)) await collaboration.flush(projectId);
       const saved = await documents.saveFootageReplacement(projectId, principal, input);
-      if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
+      if (collaboration.isActive(projectId)) {
+        await live.revalidate(projectId).catch(() => undefined);
+        // As after any other save made here: it reaches the people editing live now.
+        await collaboration.flush(projectId).catch(() => undefined);
+      }
       return saved;
     };
+    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) => saveFootageReplacementAs(
+      await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity), projectId, input);
     const savePresentationAs = async (principal: PrincipalRef, projectId: string, input: YouTubePresentationSave) => {
       const status = await collaboration.flush(projectId);
       const saved = await documents.saveYouTubePresentation(projectId, principal, input,
@@ -409,13 +418,17 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       };
       const catalog = infrastructure.accountResearchCatalog?.(principal);
       return { authorizeTimelineProject,
+        saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
         youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
     };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts });
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts },
+        infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
+          readSavedHead, origin, authorization) : undefined);
+    closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
       infrastructure.accountResearchCatalog && infrastructure.researchMedia,
@@ -569,6 +582,8 @@ export async function serveQaFromEnvironment(
       researchMedia = { projectId, mediaRoot, python, cwd: REPOSITORY_ROOT,
         ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
     }
+    const cacheRoot = env.VERA_SCRIPT_PREVIEW_CACHE_ROOT;
+    if (cacheRoot !== undefined && (!researchMedia || !isAbsolute(cacheRoot))) throw new QaStartupRefusal();
     return await startQaServer({ ...config, authoringToken }, {
       problemReports,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
@@ -577,6 +592,7 @@ export async function serveQaFromEnvironment(
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchReaders ? { researchReaders } : {}),
       ...(researchMedia ? { researchMedia } : {}),
+      ...(researchMedia && cacheRoot ? { scriptPreview: { ...researchMedia, cacheRoot } } : {}),
     });
   } catch {
     throw new QaStartupRefusal();

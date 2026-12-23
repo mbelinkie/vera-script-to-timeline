@@ -9,8 +9,10 @@ export function sameCommentAnchor(a, b) {
     Object.keys(a).every(key => a[key] === b[key]);
 }
 
+// This page posts ordinary comments only. A citation or production note on the same words is a
+// separate discussion (#1278), and a citation takes no reply.
 export function activeDiscussionFor(view, anchor) {
-  return view?.threads.find(thread => !thread.resolved && thread.attachment.status === "attached" &&
+  return view?.threads.find(thread => (thread.type ?? "ordinary") === "ordinary" && !thread.resolved && thread.attachment.status === "attached" &&
     sameCommentAnchor(thread.attachment.anchor, anchor)) ?? null;
 }
 

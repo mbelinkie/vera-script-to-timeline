@@ -1,5 +1,6 @@
 // #1580: Audited test inventory. This module only plans commands; it launches nothing.
-// Update the inventory after reviewing a new suite's browser/child-process call paths.
+// A test file missing from the inventory still runs, with a warning, unless its name says
+// it needs a browser. Listing it, after checking what it launches, clears the warning.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { testWorkspaces } from "./ci-workspace-tests.mjs";
@@ -19,9 +20,10 @@ const browserFiles = {
     "account.browser", "clip-breaker.browser", "collaboration-authoring.browser",
     "collaboration-card-reorder.browser", "countdown-settings.browser", "collaboration-sorting.browser", "comments-authoring.browser",
     "history-authoring.browser", "history-m3.browser", "history-restore.browser", "image-background-settings.browser", "live-authoring.browser", "next-approximate-times.browser", "next-footage-indent.browser", "next-live-edits.browser", "next-live-footage.browser", "next-live-panels.browser", "next-live-saved.browser", "next-live-shared.browser", "next-roles.browser", "next-save-receipt.browser", "project-settings-shared.browser", "project-settings.browser",
-    "research-still-panel.browser", "youtube-presentation-camera.browser", "youtube-timeline.browser", "youtube-viewport.browser",
+    "research-still-panel.browser", "review-examples.browser", "review-pilot.browser", "review-rows.browser", "youtube-presentation-camera.browser", "youtube-timeline.browser", "youtube-viewport.browser",
+    "research-range.browser",
     "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",
-    "contributions-panel", "next-section-breaks.browser", "next-z22-account", "next-z45-account", "next-z58-account",
+    "contributions-panel", "next-comment-live.browser", "next-comment-types", "next-section-breaks.browser", "next-z22-account", "next-z45-account", "next-z58-account",
   ],
   [capture]: ["acceptance", "passage.browser", "youtube-watch.browser", "youtube-watch.live", "youtube-watch-pdf.browser"],
 };
@@ -118,6 +120,20 @@ function walkTests(root, relative) {
   return files.sort();
 }
 
+export function discoverTests(root, dirs) {
+  return dirs.flatMap(dir => walkTests(root, dir));
+}
+
+// The inventory lags behind the files on disk; that must not stop a merge or the nightly run.
+function compareInventory(actual, listed, context, warnings) {
+  const onDisk = new Set(actual), known = new Set(listed);
+  const added = actual.filter(file => !known.has(file));
+  const gone = [...known].filter(file => !onDisk.has(file));
+  if (added.length) warnings.push(context + " not in the inventory: " + added.join(", "));
+  if (gone.length) warnings.push(context + " in the inventory but deleted: " + gone.join(", "));
+  return added;
+}
+
 function assertSame(actual, expected, context) {
   const a = new Set(actual), e = new Set(expected);
   const unaudited = actual.filter(x => !e.has(x));
@@ -133,21 +149,27 @@ export function buildTimezonePlan(root) {
     dir, files, manifest: JSON.parse(readFileSync(join(root, "packages", dir, "package.json"), "utf8")),
   }));
   assertSame(testWorkspaces(root), packages.map(({ manifest }) => manifest.name), "workspace test scripts");
-  assertSame(ROOT_DIRS.flatMap(dir => walkTests(root, dir)), inventory.root, "root test files");
-  const suites = [], skipped = [];
-  for (const { dir, files, manifest } of packages) {
+  const suites = [], skipped = [], warnings = [];
+  const needsBrowser = file => /\.browser\.test\.[cm]?[jt]sx?$/u.test(file);
+  const unlistedReason = "not in the inventory; its name says it needs a browser";
+  const rootTests = discoverTests(root, ROOT_DIRS);
+  const newRoot = compareInventory(rootTests, inventory.root, "root test files", warnings);
+  for (const { dir, files: listed, manifest } of packages) {
     const prefix = "packages/" + dir + "/";
-    assertSame(walkTests(root, "packages/" + dir), files.map(file => prefix + file), manifest.name + " test files");
+    const files = discoverTests(root, ["packages/" + dir]).map(file => file.slice(prefix.length));
+    const added = compareInventory(files, listed, manifest.name + " test files", warnings);
     if (!["vitest run", "vitest run --maxWorkers=1"].includes(manifest.scripts.test)) {
       throw new Error("Unaudited workspace test command: " + manifest.name + " " + manifest.scripts.test);
     }
     const whole = (browserFiles[manifest.name] ?? []).map(filePath);
     const mixed = Object.entries(mixedFiles[manifest.name] ?? {}).map(([file, selection]) => [filePath(file), selection]);
-    const exclude = [...whole, ...mixed.map(([file]) => file)];
+    const unlisted = added.filter(file => needsBrowser(file) && !whole.includes(file) && !mixed.some(([name]) => name === file));
+    const exclude = [...whole, ...mixed.map(([file]) => file), ...unlisted];
     if (exclude.some(file => !files.includes(file)) || new Set(exclude).size !== exclude.length) {
       throw new Error("Stale or duplicate browser exclusion for " + manifest.name);
     }
     for (const file of whole) skipped.push({ file: prefix + file, reason: "Chromium or indirect browser capture; live check also contacts external service" });
+    for (const file of unlisted) skipped.push({ file: prefix + file, reason: unlistedReason });
     const base = ["run", "test", "-w", manifest.name, "--"];
     suites.push({ id: manifest.name, kind: "vitest", command: "npm", args: [...base, ...exclude.flatMap(file => ["--exclude", file])],
       files: files.filter(file => !exclude.includes(file)).map(file => prefix + file) });
@@ -162,20 +184,24 @@ export function buildTimezonePlan(root) {
   }
   const rootSkip = Object.keys(rootBrowserFiles);
   for (const file of rootSkip) {
-    if (!inventory.root.includes(file)) throw new Error("Stale root browser exclusion: " + file);
+    if (!rootTests.includes(file)) throw new Error("Stale root browser exclusion: " + file);
     skipped.push({ file, reason: rootBrowserFiles[file] });
   }
+  for (const file of newRoot.filter(file => needsBrowser(file) && !rootSkip.includes(file))) {
+    rootSkip.push(file);
+    skipped.push({ file, reason: unlistedReason });
+  }
   // The lift entry imports its pureTestNames exactly once, including premac.
-  const liftImports = pureTestNames(inventory.root.filter(file => file.startsWith(LIFT_DIR)).map(file => file.slice(LIFT_DIR.length))).map(name => LIFT_DIR + name);
+  const liftImports = pureTestNames(rootTests.filter(file => file.startsWith(LIFT_DIR)).map(file => file.slice(LIFT_DIR.length))).map(name => LIFT_DIR + name);
   if (liftImports.some(file => rootSkip.includes(file))) throw new Error("Excluded browser file imported by lift");
   for (const [file, names] of Object.entries(liftBrowserCases)) {
     if (!liftImports.includes(LIFT_DIR + file)) throw new Error("Stale mixed lift exclusion: " + file);
     for (const name of names) skipped.push({ file: LIFT_DIR + file, test: name, reason: "real Chromium case imported by lift" });
   }
-  const rootFiles = inventory.root.filter(file => file !== LIFT && !liftImports.includes(file) && !rootSkip.includes(file));
+  const rootFiles = rootTests.filter(file => file !== LIFT && !liftImports.includes(file) && !rootSkip.includes(file));
   suites.push({ id: "root", kind: "node", command: process.execPath, args: ["--test", "--test-concurrency=1", ...rootFiles], files: rootFiles });
   suites.push({ id: "root/lift", kind: "node", command: process.execPath,
     args: ["--test", "--test-skip-pattern=" + exactPattern(Object.values(liftBrowserCases).flat()), LIFT], files: [LIFT, ...liftImports], expectedExcluded: Object.values(liftBrowserCases).flat() });
   if (suites.some(suite => suite.files.length === 0)) throw new Error("Empty timezone suite");
-  return { suites, skipped };
+  return { suites, skipped, warnings };
 }

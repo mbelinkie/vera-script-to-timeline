@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -372,4 +372,166 @@ it("prepares a saved Research Page through the actual occurrence path without ac
   await expect(preparePublicWebpageVisuals(document, opts)).rejects.toThrow("403");
   block.payload.pagePin = { ...block.payload.pagePin, placementId: ACTOR.principalId };
   await expect(preparePublicWebpageVisuals(document, opts)).rejects.toThrow("this placement");
+});
+
+/** Synthetic original, not a live provider or a real user's PDF. Each page
+ * has different dimensions so a wrong-page transfer cannot pass geometry. */
+function researchPdfFixture() {
+  const objects = ["<</Type /Catalog /Pages 2 0 R>>", "<</Type /Pages /Count 2 /Kids [3 0 R 4 0 R]>>",
+    "<</Type /Page /Parent 2 0 R /MediaBox [0 0 6 6]>>", "<</Type /Page /Parent 2 0 R /MediaBox [0 0 1.5 1.5]>>"];
+  let file = "%PDF-1.6\n";
+  const offsets = objects.map((body, n) => { const at = file.length; file += `${n + 1} 0 obj\n${body}\nendobj\n`; return at; });
+  const start = file.length;
+  file += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map(at => `${String(at).padStart(10, "0")} 00000 n \n`).join("")}`;
+  return Buffer.from(`${file}trailer\n<</Size ${objects.length + 1} /Root 1 0 R>>\nstartxref\n${start}\n%%EOF\n`);
+}
+
+async function researchPdfPreparation() {
+  const { createPage, pinNewPlacement } = await import("@vera/contracts/page-revision");
+  const { createResearchClient, pageSource } = await import("@vera/contracts/research-clip-client");
+  const { researchPdfPageManifestDigest, RESEARCH_PDF_PAGE_MANIFEST_SCHEMA } = await import("@vera/contracts/pdf-page-representation");
+  const document = await authored();
+  const block = document.activeDraft.blocks[0];
+  if (!block || block.type !== "visual_only") throw new Error("fixture");
+  const history = createPage({ pageId: ARTIFACT, sourceId: REVISION, capture: {
+    captureId: CAPTURE, rasterDigest: hash(raster), width: 2, height: 2 }, savedAt: "2026-12-01T00:00:00.000Z" });
+  const revision = history.revisions[0]!, source = pageSource(ACTOR.principalId, revision);
+  block.payload.source = source;
+  block.payload.pagePin = pinNewPlacement(history, { placementId: block.payload.payloadId });
+  block.payload.pageFraming = { startPercent: 0, endPercent: 100, target: { kind: "auto" } };
+  const pdf = researchPdfFixture();
+  const manifest = { schema: RESEARCH_PDF_PAGE_MANIFEST_SCHEMA, source,
+    raster: { artifactId: ARTIFACT, digest: hash(raster), byteLength: raster.length, width: 2, height: 2 },
+    profile: { id: CAPTURE, version: 1, digest: hash("profile") },
+    logicalRegion: { x: 0, y: 0, width: 2, height: 2 }, viewport: { width: 2, height: 2 },
+    scrollOrigin: { x: 0, y: 0 }, deviceScaleFactor: 1,
+    pdf: { version: 1 as const, mimeType: "application/pdf" as const, artifactId: REVISION,
+      digest: hash(pdf), byteLength: pdf.length, pageIndex: 2, rotation: 0 as const, userUnit: 1 as const,
+      pageBox: { x: 0, y: 0, width: 1.5, height: 1.5 }, playerRect: null,
+      logicalToRaster: { scaleX: 1, scaleY: 1, translateX: 0, translateY: 0 },
+      logicalToPdf: { scaleX: 0.75, scaleY: 0.75, translateX: 0, translateY: 0 } },
+  };
+  const pin = { source, manifestDigest: researchPdfPageManifestDigest(manifest), rasterArtifactId: ARTIFACT,
+    pdfArtifactId: REVISION, pdfDigest: hash(pdf), pageIndex: 2 };
+  const base = `/api/projects/${source.researchProjectId}/pages/${source.pageId}/revisions/${source.revision}`;
+  const state = { manifest: structuredClone(manifest), pdf: Buffer.from(pdf), denied: false, raster: Buffer.from(raster) };
+  const request = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    expect(init?.redirect).toBe("manual");
+    expect(url.searchParams.get("revisionHash")).toBe(source.revisionHash);
+    if (state.denied) return new Response(null, { status: 403 });
+    if (url.pathname === base) return Response.json(revision);
+    if (url.pathname === base + "/raster") return new Response(new Uint8Array(state.raster), { headers: { "content-type": "image/png" } });
+    expect(url.searchParams.get("manifestDigest")).toBe(pin.manifestDigest);
+    if (url.pathname === base + "/pdf-representation") return Response.json(state.manifest);
+    if (url.pathname === base + "/pdf-representation/artifacts/" + pin.pdfArtifactId)
+      return new Response(new Uint8Array(state.pdf), { headers: { "content-type": "application/pdf" } });
+    throw new Error("Unexpected synthetic bridge route");
+  });
+  const service = new FakeCaptureService();
+  const projectRoot = await root();
+  const prep = options(projectRoot, service, document);
+  const authorize = vi.fn(async (principal: PrincipalRef, reference: WebpagePrepMediaOptions["reference"],
+    selected: typeof pin, mode: "online" | "offline") => {
+    expect(principal).toEqual(ACTOR);
+    expect(reference).toEqual({ ...prep.reference, occurrenceId: block.payload.payloadId });
+    expect(selected).toEqual(pin);
+    expect(mode).toMatch(/^(online|offline)$/u);
+  });
+  // Independent synthetic geometry oracle. This is deliberately only a fixture
+  // for the isolated-inspector port, never a parser for arbitrary PDFs.
+  const inspect = vi.fn(async (bytes: Buffer, pageIndex: number) => {
+    expect(bytes).toEqual(pdf);
+    const width = pageIndex === 1 ? 6 : 1.5;
+    const box = { x: 0, y: 0, width, height: width };
+    return { pageIndex, pageCount: 2, encrypted: false, rotation: 0, userUnit: 1, mediaBox: box, cropBox: box };
+  });
+  const opts: WebpagePrepMediaOptions = { ...prep, researchPages: createResearchClient({ bearer: "synthetic", request }),
+    researchPdf: { pins: new Map([[block.payload.payloadId, pin]]), mode: "online", authorize, inspect } };
+  const retained = async () => readdir(join(projectRoot, "Media", "Pinned Research PDF Pages")).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  return { document, block, source, pdf, pin, manifest, state, opts, request, service, authorize, inspect, retained, base };
+}
+
+describe("exact Research PDF attachment through Prep Media", () => {
+  it("reads the scoped page and original, atomically retains all three files, and replays only with explicit offline authority", async () => {
+    const h = await researchPdfPreparation();
+    const first = await preparePublicWebpageVisuals(h.document, h.opts);
+    const capture = first.captures[0]!;
+    expect(first.document).toEqual(h.document);
+    expect(capture).toMatchObject({ status: "ready", selectedPage: h.source,
+      researchPdf: { pin: h.pin, manifest: h.manifest } });
+    expect(await readFile(capture.rasterPath!)).toEqual(raster);
+    expect(await readFile(capture.researchPdf!.path)).toEqual(h.pdf);
+    expect((await readdir(join(capture.researchPdf!.path, ".."))).sort()).toEqual(["capture.png", "original.pdf", "receipt.json"]);
+    expect(await h.retained()).toHaveLength(1);
+    expect(h.authorize).toHaveBeenCalledTimes(2);
+    expect(h.inspect).toHaveBeenCalledWith(h.pdf, 2);
+    expect(h.request.mock.calls.map(([url]) => new URL(url instanceof Request ? url.url : url).pathname)).toEqual([
+      h.base, h.base + "/raster", h.base + "/pdf-representation", h.base + "/pdf-representation/artifacts/" + h.pin.pdfArtifactId]);
+    expect((await preparePublicWebpageVisuals(h.document, h.opts)).captures[0]).toMatchObject({ status: "reused" });
+    const calls = h.request.mock.calls.length;
+    h.state.denied = true;
+    const { researchPages, ...withoutNetwork } = h.opts;
+    void researchPages;
+    const offline: WebpagePrepMediaOptions = { ...withoutNetwork, researchPdf: { ...h.opts.researchPdf!, mode: "offline" } };
+    expect((await preparePublicWebpageVisuals(h.document, offline)).captures[0]).toMatchObject({ status: "reused", researchPdf: { path: capture.researchPdf!.path } });
+    expect(h.request).toHaveBeenCalledTimes(calls);
+    expect(h.authorize).toHaveBeenLastCalledWith(ACTOR, expect.anything(), h.pin, "offline");
+    await expect(preparePublicWebpageVisuals(h.document, h.opts)).rejects.toThrow("refused");
+    h.authorize.mockRejectedValueOnce(new Error("Offline authority revoked"));
+    await expect(preparePublicWebpageVisuals(h.document, offline)).rejects.toThrow("revoked");
+    await writeFile(capture.researchPdf!.path, Buffer.alloc(h.pdf.length));
+    await expect(preparePublicWebpageVisuals(h.document, offline)).rejects.toThrow("Invalid PDF page representation");
+    expect(h.service.create).not.toHaveBeenCalled();
+    expect(h.service.job).not.toHaveBeenCalled();
+  });
+
+  it.each(["wrong project", "wrong page", "wrong registered PNG", "wrong PDF page index", "tampered PDF", "tampered PNG", "geometry mismatch"])(
+    "refuses %s without publishing a selectable package", async (failure) => {
+      const h = await researchPdfPreparation();
+      switch (failure) {
+        case "wrong project": h.state.manifest.source.researchProjectId = PROJECT; break;
+        case "wrong page": h.state.manifest.source.pageId = CAPTURE; break;
+        case "wrong registered PNG": h.state.manifest.raster.artifactId = CAPTURE; break;
+        case "wrong PDF page index": h.state.manifest.pdf.pageIndex = 1; break;
+        case "tampered PDF": h.state.pdf[h.state.pdf.length - 2] = 0; break;
+        case "tampered PNG": h.state.raster[h.state.raster.length - 2] = 0; break;
+        case "geometry mismatch": h.inspect.mockResolvedValueOnce({ pageIndex: 2, pageCount: 2, encrypted: false,
+          rotation: 0, userUnit: 1, mediaBox: { x: 0, y: 0, width: 6, height: 6 }, cropBox: { x: 0, y: 0, width: 6, height: 6 } }); break;
+      }
+      await expect(preparePublicWebpageVisuals(h.document, h.opts)).rejects.toThrow();
+      expect(await h.retained()).toEqual([]);
+      expect(h.service.create).not.toHaveBeenCalled();
+      if (failure.startsWith("wrong")) expect(h.request).toHaveBeenCalledTimes(3);
+    });
+
+  it("refuses wrong destination, stale access during staging, and offline misses with no fallback", async () => {
+    const h = await researchPdfPreparation();
+    await expect(preparePublicWebpageVisuals(h.document, { ...h.opts, projectId: ACTOR.principalId })).rejects.toThrow("frozen project");
+    expect(h.request).not.toHaveBeenCalled();
+    h.authorize.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Access expired during transfer"));
+    await expect(preparePublicWebpageVisuals(h.document, h.opts)).rejects.toThrow("expired");
+    expect(await h.retained()).toEqual([]);
+    const calls = h.request.mock.calls.length;
+    await expect(preparePublicWebpageVisuals(h.document, { ...h.opts,
+      researchPdf: { ...h.opts.researchPdf!, mode: "offline" } })).rejects.toThrow("offline attachment is missing");
+    expect(h.request).toHaveBeenCalledTimes(calls);
+    expect(await h.retained()).toEqual([]);
+  });
+
+  it("preserves old PNG exchange without requesting the new representation", async () => {
+    const h = await researchPdfPreparation();
+    const { researchPdf, ...legacy } = h.opts;
+    void researchPdf;
+    const first = await preparePublicWebpageVisuals(h.document, legacy);
+    expect(first.captures[0]).toMatchObject({ status: "ready", selectedPage: h.source, artifactDigest: hash(raster) });
+    expect(first.captures[0]!.researchPdf).toBeUndefined();
+    expect(await readFile(first.captures[0]!.rasterPath!)).toEqual(raster);
+    expect(h.request).toHaveBeenCalledTimes(2);
+    expect(h.authorize).not.toHaveBeenCalled();
+    expect(await h.retained()).toEqual([]);
+  });
 });
