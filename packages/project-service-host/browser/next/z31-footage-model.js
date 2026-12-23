@@ -2,6 +2,7 @@ import { isFootage, visualOrdinals } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
 import { spokenBoundary } from "./narration-data.js";
 import { projectReturnCards } from "./z35-data.js";
+import { hasApproximateTimes } from "./approximate-times.js";
 
 const identity = value => typeof value === "string" && value.length > 0;
 const text = value => typeof value === "string" ? value.trim() : "";
@@ -110,6 +111,7 @@ export function footageOccurrences(document, commentCounts = new Map()) {
       clipId: clipKey(pin) ? pin.clipId : null, clipVersion: clipKey(pin) ? pin.clipVersion : null,
       audioPolicy: ["mute", "quiet", "full"].includes(payload.audioPolicy) ? payload.audioPolicy : null,
       waiting: kind === "unattached", mediaUnavailable: true,
+      approximateTimes: hasApproximateTimes(pin?.loggedSelection),
       commentCount: Number.isSafeInteger(comments) && comments > 0 ? comments : 0,
     });
   };

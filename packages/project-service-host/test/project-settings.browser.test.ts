@@ -342,6 +342,53 @@ it("keeps a Viewer's Tab inside the panel and follows a live role change", async
   } finally { await change("viewer"); await context.close(); }
 }, 60_000);
 
+it("follows a second role change that lands while the page is reconnecting after the first", async () => {
+  const { context, page, errors } = await open("viewer", sizes[0]!);
+  const actor = h.actors.viewer!.principalId;
+  const change = (role: string) => h.request(`/authoring/projects/${h.projectId}/members/${actor}`, "owner", {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role }) });
+  const tickets: number[] = [];
+  page.on("response", response => { if (response.url().endsWith("/collaboration-ticket")) tickets.push(response.status()); });
+  let editor: Promise<{ membershipVersion: number }> | undefined, changedAgain = false;
+  try {
+    // The page has already read "Editor"; it is a Producer by the time its new ticket is asked for.
+    await page.route("**/collaboration-ticket", async route => {
+      const asked = route.request().postDataJSON() as { membershipVersion: number };
+      if (!changedAgain && editor && asked.membershipVersion === (await editor).membershipVersion) {
+        changedAgain = true;
+        await change("producer");
+      }
+      await route.continue();
+    });
+    editor = change("editor").then(response => response.json() as Promise<{ membershipVersion: number }>);
+    await expect.poll(() => page.locator("[data-topline1] [data-chip]").getAttribute("aria-label"), { timeout: 10_000 }).toBe("Your role: Producer");
+    expect(changedAgain).toBe(true);
+    await expect.poll(() => tickets.slice(-2)).toEqual([409, 200]);
+    await expect.poll(() => page.locator("#next-status").innerText()).toBe("");
+    expect(errors).toEqual([]);
+  } finally { await change("viewer"); await context.close(); }
+}, 60_000);
+
+it("opens the pace setting from the footer while the script is still redrawing for a new role", async () => {
+  const { context, page, errors } = await open("viewer", sizes[0]!);
+  const actor = h.actors.viewer!.principalId;
+  const change = (role: string) => h.request(`/authoring/projects/${h.projectId}/members/${actor}`, "owner", {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role }) });
+  let release!: () => void, held = 0;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  try {
+    // The header's own styles load first; the script's redraw then waits for these.
+    await page.route(/\/next\/(?!z10-)[^/]+\.css$/u, async route => { held += 1; await released; await route.continue(); });
+    expect((await change("producer")).ok).toBe(true);
+    await expect.poll(() => held, { timeout: 10_000 }).toBeGreaterThan(0);
+    await page.locator("button[data-r34rt]").click();
+    await card(page, "pace").waitFor({ timeout: 5_000 });
+    release();
+    await expect.poll(() => card(page, "pace").locator("[data-r34pace-wpm]").isEnabled()).toBe(true);
+    expect(errors).toEqual([]);
+  } finally { release(); await page.unrouteAll({ behavior: "ignoreErrors" }); await change("viewer"); await context.close(); }
+}, 60_000);
+
 it("keeps the panel open and what was typed when the Producer role is taken away and given back", async () => {
   const actor = h.actors.editor!.principalId;
   const change = async (role: string) => { expect((await h.request(`/authoring/projects/${h.projectId}/members/${actor}`, "owner", {

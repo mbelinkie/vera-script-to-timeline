@@ -127,6 +127,23 @@ def expand(case: Json, history: Json) -> tuple[Json, Json]:
                 row["rowId"] = uid(row["rowId"])
     if "deferred" in history:
         history["deferred"] = list(map(uid, history["deferred"]))
+    # The harbour manifests name their recordings by label. Give each its hash,
+    # and the same one to the compiler input and to a cut made for it.
+    for side, inputs in (("currentManifest", frozen), ("baselineManifest", base)):
+        recordings = {}
+        for event in case[side]["events"]:
+            if event["kind"] == "narration":
+                prov = event["provenance"]
+                prov["deliveredSourceHash"] = digest(prov["deliveredSourceHash"])
+                recordings[prov["blockId"]] = prov["deliveredSourceHash"]
+        for timing in inputs["dependencies"]["narrationTimingMaps"]:
+            if timing["blockId"] in recordings:
+                timing["audioHash"] = recordings[timing["blockId"]]
+                timing["audio"]["audioHash"] = recordings[timing["blockId"]]
+        for block in inputs["document"]["activeDraft"]["blocks"]:
+            cut = block.get("resolveCut", {})
+            if "narrationAudioHash" in cut:
+                cut["narrationAudioHash"] = digest(cut["narrationAudioHash"])
     return frozen["dependencies"], base["dependencies"]
 
 
