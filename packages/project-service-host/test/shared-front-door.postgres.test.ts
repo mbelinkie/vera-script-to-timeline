@@ -145,6 +145,30 @@ describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
     await Promise.all([again.closed, owner.closed]);
   });
 
+  it("loses no edit while two people write at once", async () => {
+    // The short, local version of Research's ten-minute `npm run front-door:live-edit`.
+    const writers = [await join("owner"), await join("editor")], typed: string[] = [];
+    for (const until = Date.now() + 4_000; Date.now() < until;) {
+      for (const [person, { client }] of writers.entries()) {
+        const word = `<${person}.${typed.length}>`;
+        type(client, word);
+        typed.push(word);
+      }
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    const text = (client: CollaborationClient) => (client.read() as unknown as { document: ScriptDocumentV2 }).document.activeDraft.blocks.find(b => b.type === "narration")!.text;
+    await vi.waitFor(() => {
+      for (const { client } of writers) expect(client.hasUnsyncedChanges).toBe(false);
+      expect(text(writers[0]!.client)).toBe(text(writers[1]!.client));
+    }, 10_000);
+    const saved = await (await call("owner", project() + "/document")).json() as { document: ScriptDocumentV2 };
+    const final = saved.document.activeDraft.blocks.find(b => b.type === "narration")!.text;
+    expect(typed.filter(word => final.split(word).length !== 2)).toEqual([]);
+    expect(typed.length).toBeGreaterThan(50);
+    for (const { socket } of writers) socket.close();
+    await Promise.all(writers.map(({ closed }) => closed));
+  });
+
   it("closes at the session's last moment even if nobody says so", async () => {
     const socket = connect(await ticketFor("viewer"), upgradeStatement("viewer", { expiresAt: Date.now() + 2_000 }));
     expect(await outcome(socket)).toBe(101);
