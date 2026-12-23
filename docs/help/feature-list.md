@@ -16,11 +16,12 @@ Checked on 23 December 2026.
 
 | State | What it means |
 | --- | --- |
-| **Works** | I did it myself in the running app, with made-up projects. |
-| **Works, by test** | I could not try it by hand. An automated check of this version does it and passes. |
-| **Seen in code only** | It is built, but I could only read it. Treat it as unproven. |
+| **Works** | Done by hand in the running app, with made-up projects. |
+| **Works, by test** | Not tried by hand. An automated check of this version does it and passes. |
+| **Seen in code only** | It is built, but was only read, not run. Treat it as unproven. |
 | **Partly** | Some of it works. The row says what is missing. |
 | **Not yet** | The button is there but switched off, or the feature is planned. |
+| **Broken** | It is there, but it failed when tried. |
 
 ★ marks the handy things that are easy to forget.
 
@@ -106,7 +107,7 @@ Open **Project settings** (the gear at the top).
 | **Invite by email** | Invites someone who already has a VERA account, with the role you pick. They must accept. **Withdraw** cancels it. | Producers | **Works**. Withdraw was seen, not pressed. |
 | Change a role | Pick a new role beside the person's name. Making someone a Producer asks you to confirm. | Producers | **Works** |
 | **Remove from project…** | In the **⋯** beside a person. They lose access at once. | Producers | **Works, by test** |
-| **Hand ownership on…** | Passes the project to another Producer. You stay a Producer. | Owner | **Works, by test**. I stopped at the confirmation. |
+| **Hand ownership on…** | Passes the project to another Producer. You stay a Producer. | Owner | **Works, by test**. By hand, only as far as the confirmation. |
 | ★ **Open to join** | Anyone with a VERA account can join as a Researcher. | Owner | **Works** |
 | **Narration pace**, **Delivery** | Two more pages in Project settings. | — | **Not yet**. They only show placeholder text. |
 | **Comments** | A discussion on each source. The button shows how many are new. | Viewers read; everyone else can reply | **Works** |
@@ -332,7 +333,7 @@ the normal sign-in.
 | **Add section** | Puts a heading in the script. In the **▾** beside **+ Add row**. Rename it or remove it from its **⋯** menu. | **Works** |
 | **Undo** | `Ctrl+Z` or `⌘Z`. The button says what it will undo. | **Works** |
 | ★ **Recent actions ▾** | Lists your last changes, so you can see what Undo will take back. | **Works** |
-| Redo | `Ctrl+Shift+Z` or `⌘⇧Z` | **Works, by test**, but only when a script is shared through accounts. It did nothing in a script of my own. |
+| Redo | `Ctrl+Shift+Z` or `⌘⇧Z` | **Works, by test**, but only when a script is shared through accounts. It did nothing in a script on its own. |
 | **Delete row** | In the row's **⋯** menu. It asks first, and you can undo it. | **Works** |
 
 ## Put pictures and sound on the words
@@ -344,13 +345,13 @@ the normal sign-in.
 | **Onscreen Placeholder**, **Need to Find**, **Visual Undefined** | Stand-ins for a picture you don't have yet. | **Works** for the placeholder |
 | **Wall of Text** | Fills the screen with words you type. Use **+ Visual** on an empty row, then **Copy** to write the text. | **Works** |
 | **Hold** | How many seconds a picture with no narration stays up. | **Works** |
-| **Graphic…** | Adds a lower third (a name and title) over the selected words. | **Works** as far as choosing it. I did not place one. |
+| **Graphic…** | Adds a lower third (a name and title) over the selected words. | **Works** as far as choosing it. Placing one passes by test. |
 | **Saved Research still…** | Adds a picture from the Library to the selected words. | **Works** as far as the picker. Placing one passes by test. |
 | **Reselect range** | Change which words a picture covers. You can also drag its brackets, or move them with the arrow keys. | **Works, by test** |
 | **Change type**, **Stash visual**, **Delete** | In a picture's **⋯** menu. | **Works, by test** |
 | ★ **Refine clip** | Trim a clip in the script: step frame by frame and press `I` or `O`. **Reset to logged range** puts it back. | **Works** |
 | **Add audio bed** | Runs music under one or more rows. In the row's **⋯** menu. **Edit music cue** changes its level and trim. | **Works** to add. Editing passes by test. |
-| Transitions | A dissolve between two rows, or a fade up from black. Offered only where the two pictures allow it. | **Works, by test**. My sample script never offered one. |
+| Transitions | A dissolve between two rows, or a fade up from black. Offered only where the two pictures allow it. | **Works, by test**. The sample script never offered one. |
 | **Quote template…** | Chooses the look of new quote boxes. There is one look today. | **Works** to open |
 
 ## Use your Research in the script
@@ -404,8 +405,8 @@ Open **History**.
 ## Write with other people
 
 This needs a script shared through VERA accounts.
-Every row here was checked **by test** only, except that I read comments in both
-editors, and posted a reply as a Viewer in the rebuilt one.
+Every row here was checked **by test** only, except comments: those were read in
+both editors, and a Viewer posted a reply in the rebuilt one.
 
 | Feature | What it does |
 | --- | --- |
@@ -428,7 +429,7 @@ editors, and posted a reply as a Viewer in the rebuilt one.
 
 | Feature | What it does | State |
 | --- | --- | --- |
-| ★ **Export prompter…** | Makes a plain text file of the spoken words for a teleprompter. It leaves out directions and the Stash. A second file records the beats. | **Works** to prepare both files. I did not download them. |
+| ★ **Export prompter…** | Makes a plain text file of the spoken words for a teleprompter. It leaves out directions and the Stash. A second file records the beats. | **Works** to prepare both files. They were not downloaded. |
 | **Latest build** | Shows problems from the last time the video was built, such as music that ends early. | **Works** when there is no build. The rest passes by test. |
 | ★ **Play while you wait** | A small game, Clip Breaker, made from your own script. It is offered while a long build runs. | **Works, by test** |
 
@@ -449,7 +450,7 @@ is **Seen in code only**.
 
 ## The rebuilt editor
 
-What I found working on 23 December 2026, at `/next/`.
+What worked on 23 December 2026, at `/next/`.
 
 | Feature | State |
 | --- | --- |
@@ -457,17 +458,18 @@ What I found working on 23 December 2026, at `/next/`.
 | First row of an empty script | **Not yet**. There is no way to add one here; add it in the original editor. |
 | Selected-words bar | **Works** to open. It also has **Add comment**. |
 | **Library**: browse, search, filter, and a clip player | **Works** |
-| Placing a quote | **Partly**. The window opens and asks you to pick a spot. I did not finish placing one. |
+| Placing a quote | **Partly**. The window opens and asks you to pick a spot. Placing one was not finished by hand. |
 | Placing a clip | **Not yet** with its button |
 | **+ Visual** on a row | **Not yet** in rows that already have narration |
 | A picture's **⋯** menu | **Partly**. **Delete** works, and so does **Trim** on footage. Some types can be changed. The rest say "Not available yet". |
+| **YouTube presentation**: show a clip as its YouTube page, with highlights and camera moves | **Works, by test** |
 | Stash a row | **Works** |
 | ★ **Sort rows** by keyboard | **Works** for selecting. Press `Space` to pick rows, `Shift+↑` `Shift+↓` for more, and `M` to choose where they go. |
 | ★ Running time | **Works**. The bottom bar estimates the video's length from your word count and reading speed. Click it to change the speed. |
 | **Project settings** | **Partly**. You can change the project name, reading speed, how long stills last, image zoom, image background, hiding black bars, the countdown before a Wall of Text, and highlights. Everything else is switched off. |
 | **Report a problem** | **Works** to open (the bug button). Nothing was sent. |
 | **History** | **Works** to open, though it can take several seconds. |
-| **Comments** | **Works**. I opened a discussion and posted a reply. |
+| **Comments** | **Works**. Opening a discussion and replying were both tried. |
 | Viewing as a Viewer | **Works**. Editing controls disappear and a note says why. |
 | **View settings**, **Build**, and **Research** at the top | **Not yet** |
 | **Wide** and **Tight**, **+ Comment on row** | **Not yet** |
@@ -502,12 +504,17 @@ Only in the rebuilt editor:
 | | `Ctrl+Z` or `⌘Z`, `Esc` | Undo a move, clear the selection |
 | Clip player | `Space` | Play or pause |
 | | `←` `→`, `I`, `O` | Step one frame, set start, set end |
-| Comments | `Ctrl+Enter` or `⌘Enter` | Post |
+| | `Esc` | Close the player |
+| **YouTube presentation** | `Space` | Play or pause |
+| | `←` `→` `Home` `End` | Step one frame, go to the start or end |
+| | `Esc` | Cancel a drag or close a menu |
+| Comments | `Ctrl+Enter` or `⌘Enter`, `Esc` | Post, close and keep your draft |
 
 ## Not in Authoring yet
 
 - A **Build** button. Building the video still takes typed commands.
 - A way to go to and from Research with one click.
+- Playing the script from start to finish inside VERA.
 - Tables on screen.
 - Reviewing an editor's Resolve changes inside VERA.
 - Uploading to Google Drive, and choosing how the finished video is rendered.
