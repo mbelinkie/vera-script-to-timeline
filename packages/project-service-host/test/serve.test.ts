@@ -98,6 +98,38 @@ async function authoringRequests(projects: (request: Request) => Promise<Respons
   return { request, authorized, sessionProof, projects, host };
 }
 
+it("#1963 frames a run of words over both command routes and refuses anything but the exact command", async () => {
+  const { document, narrated } = pictureMoveFixture();
+  const row = document.activeDraft.blocks.find((block) => block.id === narrated.id);
+  if (row?.type !== "narration") throw new Error("missing narrated row");
+  row.text = "one two three four five";
+  let offset = 0;
+  const tokens = row.text.split(" ").map((value) => {
+    const token = { id: randomUUID(), value, startOffset: offset, endOffset: offset + value.length };
+    offset += value.length + 1;
+    return token;
+  });
+  row.tokens = [tokens[0]!, ...tokens.slice(1)];
+  row.overlayEvents = [];
+  expect(validateScriptDocumentV2(document).valid).toBe(true);
+  const command = { kind: "set_on_camera_framing_range", blockId: row.id,
+    startTokenId: tokens[1]!.id, endTokenId: tokens[2]!.id, framing: "tight" };
+  const { authorized } = await authoringRequests();
+  const body = { document, command, expectedSequenceVersion: row.primaryVisualSequence!.version };
+  for (const route of ["command", "visual-command"]) {
+    const result = await (await authorized(route, body)).json() as { ok: boolean; document: ScriptDocumentV2 };
+    expect(result.ok, route).toBe(true);
+    const cards = projectPrimarySequenceV2(result.document).rows.find((item) => item.blockId === row.id)!.cards;
+    expect(cards.map((card) => [card.framing, card.startTokenIndex, card.endTokenIndexExclusive]))
+      .toEqual([["wide", 0, 1], ["tight", 1, 3], ["wide", 3, 5]]);
+    const vera = await (await authorized(route, { ...body, command: { ...command, framingBy: "vera" } })).json() as { ok: boolean };
+    expect(vera.ok, route).toBe(true);
+    for (const bad of [{ framing: "close" }, { framingBy: "editor" }, { framingBy: undefined, extra: 1 }, { endTokenId: "" }]) {
+      expect((await authorized(route, { ...body, command: { ...command, ...bad } })).status, route).toBe(400);
+    }
+  }
+});
+
 it("bridges only the exact passive build display GET after local browser proof", async () => {
   const projectId = randomUUID();
   const origin = "http://127.0.0.1:38429";
