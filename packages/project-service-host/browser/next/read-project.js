@@ -83,7 +83,9 @@ export async function readScriptPresenceAccess(projectId, expectedActorId, reque
   }
 }
 
-/** Existing account session or local enrollment; never create a lease or write a document. */
+/** Existing account session or local enrollment; never create a lease or write a document.
+ * The one exception is a catalog project nobody has opened here yet: its empty script is
+ * made on that first open (Research #286). Opening it again changes nothing. */
 export async function readProjectSession(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includePictureHeaders = false } = {}) {
   if (typeof projectId !== "string" || !projectIdPattern.test(projectId)) {
     throw new Error("Invalid project link.");
@@ -116,7 +118,16 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     throw new Error("Project access unavailable.");
   }
   const path = `/authoring/projects/${projectId}`;
-  const [metadata, saved] = await Promise.all([get(path), get(path + "/document")]);
+  const read = () => Promise.all([get(path), get(path + "/document")]);
+  let [metadata, saved] = await read();
+  if (metadata.status === 404 && identity.membershipManagedByCatalog === true) {
+    const opened = await request(path + "/open", {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: "{}",
+      credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12_000),
+    });
+    if (!opened.ok) throw new Error("Project access unavailable.");
+    [metadata, saved] = await read();
+  }
   if (!metadata.ok || !saved.ok) throw new Error("Project access unavailable.");
   const [{ project }, head] = await Promise.all([metadata.json(), saved.json()]);
   const document = head?.document;

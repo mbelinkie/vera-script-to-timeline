@@ -289,8 +289,11 @@ export function createAccountAuthoringHandler(
       // checks manage_settings (including replays); never grant a document lease here.
       const settingsPatch = request.method === "PATCH" &&
         /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/settings)?$/u.test(url.pathname);
+      // The first open edits no script and any member may do it, so it needs no document lease.
+      const firstOpen = request.method === "POST" &&
+        /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/open$/u.test(url.pathname);
       const countdownRoute = isCountdownBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-      if (request.method !== "GET" && !settingsPatch && !countdownRoute && url.pathname !== "/authoring/projects" &&
+      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {

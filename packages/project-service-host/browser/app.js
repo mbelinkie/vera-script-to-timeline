@@ -936,8 +936,10 @@ async function showScript(projectId) {
   updateUndo();
   project = savedProject;
   activeProjectId = projectId;
-  element("script-title").textContent = savedScript.document.title;
-  document.title = `${savedScript.document.title} · VERA Authoring`;
+  // The catalog's name is the project's one name; the script's own title is only its first copy.
+  const shownTitle = accountPanel.catalogManaged() ? project.title : savedScript.document.title;
+  element("script-title").textContent = shownTitle;
+  document.title = `${shownTitle} · VERA Authoring`;
   projectTitle.value = project.title;
   openSaved.href = projectLink(projectId);
   history.replaceState(null, "", projectLink(projectId));

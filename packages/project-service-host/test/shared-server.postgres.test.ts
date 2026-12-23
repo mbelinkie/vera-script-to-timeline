@@ -193,6 +193,8 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect((await call("outsider", `/projects/${projectId}/access`)).status).toBe(403);
     expect((await lease("editor", otherId)).status).toBe(403);
     expect((await call("editor", `/projects/${otherId}/document`)).status).toBe(403);
+    // A first open (Research #286) never adopts a project from before the catalog, even for its catalog member.
+    expect((await call("editor", `/projects/${legacyProject}/open`, "POST", {})).status).toBe(403);
     // The catalog is the only writer: Authoring's own grant command refuses.
     expect((await call("owner", `/projects/${projectId}/members/${ids.viewer}`, "PATCH", { role: "editor" })).status).toBe(403);
     expect((await admin.query("SELECT 1 FROM stt_authoring.vera_project_members WHERE project_id=ANY($1)", [[projectId, otherId]])).rows).toEqual([]);

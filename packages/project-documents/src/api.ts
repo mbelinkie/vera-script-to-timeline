@@ -170,6 +170,14 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         fields(await jsonBody(request), [], []);
         return response(200, { writeSessionId: await deps.authorization.openWriteSession(requireUuid(writeSession[1]), principal) });
       }
+      const firstOpen = /^\/v1\/projects\/([^/]+)\/open$/u.exec(path);
+      if (firstOpen) {
+        if (request.method !== "POST") return response(404, { error: "not_found" });
+        queryFields(url, []);
+        fields(await jsonBody(request), [], []);
+        const opened = await deps.documents.openCatalogProject(requireUuid(firstOpen[1]), principal);
+        return response(opened.created ? 201 : 200, opened);
+      }
       const access = /^\/v1\/projects\/([^/]+)\/access$/u.exec(path);
       if (access) {
         if (request.method !== "GET") return response(404, { error: "not_found" });

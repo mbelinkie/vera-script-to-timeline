@@ -253,7 +253,7 @@ async function start() {
     // through its live script (#1979), opened above.
     const context = project.headerContext;
     if (context?.role) {
-      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog }, project);
+      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId }, project);
       addEventListener("pagehide", event => { if (!event.persisted) projectSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {

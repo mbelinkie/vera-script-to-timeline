@@ -3,7 +3,7 @@
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
-import { barsLabel, motionLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
+import { barsLabel, catalogNameLimit, motionLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
@@ -34,18 +34,14 @@ const number = (h, attrs) => h("input", "ps-number", { type: "number", ...attrs 
 
 function general({ h, add, settings, readOnly, drafts }) {
   add(heading(h, "General", "Name, description, rights basis, archiving and deleting."));
-  // Where the VERA catalog owns the name, it is shown here and changed nowhere in Authoring yet (Research #286).
-  const fixed = settings.sharedCatalog;
-  const input = h("input", "ps-text", { type: "text", "data-ps-name": "1", maxlength: "300" });
+  const input = h("input", "ps-text", { type: "text", "data-ps-name": "1", maxlength: String(settings.sharedCatalog ? catalogNameLimit : 300) });
   const save = button(h, "Save name", " ps-btn-gold", { "data-ps-name-save": "1" });
   const cancel = button(h, "Cancel", "", { "data-ps-name-cancel": "1" });
   const actions = h("div", "ps-actions", null, save, cancel);
   const row = card(h, "name", h("label", "ps-field ps-field-title", null, cardTitle(h, "Project name"), input),
-    note(h, fixed ? "The project’s name in Authoring. It can’t be changed here yet, because Research and the home page keep their own copy of it." :
-      "One name, shown in Research, in Authoring and on the home page."));
-  if (fixed) unwired(input, readOnly);
+    note(h, "One name, shown in Research, in Authoring and on the home page."));
   add(row);
-  const canRename = settings.writable && !fixed;
+  const canRename = settings.writable;
   const dirty = () => canRename && drafts.name !== undefined && drafts.name !== settings.title.state().current?.value;
   const drawActions = () => {
     if (!dirty()) actions.remove(); else if (!actions.parentNode) row.insertBefore(actions, row.children[2] ?? null);
@@ -55,7 +51,7 @@ function general({ h, add, settings, readOnly, drafts }) {
       // Newer typing outlives a retry of the earlier name.
       const text = (canRename ? drafts.name : undefined) ?? value ?? "";
       if (input.value !== text) input.value = text;
-      if (!fixed) input.disabled = !enabled;
+      input.disabled = !enabled;
       drawActions();
     } });
   const commit = () => {

@@ -995,7 +995,7 @@ export function createAuthoringHandler(
     if (path === "/account" && request.method === "GET" && !trustedAccountBrowser) {
       return Response.json({ mode: "local" }, { status: 404 });
     }
-    const accountRoute = /^\/projects\/[0-9a-f-]{36}\/(?:access|write-session|members(?:\/[0-9a-f-]{36})?)$/iu.test(path);
+    const accountRoute = /^\/projects\/[0-9a-f-]{36}\/(?:access|open|write-session|members(?:\/[0-9a-f-]{36})?)$/iu.test(path);
 
     const historyRoute = isHistoryBrowserRoute(path, request.method);
     const restoreRoute = request.method === "POST" &&
