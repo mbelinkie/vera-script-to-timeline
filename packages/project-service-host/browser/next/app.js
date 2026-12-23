@@ -150,13 +150,16 @@ async function remount(scriptDocument, restore) {
 
 const showingComments = () => row2Tab(row2Selected(savedProject?.headerContext?.role, sidebarPanel(params))) === "comments";
 // Marked words open their thread, from whichever sidebar tab is showing (#1278).
-const openCommentThread = threadId => openComment(undefined, threadId);
+// `keepCaret` is a click in words being edited: it never moves focus or rebuilds the page. Showing
+// Comments still rebuilds it (#1982), so from another tab such a click only places the caret.
+const openCommentThread = (threadId, { keepCaret = false } = {}) =>
+  keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
 // Only the tab address enters browser history. Capture, proof and draft never do.
-function openComment(anchor, threadId) {
+function openComment(anchor, threadId, keepCaret = false) {
   if (openingComment || !commentAccount?.active || !savedProject) return false;
   if (threadId && showingComments()) {
     // The discussion is already on the page: nothing to read, save or draw first.
-    frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:threadId}));
+    frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret}}));
     return true;
   }
   openingComment = true;
@@ -168,7 +171,7 @@ function openComment(anchor, threadId) {
       if (!threadId && !capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
       status.textContent = "";
       status.setAttribute("role", "status");
-      await showComments(project, threadId ? "vera-open-thread" : "vera-open-comment", threadId ?? capture);
+      await showComments(project, threadId ? "vera-open-thread" : "vera-open-comment", threadId ? {threadId} : capture);
     } catch {
       status.textContent = threadId ? "Couldn’t open this comment. Reload the project and try again." :
         "Couldn’t capture these words. Reload the project and select them again.";
