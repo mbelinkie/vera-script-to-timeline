@@ -58,7 +58,26 @@ Viewers can look at everything but not change it.
 - ★ **Open to join.** Let anyone with a VERA account add themselves, so you
   don't have to invite people one at a time.
 
-<!-- AUTHORING-HANDY -->
+### In Authoring
+
+- ★ **Tab splits a row.** Press `Tab` in the narration to start a new row there.
+  `Backspace` at the start of a row joins it back.
+- ★ **Select words to see more.** A small bar appears for adding a picture,
+  marking a stage direction, splitting, or stashing the words.
+- ★ **Find a clip from the script.** Select words and press `Ctrl+Shift+F`
+  (`⌘⇧F`). The Library opens with the closest matches first, ready to put on
+  those words.
+- ★ **Stash, don't delete.** Words, rows and pictures can wait in the **Stash**
+  and come back later.
+- ★ **Sort rows is only a trial.** Move everything about; the script does not
+  change until you press **Accept**. You can even keep the new order and drop
+  the edits, or the other way round.
+- ★ **Trim with I and O.** Use **Refine clip** on footage in the script.
+- ★ **Name a checkpoint** before a big change. **Restore** brings it back
+  without losing anything since.
+- ★ **Export prompter…** turns the script into plain text for a teleprompter.
+- ★ **Clip Breaker.** While a long build runs, VERA offers a small game made
+  from your own script.
 
 ---
 
@@ -276,4 +295,219 @@ The extension uses the Control key on a Mac too. You can change both at
 
 # Authoring
 
-*This half is being checked now and will be added next.*
+There are **two versions of the script editor** right now.
+
+- **The original editor** opens by default. It does the most, and it is the one
+  to use for real work today.
+- **The rebuilt editor** is the new design. Add `/next/` after the address to
+  see it, for example `…/next/?project=…`. Parts of it still say "Not available
+  yet". It will replace the original one when it is finished.
+
+Everything below is about the original editor unless it says otherwise. The
+rebuilt one has its own section.
+
+Authoring was tried on its own test server with made-up scripts. **There is no
+button to it from Research yet**, and it opens from a private link rather than
+the normal sign-in.
+
+## Start a script
+
+| Feature | What it does, and how to get there | Who | State |
+| --- | --- | --- | --- |
+| **New script** | Type a **Project name** and press **Start script**. | Everyone | **Works** |
+| **Open a saved script** | Paste the script's address or its project ID. | Everyone in the project | **Works** |
+| Rename the project | Click the name beside **Project ·** at the top. | Producers | **Works** |
+| Saving | Happens by itself as you type. The word **Saved** shows at the top. | — | **Works** |
+| **Aa** and **Thumbnails** sliders | Make the text or the pictures bigger. This changes only your own view. | Everyone | **Works** |
+
+## Write the words
+
+| Feature | What it does, and how to get there | State |
+| --- | --- | --- |
+| **+ Add row** | Adds a new row of narration. | **Works** |
+| ★ Split a row | Press `Tab` where you want the break. | **Works** |
+| Join two rows | Press `Backspace` at the very start of the second one. | **Works** |
+| ★ Selected-words bar | Select any words and a small bar appears: **Add visual**, **Make stage direction**, **Split into new row**, **Stash words**. | **Works** |
+| ★ **Make stage direction** | Marks words as a note to the speaker, in [brackets]. They are not read out. **Make spoken** turns them back. | **Works** |
+| **Add section** | Puts a heading in the script. In the **▾** beside **+ Add row**. Rename it or remove it from its **⋯** menu. | **Works** |
+| **Undo** | `Ctrl+Z` or `⌘Z`. The button says what it will undo. | **Works** |
+| ★ **Recent actions ▾** | Lists your last changes, so you can see what Undo will take back. | **Works** |
+| Redo | `Ctrl+Shift+Z` or `⌘⇧Z` | **Works, by test**, but only when a script is shared through accounts. It did nothing in a script of my own. |
+| **Delete row** | In the row's **⋯** menu. It asks first, and you can undo it. | **Works** |
+
+## Put pictures and sound on the words
+
+| Feature | What it does, and how to get there | State |
+| --- | --- | --- |
+| **On Camera** | Every new row starts with the presenter on camera. Choose **Wide** or **Tight**. | **Works** |
+| Picture over some words | Select the words, then **Add visual**. The words get numbered brackets. | **Works** |
+| **Onscreen Placeholder**, **Need to Find**, **Visual Undefined** | Stand-ins for a picture you don't have yet. | **Works** for the placeholder |
+| **Wall of Text** | Fills the screen with words you type. Use **+ Visual** on an empty row, then **Copy** to write the text. | **Works** |
+| **Hold** | How many seconds a picture with no narration stays up. | **Works** |
+| **Graphic…** | Adds a lower third (a name and title) over the selected words. | **Works** as far as choosing it. I did not place one. |
+| **Saved Research still…** | Adds a picture from the Library to the selected words. | **Works** as far as the picker. Placing one passes by test. |
+| **Reselect range** | Change which words a picture covers. You can also drag its brackets, or move them with the arrow keys. | **Works, by test** |
+| **Change type**, **Stash visual**, **Delete** | In a picture's **⋯** menu. | **Works, by test** |
+| ★ **Refine clip** | Trim a clip in the script: step frame by frame and press `I` or `O`. **Reset to logged range** puts it back. | **Works** |
+| **Add audio bed** | Runs music under one or more rows. In the row's **⋯** menu. **Edit music cue** changes its level and trim. | **Works** to add. Editing passes by test. |
+| Transitions | A dissolve between two rows, or a fade up from black. Offered only where the two pictures allow it. | **Works, by test**. My sample script never offered one. |
+| **Quote template…** | Chooses the look of new quote boxes. There is one look today. | **Works** to open |
+
+## Use your Research in the script
+
+Open **Library** at the top, or press `Ctrl+Shift+F` (`⌘⇧F`).
+
+| Feature | What it does, and how to get there | State |
+| --- | --- | --- |
+| Browse | See clips, quotes, stills and audio. Filter by **Topic** or **Logger**, or tick **Show used**. | **Works** |
+| ★ Find a clip for some words | Select the words and press `Ctrl+Shift+F`. The Library opens ready to put a clip on them, closest matches first. | **Works** to open. The matching order passes by test. |
+| **Place in script** | Puts a clip in a gap, or beside a row. You can also drag it. | **Works** with the button. Dragging passes by test. |
+| **Place quote** | Adds the quote to the narration with a quote box. Drop it on words to attach it without changing them. | **Works** |
+| ★ **Place audio only** | Uses just the sound of a clip. Select words first. | **Works, by test** |
+| **Preview** | Plays a clip before you place it. | **Partly checked**. The player opened, but YouTube could not be reached. |
+| Compare with Research | Tells you when a clip has changed in Research since you placed it, and lets you keep or update it. | **Works, by test** |
+
+## Set things aside: the Stash
+
+The **Stash** is a holding area for ideas and cut material. Nothing in it is
+part of the video.
+
+| Feature | What it does, and how to get there | State |
+| --- | --- | --- |
+| **Add note** | Write yourself a reminder. Tick it off when it is done. | **Works** |
+| ★ **Stash words**, **Stash row**, **Stash visual** | Moves something out of the script without losing it. | **Works** for rows and words. Stashing a visual passes by test. |
+| ★ Stash several rows | **Select range** in a row's **⋯** menu, then click the last row. | **Works, by test** |
+| **Restore…** | Puts a stashed row back. **Duplicate as new…** makes a copy. | **Works** |
+| **Insert into narration…** | Turns a note into words in the script. | **Works** |
+| Attach research | Add a clip, quote, still or audio to a note. | **Works, by test** |
+| Sections, order and nesting | Group the Stash, move items, or put one under another. | **Works, by test** |
+
+## Rearrange the script
+
+| Feature | What it does, and how to get there | State |
+| --- | --- | --- |
+| ★ **Sort rows** | Shrinks every row to one line so you can move them about. It is only a trial: nothing changes until you press **Accept**. | **Works** |
+| **Undo trial action**, **Discard all** | Step back, or drop the whole trial. | **Works, by test** |
+| ★ **Keep sorting, undo edits** and **Keep edits, undo sorting** | In the **▾** beside **Accept**. Keep only half of what you did. | **Works, by test** |
+
+## Go back to an earlier version
+
+Open **History**.
+
+| Feature | What it does | Who | State |
+| --- | --- | --- | --- |
+| **Save checkpoint** | Gives this version a name, such as "First cut". | Editors and Producers | **Works** |
+| **Compare with now** | Lists what has changed since. | Everyone | **Works, by test** |
+| **Approve** | Marks a checkpoint as approved. | Producers | **Works** |
+| ★ **Restore** | Brings a checkpoint back as a new version. Nothing later is lost. | Editors and Producers | **Works, by test** |
+
+## Write with other people
+
+This needs a script shared through VERA accounts.
+Every row here was checked **by test** only, except that I read comments in both
+editors, and posted a reply as a Viewer in the rebuilt one.
+
+| Feature | What it does |
+| --- | --- |
+| Live editing | Two people can type in the same script, even in the same row. |
+| Who is here | Names of the people in the script, and where they are. |
+| Working offline | Your typing is kept and joined up when you reconnect. |
+| **Comments** | Discuss words, a picture, a row or the gap between rows. Mention people, reply, **Resolve** and **Reopen**. |
+| ★ **Show contributions** | Highlights what others changed since your last visit. |
+
+**What each role can do in Authoring**
+
+| Role | Can do |
+| --- | --- |
+| Viewer | Read, preview and comment. |
+| Researcher | The same as a Viewer here. |
+| Editor | Write and change the script. |
+| Producer | All of that, plus project settings and approving checkpoints. |
+
+## Get the script out
+
+| Feature | What it does | State |
+| --- | --- | --- |
+| ★ **Export prompter…** | Makes a plain text file of the spoken words for a teleprompter. It leaves out directions and the Stash. A second file records the beats. | **Works** to prepare both files. I did not download them. |
+| **Latest build** | Shows problems from the last time the video was built, such as music that ends early. | **Works** when there is no build. The rest passes by test. |
+| ★ **Play while you wait** | A small game, Clip Breaker, made from your own script. It is offered while a long build runs. | **Works, by test** |
+
+## Build the video in DaVinci Resolve
+
+**There is no button for this yet.** It is done with typed commands on a Mac
+that has DaVinci Resolve Studio. None of it could be tried here, so every row
+is **Seen in code only**.
+
+| What you can do | What happens |
+| --- | --- |
+| Build a timeline | Makes a new Resolve timeline with the pictures, temporary narration, music and graphics in place, then checks it. |
+| Prepare the media first | Gathers the clips and makes the temporary narration. Paid voices need you to confirm and set a spending limit. |
+| See what an editor changed | Lists clips moved, trimmed, added or removed since the build. |
+| Compare with today's script | Shows what changed in Resolve and what changed in the script, side by side. |
+| Find the takes | Goes through a presenter's recording and lists every attempt at each passage. |
+| Make a source list | Writes out your sources, ready for a YouTube description. |
+
+## The rebuilt editor
+
+What I found working on 23 December 2026, at `/next/`.
+
+| Feature | State |
+| --- | --- |
+| Typing, `Tab` to split, `Backspace` to join, Undo | **Works** in a small script. In a long sample script, saving stopped with **Sync failed** after a few edits. |
+| First row of an empty script | **Not yet**. There is no way to add one here; add it in the original editor. |
+| Selected-words bar | **Works** to open. It also has **Add comment**. |
+| **Library**: browse, search, filter, and a clip player | **Works** |
+| Placing a quote | **Partly**. The window opens and asks you to pick a spot. I did not finish placing one. |
+| Placing a clip | **Not yet** with its button |
+| **+ Visual** on a row | **Not yet** in rows that already have narration |
+| A picture's **⋯** menu | **Partly**. **Delete** works, and so does **Trim** on footage. Some types can be changed. The rest say "Not available yet". |
+| Stash a row | **Works** |
+| ★ **Sort rows** by keyboard | **Works** for selecting. Press `Space` to pick rows, `Shift+↑` `Shift+↓` for more, and `M` to choose where they go. |
+| ★ Running time | **Works**. The bottom bar estimates the video's length from your word count and reading speed. Click it to change the speed. |
+| **Project settings** | **Partly**. You can change the project name, reading speed, how long stills last, image zoom, image background, hiding black bars, the countdown before a Wall of Text, and highlights. Everything else is switched off. |
+| **Report a problem** | **Works** to open (the bug button). Nothing was sent. |
+| **History** | **Works** to open, though it can take several seconds. |
+| **Comments** | **Works**. I opened a discussion and posted a reply. |
+| Viewing as a Viewer | **Works**. Editing controls disappear and a note says why. |
+| **View settings**, **Build**, and **Research** at the top | **Not yet** |
+| **Wide** and **Tight**, **+ Comment on row** | **Not yet** |
+
+## Authoring keyboard shortcuts
+
+| Where | Keys | What happens |
+| --- | --- | --- |
+| Anywhere | `Ctrl+Z` or `⌘Z` | Undo |
+| Shared scripts | `Ctrl+Shift+Z` or `⌘⇧Z` | Redo |
+| Anywhere | `Ctrl+Shift+F` or `⌘⇧F` | Open the Library, for the selected words if there are any |
+| Narration | `Enter` | New paragraph |
+| | `Tab` | Split the row |
+| | `Backspace` at the start | Join to the row above |
+| | `Esc` | Leave the text |
+| Picture and music brackets | `←` `→` `Home` `End` | Move the bracket |
+| | `Enter`, `Esc` | Keep it, cancel |
+| Picture range | `Alt+Shift+←` `Alt+Shift+→` | Change the selected words |
+| Trimming footage | `I`, `O` | Set the start, set the end |
+| Filmstrip and playhead | `←` `→` `Home` `End` | Step through frames |
+| Choosing a range of rows | `↑` `↓`, `Enter`, `Esc` | Move, choose, cancel |
+| Moving a row by its handle | `↑` `↓`, `Enter`, `Esc` | Move, drop, cancel |
+| Menus | `↑` `↓` `Home` `End`, `Esc` | Move, close |
+| Clip Breaker | `←` `→` or the mouse, `Esc` | Move, close |
+
+Only in the rebuilt editor:
+
+| Where | Keys | What happens |
+| --- | --- | --- |
+| **Sort rows** | `Space`, `Shift+↑` `Shift+↓` | Pick a row, pick more |
+| | `M` | Move the picked rows |
+| | `Ctrl+Z` or `⌘Z`, `Esc` | Undo a move, clear the selection |
+| Clip player | `Space` | Play or pause |
+| | `←` `→`, `I`, `O` | Step one frame, set start, set end |
+| Comments | `Ctrl+Enter` or `⌘Enter` | Post |
+
+## Not in Authoring yet
+
+- A **Build** button. Building the video still takes typed commands.
+- A way to go to and from Research with one click.
+- Tables on screen.
+- Reviewing an editor's Resolve changes inside VERA.
+- Uploading to Google Drive, and choosing how the finished video is rendered.
