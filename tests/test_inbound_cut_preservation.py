@@ -637,6 +637,67 @@ def recorded_again(
     return after
 
 
+def edited_by_the_product(document: Json, inserted: str) -> Json:
+    """The script after the app's own text edit adds words at the end of its row."""
+    result = subprocess.run(
+        [
+            "node_modules/.bin/tsx",
+            "--eval",
+            """
+import { createRowEditSessionV2 } from './packages/contracts/src/authoring-v2.ts';
+import { readFileSync } from 'node:fs';
+const {document, inserted, editId} = JSON.parse(readFileSync(0, 'utf8'));
+const row = document.activeDraft.blocks[0];
+const end = row.text.length;
+console.log(JSON.stringify(createRowEditSessionV2(document).apply({
+  kind: 'edit_narration_text', rowId: row.id, startOffset: end, endOffset: end,
+  insertedText: inserted, editId,
+})));
+""",
+        ],
+        input=json.dumps(
+            {"document": document, "inserted": inserted, "editId": uid("added word")}
+        ),
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=ROOT,
+    )
+    edited = json.loads(result.stdout)
+    assert edited["ok"], str(edited["diagnostics"])
+    found: Json = edited["document"]
+    return found
+
+
+def bound_take(document: Json, sources: Json, audio: str, frames: int) -> Json:
+    """Compiler inputs once this recording of the row's present words is bound."""
+    row = document["activeDraft"]["blocks"][0]
+    inputs = rebound(json.dumps(document).encode(), sources)
+    (timing,) = inputs["dependencies"]["narrationTimingMaps"]
+    sound = {
+        "narrationAssetId": uid(f"{audio}-{row['version']}"),
+        "audioHash": "sha256:" + audio * 64,
+    }
+    timing.update(
+        sound,
+        blockRevision=row["version"],
+        textHash=digest(row["text"]),
+        tokens=[
+            {
+                "tokenId": token["id"],
+                "quotedText": token["value"],
+                "startOffset": token["startOffset"],
+                "endOffset": token["endOffset"],
+                "startTime": {"numerator": second, "denominator": 1},
+                "endBasis": "unknown",
+            }
+            for second, token in enumerate(row["tokens"])
+        ],
+    )
+    timing["audio"].update(sound, durationSamples=frames * 2000)
+    return inputs
+
+
 def review_of(baseline: Json, built: Json, current: Json, after: Json) -> Json:
     """A finished build of ``baseline``, untouched in Resolve so far."""
     row = baseline["document"]["activeDraft"]["blocks"][0]["id"]
@@ -659,14 +720,15 @@ def spoken(manifest: Json) -> tuple[int, int]:
     return first, span["endFrame"] - span["startFrame"]
 
 
-def narration_trim_built(folder: Path, text: str | None = None) -> tuple[Json, Json]:
+def narration_trim_built(
+    folder: Path, text: str | None = None, golden: str = "root-child-overlay-return"
+) -> tuple[Json, Json]:
     """Accept a 12 frame head trim of a 96 frame narration, then build it."""
-    frozen = json.loads(
-        (COMPILER / "root-child-overlay-return.input.golden.json").read_text()
-    )
+    frozen = json.loads((COMPILER / f"{golden}.input.golden.json").read_text())
     if text:
         frozen = recorded_again(frozen, text, "f", 96)
     built = compile_inputs(frozen)
+    assert spoken(built) == (0, 96)
     case = review_of(frozen, built, frozen, built)
     narration = next(e for e in built["events"] if e["kind"] == "narration")
     seen_item(case, narration["eventId"]).update(
@@ -772,6 +834,28 @@ def test_the_next_build_cuts_only_the_recording_the_trim_was_made_for(
     accepted, _ = narration_trim_built(tmp_path)
     current = recorded_again(accepted, text, audio, frames)
     assert spoken(compile_inputs(current)) == expected
+
+
+def test_a_row_rewritten_in_the_app_after_accept_resolve_plays_in_full(
+    tmp_path: Path,
+) -> None:
+    """The four steps of #1995, each done by the product's own code."""
+    # 1 and 2: compile the 96 frame row, then accept the trim to 12 and 80.
+    # The app cannot edit the other tests' row: it holds a cutaway in a visual.
+    accepted, built = narration_trim_built(tmp_path, golden="flat")
+    assert spoken(built) == (12, 80)
+    document = accepted["document"]
+    row = document["activeDraft"]["blocks"][0]
+    # 3: add a word with the app's own edit. The accepted trim stays on the row.
+    edited = edited_by_the_product(document, " delta")
+    rewritten = edited["activeDraft"]["blocks"][0]
+    assert rewritten["text"] == row["text"] + " delta"
+    assert rewritten["version"] == row["version"] + 1
+    assert rewritten["resolveCut"] == row["resolveCut"]
+    # 4: bind the new 144 frame recording and compile.
+    script = save_and_reload(json.dumps(edited).encode(), tmp_path)
+    take = bound_take(json.loads(script), accepted["dependencies"], "d", 144)
+    assert spoken(compile_inputs(take)) == (0, 144)
 
 
 BRACKETED = SAME_WORDS + " [softly]"
