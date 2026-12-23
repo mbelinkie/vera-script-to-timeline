@@ -19,7 +19,7 @@ test("timezone plan covers every audited root/workspace file once, or explicitly
   assert.equal(suites.filter(s => s.kind === "vitest" && !s.expectedTests).length, 10);
   assert.ok(suites.find(s => s.id === "root").files.includes("scripts/long-script.test.mjs"));
   for (const file of ["scripts/df-lift/premac.test.mjs", "scripts/df-lift/z10-report.test.mjs",
-    "scripts/df-lift/z54-quote-placement.test.mjs"]) {
+    "scripts/df-lift/z54-quote-placement.test.mjs", "scripts/df-lift/region-style-loading.test.mjs"]) {
     assert.ok(suites.find(s => s.id === "root/lift").files.includes(file));
     assert.ok(!suites.find(s => s.id === "root").files.includes(file));
   }
@@ -27,7 +27,8 @@ test("timezone plan covers every audited root/workspace file once, or explicitly
   assert.ok(skipped.some(s => s.file === "packages/project-service-host/test/youtube-presentation-camera.browser.test.ts" && !s.test));
   for (const file of ["scripts/design-seed-app.test.mjs", "scripts/df-lift/next-seed.test.mjs",
     "scripts/visual-fidelity.test.mjs", "scripts/visual-fidelity-next.test.mjs", "scripts/visual-fidelity-selfrender.test.mjs",
-    "scripts/df-lift/z31-footage-inventory-gate.test.mjs", "scripts/df-lift/z11-hidden-count-startup.browser.test.mjs"]) {
+    "scripts/df-lift/z31-footage-inventory-gate.test.mjs", "scripts/df-lift/z11-hidden-count-startup.browser.test.mjs",
+    "scripts/df-lift/region-style-loading.browser.test.mjs"]) {
     assert.ok(skipped.some(s => s.file === file && !s.test), file);
   }
 });
@@ -54,6 +55,8 @@ test("mixed host and capture suites select the pure cases, never the known real 
   const skipPattern = new RegExp(lift.args[1].slice("--test-skip-pattern=".length), "u");
   const omissions = skipped.filter(s => s.reason === "real Chromium case imported by lift");
   assert.equal(omissions.length, 8);
+  assert.ok(omissions.some(s => s.file === "scripts/df-lift/z50-history-pointer.test.mjs" &&
+    s.test === "first native pointer click after acknowledged typing reaches History and row2"));
   for (const omitted of omissions) assert.ok(skipPattern.test(omitted.test));
   assert.ok(!skipPattern.test("Report a problem picks the r3 state from its data; offline wins over a failure"));
 });

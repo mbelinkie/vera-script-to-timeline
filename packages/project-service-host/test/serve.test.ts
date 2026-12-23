@@ -130,6 +130,40 @@ it("#1963 frames a run of words over both command routes and refuses anything bu
   }
 });
 
+it("#1965 saves take choices through the command route, for editors only", async () => {
+  const { document, narrated } = pictureMoveFixture();
+  const token = narrated.tokens[0]!.id;
+  const command = { kind: "edit_presenter_choices", changes: [
+    { kind: "use_reading", rowId: narrated.id, id: randomUUID(), words: { startTokenId: token, endTokenId: token },
+      readingId: randomUUID(), from: 0, to: 0, chosenBy: "editor" },
+    { kind: "set_shortlist", rowId: narrated.id, takeId: randomUUID(), shortlisted: true },
+  ] };
+  const body = { document, command, expectedRowEditRevision: document.rowEditRevision ?? 0 };
+  const { authorized } = await authoringRequests();
+  const result = await (await authorized("command", body)).json() as { ok: boolean; document: ScriptDocumentV2 };
+  expect(result.ok).toBe(true);
+  expect(result.document.activeDraft.blocks.find((block) => block.id === narrated.id)).toMatchObject({
+    presenterReadings: [{ id: command.changes[0]!.id }], presenterShortlist: [{ id: command.changes[1]!.takeId }] });
+  expect((await authorized("command", { document, command })).status).toBe(400);
+  for (const bad of [{ changes: [] }, { changes: [{ ...command.changes[0], from: 1 }] }, { extra: 1 }]) {
+    expect((await authorized("command", { ...body, command: { ...command, ...bad } })).status).toBe(400);
+  }
+
+  const asked: unknown[] = [];
+  const origin = "http://127.0.0.1:38429";
+  const viewer = createAuthoringHandler(origin, `Bearer ${privateToken}`, vi.fn(), undefined, false, (projectId, action) => {
+    asked.push([projectId, action]);
+    return Promise.reject(new ProjectAuthError("action_not_allowed", 403));
+  });
+  const post = async (path: string, value: unknown, headers: Record<string, string>) => await viewer.handle(new Request(`${origin}/authoring/${path}`, {
+    method: "POST", body: JSON.stringify(value),
+    headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin, ...headers },
+  })) as Response;
+  const { sessionProof } = await (await post("session", {}, { "X-VERA-Launch": viewer.launchCode })).json() as { sessionProof: string };
+  expect((await post("command", body, { "X-VERA-Session": sessionProof })).status).toBe(403);
+  expect(asked).toEqual([[document.projectId, "edit_document"]]);
+});
+
 it("bridges only the exact passive build display GET after local browser proof", async () => {
   const projectId = randomUUID();
   const origin = "http://127.0.0.1:38429";
@@ -3798,6 +3832,17 @@ describe("development QA service bootstrap and shutdown", () => {
       payload: { payloadId: originalSlot.payload.payloadId }, visualOnlyTiming: { durationOverrideMs: 4000 },
     }] });
   });
+  it("checks the size of saved history at startup and keeps serving when that check fails", async () => {
+    const config = await setup();
+    const h = infra(); // Refuses the size queries, like a database that cannot answer.
+    const lines: string[] = [];
+    const server = await startQaServer(config, { ...h, historySize: { diskPath: tmpdir(), write: line => lines.push(line) } });
+    running.push(server);
+    await vi.waitFor(() => { expect(lines).toEqual(["The size of saved history could not be checked. Try: npm run history:size"]); });
+    expect(h.query).toHaveBeenCalledWith("BEGIN READ ONLY");
+    expect((await fetch(`http://127.0.0.1:${config.port}/v1/projects/${randomUUID()}/document`)).status).toBe(401);
+    expect(lines).toHaveLength(1);
+  });
   it("authenticates only trusted bearer identities through existing API and authorization service", async () => {
     const config = await setup();
     const h = infra();
@@ -4332,6 +4377,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     const hash = "sha256:" + "a".repeat(64);
     const pins = { capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
       template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
+    const measured = { revisionId: pins.capture.revisionId, x: 0, y: 112, width: 1280, height: 960 };
     const save: YouTubePresentationHostPort["save"] = (_projectId, input) => {
       const result = applyRowEditV2(f.head.document, input.expectedRowEditRevision, input.command,
         undefined, undefined, [], undefined, undefined, undefined, input.evidence);
@@ -4343,7 +4389,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       return Promise.resolve({ ...f.head, clientMutationId: input.clientMutationId, duplicateDelivery: false });
     };
     const h = await researchBrowserRequests(cut.config, undefined, false, false,
-      { save, selectedPins: () => Promise.resolve(pins) });
+      { save, selectedPins: () => Promise.resolve({ ...pins, measuredPlayer: measured }) });
     h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
     h.fake.state.clipExtras = { version: OLD_VERSION };
     confirmTranscript(h);
@@ -4380,7 +4426,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     const enabled = await readPresentation();
     expect(enabled.status).toBe(200);
     expect(await enabled.json()).toMatchObject({
-      saved: { enabled: true, ...pins, frames: [], groups: [] }, canDisable: true, canEnable: false,
+      saved: { enabled: true, ...pins, player: { measured }, frames: [], groups: [] }, canDisable: true, canEnable: false,
       captureStatus: "unavailable", resolution: { status: "ready" },
     });
     const word = { ref: { transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId,
@@ -4390,6 +4436,11 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(f.head.document.activeDraft.blocks[0]).toMatchObject({
       payload: { youtubePresentation: { ...pins, enabled: true, frames: [frame], groups: [] } },
     });
+    const rect = { x: 0, y: 130, width: 1280, height: 720 };
+    expect((await post({ kind: "set_player", rect: { ...rect, revisionId: researchId(990009) } })).status).toBe(400);
+    expect((await post({ kind: "set_player", rect })).status).toBe(200);
+    expect(f.head.document.activeDraft.blocks[0]).toMatchObject({ payload: { youtubePresentation: {
+      player: { measured, correction: { revisionId: pins.capture.revisionId, ...rect } }, frames: [frame] } } });
     expect(await cut.snapshot()).toEqual(bytes);
     expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
   }, 120_000); // Real pinned-cut generation and repeated media verification, as in the adjacent tests.

@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from fractions import Fraction
 from math import ceil
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import NAMESPACE_URL, uuid5
 
 from .observe_timeline_cli import _source_length
@@ -19,6 +19,7 @@ from .review_target_rules import (
 from .v2_package import _compiler_hash
 
 Json = dict[str, Any]
+_BOUNDS = ("narrationSourceStartFrame", "narrationFrames", "narrationAudioHash")
 
 
 def _clip(item: Json, start: int) -> Json:
@@ -61,7 +62,13 @@ def _clip_content(event: Json) -> tuple[Any, ...]:
         (sound.get("sampleRange") or {}).get("startFrame"),
         *(
             repr(event.get(k))
-            for k in ("pictureTreatment", "lowerThird", "quoteBox", "table")
+            for k in (
+                "pictureTreatment",
+                "youtubePageComposite",
+                "lowerThird",
+                "quoteBox",
+                "table",
+            )
         ),
     )
 
@@ -176,16 +183,28 @@ def _narration_length(manifest: Json, row: str) -> int:
     )
 
 
-def _recordings(manifest: Json, row: str) -> list[str | None]:
-    """The narration audio one row plays, by content.
+class _Recording(NamedTuple):
+    """The narration audio one row plays in the build under review.
 
-    Not by event or asset ID: each row revision gets new ones for the same audio.
+    By content, not by event or asset ID: each row revision gets new ones for
+    the same audio.
     """
-    return [
-        e["provenance"].get("deliveredSourceHash")
-        for e in _events_by_row(manifest).get(row, [])
-        if e["kind"] == "narration"
-    ]
+
+    audio: str | None = None
+    start: int = 0
+    # Older builds cut any recording with a trim that did not name its own.
+    unsure: bool = False
+
+
+def _recording(manifest: Json, row: str, built_from: Json) -> _Recording:
+    cut = built_from.get("resolveCut", {})
+    unsure = "narrationAudioHash" not in cut and bool(cut.keys() & set(_BOUNDS))
+    for event in _events_by_row(manifest).get(row, []):
+        if event["kind"] == "narration":
+            source = event.get("sourceRange") or {"startFrame": 0}
+            audio = event["provenance"].get("deliveredSourceHash")
+            return _Recording(audio, source["startFrame"], unsure)
+    return _Recording()
 
 
 def _refuse_overlap(clips: list[Json]) -> None:
@@ -242,21 +261,25 @@ def _cut(
     seen: Json,
     history: Json,
     kinds: Json,
+    recording: _Recording,
     prior: Json | None = None,
     edits: Json | None = None,
 ) -> Json:
     """Rebuild one row's cut from the build, Resolve's changes and the script's.
 
-    ``prior`` is the cut the row already had, given only if the row still plays
-    the recording it was made for. Its narration bounds stay unless Resolve
-    changed the narration, because the build alone cannot tell an accepted
-    bound from the natural length.
+    ``prior`` is the cut the row already had and ``recording`` what its build
+    plays. Earlier narration bounds stay unless Resolve changed the narration,
+    because the build alone cannot tell an accepted bound from the natural
+    length. Bounds are always saved with the recording they were measured on,
+    and the compiler applies them to no other. Bounds saved before that was
+    recorded stay unnamed: naming one now would be a guess that could cut words.
+    For the same reason a new trim over them keeps only the edges Resolve moved.
     """
     clips: list[Json] = []
     cut: Json = {"clips": clips}
-    for bound in ("narrationSourceStartFrame", "narrationFrames"):
-        if prior and bound in prior:
-            cut[bound] = prior[bound]
+    audio = recording.audio
+    if prior and prior.get("narrationAudioHash", audio) == audio:
+        cut.update({bound: prior[bound] for bound in _BOUNDS if bound in prior})
     for before in saved["items"]:
         key = before["resolveItemId"]
         delta = seen[key]
@@ -276,11 +299,21 @@ def _cut(
             # A head trim moves the source in point as well as the length.
             # Keep both, or the build would replay the cut head.
             head = item.get("sourceStartFrame")
-            if head is not None and head != before.get("sourceStartFrame", 0):
-                cut["narrationSourceStartFrame"] = head
-                cut["narrationFrames"] = item["durationFrames"]
-            elif item["durationFrames"] != before["durationFrames"]:
-                cut["narrationFrames"] = item["durationFrames"]
+            slipped = head is not None and head != before.get("sourceStartFrame", 0)
+            if slipped or item["durationFrames"] != before["durationFrames"]:
+                for bound in _BOUNDS:
+                    cut.pop(bound, None)
+                first = head if slipped else recording.start
+                end = first + item["durationFrames"]
+                if slipped or (first and not recording.unsure):
+                    cut["narrationSourceStartFrame"] = first
+                else:
+                    first = 0
+                old_end = recording.start + before["durationFrames"]
+                if end != old_end or not recording.unsure:
+                    cut["narrationFrames"] = end - first
+                if audio:
+                    cut["narrationAudioHash"] = audio
         else:
             clips.append(_clip(item, start))
     return cut
@@ -392,6 +425,90 @@ def _spoken_token(row: Json) -> Json | None:
     )
 
 
+# What the editor chose about presenter takes, saved on narration rows. A
+# Resolve edit says nothing about these, so accepting one never changes them.
+_PRESENTER_FIELDS = (
+    "presenterReadings",
+    "presenterPickups",
+    "presenterCuts",
+    "presenterShortlist",
+    "presenterRemoved",
+)
+
+
+def _append_presenter_choices(owner: Json, source: Json) -> None:
+    """Add the choices ``owner`` does not hold yet; an empty list is never written."""
+    for field in _PRESENTER_FIELDS:
+        held = {item["id"] for item in owner.get(field, [])}
+        added = [item for item in source.get(field, []) if item["id"] not in held]
+        if added:
+            owner.setdefault(field, []).extend(deepcopy(added))
+
+
+def _baseline_row(baseline: Json, current: Json | None) -> Json:
+    """The frozen row Resolve was built from, with the take choices of today."""
+    row: Json = deepcopy(baseline)
+    if current is not None:
+        for field in _PRESENTER_FIELDS:
+            row.pop(field, None)
+        _append_presenter_choices(row, current)
+    return row
+
+
+def _take_back_choices(blocks: list[Json], restored: Json) -> None:
+    """A restored row brings its choices; stop keeping them as a deleted sentence."""
+    ids = {item["id"] for item in restored.get("presenterReadings", [])}
+    for row in blocks:
+        entries = row.get("presenterRemoved")
+        if not entries or not ids:
+            continue
+        kept = [
+            entry
+            for entry in entries
+            if not entry["readings"]
+            or any(item["id"] not in ids for item in entry["readings"])
+        ]
+        if kept:
+            row["presenterRemoved"] = kept
+        else:
+            del row["presenterRemoved"]
+
+
+def _keep_removed_choices(blocks: list[Json], removed: set[str]) -> None:
+    """Hand the choices of rows deleted in Resolve to the nearest row that stays."""
+    for index, row in enumerate(blocks):
+        if row["id"] not in removed or not any(row.get(f) for f in _PRESENTER_FIELDS):
+            continue
+
+        def stays(block: Json) -> bool:
+            return block.get("type") == "narration" and block["id"] not in removed
+
+        above = next((b for b in reversed(blocks[:index]) if stays(b)), None)
+        holder = above or next((b for b in blocks[index + 1 :] if stays(b)), None)
+        if holder is None:
+            continue
+        tokens = holder.get("tokens", [])
+        entry: Json = {
+            "id": str(uuid5(NAMESPACE_URL, f"{row['id']}:presenter-removed")),
+            "text": row.get("text", ""),
+            # A row deleted in Resolve is not retyped word by word, so its
+            # sentences are kept together and matched by their readings.
+            "wordMarks": "----",
+            "place": {
+                "afterTokenId": tokens[-1]["id"] if above and tokens else None,
+                "beforeTokenId": tokens[0]["id"] if not above and tokens else None,
+            },
+            "readings": deepcopy(row.get("presenterReadings", [])),
+        }
+        for field, name in (("presenterPickups", "pickups"), ("presenterCuts", "cuts")):
+            if row.get(field):
+                entry[name] = deepcopy(row[field])
+        kept: Json = {"presenterRemoved": list(row.get("presenterRemoved", []))}
+        if len(entry) > 5 or entry["readings"]:
+            kept["presenterRemoved"].append(entry)
+        _append_presenter_choices(holder, kept)
+
+
 def _append_merged_row(
     owner: Json, source: Json, replacements: Mapping[str, str]
 ) -> None:
@@ -426,6 +543,7 @@ def _append_merged_row(
     ):
         if field in source:
             owner.setdefault(field, []).extend(deepcopy(source[field]))
+    _append_presenter_choices(owner, source)
 
     source_sequence = source.get("primaryVisualSequence")
     if source_sequence:
@@ -485,7 +603,15 @@ def _merged_cut(
     for row in rows:
         row_start = changes["starts"][row]
         # The joined row gets new narration, so no earlier bounds apply to it.
-        source = _cut(saved[row], row_start, seen, history, kinds, edits=edits.get(row))
+        source = _cut(
+            saved[row],
+            row_start,
+            seen,
+            history,
+            kinds,
+            _Recording(),
+            edits=edits.get(row),
+        )
         shift = row_start - start
         for clip in source["clips"]:
             clip["offset"] += shift
@@ -536,7 +662,6 @@ def reconcile_script(
         i["resolveItemId"]: i for r in case["observation"]["rows"] for i in r["items"]
     }
     kinds = _kinds(case["baselineManifest"])
-    current_words = {b["id"]: b.get("text") for b in document["activeDraft"]["blocks"]}
     changes = resolve_changes(case, history)
     starts = changes["starts"]
     structural = False
@@ -591,9 +716,9 @@ def reconcile_script(
                 "state"
             ].startswith("both_")
             source_blocks = [
-                deepcopy(
-                    (baseline if use_baseline else current).get(row) or baseline[row]
-                )
+                _baseline_row(baseline[row], current.get(row))
+                if use_baseline or row not in current
+                else deepcopy(current[row])
                 for row in covered
             ]
             if any(row not in saved or row not in changes["starts"] for row in covered):
@@ -656,6 +781,7 @@ def reconcile_script(
             structural = True
             continue
         if "rows-removed" in card_kinds:
+            _keep_removed_choices(blocks, set(keys))
             blocks[:] = [b for b in blocks if b["id"] not in keys]
             structural = True
             # A bed the editor deleted with its row goes with the row.
@@ -669,6 +795,9 @@ def reconcile_script(
             current = {b["id"]: b for b in blocks}
             # A row the script deleted is restored from the baseline.
             passage = [current.get(k) or deepcopy(baseline[k]) for k in keys]
+            for key in keys:
+                if key not in current:
+                    _take_back_choices(blocks, baseline[key])
             blocks[:] = [b for b in blocks if b["id"] not in keys]
             structural = True
             _insert(blocks, passage, starts[keys[0]], starts)
@@ -677,13 +806,14 @@ def reconcile_script(
             if index is None:
                 # The script deleted the row the editor changed. Accepting
                 # Resolve restores it from the frozen baseline in place.
+                _take_back_choices(blocks, baseline[key])
                 _insert(blocks, [deepcopy(baseline[key])], starts[key], starts)
                 structural = True
                 index = next(i for i, b in enumerate(blocks) if b["id"] == key)
             elif card["decision"] == "Accept Resolve" and card["state"].startswith(
                 "both_"
             ):
-                blocks[index] = deepcopy(baseline[key])
+                blocks[index] = _baseline_row(baseline[key], blocks[index])
             block = blocks[index]
             # A native bed supersedes its old authored span. Remove that
             # binding too, otherwise the compiler would play both. A bed the
@@ -702,18 +832,14 @@ def reconcile_script(
                     for span in document["rowAudioSpans"]
                     if span["id"] not in replaced
                 ]
-            # Earlier bounds would cut words out of a new recording. A row put
-            # back to its old words plays the old recording again.
-            same_recording = _recordings(case["baselineManifest"], key) == _recordings(
-                case["currentManifest"], key
-            ) or block.get("text") != current_words.get(key)
             block["resolveCut"] = _cut(
                 saved[key],
                 changes["starts"][key],
                 seen,
                 history,
                 kinds,
-                prior=block.get("resolveCut") if same_recording else None,
+                _recording(case["baselineManifest"], key, baseline.get(key, {})),
+                prior=block.get("resolveCut"),
                 edits=edits.get(key),
             )
             cut = block["resolveCut"]

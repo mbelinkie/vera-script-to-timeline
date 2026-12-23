@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { applyRowEditV2, transitionUseSnapshotsV2, findYouTubePresentationOwnerV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, serializeAuthoringDocumentV2, transitionUseSnapshotsV2, findYouTubePresentationOwnerV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
 import { CROSS_DISSOLVE_MENU_ID as cross } from "@vera/contracts/transition-menu-v2";
+import type { NarrationBlockV2 } from "@vera/contracts/v2";
 
 import {
   ProjectAuthorizationService,
@@ -59,6 +60,33 @@ describe("durable transition menu (#1033)", () => {
     })).rejects.toMatchObject({ status: 409, code: "version_conflict" });
     expect(await service.getDocument(projectId, owner)).toEqual(saved);
     expect((await service.getDocumentRevision(projectId, owner, before.revision)).document).toEqual(before.document);
+  });
+});
+
+describe("saved take choices (#1965)", () => {
+  it("survive a reload byte for byte, refuse a Viewer, and are readable in History", async () => {
+    const { service, auth, pool, owner, editor, viewer } = await setup();
+    const projectId = randomUUID();
+    const { document, rowId } = extrasDocumentFor(projectId);
+    await service.createProject(owner, { projectId, title: "Takes", clientRequestId: randomUUID(), document });
+    await auth.changeMembership(projectId, owner, editor.principalId, "editor");
+    await auth.changeMembership(projectId, owner, viewer.principalId, "viewer");
+    const row = document.activeDraft.blocks.find((block) => block.id === rowId) as NarrationBlockV2;
+    const spoken = row.tokens.filter((token) => token.spoken !== false);
+    const chosen = applyRowEditV2(document, document.rowEditRevision ?? 0, { kind: "edit_presenter_choices", changes: [
+      { kind: "use_reading", rowId, id: randomUUID(), words: { startTokenId: spoken[0]!.id, endTokenId: spoken.at(-1)!.id },
+        readingId: randomUUID(), from: 0, to: spoken.length - 1, chosenBy: "editor" },
+    ] });
+    expect(chosen.ok, JSON.stringify(chosen.diagnostics)).toBe(true);
+    const save = { expectedRevision: 0, clientMutationId: randomUUID(), document: chosen.document };
+    await expect(service.putDocument(projectId, viewer, save)).rejects.toMatchObject({ status: 403 });
+    expect((await service.getDocument(projectId, viewer)).document).toEqual(document);
+
+    await service.putDocument(projectId, editor, { ...save, writeSessionId: await auth.openWriteSession(projectId, editor) });
+    const reopened = (await new ProjectDocumentService(pool, auth).getDocument(projectId, viewer)).document;
+    expect(reopened).toEqual(chosen.document);
+    expect(serializeAuthoringDocumentV2(reopened)).toBe(JSON.stringify(reopened));
+    expect(JSON.stringify(await service.listDocumentRevisions(projectId, viewer))).toContain("Chose takes");
   });
 });
 

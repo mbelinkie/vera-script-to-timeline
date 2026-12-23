@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import {
   applyRowEditV2, roleLessRowAudioRoleV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
@@ -494,7 +494,7 @@ const VISUAL_KINDS = new Set([
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
   "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
-  "edit_table_highlights",
+  "edit_table_highlights", "edit_presenter_choices",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -578,6 +578,9 @@ function usesProjectVisualHold(row: ScriptDocumentV2["activeDraft"]["blocks"][nu
 function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
   if (!record(value) || !REVISIONED_ROW_KINDS.has(String(value.kind))) return null;
   switch (value.kind) {
+    case "edit_presenter_choices":
+      if (!isPresenterChoicesCommandV2(value)) return null;
+      break;
     case "edit_table_highlights":
       if (!validTableHighlightCommandV2(value) || !uuid(value.rowId) || !uuid(value.overlayId) ||
           (value.edit.kind === "set_word" && !uuid(value.edit.tokenId))) return null;
@@ -1235,7 +1238,7 @@ export function createAuthoringHandler(
             return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
           }
           const existing = owner.payload.youtubePresentation;
-          const pins = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
+          const pins: import("./youtube-presentation-projection.js").PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
           if (!pins) return researchResponse(422, { error: "youtube_presentation_selection_unavailable" });
           const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
             command.rowId, command.payloadId, request.signal);
@@ -1243,7 +1246,8 @@ export function createAuthoringHandler(
             rowId: command.rowId, payloadId: command.payloadId, rowVersion: owner.row.version,
             sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
             researchClip: owner.researchClip, frameBinding: owner.frameBinding,
-            selectedSourceRange: owner.selectedSourceRange, capture: pins.capture, template: pins.template, timing };
+            selectedSourceRange: owner.selectedSourceRange, capture: pins.capture, template: pins.template,
+            ...(pins.measuredPlayer ? { measuredPlayer: pins.measuredPlayer } : {}), timing };
         }
         await authorizeTimelineProject(projectId, "edit_document");
         const latest = await read();
@@ -2392,6 +2396,14 @@ export function createAuthoringHandler(
           if (!validation.valid && !(clearingMatch && validation.diagnostics.every((item) =>
               item.severity === "warning" || item.code === "MUSIC_MATCH_INVALID"))) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
+          }
+          if (rowCommand.kind === "edit_presenter_choices") {
+            // Saving is refused to a Viewer anyway; refuse the choice itself, before the page shows it.
+            try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
+            catch (error) {
+              if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
+              throw error;
+            }
           }
           let needsProjectHold = false;
           const blocks = document.activeDraft.blocks;

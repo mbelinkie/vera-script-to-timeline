@@ -1447,6 +1447,9 @@
         "template": {
           "$ref": "#/$defs/YouTubePresentationTemplatePinV2"
         },
+        "player": {
+          "$ref": "#/$defs/YouTubePresentationPlayerV2"
+        },
         "frames": {
           "type": "array",
           "minItems": 0,
@@ -1465,6 +1468,29 @@
         }
       },
       "description": "Optional placement-owned authored presentation. Absence is off; disabling retains all state. Existing selectedSourceRange remains the only trim authority."
+    },
+    "YouTubePresentationPlayerV2": {
+      "description": "Where the clip plays on the page. Absent uses the template rectangle. A measurement never replaces a writer's correction for the same revision.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "measured": { "$ref": "#/$defs/YouTubePresentationPlayerRectV2" },
+        "correction": { "$ref": "#/$defs/YouTubePresentationPlayerRectV2" }
+      }
+    },
+    "YouTubePresentationPlayerRectV2": {
+      "description": "Page units (1280 by 2880), checked against one immutable capture revision.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revisionId", "x", "y", "width", "height"],
+      "properties": {
+        "revisionId": { "$ref": "#/$defs/EntityId" },
+        "x": { "type": "number", "minimum": 0, "maximum": 1280 },
+        "y": { "type": "number", "minimum": 0, "maximum": 2880 },
+        "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
+        "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 }
+      }
     },
     "YouTubePresentationCapturePinV2": {
       "type": "object",
@@ -3167,6 +3193,10 @@
       "properties": {
         "narrationFrames": { "type": "integer", "minimum": 1 },
         "narrationSourceStartFrame": { "type": "integer", "minimum": 0 },
+        "narrationAudioHash": {
+          "$ref": "#/$defs/ContentHash",
+          "description": "The recording narrationFrames and narrationSourceStartFrame were measured on. They apply to no other recording."
+        },
         "clips": { "type": "array", "items": { "$ref": "#/$defs/ResolveClipV2" } },
         "fulfilsRequest": { "type": "boolean" }
       }
@@ -3191,6 +3221,117 @@
             { "type": "object", "additionalProperties": { "anyOf": [{ "type": "number" }, { "type": "boolean" }] } }
           ]
         }
+      }
+    },
+    "PresenterWordMarksV2": {
+      "description": "Four characters for each word, derived from its word ID, in order. They tell which position a surviving word had after other words were added or removed. ---- is a position with no word in the script.",
+      "type": "string",
+      "minLength": 4,
+      "pattern": "^(?:[0-9a-z]{4}|----)+$"
+    },
+    "PresenterReadingWordsV2": {
+      "description": "A run of script words and the words of the reading they use. One value, so a live merge never mixes two people's edges. A word ID missing from the script means the words changed since; it is never invalid.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startTokenId", "endTokenId", "from", "to", "wordMarks"],
+      "properties": {
+        "startTokenId": { "$ref": "#/$defs/EntityId" },
+        "endTokenId": { "$ref": "#/$defs/EntityId" },
+        "from": { "$ref": "#/$defs/NonNegativeSafeInteger", "description": "First position used in the reading's words." },
+        "to": { "$ref": "#/$defs/NonNegativeSafeInteger", "description": "Last position used, included." },
+        "wordMarks": { "$ref": "#/$defs/PresenterWordMarksV2", "description": "One mark for each position from from to to." }
+      }
+    },
+    "PresenterReadingChoiceV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "readingId", "words", "chosenBy"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "readingId": { "$ref": "#/$defs/EntityId", "description": "A reading in the project's presenter recordings catalogue." },
+        "words": { "$ref": "#/$defs/PresenterReadingWordsV2" },
+        "chosenBy": { "enum": ["editor", "suggestion"] },
+        "timingAccepted": { "description": "The editor listened to uncertain timing and accepted it.", "const": true }
+      }
+    },
+    "PresenterPickupV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "words", "note"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "words": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["startTokenId", "endTokenId", "wordMarks"],
+          "properties": {
+            "startTokenId": { "$ref": "#/$defs/EntityId" },
+            "endTokenId": { "$ref": "#/$defs/EntityId" },
+            "wordMarks": { "$ref": "#/$defs/PresenterWordMarksV2" }
+          }
+        },
+        "note": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "PresenterCutV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "at"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "at": {
+          "description": "The word the cut leads into and the reading on each side; null is no reading. When the script no longer has this cut, the record waits and does not apply.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tokenId", "fromReadingId", "toReadingId"],
+          "properties": {
+            "tokenId": { "$ref": "#/$defs/EntityId" },
+            "fromReadingId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] },
+            "toReadingId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] }
+          }
+        },
+        "flag": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["note", "clearedTiming"],
+          "properties": {
+            "note": { "type": "string", "maxLength": 500 },
+            "clearedTiming": { "type": "boolean", "description": "Flagging this cut also cleared an uncertain timing warning, which returns with the flag's removal." }
+          }
+        },
+        "keptJumpCut": { "description": "The editor chose to keep this jump cut.", "const": true },
+        "coverPayloadId": { "$ref": "#/$defs/EntityId", "description": "The visual added to cover this jump cut." }
+      }
+    },
+    "PresenterShortlistedTakeV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId", "description": "The take's ID in the presenter recordings catalogue." }
+      }
+    },
+    "PresenterRemovedSentenceV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "text", "wordMarks", "place", "readings"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "text": { "anyOf": [{ "type": "string" }, { "type": "null" }], "description": "The sentence as it stood. Null when it had already lost words before the last of it was deleted, such as by backspacing; the readings then say what it was." },
+        "wordMarks": { "$ref": "#/$defs/PresenterWordMarksV2" },
+        "place": {
+          "description": "The nearest surviving words of this row on each side when the sentence was deleted.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["afterTokenId", "beforeTokenId"],
+          "properties": {
+            "afterTokenId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] },
+            "beforeTokenId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] }
+          }
+        },
+        "readings": { "type": "array", "items": { "$ref": "#/$defs/PresenterReadingChoiceV2" } },
+        "pickups": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/PresenterPickupV2" } },
+        "cuts": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/PresenterCutV2" } }
       }
     },
     "NarrationBlockV2": {
@@ -3294,6 +3435,36 @@
           "items": {
             "$ref": "#/$defs/UnattachedVisualV2"
           }
+        },
+        "presenterReadings": {
+          "description": "The take chosen for each run of words, in the order chosen. Omitted when empty. Where a live merge leaves two items on one word, the later item applies.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterReadingChoiceV2" }
+        },
+        "presenterPickups": {
+          "description": "Words marked to be recorded again. Omitted when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterPickupV2" }
+        },
+        "presenterCuts": {
+          "description": "What was decided about individual cuts. Omitted when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterCutV2" }
+        },
+        "presenterShortlist": {
+          "description": "Takes shortlisted for this row. Omitted when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterShortlistedTakeV2" }
+        },
+        "presenterRemoved": {
+          "description": "Deleted sentences that had take choices, kept so the choices are not lost. Omitted when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterRemovedSentenceV2" }
         }
       },
       "allOf": [

@@ -57,19 +57,22 @@ export function z32Rows(document) {
     if (!validId(block.id) || seenRows.has(block.id)) throw Error("Invalid or duplicate Z32 row identity");
     seenRows.add(block.id);
     const rowWords = block.type === "narration" && spoken(block.text);
+    // The ⋯ menu's own rule for Reselect range (z51-visual-menus.js visualOf): a saved spoken token.
+    const spokenTokens = (block.tokens ?? []).some(token => token.spoken !== false);
     const cards = [], seen = new Set(), swaps = new Set();
     function reserve(id) {
       if (!validId(id) || seen.has(id)) throw Error("Invalid or duplicate Z32 occurrence identity");
       seen.add(id);
     }
-    function add(id, payload, ordinal, placement, displayOrdinal, timing, pin) {
+    function add(id, payload, ordinal, placement, displayOrdinal, timing, pin, cutaway = false) {
       reserve(id);
       const model = z32CardData(payload, pin);
       if (!model) return;
       if (!validId(model.payloadId)) throw Error("Missing Z32 payload identity");
       cards.push({
-        ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal,
+        ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal, cutaway,
         holdSeconds: placement === "standalone" ? savedHold(timing) : null, rowWords,
+        canReselect: model.kind === "still" && placement === "content" && spokenTokens,
       });
     }
     // r36 canSwap: two level-0 visuals, neither On Camera nor a placeholder, and neither
@@ -85,7 +88,9 @@ export function z32Rows(document) {
       // The shared r36 numbering: the card's bracket and lane carry the same number.
       const ordinals = visualOrdinals(block, document);
       slots.forEach((slot, i) => {
-        if (slot.kind === "content") add(slot.id, slot.payload, i, "content", ordinals.get(slot.id) ?? null); else if (slot.kind === "return") reserve(slot.id);
+        if (slot.kind === "content") {
+          add(slot.id, slot.payload, i, "content", ordinals.get(slot.id) ?? null, undefined, undefined, slot.relation?.kind === "cutaway");
+        } else if (slot.kind === "return") reserve(slot.id);
       });
       (block.unattachedVisuals ?? []).forEach((item, i) =>
         add(item.slotId, item.payload, slots.length + i, "waiting", null));

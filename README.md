@@ -128,6 +128,22 @@ IFS= read -r PROJECT_ID
 npm run export:script -- "$PROJECT_ID" "/absolute/path/to/script-document.json"
 ```
 
+Every saved edit is kept, so the database keeps growing. To see how much space that
+takes, how fast it is growing and how much disk is free, run this on the computer that
+runs the service, with `VERA_STT_QA_DATABASE_URL` set as above. It only reads sizes, and
+the service can stay running:
+
+```sh
+npm run history:size
+```
+
+The service makes the same check when it starts and, while people use it, once a day. It
+prints a `WARNING` line in its own window when history reaches 10 GB, when less than 20 GB of
+disk is free, or when the last week's pace would fill the disk within 60 days. A finished
+backup prints the size too. Free space is read on the disk with your home folder; if the
+database is elsewhere, set `VERA_STT_DATABASE_DISK` to a folder on that disk.
+[How the limits were chosen](docs/verification/issue-540-history-size.md).
+
 For scripts with Research quote boxes, set `VERA_RESEARCH_BEARER` for the local
 Research service. Refresh their on-screen citations in the exported script and
 print a source list for the YouTube description. The Research project can be a

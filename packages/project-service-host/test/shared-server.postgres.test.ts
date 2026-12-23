@@ -246,12 +246,12 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(JSON.stringify(editor.client.read())).not.toContain("Refused change.");
     editor.socket.close();
     await editor.closed;
-    // A Producer passes the same permission checks, except that nobody changes members here.
+    // A Producer passes the same permission checks, except that nobody changes members or the project's name here.
     // The browser gateway offers Ideas to nobody; its two requests stop at the route.
     const own = await lease("owner", rolesId);
     for (const { method, path, body } of attempts) {
       const { status } = await call("owner", `/projects/${rolesId}${path}`, method, body, { "x-vera-write-session": own.id });
-      if (path.startsWith("/members/")) expect(status).toBe(403);
+      if (path.startsWith("/members/") || path === "") expect(status, `owner ${method} ${path}`).toBe(403);
       else if (path.startsWith("/ideas")) expect(status).toBe(404);
       else expect([400, 401, 403, 404, 503], `owner ${method} ${path}`).not.toContain(status);
     }

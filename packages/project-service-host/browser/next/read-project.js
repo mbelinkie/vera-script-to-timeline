@@ -159,7 +159,8 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
       }
     }
   } catch { /* Optional context must never fabricate a role or prevent a saved snapshot read. */ }
-  return { savedProject: { ...result, headerContext }, get, actorId, membershipVersion, accountAccess };
+  return { savedProject: { ...result, headerContext }, get, actorId, membershipVersion, accountAccess,
+    ...(identity.membershipManagedByCatalog === true && { sharedCatalog: true }) };
 }
 
 // Existing core-only readers receive the saved receipt, not the session capability.

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-import { serializeAuthoringDocumentV2, validateScriptDocumentV2, type RowEditResultV2 } from "@vera/contracts/authoring-v2";
+import {
+  hasPresenterChoicesV2, serializeAuthoringDocumentV2, validateScriptDocumentV2, withoutPresenterChoicesV2, type RowEditResultV2,
+} from "@vera/contracts/authoring-v2";
 import type { RowGapV2, ScriptDocumentV2, SupportingItemV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 
 type DraftBlock = ScriptDocumentV2["activeDraft"]["blocks"][number];
@@ -18,7 +20,7 @@ export type ExtrasDuplicateCommand = {
 const UUID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu;
 const fatal = new Set([
   "SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID",
-  "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE",
+  "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE",
 ]);
 
 function refusal(document: ScriptDocumentV2, code: string, message: string): RowEditResultV2 {
@@ -311,7 +313,10 @@ export function duplicateExtrasRows(
   }
 
   try {
-    const rows = structuredClone(originals as SavedRow[]);
+    // A copied line is unrecorded until someone chooses a take for it. The saved
+    // original keeps its choices, and the result says the copy has none.
+    const unrecorded = originals.filter((row) => hasPresenterChoicesV2(row!)).map((row) => row!.id);
+    const rows = structuredClone(originals as SavedRow[]).map((row) => withoutPresenterChoicesV2(row));
     const items = structuredClone(copiedItems);
     rows.forEach((row) => { delete row.stashOrigin; if (row.type === "narration" && row.attachedFootage) delete row.attachedFootage.clip.stashOrigin; });
     const owned = inventory(rows, items);
@@ -362,7 +367,10 @@ export function duplicateExtrasRows(
         .map((entry) => `${entry.code} at ${entry.jsonPath}`).join("; ");
       return refusal(document, "EXTRAS_DUPLICATE_REVIEW_REQUIRED", `The duplicated Draft needs reference review: ${reasons}`);
     }
-    return { ok: true, document: savedDocument, diagnostics: [] };
+    return { ok: true, document: savedDocument, diagnostics: unrecorded.map((rowId) => ({
+      code: "PRESENTER_CHOICES_NOT_COPIED", severity: "warning" as const, jsonPath: "/activeDraft/blocks", blockId: rowId,
+      message: "The copy has no take choices. The saved original keeps them.",
+    })) };
   } catch {
     return refusal(document, "EXTRAS_DUPLICATE_REVIEW_REQUIRED", "The selected branch cannot be cloned and validated losslessly.");
   }

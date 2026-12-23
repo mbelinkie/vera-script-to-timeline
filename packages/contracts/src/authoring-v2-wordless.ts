@@ -1,4 +1,5 @@
 import type { NarratedVisualPayloadV2, NarrationBlockV2, VisualOnlyBlockV2 } from "./generated/contracts-v2.js";
+import { hasPresenterChoicesV2 } from "./presenter-choices.js";
 
 /** A whole wordless placement: trim, source snapshot and frame binding travel together. */
 export type WordlessPlacementV2 = NonNullable<VisualOnlyBlockV2["additionalVisuals"]>[number];
@@ -142,7 +143,7 @@ export function promoteWordlessNarrationV2(
   const only = sequence?.slots.length === 1 ? sequence.slots[0] : undefined;
   if (row.state !== "active" || row.text !== "" || row.tokens.length !== 0 || row.plainDirection ||
       row.attachedFootage || row.notes.length || row.overlayEvents.length ||
-      row.annotations?.length || row.performanceBeats?.length || row.unattachedVisuals?.length ||
+      row.annotations?.length || row.performanceBeats?.length || row.unattachedVisuals?.length || hasPresenterChoicesV2(row) ||
       !sequence || !only || only.kind !== "content" ||
       only.relation.kind !== "base" || only.boundaryBefore.kind !== "row_start" ||
       only.playoutPolicy !== "match_structural_interval") {

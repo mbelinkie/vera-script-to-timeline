@@ -85,6 +85,7 @@ export async function accountDiscussionSeed({browser,account,projectId,viewports
       await draft.waitFor();
       await page.locator("[data-gear]").click();
       const settings = page.locator("#highlight-appearance-dialog");
+      await settings.locator('[data-set-nav="video"]').click();
       assert.equal(await settings.getByRole("heading", { name: "Wall of Text countdown" }).count(), 1);
       await settings.getByRole("button", { name: "Close", exact: true }).click();
       assert.equal(writes.length,count,"selection opens a draft without posting");
@@ -115,7 +116,7 @@ export async function accountDiscussionSeed({browser,account,projectId,viewports
       const composer = page.locator("[data-cmt-composer]");
       await composer.waitFor();
       await assertNamedFocus(page, { locator: composer, role: "textbox", name: "Reply…" }, "Comments reply");
-      assert.equal(await page.locator("[data-cmt-msgs]").innerText(),note);
+      assert.ok((await page.locator("[data-cmt-msgs]").innerText()).split("\n").includes(note));
       const beforeBlank = await read();
       await page.keyboard.press("ControlOrMeta+Enter");
       assert.deepEqual(await read(), beforeBlank, "blank keyboard reply makes no comment mutation");
@@ -126,8 +127,13 @@ export async function accountDiscussionSeed({browser,account,projectId,viewports
       assert.deepEqual(await read(), beforeBlank, "Escape does not write");
       const same = await selectWord(page,row,token);
       await same.click();
+      // TL1278 r2: one open thread per type on the same words. The type already there is greyed out.
+      const again = page.locator('[data-cmt-panel="new"]');
+      await again.waitFor();
+      assert.equal(await again.locator('[data-cmt-typeopt="ordinary"]').getAttribute("aria-disabled"),"true");
+      await again.locator(`[data-cmt-also-go="${thread.id}"]`).click();
       await page.locator(`[data-cmt-panel="${thread.id}"]`).waitFor();
-      assert.equal(writes.length,count+1,"same active anchor opens existing discussion");
+      assert.equal(writes.length,count+1,"choosing words again posts nothing");
       // The seeded account is an editor/producer; status uses an editing lease.
       await page.locator("[data-cmt-resolve]").click();
       await page.locator('[data-cmt-resolve]').getByText("Reopen",{exact:true}).waitFor();
