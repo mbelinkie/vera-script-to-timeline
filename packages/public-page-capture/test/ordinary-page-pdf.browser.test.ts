@@ -8,9 +8,11 @@ import type { PdfObservationQualification } from "../src/pdf-observation.js";
 import type { DnsResolver, PinnedTransport } from "../src/policy.js";
 import { CAPTURE_PROFILE_V2 } from "../src/profile.js";
 import { captureViewport } from "./support/capture-viewport.js";
+import { colorTile } from "./support/watch-service.js";
 
 const url = "https://capture.example.org/ordinary";
 const resolver: DnsResolver = { resolve: () => Promise.resolve([{ address: "8.8.8.8", family: 4 }]) };
+const picture = colorTile([180, 60, 40], 64);
 const passage = { kind: "passage", exact: "A short public passage." } as const;
 
 function fixture(extra = "", css = "", script = ""): string {
@@ -103,10 +105,18 @@ describe("ordinary guarded browser PDF qualification", () => {
     { name: "off-region text", html: fixture('<p style="position:absolute;top:1500px">Off-region text</p>') },
     { name: "canvas", html: fixture('<canvas width="40" height="40"></canvas>', "", 'document.querySelector("canvas").getContext("2d").fillRect(0,0,40,40)') },
     { name: "iframe", html: fixture('<iframe srcdoc="<p>Frame text</p>"></iframe>') },
-    { name: "a canvas inside a shadow tree", html: fixture('<div id="host"></div>', "", `
-      const root = document.querySelector("#host").attachShadow({ mode: "open" });
+    ...["open", "closed"].map(mode => ({ name: `a canvas inside a shadow tree, ${mode}`, html: fixture('<div id="host"></div>', "", `
+      const root = document.querySelector("#host").attachShadow({ mode: "${mode}" });
       root.innerHTML = '<canvas width="40" height="40"></canvas>';
-      root.firstChild.getContext("2d").fillRect(0, 0, 40, 40);`) },
+      root.firstChild.getContext("2d").fillRect(0, 0, 40, 40);`) })),
+    // Chromium embeds the whole picture for each of these, not the part shown.
+    { name: "a picture clipped on the left", html: fixture(`<div style="position:absolute;left:300px;top:300px;width:200px;height:200px;overflow:hidden">
+      <img src="${picture}" style="position:absolute;left:-100px;top:0;width:300px;height:200px"></div>`) },
+    { name: "a picture cut by a clip path", html: fixture(`<img src="${picture}" style="position:absolute;left:300px;top:300px;width:300px;height:200px;clip-path:inset(0 0 0 50%)">`) },
+    { name: "a picture under a panel", html: fixture(`<img src="${picture}" style="position:absolute;left:300px;top:300px;width:300px;height:200px">
+      <div style="position:absolute;left:280px;top:280px;width:200px;height:300px;background:white"></div>`) },
+    { name: "text under a panel that ignores the pointer", html: fixture(`<p style="position:absolute;left:300px;top:300px;margin:0">Covered words</p>
+      <div style="position:absolute;left:280px;top:280px;width:300px;height:100px;background:white;pointer-events:none"></div>`) },
   ])("refuses $name before optional print, not the PNG", async ({ html }) => {
     const { adapter, inspect } = qualified();
     const result = await capture(html, undefined, adapter);
@@ -134,6 +144,13 @@ describe("ordinary guarded browser PDF qualification", () => {
     expect(inspect).not.toHaveBeenCalled();
   }, 60_000);
 
+  it("prints a page with a whole picture, links and a scroll-free panel", async () => {
+    const { adapter } = qualified();
+    const result = await capture(fixture(`<div style="position:absolute;left:300px;top:300px;width:400px;height:260px;overflow:hidden">
+      <img src="${picture}" style="display:block;width:300px;height:200px"><p style="margin:0">Caption with <a href="#x">a <b>linked</b> phrase</a>.</p></div>`), undefined, adapter);
+    expect(result.pdfObservation).toMatchObject({ outcome: "pdf", rasterDigest: sha256(result.raster) });
+  }, 60_000);
+
   it("prints small text that touches the page edge", async () => {
     // Chromium hints screen glyphs but not PDF glyphs, so edge text differs by
     // subpixels in every faithful print. That must not read as a moved page.
@@ -150,6 +167,8 @@ describe("ordinary guarded browser PDF qualification", () => {
   // comparison. Only the page-edge comparison can see it.
   it.each([
     { name: "a one-pixel line missing from the left edge", css: "left:0;top:200px;width:1px;height:400px",
+      during: 'box.style.visibility = "hidden"', after: 'box.style.visibility = ""' },
+    { name: "a faint line missing from the left edge", css: "left:0;top:200px;width:1px;height:400px;background:#ccc",
       during: 'box.style.visibility = "hidden"', after: 'box.style.visibility = ""' },
     { name: "a box moved one pixel from the left edge", css: "left:0;top:200px;width:200px;height:200px",
       during: 'box.style.left = "1px"', after: 'box.style.left = ""' },

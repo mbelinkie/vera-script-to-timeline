@@ -25,8 +25,9 @@ const raster = Buffer.from("paired raster contract fixture");
 const bytes = Buffer.from("%PDF-contract fixture (not a real PDF)");
 
 function browserPort(scope: boolean) {
+  // The two scope checks, then the layout reads around the print.
   const evaluate = vi.fn()
-    .mockResolvedValueOnce(scope)
+    .mockResolvedValueOnce(scope).mockResolvedValueOnce(true)
     .mockResolvedValueOnce(layout).mockResolvedValueOnce(words)
     .mockResolvedValueOnce(undefined)
     .mockResolvedValueOnce(layout).mockResolvedValueOnce(words)
@@ -34,6 +35,8 @@ function browserPort(scope: boolean) {
   const pdf = vi.fn().mockResolvedValue(bytes);
   const page = {
     evaluate, pdf,
+    context: () => ({ newCDPSession: () => Promise.resolve({
+      send: () => Promise.resolve({ root: { children: [] } }), detach: () => Promise.resolve() }) }),
     addStyleTag: vi.fn().mockResolvedValue({ evaluate: vi.fn().mockResolvedValue(undefined) }),
     emulateMedia: vi.fn().mockResolvedValue(undefined),
   } as unknown as Page;
