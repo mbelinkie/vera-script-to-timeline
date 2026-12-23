@@ -45,7 +45,8 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             await page.goto(address + (readOnly ? "&panel=stash&role=producer" : ""));
             await page.locator('#next-frame[data-state="ready"]').waitFor();
             expect(await page.locator("[data-chip]").innerText()).toBe(label);
-            expect(await page.locator("[data-prose][contenteditable]").count()).toBe(0);
+            // #1979: a signed-in Producer or Editor types here; the read-only roles still cannot.
+            expect(await page.locator("[data-prose][contenteditable]").count()).toBe(readOnly ? 0 : 1);
             const note = page.locator("#next-side-panel > :first-child[data-r32ro-note]");
             expect(await page.locator("[data-r32ro-note]").count()).toBe(readOnly ? 1 : 0);
             if (readOnly) expect(await note.innerText()).toContain("You can browse, preview and comment.");
@@ -59,7 +60,7 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             expect(await history.locator('[data-z62-revision="1"]').count()).toBe(1);
             const checkpoint = history.locator(`[data-r32cp="${checkpointId}"]`);
             expect(await checkpoint.innerText()).toContain("Before review");
-            expect(await checkpoint.locator("[data-r32cp-restore]").isDisabled()).toBe(true);
+            expect(await checkpoint.locator("[data-r32cp-restore]").isDisabled()).toBe(readOnly);
             expect(await history.locator("[data-r32cp-save]").isDisabled()).toBe(true);
             await checkpoint.locator("[data-r32cp-compare]").click();
             await expect.poll(() => history.locator("[data-z62-comparison]").innerText()).toContain("Compare saved revision 0 with saved revision 1");

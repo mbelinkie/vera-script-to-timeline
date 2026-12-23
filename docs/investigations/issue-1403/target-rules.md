@@ -32,6 +32,7 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 - **T3. A new row is one change.**
   - In the script, rows added next to each other are one card.
   - In Resolve, a clip placed in a gap between rows is a new row, named after the row before it (C04's "r4b").
+  - Clips stacked on V1 and V2 over the same gap are one new row holding all of them (I09; the Producer, Dec 21, #1895). Clips that touch end to end in the same gap are one row too. A space between two clips makes two rows. I09 was added after the design, so it has no screen and isn't one of the 36 examples above.
 - **T4. A moved passage is one change.** The moved rows are the fewest rows that explain the new order. If two passages simply swap places, the one that went later is the one that moved (C06).
 - **T5. A merge is one change on the surviving row.**
   - In the script, a removed row whose words now sit in the row before it has been merged into that row (C12).
