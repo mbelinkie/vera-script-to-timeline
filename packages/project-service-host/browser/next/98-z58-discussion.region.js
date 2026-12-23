@@ -64,9 +64,9 @@ function mountDiscussion(ctx) {
   };
   ctx.defer(() => dropToast());
   const newId = "new";
-  let drawnView = "", denied = false, createdUnseen = false;
+  let drawnView = "", knownThen = saved.commentDiscussions, denied = false, createdUnseen = false;
   // An answer is checked against the script as the page has it when the answer comes.
-  const page = Object.defineProperties({}, Object.fromEntries(["head", "commentDiscussions", "commentAccount", "requestHeaders"]
+  const page = Object.defineProperties({}, Object.fromEntries(["head", "commentDiscussions", "commentAccount", "requestHeaders", "showsRevision", "keepComments"]
     .map(key => [key, { get: () => saved[key] }])));
   ctx.defer(() => { alive = false; });
   const statusAvailable = () => saved.commentAccount?.canStatus === true;
@@ -88,7 +88,9 @@ function mountDiscussion(ctx) {
     return null;
   };
   const at = (name, id) => `${name}="${CSS.escape(id)}"`;
-  const busy = () => work.sending || !!createRetry || !!statusRetry || refreshRequired || !!saved.commentDiscussions.confirmed?.length;
+  // Only an answer on its way holds back the refresh. A page that waits for a retry or a reload
+  // still has to take out what someone else has changed.
+  const busy = () => work.sending;
   saved.commentsBusy = busy;
   ctx.defer(() => { saved.commentsBusy = undefined; });
   const taken = () => createCapture ? takenTypes(saved.commentDiscussions.view, readBasis(), createCapture.anchor) : [];
@@ -120,13 +122,13 @@ function mountDiscussion(ctx) {
   const render = () => {
     clear();
     const view = openView();
-    drawnView = shownOf(view);
     if (work.editing?.threadId === openId) {
       const entry = view?.entries.find(item => item.message?.id === work.editing.messageId);
       // Gone, or saved after all: the answer was lost, but the text is there now.
       if (!entry || work.editing.status === "failed" && entry.body === work.editing.text.trim()) work.editing = null;
       else work.editing.unseen = false;
     }
+    drawnView = shownOf(view);
     if (!view) { openId = null; place = null; showOpen(); return; }
     showOpen();
     const confirmed = saved.commentDiscussions.confirmed?.filter(reply => reply.threadId === openId) ?? [];
@@ -171,7 +173,9 @@ function mountDiscussion(ctx) {
   };
   // What a view shows, with the replies known only from their receipt and what the panel says.
   // "Just now" becoming a time is no reason to draw again under someone who is writing.
-  const shownOf = view => JSON.stringify([view, saved.commentDiscussions.confirmed ?? [], refreshRequired, statusNotice, createNotice],
+  const shownOf = view => JSON.stringify([view, saved.commentDiscussions.confirmed ?? [], refreshRequired, statusNotice, createNotice,
+    work.sending, saved.commentAccount?.active, statusAvailable(), [...versions], failedReplies.get(openId)?.text,
+    work.editing && [work.editing.messageId, work.editing.status, work.editing.denied]],
     (key, value) => ["timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
   // Ordinary redraws instead retain the active control and caret.
@@ -280,6 +284,7 @@ function mountDiscussion(ctx) {
       createRetry = result.retry ?? null;
       refreshRequired = !!result.refreshRequired || !!result.denied;
       denied ||= !!result.denied;
+      if (refreshRequired) knownThen = saved.commentDiscussions;
       createStale = !!result.stale;
       createNotice = result.denied ? "Comment access changed. Reload before trying again." :
         result.stale && result.refreshRequired ? "The script changed. Copy your draft, reload and select the words again." :
@@ -356,6 +361,7 @@ function mountDiscussion(ctx) {
       statusRetry = result.retry ?? null;
       refreshRequired = !!result.refreshRequired || !!result.denied;
       denied ||= !!result.denied;
+      if (refreshRequired) knownThen = saved.commentDiscussions;
       statusNotice = result.denied ? "Comment editing access changed. Reload before trying again." :
         result.refreshRequired ? (result.changed ? "Status saved. Reload to refresh the discussion." : "Couldn’t refresh the discussion. Reload before trying again.") :
         result.retry ? "Couldn’t confirm the status change. Try the same action again." :
@@ -403,7 +409,7 @@ function mountDiscussion(ctx) {
       const result = await saveEdit(page, {...edit, retry: edit.retryText === edit.text ? edit.retry : undefined});
       if (result.saved) {
         if (work.editing === edit) work.editing = null;
-        if (result.refreshRequired) { refreshRequired = true; statusNotice = "Edit saved. Reload to see it."; }
+        if (result.refreshRequired) { refreshRequired = true; knownThen = saved.commentDiscussions; statusNotice = "Edit saved. Reload to see it."; }
       } else Object.assign(edit, {status: "failed", denied: !!result.denied, retry: result.retry, retryText: edit.text});
       if (alive) showComments(result);
     } finally {
@@ -532,7 +538,7 @@ function mountDiscussion(ctx) {
     ctx.defer(() => ctx.frame.removeEventListener(type, handler));
   }
   // Z45 and Z12 rebuild the side panel first; the open discussion keeps its place and focus.
-  const again = () => {
+  const drawAgain = () => {
     if (!openId) return;
     const name = restoredDiscussionFocus(document.activeElement, document.body, node, place);
     if (name) redraw(name);
@@ -548,23 +554,30 @@ function mountDiscussion(ctx) {
     // The page's own copy of the comments can be older than the last answer here, or not
     // be for this revision yet. Neither takes away what is already known.
     if (!next.commentDiscussions || next.commentDiscussions.view.commentRevision < confirmedRevision) next.commentDiscussions = before;
-    else if (refreshRequired && !denied && next.commentDiscussions.view.commentRevision > before.view.commentRevision) {
-      // These are the comments a reload was asked for.
-      const created = createdUnseen && next.commentDiscussions.view.threads.find(thread =>
-        typeOf(thread) === createType && thread.messages[0]?.body === drafts.get(newId)?.text.trim() && !before.view.threads.some(known => known.id === thread.id));
-      if (created) {
-        drafts.delete(newId); createCapture = null; createdUnseen = false;
-        if (openId === newId) openId = created.id;
-      }
-      if (!createdUnseen && !createStale) { refreshRequired = false; statusNotice = createNotice = ""; }
-    }
-    if (!openId || !node) return;
-    list()?.setAttribute("data-z58-hidden", "");
-    if (shownOf(openView()) !== drawnView) again();
-    // The redrawn script has not been told which words are open.
-    else showOpen();
+    if (openId && node) again();
+    else caughtUp();
   };
-  ctx.onResize(again);
+  // Comments newer than those known when a reload was asked for are what it would have shown.
+  const caughtUp = () => {
+    const before = knownThen, now = saved.commentDiscussions;
+    if (!refreshRequired || denied || now.view.commentRevision <= before.view.commentRevision) return;
+    const created = createdUnseen && now.view.threads.find(thread =>
+      typeOf(thread) === createType && thread.messages[0]?.body === drafts.get(newId)?.text.trim() && !before.view.threads.some(known => known.id === thread.id));
+    if (created) {
+      drafts.delete(newId); createCapture = null; createdUnseen = false;
+      if (openId === newId) openId = created.id;
+    }
+    if (!createdUnseen && !createStale) { refreshRequired = false; statusNotice = createNotice = ""; }
+  };
+  const again = () => {
+    caughtUp();
+    if (openId && node && shownOf(openView()) === drawnView) {
+      list()?.setAttribute("data-z58-hidden", "");
+      // The redrawn script has not been told which words are open.
+      showOpen();
+    } else drawAgain();
+  };
+  ctx.onResize(drawAgain);
   ctx.frame.addEventListener("vera-comments-changed", again);
   ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", again));
   ctx.defer(clear);

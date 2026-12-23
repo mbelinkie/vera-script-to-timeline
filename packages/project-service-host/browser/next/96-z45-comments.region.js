@@ -14,14 +14,20 @@ export default {
     saved.commentPanelView = await readCommentPanel(get, saved.head, saved.headerContext?.mode, scope, showing);
   },
   mount(ctx) {
-    if (ctx.savedProject.commentAccount?.active && ctx.savedProject.commentPanelView) ctx.defer(refreshComments(ctx));
+    let refresh, reading = () => ({});
+    const kept = ctx.carry?.(() => ({ ...reading(), due: refresh?.due() }));
+    // A redraw can come just before the comments of its revision do: that must not end the refresh.
+    if (ctx.savedProject.commentAccount?.active && (ctx.savedProject.commentPanelView || kept?.due !== undefined)) {
+      refresh = refreshComments(ctx, undefined, kept?.due);
+      ctx.defer(refresh);
+    }
     if (row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) !== "comments") return;
     let owned, panel, originalLabel;
     // Orphaned and Resolved start collapsed (r36 `cmGrp`); opening one is view state only.
     const expanded = new Set();
     // A script redraw is not the panel opening: the reader's groups and place stay as they were.
-    const kept = ctx.carry?.(() => ({ expanded: [...expanded], opened,
-      place: owned?.some(node => node.contains(ctx.document.activeElement)) ? place : null }));
+    reading = () => ({ expanded: [...expanded], opened,
+      place: owned?.some(node => node.contains(ctx.document.activeElement)) ? place : null });
     for (const key of kept?.expanded ?? []) expanded.add(key);
     const clear = () => {
       for (const node of owned ?? []) node.remove();
