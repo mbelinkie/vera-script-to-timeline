@@ -223,23 +223,23 @@ const startOffset = block.text.length + 1;
 describe("packing one version", () => {
   const text = JSON.stringify({ words: Array.from({ length: 400 }, () => randomUUID()) });
 
-  it("never returns text that does not match the digest, whatever happens to the packed bytes", async () => {
+  it("never returns text that does not match the digest, whatever happens to the packed bytes", () => {
     const next = text.replace("[", '["added é🎬",'), digest = sha256(next), base = Buffer.from(text);
-    const delta = (await packVersion(next, text, digest))!;
+    const delta = packVersion(next, text, digest)!;
     expect(delta.length).toBeLessThan(200);
-    expect(await unpackVersion(delta, base, digest)).toBe(next);
+    expect(unpackVersion(delta, base, digest)).toBe(next);
     for (let at = 0; at < delta.length; at++) {
       const flipped = Buffer.from(delta);
       flipped[at]! ^= 1 << (at % 8);
       // Some frame bits carry no meaning, so the right text is allowed; any other text is not.
-      expect([undefined, next]).toContain(await unpackVersion(flipped, base, digest));
-      expect(await unpackVersion(delta.subarray(0, at), base, digest)).toBeUndefined();
+      expect([undefined, next]).toContain(unpackVersion(flipped, base, digest));
+      expect(unpackVersion(delta.subarray(0, at), base, digest)).toBeUndefined();
     }
-    expect(await unpackVersion(delta, Buffer.from(text.replace("a", "b")), sha256("other"))).toBeUndefined();
+    expect(unpackVersion(delta, Buffer.from(text.replace("a", "b")), sha256("other"))).toBeUndefined();
   });
 
-  it("asks for a full copy when the difference is large or the digest is not this text's", async () => {
-    expect(await packVersion(JSON.stringify(Array.from({ length: 400 }, () => randomUUID())), text, "")).toBeUndefined();
-    expect(await packVersion(text, text, sha256("other"))).toBeUndefined();
+  it("asks for a full copy when the difference is large or the digest is not this text's", () => {
+    expect(packVersion(JSON.stringify(Array.from({ length: 400 }, () => randomUUID())), text, "")).toBeUndefined();
+    expect(packVersion(text, text, sha256("other"))).toBeUndefined();
   });
 });

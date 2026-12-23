@@ -111,7 +111,7 @@ describe("forward-only checksum-pinned build schema", () => {
       [CATALOG_CREDENTIAL_MIGRATION],
     );
     expect(credentialReceipt.rows[0]?.checksum).toBe(CATALOG_CREDENTIAL_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(8);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(9);
   });
 
   it("rejects tampered checksum/version and leaves the original tables/data untouched", async () => {

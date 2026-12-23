@@ -115,7 +115,7 @@ export async function packHistory(h: Versions, projectId: string, every: number)
   let base = rows[0]!, packed = 0;
   await h.operator.query("ALTER TABLE stt_document_revisions DISABLE TRIGGER USER");
   for (const [index, version] of rows.entries()) {
-    const delta = index % every === 0 ? undefined : await packVersion(version.document_json, base.document_json, version.content_digest);
+    const delta = index % every === 0 ? undefined : packVersion(version.document_json, base.document_json, version.content_digest);
     if (!delta) { base = version; continue; }
     await h.operator.query("UPDATE stt_document_revisions SET document_json=NULL,document_delta=$3,base_revision=$4" +
       " WHERE project_id=$1 AND revision=$2", [projectId, version.revision, delta, base.revision]);

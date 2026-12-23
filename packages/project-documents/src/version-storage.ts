@@ -1,5 +1,4 @@
-import { promisify } from "node:util";
-import { constants, zstdCompress, zstdDecompress } from "node:zlib";
+import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 
 import type { SqlClient } from "@vera/project-authorization";
 
@@ -25,34 +24,29 @@ export const MAX_UNPACKED_BYTES = 32 * 1024 * 1024;
 export const damagedVersion = (): ProjectDocumentError =>
   new ProjectDocumentError("service_unavailable", 503, { operationCode: "SAVED_VERSION_DAMAGED" });
 
-const decompress = promisify(zstdDecompress) as (
-  frame: Uint8Array, options: { dictionary: Uint8Array; maxOutputLength: number; chunkSize: number }) => Promise<Buffer>;
-
-const compress = promisify(zstdCompress) as (
-  text: Uint8Array, options: { dictionary: Uint8Array; params: Record<number, number> }) => Promise<Buffer>;
-
 /** The text as its difference from a full copy, or undefined when a full copy should be stored instead:
  * the difference is large, or does not give back exactly this text. */
-export async function packVersion(text: string, base: string, digest: string): Promise<Buffer | undefined> {
+export function packVersion(text: string, base: string, digest: string): Buffer | undefined {
   const bytes = Buffer.from(text), dictionary = Buffer.from(base);
   // zstd's default tables cover only about the last 1 MB of the full copy, so longer scripts would hardly shrink.
   const size = Math.min(27, Math.max(18, Math.ceil(Math.log2(bytes.length + dictionary.length + 1))));
   try {
-    const delta = await compress(bytes, { dictionary, params: {
+    const delta = zstdCompressSync(bytes, { dictionary, params: {
       [constants.ZSTD_c_compressionLevel]: 3, [constants.ZSTD_c_windowLog]: size,
       [constants.ZSTD_c_hashLog]: size - 2, [constants.ZSTD_c_chainLog]: size - 2,
     } });
-    return delta.length <= bytes.length / 16 && await unpackVersion(delta, dictionary, digest) === text ? delta : undefined;
+    return delta.length <= bytes.length / 16 && unpackVersion(delta, dictionary, digest) === text ? delta : undefined;
   } catch { return undefined; }
 }
 
 /** The packed text, or undefined when it is not exactly the text with this digest.
- * zstd accepts most damaged frames, so only the digest proves the result. */
-export async function unpackVersion(delta: Uint8Array, base: Uint8Array, digest: string): Promise<string | undefined> {
+ * zstd accepts most damaged frames, so only the digest proves the result. Both directions are synchronous:
+ * a few milliseconds in a save that already checks the whole script for over 100 ms. */
+export function unpackVersion(delta: Uint8Array, base: Uint8Array, digest: string): string | undefined {
   try {
-    const text = (await decompress(delta, { dictionary: base, maxOutputLength: MAX_UNPACKED_BYTES,
+    const text = zstdDecompressSync(delta, { dictionary: base, maxOutputLength: MAX_UNPACKED_BYTES,
       // Node's 16 KB default makes a script of this size about three times slower to open.
-      chunkSize: 1024 * 1024 })).toString("utf8");
+      chunkSize: 1024 * 1024 }).toString("utf8");
     return sha256(text) === digest ? text : undefined;
   } catch { return undefined; }
 }
@@ -67,7 +61,7 @@ export class SavedVersions {
   async open<R extends StoredVersion>(row: R): Promise<OpenedVersion<R>> {
     if (row.document_json !== null) return { ...row, document_json: row.document_json };
     if (!row.document_delta || row.base_revision === null) throw damagedVersion();
-    const text = await unpackVersion(row.document_delta, await this.fullCopy(row.base_revision), row.content_digest);
+    const text = unpackVersion(row.document_delta, await this.fullCopy(row.base_revision), row.content_digest);
     if (text === undefined) throw damagedVersion();
     return { ...row, document_json: text };
   }
@@ -103,7 +97,7 @@ export async function chooseVersionForm(db: SqlClient, projectId: string, revisi
   const full = { documentJson, delta: null, baseRevision: null };
   const base = await readableFullCopy(db, projectId, revision);
   if (!base) return full;
-  const delta = await packVersion(documentJson, base.document_json, digest);
+  const delta = packVersion(documentJson, base.document_json, digest);
   return delta ? { documentJson: null, delta, baseRevision: Number(base.revision) } : full;
 }
 
