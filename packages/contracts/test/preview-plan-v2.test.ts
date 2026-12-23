@@ -234,8 +234,8 @@ describe("preview plan against the build compiler", () => {
     // Trims made for another recording, or for one the script does not name, are left out here as in the build.
     for (const madeFor of [`sha256:${"9".repeat(64)}`, undefined]) {
       const other = structuredClone(document);
-      const { narrationAudioHash: _, ...trim } = row!.resolveCut;
-      narrationRows(other)[1]!.resolveCut = { ...trim, ...(madeFor ? { narrationAudioHash: madeFor } : {}) };
+      const cut = narrationRows(other)[1]!.resolveCut!;
+      if (madeFor) cut.narrationAudioHash = madeFor; else delete cut.narrationAudioHash;
       const rebuilt = compileTimelineV2(other, dependencies);
       if (!rebuilt.ok) throw new Error(JSON.stringify(rebuilt.diagnostics));
       const full = buildPreviewPlanV2(inputFor(other, dependencies));

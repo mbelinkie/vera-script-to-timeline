@@ -77,7 +77,7 @@ function bindRecording(document: ScriptDocumentV2, before: CompilerDependenciesV
   map.tokens = row.tokens.filter(token => token.spoken !== false).map((token, index) => ({
     ...(known.get(token.id) ?? { startTime: { numerator: index, denominator: 1 }, endBasis: "unknown" as const }),
     tokenId: token.id, quotedText: token.value, startOffset: token.startOffset, endOffset: token.endOffset,
-  }));
+  })) as typeof map.tokens;
   Object.assign(map, { blockRevision: row.version, textHash, audioHash });
   Object.assign(map.audio, { audioHash, durationSamples: frames * 2000, sampleRate: 48000 });
   Object.assign(dependencies.document, { textHash, contentHash: document.liveContentHash, liveHeadSequence: document.liveHeadSequence });
