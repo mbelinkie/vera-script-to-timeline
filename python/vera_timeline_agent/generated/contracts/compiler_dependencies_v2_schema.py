@@ -263,6 +263,37 @@ type EntityId = script_document_v2_schema.EntityId
 type ContentHash = script_document_v2_schema.ContentHash
 
 
+class Anchor(TypedDict):
+    kind: Literal["text"]
+    blockId: EntityId
+    startTokenId: EntityId
+    endTokenId: EntityId
+
+
+class Anchor1(TypedDict):
+    kind: Literal["card"]
+    blockId: EntityId
+    cardId: EntityId
+
+
+class Anchor2(TypedDict):
+    kind: Literal["block"]
+    blockId: EntityId
+
+
+class Anchor3(TypedDict):
+    kind: Literal["between_blocks"]
+    afterBlockId: EntityId
+    beforeBlockId: EntityId
+
+
+class FrozenProductionNoteV2(TypedDict):
+    threadId: EntityId
+    note: NonEmptyString
+    status: Literal["attached", "stale"]
+    anchor: Anchor | Anchor1 | Anchor2 | Anchor3
+
+
 class QuoteBoxTemplateBindingV2(TypedDict):
     projectId: EntityId
     projectRevisionId: str
@@ -797,6 +828,7 @@ class CompilerDependenciesV2(TypedDict):
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateBindings: NotRequired[list[QuoteBoxTemplateBindingV2]]
+    productionNotes: NotRequired[list[FrozenProductionNoteV2]]
     narrationBoundaryEvidence: NotRequired[list[NarrationBoundaryEvidenceV1]]
     narrationQuietGapEvidence: NotRequired[list[NarrationQuietGapEvidenceV1]]
     graphicProvenanceSnapshots: NotRequired[list[GraphicProvenanceSnapshot]]

@@ -29,8 +29,9 @@ comments write nothing. Spec: section 6.13.
 A Release there freezes an approved checkpoint, which can be older than the
 script the comments are attached to. The reader therefore takes the frozen
 document. If it is the saved head, the panel's status is used. If not, a note
-counts as attached only when exactly the same words (token IDs and values) or
-card are in the frozen document. The fingerprint uses the same "add the key only
+counts as attached only when its own target is in the frozen document: the same
+words (token IDs and values), the same card, the same row, or the same two rows
+still next to each other. The fingerprint uses the same "add the key only
 when present" pattern, so both additions compose.
 
 ## 2. Compile
@@ -50,7 +51,9 @@ when present" pattern, so both additions compose.
   warning, `PRODUCTION_NOTE_OMITTED`. It never blocks a build.
 - Resolve holds one marker per frame. Existing markers keep their frames and
   priority. A note whose frame is taken goes to the next free frame, so a note
-  on a section's first word is not lost. Frame order, then creation order,
+  on a section's first word is not lost. With none free before the end it takes
+  the nearest earlier one; with none at all it is omitted with the warning.
+  Frame order, then creation order,
   decides between notes.
 
 ## 3. Package
@@ -63,22 +66,51 @@ stay YELLOW. Every frozen note must have exactly one of a marker or a warning.
 ## 4. Update a finished timeline
 
 - A fresh build makes a new timeline, so it cannot double a marker.
-- The in-place update finds VERA's note markers by the ID in their custom data,
-  at any frame. It removes those whose note is gone or stale, replaces changed
-  ones and adds new ones. A marker without such an ID is never read as VERA's.
-- If a person's marker is on the wanted frame, the note takes the next free one.
-- A note that did not change is left as the editor has it. If the editor deleted
+- The marker's custom data is the usual stamp plus `"productionNote": true`. The
+  in-place update finds VERA's note markers by that, at any frame. A marker
+  without it is never treated as a note.
+- **No `productionNotes` field means unknown, not none.** The update then leaves
+  every note marker alone and says so. An empty array means none.
+- Each note is looked up by ID on the live timeline before anything is added. A
+  note that did not change is left as the editor has it. If the editor deleted
   its marker, it stays deleted. If only its position changed, the marker moves
-  and keeps the editor's own wording and colour.
-- Same length: notes are one more line in the update plan, agreed to like a row
-  and recorded like a row (`production-notes`). It is offered only when every
-  clip keeps its time; otherwise the plan says the notes were not updated.
-- Length change: notes go with the grouped change, after the script's markers.
-- Both paths read the markers back, before and after reopening.
-- Row comparison ignores note markers, so editing a note never makes a row look
-  changed.
+  with the editor's own wording and colour.
+- A note that is gone, stale, dismissed or changed has its marker removed or
+  replaced, and the plan and report name it. If the editor had reworded that
+  marker, the plan says so first and the archive copy keeps the old one.
+- Every live marker that is not being removed is an occupied frame.
+- Same length: notes are one more line in the plan, agreed to like a row and
+  recorded as `production-notes`. It is there only when a marker would really
+  change and every clip keeps its time. It is "in conflict", so it must be named,
+  when it would replace or remove wording the editor changed.
+- Length change: notes go with the grouped change. Order: take off the note
+  markers that will change, place the script's markers, add the notes.
+- Both paths read the note markers back, before and after reopening.
+- The next baseline takes its notes from the build whose notes were applied.
+- Row comparison leaves note events out of both rows and unowned events.
+
+Both command-line tools print `PRODUCTION_NOTE_OMITTED` warnings.
 
 ## Not covered
 
 Durations, assignees, status. Command-line builds have no comment store: they
 write notes only when `compiler-dependencies.json` already carries them.
+Warnings are not shown on the web build status, which only carries music ones.
+
+## Review before coding
+
+A fresh agent attacked the first draft. All eleven findings were accepted.
+
+| Finding | Settled by |
+| --- | --- |
+| A stale note would block packaging: the diagnostic list is closed | an exact case in `presenter_warning_validation.py` |
+| An update without note data would remove every note marker | missing means unknown |
+| A length change could fail after clips moved, on a frame an old note holds | the order in section 4, simulated in the precheck |
+| The next baseline forgot the notes, so a marker could double | baseline takes the applied notes; look up by ID first |
+| Nobody saw the warning; a dismissed note vanished silently | both tools print it; the plan and report name removed notes |
+| An older Release lost row and gap notes | all four anchor kinds are checked |
+| A shifted note blocked every length change | notes are left out of unowned events too |
+| A note could hit an old script marker | every remaining live marker is occupied |
+| An update that changed nothing ended as STOPPED | the line exists only for a real change |
+| The editor's rewording was lost without notice | conflict line, warning, archive copy |
+| The next free frame could pass the end | search backwards, then omit |

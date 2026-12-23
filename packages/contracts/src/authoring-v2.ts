@@ -499,7 +499,7 @@ export {
 } from "./research-clip-usage-v2.js";
 export {
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
-  COMMENT_TYPES_V2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
+  COMMENT_TYPES_V2, commentAnchorInDocumentV2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
   type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2, type CommentTypeV2,
   type CommentOperationV2, type CommentStateV2, type CommentResultV2,

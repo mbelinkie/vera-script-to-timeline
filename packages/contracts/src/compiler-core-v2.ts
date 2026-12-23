@@ -20,6 +20,7 @@ import type {
   CompilerDependenciesV2,
   EntityReferenceV2,
   FrameRangeV2,
+  FrozenProductionNoteV2,
   MusicCueTimingV2,
   NarratedVisualPayloadV2,
   NarrationBlockV2,
@@ -2717,6 +2718,78 @@ function compileSectionMarkers(
   return { events, diagnostics };
 }
 
+/** The first programme frame of a production note's own target, or null when the target is not in the programme. */
+function productionNoteFrame(
+  anchor: FrozenProductionNoteV2["anchor"], document: ScriptDocumentV2, rows: ProgramRow[], events: TimelineEventV2[],
+): number | null {
+  const blocks = document.activeDraft.blocks;
+  const rowStart = (blockId: string): number | null => rows.find((row) => row.block.id === blockId)?.startFrame ?? null;
+  // A section break or a gap has no time of its own: it is where the next timed row starts.
+  const nextStart = (index: number): number | null =>
+    blocks.slice(index).map((block) => rowStart(block.id)).find((frame) => frame !== null) ?? null;
+  if (anchor.kind === "between_blocks") {
+    const index = blocks.findIndex((block) => block.id === anchor.beforeBlockId);
+    return index > 0 && blocks[index - 1]!.id === anchor.afterBlockId ? nextStart(index) : null;
+  }
+  if (anchor.kind === "block") {
+    const index = blocks.findIndex((block) => block.id === anchor.blockId);
+    return blocks[index]?.type === "section" ? nextStart(index) : rowStart(anchor.blockId);
+  }
+  if (anchor.kind === "card") {
+    const starts = events.filter(({ provenance }) => provenance.blockId === anchor.blockId &&
+      (provenance.slotId === anchor.cardId || provenance.payloadId === anchor.cardId)).map((event) => event.recordRange.startFrame);
+    return starts.length ? Math.min(...starts) : null;
+  }
+  const row = rows.find((candidate): candidate is TimedRow => candidate.kind === "narration" && candidate.block.id === anchor.blockId);
+  if (!row) return null;
+  const start = row.block.tokens.findIndex((token) => token.id === anchor.startTokenId);
+  if (start < 0 || row.block.tokens.findIndex((token) => token.id === anchor.endTokenId) < start) return null;
+  // A stage direction is not spoken, so its note goes to the next spoken word, or to the row's end.
+  const frame = row.block.tokens.slice(start).map((token) => row.tokenFrames.get(token.id)).find((value) => value !== undefined);
+  return row.startFrame + (frame ?? row.durationFrames - 1);
+}
+
+/** One point marker for each frozen production note, on frames no other marker uses.
+ * The event ID holds only the document and the thread, so a rebuild finds the same marker. */
+function compileProductionNotes(
+  document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, rows: ProgramRow[], existing: TimelineEventV2[], programmeEnd: number,
+): { events: TimelineEventV2[]; diagnostics: BuildDiagnosticV2[] } {
+  const events: TimelineEventV2[] = [];
+  const diagnostics: BuildDiagnosticV2[] = [];
+  const taken = new Set(existing.filter((event) => event.kind === "script_marker").map((event) => event.recordRange.startFrame));
+  const omit = (note: FrozenProductionNoteV2, reason: string): void => {
+    const title = note.note.split(/[\r\n]+/u).map((line) => line.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim()).find(Boolean) ?? "Untitled";
+    diagnostics.push(diagnostic("PRODUCTION_NOTE_OMITTED",
+      `Production note “${title.slice(0, 80).replace(/\p{Surrogate}/gu, "")}” ${reason}`,
+      entity("supporting_item", note.threadId, `productionNotes/${note.threadId}`), undefined, ["none"], "warning"));
+  };
+  const placed: { note: FrozenProductionNoteV2; frame: number }[] = [];
+  for (const note of dependencies.productionNotes ?? []) {
+    const frame = note.status === "attached" ? productionNoteFrame(note.anchor, document, rows, existing) : null;
+    if (note.status === "stale") omit(note, "has lost its place in the script, so it has no marker. Reattach or resolve it.");
+    else if (frame === null || frame < 0 || frame >= programmeEnd) omit(note, "is on something that is not in the built video, so it has no marker.");
+    else placed.push({ note, frame });
+  }
+  for (const { note, frame: wanted } of placed.sort((a, b) => a.frame - b.frame)) {
+    let frame = wanted;
+    while (frame < programmeEnd && taken.has(frame)) frame++;
+    if (frame >= programmeEnd) for (frame = wanted; taken.has(frame);) frame--;
+    if (frame < 0) { omit(note, "has no free frame, so it has no marker."); continue; }
+    taken.add(frame);
+    events.push({
+      eventId: stableId(`production-note:${document.id}:${note.threadId}`),
+      kind: "script_marker", trackId: dependencies.roles.markerTrackId, trackRole: "marker",
+      recordRange: { startFrame: frame, endFrame: safe(BigInt(frame) + 1n, "production note endpoint") },
+      provenance: { documentId: document.id, blockId: null, sequenceId: null, slotId: null, payloadId: null,
+        overlayEventId: null, sourceId: null, originalSourceHash: null, deliveredSourceHash: null, timingMapHash: null,
+        compilerVersion: dependencies.compiler.version },
+      sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null,
+      marker: { supportingItemId: note.threadId, text: note.note },
+    });
+  }
+  return { events, diagnostics };
+}
+
 function requiredSourceEnd(descriptor: OccurrenceMediaResolutionV2, recordFrames: number, targetRateWire: RationalRate): number | null {
   try {
     const fs = rateFraction(descriptor.logicalSourceBounds.frameRate); const target = rateFraction(targetRateWire);
@@ -2947,6 +3020,11 @@ function validateFrozenCompilerInputs(documentInput: unknown, dependenciesInput:
     const mappingProblem = sourceMappingProblem(descriptor);
     if (mappingProblem) return fail({ code: "SOURCE_MAPPING_MISMATCH", message: mappingProblem, jsonPath: `/occurrenceResolutions/${descriptor.payloadId}/sourceFrameMap`, entityId: descriptor.payloadId });
   }
+  const noteIds = new Set<string>();
+  for (const { threadId } of dependencies.productionNotes ?? []) {
+    if (noteIds.has(threadId)) return fail({ code: "INVALID_DOCUMENT", message: `Production note ${threadId} is duplicated.`, jsonPath: "/productionNotes", entityId: threadId });
+    noteIds.add(threadId);
+  }
   const malformedText = malformedFrozenText(document);
   if (malformedText) return fail(malformedText);
   const documentTextHash = shaText(document.activeDraft.blocks.filter((item): item is NarrationBlockV2 => item.type === "narration").map((item) => item.text).join("\n"));
@@ -3108,6 +3186,10 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
       taken.add(marker.recordRange.startFrame);
       resolved.events.push(marker);
     }
+    // Production notes come last: they take only free frames, so no other marker changes.
+    const productionNotes = compileProductionNotes(document, dependencies, resolved.timedRows, resolved.events, resolved.durationFrames);
+    resolved.events.push(...productionNotes.events);
+    resolved.diagnostics.push(...productionNotes.diagnostics);
     for (const event of resolved.events) {
       const descriptor = dependencies.occurrenceResolutions.find((item) => item.payloadId === event.provenance.payloadId);
       if (descriptor?.graphicContentClass === "derived" && descriptor.graphicContentBinding) {

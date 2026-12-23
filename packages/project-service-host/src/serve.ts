@@ -299,7 +299,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
-      submissions: new ProjectBuildSubmissionService(pool, auth, infrastructure.acceptedSources),
+      submissions: new ProjectBuildSubmissionService(pool, auth, infrastructure.acceptedSources,
+        undefined, liveCommentAnchorResolver),
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector) });
     // Live collaboration (#384). Saved revisions are written at most every two

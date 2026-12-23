@@ -31,6 +31,14 @@ const CATALOG_CREDENTIAL_SQL = readFileSync(
 export const CATALOG_CREDENTIAL_MIGRATION_DIGEST =
   createHash("sha256").update(CATALOG_CREDENTIAL_SQL).digest("hex");
 
+// 006 to 008 belong to #785, #76 and #1317, which were not merged when this was written.
+export const PRODUCTION_NOTES_MIGRATION = "stt_project_builds_009_production_notes";
+const PRODUCTION_NOTES_SQL = readFileSync(
+  new URL("../migrations/009_production_notes.sql", import.meta.url), "utf8",
+);
+export const PRODUCTION_NOTES_MIGRATION_DIGEST =
+  createHash("sha256").update(PRODUCTION_NOTES_SQL).digest("hex");
+
 /** Apply *after* authorization and project-documents migrations on one DB. */
 export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
@@ -45,6 +53,8 @@ export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> 
         digest: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
       { name: CATALOG_CREDENTIAL_MIGRATION, sql: CATALOG_CREDENTIAL_SQL,
         digest: CATALOG_CREDENTIAL_MIGRATION_DIGEST },
+      { name: PRODUCTION_NOTES_MIGRATION, sql: PRODUCTION_NOTES_SQL,
+        digest: PRODUCTION_NOTES_MIGRATION_DIGEST },
     ]) {
       const previous = await db.query<{ checksum: string; schema_version: number }>(
         "SELECT encode(checksum,'hex') AS checksum,schema_version " +

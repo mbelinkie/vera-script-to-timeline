@@ -9,6 +9,7 @@ import {
   applyProjectBuildsMigration,
   BUILD_BAR_RESULTS_MIGRATION, BUILD_BAR_RESULTS_MIGRATION_DIGEST,
   CATALOG_CREDENTIAL_MIGRATION, CATALOG_CREDENTIAL_MIGRATION_DIGEST,
+  PRODUCTION_NOTES_MIGRATION, PRODUCTION_NOTES_MIGRATION_DIGEST,
   BUILD_REFUSALS_MIGRATION,
   BUILD_REFUSALS_MIGRATION_DIGEST,
   LATEST_MUSIC_WARNINGS_MIGRATION,
@@ -111,7 +112,25 @@ describe("forward-only checksum-pinned build schema", () => {
       [CATALOG_CREDENTIAL_MIGRATION],
     );
     expect(credentialReceipt.rows[0]?.checksum).toBe(CATALOG_CREDENTIAL_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(8);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(9);
+    const notesReceipt = await db.query<{ checksum: string }>(
+      "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations WHERE migration_name=$1",
+      [PRODUCTION_NOTES_MIGRATION],
+    );
+    expect(notesReceipt.rows[0]?.checksum).toBe(PRODUCTION_NOTES_MIGRATION_DIGEST);
+  });
+
+  it("adds production notes to an existing database without touching old builds", async () => {
+    const db = await migrated();
+    await db.exec("ALTER TABLE stt_build_submissions DROP COLUMN production_notes_json");
+    await db.query("DELETE FROM vera_schema_migrations WHERE migration_name=$1", [PRODUCTION_NOTES_MIGRATION]);
+    const { actor, project } = await actorAndProject(db);
+    const id = await submission(db, project, actor);
+    const before = (await db.query<object>("SELECT * FROM stt_build_submissions")).rows[0]!;
+    await applyProjectBuildsMigration(db);
+    expect((await db.query("SELECT * FROM stt_build_submissions")).rows).toEqual([{ ...before, production_notes_json: null }]);
+    await expect(db.query("UPDATE stt_build_submissions SET production_notes_json='[{}]' WHERE id=$1", [id]))
+      .rejects.toThrow("append-only");
   });
 
   it("rejects tampered checksum/version and leaves the original tables/data untouched", async () => {
