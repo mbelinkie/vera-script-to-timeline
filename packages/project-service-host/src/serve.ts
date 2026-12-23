@@ -148,7 +148,7 @@ export async function startQaServer(
 
 /** Only an explicitly integrated front door can start shared mode. No CLI,
  * local token or automatic migration path exposes this seam. */
-export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot"> {
+export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot" | "presenterImport"> {
   readonly verifiedIdentity: VerifiedCatalogIdentityPort;
   readonly sessions: BrowserAccountPort;
   readonly countdownRoot: string;
@@ -314,7 +314,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       ? new ResearchChoiceReadService(documents, researchChoicePort) : undefined;
     const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
     const recordings = new PresenterRecordingsService(auth);
-    if (infrastructure.presenterImport) {
+    // It publishes from its own background job, which holds no maintenance lease.
+    if (infrastructure.presenterImport && config.deploymentMode === "development-qa") {
       try {
         const root = infrastructure.presenterImport.root ??
           resolve(dirname(realpathSync(config.identityFile)), "presenter-imports-" + config.databaseName);

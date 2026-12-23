@@ -159,6 +159,9 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       }
     } finally { db.release?.(); }
 
+    // Passed on purpose, past the types: the shared host must ignore this computer's own import job.
+    const localOnly = { presenterImport: { root: join(root, "imports"), python: "/nonexistent", cwd: root } };
+    await mkdir(localOnly.presenterImport.root, { mode: 0o700 });
     const admission = join(root, "admission"), countdownRoot = join(root, "countdowns");
     await mkdir(admission, { mode: 0o700 }); await mkdir(countdownRoot, { mode: 0o700 });
     const gate = new SharedAdmissionGate(admission);
@@ -173,6 +176,7 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       } },
       sessions: { session: request => Promise.resolve(sessions.get(request.headers.get("cookie") ?? "") ?? null),
         signIn: () => Promise.reject(new Error("front door only")), signOut: () => Promise.reject(new Error("front door only")) },
+      ...localOnly,
     });
     server = await start();
   });
@@ -286,6 +290,12 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(await announce(projectId, bearer("second"))).toBe(413);
     await member(projectId, "second", "editor");
     expect(await upload("second")).toBe(404);
+  });
+
+  it("never runs the local import of presenter recordings, which holds no maintenance lease", async () => {
+    const response = await call("editor", `/projects/${projectId}/presenter-import`);
+    expect(await response.json()).toEqual({ error: "presenter_import_unavailable" });
+    expect(response.status).toBe(503);
   });
 
   it("stores presenter recordings under the restricted login for a catalog Editor only", async () => {
