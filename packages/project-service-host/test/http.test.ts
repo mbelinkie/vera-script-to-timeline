@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,6 +13,8 @@ import { transitionUseSnapshotsV2 } from "@vera/contracts/authoring-v2";
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { harness, longDocumentFor } from "../../project-documents/test/helpers.js";
+import { PREVIEW_ROUTE, PreviewRefusal, type ScriptPreviewPort } from "../src/script-preview-http.js";
+import { previewKey, type VerifiedPreviewSource } from "../src/script-preview-media.js";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
 import { HttpMaintenanceDrain, listenQaHttp, QaHttpRefusal } from "../src/http.js";
@@ -560,4 +562,112 @@ it("maintenance gate refuses new HTTP before local stop and holds the disconnect
     if (server) await new Promise<void>(resolve => server!.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
   }
+});
+
+describe("script preview native HTTP media", () => {
+  it("enrolls only through the header gate and serves exact ranges to the bound session, rechecking every read", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vera-preview-http-"));
+    const projectId = randomUUID(), payloadId = randomUUID(), path = join(dir, "original.png");
+    const body = "0123456789";
+    const artifact = { path, contentHash: "sha256:" + createHash("sha256").update(body).digest("hex"), sizeBytes: body.length };
+    const source: VerifiedPreviewSource = { kind: "photo", original: artifact, proof: {}, mime: "image/png" };
+    let allowed = true, stale = false, revokeOnLease = false;
+    const release = vi.fn(() => Promise.resolve());
+    const verify = vi.fn((basis: Parameters<ScriptPreviewPort["verify"]>[0]) => {
+      if (!allowed) return Promise.reject(new PreviewRefusal(403, "preview_access_unavailable"));
+      if (stale || basis.payloadId !== payloadId) return Promise.reject(new PreviewRefusal(409, "preview_document_changed"));
+      return Promise.resolve(source);
+    });
+    const port: ScriptPreviewPort = { projectId, verify,
+      lookup: () => Promise.resolve({ key: previewKey(source), artifacts: { "photo.webp": artifact } }),
+      prepare: () => Promise.reject(new Error("Unexpected encoding")),
+      lease: () => {
+        if (revokeOnLease) allowed = false;
+        return Promise.resolve({ artifact, release });
+      },
+    };
+    const { base, port: httpPort } = await listener(async request => await host.handle(request) ?? new Response(null, { status: 404 }));
+    const host = createAuthoringHandler(base, "Bearer preview-test", () => Promise.resolve(new Response(null, { status: 404 })),
+      undefined, false, undefined, undefined, undefined, undefined, undefined, undefined, port);
+    try {
+      await writeFile(path, body);
+      const headers = { "x-vera-authoring": "1", "sec-fetch-site": "same-origin", origin: base, "content-type": "application/json" };
+      const enrollment = await fetch(base + "/authoring/session", { method: "POST", headers: { ...headers, "x-vera-launch": host.launchCode }, body: "{}" });
+      expect(enrollment.status).toBe(200);
+      const { sessionProof } = await enrollment.json() as { sessionProof: string };
+      const command = { action: "prepare", timelineProjectId: projectId, payloadId, expectedRevision: 1,
+        expectedDigest: "sha256:" + "a".repeat(64), expectedRowEditRevision: 0, distanceFrames: 0 };
+      const post = (value: unknown, cookie?: string, proof = sessionProof) => fetch(base + PREVIEW_ROUTE, {
+        method: "POST", headers: { ...headers, "x-vera-session": proof, ...(cookie ? { cookie } : {}) }, body: JSON.stringify(value),
+      });
+      expect((await post(command, undefined, "bad")).status).toBe(401);
+      expect((await post({ ...command, timelineProjectId: randomUUID() })).status).toBe(404);
+      expect((await post({ ...command, path })).status).toBe(400);
+      expect(verify).not.toHaveBeenCalled();
+      const prepare = await post(command);
+      expect(prepare.status).toBe(200);
+      const setCookie = prepare.headers.get("set-cookie")!;
+      expect(setCookie).toContain("HttpOnly; SameSite=Strict");
+      expect(setCookie).toContain("Path=" + PREVIEW_ROUTE);
+      const cookie = setCookie.split(";")[0]!;
+      const handle = await prepare.json() as { handle: string; originalUrl: string };
+      expect(JSON.stringify(handle)).not.toContain(dir);
+      const mediaHeaders = { "sec-fetch-site": "same-origin", "sec-fetch-dest": "image", "sec-fetch-mode": "no-cors", cookie };
+      const get = (range?: string, method = "GET", url = handle.originalUrl, h = mediaHeaders) =>
+        rawRequest(httpPort, url, [], { ...h, ...(range ? { range } : {}) }, method);
+      expect((await get(undefined, "GET", handle.originalUrl, { ...mediaHeaders, cookie: "" })).status).toBe(404);
+      expect((await get(undefined, "GET", handle.originalUrl, { ...mediaHeaders, cookie: "vera-preview-session=" + "0".repeat(64) })).status).toBe(404);
+      expect((await get(undefined, "GET", handle.originalUrl, { ...mediaHeaders, "sec-fetch-site": "cross-site" })).status).toBe(403);
+      expect((await get(undefined, "GET", handle.originalUrl, { ...mediaHeaders, "sec-fetch-mode": "navigate" })).status).toBe(403);
+      expect((await get(undefined, "GET", handle.originalUrl + "?path=x")).status).toBe(404);
+      const full = await get();
+      expect(full.status).toBe(200);
+      expect(full.text).toBe(body);
+      expect(full.headers["accept-ranges"]).toBe("bytes");
+      expect(full.headers["content-length"]).toBe("10");
+      expect(full.headers["cache-control"]).toBe("no-store");
+      for (const [range, expected, contentRange] of [["bytes=2-4", "234", "bytes 2-4/10"],
+        ["bytes=8-", "89", "bytes 8-9/10"], ["bytes=-3", "789", "bytes 7-9/10"]]) {
+        const response = await get(range);
+        expect(response.status).toBe(206);
+        expect(response.text).toBe(expected);
+        expect(response.headers["content-range"]).toBe(contentRange);
+      }
+      const head = await get("bytes=2-4", "HEAD");
+      expect(head.status).toBe(206);
+      expect(head.text).toBe("");
+      expect(head.headers["content-length"]).toBe("3");
+      const invalid = await get("bytes=10-");
+      expect(invalid.status).toBe(416);
+      expect(invalid.headers["content-range"]).toBe("bytes */10");
+      expect(invalid.text).toBe("");
+      let readyUrl = "";
+      await vi.waitFor(async () => {
+        const response = await post({ action: "describe", handle: handle.handle }, cookie);
+        expect(response.status).toBe(200);
+        const described = await response.json() as { status: string; photoUrl: string };
+        expect(described.status).toBe("ready");
+        readyUrl = described.photoUrl;
+      });
+      expect((await get("bytes=1-2", "GET", readyUrl)).text).toBe("12");
+      allowed = false;
+      expect((await get("bytes=1-2", "GET", readyUrl)).status).toBe(403);
+      allowed = true; stale = true;
+      expect((await get()).status).toBe(409);
+      stale = false; revokeOnLease = true;
+      expect((await get()).status).toBe(403);
+      expect(release).toHaveBeenCalledTimes(8);
+      allowed = true; revokeOnLease = false;
+      await writeFile(path, "abcdefghij");
+      expect((await get()).status).toBe(503);
+      expect((await post({ action: "cancel", handle: handle.handle }, cookie)).status).toBe(200);
+      expect((await get()).status).toBe(404);
+      // The media cookie cannot authorize an ordinary authoring endpoint.
+      const ordinary = await fetch(base + "/authoring/projects/" + projectId + "/document", { headers: { ...headers, cookie } });
+      expect(ordinary.status).toBe(401);
+    } finally {
+      host.closePreview();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

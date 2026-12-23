@@ -24,7 +24,10 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 
-const now = () => new Date().toISOString();
+// Always later than the last answer. Two clips logged in one millisecond would tie, and the
+// Library would then order them by title, moving cards off the design's pixel rows (#1984).
+let last = 0;
+const now = () => new Date(last = Math.max(Date.now(), last + 1)).toISOString();
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const notFound = (message) => ({ status: 404, body: { error: { code: "not_found", message, retryable: false } } });
 
