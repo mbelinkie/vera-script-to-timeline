@@ -36,7 +36,10 @@ export function quoteShown(quote, filters) {
     usageAllows(filters.use, quote.useCount);
 }
 
-const byTitle = (a, b) => a.title.localeCompare(b.title, "en", { sensitivity: "base" }) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+// The options never change; reuse the comparator instead of constructing a
+// locale-aware comparison for every pair in every sort.
+const titleCollator = new Intl.Collator("en", { sensitivity: "base" });
+const byTitle = (a, b) => titleCollator.compare(a.title, b.title) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const byDate = (a, b) => (a.loggedAt ?? "") < (b.loggedAt ?? "") ? -1 : (a.loggedAt ?? "") > (b.loggedAt ?? "") ? 1 : 0;
 
 export function sortFootage(cards, sort) {
@@ -50,11 +53,15 @@ const plural = (count, one, many) => count + " " + (count === 1 ? one : many);
 
 // fpSummary and r30Vals' count line, from what is listed and what is shown.
 export function countLine(filters, footage, quotes) {
-  const shownClips = footage.filter(card => footageShown(card, filters));
-  const clipLine = (shownClips.length === footage.length ? footage.length + " clips" : shownClips.length + " of " + footage.length + " clips") +
+  return formatCountLine(filters, footage, quotes,
+    footage.filter(card => footageShown(card, filters)).length,
+    filters.kind === "footage" ? 0 : quotes.filter(quote => quoteShown(quote, filters)).length);
+}
+
+function formatCountLine(filters, footage, quotes, shownClips, shownQuotes) {
+  const clipLine = (shownClips === footage.length ? footage.length + " clips" : shownClips + " of " + footage.length + " clips") +
     " · " + footage.filter(card => card.scriptCount > 0).length + " used in the script. Click a clip to preview it.";
   if (filters.kind === "footage") return clipLine;
-  const shownQuotes = quotes.filter(quote => quoteShown(quote, filters)).length;
   const usedQuotes = quotes.filter(quote => quote.useCount > 0).length;
   const quoteLine = plural(shownQuotes, "quote", "quotes") + (usedQuotes ? " · " + usedQuotes + " used" : "");
   if (filters.kind === "quotes") {
@@ -67,15 +74,16 @@ export function countLine(filters, footage, quotes) {
 // (yet) readable: the count then never claims a number of quotes.
 export function planLibrary(filters, footage, quotes) {
   const clips = sortFootage(footage, filters.sort);
+  const shownClips = clips.filter(card => footageShown(card, filters));
   const shownQuotes = (quotes ?? []).filter(quote => quoteShown(quote, filters));
   return {
     footageOrder: clips.map(card => card.id),
-    footageShown: new Set(clips.filter(card => footageShown(card, filters)).map(card => card.id)),
+    footageShown: new Set(shownClips.map(card => card.id)),
     quotesShown: new Set(shownQuotes.map(quote => quote.id)),
     quotesListOn: filters.kind !== "footage" && shownQuotes.length > 0,
-    count: quotes ? countLine(filters, footage, quotes)
+    count: quotes ? formatCountLine(filters, footage, quotes, shownClips.length, shownQuotes.length)
       : filters.kind === "quotes" ? "Quotes unavailable"
-        : countLine({ ...filters, kind: "footage" }, footage, []),
+        : formatCountLine({ ...filters, kind: "footage" }, footage, [], shownClips.length, 0),
   };
 }
 

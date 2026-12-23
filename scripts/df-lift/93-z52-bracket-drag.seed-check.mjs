@@ -1,4 +1,4 @@
-/* global NodeFilter, document, getComputedStyle, URL */
+/* global NodeFilter, document, getComputedStyle, URL, PointerEvent, requestAnimationFrame */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { typedViewports, readyFrame, openTypedCopy, typeInside, liveWordCenter } from "./typed-bracket-fixture.mjs";
@@ -7,6 +7,8 @@ import { bracketEndpoints } from "../../packages/project-service-host/browser/ne
 // DF-52 (#1159): drag start, move, drop, Escape, the arrow keys and Undo, on a
 // copy of the seeded script (the seed itself stays unchanged).
 const frame = "#next-frame";
+// Wait for the next paint opportunity, not a hardware-dependent timeout.
+const previewFrame = next => next.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
 
 async function fixture(page, pathname, method = "GET", body) {
   const result = await page.evaluate(async ({ pathname, method, body }) => {
@@ -114,6 +116,7 @@ async function typedDragCases(context) {
       await next.mouse.move(...await center(cap(edge)));
       await next.mouse.down();
       await next.mouse.move(...await liveWordCenter(prose, words[target]));
+      await previewFrame(next);
       assert.equal(await adjacentWord(cap(edge), edge), words[target].id, scenario + " visible preview");
       assert.equal(await adjacentWord(cap(edge === "start" ? "end" : "start"), edge === "start" ? "end" : "start"),
         words[edge === "start" ? b - 1 : a].id, "opposite edited endpoint stays attached");
@@ -124,8 +127,10 @@ async function typedDragCases(context) {
       assert.equal(commands.length, commandCount, "preview does not write");
       if (scenario === "merged-target") {
         await next.mouse.move(...await liveWordCenter(prose, words[a + 2]));
+        await previewFrame(next);
         assert.equal(await adjacentWord(cap(edge), edge), words[a + 2].id, "shifted neighbor");
         await next.mouse.move(...await liveWordCenter(prose, words[target]));
+        await previewFrame(next);
         assert.equal(await adjacentWord(cap(edge), edge), edited.id, "return to edited merged word");
         await saved(next, () => next.mouse.up());
         await next.waitForFunction(el => !el.isConnected, root);
@@ -236,6 +241,7 @@ export default {
     await next.mouse.move(...startAt);
     await next.mouse.down();
     await next.mouse.move(...await wordCenter(bracket.startTokenIndex + 1), { steps: 4 });
+    await previewFrame(next);
     const index = id => spoken.findIndex(token => token.id === id);
     assert.equal(index(await startWord(next, cap)), bracket.startTokenIndex + 1, JSON.stringify(bracket));
     assert.equal(await wash.count(), 1);
@@ -247,13 +253,44 @@ export default {
     assert.equal(await paragraph.locator("span").count(), beforeDrag, "Escape restores merged runs");
     assert.equal(await undoTitle(next), "Nothing to undo in this session");
 
-    // Drop: one saved set_visual_range, one Undo step.
-    await saved(next, async () => {
-      await next.mouse.move(...await center(next.locator(cap)));
-      await next.mouse.down();
-      await next.mouse.move(...await wordCenter(bracket.startTokenIndex + 2), { steps: 4 });
-      await next.mouse.up();
-    });
+    // Synchronous pointer burst in the real editor: no cap movement until
+    // the frame, then only the newest sample. Cancel without persisting.
+    const down = () => next.locator(cap).evaluate(node =>
+      node.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 77, button: 0, bubbles: true, cancelable: true })));
+    const burst = (points, release = false) => next.locator(cap).evaluate((node, { points, release }) => {
+      for (const [clientX, clientY] of points) document.dispatchEvent(new PointerEvent("pointermove", {
+        pointerId: 77, clientX, clientY, bubbles: true, cancelable: true }));
+      let after = node.nextElementSibling;
+      while (after && after.dataset.w === undefined) after = after.querySelector("[data-w]") ?? after.nextElementSibling;
+      const beforeFrame = after?.dataset.w ?? null;
+      if (release) document.dispatchEvent(new PointerEvent("pointerup", { pointerId: 77, bubbles: true, cancelable: true }));
+      return beforeFrame;
+    }, { points, release });
+    const initial = spoken[bracket.startTokenIndex].id;
+    const first = bracket.startTokenIndex + 1, last = bracket.startTokenIndex + 2;
+    await down();
+    assert.equal(await burst([await wordCenter(first), await wordCenter(last)]), initial, "no synchronous preview in burst");
+    await previewFrame(next);
+    assert.equal(await startWord(next, cap), spoken[last].id, "latest sample wins");
+    await next.keyboard.press("Escape");
+    assert.equal(await startWord(next, cap), initial);
+    assert.deepEqual((await fixture(page, `/authoring/projects/${copyId}/document`)).document, original.document);
+
+    // Drop before the queued frame: flush the final sample and write exactly
+    // one command with the actual latest saved IDs.
+    const commands = [];
+    const onCommand = request => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/authoring/command") commands.push(request.postDataJSON().command);
+    };
+    next.on("request", onCommand);
+    try {
+      await saved(next, async () => {
+        await down();
+        assert.equal(await burst([await wordCenter(first), await wordCenter(last)], true), initial);
+      });
+      assert.deepEqual(commands, [{ kind: "set_visual_range", blockId: row.id, slotId: bracket.slotId,
+        startTokenId: spoken[last].id, endTokenId: spoken[bracket.endTokenIndexExclusive - 1].id }]);
+    } finally { next.off("request", onCommand); }
     let head = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.equal(bracketOf(head, row.id, bracket.slotId).startTokenIndex, bracket.startTokenIndex + 2);
     assert.equal(bracketOf(head, row.id, bracket.slotId).endTokenIndexExclusive, bracket.endTokenIndexExclusive);
@@ -327,9 +364,11 @@ export default {
     await next.mouse.move(...await center(next.locator(cap)));
     await next.mouse.down();
     await next.mouse.move(...await wordCenter(bracket.startTokenIndex + 1), { steps: 4 });
+    await previewFrame(next);
     assert.equal(index(await startWord(next, cap)), bracket.startTokenIndex + 1, "drag after typing");
     if (shifted) {
       await next.mouse.move(...shifted, { steps: 4 });
+      await previewFrame(next);
       assert.equal(index(await startWord(next, cap)), bracket.startTokenIndex + 2, "drag past typed letters");
     }
     await next.keyboard.press("Escape");
