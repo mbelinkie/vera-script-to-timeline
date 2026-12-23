@@ -202,7 +202,14 @@ export default {
     const header = await menu.boundingBox();
     assert.equal(await note(card), null);
     assert.equal(await reselect.count(), 0);
-    await card.hover();
+    // Reselect is inserted in-flow immediately below the header on hover.
+    // At the compact viewport, a centre hover can end up over that newly
+    // inserted working control, where the unavailable note must be hidden.
+    // Target the stable header's left edge, away from the menu and Reselect.
+    await card.locator(':scope > [data-df-node="0.0"]').hover({ position: { x: 4, y: 4 } });
+    assert.equal(await card.evaluate(el => el.matches(":hover") &&
+      !el.querySelector('[data-vmore]:hover, [data-reselect]:hover')), true,
+    "hover targets the card, not a working control");
     assert.equal(await note(card), '"Not available yet"');
     assert.equal(await reselect.count(), 1);
     await next.mouse.move(0, 0);
