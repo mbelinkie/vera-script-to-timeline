@@ -62,7 +62,7 @@ const path = "div>div:0>span:0>span:0";
 const glyph = (width, location = path) => ({ path: location, tag: "span", text: "1", box: { width } });
 
 test("#1463: only the header glyph may measure 6.61 in design and 6.63 in the app", () => {
-  assert.equal(z32.length, 4);
+  assert.equal(z32.filter((exception) => !exception.id.startsWith("z32-action-name-")).length, 4);
   for (const [index, kind, viewport, x, y] of [
     [2, "still", "1280x800", 19, 13], [3, "still", "1024x768", 19, 13],
   ]) {
@@ -87,5 +87,21 @@ test("#1463: only the header glyph may measure 6.61 in design and 6.63 in the ap
     assert.equal(matches(glyph(6.61, "other"), glyph(6.63, "other")), false);
     assert.equal(matches(glyph(6.61), glyph(6.63, "other")), false);
     assert.equal(matches(glyph(6.61), { ...glyph(6.63), text: "2" }), false);
+  }
+});
+
+// #1591: the ⋯ names the items in the Still Image menu, which has no Trim. Approved for one
+// property at both sizes and nothing else, so any wider entry fails here.
+test("action-name: exactly four entries, one label property, no pixels, linked to the Producer's yes", () => {
+  const named = z32.slice(4);
+  assert.deepEqual(named.map(({ id, region, viewport }) => [id, region, viewport]), ["still", "unpicked"].flatMap((kind) =>
+    ["1280x800", "1024x768"].map((viewport) =>
+      [`z32-action-name-${kind}-${viewport}`, `s03.dfz-z32-${kind}.default`, viewport])));
+  for (const exception of named) {
+    assert.deepEqual(exception.structure, { ignoreProperties: ["div>div:0>button:3 aria.aria-label"] });
+    assert.equal(exception.pixels, undefined, "every pixel is still compared");
+    assert.equal(exception.size, undefined);
+    assert.deepEqual(exception.approval, { by: "Producer",
+      link: "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7964815244" });
   }
 });

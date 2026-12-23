@@ -12,6 +12,7 @@ from vera_timeline_agent.review_target_rules import (
     _stable_order,
     inbound_review,
     outbound_resolve_rows,
+    resolve_changes,
 )
 from vera_timeline_agent.row_timeline_map import observe_item_details
 
@@ -120,13 +121,53 @@ def test_swapped_passages_with_trim_are_one_decision() -> None:
     assert card["rows"] == ["r11", "r12", "r13"]
 
 
-def test_two_clips_in_a_gap_have_distinct_row_ids() -> None:
+def test_two_clips_with_a_space_between_have_distinct_row_ids() -> None:
     data = case("C04")
     gap = data["observation"]["rows"][-1]["items"]
-    gap[0]["durationFrames"] = 138
+    # One empty frame between them; without it they touch and are one row (#1895).
+    gap[0]["durationFrames"] = 137
     gap.insert(0, dict(gap[0], resolveItemId="copy", startFrame=1338))
     cards = inbound_review(data)["cards"]
     assert [c["rows"] for c in cards] == [["r4b"], ["r4c"]]
+
+
+def test_clips_stacked_in_a_gap_are_one_new_row() -> None:
+    """#1895: V1 and V2 clips over the same gap are one moment in the script."""
+    data = case("I09")
+    gap = next(r for r in data["observation"]["rows"] if r["rowId"] is None)["items"]
+    assert [(i["trackKind"], i["trackIndex"]) for i in gap] == [
+        ("video", 1),
+        ("video", 2),
+    ]
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r4b"]
+    assert card["kinds"] == ["new-row"]
+    # The row holds both clips, whichever track Resolve lists first.
+    for items in (gap, gap[::-1]):
+        gap[:] = items
+        added = resolve_changes(data, {})["added"]
+        assert {e["item"]["resolveItemId"]: e["owner"] for e in added} == {
+            "res-editor-marker-buoy_0830": "r4b",
+            "res-editor-salt-crystal-cu_0915": "r4b",
+        }
+
+
+@pytest.mark.parametrize("track", [1, 2])
+def test_clips_touching_end_to_end_in_a_gap_are_one_new_row(track: int) -> None:
+    """#1895: the Producer's Dec 21 decision, on one track or across two."""
+    data = case("C04")
+    gap = data["observation"]["rows"][-1]["items"]
+    first = gap[0]
+    end = first["startFrame"] + first["durationFrames"]
+    gap.insert(
+        0, dict(first, resolveItemId="next", startFrame=end - 60, trackIndex=track)
+    )
+    first["durationFrames"] -= 60
+    gap[0]["durationFrames"] = 60
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r4b"]
+    owners = {e["owner"] for e in resolve_changes(data, {})["added"]}
+    assert owners == {"r4b"}
 
 
 def test_chained_clips_in_a_gap_are_one_new_row() -> None:

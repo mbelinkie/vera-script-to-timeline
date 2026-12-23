@@ -10295,7 +10295,9 @@ describe("browser authoring over the local project service", () => {
         expect(transitionBasis.document.activeDraft).toEqual(before.document.activeDraft);
         await refresh(transitionBasis);
         await focused(addRow);
-        // Actual keyboard traversal within the same shared hover surface.
+        // Actual keyboard traversal within the same shared hover surface: Add row, its ▾ (#1854), Add transition.
+        await page.keyboard.press("Tab");
+        await focused(chosen.getByRole("button", { name: "More ways to add here: Add section", exact: true }));
         await page.keyboard.press("Tab");
         await focused(addTransition);
         expect(await opacity(addTransition)).toBe("1");

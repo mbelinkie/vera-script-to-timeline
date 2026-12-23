@@ -11,7 +11,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from .build_compiler_bridge import invoke_bridge
+from .build_compiler_bridge import BlockedMediaNeeds, invoke_bridge
 from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .build_timeline_once import _companion
@@ -222,6 +222,27 @@ def _narrated_research_occurrences(document: Json) -> list[tuple[Json, Json]]:
         for slot in sequence["slots"]
         if slot["kind"] == "content" and slot["payload"].get("researchClip")
     ]
+
+
+def _shorter_than_narration(document: Json, error: BlockedMediaNeeds) -> str | None:
+    """Name the narrated clips when their length is the only thing refused."""
+    clips = {
+        payload["frameBinding"]["mediaReferenceId"]: _label(payload["researchClip"])
+        for payload, _ in _narrated_research_occurrences(document)
+    }
+    names = []
+    for item in error.diagnostics:
+        name = clips.get(item.get("entityId"))
+        if item.get("code") != "SOURCE_INSUFFICIENT" or name is None:
+            return None
+        names.append(f'"{name}"')
+    if not names:
+        return None
+    return (
+        f"SOURCE_INSUFFICIENT: The range used from {', '.join(dict.fromkeys(names))} "
+        "is shorter than the narration it covers. "
+        "Use a longer range or shorten the narration."
+    )
 
 
 def _bind_updated_narration(
@@ -604,7 +625,12 @@ def prepare_project(
         prepared_script = stage / "script.json"
         prepared_script.write_bytes(canonical_json(document))
         narration(prepared_script, dependencies, media_paths, media_root)
-        needs = compiler_media_needs(prepared_script, dependencies, media_root)
+        try:
+            needs = compiler_media_needs(prepared_script, dependencies, media_root)
+        except BlockedMediaNeeds as error:
+            if short := _shorter_than_narration(document, error):
+                raise ValueError(short) from error
+            raise
         dependencies["timeline"]["durationFrames"] = needs["durationFrames"]
         still_delivery = prepare_still_inputs(
             needs,

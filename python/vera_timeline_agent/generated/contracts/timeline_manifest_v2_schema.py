@@ -23,6 +23,37 @@ type FrameRangeV2 = compiler_dependencies_v2_schema.FrameRangeV2
 type RationalTime = compiler_dependencies_v2_schema.RationalTime
 
 
+class Page(TypedDict):
+    capture: script_document_v2_schema.YouTubePresentationCapturePinV2
+    raster: compiler_dependencies_v2_schema.PixelSizeV1
+
+
+class Player(TypedDict):
+    x: float
+    y: float
+    width: float
+    height: float
+    origin: Literal["correction", "measured", "template"]
+    reviewRequired: bool
+
+
+class Clip(TypedDict):
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class YouTubePageCompositeV1(TypedDict):
+    version: Literal[1]
+    page: Page
+    template: script_document_v2_schema.YouTubePresentationTemplatePinV2
+    player: Player
+    clip: Clip
+    fill: Literal["#000000"]
+    framing: script_document_v2_schema.YouTubePresentationCropV2
+
+
 class EncodedBarsIntentV11(TypedDict):
     mode: Literal["detect_and_fill"]
 
@@ -295,6 +326,7 @@ class TimelineEventV2(TypedDict):
     preparationBindingHash: ContentHash | None
     audio: SourceAudioEventV2 | None
     encodedBars: NotRequired[EncodedBarsIntentV1]
+    youtubePageComposite: NotRequired[YouTubePageCompositeV1]
     music: NotRequired[MusicEventV2]
     pictureTreatment: NotRequired[PictureTreatmentV2 | None]
     stillCredit: NotRequired[StillCredit]
