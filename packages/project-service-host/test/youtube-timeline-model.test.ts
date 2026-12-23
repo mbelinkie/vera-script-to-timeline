@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildGeometry, clampSource, nearestWordEdge, edgePosition, edgeTarget, overlaps, cameraDisplayLane, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
+  blockEdgeHit, highlightSupportTarget, buildGeometry, clampSource, nearestWordEdge, edgePosition, edgeTarget, overlaps, cameraDisplayLane, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
   validateTimeline, validateTimelineState, wordAction, wordAt, wordSeek, xToTime,
 } from "../browser/next/youtube-timeline-model.js";
 
@@ -347,4 +347,29 @@ describe("YouTube word timeline", () => {
     for (const item of invalid) expect(validateTimeline(item)).toBeNull();
     expect(wordAction(null, "b", "camera", true)).toBe(false);
   });
+});
+
+it("arbitrates direct edges by row, four-pixel reach, selected boundary and narrow center", () => {
+  const edges = [
+    { id: "a", edge: "end" as const, left: 0, right: 30, x: 30, top: 0 },
+    { id: "b", edge: "start" as const, left: 30, right: 42, x: 30, top: 0 },
+    { id: "b", edge: "end" as const, left: 30, right: 42, x: 42, top: 0 },
+    { id: "other", edge: "start" as const, left: 30, right: 50, x: 30, top: 28 },
+  ];
+  expect(blockEdgeHit(edges, 30, 10, "a")?.id).toBe("a");
+  expect(blockEdgeHit(edges, 30, 10, "b")?.id).toBe("b");
+  expect(blockEdgeHit(edges, 36, 10, "b")).toBeNull();
+  expect(blockEdgeHit(edges, 46, 10)?.edge).toBe("end");
+  expect(blockEdgeHit(edges, 46.1, 10)).toBeNull();
+  expect(blockEdgeHit(edges, 30, 32, "a")?.id).toBe("other");
+  expect(blockEdgeHit(edges, 30, 24)).toBeNull();
+});
+it("snaps painted fade support in nonuniform word geometry and distinguishes beyond-end", () => {
+  const m = validateTimeline({ ...input, words: input.words.map(w => ({ ...w, onsetSeconds: w.startSeconds })) })!;
+  const g = buildGeometry(m, w => w.id === "c" ? 110 : 28)!;
+  const x = timeToX(g, 12.6)!;
+  expect(highlightSupportTarget(m, g, "end", x, .6)).toEqual({ wordId: "c" });
+  expect(highlightSupportTarget(m, g, "start", timeToX(g, 12)!, .6)).toEqual({ wordId: "c" });
+  expect(highlightSupportTarget(m, g, "end", g.width, .6)).toEqual({ wordId: "d" });
+  expect(highlightSupportTarget(m, g, "end", g.width + 1, .6)).toEqual({ wordId: null });
 });

@@ -143,21 +143,22 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       const lane = page.getByLabel("Camera lane", { exact: true });
       const pair = lane.locator(`[data-from="${a.id}"][data-to="${b.id}"]`);
       await pair.click();
-      const details = page.getByLabel("Presentation inspector");
+      const details = page.getByLabel("Camera transition", { exact: true });
       await details.getByRole("button", { name: "Linear", exact: true }).click();
       await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
       expect(calls).toHaveLength(1);
       expect(await pair.getAttribute("data-type")).toBe("linear");
       expect(await pair.getAttribute("data-trim-status")).toBe("active");
       expect(await details.textContent()).not.toContain("Inactive");
-      await details.getByRole("button", { name: "Frame A end later" }).click();
+      await lane.locator(`[data-item-id="${a.id}"]`).click();
+      await lane.getByRole("button", { name: "Frame A end edge" }).press("ArrowRight");
       await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
       expect(calls).toHaveLength(2);
       expect(await pair.getAttribute("data-type")).toBe("touching");
       expect(await details.getByRole("button", { name: "Linear", exact: true }).isDisabled()).toBe(true);
       expect(row.payload.youtubePresentation!.frames[0]!.last).toEqual(anchor(2));
       expect(row.payload.youtubePresentation!.frames[0]!.outgoing).toBe("linear");
-      await details.getByRole("button", { name: "Frame A end earlier" }).click();
+      await lane.getByRole("button", { name: "Frame A end edge" }).press("ArrowLeft");
       await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
       expect(await pair.getAttribute("data-type")).toBe("linear");
       expect(calls).toHaveLength(3);
@@ -200,7 +201,7 @@ it("keeps a full-page-width camera frame editable when the timeline crowds a bou
     const { calls, row } = await mount(page, "bounded");
     const frame = row.payload.youtubePresentation!.frames[0]!;
     await page.getByLabel("Camera lane", { exact: true }).locator(`[data-item-id="${frame.id}"]`).click();
-    await page.getByRole("button", { name: "Fit all frames" }).click();
+    await page.getByRole("button", { name: "Show all frames" }).click();
     for (const role of ["nw", "ne", "sw", "se"]) {
       const corner = page.locator(`[data-overlay-id="${frame.id}"][data-hit-role="${role}"]`);
       await expect.poll(() => corner.evaluate(node => {
@@ -269,7 +270,7 @@ for (const trim of [{ start: 60, end: 96 }, { start: 0, end: 60 }, { start: 60, 
       expect(await pair.getAttribute("data-trim-status")).toBe("inactive");
       expect(await pair.getAttribute("aria-label")).toBe("Transition A to B: Eased · Inactive");
       expect(await pair.evaluate(n => getComputedStyle(n).borderTopStyle)).toBe("dotted");
-      const details = page.getByLabel("Presentation inspector");
+      const details = page.getByLabel("Camera transition", { exact: true });
       expect(await details.textContent()).toContain("Inactive");
       expect(await details.textContent()).toContain("Both neighboring holds");
       expect(await details.getByRole("button", { name: "Eased", exact: true }).getAttribute("aria-pressed")).toBe("true");
@@ -283,7 +284,7 @@ for (const trim of [{ start: 60, end: 96 }, { start: 0, end: 60 }, { start: 60, 
   });
 }
 
-it("snaps a clipped camera start to the actual source word and preserves the authored edge on click or return", async () => {
+it("pins a clipped first camera start without rewriting its authored anchor", async () => {
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
@@ -293,27 +294,9 @@ it("snaps a clipped camera start to the actual source word and preserves the aut
     const hold = lane.locator(`[data-item-id="${a.id}"]`);
     expect(await hold.getAttribute("data-trim-status")).toBe("clipped");
     await hold.click();
-    const edge = lane.getByRole("button", { name: "Frame A start edge" });
-    await edge.scrollIntoViewIfNeeded();
-    const box = (await edge.boundingBox())!;
-    const word = (await page.locator(`[data-word-id="${anchor(2).ref.tokenId}"]`).boundingBox())!;
-    const x = box.x + box.width / 2, y = box.y + box.height / 2;
-    await page.mouse.click(x, y);
+    expect(await lane.getByRole("button", { name: "Frame A start edge" }).count()).toBe(0);
+    expect(await lane.getByRole("button", { name: "Frame A end edge" }).count()).toBe(1);
     expect(calls).toHaveLength(0);
     expect(row.payload.youtubePresentation!.frames[0]).toEqual(a);
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.mouse.move(word.x, y);
-    await page.mouse.move(x, y);
-    await page.mouse.up();
-    expect(calls).toHaveLength(0);
-    expect(row.payload.youtubePresentation!.frames[0]).toEqual(a);
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.mouse.move(word.x, y);
-    expect(calls).toHaveLength(0);
-    await page.mouse.up();
-    await expect.poll(() => calls.length).toBe(1);
-    expect(row.payload.youtubePresentation!.frames[0]).toEqual({ ...a, first: anchor(2) });
   } finally { await browser.close(); }
 });

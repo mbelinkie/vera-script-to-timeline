@@ -112,7 +112,7 @@ async function mount(page: Page, mutateModule?: (source: string) => string) {
   return { methods, unexpected, errors, imageReads: () => imageReads };
 }
 async function fitAndCheck(page: Page) {
-  await page.getByRole("button", { name: "Fit all frames" }).click();
+  await page.getByRole("button", { name: "Show all frames" }).click();
   await settle(page);
   const root = await rect(page, shell);
   for (const selector of [overlay("outline", "early"), overlay("outline", "late"),
@@ -173,7 +173,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       expect(await selected.isVisible()).toBe(true);
       expect(await page.locator(overlay("badge", "box")).isVisible()).toBe(true);
       await page.getByRole("button", { name: "Hide inactive overlays" }).click();
-      await page.getByRole("button", { name: "Reveal selection" }).click();
+      await page.evaluate(() => window.viewportFixture.controller.revealSelection());
       await page.getByRole("button", { name: "Zoom in" }).click();
       await settle(page);
       const centered = await screenPoint(page, 680, 1942.5);
@@ -224,7 +224,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         near(samples[2]!.point, 648, 1925);
         await page.evaluate(() => { window.viewportFixture.intents.length = 0; });
         // Recenter for next zoom; button-based reveal leaves authored state intact.
-        await page.getByRole("button", { name: "Reveal selection" }).click();
+        await page.evaluate(() => window.viewportFixture.controller.revealSelection());
         await settle(page);
       }
       const p = await screenPoint(page, 680, 1942.5);
@@ -258,7 +258,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       expect(root.x + root.width - 14 - edge.x).toBeCloseTo(80, 0);
       expect(edge.y + edge.height - root.y - 8).toBeCloseTo(80, 0);
       await update(page, { frames: [], highlights: [], selectedFrameId: null, liveRect: null });
-      await page.getByRole("button", { name: "Fit all frames" }).click();
+      await page.getByRole("button", { name: "Show all frames" }).click();
       await settle(page);
       const whole = await rect(page, image);
       expect(whole.y).toBeGreaterThanOrEqual(root.y + 8);
@@ -278,7 +278,7 @@ it("Chromium: draw, pan, resume, cancel, read-only, source swap and dispose", as
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const evidence = await mount(page);
-    await page.getByRole("button", { name: "Reveal selection" }).click();
+    await page.evaluate(() => window.viewportFixture.controller.revealSelection());
     await page.getByRole("button", { name: "Zoom in" }).click();
     await settle(page);
     await update(page, { mode: "draw" });
@@ -371,7 +371,7 @@ it("Chromium: real two-finger pinch cancels draw and anchors the moving centroid
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, hasTouch: true });
     const evidence = await mount(page);
-    await page.getByRole("button", { name: "Reveal selection" }).click();
+    await page.evaluate(() => window.viewportFixture.controller.revealSelection());
     await page.getByRole("button", { name: "Zoom in" }).click();
     await settle(page);
     await update(page, { mode: "draw" });

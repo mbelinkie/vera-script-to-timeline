@@ -997,13 +997,47 @@ describe("mounted presentation parent controller", () => {
       x: 120, y: 230, width: 85, height: 100 });
     expect(controller.snapshot().viewport.selectedHighlightId).toBe(box.id);
   });
+  it("previews highlight support with fade and through-end, cancels, and writes one exact terminal proposal", async () => {
+    const { controller, projection, commit } = editableSetup();
+    const group = projection.saved!.groups[0]!;
+    const edge = controller.timelineCallbacks.onHighlightEdge!;
+    controller.timelineCallbacks.onSelect({ kind: "highlight", id: group.id });
+    const original = controller.snapshot().timeline!.highlights![0]!;
+    const sample = { id: group.id, edge: "end" as const, pointerId: 8, wordId: anchor(2).ref.tokenId };
+    const move = { ...sample, phase: "move" as const, wordId: anchor(3).ref.tokenId };
+    edge({ ...sample, phase: "start" });
+    edge({ ...move, pointerId: 9 });
+    expect(controller.snapshot().timeline!.highlights![0]).toEqual(original);
+    edge(move);
+    expect(controller.snapshot().timeline!.highlights![0]).toMatchObject({
+      endSeconds: 4.8, edges: { endWordId: anchor(3).ref.tokenId } });
+    expect(commit).not.toHaveBeenCalled();
+    edge({ ...sample, phase: "move" });
+    expect(controller.snapshot().timeline!.highlights![0]).toEqual(original);
+    edge({ ...move, wordId: null });
+    expect(controller.snapshot().timeline!.highlights![0]).toMatchObject({
+      endSeconds: controller.snapshot().timeline!.footage.endSeconds, edges: { endWordId: null } });
+    edge({ ...sample, phase: "cancel" });
+    expect(controller.snapshot().timeline!.highlights![0]).toEqual(original);
+    edge({ ...move, phase: "end" });
+    expect(commit).not.toHaveBeenCalled();
+    edge({ ...sample, phase: "start" });
+    edge(move);
+    const draft = controller.snapshot().timeline!.highlights![0];
+    edge({ ...move, phase: "end" });
+    edge({ ...move, phase: "end" });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[2]).toEqual([{ ...group, off: anchor(3) }]);
+    expect(controller.snapshot().timeline!.highlights![0]).toEqual(draft);
+  });
   it("commits exact selected word-edge and independent fade edits once, not no-ops or stale intents", async () => {
     const { controller, projection, commit, stale } = editableSetup();
     const group = projection.saved!.groups[0]!;
     const edge = controller.timelineCallbacks.onHighlightEdge!.bind(controller.timelineCallbacks);
     controller.timelineCallbacks.onSelect({ kind: "highlight", id: group.id });
     expect(controller.snapshot().timeline?.highlights?.[0]?.edges).toEqual({
-      startWordId: anchor(1).ref.tokenId, endWordId: anchor(2).ref.tokenId,
+      startWordId: anchor(1).ref.tokenId, endWordId: anchor(2).ref.tokenId, fadeOutSeconds: .3,
     });
     expect(controller.snapshot().timeline?.words[3]?.onsetSeconds).toBe(4.5);
     edge({ id: group.id, edge: "end", wordId: anchor(2).ref.tokenId });

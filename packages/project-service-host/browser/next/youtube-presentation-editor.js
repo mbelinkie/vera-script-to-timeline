@@ -1,6 +1,6 @@
 import { mountYouTubeViewport } from "./youtube-viewport.js";
 import { mountYoutubeTimeline } from "./youtube-timeline.js";
-import { transitionTrimStatus } from "./youtube-trim-projection.js";
+import { normalizedSupport, transitionTrimStatus } from "./youtube-trim-projection.js";
 import { overlaps, validateTimeline, wordAction } from "./youtube-timeline-model.js";
 import { appliedInspectorWidth, preferredInspectorWidth, selectionFromViewport,
   selectionFromTimeline, viewportSelection, reconcileSelection, cropResolution } from "./youtube-presentation-model.js";
@@ -49,7 +49,7 @@ export function createPresentationEditorController({ projection, current, publis
     const highlights = saved.groups.flatMap(group => {
       const timing = highlightTiming(base(), group);
       if (!timing) return [];
-      const edges = { startWordId: words[timing.start].id, endWordId: timing.end === null ? null : words[timing.end].id };
+      const edges = { startWordId: words[timing.start].id, endWordId: timing.end === null ? null : words[timing.end].id, fadeOutSeconds: fadeSeconds(group, "fadeOut") };
       const existing = timeline.highlights.find(item => item.id === group.id);
       if (existing) return [{ ...existing, edges }];
       return []; // The host projection supplies the zero-duration marker when present.
@@ -57,6 +57,21 @@ export function createPresentationEditorController({ projection, current, publis
     return edgeTimeline = { ...timeline, words, highlights };
   };
   const snapshot = () => {
+    const edgeModel = timelineWithEdges();
+    const highlightDraft = edgeGesture?.proposal;
+    const draftHighlights = highlightDraft && edgeModel ? edgeModel.highlights.map(item => {
+      if (item.id !== edgeGesture.id) return item;
+      const group = highlightDraft.groups.find(g => g.id === item.id);
+      const timing = highlightTiming(base(), group);
+      const on = edgeModel.words[timing.start].onsetSeconds;
+      const off = timing.end === null ? Infinity : edgeModel.words[timing.end].onsetSeconds;
+      const end = off === on ? on : off + fadeSeconds(group, "fadeOut");
+      const startSeconds = Math.max(edgeModel.footage.startSeconds, on);
+      const endSeconds = Math.min(edgeModel.footage.endSeconds, end);
+      return { ...item, startSeconds, endSeconds, status: normalizedSupport(on, end, edgeModel.use).status,
+        edges: { ...item.edges, startWordId: edgeModel.words[timing.start].id,
+          endWordId: timing.end === null ? null : edgeModel.words[timing.end].id } };
+    }) : edgeModel?.highlights;
     const displayedFrames = edgeGesture?.frames ?? cameraDraft ?? saved?.frames ?? [];
     const layout = base() && saved && timeline && ready ? cameraLayout({ ...saved, frames: displayedFrames }, base()) : null;
     const holds = layout?.holds.map(h => {
@@ -116,7 +131,7 @@ export function createPresentationEditorController({ projection, current, publis
         sourceId: imageSrc ? saved.capture.rasterDigest : undefined, frames, highlights, draftRect: draft, cameraGuideX,
         ...viewportSelection(selection, saved), liveRect,
         editable: editable(), mode: pending?.kind === "highlight" && commit ? "draw" : "select" },
-      timeline: timeline ? { ...timelineWithEdges(), holds, pairs: layout?.pairs, sourceTimeSeconds: null, playing: false, clockAvailable: false,
+      timeline: timeline ? { ...edgeModel, highlights: draftHighlights, holds, pairs: layout?.pairs, sourceTimeSeconds: null, playing: false, clockAvailable: false,
         editable: editable(), selected: selection?.kind === "transition" ? selection : selection && { kind: selection.kind, id: selection.id } } : null,
     };
   };
@@ -259,10 +274,10 @@ export function createPresentationEditorController({ projection, current, publis
         if (sample.phase === "start") {
           if (gesture || edgeGesture || selection?.kind !== "camera" || selection.id !== sample.id ||
               !snapshot().edgeControls.some(c => c.id === sample.id && c.edge === sample.edge)) return;
-          edgeGesture = { id: sample.id, edge: sample.edge, pointerId: sample.pointerId };
+          edgeGesture = { kind: "camera", id: sample.id, edge: sample.edge, pointerId: sample.pointerId };
           return;
         }
-        if (!edgeGesture || edgeGesture.id !== sample.id || edgeGesture.edge !== sample.edge ||
+        if (edgeGesture?.kind !== "camera" || edgeGesture.id !== sample.id || edgeGesture.edge !== sample.edge ||
             edgeGesture.pointerId !== sample.pointerId) return;
         if (sample.phase === "cancel") { edgeGesture = null; change(); return; }
         const candidate = changeCameraEdge(saved, base(), sample.id, sample.edge, sample.position);
@@ -270,17 +285,32 @@ export function createPresentationEditorController({ projection, current, publis
           edgeGesture = null; saveCamera(candidate, "Change camera hold"); change();
         } else if (sample.phase === "move") { edgeGesture.frames = candidate; change(); }
       },
-      onHighlightEdge({ id, edge, wordId }) {
-        if (!["start", "end"].includes(edge) || !base()) return;
-        if (wordId === null) {
-          if (edge === "end") timingEdit(id, { kind: "end", target: "beyond" });
+      onHighlightEdge({ id, edge, wordId, phase, pointerId }) {
+        if (!active() || !editable() || !commit || !["start", "end"].includes(edge) ||
+            !base() || pending || gesture || selection?.kind !== "highlight" || selection.id !== id) return;
+        if (phase === "start") {
+          if (edgeGesture || !Number.isSafeInteger(pointerId) ||
+              !timelineWithEdges()?.highlights.some(h => h.id === id && h.edges)) return;
+          edgeGesture = { kind: "highlight", id, edge, pointerId };
           return;
         }
-        const ordinal = base().holds.findIndex(hold => hold.ref.tokenId === wordId);
-        const anchor = anchorAt(base(), ordinal);
-        if (!anchor || anchorIndex(base(), anchor) !== ordinal ||
-            timeline?.words[ordinal]?.id !== wordId || timeline.words[ordinal].text !== anchor.text) return;
-        timingEdit(id, { kind: edge, target: ordinal });
+        if (phase !== undefined && (edgeGesture?.kind !== "highlight" || edgeGesture.id !== id ||
+            edgeGesture.edge !== edge || edgeGesture.pointerId !== pointerId)) return;
+        if (phase === "cancel") { edgeGesture = null; change(); return; }
+        if (phase !== undefined && phase !== "move" && phase !== "end") return;
+        let action = null;
+        if (wordId === null && edge === "end") action = { kind: "end", target: "beyond" };
+        else {
+          const ordinal = base().holds.findIndex(hold => hold.ref.tokenId === wordId);
+          const anchor = anchorAt(base(), ordinal);
+          if (anchor && anchorIndex(base(), anchor) === ordinal &&
+              timeline?.words[ordinal]?.id === wordId && timeline.words[ordinal].text === anchor.text)
+            action = { kind: edge, target: ordinal };
+        }
+        if (phase === undefined) { if (action) timingEdit(id, action); return; }
+        const proposal = action && reviseHighlightTiming(saved, base(), id, action, selection.boxId);
+        if (phase === "move") { edgeGesture.proposal = proposal; change(); }
+        else { edgeGesture = null; save(proposal, "Edit highlight timing"); change(); }
       },
       onAdd({ kind, wordId }) {
         if (!active() || !wordAction(timeline, wordId, kind, editable()) || projection.timing.status !== "word") return;

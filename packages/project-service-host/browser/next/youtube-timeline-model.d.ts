@@ -15,7 +15,7 @@ export interface TimelineLaneItem extends SourceSpan {
   readonly label?: string;
   /** Exact resolver status, when supplied; inactive highlights may have empty support. */
   readonly status?: TimelineTrimStatus;
-  readonly edges?: { readonly startWordId: string; readonly endWordId: string | null };
+  readonly edges?: { readonly startWordId: string; readonly endWordId: string | null; readonly fadeOutSeconds?: number };
 }
 export type TimelineKind = "camera" | "highlight";
 import type { CameraHoldPair, CameraHoldEdge } from "./youtube-camera-holds.js";
@@ -92,3 +92,8 @@ export function endStopTransition(latched: boolean, state: ValidatedTimelineStat
 
 export function nearestWordEdge(words: readonly TimelineWord[], geometry: TimelineGeometry | null,
   x: number, edge: CameraHoldEdge): number | null;
+
+export interface BlockEdgeGeometry { id: string; edge: "start" | "end"; left: number; right: number; top: number; x: number }
+export function blockEdgeHit<T extends BlockEdgeGeometry>(entries: readonly T[], x: number, y: number, selectedId?: string): T | null;
+export function highlightSupportTarget(model: TimelineModel | null, geometry: TimelineGeometry | null,
+  edge: "start" | "end", x: number, fadeOut: number): { wordId: string | null } | null;
