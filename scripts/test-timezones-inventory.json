@@ -234,6 +234,7 @@
       "test/history-panel.test.ts",
       "test/history-restore.browser.test.ts",
       "test/http-maintenance-drain.test.ts",
+      "test/history-size.test.ts",
       "test/http.test.ts",
       "test/image-background-settings.browser.test.ts",
       "test/image-background-settings.test.ts",
