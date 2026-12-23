@@ -1,6 +1,10 @@
 # Help inside VERA, mockup r1
 
-**Not approved.** Only the Producer can approve it ([#2008](https://github.com/mbelinkie/vera-script-to-timeline/issues/2008)). Nothing in either app was changed.
+**How Help works: approved by the Producer on December 23, 2026** ([#2008](https://github.com/mbelinkie/vera-script-to-timeline/issues/2008)), with all four recommendations below.
+
+**The help text in it: not approved.** It is sample text. Don't copy it into VERA. For one, the quick start's last step, "Use it", teaches copying an excerpt and citation, which is a rare need. The Producer approves the topic outline and then the final text separately, before launch.
+
+Nothing in either app was changed.
 
 Open [vera-help-r1.html](vera-help-r1.html) in a browser. It works offline. The pale bar at the top isn’t part of VERA: it jumps to any screen, changes the size, and compares the choices below. Every project, person and quote is made up.
 
@@ -21,7 +25,9 @@ Keyboard: opening Help puts you in its search box. `Esc` clears a search first, 
 
 Someone who can only open Research sees no Authoring help, in the panel or in search. Try it with **Person can open** in the top bar.
 
-## What the Producer decides
+## What the Producer decided
+
+All four as recommended, December 23, 2026.
 
 1. **Should Help sit beside the work, or on top of it?**
    Recommended: beside. On top keeps the work full width, but hides the video, the clip buttons or the Library, often the very thing you need help with. ([on top, at 1024](pictures/over-the-work-1024.webp))
