@@ -68,7 +68,9 @@ it("trims footage while the other person types, shows it to them, and undoes onl
     await a.keyboard.press("ArrowRight");
     await a.keyboard.press("Tab");
     await expect.poll(() => range(b), { timeout: 15_000 }).toContain("Frames 1–4");
-    expect((await saved(h)).visualOnlyTiming.selectedSourceRange).toMatchObject({ startFrame: 1, durationFrames: 3 });
+    // B is shown the trim before the host has written it into the saved script.
+    await expect.poll(async () => (await saved(h)).visualOnlyTiming.selectedSourceRange, { timeout: 15_000 })
+      .toMatchObject({ startFrame: 1, durationFrames: 3 });
     // B's words meanwhile, then A's Undo.
     await b.locator("[data-occurrence-preview-close]").click();
     await caret(b, rows[0]!, 0);
