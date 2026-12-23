@@ -7,7 +7,9 @@ import type { PrincipalRef } from "@vera/contracts";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
-import { createAuthoringHandler, isHistoryBrowserRoute, type TransitionEvidenceConfig } from "./authoring.js";
+import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
+  type YouTubePresentationHostPort } from "./authoring.js";
+import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 /** Host-owned trusted login integration. Never construct this from browser JSON/headers.
@@ -49,6 +51,7 @@ interface TicketAccess {
   actorId: string;
   projectId: string;
   membershipVersion: number;
+  admissionGeneration?: string;
 }
 interface Ticket extends TicketAccess {
   expiresAt: number;
@@ -74,15 +77,22 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
   const connections = new Map<string, Set<AbortController>>();
   const assertMembership = async (access: TicketAccess, principal: PrincipalRef): Promise<void> => {
     const current = await auth.authorizeRequest(access.projectId, principal, "view_document");
-    if (current.membershipVersion !== access.membershipVersion) throw new ProjectAuthError("version_conflict", 409);
+    if (current.membershipVersion !== access.membershipVersion ||
+        current.admissionGeneration !== access.admissionGeneration) throw new ProjectAuthError("version_conflict", 409);
   };
   const issue = async (request: Request, sessionId: string, principal: PrincipalRef, projectId: string) => {
-    const input = await request.json().catch(() => null) as { actorId?: unknown; membershipVersion?: unknown } | null;
+    const input = await request.json().catch(() => null) as { actorId?: unknown; membershipVersion?: unknown; admissionGeneration?: unknown } | null;
     const version = input?.membershipVersion;
     if (typeof input?.actorId !== "string" || typeof version !== "number" ||
         !Number.isSafeInteger(version) || version < 1) return reply(400, { error: "invalid_access_snapshot" });
     if (input.actorId !== principal.principalId) throw new ProjectAuthError("version_conflict", 409);
-    const access = { sessionId, actorId: principal.principalId, projectId, membershipVersion: version };
+    const admission = input.admissionGeneration;
+    if (auth.sharedCatalog && (typeof admission !== "string" ||
+        !/^(0|[1-9][0-9]{0,18})$/u.test(admission) || BigInt(admission) > 9223372036854775807n)) {
+      return reply(400, { error: "invalid_access_snapshot" });
+    }
+    const access: TicketAccess = { sessionId, actorId: principal.principalId, projectId, membershipVersion: version,
+      ...(auth.sharedCatalog && typeof admission === "string" && { admissionGeneration: admission }) };
     await assertMembership(access, principal);
 
     const now = Date.now();
@@ -99,7 +109,7 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
     // This identifier only lets the browser recognize the same binding on
     // reconnect. It is independent of the one-use upgrade credential.
     const bindingId = createHmac("sha256", sessionId)
-      .update(JSON.stringify(["vera-collaboration-v1", access.actorId, projectId, version])).digest("base64url");
+      .update(JSON.stringify(["vera-collaboration-v1", access.actorId, projectId, version, access.admissionGeneration ?? null])).digest("base64url");
     return reply(200, { ticket, bindingId });
   };
   const upgrade: BrowserCollaborationUpgrade = {
@@ -148,15 +158,28 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
   return { issue, upgrade, endSession };
 }
 
+/** What one signed-in person may reach beyond the script itself. Nothing here is taken from the browser. */
+export interface AccountAuthoring {
+  authorizeTimelineProject: AuthoringResearchAccess["authorizeTimelineProject"];
+  /** This person's own Research reads. Absent, every Research route refuses as before. */
+  research?: AuthoringResearchAccess;
+  researchMedia?: ResearchMediaConfig;
+  youtubePresentation?: YouTubePresentationHostPort;
+}
+
 /** Separate opt-in boundary; never enrolls a browser into the shared local identity. */
 export function createAccountAuthoringHandler(
   origin: string, mode: AccountMode, auth: ProjectAuthorizationService,
   projects: (request: Request) => Promise<Response>,
   transitionEvidence?: TransitionEvidenceConfig,
+  authoringFor?: (principal: PrincipalRef) => AccountAuthoring,
+  /** Only for the page's own headers: verified footage plays from the browser's memory. */
+  playsMedia?: ResearchMediaConfig,
 ) {
-  const handlers = new Map<string, { authorization: string; handler: ReturnType<typeof createAuthoringHandler> }>();
-  const assets = createAuthoringHandler(origin, "unused-account-assets", projects);
-  const collaboration = mode.sessions && createBrowserCollaboration(origin, mode, auth);
+  const handlers = new Map<string, { authorization: string; catalog: AuthoringResearchCatalog | undefined; handler: ReturnType<typeof createAuthoringHandler> }>();
+  const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined, playsMedia);
+  const collaboration = mode.sessions && (!auth.sharedCatalog || mode.scriptPresence !== false) ?
+    createBrowserCollaboration(origin, mode, auth) : undefined;
   let collaborationBundle: Promise<string> | undefined;
   const sameOriginBrowser = (request: Request) => {
     const suppliedOrigin = request.headers.get("origin");
@@ -213,7 +236,9 @@ export function createAccountAuthoringHandler(
     const apiPath = reportsProblem ? PROBLEM_REPORT_API_PATH : "/v1" + url.pathname.slice("/authoring".length);
     const comments = PROJECT_COMMENTS_PATH.test(apiPath);
     const history = isHistoryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-    if ((url.search && !comments && !history) || !sameOriginBrowser(request)) {
+    // A Research read names its page or version; its own route checks exactly that.
+    const researchRead = request.method === "GET" && url.pathname.startsWith("/authoring/research/");
+    if ((url.search && !comments && !history && !researchRead) || !sameOriginBrowser(request)) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||
@@ -223,10 +248,11 @@ export function createAccountAuthoringHandler(
     if (!mode.sessions) return reply(503, { mode: "account", error: "account_provider_unavailable" });
     try {
       // Sign-in is unauthenticated but still requires exact origin and a custom header.
-      if (signIn) return await mode.sessions.signIn(request);
+      if (signIn) return auth.sharedCatalog ? reply(403, { error: "action_not_allowed" }) : await mode.sessions.signIn(request);
       const { session, principal } = await verifiedSession(request, origin, mode, auth);
       if (account) return reply(200, { mode: "account", actorId: principal.principalId, csrfToken: session.csrfToken,
-        ...(mode.scriptPresence === false && { scriptPresence: false }) });
+        ...(mode.scriptPresence === false && { scriptPresence: false }),
+        ...(auth.sharedCatalog && { membershipManagedByCatalog: true }) });
       if (!matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
         return reply(403, { error: "csrf_required" });
       }
@@ -239,7 +265,9 @@ export function createAccountAuthoringHandler(
         return response;
       }
       // Any member may report a problem, so like discussion it needs no write lease.
-      if (comments || history || reportsProblem) {
+      const buildRoute = auth.sharedCatalog &&
+        /^\/v1\/projects\/[^/]+\/(?:agent-pairing-offers|agent-readiness|agents|builds|music-warnings)(?:\/|$)/u.test(apiPath);
+      if (comments || history || reportsProblem || buildRoute) {
         // The comments service checks the operation's current role and lease in
         // the transaction, including on replay. Viewer discussion needs no lease.
         // Checkpoint creation/approval also have their own transactional role checks;
@@ -253,7 +281,8 @@ export function createAccountAuthoringHandler(
           method: request.method, headers, body: request.body ? await request.arrayBuffer() : null,
         }));
       }
-      if (ticket) return await collaboration?.issue(request, session.sessionId, principal, ticket[1]!);
+      if (ticket) return collaboration ? await collaboration.issue(request, session.sessionId, principal, ticket[1]!) :
+        reply(503, { error: "collaboration_unavailable" });
       if (url.pathname === "/authoring/session") return reply(404, { error: "not_found" });
       let authorizedRequest = request;
       // A per-setting PATCH is not a script edit. The downstream transaction
@@ -283,12 +312,14 @@ export function createAccountAuthoringHandler(
         }
       }
       let cached = handlers.get(session.sessionId);
-      if (!cached || cached.authorization !== session.authorization) {
+      // Asked on every request, so Research given or taken away counts at once.
+      const own = authoringFor?.(principal);
+      if (!cached || cached.authorization !== session.authorization || cached.catalog !== own?.research?.catalog) {
         // Bound transient per-session editor state; an eviction only loses Undo/split proof.
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
-        cached = { authorization: session.authorization,
-          handler: createAuthoringHandler(origin, session.authorization, projects, undefined, true,
-            undefined, undefined, undefined, transitionEvidence) };
+        cached = { authorization: session.authorization, catalog: own?.research?.catalog,
+          handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
+            own?.authorizeTimelineProject, own?.researchMedia, undefined, transitionEvidence, undefined, own?.youtubePresentation) };
         handlers.set(session.sessionId, cached);
       }
       return await cached.handler.handle(authorizedRequest);

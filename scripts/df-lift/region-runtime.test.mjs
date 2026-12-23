@@ -278,11 +278,13 @@ test("script redraw retains only opted-in owners through state styles and closes
     ctx.onResize(() => events.push("header resized"));
   }), persistOnScriptRemount: true, release: () => events.push("header released") };
   let oldReceipt, liveContext;
+  const tokens = [];
   const b = { ...descriptor("b", 20, ctx => {
     liveContext = ctx;
     if (!oldReceipt) oldReceipt = ctx.savedProject;
     events.push("script mounted " + ctx.savedProject.head.revision);
-    ctx.defer(() => events.push("script cleaned"));
+    tokens.push(ctx.scriptRemountToken);
+    ctx.defer(() => { tokens.push(ctx.scriptRemountToken); events.push("script cleaned"); });
     ctx.onResize(() => events.push("script resized"));
   }), styleStates: ctx => [{ styleFiles: { base: "b.css", delta: ctx.savedProject.head.revision === 2 ? "held.css" : null } }] };
   const runtime = createRegionRuntime(env, [a, b]);
@@ -302,6 +304,10 @@ test("script redraw retains only opted-in owners through state styles and closes
   env.document.finish("held.css");
   await redraw;
   assert.equal(liveContext.savedProject, next);
+  assert.equal(tokens[0], null);
+  assert.ok(tokens[1]);
+  assert.equal(tokens[1], tokens[2], "old cleanup and replacement mount see exactly the same token");
+  assert.equal(liveContext.scriptRemountToken, null);
   assert.notEqual(liveContext.savedProject, oldReceipt);
   env.compact.dispatchEvent(new Event("change"));
   for (const key of ["project", "headerContext", "requestHeaders", "actorId", "appearanceSettings", "pictures"]) {
@@ -309,6 +315,7 @@ test("script redraw retains only opted-in owners through state styles and closes
   }
   runtime.close();
   runtime.close();
+  assert.equal(tokens[3], null, "full teardown never carries a remount token");
   env.compact.dispatchEvent(new Event("change"));
   assert.deepEqual(events, ["header mounted", "script mounted 1", "script cleaned", "header resized",
     "script mounted 2", "header resized", "script resized", "script cleaned", "header cleaned", "header released"]);
@@ -382,7 +389,43 @@ test("closing after remounted owners start reads invalidates the redraw and rele
   finishRead();
   await rejected;
   assert.equal(context.savedProject, undefined);
+  assert.equal(context.scriptRemountToken, null);
   await assert.rejects(runtime.remount(saved), /cannot remount/);
   assert.deepEqual(events, ["script mounted 1", "script cleaned 1", "script mounted 2",
     "script cleaned 2", "header cleaned", "header released"]);
+});
+
+test("a script redraw updates the owners that stay in mount order, and hands a replaced owner's view on once", async () => {
+  const env = fixture(), events = [];
+  env.document = styleDocument();
+  let view = "opened";
+  const kept = [];
+  const stays = { ...descriptor("stays", 10, ctx => {
+    ctx.defer(() => events.push("stays cleaned"));
+    ctx.onScriptRedraw(() => events.push("follows " + ctx.savedProject.head.revision));
+  }), persistOnScriptRemount: true };
+  const replaced = descriptor("replaced", 20, ctx => {
+    kept.push(ctx.carry(() => { events.push("asked"); return view; }));
+    events.push("mounted " + ctx.savedProject.head.revision);
+    ctx.defer(() => events.push("cleaned"));
+  });
+  const last = { ...descriptor("last", 30, ctx => { ctx.onScriptRedraw(() => events.push("last follows")); }), persistOnScriptRemount: true };
+  const runtime = createRegionRuntime(env, [stays, replaced, last]);
+  await installStyles(env.document, loadStyles, runtime.prepare());
+  const saved = { head: { revision: 1 } };
+  await runtime.mount(saved);
+  await runtime.remount({ ...saved, head: { revision: 2 } });
+  view = undefined;
+  await runtime.remount({ ...saved, head: { revision: 3 } });
+  assert.deepEqual(events, ["mounted 1", "asked", "cleaned", "follows 2", "mounted 2", "last follows",
+    "asked", "cleaned", "follows 3", "mounted 3", "last follows"]);
+  assert.deepEqual(kept, [undefined, "opened", undefined]);
+  // A full teardown is not a redraw: nothing is kept for the next mount, or asked for.
+  view = "stale";
+  runtime.dispose();
+  events.length = 0;
+  await runtime.mount(saved);
+  assert.deepEqual(events, ["mounted 1"]);
+  assert.equal(kept.at(-1), undefined);
+  runtime.close();
 });

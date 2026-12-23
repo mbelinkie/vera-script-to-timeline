@@ -3,6 +3,9 @@ import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageC
 import { randomUUID } from "node:crypto";
 
 import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import {
+  LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
+} from "@vera/contracts/authoring-v2-local-relink";
 import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
@@ -12,6 +15,7 @@ import {
   ProjectAuthError,
   ProjectAuthorizationService,
   ProjectSerializationConflictError,
+  normalizeTrustedDisplayName,
   type SqlClient,
   type SqlPool,
 } from "@vera/project-authorization";
@@ -333,6 +337,30 @@ export interface FootageReplacementSave {
   clientMutationId: string;
   edit: { kind: "replace"; verified: VerifiedFootageReplacementV2 } |
     { kind: "undo"; originalRevision: number };
+}
+/** Host port (#945): what the trusted import worker's private records prove about one pick. */
+export interface LocalFileRelinkVerifier {
+  /**
+   * The receipt's SHA-256 and size, and those of the project copy now at the
+   * receipt's locator, but only if the worker restored or reused that copy for
+   * exactly this `relinkId`. Null otherwise. Every pick needs a new ID; reuse one
+   * only to retry the same pick.
+   */
+  confirm(projectId: string, mediaReferenceId: string, relinkId: string):
+    Promise<{ expected: LocalFileFingerprintV2; measured: LocalFileFingerprintV2 } | null>;
+}
+
+/**
+ * Host-only (#945). The worker's `relink_local_file` runs first, with this
+ * `clientMutationId` as its relink ID. Undo names the revision before the
+ * relink and repeats the same relink request.
+ */
+export interface LocalFileRelinkSave {
+  expectedRevision: number;
+  expectedDigest: string;
+  clientMutationId: string;
+  edit: { kind: "relink"; relink: LocalFileRelinkV2 } |
+    { kind: "undo"; originalRevision: number; relink: LocalFileRelinkV2 };
 }
 /** Internal host port only: never parsed from public API JSON. */
 export interface YouTubePresentationSave {
@@ -702,14 +730,6 @@ export interface ProjectQuoteTemplates {
 /** Host-owned, project-scoped lookup of verified Timeline actor IDs. No identity inference. */
 export type HistoryAuthorNames = (projectId: string, actorIds: readonly string[]) => ReadonlyMap<string, string>;
 
-function verifiedDisplayName(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const name = value.trim();
-  if (!name || name.length > 100 || /[\p{Cc}\p{Cf}]/u.test(name) ||
-      /@|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(name)) return undefined;
-  return name;
-}
-
 export interface ProjectCountdownVerifier {
   verify(projectId: string, actorId: string | undefined,
     reference: NonNullable<AuthoringProjectSettingsV2["wallOfTextCountdown"]>): boolean | Promise<boolean>;
@@ -722,15 +742,20 @@ export class ProjectDocumentService {
     private readonly quoteTemplates?: ProjectQuoteTemplates,
     private readonly countdownVerifier?: ProjectCountdownVerifier,
     private readonly historyAuthorNames?: HistoryAuthorNames,
+    private readonly localRelinks?: LocalFileRelinkVerifier,
   ) {}
 
-  private historyNames(projectId: string, actorIds: readonly string[]): ReadonlyMap<string, string> {
+  private async historyNames(db: SqlClient, projectId: string,
+    actorIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const ids = [...new Set(actorIds)];
+    // Default uses the already authorized transaction; SQL/authorization failures
+    // must propagate. The explicit synthetic override retains its optional semantics.
+    if (!this.historyAuthorNames) return await this.auth.historyAuthorNamesInTransaction(db, projectId, ids);
     try {
-      const ids = [...new Set(actorIds)];
-      const supplied = this.historyAuthorNames?.(projectId, ids);
+      const supplied = this.historyAuthorNames(projectId, ids);
       const names = new Map<string, string>();
       for (const id of ids) {
-        const name = verifiedDisplayName(supplied?.get(id));
+        const name = normalizeTrustedDisplayName(supplied.get(id));
         if (name && name !== id) names.set(id, name);
       }
       return names;
@@ -1262,7 +1287,7 @@ export class ProjectDocumentService {
       );
       const summaries = result.rows.slice(0, limit)
         .map((row) => checkpointSummary(verifiedCheckpoint(projectId, row)));
-      const names = this.historyNames(projectId, summaries.flatMap(row =>
+      const names = await this.historyNames(db, projectId, summaries.flatMap(row =>
         [row.createdBy, ...(row.approval ? [row.approval.approvedBy] : [])]));
       const checkpoints: CheckpointHistoryEntry[] = summaries.map(row => {
         const createdByDisplayName = names.get(row.createdBy);
@@ -1402,17 +1427,20 @@ export class ProjectDocumentService {
       // Verify both snapshots before deriving any presentation data.
       const snapshots = result.rows.map(row => verifiedRevision(projectId, row));
       const displayed = snapshots.slice(0, limit);
-      const names = this.historyNames(projectId, displayed.map(row => row.attribution.actorId));
-      const revisions: DocumentHistoryEntry[] = displayed.map((row, index) => {
+      const verifiedEntries = displayed.map((row, index) => {
         const previous = snapshots[index + 1];
         if (row.revision > 0 && (!previous || previous.revision !== row.revision - 1 ||
             previous.document.id !== row.document.id)) throw unavailable();
         if (row.revision === 0 && previous) throw unavailable();
-        const actorDisplayName = names.get(row.attribution.actorId);
         const changeSummary = row.attribution.restoreOrigin
           ? "Restored from revision " + row.attribution.restoreOrigin.sourceRevision
           : previous ? summarizeRevisionChange(previous.document, row.document) : "Created script";
-        return { ...row.attribution, changeSummary, ...(actorDisplayName ? { actorDisplayName } : {}) };
+        return { ...row.attribution, changeSummary };
+      });
+      const names = await this.historyNames(db, projectId, verifiedEntries.map(row => row.actorId));
+      const revisions: DocumentHistoryEntry[] = verifiedEntries.map(row => {
+        const actorDisplayName = names.get(row.actorId);
+        return { ...row, ...(actorDisplayName ? { actorDisplayName } : {}) };
       });
       return { projectId, revisions, nextBeforeRevision: result.rows.length > limit ?
         (revisions[revisions.length - 1]?.revision ?? null) : null };
@@ -1457,6 +1485,7 @@ export class ProjectDocumentService {
     project: ProjectView; documentRevision: number; documentDigest: string;
     duplicateDelivery: boolean;
   }> {
+    if (this.auth.sharedCatalog) throw new ProjectAuthError("action_not_allowed", 403);
     const projectId = requireUuid(input.projectId);
     const requestId = requireUuid(input.clientRequestId);
     const title = requireTitle(input.title);
@@ -2186,6 +2215,85 @@ export class ProjectDocumentService {
         const replacement = await this.selectRevision(db, projectId, originalRevision + 1);
         if (replacement.digest !== priorHead.digest) throw conflict();
         nextDocument = (await this.selectRevision(db, projectId, originalRevision)).document;
+      }
+      const next = checkedDocument(nextDocument, projectId, current.document_id);
+      const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
+        expected, actor, mutationId, requestDigest, next);
+      return { ...receipt, document: next.document };
+    });
+  }
+
+  /**
+   * Relink a clip whose project copy went missing (#945): one revision, so one
+   * Undo, with the clip's identity and trim unchanged. Undo restores the saved
+   * original; it never deletes the restored project copy.
+   */
+  async relinkLocalFile(
+    projectIdInput: string, principal: PrincipalRef, input: LocalFileRelinkSave,
+  ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const expected = requireRevision(input.expectedRevision);
+    const { edit } = input;
+    const relinkDigest = (revision: number, digest: string): string =>
+      fingerprint({ operation: "local_file_relink", revision, digest, relink: edit.relink });
+    const requestDigest = edit.kind === "relink" ? relinkDigest(expected, input.expectedDigest)
+      : fingerprint({ operation: "local_file_relink_undo", ...input });
+    // Hashing a large copy must not hold the document lock, nor run for a stranger.
+    await this.authorized(projectId, principal, "edit_document", () => Promise.resolve());
+    if (!this.localRelinks) throw unavailable();
+    const proof = edit.kind === "relink"
+      ? await this.localRelinks.confirm(projectId, edit.relink.mediaReferenceId, mutationId) : null;
+    return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
+      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
+      const prior = await db.query<MutationRow>(
+        "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+          "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
+        [projectId, actor, mutationId],
+      );
+      if (prior.rows[0]) {
+        if (prior.rows[0].request_digest !== requestDigest) throw reused();
+        const saved = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
+        if (saved.digest !== prior.rows[0].content_digest) throw unavailable();
+        return { projectId, clientMutationId: mutationId, revision: saved.revision, digest: saved.digest,
+          document: saved.document, duplicateDelivery: true };
+      }
+      const head = await db.query<HeadRow>(
+        "SELECT document_id,revision::text,document_json,content_digest " +
+          "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE", [projectId],
+      );
+      if (!head.rows[0]) throw missing();
+      const current = head.rows[0];
+      if (sha256(current.document_json) !== current.content_digest) throw unavailable();
+      const priorHead = viewDocument(projectId, current);
+      if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest) throw conflict();
+
+      let nextDocument: ScriptDocumentV2;
+      if (edit.kind === "relink") {
+        if (!proof) {
+          throw new ProjectDocumentError("content_mismatch", 409, { message: LOCAL_FILE_RELINK_MESSAGES.not_restored });
+        }
+        const result = relinkLocalFileV2(priorHead.document, edit.relink, proof.expected, proof.measured);
+        if (!result.ok) {
+          if (result.code === "content_mismatch") {
+            throw new ProjectDocumentError("content_mismatch", 409, { message: result.message });
+          }
+          throw conflict({ reason: result.code, message: result.message });
+        }
+        nextDocument = result.document;
+      } else {
+        // The head must be exactly the saved result of this relink request. It may
+        // be a later revision with the same bytes (relink A, relink B, undo B).
+        const originalRevision = requireRevision(edit.originalRevision);
+        if (originalRevision >= expected) throw conflict();
+        const original = await this.selectRevision(db, projectId, originalRevision);
+        const relinked = await db.query<MutationRow>(
+          "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+            "WHERE project_id=$1 AND revision=$2", [projectId, originalRevision + 1],
+        );
+        if (relinked.rows[0]?.content_digest !== priorHead.digest ||
+            relinked.rows[0].request_digest !== relinkDigest(originalRevision, original.digest)) throw conflict();
+        nextDocument = original.document;
       }
       const next = checkedDocument(nextDocument, projectId, current.document_id);
       const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,

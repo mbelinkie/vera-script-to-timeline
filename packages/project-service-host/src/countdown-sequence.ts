@@ -1,10 +1,10 @@
 import { crc32, inflateSync } from "node:zlib";
 import { PNG } from "pngjs";
 
-/** The six r7 product refusals, plus invalid/unreadable PNG input. */
+/** The six r7 product refusals, the clip size limit, plus invalid/unreadable PNG input. */
 export type CountdownRefusal =
   | "no_pngs" | "numbering_gap" | "mixed_sizes" | "no_transparency"
-  | "two_sequences" | "different_shape" | "invalid_png";
+  | "two_sequences" | "different_shape" | "too_large" | "invalid_png";
 
 export class CountdownInvalid extends Error {
   constructor(readonly code: CountdownRefusal, message: string = code) {
@@ -198,7 +198,7 @@ export function countdownThumbnailOrdinal(frameCount: number, chosen?: number): 
   if (!positive(frameCount) || (chosen !== undefined && (!positive(chosen) || chosen > frameCount))) {
     throw new RangeError("Invalid countdown thumbnail frame");
   }
-  return chosen ?? 1;
+  return chosen ?? Math.ceil(frameCount / 2);
 }
 
 export function countdownSeconds(frameCount: number, rate: { numerator: number; denominator: number }): number {

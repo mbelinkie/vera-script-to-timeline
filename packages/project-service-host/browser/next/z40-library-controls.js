@@ -160,16 +160,18 @@ export function renderLibraryControls(document, viewport, template, filters = in
   return element;
 }
 
-export function renderLibraryHeader(document, viewport, template) {
+export function renderSidePanelHeader(document, viewport, template, title) {
   const root = template.variants[viewport].tree;
   const values = {};
   const close = marker(values, root, "data-cmt-side-close");
   attr(values, close, "aria-label", "Close the sidebar. Drafts are kept.");
   text(values, close, "✕");
-  text(values, one(children(root).filter(node => node.tag === "span"), "title"), "Library");
-  const element = template.instantiate(document, viewport, values);
-  unwire(element.querySelector("button"));
-  return element;
+  text(values, one(children(root).filter(node => node.tag === "span"), "title"), title);
+  return template.instantiate(document, viewport, values);
+}
+
+export function renderLibraryHeader(document, viewport, template) {
+  return renderSidePanelHeader(document, viewport, template, "Library");
 }
 
 export function renderLibraryList(document, viewport, template, label) {

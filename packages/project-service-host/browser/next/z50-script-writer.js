@@ -9,7 +9,8 @@
 // an older action follow r36's undoThrough and redo.
 
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
-import { savedPlacementCommand } from "../stash-actions.js";
+import { captureSavedPlacement, savedPlacementCommand } from "../stash-actions.js";
+import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
@@ -54,6 +55,7 @@ function presentationOf(doc, card) {
 }
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
+import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
 
 const typingWindowMs = 1000;
 const saveRetryMs = 1000;
@@ -62,6 +64,13 @@ let historyEpoch = 0;
 const failedSave = "Couldn’t save the script. Your unsaved changes are still here.";
 const conflictSave = "A newer script was saved elsewhere. Your unsaved changes are still here. Reload to see it.";
 const uncertainPlacement = "The Stash save outcome is unknown. Reload the saved script before editing again.";
+// #1979: a live command prepared on a script someone else has since changed is
+// prepared again on the newer script. The browser never merges its result.
+const scriptMoved = new Error("The script changed while this edit was being prepared.");
+const liveAttempts = 8;
+const movedMessage = "The script changed while that edit was being prepared. Try again on the current script.";
+// How often a change against one saved revision is prepared again when someone else's save got in first.
+const savedAttempts = 6;
 const savedDigest = /^sha256:[0-9a-f]{64}$/u;
 
 // Diff two texts, widened to whole UTF-16 scalars (classic narration-editor changedRange).
@@ -77,6 +86,17 @@ export function textEdit(before, after) {
   if (split(before, oldEnd)) oldEnd += 1;
   if (split(after, newEnd)) newEnd += 1;
   return { startOffset: start, endOffset: oldEnd, insertedText: after.slice(start, newEnd) };
+}
+
+/** The same edit, ending where the caret is: "a  b" does not say which space was typed. */
+export function textEditAt(before, after, caret) {
+  const edit = textEdit(before, after);
+  if (!edit || !Number.isInteger(caret)) return edit;
+  const startOffset = caret - edit.insertedText.length;
+  if (startOffset < 0 || startOffset === edit.startOffset) return edit;
+  const endOffset = startOffset + edit.endOffset - edit.startOffset, insertedText = after.slice(startOffset, caret);
+  return before.slice(0, startOffset) + insertedText + before.slice(endOffset) === after
+    ? { startOffset, endOffset, insertedText } : edit;
 }
 
 // r36's Undo title (undoTitle in S03 Integrated Authoring r36).
@@ -116,29 +136,111 @@ function gapBeside(blocks, rowId, after) {
   return null;
 }
 
+// The shared divider uses the exact ordered row pair as its focus identity.
+const gapFocus = (capture, action) => {
+  const pair = `[data-z20-gap-from=${JSON.stringify(capture.fromRowId)}][data-z20-gap-to=${JSON.stringify(capture.toRowId)}]`;
+  return { selector: pair + ` [data-z20-gap-action="${action}"]`,
+    fallbackSelector: pair + ' [data-z20-gap-action="add-row"]' };
+};
+
+function matchesGapReceipt(prior, next, command) {
+  if (next?.id !== prior.id || next.projectId !== prior.projectId ||
+      next.schemaVersion !== prior.schemaVersion ||
+      next.rowEditRevision !== (prior.rowEditRevision ?? 0) + 1 ||
+      !Array.isArray(next.activeDraft?.blocks) || same(prior, next)) return false;
+  if (command.kind === "create_row") {
+    const blocks = prior.activeDraft.blocks.slice();
+    const index = blocks.findIndex(row => row.id === command.destination.beforeRowId);
+    if (index < 0) return false;
+    blocks.splice(index, 0, command.row);
+    // The host may reconcile relationship metadata (e.g. needs_review)
+    // when an insertion separates a previously active transition.
+    const priorIntents = prior.rowTransitions ?? [], nextIntents = next.rowTransitions ?? [];
+    return same(next.activeDraft.blocks, blocks) &&
+      same(next.activeDraft.supportingItems, prior.activeDraft.supportingItems) &&
+      Array.isArray(nextIntents) && nextIntents.length === priorIntents.length &&
+      priorIntents.every((intent, i) => same(intent, nextIntents[i]) ||
+        intent.state === "active" && same({ ...intent, state: "needs_review" }, nextIntents[i]));
+  }
+  const expected = structuredClone(prior);
+  expected.rowEditRevision = next.rowEditRevision;
+  if (command.kind === "add_row_transition") {
+    const intent = next.rowTransitions?.find(item => item.id === command.transitionId);
+    const duration = intent?.settings?.durationFrames;
+    if (!intent || !Number.isSafeInteger(duration) || duration <= 0 || duration > 12 || duration % 2 !== 0 ||
+        !same(intent, { id: command.transitionId, fromRowId: command.fromRowId, toRowId: command.toRowId,
+          effect: "Cross Dissolve", state: "active", settings: { durationFrames: duration, alignment: "center" } })) return false;
+    (expected.rowTransitions ??= []).push(intent);
+  } else {
+    expected.rowTransitions = expected.rowTransitions.filter(item => item.id !== command.transitionId);
+    if (!expected.rowTransitions.length) delete expected.rowTransitions;
+  }
+  return same(expected, next);
+}
+
+// How long the host may take to answer. A redraw can hold the page past that
+// time with the answer already delivered but unread, and AbortSignal.timeout
+// would then discard a completed save (#1876). So at the deadline, first run
+// what is already queued: reading an answer takes a few turns of the event loop,
+// not time. A host that has not answered is still aborted at the deadline.
+// Messages, not timers: a background tab delays each chained timer by a second.
+const unreadTurns = 8;
+function answerDeadline(timeout) {
+  const controller = new AbortController();
+  const expire = () => {
+    const { port1, port2 } = new MessageChannel();
+    let turns = 0;
+    port1.onmessage = () => {
+      if (++turns < unreadTurns) { port2.postMessage(null); return; }
+      port1.close();
+      controller.abort(new DOMException("The host did not answer in time.", "TimeoutError"));
+    };
+    port2.postMessage(null);
+  };
+  // As with AbortSignal.timeout, a pending deadline never keeps a test process alive.
+  setTimeout(expire, timeout).unref?.();
+  return controller.signal;
+}
+
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
   now = () => Date.now(), newId = () => crypto.randomUUID(), libraryCatalog = () => null,
-  scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id) }) {
+  scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id),
+  // #1979: a signed-in session's shared script (live-script.js). Commands, typing
+  // groups and labels stay here; it owns the document, the saves and the history.
+  live = null }) {
   let document = head.document, revision = head.revision, digest = head.digest;
   let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
   let sortingOwner = null;
   const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, refusal = "", trustedPending = false, pendingTrim = null;
-  let group = null, placementPending = false, quotePending = false, undoEpoch = ++historyEpoch;
+  let group = null, placementPending = false, quotePending = false, gapPending = false, undoEpoch = ++historyEpoch;
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
   const send = (path, method, body, signal, timeout = 12_000) => request(path, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
     headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
+    signal: signal ? AbortSignal.any([signal, answerDeadline(timeout)]) : answerDeadline(timeout),
   });
   const blocked = () => disposed || failure === "conflict" || failure === "uncertain";
   const blockedMessage = () => failure === "uncertain" ? uncertainPlacement
     : failure === "conflict" ? refusal || conflictSave : "The script editor has closed.";
-  const read = () => ({
-    document, revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
-    save: failure ?? (queued || saving || dirty || pending || trustedPending || placementPending ? "saving" : "saved"),
+  // The page stands still under a pending Restore, as it does in a local session:
+  // the shared script moves on to the restored one before its receipt is checked.
+  let restoring = null;
+  const readLive = () => {
+    if (restoreLock) return { ...restoring, writable: false, restoreLocked: true, restoreVerified };
+    const state = live.state();
+    return { document: live.document() ?? document, settled: state.settled && !queued, revision: state.revision, digest: state.digest, undoEpoch,
+      undo: live.labels("undo"), redo: live.labels("redo"),
+      save: queued && state.save === "saved" ? "saving" : state.save,
+      message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && !sortingOwner && state.writable, sorting: !!sortingOwner, restoreLocked: false, restoreVerified: false };
+  };
+  const unsaved = () => !!(queued || saving || dirty || pending || trustedPending || placementPending);
+  // `settled`: the document is exactly the saved revision named beside it.
+  const read = () => live ? readLive() : ({
+    document, settled: !failure && !unsaved(), revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
+    save: failure ?? (unsaved() ? "saving" : "saved"),
     message: blocked() ? blockedMessage() : failure === "failed" ? failedSave : refusal,
     writable: !blocked() && !restoreLock && !sortingOwner,
     restoreLocked: !!restoreLock, restoreVerified,
@@ -152,7 +254,14 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return result.document;
   };
   const apply = (current, command, extra = {}) => applyDocument("/authoring/command", { document: current, command, ...extra });
-  const commit = (entry, next) => {
+  const commit = (entry, next, typing) => {
+    if (live) {
+      if (!live.commit(document, next, entry, typing)) throw scriptMoved;
+      historyChanged();
+      document = live.document();
+      changed();
+      return;
+    }
     undo.push(entry);
     historyChanged();
     redo.length = 0;
@@ -175,6 +284,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     void save();
     return { ok: true, document, focus: entry.focus };
   };
+  const latest = () => live?.document() ?? document;
   const blockOf = (id) => document.activeDraft.blocks.find(block => block.id === id);
 
   function clearRetry() {
@@ -191,6 +301,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     });
   }
   function save(explicitRetry = false) {
+    if (live) return Promise.resolve();
     if (blocked()) return saving ?? Promise.resolve();
     if (saving) {
       // Try again can join an already-running background replay.
@@ -252,15 +363,25 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return saving;
   }
 
+  async function onLatestScript(task) {
+    for (let attempt = 0; attempt < liveAttempts; attempt++) {
+      document = latest();
+      try { return await task(); }
+      catch (error) { if (error !== scriptMoved) throw error; }
+    }
+    return refuse(movedMessage);
+  }
   const run = (task, isEdit = false) => {
+    if (live && !live.state().writable) return Promise.resolve({ ok: false, message: read().message });
     if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
     if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
     if (!isEdit) nonTypingGeneration++;
     // A command can still be applying after the preceding PUT finishes.
     // Do not announce a saved revision until the entire command queue drains.
     queued += 1;
-    const result = queue.then(task).finally(() => {
+    const result = queue.then(live ? () => onLatestScript(task) : task).finally(() => {
       queued -= 1;
+      if (live) document = latest();
       changed();
     });
     queue = result.catch(() => undefined);
@@ -270,6 +391,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
 
   function captureQueuedTarget(target, capture) {
     if (!target || sortingOwner || restoreLock || blocked()) return Promise.resolve(null);
+    // Live typing is already in the shared script when its input event returns.
+    if (live) return Promise.resolve(capture(latest(), { ...target, selection: { ...target.selection } }));
     const copy = { rowId: target.rowId, text: target.text, selection: { ...target.selection } };
     const edit = queuedEdits.get(copy.rowId);
     if (!edit) return Promise.resolve(capture(document, copy));
@@ -293,28 +416,57 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const headNow = () => ({ document, revision, digest });
   const refuse = (message, conflict = false) => {
     refusal = message;
-    if (conflict) failure = "conflict";
+    // A shared script always shows what was really saved, so nothing has to stop here.
+    if (conflict && !live) failure = "conflict";
     changed();
     return { ok: false, message };
   };
   async function acknowledged() {
+    if (live) return live.acknowledged();
     if (saving) await saving;
     if (!failure && (dirty || pending)) await save();
     return !failure && !saving && !dirty && !pending;
   }
-  async function projectPresentation(card, signal) {
-    const body = presentationReadBody(projectId, headNow(), card);
+  async function projectPresentation(card, signal, head = headNow(), onRefused = () => {}) {
+    const body = presentationReadBody(projectId, head, card);
     if (!body) return null;
     const response = await send("/authoring/research-media", "POST", body, signal, 125_000);
-    if (!response.ok) return null;
+    if (!response.ok) { onRefused(response.status); return null; }
     const projection = await response.json();
     return !signal?.aborted && !failure && !dirty && !pending && !saving && !trustedPending &&
-      matchesPresentationProjection(headNow(), card, projection) ? projection : null;
+      matchesPresentationProjection(live ? head : headNow(), card, projection) ? projection : null;
   }
+  // #1979: the shared script's exact saved revision becomes the basis of a change
+  // the host makes against one revision. Only a queued edit may take it.
+  async function takeSettledHead() {
+    const at = await live.settledHead();
+    if (at) ({ document, revision, digest } = at);
+    return !!at;
+  }
+  const savedContent = script => {
+    const { liveHeadSequence: _sequence, liveStateVector: _vector, liveContentHash: _hash, ...content } = script;
+    return content;
+  };
   async function savePresentation(card, projection, edit) {
+    if (!live) return savePresentationOnce(card, projection, edit);
+    // Someone else's words do not change this footage. Read it again on the newest
+    // saved script, and stop only if the presentation or its footage did change.
+    for (let attempt = 0; attempt < savedAttempts; attempt++) {
+      if (!await takeSettledHead()) break;
+      let newest = null;
+      try { newest = await projectPresentation(card); } catch { /* nothing was changed */ }
+      if (!newest) continue;
+      if (!same(newest.saved ?? null, projection.saved ?? null) || !same(presentationPin(newest), presentationPin(projection)))
+        return refuse("The saved presentation changed. Reopen this footage.");
+      const result = await savePresentationOnce(card, newest, edit);
+      if (!result.moved) return result;
+    }
+    return refuse("Presentation was not confirmed. Reopen this footage.");
+  }
+  async function savePresentationOnce(card, projection, edit) {
     group = null;
     refusal = "";
-    if (!await acknowledged()) return refuse("Finish saving before changing presentation.");
+    if (!live && !await acknowledged()) return refuse("Finish saving before changing presentation.");
     const authored = edit.kind === "set_authored";
     const body = authored
       ? setAuthoredBody(projectId, headNow(), card, projection, edit.frames, edit.groups, newId())
@@ -338,6 +490,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     changed();
     try {
       const response = await send("/authoring/youtube-presentation", "POST", body, undefined, 125_000);
+      if (live && response.status === 409) return { ok: false, moved: true };
       if (!response.ok) return refuse("Presentation was not confirmed. Reopen this footage.",
         ![400, 401, 403, 404, 422].includes(response.status));
       const receipt = await response.json();
@@ -353,12 +506,17 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           receipt.revision !== revision + 1 || !/^sha256:[a-f0-9]{64}$/.test(receipt.digest) ||
           next?.projectId !== projectId || next.id !== document.id || !versioned ||
           !state?.capture || !state.template || !Array.isArray(state.frames) || !Array.isArray(state.groups) ||
-          (authored ? !same(expected, next) :
+          (authored ? !same(live ? savedContent(expected) : expected, live ? savedContent(next) : next) :
             state.enabled !== edit.enabled ||
             (prior ? !same({ ...prior, enabled: edit.enabled }, state) : state.frames.length !== 0 || state.groups.length !== 0))) {
         return refuse("Presentation save could not be confirmed. Reload the saved script.", true);
       }
       // Already committed by the dedicated endpoint. Never PUT the receipt.
+      if (live) {
+        await live.arrived(receipt.revision);
+        document = latest();
+        return { ok: true, document };
+      }
       historyChanged();
       document = next;
       revision = receipt.revision;
@@ -382,12 +540,20 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   };
   function rememberPresentation(card, projection, kind, prior, label, focus) {
     const current = presentationOf(document, card);
-    undo.push({ label, focus, presentation: {
+    const presentation = {
       card: structuredClone(card), pin: presentationPin(projection), kind,
       expected: structuredClone(current),
       // An initialized presentation remains stored after Undo of its enable.
       desired: structuredClone(prior ?? { ...current, enabled: false }),
-    } });
+    };
+    if (live) {
+      const entry = { focus, presentation, replay: () => replayPresentation(entry) };
+      live.recordSaved(label, entry);
+      historyChanged();
+      changed();
+      return;
+    }
+    undo.push({ label, focus, presentation });
     redo.length = 0;
     changed();
   }
@@ -395,48 +561,202 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const entry = from.at(-1);
     if (!entry.presentation) return swap(from, to, from.length - 1);
     if (!await acknowledged()) return refuse("Finish saving before changing presentation history.");
-    let projection;
-    try { projection = await projectPresentation(entry.presentation.card); } catch { /* no mutation */ }
-    if (!projection) return refuse("Presentation history is unavailable. Reopen this footage.");
-    const { card, expected, desired, pin, kind } = entry.presentation;
-    if (!same(projection.saved, expected) || !same(presentationPin(projection), pin))
-      return refuse("The saved presentation changed. Reopen this footage.");
-    const edit = kind === "set_authored" ? { kind, frames: desired.frames, groups: desired.groups }
-      : { kind: "set_enabled", enabled: desired.enabled };
-    const result = await savePresentation(card, projection, edit);
+    const result = await replayPresentation(entry);
     if (result.ok) {
       from.pop();
-      to.push({ ...entry, presentation: { ...entry.presentation, expected: desired, desired: expected } });
+      to.push(entry);
       changed();
     }
     return { ...result, focus: entry.focus };
   }
+  /** Reverse one presentation step. The same entry then repeats it. */
+  async function replayPresentation(entry) {
+    if (live && !await takeSettledHead()) return refuse("Finish saving before changing presentation history.");
+    let projection, gone = !presentationOwner(document, entry.presentation.card);
+    try {
+      projection = await projectPresentation(entry.presentation.card, undefined, undefined,
+        refused => { gone ||= [403, 404].includes(refused); });
+    } catch { /* no mutation */ }
+    // Footage that has left the script, or this person's reach, can never answer again.
+    if (!projection) return { ...refuse("Presentation history is unavailable. Reopen this footage."), incompatible: gone };
+    const { card, expected, desired, pin, kind } = entry.presentation;
+    if (!same(projection.saved, expected) || !same(presentationPin(projection), pin))
+      return { ...refuse("The saved presentation changed. Reopen this footage."), incompatible: true };
+    const edit = kind === "set_authored" ? { kind, frames: desired.frames, groups: desired.groups }
+      : { kind: "set_enabled", enabled: desired.enabled };
+    const result = await savePresentation(card, projection, edit);
+    if (result.ok) entry.presentation = { ...entry.presentation, expected: desired, desired: expected };
+    return result;
+  }
+
+  // Typing is applied during its own input event, so the next key always starts
+  // from this one. A collaborator's change this row has not painted yet moves the
+  // edit to the same words; if those words are gone, nothing is guessed.
+  function liveEdit(rowId, before, after, typing, at, paint, endsAt) {
+    refusal = "";
+    const refused = message => {
+      group = null;
+      refusal = message;
+      changed();
+      return { ok: false, message };
+    };
+    if (!read().writable) return { ok: false, message: read().message || "This text changed before the edit was saved." };
+    const typed = textEditAt(before, after, endsAt), relocated = typed && live.relocate(rowId, before, typed);
+    const home = rowId;
+    if (relocated) rowId = relocated.rowId;
+    const basis = live.document(), block = basis.activeDraft.blocks.find(item => item.id === rowId);
+    const typable = block?.type === "narration" && block.state === "active" && block.plainDirection !== true;
+    const cleared = block?.type === "visual_only" && !!block.clearedNarration;
+    const text = cleared ? "" : block?.text;
+    const edit = relocated ? relocated.edit : typed && (typable || cleared) ? text === before ? typed : live.rebase(rowId, before, typed) : null;
+    // The row itself is still on every page: keep just the words that could not go in.
+    // A row that is gone from the script takes the rest of its words along.
+    if (!edit) return { ...refused("This text changed before the edit was saved."),
+      unsaved: block || (basis.stash ?? []).some(bundle => bundle.rows.some(item => item.id === rowId)) ? typed?.insertedText ?? "" : after };
+    const result = live.applyRow(basis, { kind: "edit_narration_text", rowId, ...edit, editId: newId() });
+    if (!result.ok) return refused(result.diagnostics?.[0]?.message || "Edit could not be applied.");
+    const row = result.document.activeDraft.blocks.find(item => item.id === rowId);
+    const { kind, merge, label } = typingStep({ rowId, text, edit, typing, cleared, narration: row?.type === "narration", at });
+    const exact = row?.type === "narration" &&
+      row.text === text.slice(0, edit.startOffset) + edit.insertedText + text.slice(edit.endOffset);
+    if (!live.commit(basis, result.document, { label, focus: { rowId, offset: edit.startOffset } }, {
+      rowId, caret: edit.startOffset + edit.insertedText.length,
+      ...(exact && !cleared ? { draftEdit: { rowId, ...edit } } : {}), continueUndo: merge, groupTyping: !!kind,
+      shown: !paint && !relocated && text === before && row?.text === after })) return refused("This text changed before the edit was saved.");
+    historyChanged();
+    if (!queued) document = live.document();
+    group = kind && !cleared && row.type === "narration"
+      ? { kind, rowId, start: edit.startOffset, end: edit.startOffset + edit.insertedText.length, at } : null;
+    changed();
+    const caret = Math.min(edit.startOffset + edit.insertedText.length, row?.text?.length ?? 0);
+    // Moved under the typist: the caller must not redraw over what is on screen.
+    return { ok: true, row: text === before && !relocated ? row : { ...row, id: home, text: after }, caret };
+  }
+  // Classic grouping: short inserts at the caret, or deletes at the same
+  // point, within a second of the last one in the same row.
+  function typingStep({ rowId, text, edit, typing, cleared, narration, at }) {
+    const kind = typing && edit.startOffset === edit.endOffset && edit.insertedText.length <= 2 && !edit.insertedText.includes("\n") ? "insert"
+      : typing && !edit.insertedText && edit.endOffset - edit.startOffset <= 2 ? "delete" : null;
+    const adjacent = kind === "insert" ? group?.end === edit.startOffset
+      : group?.start === edit.startOffset || group?.start === edit.endOffset;
+    const merge = !!(!cleared && narration && kind && group && group.kind === kind && group.rowId === rowId && adjacent && at - group.at <= typingWindowMs);
+    // r36's labels: a paragraph break on its own is named as one.
+    const removed = text.slice(edit.startOffset, edit.endOffset);
+    const label = edit.insertedText === "\n" && !removed ? "Paragraph break"
+      : removed === "\n" && !edit.insertedText ? "Remove paragraph break" : "Edit narration";
+    return { kind, merge, label };
+  }
+  async function liveHistory(direction, steps) {
+    group = null;
+    refusal = "";
+    const result = await live.step(direction, steps);
+    if (result.ok || result.partial) historyChanged();
+    if (result.message) refusal = result.message;
+    document = latest();
+    changed();
+    return result;
+  }
+
+  // #1979: the same Stash endpoint in a signed-in session. The result comes back
+  // through the shared script, and the host itself reverses exactly this placement.
+  async function livePlacement(intent, label, undoFocus, redoFocus) {
+    let saved;
+    // The Stash and the chosen place must still be as they were. What someone else
+    // types in the script meanwhile does not make this a different choice.
+    const command = script => savedPlacementCommand(script, { ...intent, draftSnapshot: captureSavedPlacement(script,
+      intent.kind, intent.rowIds, intent.destination, intent.includeDescendants)?.draftSnapshot });
+    try { saved = await live.saveExtras(command, { recordHistory: true }); }
+    catch (error) { return refuse(error.message || "Choose the Stash material again."); }
+    if (!saved.ok) return refuse(saved.message);
+    const { clientMutationId: originalMutationId, operation: originalOperation } = saved;
+    live.recordSaved(label, { focus: undoFocus, reverseFocus: redoFocus,
+      replay: direction => live.saveExtras(() => ({ kind: "extras_history", direction, originalMutationId, originalOperation })) });
+    historyChanged();
+    document = latest();
+    return { ok: true, document, focus: redoFocus };
+  }
+
+  // The one footage occurrence a panel was opened on, wherever its row is now.
+  const footageOf = (script, { payloadId, clipRowId }) => payloadId !== undefined
+    ? owners(script).find(item => item.payload.payloadId === payloadId)
+    : [...script.activeDraft.blocks, ...(script.stash ?? []).flatMap(bundle => bundle.rows)]
+      .flatMap(row => [row, row.attachedFootage?.clip]).find(item => item?.id === clipRowId);
+  /** Ask the host about exactly this occurrence on the newest saved script, for as long as it is still the same one. */
+  async function onSavedFootage(basis, owner, path, body, refused, use) {
+    refusal = "";
+    const chosen = footageOf(basis.document, owner);
+    for (let attempt = 0; attempt < savedAttempts; attempt++) {
+      if (!await takeSettledHead()) return refuse("Finish saving the script, then try again.");
+      if (!chosen || !same(chosen, footageOf(document, owner))) return refuse("This footage changed. Reopen it.");
+      let response, result;
+      try {
+        response = await send(path, "POST", { timelineProjectId: projectId, expectedRevision: revision, expectedDigest: digest,
+          expectedRowEditRevision: document.rowEditRevision ?? 0, ...body }, undefined, 125_000);
+        result = await response.json();
+      } catch { return refuse(refused); }
+      if (response.status === 409 && ["research_media_stale", "research_trim_stale", "version_conflict"].includes(result?.error)) continue;
+      return response.ok ? use(result) : refuse(refused);
+    }
+    return refuse(refused);
+  }
+  // As in the old editor, binding verified footage is not an Undo step in a shared script.
+  const liveBinding = (basis, owner) => {
+    const refused = "Binding was not confirmed.";
+    return onSavedFootage(basis, owner, "/authoring/research-media", { ...owner, action: "bind" }, refused, async receipt => {
+      if (receipt.bound && receipt.revision === revision && receipt.digest === digest) return { ok: true };
+      if (receipt.projectId !== projectId || receipt.revision !== revision + 1) return refuse(refused);
+      await live.arrived(receipt.revision);
+      document = latest();
+      return { ok: true };
+    });
+  };
+  const liveTrim = (basis, command, focus) => {
+    const { payloadId, clipRowId } = command, refused = "Trim was not applied.";
+    return onSavedFootage(basis, { payloadId, clipRowId }, "/authoring/research-trim", { command }, refused, async result => {
+      const next = result.document;
+      if (!result.ok || next?.projectId !== projectId || next.id !== document.id ||
+          same(savedContent(document), savedContent(next))) return refuse(refused);
+      commit({ document, label: "Trim footage", focus }, savedContent(next));
+      const undoToken = undoEpoch;
+      // The panel compares its new range with the old one on the saved revision it names.
+      return { ok: true, undoToken, head: await live.shownHead() ?? headNow() };
+    });
+  };
 
   const presentationHistoryEntry = (card, direction) => {
-    const entry = (direction === "undo" ? undo : direction === "redo" ? redo : []).at(-1)?.presentation;
+    const entry = (live ? live.top(direction) : (direction === "undo" ? undo : direction === "redo" ? redo : []).at(-1))?.presentation;
     return entry?.kind === "set_authored" && ["rowId", "payloadId", "placementId", "kind"].every(key => entry.card[key] === card[key]);
   };
 
   return {
     read,
+    live: !!live,
+    openPresence: live?.openPresence,
+    request: live?.send,
+    settledHead: live?.settledHead,
+    busy: () => queued > 0,
+    redrawSoon: () => live?.redrawSoon(),
     presentationHistoryAvailable(card, direction) {
       return read().save === "saved" && read().writable && presentationHistoryEntry(card, direction);
     },
     presentationHistory(card, projection, direction, epoch) {
       return run(async () => {
         if (epoch !== undoEpoch || !presentationHistoryEntry(card, direction) ||
-            !await acknowledged() || !matchesPresentationProjection(headNow(), card, projection))
+            !await acknowledged() || !live && !matchesPresentationProjection(headNow(), card, projection))
           return refuse("Presentation history changed. Reopen this footage.");
+        if (live) return liveHistory(direction, 1);
         return direction === "undo" ? historyStep(undo, redo) : historyStep(redo, undo);
       });
     },
     // Synchronous admission closes the gap between checking the saved head and
     // enqueueing an edit. The opaque token is retained through uncertain delivery.
     beginRestore(basis, token) {
+      const at = live ? read() : { revision, digest };
       if (!token || basis?.projectId !== projectId || basis.documentId !== document.id ||
-          basis.revision !== revision || basis.digest !== digest ||
+          basis.revision !== at.revision || basis.digest !== at.digest || live && !at.writable && !restoreLock ||
           queued || saving || dirty || pending || failure || sortingOwner || placementPending) return false;
       if (restoreLock) return restoreLock === token;
+      if (live) restoring = at;
       restoreLock = token;
       group = null;
       changed();
@@ -458,7 +778,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // its read-only acceptance preview. Acquire only an idle, durable basis.
     acquireSorting(basis) {
       if (sortingOwner || restoreLock || queued || saving || dirty || pending || failure ||
-          basis.revision !== revision || basis.digest !== digest ||
+          !live && (basis.revision !== revision || basis.digest !== digest) ||
           basis.document?.id !== document.id || basis.document?.projectId !== projectId) return null;
       const token = {};
       sortingOwner = token;
@@ -467,6 +787,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       changed();
       return {
         current,
+        // #1979: a shared script goes on changing under the trial (sorting-trial.js).
+        head: () => live.settledHead(),
+        acknowledged: () => live.acknowledged(),
+        commit(prior, next) {
+          if (!current() || !live.commit(prior, next, { label: "Sort rows", focus: null })) return false;
+          historyChanged();
+          document = latest();
+          return true;
+        },
         adopt(saved) {
           if (!current() || revision !== basis.revision || digest !== basis.digest) return false;
           undo.push({ document, label: "Sort rows", focus: null });
@@ -491,9 +820,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // must not interrupt typing or announce their own saving state.
       await settled();
       if (signal?.aborted || !read().writable || read().save !== "saved") return null;
-      const projection = await projectPresentation(card, signal);
+      const at = live ? await live.shownHead() : headNow();
+      const projection = at && await projectPresentation(card, signal, at);
       return !signal?.aborted && read().writable && read().save === "saved" &&
-        matchesPresentationProjection(headNow(), card, projection) ? projection : null;
+        matchesPresentationProjection(live ? at : headNow(), card, projection) ? projection : null;
     },
     togglePresentation(card, projection, enabled, focus) {
       return run(async () => {
@@ -524,6 +854,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     bindFootage(basis, owner, focus) {
       return run(async () => {
         group = null;
+        if (live) return liveBinding(basis, owner);
         if (!await acknowledged() || basis.document !== document || basis.revision !== revision || basis.digest !== digest)
           return refuse("The saved script changed. Reopen this footage.");
         trustedPending = true; changed();
@@ -554,6 +885,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     trim(basis, command, focus, onRetryAcknowledged) {
       return run(async () => {
         group = null;
+        if (live) return liveTrim(basis, command, focus);
         if (!await acknowledged() || basis.document !== document || basis.revision !== revision || basis.digest !== digest)
           return refuse("The saved script changed. Reopen this footage.");
         try {
@@ -576,8 +908,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       });
     },
     /** Typed text replaces `before` with `after` in one narration row. */
-    edit(rowId, before, after, { typing = false } = {}) {
+    edit(rowId, before, after, { typing = false, paint = false, caret } = {}) {
       const at = now();
+      if (live) return Promise.resolve(liveEdit(rowId, before, after, typing, at, paint, caret));
       const result = run(async () => {
         refusal = "";
         const block = blockOf(rowId);
@@ -599,17 +932,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           changed();
           return { ok: false, message: refusal };
         }
-        // Classic grouping: short inserts at the caret, or deletes at the same
-        // point, within a second of the last one in the same row.
-        const kind = typing && edit.startOffset === edit.endOffset && edit.insertedText.length <= 2 && !edit.insertedText.includes("\n") ? "insert"
-          : typing && !edit.insertedText && edit.endOffset - edit.startOffset <= 2 ? "delete" : null;
-        const adjacent = kind === "insert" ? group?.end === edit.startOffset
-          : group?.start === edit.startOffset || group?.start === edit.endOffset;
-        const merge = !!(!cleared && next.activeDraft.blocks.find(item => item.id === rowId)?.type === "narration" && kind && group && group.kind === kind && group.rowId === rowId && adjacent && at - group.at <= typingWindowMs);
-        // r36's labels: a paragraph break on its own is named as one.
-        const removed = before.slice(edit.startOffset, edit.endOffset);
-        const label = edit.insertedText === "\n" && !removed ? "Paragraph break"
-          : removed === "\n" && !edit.insertedText ? "Remove paragraph break" : "Edit narration";
+        const { kind, merge, label } = typingStep({ rowId, text: before, edit, typing, cleared,
+          narration: next.activeDraft.blocks.find(item => item.id === rowId)?.type === "narration", at });
         if (merge) { historyChanged(); document = next; dirty = true; void save(); }
         else commit({ document, label, focus: { rowId, offset: edit.startOffset } }, next);
         const row = blockOf(rowId);
@@ -638,14 +962,22 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * Tab (`split` at a caret offset), Backspace at a row's start (`join`), or a
      * paste of several blocks (`paste`). Resolves where the caret goes next.
      */
-    structural(rowId, intent) {
+    structural(rowId, chosen) {
+      // The caret was chosen in the row as it reads now; follow those words.
+      const words = live?.follow(rowId);
       return run(async () => {
         group = null;
         refusal = "";
-        const before = document, row = blockOf(rowId), top = undo.at(-1);
+        const intent = words ? words(chosen) : chosen;
+        if (!intent) return refuse("This row changed before the edit was saved.");
+        const before = document, row = blockOf(rowId), top = live ? live.top("undo") : undo.at(-1);
         if (blocked()) return { ok: false, message: blockedMessage() };
         if (row?.type !== "narration" || row.state !== "active" || row.plainDirection === true) return { ok: false, message: "This row changed before the edit was saved." };
         // r36 decision 124: Backspace straight after a Tab split puts the row back exactly.
+        if (live && intent.kind === "join" && top?.split?.rowId === rowId && live.unchangedSinceLast()) {
+          const undone = await liveHistory("undo", 1);
+          return undone.ok ? { ok: true, focus: top.focus } : undone;
+        }
         if (intent.kind === "join" && top?.split?.rowId === rowId && top.split.after === document) {
           undo.pop();
           historyChanged();
@@ -710,17 +1042,30 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           ...(split ? { split: { ...split, after: next } } : {}) }, next);
         changed();
         return { ok: true, focus };
-      });
+      }).finally(() => words?.close());
     },
     /**
      * One whole-row action from a menu (DF-57's Stash): the model's own command,
      * saved as one Undo step named `label`. Undo returns focus to `focus`.
      */
-    action(command, label, focus, reverseFocus) {
+    action(command, label, focus, reverseFocus, rowIntent) {
+      // Capture the caller's command before any earlier queued operation yields.
+      // The only existing /next/ whole-row caller is single Stash; deletion and
+      // group Stash must always carry the exact captured active-Draft intent.
+      const guarded = guardedRowAction(command) || rowIntent !== undefined;
+      if (guarded) {
+        command = structuredClone(command);
+        rowIntent = structuredClone(rowIntent);
+      }
       return run(async () => {
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
+        if (guarded && !matchesRowAction(document, rowIntent, command)) {
+          refusal = staleRangeMessage;
+          changed();
+          return { ok: false, message: refusal };
+        }
         let next;
         try {
           next = await apply(document, command);
@@ -733,6 +1078,50 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         changed();
         return { ok: true, undoToken: undoEpoch };
       });
+    },
+    /** #1853: one captured divider gesture, resolved inside the writer queue.
+     * The transition command uses the row revision, never the storage revision. */
+    gapAction(capture, kind, { current = () => true } = {}) {
+      const snapshot = capture && structuredClone(capture);
+      if (gapPending || !read().writable || !current() || !snapshot ||
+          !["create_row", "add_row_transition", "remove_row_transition"].includes(kind))
+        return Promise.resolve(refuse("Choose a current writable script divider."));
+      gapPending = true;
+      const result = run(async () => {
+        group = null;
+        refusal = "";
+        if (blocked() || !current()) return refuse("The script divider is no longer current.");
+        if (!await acknowledged() || !live && (!Number.isSafeInteger(revision) || revision < 0 ||
+            typeof digest !== "string" || !savedDigest.test(digest)))
+          return refuse("Finish saving the script before editing this divider.");
+        const bound = resolveGap(document, snapshot);
+        if (blocked() || !current() || !bound || document.projectId !== projectId)
+          return refuse("The script divider changed. Choose it again.");
+        const prior = document, basisRevision = revision, insert = kind === "create_row", adding = kind === "add_row_transition";
+        const command = insert ? { kind, row: blankRow(newId(), newId), destination: bound.gap }
+          : gapTransitionCommand(prior, snapshot, kind, newId);
+        if (!command) return refuse("The transition is no longer available at this divider.");
+        let next;
+        try {
+          next = await apply(prior, command, insert ? {} : { expectedRowEditRevision: prior.rowEditRevision ?? 0 });
+          if (blocked() || !current() || document !== prior || !matchesGapReceipt(prior, next, command))
+            return refuse("The prepared edit did not match the current script divider.");
+        } catch (error) {
+          return refuse(error.message || "The divider edit was refused.");
+        }
+        const label = insert ? "Add row" : adding ? "Add transition" : "Remove transition";
+        const undoFocus = gapFocus(snapshot, insert ? "add-row" : adding ? "add-transition" : "remove-transition");
+        const focus = insert ? { rowId: command.row.id, offset: 0 }
+          : gapFocus(snapshot, adding ? "remove-transition" : "add-transition");
+        refusal = "";
+        commit({ document: prior, label, focus: undoFocus, reverseFocus: focus }, next);
+        // The PUT now belongs to this writer, even if its view is replaced.
+        if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        if (!live && (revision !== basisRevision + 1 || typeof digest !== "string" || !savedDigest.test(digest)))
+          return { ...refuse("The divider save could not be confirmed. Reload the saved script.", true), committed: true, focus };
+        return { ok: true, document, focus, undoToken: undoEpoch };
+      });
+      return result.finally(() => { gapPending = false; changed(); });
     },
     /**
      * DF-57: return or copy saved material through the durable Extras endpoint.
@@ -750,6 +1139,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           refusal = message;
           return { ok: false, message };
         };
+        if (live) return livePlacement(intent, label, undoFocus, redoFocus);
         // Do not await settled(): it waits on this very queued task.
         while (saving) await saving;
         if (blocked()) return { ok: false, message: blockedMessage() };
@@ -982,6 +1372,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     /** Undo the newest action, or (from the recent-actions menu) every action through the `steps`-th newest. */
     undo(steps = 1) {
       return run(async () => {
+        if (live) return liveHistory("undo", steps);
         const index = undo.length - steps;
         if (index < 0 || steps < 1 || blocked()) return { ok: false };
         // r36 undoThrough: one Redo step returns to now, named for the action picked.
@@ -1004,12 +1395,14 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // A receipt targets only the action that was newest when it was issued.
     undoAction(token) {
       return run(async () => {
+        if (live) return token === undoEpoch ? liveHistory("undo", 1) : { ok: false };
         if (!Number.isSafeInteger(token) || token !== undoEpoch || !undo.length || blocked()) return { ok: false };
         return historyStep(undo, redo);
       });
     },
     redo() {
       return run(async () => {
+        if (live) return liveHistory("redo", 1);
         if (!redo.length || blocked()) return { ok: false };
         const batch = redo.at(-1).batch;
         if (!batch) return historyStep(redo, undo);
@@ -1031,10 +1424,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },
     retry() {
+      if (live) { live.retry(); return Promise.resolve(); }
       if (disposed || restoreLock || sortingOwner || failure !== "failed") return Promise.resolve();
       return save(true);
     },
-    dispose() { disposed = true; pendingTrim = null; clearRetry(); },
+    dispose() { disposed = true; pendingTrim = null; clearRetry(); live?.close(); },
+    /** The shared script or its save state changed without a command here. */
+    refresh() { if (!queued) document = latest(); changed(); },
     /** Resolves once every queued edit has run and no save is in flight. */
     settled,
   };

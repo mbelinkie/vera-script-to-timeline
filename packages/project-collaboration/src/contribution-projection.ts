@@ -455,6 +455,17 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
   }
   const state = present && location ? "current" : current?.state === "absent" ? "overwritten" : "unknown";
   const diff = changedTokens(evidence.beforeText, evidence.afterText, evidence.rekeys);
+  if (evidence.ambiguousRekeys?.length && evidence.beforeText && evidence.afterText) {
+    const uncertain = new Set(evidence.ambiguousRekeys);
+    const values = new Set(evidence.beforeText.tokens.filter(token => uncertain.has(token.id))
+      .map(token => tokenValue(evidence.beforeText!, token)));
+    diff.pairs = diff.pairs.filter(pair => !uncertain.has(pair.old.id));
+    diff.removed = diff.removed.filter(token => !uncertain.has(token.id));
+    diff.ambiguous ??= new Set();
+    for (const token of evidence.afterText.tokens) {
+      if (values.has(tokenValue(evidence.afterText, token))) diff.ambiguous.add(token);
+    }
+  }
   const trace = traceOccurrences(lineages, JSON.stringify([target, record.sourceCursor.stream]), record,
     evidence.beforeText, evidence.afterText, diff);
   if (record.changeKind === "removed") {
@@ -556,7 +567,8 @@ function collectUnits(records: readonly ContributionRecord[], current: ReadonlyM
   const folds = new Map<string, EntityEvidence>();
   for (const original of records) {
     let record = original;
-    if (record.origin === "system" && record.evidence.kind === "entity" && record.evidence.rekeys) {
+    if (record.origin === "system" && record.evidence.kind === "entity" &&
+        (record.evidence.rekeys?.length || record.evidence.ambiguousRekeys?.length)) {
       // Process a fold in live sequence order without counting it as an edit.
       entityParts(record, undefined, lineages);
       folds.set(JSON.stringify([record.documentBasis, record.semanticId]), record.evidence);
@@ -566,9 +578,11 @@ function collectUnits(records: readonly ContributionRecord[], current: ReadonlyM
     if (record.sourceCursor.stream === "document" && record.evidence.kind === "entity" &&
         record.evidence.after?.collection === "row") {
       const fold = folds.get(JSON.stringify([record.sourceCursor.position, record.semanticId]));
-      if (fold?.rekeys && JSON.stringify(fold.beforeText) === JSON.stringify(record.evidence.beforeText) &&
+      if (fold && JSON.stringify(fold.beforeText) === JSON.stringify(record.evidence.beforeText) &&
           JSON.stringify(fold.afterText) === JSON.stringify(record.evidence.afterText)) {
-        record = { ...record, evidence: { ...record.evidence, rekeys: fold.rekeys } };
+        record = { ...record, evidence: { ...record.evidence,
+          ...(fold.rekeys !== undefined && { rekeys: fold.rekeys }),
+          ...(fold.ambiguousRekeys !== undefined && { ambiguousRekeys: fold.ambiguousRekeys }) } };
       }
     }
     let id = recordId(record);

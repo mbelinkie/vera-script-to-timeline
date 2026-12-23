@@ -7296,6 +7296,1077 @@
           }
         }
       ]
+    },
+    {
+      "id": "clip-breaker.r2.main",
+      "design": "clip-breaker-r2",
+      "entry": "default",
+      "query": "?screen=main&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-cb-frame=\"main\"] [data-cb-app=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Clip Breaker (approved r2)",
+      "name": "1. A long build offers the game",
+      "governing": "clip-breaker-r2",
+      "setup": []
+    },
+    {
+      "id": "clip-breaker.r2.play-long-script",
+      "design": "clip-breaker-r2",
+      "entry": "default",
+      "query": "?screen=play-long&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-cb-frame=\"main\"] [data-cb-app=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Clip Breaker (approved r2)",
+      "name": "2. Playing: long script, phrase bricks",
+      "governing": "clip-breaker-r2",
+      "setup": []
+    },
+    {
+      "id": "clip-breaker.r2.play-short-script",
+      "design": "clip-breaker-r2",
+      "entry": "default",
+      "query": "?screen=play-short&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-cb-frame=\"main\"] [data-cb-app=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Clip Breaker (approved r2)",
+      "name": "3. Playing: short script, word bricks, repeated",
+      "governing": "clip-breaker-r2",
+      "setup": []
+    },
+    {
+      "id": "clip-breaker.r2.play-empty-script",
+      "design": "clip-breaker-r2",
+      "entry": "default",
+      "query": "?screen=play-empty&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-cb-frame=\"main\"] [data-cb-app=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Clip Breaker (approved r2)",
+      "name": "4. Playing: empty script, VERA wall",
+      "governing": "clip-breaker-r2",
+      "setup": []
+    },
+    {
+      "id": "clip-breaker.r2.timeline-ready",
+      "design": "clip-breaker-r2",
+      "entry": "default",
+      "query": "?screen=timeline-ready&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-cb-frame=\"main\"] [data-cb-app=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Clip Breaker (approved r2)",
+      "name": "5. Build finished: timeline ready",
+      "governing": "clip-breaker-r2",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.main",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=main&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "1 · Add a Table on selected words",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.paste",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=paste&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "2 · Paste from Google Sheets, set title and highlights",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.saved",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=saved&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "3 · Saved Table card in the script",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.edit",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=edit&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "4 · Edit an existing Table, with Undo",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.groups",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=groups&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "5 · Long list: Two Groups and a fit warning",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.refuse",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=refuse&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "6 · Too big: refused before saving",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.expanded",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=expanded&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "7 · Expand the preview to read the table",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.pick",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=pick&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "8 · Set highlight word: pick a word in the range",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "table-card.r3.unticked",
+      "design": "table-card-r3",
+      "entry": "default",
+      "query": "?screen=unticked&viewport=1024",
+      "window": {
+        "width": 1600,
+        "height": 1100
+      },
+      "frame": "[data-tl1108-frame=\"main\"] [data-tl1108-app=\"1\"] > div",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            }
+          }
+        ]
+      },
+      "screen": "Table card (approved r3)",
+      "name": "9 · All rows unticked: button off, word kept, marker gone",
+      "governing": "table-card-r3",
+      "setup": []
+    },
+    {
+      "id": "tl1106.image-background.default",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Black default, Producer",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.blurred",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Blurred copy, confirmed save",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "radio",
+            "name": "Blurred copy of the image",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.solid",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Solid color, non-default stress",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Every setting non-default",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.saved",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Solid color, confirmed save",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "radio",
+            "name": "Solid color",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.reset",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Reset from non-default to black",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Every setting non-default",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-ps-reset=\"bg\"]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.failed",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Background save refused",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Next save fails",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "radio",
+            "name": "Solid color",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.conflict",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Background save conflict",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "defaults"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Next save conflicts (Mira saved first)",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "radio",
+            "name": "Solid color",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.role-editor",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Editor read-only",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "ro-editor"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.role-researcher",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Researcher read-only",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "ro-researcher"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1106.image-background.role-viewer",
+      "design": "tl1106-settings-r7",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1106-settings-r7",
+      "screen": "TL1106 Project settings r7",
+      "name": "Viewer read-only",
+      "setup": [
+        {
+          "action": "select",
+          "target": {
+            "selector": "[data-hstate]"
+          },
+          "value": "ro-viewer"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Video & audio",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "s03.1934-row-menu",
+      "design": "s03-r36-1934-row-menu",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Row ⋯ menu open, one-line action centred (#1934)",
+      "governing": "s03-r36-1934-row-menu",
+      "setup": [
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-rowmenu=\"nrq30\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        }
+      ]
     }
   ]
 }

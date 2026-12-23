@@ -14,6 +14,7 @@ import type {
 } from "@vera/contracts/v2";
 
 import { ProjectAuthError } from "@vera/project-authorization";
+import { videoFormatTimeline, type SettingsView } from "@vera/project-documents";
 
 import type { AuthoringResearchAccess } from "./authoring.js";
 import { presentationOwner, projectYouTubePresentation,
@@ -33,6 +34,8 @@ export interface ResearchMediaConfig {
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const digest = /^sha256:[a-f0-9]{64}$/u;
 const maximumPreviewBytes = 64 * 1024 * 1024;
+// Match the verified worker limit with exact rational arithmetic.
+const librarySegmentSeconds = 3n;
 
 const response = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -106,16 +109,52 @@ export async function resolveResearchClipAudioSource(
 
 export async function resolveResearchMedia(
   config: ResearchMediaConfig, pin: ResearchClipSnapshotV2, rowId: string, payloadId: string,
-  materialize: boolean, includeTranscriptClock = false, signal?: AbortSignal,
+  materialize: boolean, includeTranscriptClock = false, signal?: AbortSignal, reuse?: { receipt?: unknown },
 ) {
   return JSON.parse((await runResearchMediaWorker(config, {
     action: "resolve", pin, rowId, payloadId, materialize, includeTranscriptClock,
+    ...(reuse ? { includeReceipt: true, ...(reuse.receipt ? { receipt: reuse.receipt } : {}) } : {}),
   }, undefined, signal)).toString()) as {
     binding: ResearchFrameBindingV2;
     sourceFrameMap: SourceFrameMapV1;
     descriptor: OccurrenceMediaResolutionV2;
     transcriptClock?: ResearchCutTranscriptClock | null;
     audioStartOffset?: PresentationTime | null;
+    /** Opaque worker evidence, returned only when reuse is requested. */
+    receipt?: unknown;
+    /** The offered receipt still describes the re-verified package; nothing else is returned. */
+    receiptCurrent?: true;
+  };
+}
+
+type VerifiedLibraryCut = Awaited<ReturnType<typeof resolveResearchMedia>>;
+// Fully inspecting a long cut takes many seconds. Remember what that proof said
+// about its exact bytes, never authority: every read still authorizes, re-reads
+// the catalog pin and has the worker re-hash the whole package before use.
+// Receipts stay in this process and are not accepted from or shown to a browser.
+const maximumLibraryCuts = 32;
+const libraryCuts = new WeakMap<ResearchMediaConfig, Map<string, { pin: ResearchClipSnapshotV2; cut: VerifiedLibraryCut }>>();
+const staleReceipt = (error: unknown) =>
+  typeof error === "object" && error !== null && "code" in error && error.code === 6;
+
+function libraryCutMemory(config: ResearchMediaConfig, pin: ResearchClipSnapshotV2) {
+  const held = libraryCuts.get(config) ?? new Map<string, { pin: ResearchClipSnapshotV2; cut: VerifiedLibraryCut }>();
+  libraryCuts.set(config, held);
+  const key = pin.researchProjectId + "/" + pin.clipId;
+  return {
+    recall() {
+      const entry = held.get(key);
+      return entry && isDeepStrictEqual(entry.pin, pin) ? entry.cut : undefined;
+    },
+    remember(cut: VerifiedLibraryCut) {
+      held.delete(key);
+      if (!cut.receipt) return;
+      held.set(key, { pin, cut });
+      for (const oldest of held.keys()) {
+        if (held.size <= maximumLibraryCuts) break;
+        held.delete(oldest);
+      }
+    },
   };
 }
 
@@ -194,15 +233,18 @@ export async function handleResearchLibraryMedia(
   const value = input as Record<string, unknown>;
   const { timelineProjectId, researchProjectId, clipId, clipVersion, action } = value;
   const keys = ["timelineProjectId", "researchProjectId", "clipId", "clipVersion", "action",
-    ...(action === "frame" ? ["frame"] : action === "preview" ? ["startFrame", "endFrame"] : [])];
+    ...(action === "frame" ? ["frame"] : action === "preview" ? ["startFrame", "endFrame"] :
+      action === "segment" ? ["startFrame", "endFrame", "mediaReferenceId"] : [])];
   if (Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key)) ||
       typeof timelineProjectId !== "string" || !uuid.test(timelineProjectId) ||
       typeof researchProjectId !== "string" || !uuid.test(researchProjectId) ||
       typeof clipId !== "string" || !uuid.test(clipId) ||
       typeof clipVersion !== "number" || !Number.isSafeInteger(clipVersion) || clipVersion < 1 ||
-      (action !== "describe" && action !== "frame" && action !== "preview") ||
+      (action !== "describe" && action !== "frame" && action !== "preview" && action !== "segment") ||
       (action === "frame" && !Number.isSafeInteger(value.frame)) ||
-      (action === "preview" && (!Number.isSafeInteger(value.startFrame) || !Number.isSafeInteger(value.endFrame)))) {
+      ((action === "preview" || action === "segment") &&
+        (!Number.isSafeInteger(value.startFrame) || !Number.isSafeInteger(value.endFrame))) ||
+      (action === "segment" && (typeof value.mediaReferenceId !== "string" || !uuid.test(value.mediaReferenceId)))) {
     return reply(400, { error: "invalid_request" });
   }
   const signal = request.signal;
@@ -214,38 +256,73 @@ export async function handleResearchLibraryMedia(
     if (!config) throw unavailable();
     const rowId = randomUUID();
     const payloadId = randomUUID();
-    const verified = await resolveResearchMedia(config, pin, rowId, payloadId, false, action === "describe", signal);
-    const { binding, sourceFrameMap } = verified;
-    const rate = sourceFrameMap?.decodedPackageFrameRate;
-    if (!binding || binding.clipId !== pin.clipId || binding.clipVersion !== pin.clipVersion ||
-        typeof binding.mediaReferenceId !== "string" || !uuid.test(binding.mediaReferenceId) ||
-        binding.loggedStartFrame !== 0 || !Number.isSafeInteger(binding.loggedEndFrame) ||
-        binding.loggedEndFrame < 1 || sourceFrameMap?.decodedPackageFrameCount !== binding.loggedEndFrame ||
-        !rate || !Number.isSafeInteger(rate.numerator) || rate.numerator <= 0 ||
-        !Number.isSafeInteger(rate.denominator) || rate.denominator <= 0) {
-      return reply(422, { error: "research_library_media_unavailable" });
-    }
-    signal.throwIfAborted();
-    let bytes: Buffer | undefined;
+    const memory = libraryCutMemory(config, pin);
+    const unverified = () => new Error("Research Library media could not be verified.");
+    const checked = (cut: VerifiedLibraryCut) => {
+      const { binding, sourceFrameMap } = cut;
+      const rate = sourceFrameMap?.decodedPackageFrameRate;
+      if (!binding || binding.clipId !== pin.clipId || binding.clipVersion !== pin.clipVersion ||
+          typeof binding.mediaReferenceId !== "string" || !uuid.test(binding.mediaReferenceId) ||
+          binding.loggedStartFrame !== 0 || !Number.isSafeInteger(binding.loggedEndFrame) ||
+          binding.loggedEndFrame < 1 || sourceFrameMap?.decodedPackageFrameCount !== binding.loggedEndFrame ||
+          !rate || !Number.isSafeInteger(rate.numerator) || rate.numerator <= 0 ||
+          !Number.isSafeInteger(rate.denominator) || rate.denominator <= 0) throw unverified();
+      return { binding, rate };
+    };
+    const inspect = async (receipt?: unknown) => {
+      const resolved = await resolveResearchMedia(config, pin, rowId, payloadId, false, true, signal, { receipt });
+      if (resolved.receiptCurrent) return resolved;
+      checked(resolved);
+      memory.remember(resolved);
+      return resolved;
+    };
+    const readBytes = async (cut: VerifiedLibraryCut) => {
+      const { binding, rate } = checked(cut);
+      signal.throwIfAborted();
+      // The caller's ID is a precondition, never a binding or geometry receipt.
+      if (action === "segment" && value.mediaReferenceId !== binding.mediaReferenceId) {
+        throw new ResearchReadError(409, "The logged clip changed.");
+      }
+      const startFrame = Number(action === "frame" ? value.frame : value.startFrame);
+      const endFrame = action === "frame" ? startFrame + 1 : Number(value.endFrame);
+      const denominator = BigInt(rate.denominator);
+      const maximumFrames = (librarySegmentSeconds * BigInt(rate.numerator) + denominator - 1n) / denominator;
+      if (startFrame < 0 || endFrame <= startFrame || endFrame > binding.loggedEndFrame ||
+          (action === "segment" && BigInt(endFrame - startFrame) > maximumFrames)) return null;
+      return await runResearchMediaWorker(config, {
+        action: action === "frame" ? "library_frame" : action === "segment" ? "library_segment" : "library_preview",
+        pin, rowId, payloadId, binding, startFrame, endFrame, ...(cut.receipt ? { receipt: cut.receipt } : {}),
+      }, undefined, signal);
+    };
+    const held = memory.recall();
+    let verified: VerifiedLibraryCut;
+    let bytes: Buffer | null | undefined;
     let transcriptTiming: ResearchCutTranscript | null | undefined = null;
     if (action === "describe") {
+      const resolved = await inspect(held?.receipt);
+      verified = resolved.receiptCurrent && held ? held : resolved;
+      checked(verified);
+      signal.throwIfAborted();
       if (verified.transcriptClock) {
         transcriptTiming = await research.catalog.matchedCutTranscript?.(pin, verified.transcriptClock, signal).catch(() => null);
       }
     } else {
-      const startFrame = Number(action === "frame" ? value.frame : value.startFrame);
-      const endFrame = action === "frame" ? startFrame + 1 : Number(value.endFrame);
-      if (startFrame < 0 || endFrame <= startFrame || endFrame > binding.loggedEndFrame) {
-        return reply(422, { error: "research_library_media_range_invalid" });
+      verified = held ?? await inspect();
+      try {
+        bytes = await readBytes(verified);
+      } catch (error) {
+        // Only a remembered proof can be stale. Prove the current package once.
+        if (!staleReceipt(error)) throw error;
+        verified = await inspect();
+        bytes = await readBytes(verified);
       }
-      bytes = await runResearchMediaWorker(config, {
-        action: action === "frame" ? "library_frame" : "library_preview", pin, rowId, payloadId, binding, startFrame, endFrame,
-      }, undefined, signal);
+      if (!bytes) return reply(422, { error: "research_library_media_range_invalid" });
       const valid = action === "frame"
         ? bytes.length > 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
         : bytes.length > 12 && bytes.toString("ascii", 4, 8) === "ftyp";
-      if (!valid) return reply(422, { error: "research_library_media_unavailable" });
+      if (!valid) throw unverified();
     }
+    const { binding, rate } = checked(verified);
     if (!isDeepStrictEqual(pin, await readCurrent())) throw new ResearchReadError(409, "The logged clip changed.");
     signal.throwIfAborted();
     if (bytes) return new Response(new Uint8Array(bytes), { headers: { ...headers,
@@ -473,6 +550,21 @@ async function handlePresentationRead(request: Request, value: Record<string, un
     const raster = pins && owner.payload.youtubePresentation?.enabled ?
       await port.readCapture?.(head.document, value.rowId, value.payloadId, pins.capture, request.signal) : undefined;
     const projection = projectYouTubePresentation(head, value.rowId, value.payloadId, evidence, pins, raster);
+    if (projection?.capture) {
+      // This advisory read uses the same project and authorization as the
+      // saved document. A missing format must not block the editor.
+      const settingsUrl = new URL(`/v1/projects/${config.projectId}/settings`, request.url);
+      const outputRaster = await projects(new Request(settingsUrl, { headers: { authorization }, signal: request.signal }))
+        .then(async (result) => {
+          if (!result.ok) return undefined;
+          const settings = await result.json() as SettingsView;
+          if (settings.projectId !== config.projectId || !settings.effective?.videoFormat) return undefined;
+          const { width, height } = videoFormatTimeline(settings.effective.videoFormat);
+          return { width, height };
+        })
+        .catch(() => undefined);
+      if (outputRaster) projection.outputRaster = outputRaster;
+    }
     // Provider reads can be slow. Recheck BOTH authorities and saved basis
     // before releasing any projection or capture bytes.
     await authorizePresentationPin(research, config.projectId, owner.researchClip);

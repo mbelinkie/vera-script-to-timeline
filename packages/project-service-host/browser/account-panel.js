@@ -4,7 +4,8 @@ const roleName = (role) => role[0].toUpperCase() + role.slice(1);
 
 /** No identity credential is stored here. Capabilities are display hints only. */
 export function mountAccountPanel({ root, request, onAccess, onSessionEnded, beforeSignOut }) {
-  let mode = "local", csrfToken = "", actorId, projectId, role, membershipVersion, refreshPending;
+  let catalogManaged = false;
+  let mode = "local", csrfToken = "", actorId, projectId, role, membershipVersion, admissionGeneration, refreshPending;
   root.className = "account-panel";
   const status = node("span", "", { role: "status" });
   const member = node("span", "");
@@ -56,6 +57,11 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
         return;
       }
       csrfToken = result.csrfToken; actorId = result.actorId;
+      catalogManaged = result.membershipManagedByCatalog === true;
+      if (catalogManaged) {
+        form.hidden = true;
+        note.textContent = "Project membership is managed in the VERA catalog.";
+      }
       status.textContent = "Signed in";
       member.textContent = `Member code: ${actorId}`;
       logout.hidden = false;
@@ -87,6 +93,11 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
     roster.replaceChildren();
     for (const entry of result.members) {
       const row = node("li", "");
+      if (catalogManaged) {
+        row.append(entry.displayName ? node("span", entry.displayName) : node("code", entry.actorId), node("span", roleName(entry.role)));
+        roster.append(row);
+        continue;
+      }
       const select = choose(); select.value = entry.role;
       select.setAttribute("aria-label", `Role for ${entry.actorId}`);
       const save = node("button", "Change role", { type: "button" });
@@ -105,17 +116,19 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
       remove.onclick = () => {
         if (window.confirm("Remove this member’s access immediately?")) void change(null);
       };
+      if (entry.displayName) row.append(node("span", entry.displayName));
       row.append(node("code", entry.actorId), select, save, remove); roster.append(row);
     }
   }
   manage.onclick = async () => {
     feedback.textContent = "Loading members…";
     dialog.showModal();
-    try { await loadMembers(); feedback.textContent = ""; code.focus(); }
+    try { await loadMembers(); feedback.textContent = ""; if (catalogManaged) close.focus(); else code.focus(); }
     catch { roster.replaceChildren(); feedback.textContent = "Members are unavailable or you no longer have permission."; }
   };
   form.onsubmit = async (event) => {
     event.preventDefault();
+    if (catalogManaged) return;
     const button = form.querySelector("button"); button.disabled = true;
     try {
       await request(`/${projectId}/members/${code.value.trim()}`, "PATCH", { role: selected.value });
@@ -138,12 +151,14 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
       // Never let a changed login adopt the previous actor's pending edits.
       if (access.actorId !== actorId) { onSessionEnded(); return; }
       role = access.role;
-      status.textContent = `${roleName(role)}${role === "viewer" ? " · read only" : ""}`;
+      status.textContent = `${roleName(role)}${["viewer", "researcher"].includes(role) ? " · read only" : ""}`;
       manage.hidden = role !== "producer";
       if (manage.hidden && dialog.open) dialog.close();
-      const changed = membershipVersion !== undefined && membershipVersion !== access.membershipVersion;
+      const changed = membershipVersion !== undefined && (membershipVersion !== access.membershipVersion ||
+        admissionGeneration !== access.admissionGeneration);
       membershipVersion = access.membershipVersion;
-      onAccess({ role, actorId, membershipVersion, changed });
+      admissionGeneration = access.admissionGeneration;
+      onAccess({ role, actorId, membershipVersion, ...(admissionGeneration !== undefined && { admissionGeneration }), changed });
       return access;
     } catch (error) {
       if (refreshPending !== pending) return;
@@ -169,7 +184,7 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
       return refresh();
     },
     setProject: async (id) => {
-      if (projectId !== id) { membershipVersion = undefined; refreshPending = undefined; }
+      if (projectId !== id) { membershipVersion = undefined; admissionGeneration = undefined; refreshPending = undefined; }
       projectId = id;
       await refresh();
     },

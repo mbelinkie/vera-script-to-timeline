@@ -364,17 +364,27 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
             place is None
             or place[1] != item["durationFrames"]
             or (place[0] - item["startFrame"] != row_delta)
+            or any(
+                change.get("after") is not None
+                and change.get("after") != item.get(field)
+                for field, change in observed.get(item_id, {})
+                .get("changes", {})
+                .items()
+                if field in {"sourceStartFrame", "sourceEndFrame"}
+            )
         ):
             music[item["eventId"]] = owner
 
     # T3, T5, T6, T10-T12: clips the editor added.
     added: list[Json] = []
+    unplaced: list[str] = []
     for row in observation:
         for item in row["items"]:
             if "added" not in item["status"]:
                 continue
             if item.get("startFrame") is None or item.get("durationFrames") is None:
-                raise ValueError("Cannot place added clip without readable timing")
+                unplaced.append(item["resolveItemId"])
+                continue
             start, end = item["startFrame"], item["startFrame"] + item["durationFrames"]
             covered = [
                 r for r in now_order if spans[r][0] < end and start < spans[r][1]
@@ -402,20 +412,19 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
     # Track enumeration is not chronological. Reserve existing IDs too.
     # Clips that overlap in one gap (such as linked video and audio) are one row.
     occupied = set(order)
-    named: list[tuple[str, int, int, str]] = []
+    named: list[list[Any]] = []
     added.sort(key=lambda e: (e["item"]["startFrame"], e["item"]["resolveItemId"]))
     for entry in added:
         if entry["kind"] != "new-row":
             continue
         item = entry["item"]
         start, end = item["startFrame"], item["startFrame"] + item["durationFrames"]
-        same = [
-            name
-            for gap_of, lo, hi, name in named
-            if gap_of == entry["owner"] and lo < end and start < hi
-        ]
+        # Clips come in start order, so a row grows until a clip starts after it.
+        same = next(
+            (row for row in named if row[0] == entry["owner"] and start < row[1]), None
+        )
         if same:
-            entry["owner"] = same[0]
+            entry["owner"], same[1] = same[2], max(same[1], end)
             continue
         base = entry["owner"]
         stem = entry["owner"][:-1]
@@ -428,7 +437,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
                 letters = chr(ord("a") + digit) + letters
             entry["owner"] = stem + letters
         occupied.add(entry["owner"])
-        named.append((base, start, end, entry["owner"]))
+        named.append([base, end, entry["owner"]])
 
     for item_id in future.get("framing", {}):
         owner, item = base_items[item_id]
@@ -443,6 +452,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "edited": edited,
         "music": music,
         "added": added,
+        "unplaced": sorted(unplaced),
         "sections": sections,
     }
 
@@ -520,6 +530,86 @@ def _merge_cards(cards: list[Json]) -> list[Json]:
     return merged
 
 
+def _merge_reference_block_reason(
+    fixture: Mapping[str, Any], rows: Sequence[str], order: Sequence[str]
+) -> str | None:
+    """Do not accept a merge that would move a live pin inside a row."""
+    if len(rows) < 2:
+        return None
+    ordered = sorted(rows, key=order.index)
+    owner, last = ordered[0], ordered[-1]
+    covered = set(ordered)
+    removed_starts = covered - {owner}
+    removed_ends = covered - {last}
+    document = fixture["currentDocument"]
+    for transition in document.get("rowTransitions", []):
+        start_row = transition.get("toRowId")
+        end_row = transition.get("fromRowId")
+        if start_row in removed_starts or end_row in removed_ends:
+            return "A transition targets a row boundary removed by this merge."
+        if start_row == owner and end_row == last and len(ordered) > 1:
+            return "A transition would become a self-transition after this merge."
+
+    def word_pin(point: Mapping[str, Any], row_id: Any) -> bool:
+        anchor = point.get("anchor", {})
+        return point.get("kind") == "word" and anchor.get("blockId") == row_id
+
+    def lost_row_edge(point: Mapping[str, Any]) -> bool:
+        if point.get("kind") != "row_edge":
+            return False
+        row_id = point.get("blockId")
+        return (point.get("edge") == "start" and row_id in removed_starts) or (
+            point.get("edge") == "end" and row_id in removed_ends
+        )
+
+    for span in document.get("rowAudioSpans", []):
+        timing = span.get("timing", {})
+        timeline_in = timing.get("timelineIn", {})
+        timeline_out = timing.get("timelineOut", {})
+        role = span.get("role") or "music"
+        if span.get("startRowId") in removed_starts and not (
+            role != "music" and word_pin(timeline_in, span.get("startRowId"))
+        ):
+            return "An audio span starts at a row boundary removed by this merge."
+        if span.get("endRowId") in removed_ends and not (
+            role != "music" and word_pin(timeline_out, span.get("endRowId"))
+        ):
+            return "An audio span ends at a row boundary removed by this merge."
+        review = span.get("review", {})
+        if review.get("previousEndRowId") in removed_ends:
+            return "An audio review points to a row boundary removed by this merge."
+        if lost_row_edge(timeline_in) or lost_row_edge(timeline_out):
+            return "An audio pin targets a row boundary removed by this merge."
+
+    def lost_supporting_gap(value: Any) -> bool:
+        if isinstance(value, Mapping):
+            if value.get("afterBlockId") in removed_starts:
+                return True
+            if value.get("beforeBlockId") in removed_ends:
+                return True
+            return any(lost_supporting_gap(child) for child in value.values())
+        if isinstance(value, list):
+            return any(lost_supporting_gap(child) for child in value)
+        return False
+
+    for item in document.get("activeDraft", {}).get("supportingItems", []):
+        if lost_supporting_gap(item.get("placement")) or lost_supporting_gap(
+            item.get("displayAttachment")
+        ):
+            return (
+                "A supporting item is pinned to a row boundary removed by this merge."
+            )
+    for reference in document.get("rowReferences", []):
+        message = (
+            "A comment or reference is pinned to a row boundary removed by this merge."
+        )
+        if lost_supporting_gap(reference.get("anchor")):
+            return message
+        if lost_row_edge(reference.get("anchor", {})):
+            return message
+    return None
+
+
 def inbound_review(
     case: Mapping[str, Any],
     history: Mapping[str, Any] | None = None,
@@ -547,11 +637,15 @@ def inbound_review(
         decisions.append(card["decision"])
     if pending:
         raise ValueError(f"No decidable card for {sorted(pending)}")
+    unplaced = resolve_changes(case, history or {})["unplaced"]
     return {
         "cards": cards,
         "offline": offline,
+        # Added clips whose timing Resolve could not report. They have no card,
+        # so reconciling now would silently leave them out of the script.
+        "cannotTell": unplaced,
         # Blocked cards never hold Reconcile back (I01 has only those).
-        "canReconcile": bool(cards) and "Undecided" not in decisions,
+        "canReconcile": bool(cards) and "Undecided" not in decisions and not unplaced,
     }
 
 
@@ -604,6 +698,10 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
     deferred = set(future.get("deferred", []))
     for card in cards:
         rows = card["rows"]
+        if "merge" in card["kinds"] and not card.get("blockedReason"):
+            card["blockedReason"] = _merge_reference_block_reason(
+                fixture, rows, resolve["nowOrder"]
+            )
         resolve_touch = _resolve_touch(resolve, rows)
         script_touch = set().union(*(script.get(r, set()) for r in rows))
         if card.get("blockedReason"):
@@ -625,7 +723,10 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
         if card["blocked"]:
             rows.sort(key=resolve["nowOrder"].index)
         elif "merge" in card["kinds"]:
-            card["rows"] = [min(rows, key=resolve["nowOrder"].index)]
+            # Keep the full set for the writer, but make the surviving row the
+            # sole card key so the UI and decision map still show one choice.
+            card["coveredRows"] = sorted(rows, key=resolve["nowOrder"].index)
+            card["rows"] = [card["coveredRows"][0]]
     return cards
 
 
@@ -663,6 +764,8 @@ def _newer_rows(opened: Mapping[str, Any], latest: Mapping[str, Any]) -> set[str
 def outbound_resolve_rows(fixture: Mapping[str, Any]) -> set[str]:
     # Framing read back from Resolve belongs to the inbound review only.
     resolve = resolve_changes(fixture, {})
+    if resolve["unplaced"]:
+        raise ValueError("Cannot place added clip without readable timing")
     resolve_rows = (
         set(resolve["edited"]) | set(resolve["removed"]) | set(resolve["moved"])
     )
@@ -715,6 +818,15 @@ def outbound_cards(
         for e in fixture["currentManifest"]["events"]
         if e["provenance"].get("sourceId") in offline
     }
+    # A moved bed is still reviewed at its baseline owner, even though its
+    # current event and source provenance have moved to another row.
+    source_rows.update(
+        changes["music"][e["eventId"]]
+        for e in fixture["currentManifest"]["events"]
+        if e["eventId"] in changes["music"]
+        and _is_bed(e)
+        and e["provenance"].get("sourceId") in offline
+    )
     resolve_rows = outbound_resolve_rows(fixture)
     for card in cards:
         rows = set(card["rows"])

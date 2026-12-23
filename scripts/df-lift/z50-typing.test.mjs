@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers";
-import { createEdits, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
 import { mountUndoMenu, renderUndoMenu } from "../../packages/project-service-host/browser/next/z50-undo-menu.js";
 
 const menuDom = {
@@ -385,6 +385,33 @@ function splitRoutePage({ publishRequest = false, typeError = null, sendSplit = 
   return { page, calls, finished: async () => { await pending; assert.equal(routeError, undefined); } };
 }
 
+test("independent split setup waits for the mounted document and restored editable focus", async () => {
+  const { restoredProseReady } = await import("./90-z50-typing.seed-check.mjs");
+  const expected = { rowId: "source", text: "The harbor light" };
+  const prose = { isContentEditable: true, textContent: expected.text };
+  const state = { save: "saved", document: {} };
+  let mounted = {};
+  const root = { activeElement: prose, querySelector: selector => {
+    assert.equal(selector, '[data-prose="source"]');
+    return prose;
+  } };
+  const app = { currentEdits: () => state, currentProject: () => ({ head: { document: mounted } }) };
+  const ready = () => restoredProseReady(expected, app, root);
+  // Matching writer receipt, DOM text and focus alone do not prove the
+  // remount has completed: its final restoration can still move the caret.
+  assert.equal(ready(), false);
+  mounted = state.document;
+  root.activeElement = {};
+  assert.equal(ready(), false);
+  root.activeElement = prose;
+  assert.equal(ready(), true);
+  prose.isContentEditable = false;
+  assert.equal(ready(), false);
+  prose.isContentEditable = true;
+  state.save = "saving";
+  assert.equal(ready(), false);
+});
+
 test("rapid-writing seed waits for async live caret readiness before native Tab", async () => {
   const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
   const s = splitRoutePage();
@@ -531,7 +558,7 @@ function deferred() {
 function setup() {
   let saved = { text: "before" }, settling = Promise.resolve(), refuse = false;
   globalThis.CSS ??= { escape: value => value };
-  const prose = { isContentEditable: true, closest: () => prose };
+  const prose = { isContentEditable: true, closest: selector => selector === "[data-prose]" ? prose : null };
   const trigger = { closest: () => null, focus(options) { this.focusOptions = options; document.activeElement = trigger; } };
   const document = { activeElement: prose, querySelector: selector => selector === "#trigger" ? trigger : null };
   const draws = [];
@@ -676,6 +703,102 @@ test("refocusing prose defers reconciliation to the next leave; stale releases c
   assert.deepEqual(s.draws, [{ text: "after" }]);
 });
 
+test("History focus keeps an acknowledged typing blur pending until focus departs", async () => {
+  const s = setup();
+  const history = { closest: selector => selector === "[data-z62-history]" ? history : null };
+  await s.type();
+  const release = s.edits.holdBlurRefresh();
+  s.document.activeElement = history;
+  await s.edits.leave(null);
+  await release();
+  assert.deepEqual(s.draws, [], "History stays mounted after its native click");
+  s.document.activeElement = s.trigger;
+  await s.edits.drainBlur();
+  assert.deepEqual(s.draws, [{ text: "after" }]);
+  await s.edits.drainBlur();
+  assert.equal(s.draws.length, 1);
+});
+
+function historyEvents(s) {
+  const events = new Map(), viewEvents = new Map(), timers = new Map();
+  let timerId = 0;
+  s.document.addEventListener = (name, fn) => events.set(name, fn);
+  s.document.removeEventListener = name => events.delete(name);
+  s.document.defaultView = {
+    addEventListener: (name, fn) => viewEvents.set(name, fn),
+    removeEventListener: name => viewEvents.delete(name),
+    setTimeout: fn => { const id = ++timerId; timers.set(id, fn); return id; },
+    clearTimeout: id => timers.delete(id),
+  };
+  const dispose = mountHistoryBlur(s.document, s.edits);
+  const target = selector => ({ closest: value => value === selector ? {} : null });
+  return { history: target("[data-z62-history]"), row2: target("[data-r32hist-btn]"),
+    emit: (name, props) => events.get(name)({ isPrimary: true, button: 0, pointerId: 1, ...props }),
+    blur: () => viewEvents.get("blur")(),
+    async tick() {
+      for (const [id, fn] of [...timers]) if (timers.delete(id)) fn();
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    dispose() { dispose(); assert.equal(events.size + viewEvents.size + timers.size, 0); },
+  };
+}
+
+test("native History gestures defer blur through release and preserve focus until departure", async () => {
+  const s = setup(), e = historyEvents(s);
+  await s.type();
+  e.emit("pointerdown", { target: e.history });
+  s.document.activeElement = e.history;
+  await s.edits.leave(null);
+  e.emit("pointerup");
+  e.emit("click");
+  await e.tick();
+  assert.deepEqual(s.draws, []);
+  // A History render can briefly remove its old focused control.
+  e.emit("focusout", { target: e.history, relatedTarget: null });
+  await e.tick();
+  assert.deepEqual(s.draws, []);
+  // A native outside click also needs to finish before the deferred redraw.
+  e.emit("pointerdown", { target: s.trigger });
+  s.document.activeElement = s.trigger;
+  e.emit("focusout", { target: e.history, relatedTarget: s.trigger });
+  await e.tick();
+  assert.deepEqual(s.draws, []);
+  e.emit("pointerup");
+  e.emit("click");
+  assert.deepEqual(s.draws, []);
+  await e.tick();
+  assert.deepEqual(s.draws, [{ text: "after" }]);
+  e.dispose();
+});
+
+test("row2 gesture releases after click, no-click release, cancellation or window blur", async () => {
+  for (const end of ["click", "pointerup", "pointercancel", "blur"]) {
+    const s = setup(), e = historyEvents(s);
+    await s.type();
+    e.emit("pointerdown", { target: e.row2 });
+    await s.blur();
+    e.emit("pointercancel", { pointerId: 2 });
+    await e.tick();
+    assert.deepEqual(s.draws, [], "unrelated pointer cannot release");
+    if (end === "blur") e.blur();
+    else e.emit(end);
+    await e.tick();
+    assert.deepEqual(s.draws, [{ text: "after" }], end);
+    e.dispose();
+  }
+});
+
+test("unrelated presses do not delay typing reconciliation", async () => {
+  for (const props of [{ target: null }, { button: 2 }, { isPrimary: false }]) {
+    const s = setup(), e = historyEvents(s);
+    await s.type();
+    e.emit("pointerdown", { target: e.row2, ...props });
+    await s.blur();
+    assert.deepEqual(s.draws, [{ text: "after" }]);
+    e.dispose();
+  }
+});
+
 test("no dirty typing means no redraw; later focus change suppresses old Escape restoration", async () => {
   const s = setup();
   await s.edits.holdBlurRefresh()();
@@ -792,6 +915,26 @@ test("trim receipt survives redraw only for exact acknowledged occurrence and hi
   assert.equal(edits.footage.trimReceipt, null);
   });
 
+test("Footage readiness is notified only after the replacement redraw and focus restore finish", async () => {
+  const entered = deferred(), finish = deferred();
+  const state = { document: {}, writable: true, save: "saved" };
+  const edits = createEdits({ document: {}, status: {}, remount: async () => {
+    entered.resolve();
+    await finish.promise;
+  } });
+  edits.attach({ read: () => state, settled: async () => {} });
+  const observed = [];
+  edits.subscribe(() => observed.push(edits.redrawing));
+  const opening = edits.openFootage({ rowId: "row" });
+  await entered.promise;
+  assert.equal(edits.redrawing, true);
+  assert.equal(observed.at(-1), true);
+  finish.resolve();
+  await opening;
+  assert.equal(edits.redrawing, false);
+  assert.equal(observed.at(-1), false);
+});
+
 test("toast Undo redraw focuses its restored control without scrolling; keyboard Undo keeps navigation", async () => {
   const s = setup();
   await s.edits.undoAction(7);
@@ -800,6 +943,18 @@ test("toast Undo redraw focuses its restored control without scrolling; keyboard
   await s.edits.undo("keyboard");
   assert.equal(s.document.activeElement, s.trigger);
   assert.equal(s.trigger.focusOptions, undefined);
+});
+
+test("toolbar Undo keeps toolbar focus while keyboard Undo returns to the restored row control", async () => {
+  const s = setup();
+  const toolbar = { focus() { s.document.activeElement = this; } };
+  s.document.activeElement = toolbar;
+  const query = s.document.querySelector;
+  s.document.querySelector = selector => selector === "#next-z11-row2 [data-undo]" ? toolbar : query(selector);
+  await s.edits.undo("button");
+  assert.equal(s.document.activeElement, toolbar);
+  await s.edits.undo("keyboard");
+  assert.equal(s.document.activeElement, s.trigger);
 });
 
 test("Undo key reaches history from the controller's own hidden input but not from other fields", () => {

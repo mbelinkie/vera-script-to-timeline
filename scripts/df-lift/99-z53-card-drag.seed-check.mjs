@@ -1,6 +1,7 @@
 /* global document, NodeFilter */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { inspectDragGeometry } from "./z53-seed-origin.mjs";
 import { waitForAsync } from "./wait-async.mjs";
 import { blankNarrationRow } from "../seed-design-script.mjs";
 import { savedLibraryUses } from "../../packages/project-service-host/browser/next/z41-library-data.js";
@@ -28,32 +29,57 @@ async function savedAfter(next, revision) {
   }, revision, { timeout: 15_000 });
   assert.equal((await state(next)).message, "");
 }
-async function originPoint(locator) {
-  return locator.evaluate(node => {
-    const r = node.getBoundingClientRect();
-    for (const y of [.5, .25, .75, .1, .9]) for (const x of [.06, .15, .4, .8, .95]) {
-      const left = r.left + r.width * x, top = r.top + r.height * y;
-      const hit = document.elementFromPoint(left, top);
-      const control = hit?.closest("button,a,input,select,textarea,[contenteditable=true],[role=button],[data-z52-drag]");
-      if (hit && node.contains(hit) && (!control || control === node || node.hasAttribute("data-z41-card") &&
-          control.matches("[data-ftitle],[data-fthumb]"))) return [left, top];
-    }
-    throw Error("No visible drag origin in real card " + node.outerHTML.slice(0, 150));
-  });
-}
-// A scroll event cancels a drag, and the page scroller may scroll smoothly: wait until it stops.
-const settle = next => next.evaluate(() => new Promise(done => {
+// All readiness work is before pointerdown: even a nested scroll cancels the gesture.
+const readinessTimeout = 8_000;
+const stableFrames = 12;
+const nextFrame = next => next.evaluate(() => new Promise(done => {
+  const timeout = globalThis.setTimeout(() => { globalThis.cancelAnimationFrame(frame); done(false); }, 500);
+  const frame = globalThis.requestAnimationFrame(() => { globalThis.clearTimeout(timeout); done(true); });
+}));
+const settle = next => next.evaluate(({ timeout, frames }) => new Promise((done, reject) => {
   const scroller = document.getElementById("next-page-scroller");
-  let last = scroller?.scrollTop, still = 0;
+  let last = scroller?.scrollTop, still = 0, handle;
+  const timer = globalThis.setTimeout(() => {
+    globalThis.cancelAnimationFrame(handle);
+    reject(Error("Script scroller did not settle"));
+  }, timeout);
   const frame = () => {
     const now = scroller?.scrollTop;
     still = now === last ? still + 1 : 0;
     last = now;
-    if (still >= 12) done(); else globalThis.requestAnimationFrame(frame);
+    if (still >= frames) { globalThis.clearTimeout(timer); done(); }
+    else handle = globalThis.requestAnimationFrame(frame);
   };
-  globalThis.requestAnimationFrame(frame);
-}));
-async function drag(next, source, point, { cancel = false, feedback = "[data-z53-line]" } = {}) {
+  handle = globalThis.requestAnimationFrame(frame);
+}), { timeout: readinessTimeout, frames: stableFrames });
+
+async function readyEndpoints(next, source, { expected, word, selected = false, hover = false, pointer = null } = {}) {
+  const deadline = Date.now() + readinessTimeout;
+  let last, still = 0, snapshot;
+  while (Date.now() < deadline) {
+    snapshot = await source.evaluate(inspectDragGeometry, { expected, word, selected, pointer },
+      { timeout: Math.max(1, deadline - Date.now()) });
+    // A hovered control may replace the previously legal hit. Re-acquire and move
+    // only before pressing; the actual current pointer must be legal on the next frame.
+    if (hover && !snapshot.pointerLegal && snapshot.point) {
+      pointer = snapshot.point;
+      await next.mouse.move(...pointer);
+      last = undefined; still = 0;
+    } else {
+      const valid = (hover ? snapshot.pointerLegal : snapshot.point) &&
+        (!word || snapshot.destination) && (!selected || snapshot.selectionMatches && snapshot.wordPoint);
+      const signature = JSON.stringify([snapshot.viewport, snapshot.source, snapshot.destination, snapshot.point, snapshot.wordPoint]);
+      still = valid && signature === last ? still + 1 : 0;
+      last = valid ? signature : undefined;
+      if (still >= stableFrames) return { pointer: hover ? pointer : snapshot.point, wordPoint: snapshot.wordPoint };
+    }
+    if (!await nextFrame(next)) { last = undefined; still = 0; }
+  }
+  throw Error("Drag endpoints did not settle (no legal origin or selected-word hit): " +
+    JSON.stringify({ expected, word: word?.selector, pointer, snapshot }));
+}
+
+async function drag(next, source, point, { cancel = false, feedback = "[data-z53-line]", library } = {}) {
   // Any scroll cancels a drag, and holding the button near the scroller's top edge makes Chrome autoscroll, so
   // callers centre the destination. The script ends at the scroller's bottom, so a layout change of a few pixels
   // (hover controls, the dragged card's outline) can clamp the scroll position; leave room below the script.
@@ -67,13 +93,25 @@ async function drag(next, source, point, { cancel = false, feedback = "[data-z53
     }
     scroller.style.overflowAnchor = "none";
   });
-  await settle(next);
-  // Pressing a card focuses it, and focusing a partly clipped card scrolls, which cancels the drag.
+  const options = library ? { expected: library.expected, word: library.word } : {};
+  if (library) {
+    // The Library and script have different scroll ancestors. Complete both scrolls
+    // (and the spacer layout change) before selecting any words.
+    await library.prose.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }), undefined, { timeout: readinessTimeout });
+    await source.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }), undefined, { timeout: readinessTimeout });
+  } else await settle(next);
+  // Focus before selecting: focusing a partly clipped card may otherwise scroll or
+  // clear the selection. Hover before selecting too, so hover-only controls can settle.
   await source.evaluate(node => node.focus({ preventScroll: true }));
-  // Hover first: the card reveals hover-only controls, so pick the drag origin from the hovered layout.
-  await next.mouse.move(...await originPoint(source));
-  const from = await originPoint(source), before = await state(next);
-  await next.mouse.move(...from);
+  const initial = await readyEndpoints(next, source, options);
+  await next.mouse.move(...initial.pointer);
+  const hovered = library ? await readyEndpoints(next, source, { ...options, hover: true, pointer: initial.pointer }) : initial;
+  if (library) await selectWord(library.prose, library.word);
+  const before = await state(next);
+  // Re-read the live range, both endpoint rects and actual pointer hit after selection.
+  // No scroll, focus or unchecked move follows this check; Library uses its live word point.
+  const final = await readyEndpoints(next, source, { ...options, selected: Boolean(library), hover: true, pointer: hovered.pointer });
+  if (library) point = final.wordPoint;
   await next.mouse.down();
   try {
     await next.mouse.move(...point, { steps: 8 });
@@ -115,10 +153,9 @@ async function rowPoint(next, rowId) {
     return [x, y];
   });
 }
-async function selectWord(next, row) {
-  const token = row.tokens.find(t => t.spoken !== false);
-  assert.ok(token);
-  return next.locator(`[data-prose="${row.id}"]`).evaluate((prose, token) => {
+async function selectWord(prose, token) {
+  await prose.evaluate((prose, token) => {
+    if (prose.textContent !== token.text) throw Error("Committed prose changed before selection");
     const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
     let offset = 0;
     while (walker.nextNode()) {
@@ -129,8 +166,7 @@ async function selectWord(next, row) {
         range.setEnd(text, token.endOffset - offset);
         const selection = document.getSelection();
         selection.removeAllRanges(); selection.addRange(range);
-        const r = range.getBoundingClientRect();
-        return [r.left + r.width / 2, r.top + r.height / 2];
+        return;
       }
       offset += text.length;
     }
@@ -194,7 +230,18 @@ export default {
       const waiting = blockOf(head.document, narrated.id).unattachedVisuals.find(v => v.payload.payloadId === last);
       assert.ok(waiting, "the moved card waits on the narrated row");
       assert.deepEqual(wordlessPayloads(blockOf(head.document, wordlessRow.id)).map(p => p.payloadId), ids.slice(0, 2));
-      await next.locator(card(narrated.id, last) + " [data-z53-attach]").waitFor();
+      const attach = next.locator(card(narrated.id, last) + " [data-z53-attach]");
+      await attach.waitFor();
+      assert.equal(await attach.and(next.getByRole("button", { name: "Attach to words", exact: true })).count(), 1);
+      await attach.press("Enter");
+      assert.equal(await attach.getAttribute("aria-pressed"), "true");
+      assert.equal(await attach.textContent(), "Select words in this row");
+      await next.keyboard.press("Escape");
+      assert.equal(await attach.getAttribute("aria-pressed"), null);
+      assert.equal(await attach.textContent(), "Attach to words");
+      assert.equal(await attach.evaluate(node => document.activeElement === node), true);
+      assert.deepEqual(await fixture(page, path), head, "keyboard arm and cancel do not change saved head");
+      console.log("DF-81 Z53: waiting-card Attach to words, Enter arms, Escape cancels");
       // Same-row reorder from actual saved identities, not an ordinal or clip ID.
       const second = next.locator(card(wordlessRow.id, ids[1])), first = next.locator(card(wordlessRow.id, ids[0]));
       await first.evaluate(node => node.scrollIntoView({ block: "center" }));
@@ -221,14 +268,23 @@ export default {
       }
       assert.deepEqual((await fixture(page, path)).document, original.document);
       // Authorized footage is copied onto an exact existing word selection.
-      const library = next.locator('[data-z53-library][data-z41-script-count="0"]').first();
-      // Centre the source inside the Library so its drag surface is clear of the panel controls.
-      await next.locator(`[data-prose="${selected.id}"]`).evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
-      await library.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
-      const clipId = await library.getAttribute("data-z41-card"), projectId = await library.getAttribute("data-z41-project");
+      const unused = next.locator('[data-z53-library][data-z41-script-count="0"]').first();
+      const expected = await unused.evaluate(node => Object.fromEntries(
+        ["data-z53-library", "data-z41-card", "data-z41-project", "data-z41-version", "data-z41-script-count"]
+          .map(name => [name, node.getAttribute(name)])));
+      const clipId = expected["data-z41-card"], projectId = expected["data-z41-project"];
+      assert.ok(clipId && projectId && expected["data-z41-version"]);
+      const library = next.locator(Object.entries(expected).map(([name, value]) => {
+        assert.notEqual(value, null, "Missing Library identity: " + name);
+        return `[${name}=${JSON.stringify(value)}]`;
+      }).join(""));
       const uses = doc => savedLibraryUses(doc).filter(use => use.clipId === clipId && use.projectId === projectId && use.surface === "script");
-      const word = await selectWord(next, selected);
-      await drag(next, library, word, { feedback: '[data-z53-words="on"]' });
+      const token = selected.tokens.find(t => t.spoken !== false);
+      assert.ok(token);
+      const word = { selector: `[data-prose="${selected.id}"]`, text: selected.text,
+        startOffset: token.startOffset, endOffset: token.endOffset };
+      await drag(next, library, null, { feedback: '[data-z53-words="on"]',
+        library: { expected, word, prose: next.locator(word.selector) } });
       head = await fixture(page, path);
       assert.equal(uses(head.document).length, uses(original.document).length + 1);
       assert.equal(await next.locator(`[data-z41-card="${clipId}"]`).getAttribute("data-z41-script-count"), String(uses(head.document).length));

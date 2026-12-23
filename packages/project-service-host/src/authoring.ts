@@ -99,6 +99,13 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
 ]);
+/** Page files read from the checkout. They use no account, API or database, so
+ * shared mode serves them without a maintenance lease. Anything not listed
+ * here, or not a GET, takes one. */
+export function isPublicAssetRequest(method: string | undefined, path: string): boolean {
+  return method === "GET" && (ASSETS.has(path) || path === "/next" || path.startsWith("/next/") ||
+    path === "/ev24-lower-third-schema.js" || path === "/ev24-table-schema.js" || path === "/collaboration-client.js");
+}
 // History exposes saved list/detail/comparison reads and checkpoint operations.
 // The document API independently validates the exact query/body and membership.
 export function isHistoryBrowserRoute(path: string, method: string): boolean {
@@ -110,6 +117,8 @@ export function isHistoryBrowserRoute(path: string, method: string): boolean {
 
 const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document|\/settings|\/quote-template-options)?$/u;
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
+// Read only: recordings are published by the local import, never by the page.
+const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
 const LIBRARY_COUNTS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/library-counts$/iu;
@@ -1032,6 +1041,7 @@ export function createAuthoringHandler(
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
+      (PRESENTER_RECORDINGS.test(path) && request.method === "GET" && request.body === null) ||
       (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
@@ -1602,11 +1612,18 @@ export function createAuthoringHandler(
           const names = await currentResearchLoggerNames(research.catalog, researchProjectId, [clip.createdBy]);
           return researchResponse(200, { clip: publicResearchClip(clip, names) });
         }
-        const clips = await research.catalog.clips(researchProjectId);
+        const clips = await research.catalog.clips(researchProjectId, request.signal);
         const names = await currentResearchLoggerNames(research.catalog, researchProjectId, clips.map(({ createdBy }) => createdBy));
+        request.signal.throwIfAborted();
+        if (!(await research.catalog.projects(request.signal)).some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase())) {
+          return researchResponse(403, { error: "research_project_forbidden" });
+        }
+        await research.authorizeTimelineProject(timelineProjectId);
+        request.signal.throwIfAborted();
         return researchResponse(200, { clips: clips.map((clip) => publicResearchClip(clip, names)) });
       } catch (error) {
         // Research's errors and headers can contain user data or credentials.
+        if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
         if (quoteRoute || quotePictureRoute) return researchQuoteError(error);
         if (stillRoute) return researchStillError(error);
         if (audioRoute && clipId && error instanceof ResearchReadError && [404, 409].includes(error.status)) {

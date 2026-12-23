@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseQaConfig, QaConfigError } from "../src/qa-config.js";
+import { parseQaConfig, parseSharedCatalogConfig, QaConfigError } from "../src/qa-config.js";
 
 const sha = "a".repeat(40);
 const root = "/work/vera-repo";
@@ -56,5 +56,20 @@ describe("explicit development QA configuration", () => {
   it("rejects untrusted or malformed checked-out SHA", () => {
     expect(() => parseQaConfig(good, "b".repeat(40), root)).toThrow(QaConfigError);
     expect(() => parseQaConfig(good, "not-a-sha", root)).toThrow(QaConfigError);
+  });
+});
+
+
+describe("shared catalog independently pinned database identity", () => {
+  const env = { VERA_STT_MODE: "shared-catalog", VERA_STT_SHARED_HOST: "127.0.0.1",
+    VERA_STT_SHARED_PORT: "38429", VERA_STT_SOURCE_SHA: sha,
+    VERA_STT_SHARED_DATABASE_URL: "postgresql://vera_authoring_runtime:synthetic@127.0.0.1/catalog_synthetic" };
+  const identity = { databaseName: "catalog_synthetic", databaseOid: "16384", systemIdentifier: "7654321098765432100" };
+  it("requires and preserves the independently pinned exact identity", () => {
+    expect(parseSharedCatalogConfig(env, sha, identity)).toMatchObject(identity);
+    for (const override of [{ databaseOid: "0" }, { databaseOid: "4294967296" }, { databaseOid: "016384" },
+      { systemIdentifier: "" }, { systemIdentifier: "18446744073709551616" }, { systemIdentifier: "0" }]) {
+      expect(() => parseSharedCatalogConfig(env, sha, { ...identity, ...override })).toThrow();
+    }
   });
 });

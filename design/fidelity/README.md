@@ -30,8 +30,18 @@ real Authoring host on in-memory PGlite (`packages/project-service-host/test/fid
   design, or a feature's region against S03.
 - An `overview` region shows a whole window for the contact sheet. It spans
   several authorities, so it can never be locked. DF-02 splits it into regions.
-- A design is only measured at the sizes it was designed at. Table and Clip
-  Breaker exist only at 1280×800 (plan C10, Q7), so their regions are 1280 only.
+- A design is only measured at the sizes it was designed at. The original Table
+  (#1041) and Clip Breaker (#1000) references and their 1280×800 overviews remain
+  historical, unchanged. The Producer approved Table r3 and Clip Breaker r2
+  at **1280×800 and 1024×768** on 2026-12-09 (#1108); the revised references
+  govern their respective features at both sizes, including the approved
+  changes to the 1280 screens. Neither revision carries S03 authority.
+  Their state IDs are `table-card.r3.*` (nine) and `clip-breaker.r2.*` (five).
+  The review harness and before/compare frames are excluded: capture the
+  primary app frame, using the harness's own viewport control.
+  Table r3 stays design-only until #1177; its overviews are pending with
+  no app side. Clip Breaker overviews also stay pending; measurable live
+  feature regions are separate (#1830).
 
 `validateRegionMap` enforces all of this, and `scripts/visual-fidelity.test.mjs`
 proves it.
@@ -45,7 +55,10 @@ A locked file is never edited. A revision is a new entry with a new id.
 The sources are kept in three ways:
 
 - **`repo-files`**: committed in this repository. Table (`docs/prototypes/issue-1041/export`),
-  Clip Breaker (`docs/prototypes/issue-1000/export`), S04-S05 prompter
+  Clip Breaker (`docs/prototypes/issue-1000/export`), their #1108 revisions
+  (`docs/prototypes/issue-1108/table-1024-r3/export` and
+  `docs/prototypes/issue-1108/clipbreaker-1024-r2/export`; every exported
+  file is locked against its package's `SOURCE.md`), S04-S05 prompter
   (`docs/prototypes/issue-58`), inbound clips (`docs/prototypes/issue-123`) and the
   inherited S01-S03 v3 (`docs/prototypes/issue-122/source`).
 - **`repo-zip`**: zips already committed (S03 r29, r30 and r36, F19, S15-S18,
@@ -72,6 +85,44 @@ note there which locked version it grew from.
 
 Two entries have no file to lock: `footage-jump-695` is covered by the S03
 designs, and `research-producer-controls` has not been found.
+
+## Making an approved improvement the locked look
+
+For a deliberate improvement from the fresh-eyes passes (#1933), when the app
+should now look better than the locked design (#1934). Ordinary work still
+matches the design. Use one entry per PR, not one per tweak.
+
+1. **Copy, then edit the copy.** Copy the design file that the region renders
+   (`reference`) under a new name and change only the improved part. Commit it
+   in `docs/prototypes/issue-<n>/` with every file it loads. Zip large ones.
+2. **Add it to `references.json`** as a new `feature` entry with a new id.
+   `authority` names only the improved part. `accepted.link` is the decision on
+   #1933. Anything on its "Ask Matthew first" list needs his own comment
+   instead. Never describe an improvement as seen by him if it wasn't.
+3. **Point the region at it:** set `authority` and `reference.design` to the new
+   id. Keep it `locked`, or lock it. If the region names a `state`, or its styles
+   are lifted, add a copy of that state for the new entry in `states.json`.
+   Do the same for every other region that shows the improved part.
+4. **Change the app.** For generated styles, point the recipe in
+   `scripts/df-lift/regions/` at the new entry and regenerate. Don't edit
+   generated files, because the next run overwrites them. Use the pinned
+   Chromium: a newer one adds properties that CI's drift check rejects.
+5. **Prove it both ways.** `fidelity:verify` and the region's gate pass at both
+   sizes. Put the old look back in the app, and the same gate must fail.
+6. **Record it** in `docs/prototypes/issue-<n>/README.md`: before and after
+   pictures, the rule it follows or the exception it adds
+   (`docs/design-rules.md`, #1952), and the decision link. The PR's independent
+   reviewer checks the record.
+
+Don't add or widen a mask, size or ignored property to make an improvement pass,
+and don't set a locked region back to `pending`. The old entry stays, because
+other regions still use it. A later improvement to the same part starts from the
+newest entry. Example: [the row menu](../../docs/prototypes/issue-1934/README.md).
+
+Research has its own version of these steps, written but not merged yet: branch
+`claude/1934-improved-look` of `vera-research-video-clips`, commit
+[`0cc77b87`](https://github.com/mbelinkie/vera-research-video-clips/blob/0cc77b87bf1a622a9654369648af03fc448beaec/design/fidelity/README.md#making-an-approved-improvement-the-locked-look).
+It has no reference entry or committed trial.
 
 ## Formats
 
