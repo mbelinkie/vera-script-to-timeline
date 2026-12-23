@@ -28,6 +28,7 @@ interface ReviewEvent {
   readonly sourceRange: FrameRange | null;
   readonly provenance: { readonly blockId: string; readonly sourceId?: string | null; readonly deliveredSourceHash?: string | null };
   readonly pictureTreatment?: unknown;
+  readonly youtubePageComposite?: unknown;
   readonly trackRole?: string;
   readonly resolveClip?: unknown;
   readonly music?: {
@@ -147,7 +148,7 @@ function rowShape(events: readonly ReviewEvent[]): Map<string, string> {
       event.kind, event.trackId, event.recordRange.startFrame - start,
       event.recordRange.endFrame - event.recordRange.startFrame,
       source?.startFrame, source?.endFrame, event.provenance.deliveredSourceHash, event.resolveClip,
-      event.pictureTreatment ?? null,
+      event.pictureTreatment ?? null, event.youtubePageComposite ?? null,
     ])];
   }));
 }

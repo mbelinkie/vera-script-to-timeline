@@ -4,7 +4,7 @@ import { instantiate as checkpointControls } from "./z62-checkpoint-controls.gen
 import { takeArrival } from "./sidebar-navigation.js";
 import { authorColor, displayAuthor, localShortTime } from "./author-presentation.js";
 import { acknowledgedHistoryBasis, currentProjectId, readHistory, readHistoryContinuation, refreshVerifiedHistory } from "./z62-history-data.js";
-import { comparisonBasis, savedBasis, compareSaved, createCheckpointSession, createRestoreSession } from "./z62-history-actions.js";
+import { comparisonBasis, savedBasis, restoreBasis, compareSaved, createCheckpointSession, createRestoreSession } from "./z62-history-actions.js";
 
 const sessions = new WeakMap();
 
@@ -369,7 +369,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     const mutation = session.snapshot();
     const restoreState = restore.snapshot();
     const canCreate = available() && !restoreState.pending && !!savedBasis(saved, state());
-    const canRestore = canCreate && !!ctx.edits?.beginRestore && !!ctx.edits?.completeRestore && !mutation.busy && !mutation.pending;
+    const canRestore = available() && !restoreState.pending && !!restoreBasis(saved, state(), ctx.edits?.live) && !!ctx.edits?.beginRestore && !!ctx.edits?.completeRestore && !mutation.busy && !mutation.pending;
     if (!canRestore && !restoreState.pending) restoreSelection = undefined;
     const canCompare = available() && !restoreState.pending && !!comparisonBasis(saved, state());
     if (!canCompare) { compareEpoch++; comparison = undefined; }
@@ -428,7 +428,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     for (const [i, control] of Array.from(root.querySelectorAll("[data-r32cp-restore]")).entries()) {
       const checkpoint = result.checkpoints[i];
       control.addEventListener("click", () => {
-        if (!canAct() || !canRestore || !savedBasis(saved, state())) return;
+        if (!canAct() || !canRestore || !restoreBasis(saved, state(), ctx.edits?.live)) return;
         restoreSelection = checkpoint;
         render();
         anchor?.querySelector("[data-z62-restore-confirm]")?.focus?.();

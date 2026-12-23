@@ -6,6 +6,16 @@ import { compareTrimProjections, previewTrim, proposedInterval } from "./youtube
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 import { matchesPresentationProjection, placementSummary, presentationReadBody } from "./youtube-presentation-model.js";
 
+// The page shows exactly the saved revision it names. In a shared script (#1979) that
+// can come a moment after everything is saved, while someone else is still typing.
+const withoutIdentity = ({ identity: _identity, ...rest }) => rest;
+function presentationIn(document, card) {
+  const row = document.activeDraft.blocks.find(value => value.id === card.rowId);
+  return (row?.type === "visual_only" ? row.payload :
+    row?.primaryVisualSequence?.slots.find(slot => slot.id === card.placementId && slot.kind === "content")?.payload)?.youtubePresentation;
+}
+const settled = state => state.settled ?? state.save === "saved";
+
 export function footageCardIndex(doc) {
   return new Map(footageOccurrences(doc).filter(card => card.clipId).map(card => [JSON.stringify([card.rowId, card.placementId, card.payloadId]), card]));
 }
@@ -55,7 +65,7 @@ export function subscribePresentation({ edits, selection, signal, paint }) {
   const update = () => {
     if (!active()) { cancel(); return; }
     const state = edits.state();
-    if (!state?.writable || state.save !== "saved") {
+    if (!state?.writable || !settled(state)) {
       paint({ card: attempt?.card, projection: null, settled: false });
       return;
     }
@@ -220,14 +230,15 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   let basisCache;
   const getBasis = () => {
     const state = edits.state();
-    if (!state?.writable || state.save !== "saved") return null;
+    if (!state?.writable || !settled(state)) return null;
     if (basisCache?.document !== state.document || basisCache?.revision !== state.revision || basisCache?.digest !== state.digest)
       basisCache = { document: state.document, projectId: state.document.projectId, revision: state.revision, digest: state.digest };
     return basisCache;
   };
   const mediaRequest = async (basis, owner, action, { signal, frame } = {}) => {
     if (disposed || basis !== getBasis()) throw new Error("The saved script changed. Reopen this footage.");
-    const response = await request("/authoring/research-media", { method: "POST", credentials: "same-origin",
+    // A signed-in session asks under its own write session.
+    const response = await (edits.request ?? request)("/authoring/research-media", { method: "POST", credentials: "same-origin",
       cache: "no-store", redirect: "error", headers: { ...savedProject.requestHeaders, "Content-Type": "application/json" },
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(125000), ...(signal ? [signal] : [])]),
       body: JSON.stringify({ timelineProjectId: basis.projectId, expectedRevision: basis.revision,
@@ -314,13 +325,15 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
       state.undoEpoch === receipt.undoToken && state.document === receipt.head.document &&
       state.revision === receipt.head.revision && state.digest === receipt.head.digest;
     const matched = exact && matchesPresentationProjection(state, projectionCard, projection);
-    if (!exact || !state.writable || state.save !== "saved" || (!matched && !settled)) {
+    if (!exact || !state.writable || !settled(state) || (!matched && !checked)) {
       notice.hidden = true; return;
     }
     entry.hidden = false;
     if (renderedReceipt === receipt && renderedProjection === projection) {
       notice.hidden = !!notice.dataset.noChanges; return;
     }
+    // This trim is saved now: a first save that failed (#1839) left "Trim not applied" here.
+    if (renderedReceipt !== receipt) panel.querySelector("[data-occurrence-feedback]").textContent = "";
     renderedReceipt = receipt; renderedProjection = projection;
     const expected = proposedInterval(receipt.before.trimRange, receipt.command);
     const actual = projection?.trimRange;
@@ -360,7 +373,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
 
   const controls = { entry, toggle, edit, summary };
   paintPresentationControls(controls, null, false);
-  let disposeEditor, owned, settled = false;
+  let disposeEditor, owned, checked = false;
   const sameSession = () => !disposed && !controller.signal.aborted && edits.footage === selection;
   const current = () => {
     if (!sameSession()) return false;
@@ -373,8 +386,14 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
       return ["saving", "saved"].includes(state.save) && state.document.id === i.documentId &&
         state.document.projectId === i.projectId &&
         (state.revision === i.revision && state.document === owned.document && state.digest === i.digest ||
-         state.revision === i.revision + 1 && state.document.rowEditRevision === i.rowEditRevision + 1);
+         state.revision === i.revision + 1 && state.document.rowEditRevision === i.rowEditRevision + 1 ||
+         // Someone else's saves can come before and after this one in a shared script.
+         edits.live);
     }
+    // In a shared script the revision moves with every word anyone types. This footage
+    // is still current while its own presentation is; the save checks the exact revision.
+    if (edits.live) return !!projectionCard && !!projection &&
+      same(presentationIn(state.document, projectionCard) ?? null, projection.saved ?? null);
     return state.save === "saved" && !!projectionCard && matchesPresentationProjection(state, projectionCard, projection);
   };
   const refresh = () => {
@@ -383,7 +402,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     // state changes must not flip the box back to the old saved value.
     renderReceipt();
     if (toggling) { toggle.checked = toggling.enabled; toggle.disabled = edit.disabled = true; return; }
-    paintPresentationControls(controls, current() ? projection : null, settled);
+    paintPresentationControls(controls, current() ? projection : null, checked);
   };
   toggle.addEventListener("change", async () => {
     if (toggling || owned || disposeEditor || !current()) { refresh(); return; }
@@ -419,16 +438,13 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
       if (owned !== token || !current()) return { ok: false };
       if (!result?.ok) return { ok: false, message: result?.message || "Presentation was not saved. Reopen this footage." };
       const head = edits.state();
-      if (head.save !== "saved" || head.document !== result.document || head.revision !== before.identity.revision + 1)
+      if (!edits.live && (head.save !== "saved" || head.document !== result.document || head.revision !== before.identity.revision + 1))
         return { ok: false, message: "Presentation receipt changed. Reopen this footage." };
       const next = await edits.presentation(card, controller.signal);
       if (owned !== token || !current()) return { ok: false };
       const after = edits.state();
-      const row = head.document.activeDraft.blocks.find(value => value.id === card.rowId);
-      const payload = row?.type === "visual_only" ? row.payload :
-        row?.primaryVisualSequence?.slots.find(slot => slot.id === card.placementId && slot.kind === "content")?.payload;
-      if (!next || !same(next.saved, payload?.youtubePresentation) || after.document !== head.document || after.revision !== head.revision || after.digest !== head.digest ||
-          after.save !== "saved" || !matchesPresentationProjection(after, card, next))
+      const moved = after.document !== head.document || after.revision !== head.revision || after.digest !== head.digest;
+      if (!next || !same(next.saved, presentationIn(after.document, card)) || moved && !edits.live || after.save !== "saved" || !edits.live && !matchesPresentationProjection(after, card, next))
         return { ok: false, message: "Presentation refresh failed. Reopen this footage." };
       projection = next;
       return { ok: true, projection: next };
@@ -461,7 +477,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   subscribePresentation({ edits, selection, signal: controller.signal,
     paint({ card: latest, projection: value, settled: done }) {
       if (disposed || controller.signal.aborted) return;
-      settled = done;
+      checked = done;
       settledBasis = done ? getBasis() : null;
       // The editor's own save and re-read own the projection until they settle.
       if (owned) return;
@@ -469,6 +485,13 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
         disposeEditor?.(); disposeEditor = undefined;
         selection.editor = false;
         edits.closeFootage(); disposePanel(); node.setAttribute("aria-expanded", "false");
+        return;
+      }
+      if (edits.live && projection && latest && (!done || value && same(withoutIdentity(value), withoutIdentity(projection)))) {
+        // Someone else's words moved the revision, not this footage: an open editor stays.
+        if (done) { projection.identity = value.identity; projectionCard = latest; }
+        refresh();
+        if (!disposeEditor) trim.update();
         return;
       }
       // Keep the projection already held (e.g. by an open editor after its own

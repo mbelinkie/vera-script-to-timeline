@@ -4,6 +4,8 @@ import { shouldMountLibrary } from "./z40-library.js";
 export default {
   id: "z43-library-states",
   styleOrder: 143,
+  shouldLoadStyles: ctx => shouldMountLibrary(ctx) &&
+    ["empty", "media"].includes(ctx.savedProject?.libraryStatus),
   styles: ["z43-empty.generated.css", "z43-media.generated.css"],
   async read(ctx, get) {
     if (!shouldMountLibrary(ctx)) return;

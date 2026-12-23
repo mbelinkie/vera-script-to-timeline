@@ -43,7 +43,9 @@ import type {
   VisualOnlyBlockV2,
   VisualOnlyAdditionalV2,
   VisualSequenceResolutionV2,
+  YouTubePageInputV1,
 } from "./generated/contracts-v2.js";
+import { youTubePageComposite } from "./youtube-page-composite.js";
 import genericTorso from "./assets/generic-torso-v1.json" with { type: "json" };
 import { canonicalJson, sha256CanonicalJson } from "./compiler-core.js";
 import { placementAnchorKeyV2, resolveTimedPlacementV2 } from "./authoring-v2-placement.js";
@@ -636,6 +638,39 @@ function authoredVisualPayloads(document: ScriptDocumentV2): Map<string, Authore
   return payloads;
 }
 
+/**
+ * Put each enabled clip inside its frozen page. The event keeps its own source,
+ * range and sound; an enabled page never quietly builds as plain Footage.
+ */
+function attachYouTubePages(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, events: TimelineEventV2[], diagnostics: BuildDiagnosticV2[]): void {
+  const payloads = authoredVisualPayloads(document);
+  const pages = new Map<string, YouTubePageInputV1>();
+  for (const page of dependencies.youtubePages ?? []) {
+    if (pages.has(page.payloadId) || !payloads.get(page.payloadId)?.youtubePresentation?.enabled) {
+      diagnostics.push(diagnostic("YOUTUBE_PAGE_UNAVAILABLE", "A prepared YouTube page does not belong to exactly one clip with its page on.", entity("occurrence", page.payloadId, "youtubePages"), undefined, ["prepare_media"]));
+    }
+    pages.set(page.payloadId, page);
+  }
+  for (const event of events) {
+    if (event.kind !== "primary_visual" && event.kind !== "overlay_visual") continue;
+    const payloadId = event.provenance.payloadId ?? "";
+    const state = payloads.get(payloadId)?.youtubePresentation;
+    if (!state?.enabled) continue;
+    const composite = event.kind === "overlay_visual"
+      ? "A YouTube page can't be built on an overlay clip. Make it a main picture or turn the page off."
+      : youTubePageComposite(state, pages.get(payloadId));
+    if (typeof composite === "string") {
+      diagnostics.push(diagnostic("YOUTUBE_PAGE_UNAVAILABLE", composite, entity("occurrence", payloadId, "youtubePresentation"), undefined, ["prepare_media"]));
+      continue;
+    }
+    event.youtubePageComposite = composite;
+    if (event.encodedBars) event.encodedBars = { mode: "keep", reason: "explicit_framing" };
+    if (composite.player.reviewRequired) {
+      diagnostics.push(diagnostic("YOUTUBE_PLAYER_REVIEW_REQUIRED", "Check where the clip sits on its YouTube page. The player position was not confirmed for this page version.", entity("occurrence", payloadId, "youtubePresentation"), undefined, ["manual_review"], "warning"));
+    }
+  }
+}
+
 /** Generated credit graphics follow the topmost picture, not the underlying held source. */
 function stillCreditEvents(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, pictures: TimelineEventV2[], diagnostics: BuildDiagnosticV2[]): TimelineEventV2[] {
   const payloads = authoredVisualPayloads(document);
@@ -863,6 +898,20 @@ function matchedMusicDurationFrames(
   return sourceOutFrame - sourceInFrame;
 }
 
+/**
+ * The accepted Resolve trim for this recording, or none: bounds measured on
+ * another recording, or on one the script does not name, would cut words.
+ * A bound that is absent is the recording's own edge.
+ */
+export function narrationTrimV2(block: NarrationBlockV2, audioHash: string): { startFrame?: number; frames?: number; ignored?: string } {
+  const { narrationSourceStartFrame: startFrame, narrationFrames: frames, narrationAudioHash: madeFor } = block.resolveCut ?? {};
+  if (startFrame === undefined && frames === undefined) return {};
+  if (madeFor === audioHash) return { ...(startFrame === undefined ? {} : { startFrame }), ...(frames === undefined ? {} : { frames }) };
+  return { ignored: madeFor === undefined
+    ? "The narration trim accepted from Resolve does not say which recording it was made for, so the narration plays in full. Trim it again in Resolve to keep the cut."
+    : "The narration trim accepted from Resolve was made for another recording, so the new narration plays in full." };
+}
+
 function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, requireVerifiedMusicBinding = true): { rows: ProgramRow[]; diagnostics: BuildDiagnosticV2[] } {
   const diagnostics: BuildDiagnosticV2[] = [];
   const active: Array<NarrationBlockV2 | VisualOnlyBlockV2> = [];
@@ -951,7 +1000,8 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
         tokenTimes.set(mark.tokenId, { start, end, evidenced: !!end });
         if (start) tokenFrames.set(mark.tokenId, framesAt(start, rateFraction(dependencies.timeline.frameRate)));
       }
-      const durationFrames = block.resolveCut?.narrationFrames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
+      const trim = narrationTrimV2(block, audio.audioHash);
+      const durationFrames = trim.frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate) - (trim.startFrame ?? 0);
       rows.push({ kind: "narration", block, map, startFrame: cursor, durationFrames, tokenFrames, tokenTimes });
       cursor = safe(BigInt(cursor) + BigInt(durationFrames), "timeline duration");
       continue;
@@ -991,7 +1041,8 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
         tokenFrames.set(item.tokenId, framesAt(start, rateFraction(dependencies.timeline.frameRate)));
         prior = start;
       });
-      const durationFrames = block.resolveCut?.narrationFrames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
+      const trim = narrationTrimV2(block, audio.audioHash);
+      const durationFrames = trim.frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate) - (trim.startFrame ?? 0);
       if (durationFrames <= 0) throw new RangeError("narration audio collapses to zero frames");
       const audioDuration = frac(BigInt(audio.durationSamples), BigInt(audio.sampleRate));
       if (map.tokens.some((item) => {
@@ -2991,6 +3042,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
     resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
+    attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
     if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
     const sourcesById = new Map<string, TimelineManifestV2["sources"][number]>();
@@ -3007,7 +3059,8 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
       const provenanceEvidence = "verification" in row.map ? boundaryEvidenceOutputFieldsV2(row.map, sha256CanonicalJson(row.map)) : {};
       const start = row.startFrame; const end = start + row.durationFrames;
       // An accepted Resolve head trim starts the narration audio later in its source.
-      const head = row.block.resolveCut?.narrationSourceStartFrame;
+      const { startFrame: head, ignored } = narrationTrimV2(row.block, row.map.audio!.audioHash);
+      if (ignored) resolved.diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", ignored, entity("block", row.block.id, "resolveCut"), undefined, ["none"], "warning"));
       const narrationSource = head === undefined ? null : { startFrame: head, endFrame: head + row.durationFrames };
       const eventId = stableId(`narration:${document.id}:${row.block.id}:${row.map.audio!.narrationAssetId}`);
       resolved.events.push({ eventId, kind: "narration", trackId: dependencies.roles.narrationTrackId, trackRole: "narration", recordRange: { startFrame: start, endFrame: end }, provenance: { documentId: document.id, blockId: row.block.id, sequenceId: null, slotId: null, payloadId: null, overlayEventId: null, sourceId: row.map.audio!.narrationAssetId, originalSourceHash: row.map.audio!.audioHash, deliveredSourceHash: row.map.audio!.audioHash, timingMapHash: row.map.timingHash, ...provenanceEvidence, compilerVersion: dependencies.compiler.version }, sourceRange: narrationSource, sourceTimeMapping: null, preparationBindingHash: null, audio: null });
