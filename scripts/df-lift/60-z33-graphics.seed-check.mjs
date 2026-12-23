@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { seedId } from "../seed-design-script.mjs";
 import { URL } from "node:url";
-import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
+import { assertReceipt, holdCommentRefresh, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 import { formatMeasurement, withMeasurementState } from "./measure-region.mjs";
 import { isZ33GraphicViewer, stateHook } from "./z33-graphics.measure-state.mjs";
 
@@ -135,6 +135,7 @@ async function viewerEvidence({ browser, viewer, origin, projectId, saved, readS
     const plan = stateHook.plan(region, { role: session.role });
     assert.ok(plan, "actual Viewer session has an enrolled measurement plan");
     const page = await session.context.newPage();
+    await holdCommentRefresh(page);
     const traffic = recordNextRequests(page, session.origin);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
