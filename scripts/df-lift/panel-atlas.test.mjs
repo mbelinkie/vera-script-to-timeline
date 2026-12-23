@@ -20,6 +20,18 @@ test("panel atlas permits vertical scrolling but rejects horizontal escape, over
   assert.throws(() => assertPanelComposition(missing, "fixture"), /item count/u);
 });
 
+test("a tall inner body is accepted only within a contained shell with reachable scrolling", () => {
+  const tall = sample();
+  tall.scrollContainer = { ...tall.panel, scrollHeight: 760, clientHeight: 638, overflowY: "auto", scrollTop: 0 };
+  tall.panel.bottom += 100;
+  tall.panel.height += 100;
+  tall.scrollReach = { top: 100, bottom: 716 };
+  assert.doesNotThrow(() => assertPanelComposition(tall, "scrollable"));
+  assert.throws(() => assertPanelComposition({ ...tall, scrollReach: { top: 100, bottom: 780 } }, "clipped"), /not reachable/u);
+  assert.throws(() => assertPanelComposition({ ...tall, scrollContainer: { ...tall.scrollContainer, overflowY: "hidden" } }, "hidden"), /not reachable/u);
+  assert.throws(() => assertPanelComposition({ ...tall, scrollContainer: { ...tall.scrollContainer, right: 1036 } }, "escaped"), /escapes viewport/u);
+});
+
 import { atlasDocument } from "./panel-atlas-fixture.mjs";
 import { projectZ44 } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
 import { projectZ68 } from "../../packages/project-service-host/browser/next/z68-extras-model.js";
