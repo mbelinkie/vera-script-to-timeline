@@ -46,7 +46,10 @@ export function addCameraFrame(projection, wordId, id) {
 }
 export function changeCameraEdge(saved, base, id, edge, position) {
   const { holds } = cameraLayout(saved, base);
-  const proposed = snap(holds, id, edge, position, base.holds.length);
+  const ordered = [...holds].sort((a,b) => a.start-b.start);
+  if ((edge === "start" && id === ordered[0]?.id) ||
+      (edge === "end" && id === ordered.at(-1)?.id)) return null;
+  const proposed = snap(holds, id, edge, position, base.holds.length, { extendLastStart: true });
   if (!proposed) return null;
   const first = anchorAt(base, proposed.start), last = anchorAt(base, proposed.end);
   return structuredClone(saved.frames).map(f => f.id === id ? { ...f, first, last } : f);

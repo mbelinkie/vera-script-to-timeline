@@ -112,8 +112,7 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     const target = selection();
     if (target && canNavigate()) setView(revealRect(view, target.rect, page, bounds, CLEARANCE));
   };
-  button("Fit all", "Fit all frames", fitAll);
-  const reveal = button("Reveal", "Reveal selection", revealSelection);
+  button("Show all frames", "Show all frames", fitAll);
   const hide = button("Hide inactive", "Hide inactive overlays", () => {
     hideInactive = !hideInactive;
     schedule();
@@ -161,7 +160,6 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     zoomLabel.textContent = ready ? `${Math.round(view.scale * 100)}%` : "—";
     zoomOut.disabled = !ready || view.scale <= MIN_SCALE;
     zoomIn.disabled = !ready || view.scale >= MAX_SCALE;
-    reveal.disabled = !ready || !selection();
     hide.setAttribute("aria-pressed", String(hideInactive));
     canvas.dataset.mode = props.editable && props.mode === "draw" ? "draw" : "select";
     image.hidden = !ready || !props.imageSrc;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildGeometry, clampSource, nearestWordEdge, edgePosition, edgeTarget, overlaps, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
+  buildGeometry, clampSource, nearestWordEdge, edgePosition, edgeTarget, overlaps, cameraDisplayLane, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
   validateTimeline, validateTimelineState, wordAction, wordAt, wordSeek, xToTime,
 } from "../browser/next/youtube-timeline-model.js";
 
@@ -208,6 +208,38 @@ describe("YouTube word timeline", () => {
     expect(packed.map(x => x.status)).toEqual(["inactive", "clipped", "clipped", "active"]);
     expect(items[0]?.endSeconds).toBe(15);
     expect(layoutLane([], m.use)).toEqual([]);
+  });
+
+  it("paints only chronological outer camera edges, preserving authored occupancy and trim status", () => {
+    const first = Object.freeze({ id: "first", startSeconds: 11.4, endSeconds: 11.9 });
+    const last = Object.freeze({ id: "last", startSeconds: 14, endSeconds: 15 });
+    const model = validateTimeline({ ...input, use: input.footage, holds: Object.freeze([last, first]) })!;
+    expect(cameraDisplayLane(model.holds, model.use)).toEqual([
+      { item: first, row: 0, status: "active", startSeconds: 10, endSeconds: 11.9, startEditable: false, endEditable: true },
+      { item: last, row: 0, status: "active", startSeconds: 14, endSeconds: 15, startEditable: true, endEditable: false },
+    ]);
+    expect(wordAction(model, "a", "camera", true)).toBe(true);
+    expect(wordAction(model, "b", "camera", true)).toBe(false);
+    expect(model.holds).toEqual([last, first]);
+    expect(cameraDisplayLane([first], model.use)).toEqual([
+      { item: first, row: 0, status: "active", startSeconds: 10, endSeconds: 15, startEditable: false, endEditable: false },
+    ]);
+    expect(cameraDisplayLane(model.holds, { startSeconds: 11.6, endSeconds: 13 })).toEqual([
+      { item: first, row: 0, status: "clipped", startSeconds: 11.6, endSeconds: 11.9, startEditable: false, endEditable: true },
+      { item: last, row: 0, status: "inactive", startSeconds: 14, endSeconds: 15, startEditable: true, endEditable: false },
+    ]);
+    expect(cameraDisplayLane(model.holds, { startSeconds: 12, endSeconds: 13 })).toEqual([
+      { item: first, row: 0, status: "inactive", startSeconds: 11.4, endSeconds: 11.9, startEditable: false, endEditable: true },
+      { item: last, row: 0, status: "inactive", startSeconds: 14, endSeconds: 15, startEditable: true, endEditable: false },
+    ]);
+    expect(cameraDisplayLane([], model.use)).toEqual([]);
+    const middle = { id: "middle", startSeconds: 12, endSeconds: 13 };
+    expect(cameraDisplayLane([last, middle, first], model.use)[1]).toMatchObject({
+      item: middle, startSeconds: 12, endSeconds: 13, startEditable: true, endEditable: true,
+    });
+    expect(cameraDisplayLane([first, middle], model.use)[1]).toMatchObject({
+      item: middle, startSeconds: 12, endSeconds: 15, endEditable: false,
+    });
   });
 
   it("retains excluded camera and overlapping highlights at exact source locations across both edges", () => {

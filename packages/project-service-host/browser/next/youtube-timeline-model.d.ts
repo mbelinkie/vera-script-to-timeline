@@ -83,6 +83,9 @@ export function edgePosition(model: TimelineModel | null, geometry: TimelineGeom
 /** Display-only spans; excluded items remain at their authored location. */
 export function layoutLane(items: readonly TimelineLaneItem[], use: SourceSpan):
   { item: TimelineLaneItem; status: TimelineTrimStatus; startSeconds: number; endSeconds: number; row: number }[];
+/** Paint-only outer camera extension; authored item/status stay unchanged. */
+export function cameraDisplayLane(holds: readonly TimelineLaneItem[], use: SourceSpan):
+  (ReturnType<typeof layoutLane>[number] & { startEditable: boolean; endEditable: boolean })[];
 /** Latch resets only on an observed paused state, never on a noisy clock tick. */
 export function endStopTransition(latched: boolean, state: ValidatedTimelineState | null):
   { latched: boolean; pause: boolean };

@@ -247,6 +247,19 @@ export function layoutLane(items, use) {
     });
 }
 
+// Paint only: preserve the authored item, status, gap and word eligibility.
+export function cameraDisplayLane(holds, use) {
+  const ordered = [...holds].sort((a,b) => a.startSeconds-b.startSeconds);
+  const first = ordered[0]?.id, last = ordered.at(-1)?.id;
+  return layoutLane(holds, use).map(span => {
+    const isFirst = span.item.id === first, isLast = span.item.id === last;
+    return { ...span,
+      startSeconds: isFirst && span.status !== "inactive" ? use.startSeconds : span.startSeconds,
+      endSeconds: isLast && span.status !== "inactive" ? use.endSeconds : span.endSeconds,
+      startEditable: !isFirst, endEditable: !isLast };
+  });
+}
+
 // An observed playing session emits at most one stop. Invalid snapshots do not
 // reset the latch; only a confirmed paused state permits a new session.
 export function endStopTransition(latched, state) {

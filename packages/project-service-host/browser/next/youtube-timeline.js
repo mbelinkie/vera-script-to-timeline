@@ -1,5 +1,5 @@
 import {
-  buildGeometry, clampSource, edgePosition, edgeTarget, endStopTransition, layoutLane, nearestWordEdge, playbackRange, stepWord,
+  buildGeometry, clampSource, edgePosition, edgeTarget, endStopTransition, cameraDisplayLane, layoutLane, nearestWordEdge, playbackRange, stepWord,
   timeDisplay, timeToX, validateTimelineState, wordAction, wordAt, wordSeek, xToTime,
 } from "./youtube-timeline-model.js";
 import { transitionTrimStatus } from "./youtube-trim-projection.js";
@@ -35,15 +35,13 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
   surface.className = prefix;
   surface.setAttribute("aria-label", "YouTube word timeline");
   const toolbar = make("div", "toolbar");
-  const previous = button("control", "Previous word");
   const play = button("control", "Play");
-  const next = button("control", "Next word");
   const time = make("div", "time");
   const elapsed = make("div", "elapsed");
   const source = make("div", "source");
   time.append(elapsed, source);
   const addButtons = Object.fromEntries(kinds.map(kind => [kind, button("control", `Add ${kindLabel(kind)}`)]));
-  toolbar.append(previous, play, next, time, addButtons.camera, addButtons.highlight);
+  toolbar.append(play, time, addButtons.camera, addButtons.highlight);
   const choice = make("div", "choice");
   const guidance = make("span", "guidance");
   guidance.setAttribute("role", "status");
@@ -284,7 +282,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       wordNodes.set(word.id, node);
     }
     for (const [kind, lane, items] of [["camera", camera, state.holds], ["highlight", highlights, state.highlights]]) {
-      const packed = layoutLane(items, state.use);
+      const packed = kind === "camera" ? cameraDisplayLane(items, state.use) : layoutLane(items, state.use);
       const count = Math.max(1, ...packed.map(item => item.row + 1));
       lane.style.height = px(count * 28);
       lane.dataset.kind = kind;
@@ -329,11 +327,13 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       camera.style.height = px(100);
       const selectedHold = state.selected?.kind === "camera" && state.holds.find(h => h.id === state.selected.id);
       if (selectedHold && (cameraDrag || (selectedHold.startSeconds < state.use.endSeconds && selectedHold.endSeconds > state.use.startSeconds))) {
+        const display = cameraDisplayLane(state.holds, state.use).find(span => span.item.id === selectedHold.id);
         for (const edge of ["start", "end"]) {
+          if (!display?.[edge + "Editable"]) continue;
           const node = button("camera-edge", edge === "start" ? "◀" : "▶");
           node.dataset.edge = edge; node.dataset.holdId = selectedHold.id;
           node.setAttribute("aria-label", "Frame " + selectedHold.label + " " + edge + " edge");
-          node.title = "Drag to snap to source words, or adjust timing in the inspector";
+          node.title = "Drag to snap to source words, or use the arrow keys";
           const position = selectedHold[edge + "Seconds"];
           const x = timeToX(geometry, clampSource(state.use, position));
           node.style.left = px(Math.max(12, Math.min(geometry.width - 12, x)));
@@ -409,7 +409,6 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     status.hidden = !status.textContent;
     const playable = canPlay();
     play.disabled = !playable;
-    previous.disabled = next.disabled = !playable;
     play.textContent = state?.playing ? "Pause" : "Play";
     scrub.setAttribute("aria-disabled", String(!canSeek()));
     scrub.tabIndex = canSeek() ? 0 : -1;
@@ -478,8 +477,6 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     }
   }
 
-  listen(previous, "click", () => step(-1));
-  listen(next, "click", () => step(1));
   listen(play, "click", togglePlay);
   for (const kind of kinds) {
     listen(addButtons[kind], "click", () => {

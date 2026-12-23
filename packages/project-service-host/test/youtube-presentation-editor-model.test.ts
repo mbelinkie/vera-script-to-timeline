@@ -762,6 +762,73 @@ describe("mounted presentation parent controller", () => {
     expect(commit).toHaveBeenCalledTimes(3);
   });
 
+  it("selects the incoming pair for later frames and outgoing for the first without replacing camera selection", async () => {
+    const initial = state();
+    const a = { ...initial.frames[0]!, last: anchor(0) };
+    const b = { ...initial.frames[1]!, first: anchor(2), last: anchor(2) };
+    const c = { ...initial.frames[1]!, id: researchId(990099) };
+    const { controller, commit } = editableSetup(evidence, { ...initial, frames: [c, a, b] });
+    const select = (id: string) => controller.timelineCallbacks.onSelect({ kind: "camera", id });
+    select(a.id);
+    expect(controller.snapshot().transition).toMatchObject({ from: a.id, to: b.id, effective: "ease", gap: 1 });
+    expect(controller.snapshot().item).toEqual(a);
+    select(b.id);
+    expect(controller.snapshot().transition).toMatchObject({ from: a.id, to: b.id, effective: "ease" });
+    expect(controller.snapshot().viewport.selectedFrameId).toBe(b.id);
+    controller.setTransition("linear");
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[1]).toEqual([c, { ...a, outgoing: "linear" }, b]);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().selection).toEqual({ kind: "camera", id: b.id });
+    expect(controller.snapshot().transition?.effective).toBe("linear");
+    controller.setTransition("linear");
+    select(c.id);
+    expect(controller.snapshot().transition).toMatchObject({ from: b.id, to: c.id, effective: "cut", canMove: false });
+    controller.setTransition("ease");
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps synthetic outer endpoints pinned and advances both saved anchors only on an explicit last-start edit", async () => {
+    const initial = state();
+    const a = initial.frames[0]!;
+    const b = { ...initial.frames[1]!, first: anchor(2), last: anchor(2) };
+    const { controller, projection, commit } = editableSetup(evidence, { ...initial, frames: [b, a] });
+    const select = (id: string) => controller.timelineCallbacks.onSelect({ kind: "camera", id });
+    const edge = controller.timelineCallbacks.onHoldEdge!;
+    const sample = { phase: "start" as const, pointerId: 11, id: a.id, edge: "start" as const, position: 0 };
+    select(a.id);
+    expect(controller.snapshot().edgeControls.map(c => c.edge)).toEqual(["end"]);
+    edge(sample); edge({ ...sample, phase: "end", position: 1 });
+    controller.setEdge(a.id, "start", 1);
+    select(b.id);
+    expect(controller.snapshot().edgeControls).toMatchObject([{ id: b.id, edge: "start", min: 2, max: 3 }]);
+    const end = { ...sample, id: b.id, edge: "end" as const, position: 2 };
+    edge(end); edge({ ...end, phase: "end", position: 3 });
+    expect(commit).not.toHaveBeenCalled();
+    const start = { ...end, edge: "start" as const };
+    edge(start); edge({ ...start, phase: "move", position: 99 });
+    expect(controller.snapshot().item).toMatchObject({ first: anchor(3), last: anchor(3) });
+    expect(projection.saved!.frames[0]).toEqual(b);
+    edge({ ...start, phase: "cancel", position: 3 });
+    expect(controller.snapshot().item).toEqual(b);
+    edge(start); edge({ ...start, phase: "end", position: 99 });
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[1]).toEqual([{ ...b, first: anchor(3), last: anchor(3) }, a]);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().selection).toEqual({ kind: "camera", id: b.id });
+  });
+
+  it("gives a single camera no transition or editable outer edge", () => {
+    const initial = state(), a = initial.frames[0]!;
+    const { controller, commit } = editableSetup(evidence, { ...initial, frames: [a] });
+    controller.timelineCallbacks.onSelect({ kind: "camera", id: a.id });
+    expect(controller.snapshot().transition).toBeNull();
+    expect(controller.snapshot().edgeControls).toEqual([]);
+    controller.setTransition("linear");
+    controller.setEdge(a.id, "end", 2);
+    expect(commit).not.toHaveBeenCalled();
+  });
+
   it("reports the exact trim transition status without changing its authored duration or type", () => {
     const initial = state();
     const [a, b] = initial.frames;

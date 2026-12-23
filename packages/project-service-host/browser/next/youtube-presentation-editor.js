@@ -66,18 +66,22 @@ export function createPresentationEditorController({ projection, current, publis
         startSeconds < timeline.use.startSeconds || endSeconds > timeline.use.endSeconds ? "clipped" : "active") : label?.status;
       return { id: h.id, label: label?.label, startSeconds, endSeconds, status };
     }) ?? timeline?.holds;
-    const pair = selection?.kind === "transition" && layout?.pairs.find(p => p.from === selection.from && p.to === selection.to);
+    const pair = selection?.kind === "transition" ? layout?.pairs.find(p => p.from === selection.from && p.to === selection.to)
+      : selection?.kind === "camera" ? layout?.pairs.find(p => p.to === selection.id) ??
+        layout?.pairs.find(p => p.from === selection.id) : null;
     const edgeControls = [];
     const ordered = layout?.holds.slice().sort((a,b) => a.start-b.start) ?? [];
     function edgeControl(id, edge) {
       const i = ordered.findIndex(h => h.id === id);
       if (i < 0) return;
-      const h = ordered[i], [min,max] = bounds(ordered[i-1], h, ordered[i+1], timeline.words.length)[edge];
+      if ((edge === "start" && i === 0) || (edge === "end" && i === ordered.length-1)) return;
+      const h = ordered[i], [min, ordinaryMax] = bounds(ordered[i-1], h, ordered[i+1], timeline.words.length)[edge];
+      const max = edge === "start" && i === ordered.length-1 ? timeline.words.length-1 : ordinaryMax;
       edgeControls.push({ id, edge, position: h[edge], min, max, label: labelFor(ready?.frames,id)?.label,
         word: timeline.words[h[edge]].text });
     }
-    if (pair) { edgeControl(pair.from, "end"); edgeControl(pair.to, "start"); }
-    else if (selection?.kind === "camera") { edgeControl(selection.id, "start"); edgeControl(selection.id, "end"); }
+    if (selection?.kind === "camera") { edgeControl(selection.id, "start"); edgeControl(selection.id, "end"); }
+    else if (pair) { edgeControl(pair.from, "end"); edgeControl(pair.to, "start"); }
     const earlier = pair && holds.find(h => h.id === pair.from), later = pair && holds.find(h => h.id === pair.to);
     const transition = pair ? { ...pair, fromLabel: earlier.label, toLabel: later.label,
       status: transitionTrimStatus(earlier, later, timeline.use),
@@ -186,9 +190,11 @@ export function createPresentationEditorController({ projection, current, publis
       saveCamera(changeCameraEdge(saved, base(), id, edge, position), "Change camera hold");
     },
     setTransition(outgoing) {
-      if (!active() || !editable() || !commit || !base() || selection?.kind !== "transition") return;
+      if (!active() || !editable() || !commit || !base() || gesture || edgeGesture) return;
+      const pair = snapshot().transition;
+      if (!pair) return;
       cancel();
-      saveCamera(changeCameraTransition(saved, base(), selection.from, selection.to, outgoing), "Change camera transition");
+      saveCamera(changeCameraTransition(saved, base(), pair.from, pair.to, outgoing), "Change camera transition");
     },
     deleteCamera() {
       if (selection?.kind === "camera" && editable() && active()) {
@@ -251,7 +257,8 @@ export function createPresentationEditorController({ projection, current, publis
         if (!active() || !editable() || !commit || !base() || !Number.isSafeInteger(sample.position) ||
             !["start","end"].includes(sample.edge)) return;
         if (sample.phase === "start") {
-          if (gesture || edgeGesture || selection?.kind !== "camera" || selection.id !== sample.id) return;
+          if (gesture || edgeGesture || selection?.kind !== "camera" || selection.id !== sample.id ||
+              !snapshot().edgeControls.some(c => c.id === sample.id && c.edge === sample.edge)) return;
           edgeGesture = { id: sample.id, edge: sample.edge, pointerId: sample.pointerId };
           return;
         }
@@ -354,6 +361,9 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   divider.setAttribute("aria-valuemin", "260"); divider.setAttribute("aria-valuemax", "560");
   const inspector = make("aside", "yt-editor__inspector", upper);
   make("h3", "yt-editor__heading", inspector, "Preview");
+  const transitionDetails = make("section", "yt-editor__transition", inspector);
+  transitionDetails.setAttribute("aria-label", "Camera transition");
+  transitionDetails.hidden = true;
   const preview = make("div", "yt-editor__preview", inspector);
   const shot = make("img", "yt-editor__shot", preview); shot.alt = "Static audience camera view"; shot.hidden = true;
   const previewStatus = make("p", "yt-editor__preview-status", preview, "Capture unavailable");
@@ -377,7 +387,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       // Camera editing retains the exact versioned intent boundary.
       shell.dispatchEvent(new win.CustomEvent("vera:youtube-presentation-intent", { bubbles: true, detail }));
     } });
-  let lastSelectedCamera = null;
+  let lastSelectedCamera = null, lastTransitionSelection = null;
   function render(state) {
     if (disposed) return;
     shell.setAttribute("aria-busy", String(state.busy));
@@ -402,35 +412,44 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       ? `This crop may look soft at ${Math.round(quality.outputWidth)} × ${Math.round(quality.outputHeight)} output. The capture provides ${Math.round(quality.sourceWidth)} × ${Math.round(quality.sourceHeight)} pixels for this frame.`
       : "";
     if (cropWarning.textContent !== warningText) cropWarning.textContent = warningText;
-    const focusedKey = details.contains(doc.activeElement) ? doc.activeElement.dataset.action : null;
+    const focusedKey = (details.contains(doc.activeElement) || transitionDetails.contains(doc.activeElement))
+      ? doc.activeElement.dataset.action : null;
     const inspectorTop = inspector.scrollTop;
     details.replaceChildren();
+    const pair = state.pending ? null : state.transition;
+    const transitionSelection = pair ? JSON.stringify(state.selection) : null;
+    const showTransition = transitionSelection !== null && transitionSelection !== lastTransitionSelection;
+    lastTransitionSelection = transitionSelection;
+    transitionDetails.replaceChildren();
+    transitionDetails.hidden = !pair;
+    if (pair) {
+      make("h3", "yt-editor__heading", transitionDetails, (state.selection.kind === "camera" ? (pair.to === state.selection.id ? "Incoming " : "Outgoing ") : "Transition ") + pair.fromLabel + " → " + pair.toLabel);
+      make("p", "", transitionDetails, pair.gap + " intervening words · " + pair.duration.toFixed(2) + " s");
+      const choices = make("div", "yt-editor__transition-types", transitionDetails);
+      for (const [type, label] of [["ease", "Eased"], ["linear", "Linear"], ["cut", "Cut"]]) {
+        const choice = button(choices, label, () => controller.setTransition(type));
+        choice.dataset.action = "transition:" + pair.from + ":" + pair.to + ":" + type;
+        choice.setAttribute("aria-pressed", String(pair.effective === type));
+        choice.disabled = !state.viewport.editable || !pair.canMove;
+        choice.setAttribute("aria-disabled", String(!state.viewport.editable || !pair.canMove));
+      }
+      if (pair.status === "inactive") make("p", "yt-editor__hint", transitionDetails,
+        "Inactive — outside the current trim. Both neighboring holds must overlap the trim for this transition to play. Your authored transition is kept.");
+      if (!pair.canMove) make("p", "yt-editor__hint", transitionDetails, "Touching holds cut. Leave at least one word between them to enable moves.");
+    }
     if (state.pending) {
       make("h3", "yt-editor__heading", details, state.pending.kind === "camera" ? "Add camera frame" : "Add highlight");
       if (state.pending.anchor) make("p", "", details, 'Starting at “' + state.pending.anchor.text + '”.');
       make("p", "yt-editor__hint", details, state.pending.kind === "highlight" && commit
         ? "Draw a box on the source page." : "Creating and saving geometry is not available yet.");
       button(details, "Cancel", () => controller.cancel());
-    } else if (state.transition) {
-      const pair = state.transition;
-      make("h3", "yt-editor__heading", details, "Transition " + pair.fromLabel + " → " + pair.toLabel);
-      make("p", "", details, pair.gap + " intervening words · " + pair.duration.toFixed(2) + " s");
-      if (pair.status === "inactive") make("p", "yt-editor__hint", details,
-        "Inactive — outside the current trim. Both neighboring holds must overlap the trim for this transition to play. Your authored transition is kept.");
-      const choices = make("div", "yt-editor__transition-types", details);
-      for (const [type, label] of [["ease", "Eased"], ["linear", "Linear"], ["cut", "Cut"]]) {
-        const choice = button(choices, label, () => controller.setTransition(type));
-        choice.dataset.action = "transition:" + type;
-        choice.setAttribute("aria-pressed", String(pair.effective === type));
-        choice.disabled = !pair.canMove;
-        choice.setAttribute("aria-disabled", String(!state.viewport.editable || !pair.canMove));
-      }
-      if (!pair.canMove) make("p", "yt-editor__hint", details, "Touching holds cut. Leave at least one word between them to enable moves.");
+    } else if (state.selection?.kind === "transition" && state.transition) {
+      // Connector controls are displayed above the preview.
     } else if (state.item) {
       const item = state.item;
       make("h3", "yt-editor__heading", details, (state.selection.kind === "camera" ? "Camera frame" : "Highlight") +
         (state.selectedLabel ? " " + state.selectedLabel.label : ""));
-      make("p", "", details, state.selectedLabel?.status ?? "Timing needs review");
+      if (!state.selectedLabel) make("p", "", details, "Timing needs review");
       if (state.selectedLabel?.status === "inactive") {
         const laneItem = state.timeline?.[state.selection.kind === "camera" ? "holds" : "highlights"]
           ?.find(value => value.id === state.selection.id);
@@ -441,8 +460,6 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
         make("p", "yt-editor__hint", details, "Shortened by the current trim. Extend the trim to restore the original timing automatically.");
       }
       if (state.selection.kind === "camera") {
-        make("p", "", details, 'Hold: “' + item.first.text + '” – “' + item.last.text + '”');
-        make("p", "", details, "Outgoing: " + item.outgoing);
         make("p", "", details, "Crop: " + item.crop.width + " × " + item.crop.width * 9 / 16);
         if (commit) {
           const remove = button(details, "Delete camera frame", () => controller.deleteCamera());
@@ -450,9 +467,8 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
           remove.disabled = !state.viewport.editable;
         }
       } else {
-        make("p", "", details, 'On: “' + item.on.text + '”' + (item.off ? ' · Off: “' + item.off.text + '”' : " · Through end"));
         const box = item.boxes.find(value => value.id === state.selection.boxId);
-        make("p", "", details, item.boxes.length + " boxes" + (box ? " · Selected: " + box.width + " × " + box.height : ""));
+        make("p", "", details, item.boxes.length + (item.boxes.length === 1 ? " box" : " boxes") + (box ? " · Selected: " + box.width + " × " + box.height : ""));
         if (commit) {
           const timingControls = make("div", "yt-editor__timing", details);
           const actionButton = (parent, key, label, disabled, callback) => {
@@ -492,19 +508,9 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
         : "Verified word timing is unavailable. Saved work is kept.");
       if (!state.viewport.imageSrc) make("p", "yt-editor__hint", details, "An authorized page capture is required to edit.");
     }
-    for (const c of state.edgeControls) {
-      const row = make("div", "yt-editor__edge", details);
-      make("span", "", row, "Frame " + c.label + " " + c.edge + ": “" + c.word + "” (word " + (c.position+1) + ")");
-      for (const [delta, label] of [[-1, "Earlier"], [1, "Later"]]) {
-        const control = button(row, label, () => controller.setEdge(c.id, c.edge, c.position + delta));
-        control.dataset.action = c.id + ":" + c.edge + ":" + delta;
-        control.setAttribute("aria-label", "Frame " + c.label + " " + c.edge + " " + label.toLowerCase());
-        control.disabled = !state.viewport.editable || c.position + delta < c.min || c.position + delta > c.max;
-      }
-    }
-    inspector.scrollTop = inspectorTop;
+    inspector.scrollTop = showTransition ? 0 : inspectorTop;
     if (focusedKey) {
-      const replacement = [...details.querySelectorAll("[data-action]")].find(node => node.dataset.action === focusedKey);
+      const replacement = [...inspector.querySelectorAll("[data-action]")].find(node => node.dataset.action === focusedKey);
       // Deleting the selection removes its controls. Keep keyboard undo inside the editor.
       (replacement ?? details).focus({ preventScroll: true });
     }
