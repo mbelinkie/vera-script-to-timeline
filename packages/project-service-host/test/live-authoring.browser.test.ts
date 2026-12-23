@@ -976,6 +976,76 @@ it("observes acknowledged saved heads without forcing materialization while typi
   }
 }, 120_000);
 
+it("#785 previews the typed words promptly after typing stops, on the scheduled save alone", async () => {
+  // The host keeps its own two-second save delay, and nothing here flushes it.
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0,
+      clientMutationId: randomUUID(), settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(),
+        projectId: h.projectId, version: 1, settingsHash: "sha256:" + "a".repeat(64) } });
+    browser = await chromium.launch();
+    const editor = await editorPage(browser, h, "editor");
+    const original = await firstNarration(editor).innerText();
+    const baseline = await h.documents.getDocument(h.projectId, h.actors.owner!);
+
+    await setOffsets(editor, original.length);
+    // Most project requests save pending words early, the page's own build poll
+    // included, so that poll is cut off here and no other one may be sent.
+    const buildPoll = "/builds/latest-display";
+    await editor.route("**" + buildPoll, (route) => route.abort());
+    const neverSave = ["/access", "/comments", buildPoll];
+    const forcedSaves: string[] = [];
+    editor.on("request", (sent) => {
+      const { pathname } = new URL(sent.url());
+      if (pathname.startsWith("/authoring/projects/") && !neverSave.some((path) => pathname.endsWith(path))) {
+        forcedSaves.push(pathname);
+      }
+    });
+    const typed = original + " Preview these exact words.";
+    await editor.keyboard.type(typed.slice(original.length), { delay: 40 });
+    const stopped = Date.now();
+    expect(await firstNarration(editor).innerText()).toBe(typed);
+
+    // What the person's own page has been told is saved, not a server read.
+    type SavedHead = { revision: number; digest: string; text: string } | null;
+    const savedHead = () => editor.evaluate<SavedHead>(`import('/app.js').then(app => {
+      const { head } = app.acknowledgedSavedHead();
+      return head && { revision: head.revision, digest: head.digest,
+        text: app.currentLiveAuthoring().read().document.activeDraft.blocks[0].text };
+    })`);
+    let head: SavedHead = null;
+    await expect.poll(async () => {
+      head = await savedHead();
+      const live = await h.db.query<{ materialization: string }>(
+        "SELECT materialization FROM stt_live_heads WHERE project_id=$1", [h.projectId]);
+      return head !== null && head.text === typed && live.rows[0]?.materialization === "current";
+    }, { timeout: 3_000, interval: 50 }).toBe(true);
+    const { revision, digest } = head!;
+    expect(revision).toBeGreaterThan(baseline.revision);
+    expect(forcedSaves).toEqual([]);
+
+    const request = (path: string, body?: unknown) => fetch(`${h.origin}/v1/projects/${h.projectId}${path}`, {
+      method: body ? "POST" : "GET", headers: { authorization: h.bearers.editor!, "content-type": "application/json" },
+      ...(body !== undefined && { body: JSON.stringify(body) }) });
+    const response = await request("/builds", { buildClass: "preview", mode: "free", expectedRevision: revision,
+      expectedDigest: digest, idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false });
+    const built = await response.json() as { jobId: string };
+    expect({ status: response.status, body: built }).toMatchObject({ status: 202, body: { status: "queued" } });
+    expect(Date.now() - stopped).toBeLessThan(5_000);
+
+    // The build froze the acknowledged save, and that save holds the typed words.
+    expect(await (await request(`/builds/${built.jobId}`)).json()).toMatchObject({ buildClass: "preview",
+      source: { kind: "saved_head", documentId: h.document.id, revision, digest, checkpointId: null } });
+    const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(saved).toMatchObject({ revision, digest });
+    expect(saved.document.activeDraft.blocks[0]).toMatchObject({ text: typed });
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
+
 
 it("#910 retains an unstorable warning when reconnect is refused", async () => {
   const h = await accountFixture();
