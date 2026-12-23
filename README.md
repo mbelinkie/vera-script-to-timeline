@@ -241,8 +241,9 @@ script, naming its `startRowId`, `endRowId`, `source` (with pinned SHA-256
 hash-matching **48 kHz mono PCM16 WAV** without symlink components. The native
 music route is qualified at **24 fps**, and at **23.976, 25 and 30 fps** beside prepared stills on Studio 21.2.0 build 6 (RK-42). The compiler
 positions one nonlooping bed on **A5** across the selected consecutive program
-rows, stops early if the WAV runs out, and uses fixed six-frame fades clamped
-to the actual duration. The level defaults to −12 dB. The command reports
+rows and stops early if the WAV runs out. A fade the script does not save
+defaults to one second in and out, shortened to fit a short cue; Prep Media
+freezes that rule, and inputs without it keep their earlier six-frame fades. The level defaults to −12 dB. The command reports
 `MUSIC_SOURCE_SHORTER` when truncated, or `MUSIC_FILE_MISSING` with the filename
 when an optional file is absent **before** binding. Missing music does not
 block picture/narration delivery; a changed hash, invalid WAV or swapped path

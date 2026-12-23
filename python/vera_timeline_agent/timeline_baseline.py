@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
@@ -115,6 +115,28 @@ def read_record(root: Path) -> dict[str, Any] | None:
     ):
         raise ValueError("timeline update record is invalid")
     return record
+
+
+def finished_row_audio_treatment(output: Path) -> dict[str, Any] | None:
+    """The sound defaults a finished build froze, or none for an older build.
+
+    Compiling the current script with these keeps later defaults from looking
+    like edits to its music, ambience, effects and speech. Only the signed inputs
+    are read, so media moved since the build does not matter here.
+    """
+    package = _load_readback_package(output.absolute(), allow_missing_media=True)
+    dependencies = _strict_object(
+        _read_regular(
+            package.root
+            / "Builds"
+            / package.manifest["buildId"]
+            / "compiler-dependencies.json",
+            "attested compiler dependencies",
+            max_bytes=_MAX_JSON,
+        ),
+        "attested compiler dependencies",
+    )
+    return cast(dict[str, Any] | None, dependencies.get("rowAudioTreatment"))
 
 
 def load_baseline(

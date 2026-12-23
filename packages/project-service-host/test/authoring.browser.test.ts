@@ -6131,6 +6131,7 @@ describe("browser authoring over the local project service", () => {
     const firstBuild = randomUUID();
     expect((await publish(firstBuild, [
       { code: "MUSIC_SOURCE_SHORTER", message: "ambient.wav ends before the selected rows; no loop was used." },
+      { code: "SPEECH_OVER_NARRATION", message: "Speech clip.wav plays over narration." },
     ], "2025-01-01T00:00:00.000Z")).status).toBe(201);
     await page.goto(`${origin}/?project=${projectId}`);
     await expect.poll(async () => await page.locator("#music-warning-status").textContent())
@@ -6139,6 +6140,8 @@ describe("browser authoring over the local project service", () => {
       .toContain("Music ends early");
     await expect.poll(async () => await page.locator("#music-warning-list").textContent())
       .toContain("ambient.wav ends before the selected rows");
+    await expect.poll(async () => await page.locator("#music-warning-list").textContent())
+      .toContain("Speech over narration: Speech clip.wav plays over narration.");
 
     const latestBuild = randomUUID();
     expect((await publish(latestBuild, [], "2025-01-01T00:00:01.000Z")).status).toBe(201);
@@ -7736,6 +7739,44 @@ describe("browser authoring over the local project service", () => {
     page.once("dialog", async (dialog) => await dialog.accept());
     await page.locator("#discard-edit").click();
     expect(await editorText(editor)).toBe("start finish");
+    await page.close();
+  }, 90_000);
+
+  it("#786 keeps words typed after a refused edit or paste in the unsaved text until it is discarded", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Typing after a refusal");
+    const seeded = editableDocumentFixture(projectId, "start finish");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+    await editor.waitFor({ state: "visible" });
+    let requests = 0;
+    await page.route("**/authoring/command", async (route) => {
+      if (route.request().method() !== "POST") return await route.continue();
+      requests += 1;
+      await route.fulfill({ status: 200, contentType: "application/json",
+        body: JSON.stringify({ ok: false, diagnostics: [{ message: "Deliberate refusal" }] }) });
+    });
+    const refusals = [
+      { edit: () => page.keyboard.type("x"), kept: "start xfinish" },
+      { edit: () => dispatchPlainPaste(editor, "a\n\nb"), kept: "start a\n\nbfinish" },
+    ];
+    for (const [index, { edit, kept }] of refusals.entries()) {
+      await placeCaret(editor, "start ".length);
+      await edit();
+      // The refusal arrives before the next key, as it does on a busy machine.
+      await page.locator("#discard-edit").waitFor({ state: "visible" });
+      await expect.poll(() => page.locator("#discard-edit").isEnabled()).toBe(true);
+      expect(await editorText(editor)).toBe(kept);
+      await page.keyboard.type(" and more ");
+      expect(await editorText(editor)).toBe(kept.replace("finish", " and more finish"));
+      expect(requests).toBe(index + 1);
+      page.once("dialog", async (dialog) => await dialog.accept());
+      await page.locator("#discard-edit").click();
+      expect(await editorText(editor)).toBe("start finish");
+    }
+    expect((await narrationRowsFromApi(page, projectId)).map((row) => row.text)).toEqual(["start finish"]);
     await page.close();
   }, 90_000);
 
@@ -10254,7 +10295,9 @@ describe("browser authoring over the local project service", () => {
         expect(transitionBasis.document.activeDraft).toEqual(before.document.activeDraft);
         await refresh(transitionBasis);
         await focused(addRow);
-        // Actual keyboard traversal within the same shared hover surface.
+        // Actual keyboard traversal within the same shared hover surface: Add row, its ▾ (#1854), Add transition.
+        await page.keyboard.press("Tab");
+        await focused(chosen.getByRole("button", { name: "More ways to add here: Add section", exact: true }));
         await page.keyboard.press("Tab");
         await focused(addTransition);
         expect(await opacity(addTransition)).toBe("1");
