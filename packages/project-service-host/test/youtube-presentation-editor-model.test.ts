@@ -794,7 +794,7 @@ describe("mounted presentation parent controller", () => {
     const b = { ...initial.frames[1]!, first: anchor(2), last: anchor(2) };
     const { controller, projection, commit } = editableSetup(evidence, { ...initial, frames: [b, a] });
     const select = (id: string) => controller.timelineCallbacks.onSelect({ kind: "camera", id });
-    const edge = controller.timelineCallbacks.onHoldEdge!;
+    const edge = controller.timelineCallbacks.onHoldEdge!.bind(controller.timelineCallbacks);
     const sample = { phase: "start" as const, pointerId: 11, id: a.id, edge: "start" as const, position: 0 };
     select(a.id);
     expect(controller.snapshot().edgeControls.map(c => c.edge)).toEqual(["end"]);
@@ -1000,7 +1000,7 @@ describe("mounted presentation parent controller", () => {
   it("previews highlight support with fade and through-end, cancels, and writes one exact terminal proposal", async () => {
     const { controller, projection, commit } = editableSetup();
     const group = projection.saved!.groups[0]!;
-    const edge = controller.timelineCallbacks.onHighlightEdge!;
+    const edge = controller.timelineCallbacks.onHighlightEdge!.bind(controller.timelineCallbacks);
     controller.timelineCallbacks.onSelect({ kind: "highlight", id: group.id });
     const original = controller.snapshot().timeline!.highlights![0]!;
     const sample = { id: group.id, edge: "end" as const, pointerId: 8, wordId: anchor(2).ref.tokenId };

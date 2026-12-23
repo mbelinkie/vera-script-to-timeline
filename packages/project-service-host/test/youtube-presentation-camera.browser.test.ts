@@ -8,11 +8,15 @@ import { anchor, captureFixture, evidence, fixture, full, state, trimmedEvidence
 
 type Mount = typeof mountYouTubePresentationEditor;
 type Commit = NonNullable<Parameters<Mount>[0]["commit"]>;
+type History = NonNullable<Parameters<Mount>[0]["history"]>;
+type Authored = { frames: Parameters<Commit>[1]; groups: Parameters<Commit>[2] };
+type Acknowledgement = Awaited<ReturnType<Commit>> & { available: { undo: boolean; redo: boolean } };
 declare global {
   interface Window {
     mountCameraEditor: Mount;
     cameraEditor: ReturnType<Mount>;
-    saveCamera: (...args: Parameters<Commit>) => ReturnType<Commit>;
+    saveCamera: (...args: Parameters<Commit>) => Promise<Acknowledgement>;
+    stepCameraHistory: (...args: Parameters<History>) => Promise<Acknowledgement>;
   }
 }
 
@@ -66,25 +70,53 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
   // The actual mounted parent uses the shared asynchronous commit port; the
   // fixture acknowledges immutable authored candidates through real projection.
   // Authorization and trusted persistence themselves have separate service tests.
+  // Model the shared writer's acknowledged immutable history: one successful
+  // commit is one entry; history steps re-project a fresh revision. This fixture
+  // tests mounted integration, not the shared writer's own persistence.
+  const undo: Authored[] = [], redo: Authored[] = [];
+  const authored = (): Authored => structuredClone({ frames: row.payload.youtubePresentation!.frames,
+    groups: row.payload.youtubePresentation!.groups });
+  const available = () => ({ undo: undo.length > 0, redo: redo.length > 0 });
+  const acknowledge = (next: Authored): Acknowledgement => {
+    row.payload.youtubePresentation = { ...row.payload.youtubePresentation!, ...structuredClone(next) };
+    row.version++; head.revision++; head.document.rowEditRevision = (head.document.rowEditRevision ?? 0) + 1;
+    return { ok: true, projection: project(), available: available() };
+  };
   await page.exposeFunction("saveCamera", (...args: Parameters<Commit>) => {
     const [basis, frames, groups] = args;
     expect(basis.identity).toEqual(project().identity);
+    expect({ frames, groups }).not.toEqual(authored());
     calls.push(args);
-    row.payload.youtubePresentation = { ...row.payload.youtubePresentation!, frames, groups };
-    row.version++; head.revision++; head.document.rowEditRevision = (head.document.rowEditRevision ?? 0) + 1;
-    return { ok: true, projection: project() };
+    undo.push(authored()); redo.length = 0;
+    return acknowledge({ frames, groups });
+  });
+  await page.exposeFunction("stepCameraHistory", (basis: Parameters<History>[0], direction: Parameters<History>[1]) => {
+    expect(basis.identity).toEqual(project().identity);
+    const [from, to] = direction === "undo" ? [undo, redo] : [redo, undo];
+    const next = from.pop();
+    if (!next) throw new Error("History unavailable");
+    to.push(authored());
+    return acknowledge(next);
   });
   await page.goto("https://camera-editor.test/");
   await page.waitForFunction(() => typeof window.mountCameraEditor === "function");
   await page.evaluate(projection => {
+    let available = { undo: false, redo: false };
+    const receive = async (pending: Promise<Acknowledgement>) => {
+      const result = await pending;
+      available = result.available;
+      return result;
+    };
     window.cameraEditor = window.mountCameraEditor({
       frame: document.querySelector<HTMLElement>("#next-page-scroller")!,
       card: { title: "Synthetic repeated words" }, projection, current: () => true,
       onDone: () => window.cameraEditor(),
-      commit: (...args) => window.saveCamera(...args),
+      commit: (...args) => receive(window.saveCamera(...args)),
+      history: (...args) => receive(window.stepCameraHistory(...args)),
+      historyAvailable: direction => available[direction],
     });
   }, project());
-  return { calls, row };
+  return { calls, row, authored, historyDepth: () => ({ undo: undo.length, redo: redo.length }) };
 }
 
 it("warns for the selected 160-unit crop and ignores source-canvas zoom and pan", async () => {
@@ -138,7 +170,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       const page = await browser.newPage({ viewport });
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
-      const { calls, row } = await mount(page);
+      const { calls, row, authored, historyDepth } = await mount(page);
       const a = row.payload.youtubePresentation!.frames[0]!, b = row.payload.youtubePresentation!.frames[1]!;
       const lane = page.getByLabel("Camera lane", { exact: true });
       const pair = lane.locator(`[data-from="${a.id}"][data-to="${b.id}"]`);
@@ -161,6 +193,9 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
         expect(bounds.y + bounds.height).toBeLessThanOrEqual(inspectorBounds.y + inspectorBounds.height);
       }
       expect(await inspector.evaluate(node => node.scrollTop)).toBe(0);
+      if (process.env.VERA_2004_SCREENSHOTS) await page.screenshot({
+        path: `${process.env.VERA_2004_SCREENSHOTS}/candidate-${viewport.width}x${viewport.height}.png`,
+      });
       await lane.getByRole("button", { name: "Frame A end edge" }).press("ArrowRight");
       await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
       expect(calls).toHaveLength(2);
@@ -179,6 +214,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       const word = await page.locator(`[data-word-id="${anchor(2).ref.tokenId}"]`).boundingBox();
       if (!box || !word) throw new Error("Missing full source edge or word");
       const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const preDrag = authored(), preHistory = historyDepth();
       await page.mouse.move(x, y);
       await page.mouse.down();
       await page.mouse.move(word.x + word.width, y);
@@ -195,6 +231,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       await page.mouse.up();
       expect(calls).toHaveLength(3);
       expect(await pair.getAttribute("data-type")).toBe("linear");
+      expect(authored()).toEqual(preDrag);
+      expect(historyDepth()).toEqual(preHistory);
       // A connector selection leaves the frame unselected. A direct edge
       // press must select the frame and retain capture across that redraw.
       await pair.click();
@@ -214,12 +252,91 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
       expect(row.payload.youtubePresentation!.frames[0]!.last).toEqual(anchor(2));
       expect(row.payload.youtubePresentation!.frames[0]!.outgoing).toBe("linear");
+      const postDrag = authored();
+      expect(historyDepth()).toEqual({ undo: preHistory.undo + 1, redo: 0 });
+      const undo = page.getByRole("button", { name: "Undo", exact: true });
+      const redo = page.getByRole("button", { name: "Redo", exact: true });
+      await undo.click();
+      await expect.poll(authored).toEqual(preDrag);
+      await expect.poll(() => redo.isEnabled()).toBe(true);
+      expect(historyDepth()).toEqual({ undo: preHistory.undo, redo: 1 });
+      expect(await pair.getAttribute("data-type")).toBe("linear");
+      await redo.click();
+      await expect.poll(authored).toEqual(postDrag);
+      await expect.poll(() => undo.isEnabled()).toBe(true);
+      expect(historyDepth()).toEqual({ undo: preHistory.undo + 1, redo: 0 });
+      expect(await pair.getAttribute("data-type")).toBe("touching");
       await page.getByRole("button", { name: "Done", exact: true }).click();
       expect(await page.getByRole("dialog", { name: "YouTube presentation editor" }).count()).toBe(0);
       expect(errors).toEqual([]);
     } finally { await browser.close(); }
   });
 }
+
+it("restores both authored lanes with one Undo and Redo per unselected edge drag", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const { calls, authored, historyDepth } = await mount(page);
+    const camera = page.getByLabel("Camera lane", { exact: true });
+    const highlight = page.getByLabel("Highlight lane", { exact: true });
+    const initial = authored();
+    const first = camera.locator(`[data-item-id="${initial.frames[0]!.id}"]`);
+    const group = highlight.locator(`[data-item-id="${initial.groups[0]!.id}"]`);
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    const redo = page.getByRole("button", { name: "Redo", exact: true });
+    const idle = () => page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+    const word = (index: number) => page.locator(`[data-word-id="${anchor(index).ref.tokenId}"]`).boundingBox();
+    const drag = async (edge: ReturnType<Page["locator"]>, target: number, cancel = false) => {
+      await edge.scrollIntoViewIfNeeded();
+      const box = (await edge.boundingBox())!;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(target, y, { steps: 3 });
+      if (cancel) await page.keyboard.press("Escape");
+      await page.mouse.up();
+      await idle();
+    };
+    const verify = async (edge: ReturnType<Page["locator"]>, target: number, expected: Authored) => {
+      const before = authored(), depth = historyDepth(), writes = calls.length;
+      await drag(edge, target, true);
+      expect(authored()).toEqual(before);
+      expect(historyDepth()).toEqual(depth);
+      expect(calls).toHaveLength(writes);
+      // Re-select a different block so the terminal drag also starts unselected.
+      await first.click();
+      await drag(edge, target);
+      await expect.poll(authored).toEqual(expected);
+      await idle();
+      expect(calls).toHaveLength(writes + 1);
+      expect(historyDepth()).toEqual({ undo: depth.undo + 1, redo: 0 });
+      await undo.click();
+      await expect.poll(authored).toEqual(before);
+      await idle();
+      expect(historyDepth()).toEqual({ undo: depth.undo, redo: 1 });
+      await redo.click();
+      await expect.poll(authored).toEqual(expected);
+      await idle();
+      expect(historyDepth()).toEqual({ undo: depth.undo + 1, redo: 0 });
+    };
+    await first.click();
+    const w2 = (await word(2))!;
+    const movedCamera = { ...initial, frames: [initial.frames[0]!, { ...initial.frames[1]!, first: anchor(2) }] };
+    await verify(camera.getByRole("button", { name: "Frame B start edge" }), w2.x, movedCamera);
+    const w0 = (await word(0))!;
+    const movedHighlight = { ...movedCamera, groups: [{ ...initial.groups[0]!, on: anchor(0) }] };
+    await first.click();
+    expect(await group.getAttribute("aria-pressed")).toBe("false");
+    await verify(highlight.locator(`[data-highlight-id="${initial.groups[0]!.id}"][data-edge="start"]`), w0.x + 2, movedHighlight);
+    const track = (await page.locator(".youtube-timeline__track").boundingBox())!;
+    const throughEnd = structuredClone(movedHighlight);
+    delete throughEnd.groups[0]!.off;
+    await first.click();
+    await verify(highlight.locator(`[data-highlight-id="${initial.groups[0]!.id}"][data-edge="end"]`), track.x + track.width - 12, throughEnd);
+    expect(await highlight.getByRole("button", { name: "Highlight fade-out start · Through end" }).count()).toBe(1);
+  } finally { await browser.close(); }
+});
 
 // The editor is bounded by the script workspace, not the entire browser.
 // Check the actual four corner hit targets after Fit all in a compact workspace.
