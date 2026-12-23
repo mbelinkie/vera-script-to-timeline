@@ -71,7 +71,11 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             await page.locator(`[data-cmt-item="${threadId}"]`).click();
             expect(await note.count()).toBe(readOnly ? 1 : 0);
             expect(await page.locator("[data-cmt-msgs]").innerText()).toContain("Review note");
-            expect(await page.locator("[data-cmt-resolve]").getAttribute("aria-disabled")).toBe(readOnly ? "true" : "false");
+            // #1278 r2: Resolve is for Producers and Editors; the read-only roles have no such button, and can still reply.
+            const resolve = page.locator("[data-cmt-resolve]");
+            expect(await resolve.count()).toBe(readOnly ? 0 : 1);
+            if (!readOnly) expect(await resolve.getAttribute("aria-disabled")).toBe("false");
+            expect(await page.locator("[data-cmt-composer]").isEditable()).toBe(true);
           }
           await page.setViewportSize({ width: 1280, height: 800 });
           // The layout switches a frame after the resize; the sidebar shows when it has.
