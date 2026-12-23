@@ -206,7 +206,7 @@ export function prepareStashWordCutV2(
   const originalSpoken = spokenTokensV2(row);
   const movedAuthoredCamera = row.primaryVisualSequence.slots.some((slot) => {
     if (slot.kind !== "content" || slot.payload.kind !== "on_camera" ||
-      (slot.payload.framing === undefined && slot.payload.presenterChoiceId === null)) return false;
+      ((slot.payload.framing === undefined || slot.payload.framingBy === "vera") && slot.payload.presenterChoiceId === null)) return false;
     const boundary = slot.boundaryBefore;
     const start = boundary.kind === "row_start" ? 0 :
       boundary.kind === "spoken_word" || boundary.kind === "audible_word_end"

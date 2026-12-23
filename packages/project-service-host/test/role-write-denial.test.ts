@@ -1,12 +1,10 @@
-import { randomUUID } from "node:crypto";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
 import { CollaborationClient, connectCollaborationSocket } from "@vera/project-collaboration";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+import { browserCommands, projectWrites, type Write } from "./project-writes.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
-type Write = { method: string; path: string; body?: unknown };
 
 const readOnly = ["researcher", "viewer"] as const;
 const text = (value: unknown) => JSON.stringify(value);
@@ -23,45 +21,11 @@ async function stored(h: Fixture) {
   return contents;
 }
 
-async function writes(h: Fixture): Promise<Write[]> {
-  const checkpointId = randomUUID();
-  await h.documents.createCheckpoint(h.projectId, h.actors.owner!, {
-    checkpointId, clientMutationId: randomUUID(), sourceRevision: 0, name: "Saved",
-  });
-  const settings = await h.documents.getSettings(h.projectId, h.actors.owner!);
-  const { ideas: outline } = await h.documents.getIdeas(h.projectId, h.actors.owner!);
-  const idea = { id: randomUUID(), parentId: null, orderKey: "a", text: "Idea", state: "open" as const,
-    linkedDraftBlockIds: [], collapsed: false, version: 1 };
-  const ideas = { ...outline, items: [idea] };
-  const id = () => ({ clientMutationId: randomUUID() });
-  return [
-    { method: "PUT", path: "/document", body: { expectedRevision: 0, ...id(), document: { ...h.document, title: "Changed" } } },
-    { method: "POST", path: "/document/extras-operations", body: { expectedRevision: 0, ...id(),
-      operation: { kind: "stash_rows", rowIds: [h.document.activeDraft.blocks[0]!.id], bundleId: randomUUID() } } },
-    { method: "PATCH", path: "", body: { expectedProjectVersion: 1, ...id(), title: "Changed" } },
-    { method: "PUT", path: "/settings", body: { expectedSettingsRevision: settings.settingsRevision, ...id(), settings: {
-      schemaVersion: "authoring-project-settings/v1", id: randomUUID(), projectId: h.projectId, version: 1,
-      settingsHash: "sha256:" + "b".repeat(64) } } },
-    { method: "PATCH", path: "/settings", body: { baseSettingsRevision: settings.settingsRevision, ...id(),
-      setting: "hideEncodedBars", value: true } },
-    { method: "PUT", path: "/ideas", body: { expectedIdeasRevision: 0, ...id(), ideas } },
-    { method: "POST", path: "/ideas/promotions", body: { expectedIdeasRevision: 1, expectedRevision: 1, ...id(),
-      ideaId: idea.id, draftBlockId: randomUUID(), orderKey: "a",
-      destination: { sectionId: null, afterRowId: null, beforeRowId: h.document.activeDraft.blocks[0]!.id } } },
-    { method: "POST", path: "/checkpoints", body: { checkpointId: randomUUID(), ...id(), sourceRevision: 0, name: "Changed" } },
-    { method: "POST", path: `/checkpoints/${checkpointId}/approve`, body: id() },
-    { method: "POST", path: `/checkpoints/${checkpointId}/restore`, body: { expectedRevision: 0, ...id() } },
-    { method: "PATCH", path: `/members/${h.actors.outsider!.principalId}`, body: { role: "editor" } },
-    { method: "POST", path: "/write-session", body: {} },
-    { method: "POST", path: "/agent-pairing-offers", body: { agentLabel: "Local Mac", protocolVersion: AGENT_PROTOCOL_VERSION } },
-  ];
-}
-
 it("refuses every Authoring write from a Researcher or Viewer on the server and stores nothing", async () => {
   const h = await accountFixture();
   try {
     await h.addResearcher();
-    const attempts = await writes(h);
+    const attempts = await projectWrites({ ...h, owner: h.actors.owner!, outsiderId: h.actors.outsider!.principalId });
     const direct = (who: string, { method, path, body }: Write) => fetch(`${h.origin}/v1/projects/${h.projectId}${path}`, {
       method, headers: { authorization: h.bearers[who]!, "content-type": "application/json" }, body: text(body),
     });
@@ -85,10 +49,7 @@ it("refuses every Authoring write from a Researcher or Viewer on the server and 
         await refused();
         await refused(lease);
       }
-      // Browser-only editing commands name the script in the body instead of the path.
-      for (const path of ["/command", "/visual-command", "/research-insert", "/research-trim", "/research-stash",
-        "/research-replace", "/research-audio-insert", "/research-still-insert", "/research-quote-insert",
-        "/research-quote-box-edit", "/research-quote-display-default", "/youtube-presentation"]) {
+      for (const path of browserCommands) {
         for (const value of [undefined, lease]) {
           const response = await h.request("/authoring" + path, who, { method: "POST",
             headers: { "content-type": "application/json", ...(value && { "x-vera-write-session": value }) },

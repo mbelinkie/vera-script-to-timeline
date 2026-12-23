@@ -2,6 +2,27 @@ import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authorin
 
 // UI-only state. The host owns eligibility, timing and capture evidence.
 export const DEFAULT_INSPECTOR_WIDTH = 360;
+// Below one source pixel per output pixel the compositor must enlarge the
+// crop, so its text and raster details may look soft at the project output.
+const SOFT_CROP_WARNING_SOURCE_PIXELS_PER_OUTPUT_PIXEL = 1;
+
+/**
+ * Compare the pixels in a page crop with the project's actual output raster.
+ * This deliberately uses page and capture dimensions, never the editor's
+ * zoom, pan or CSS viewport size.
+ */
+export function cropResolution(crop, pageWidth, pageHeight, capture, outputRaster) {
+  if (![crop?.width, crop?.height, pageWidth, pageHeight, capture?.width, capture?.height,
+    outputRaster?.width, outputRaster?.height].every(value => Number.isFinite(value) && value > 0)) return null;
+  const sourceWidth = capture.width * crop.width / pageWidth;
+  const sourceHeight = capture.height * crop.height / pageHeight;
+  const sourcePixelsPerOutputPixel = Math.min(sourceWidth / outputRaster.width, sourceHeight / outputRaster.height);
+  if (![sourceWidth, sourceHeight, sourcePixelsPerOutputPixel].every(value => Number.isFinite(value) && value > 0)) return null;
+  return { sourceWidth, sourceHeight, outputWidth: outputRaster.width, outputHeight: outputRaster.height,
+    sourcePixelsPerOutputPixel,
+    warning: sourcePixelsPerOutputPixel < SOFT_CROP_WARNING_SOURCE_PIXELS_PER_OUTPUT_PIXEL };
+}
+
 export function preferredInspectorWidth(value) {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.max(260, Math.min(560, Math.round(value)))
