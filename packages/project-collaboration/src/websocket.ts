@@ -37,6 +37,8 @@ interface BrowserUpgradeGrant {
 
 export interface BrowserCollaborationUpgrade {
   origin: string;
+  /** The one header, besides the cookie, that the trusted account port may read. */
+  sessionHeader?: string;
   redeem(request: Request, projectId: string, ticket: string): Promise<BrowserUpgradeGrant>;
 }
 
@@ -47,6 +49,8 @@ export interface CollaborationSocketDeps {
   /** The exact Host header this listener answers to, e.g. `127.0.0.1:43112`. */
   expectedHost: string;
   browser?: BrowserCollaborationUpgrade;
+  /** Extra headers for an accepted browser upgrade. */
+  answer?: (request: IncomingMessage) => Record<string, string>;
   /** Track authentication, socket lifetime and departure even after disconnect. */
   trackUpgrade?: (work: Promise<void>) => void;
   isAccepting?: () => boolean;
@@ -160,6 +164,9 @@ export function createCollaborationUpgradeHandler(
   const browserSockets = new WebSocketServer({
     noServer: true, maxPayload: MAX_MESSAGE_BYTES, handleProtocols: () => BROWSER_COLLABORATION_PROTOCOL,
   });
+  browserSockets.on("headers", (headers, request) => {
+    for (const [name, value] of Object.entries(deps.answer?.(request) ?? {})) headers.push(`${name}: ${value}`);
+  });
   return (request, socket, head) => {
     socket.on("error", () => { socket.destroy(); });
     const upgrade = async () => {
@@ -193,8 +200,10 @@ export function createCollaborationUpgradeHandler(
           }
           // The trusted account port receives the cookie and origin context only.
           // Do not forward the proof or a claimed identity to the provider.
+          const session = deps.browser.sessionHeader && request.headers[deps.browser.sessionHeader];
           const accountRequest = new Request(deps.browser.origin + target, {
             headers: { cookie: request.headers.cookie ?? "", origin: deps.browser.origin,
+              ...(typeof session === "string" && deps.browser.sessionHeader && { [deps.browser.sessionHeader]: session }),
               ...(site !== undefined && { "sec-fetch-site": site }) },
           });
           grant = await deps.browser.redeem(accountRequest, browserPath[1]!, proof);

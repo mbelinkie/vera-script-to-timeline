@@ -1,0 +1,154 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createServer, request as nodeRequest } from "node:http";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { FRONT_DOOR_HEADER, signHandover } from "../src/front-door.js";
+import { protectedCheckoutRoots } from "../src/serve.js";
+import { builtRelease, nodeProblem } from "../src/serve-shared.js";
+import { SharedAdmissionGate, type AdmissionIdentity } from "../src/shared-admission-fence.js";
+import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from "./disposable-postgres.js";
+import { unusedLoopbackPort } from "./loopback-port.js";
+import { migrateShared, ownAuthoringSchema, provisionCatalog } from "./shared-postgres-fixture.js";
+
+vi.setConfig({ testTimeout: 40_000, hookTimeout: 120_000 });
+const command = fileURLToPath(new URL("../src/serve-shared.ts", import.meta.url));
+const secret = randomBytes(32).toString("base64url"), password = "synthetic-" + randomBytes(16).toString("hex");
+
+it("takes a built folder's commit from its manifest, and needs no Git there", async () => {
+  const root = await mkdtemp("/tmp/vera-release-");
+  try {
+    expect(() => protectedCheckoutRoots(root)).toThrow();
+    await writeFile(join(root, ".pilot-release.json"), JSON.stringify({ commit: "c".repeat(40) }));
+    expect(protectedCheckoutRoots(root)).toEqual([root]);
+    expect(builtRelease(root).commit).toBe("c".repeat(40));
+    await writeFile(join(root, ".pilot-release.json"), JSON.stringify({ commit: "main" }));
+    expect(() => builtRelease(root)).toThrow();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("names the Node version it needs", () => {
+  for (const right of ["24.19.0", "24.20.1"]) expect(nodeProblem(undefined, right)).toBeUndefined();
+  for (const wrong of ["22.24.0", "24.18.9", "25.0.0"]) expect(nodeProblem(undefined, wrong)).toContain(wrong);
+});
+
+/** Research #287: the real `serve:shared` process on real PostgreSQL, as Research's host starts it. */
+describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
+  let postgres: DisposablePostgres, admin: pg.Client, root: string, port: number, identity: AdmissionIdentity, env: Record<string, string>;
+  const children: ChildProcess[] = [];
+  const at = (name: string) => join(root, name);
+  beforeAll(async () => {
+    postgres = await startDisposablePostgres();
+    root = await mkdtemp("/tmp/vera-serve-shared-");
+    const database = "vera_catalog_synthetic";
+    const bootstrap = new pg.Client({ connectionString: postgres.url("operator", "postgres") });
+    await bootstrap.connect(); await bootstrap.query(`CREATE DATABASE ${database}`); await bootstrap.end();
+    admin = new pg.Client({ connectionString: postgres.url("operator", database) });
+    await admin.connect();
+    const target = await provisionCatalog(admin, database);
+    await ownAuthoringSchema(admin); await migrateShared(postgres, target);
+    for (const name of ["gate", "countdowns"]) await mkdir(at(name), { mode: 0o700 });
+    await writeFile(at("authoring.password"), password + "\n", { mode: 0o600 });
+    await writeFile(at("front-door.secret"), secret + "\n", { mode: 0o600 });
+    identity = { deployment: randomUUID(), database: target, epoch: 1 };
+    const gate = new SharedAdmissionGate(at("gate"));
+    await gate.openVerified(await gate.initializeClosed(identity, randomUUID()), () => Promise.resolve("b".repeat(64)));
+    port = await unusedLoopbackPort();
+    env = { PATH: process.env.PATH!, VERA_STT_MODE: "shared-catalog", VERA_STT_SHARED_HOST: "127.0.0.1", VERA_STT_SHARED_PORT: String(port),
+      VERA_STT_SOURCE_SHA: builtRelease().commit, VERA_STT_SHARED_CONTRACT: "1",
+      VERA_STT_SHARED_DATABASE_PORT: new URL(postgres.url("operator", database)).port,
+      VERA_STT_SHARED_PASSWORD_FILE: at("authoring.password"), VERA_STT_SHARED_FRONT_DOOR_SECRET_FILE: at("front-door.secret"),
+      VERA_STT_SHARED_COUNTDOWN_ROOT: at("countdowns"), VERA_STT_SHARED_ADMISSION_ROOT: at("gate"),
+      VERA_STT_SHARED_IDENTITY: JSON.stringify(identity), VERA_STT_SHARED_PENDING_FILE: at("pending") };
+  });
+  afterEach(() => { for (const child of children.splice(0)) if (child.exitCode === null) child.kill("SIGKILL"); });
+  afterAll(async () => { await admin?.end(); postgres?.stop(); await rm(root, { recursive: true, force: true }); });
+
+  const start = (change: Record<string, string | undefined> = {}) => {
+    const child = spawn(process.execPath, ["--import", "tsx", command], { env: { ...env, ...change }, stdio: ["ignore", "pipe", "pipe"] });
+    children.push(child);
+    let output = "";
+    child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+    child.stderr.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+    const exited = once(child, "exit").then(([code]) => code as number | null);
+    return { child, exited, output: () => output };
+  };
+  /** Every refusal ends the process, names the piece, repeats no secret and leaves no lease. */
+  const refused = async (change: Record<string, string | undefined>, ...named: string[]) => {
+    const run = start(change);
+    expect(await run.exited, run.output()).toBe(1);
+    for (const text of named) expect(run.output()).toContain(text);
+    expect(run.output()).not.toContain(password); expect(run.output()).not.toContain(secret);
+    expect(await readdir(join(root, "gate", "leases"))).toEqual([]);
+  };
+  const ask = (path: string, headers: Record<string, string> = {}, method = "GET") => new Promise<number>((done, fail) => {
+    const outgoing = nodeRequest({ host: "127.0.0.1", port, path, method, headers: { host: `127.0.0.1:${port}`, ...headers } },
+      response => { response.resume(); done(response.statusCode!); }).on("error", fail);
+    outgoing.end();
+  });
+  const signed = (path: string) => ({ [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "asset", method: "GET", path, issuedAt: Date.now(),
+    sessionId: "s".repeat(43), expiresAt: Date.now() + 60_000 }) });
+
+  it("starts, serves only the front door, keeps agents out until committed, and drains on SIGTERM", async () => {
+    await writeFile(at("pending"), "");
+    const run = start();
+    await vi.waitFor(() => { expect(run.output()).toContain("listening"); }, 30_000);
+    expect(await ask("/next/app.js", signed("/next/app.js"))).toBe(200);
+    expect(await ask("/next/app.js")).toBe(403);
+    // The build agent's own address: closed while pending, then left to its own credential.
+    expect(await ask("/v1/agent-pairing/consume", {}, "POST")).toBe(403);
+    await rm(at("pending"));
+    expect(await ask("/v1/agent-pairing/consume", {}, "POST")).not.toBe(403);
+    // A tunnel aimed at this port, even with a right statement or the right Host.
+    for (const header of ["cf-connecting-ip", "cf-access-jwt-assertion", "x-forwarded-for", "forwarded", "via"]) {
+      expect(await ask("/v1/agent-pairing/consume", { [header]: "203.0.113.9" }, "POST"), header).toBe(403);
+      expect(await ask("/next/app.js", { ...signed("/next/app.js"), [header]: "203.0.113.9" }), header).toBe(403);
+    }
+    // Nothing secret where another program can list it.
+    expect(await readFile(`/proc/${run.child.pid}/cmdline`, "utf8").catch(() => "")).not.toContain(password);
+    run.child.kill("SIGTERM");
+    expect(await run.exited, run.output()).toBe(0);
+    expect(await readdir(join(root, "gate", "leases"))).toEqual([]);
+    expect(run.output()).not.toContain(password);
+  });
+
+  it("names every missing setting at once", async () => {
+    await refused({ VERA_STT_SHARED_PORT: undefined, VERA_STT_SHARED_IDENTITY: undefined, VERA_STT_SHARED_FRONT_DOOR_SECRET_FILE: undefined },
+      "VERA_STT_SHARED_PORT is missing", "VERA_STT_SHARED_IDENTITY is missing", "VERA_STT_SHARED_FRONT_DOOR_SECRET_FILE is missing");
+    await refused({ VERA_STT_QA_DATABASE_URL: "postgres://x" }, "VERA_STT_QA_DATABASE_URL does not belong");
+  });
+
+  it("refuses a release or contract that does not match", async () => {
+    await refused({ VERA_STT_SOURCE_SHA: "d".repeat(40) }, "versions do not match", "dddddddddddd");
+    await refused({ VERA_STT_SHARED_CONTRACT: "2" }, "versions do not match", "host contract 1");
+  });
+
+  it.each([["authoring.password", "database password"], ["front-door.secret", "front-door secret"]])("refuses a missing, readable, linked or malformed %s", async (file, label) => {
+    await rename(at(file), at("kept"));
+    try {
+      await refused({}, `${label} file is missing`);
+      await symlink(at("kept"), at(file));
+      await refused({}, `${label} file is not an ordinary file`);
+      await rm(at(file)); await writeFile(at(file), "short\n", { mode: 0o600 });
+      await refused({}, `${label} file must be`);
+      await writeFile(at(file), await readFile(at("kept"))); await chmod(at(file), 0o644);
+      await refused({}, `${label} file can be read by other people`);
+    } finally { await rm(at(file), { force: true }); await rename(at("kept"), at(file)); }
+  });
+
+  it("refuses a closed gate, another database, a used port, and a database it may not use", async () => {
+    await refused({ VERA_STT_SHARED_IDENTITY: JSON.stringify({ ...identity, epoch: 2 }) }, "gate is closed, or open for another database");
+    await refused({ VERA_STT_SHARED_ADMISSION_ROOT: at("countdowns") }, "never been opened");
+    await refused({ VERA_STT_SHARED_DATABASE_PORT: String(await unusedLoopbackPort()) }, "PostgreSQL did not accept");
+    await admin.query("GRANT SELECT ON public.verified_member_emails TO vera_authoring_runtime");
+    try { await refused({}, "migrations or privileges"); }
+    finally { await admin.query("REVOKE SELECT ON public.verified_member_emails FROM vera_authoring_runtime"); }
+    const squatter = createServer().listen(port, "127.0.0.1");
+    await once(squatter, "listening");
+    try { await refused({}, `port ${port} is already in use`); } finally { squatter.close(); }
+  });
+});
