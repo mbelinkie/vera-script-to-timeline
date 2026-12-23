@@ -649,6 +649,71 @@ describe("mounted presentation parent controller", () => {
     expect(commit).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the camera catch and live Command bypass from one saved crop, then writes only the terminal result", async () => {
+    const { controller, projection, commit } = editableSetup();
+    const frame = projection.saved!.frames[0]!;
+    controller.timelineCallbacks.onSelect({ kind: "camera", id: frame.id });
+    const edit = controller.viewportCallbacks.onEditIntent;
+    const sample = { phase: "start" as const, pointerId: 1, hit: { kind: "frame" as const, id: frame.id, role: "body" as const },
+      start: { x: 100, y: 100 }, point: { x: 100, y: 100 }, startScreen: { x: 0, y: 0 }, screenPoint: { x: 0, y: 0 }, scale: 4 };
+    const near = { ...sample, phase: "move" as const, point: { x: 418, y: 100 }, screenPoint: { x: 1272, y: 0 } };
+    edit(sample); edit(near);
+    expect(controller.snapshot().viewport).toMatchObject({ cameraGuideX: 640, liveRect: { x: 320, y: 0, width: 640, height: 360 } });
+    edit({ ...near, metaKey: true, pointerId: 2 });
+    expect(controller.snapshot().viewport.cameraGuideX).toBe(640);
+    edit({ ...near, metaKey: true });
+    expect(controller.snapshot().viewport).toMatchObject({ cameraGuideX: null, liveRect: { x: 318, y: 0, width: 640, height: 360 } });
+    edit({ ...near, metaKey: false });
+    expect(controller.snapshot().viewport.cameraGuideX).toBe(640);
+    edit({ ...near, phase: "cancel" });
+    expect(controller.snapshot().viewport.cameraGuideX).toBeNull();
+    expect(controller.snapshot().item).toEqual(frame);
+    expect(commit).not.toHaveBeenCalled();
+    edit(sample); edit(near);
+    controller.capture(null);
+    expect(controller.snapshot().viewport.cameraGuideX).toBeNull();
+    controller.capture("blob:synthetic");
+    edit({ ...near, phase: "end" });
+    expect(commit).not.toHaveBeenCalled();
+    edit(sample); edit(near);
+    edit({ ...near, phase: "end" });
+    edit({ ...near, phase: "end" });
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[1]).toEqual([{ ...frame, crop: { x: 320, y: 0, width: 640 } }, projection.saved!.frames[1]]);
+    expect(commit.mock.lastCall?.[2]).toEqual(projection.saved!.groups);
+    expect(controller.snapshot().viewport.cameraGuideX).toBeNull();
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 320, y: 0, width: 640, height: 360 });
+    edit(sample);
+    edit({ ...sample, phase: "move", point: { x: 102, y: 100 } });
+    expect(controller.snapshot().viewport.cameraGuideX).toBe(640);
+    edit({ ...sample, phase: "end", point: { x: 102, y: 100 } });
+    expect(commit).toHaveBeenCalledTimes(1); // snapped to the already saved crop
+    expect(controller.snapshot().viewport.cameraGuideX).toBeNull();
+  });
+
+  it("switches Option-centered resize at the same point and commits the release modifier exactly once", async () => {
+    const { controller, projection, commit } = editableSetup();
+    const frame = projection.saved!.frames[0]!;
+    controller.timelineCallbacks.onSelect({ kind: "camera", id: frame.id });
+    const edit = controller.viewportCallbacks.onEditIntent;
+    const sample = { phase: "start" as const, pointerId: 4, hit: { kind: "frame" as const, id: frame.id, role: "se" as const },
+      start: { x: 640, y: 360 }, point: { x: 640, y: 360 }, startScreen: { x: 0, y: 0 }, screenPoint: { x: 0, y: 0 }, scale: 4 };
+    const move = { ...sample, phase: "move" as const, point: { x: 560, y: 315 }, screenPoint: { x: -320, y: -180 } };
+    edit(sample); edit(move);
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 0, y: 0, width: 560, height: 315 });
+    edit({ ...move, altKey: true });
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 80, y: 45, width: 480, height: 270 });
+    edit({ ...move, altKey: false });
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 0, y: 0, width: 560, height: 315 });
+    expect(commit).not.toHaveBeenCalled();
+    edit({ ...move, phase: "end", altKey: true });
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[1]).toEqual([{ ...frame, crop: { x: 80, y: 45, width: 480 } }, projection.saved!.frames[1]]);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 80, y: 45, width: 480, height: 270 });
+  });
+
   it("snaps a full-source edge from the saved anchor, previews, cancels and commits only once", async () => {
     const { controller, projection, commit, stale } = editableSetup();
     const a = projection.saved!.frames[0]!, b = projection.saved!.frames[1]!;

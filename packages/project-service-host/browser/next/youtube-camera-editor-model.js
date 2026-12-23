@@ -1,7 +1,7 @@
 // Candidate frames only. The saved projection and its full source basis remain
 // immutable; the host independently verifies every submitted anchor and crop.
 import { layout, snap } from "./youtube-camera-holds.js";
-import { proposedCrop } from "./youtube-camera-crop.js";
+import { cropProposal } from "./youtube-camera-crop.js";
 import { wordAction } from "./youtube-timeline-model.js";
 
 const sameRef = (a, b) => a?.tokenId === b?.tokenId &&
@@ -51,11 +51,14 @@ export function changeCameraEdge(saved, base, id, edge, position) {
   const first = anchorAt(base, proposed.start), last = anchorAt(base, proposed.end);
   return structuredClone(saved.frames).map(f => f.id === id ? { ...f, first, last } : f);
 }
-export function changeCameraCrop(saved, id, sample) {
+export function cameraCropProposal(saved, id, sample) {
   const frame = saved.frames.find(f => f.id === id);
-  if (!frame || sample.hit?.kind !== "frame" || sample.hit.id !== id) return null;
-  const crop = proposedCrop(frame.crop, sample.hit.role, sample.start, sample.point);
-  return crop ? structuredClone(saved.frames).map(f => f.id === id ? { ...f, crop } : f) : null;
+  if (!frame || sample.hit?.kind !== "frame" || sample.hit.id !== id) return { frames: null, guideX: null };
+  const { crop, guideX } = cropProposal(frame.crop, sample.hit.role, sample.start, sample.point, sample);
+  return { frames: crop ? structuredClone(saved.frames).map(f => f.id === id ? { ...f, crop } : f) : null, guideX };
+}
+export function changeCameraCrop(saved, id, sample) {
+  return cameraCropProposal(saved, id, sample).frames;
 }
 export function changeCameraTransition(saved, base, from, to, outgoing) {
   const pair = cameraLayout(saved, base).pairs.find(p => p.from === from && p.to === to);

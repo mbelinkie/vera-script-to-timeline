@@ -8,7 +8,7 @@ import { appliedInspectorWidth, preferredInspectorWidth, selectionFromViewport,
 import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight, highlightTiming, reviseHighlightTiming } from "./youtube-highlight-editor-model.js";
 import { fadeSeconds } from "./youtube-highlight-timing.js";
 import { drawBox } from "./youtube-highlight-box.js";
-import { addCameraFrame, cameraLayout, changeCameraEdge, changeCameraTransition, changeCameraCrop, deleteCameraFrame } from "./youtube-camera-editor-model.js";
+import { addCameraFrame, cameraLayout, changeCameraEdge, changeCameraTransition, cameraCropProposal, deleteCameraFrame } from "./youtube-camera-editor-model.js";
 
 import { bounds } from "./youtube-camera-holds.js";
 
@@ -30,7 +30,7 @@ export function createPresentationEditorController({ projection, current, publis
     ready = value.resolution?.status === "ready" ? value.resolution : null;
   };
   adopt(projection);
-  let edgeGesture = null, cameraDraft = null;
+  let edgeGesture = null, cameraDraft = null, cameraGuideX = null;
   let draft = null, transaction = null, locked = false, message = "";
   const base = () => projection.timing.status === "word" ? projection.timing.sourceBasis : null;
   let imageSrc = null, selection = null, pending = null, gesture = null, disposed = false;
@@ -109,7 +109,7 @@ export function createPresentationEditorController({ projection, current, publis
       canUndo: editable() && historyAvailable("undo"), canRedo: editable() && historyAvailable("redo"),
       selectedLabel,
       viewport: { pageWidth: projection.pageWidth, pageHeight: projection.pageHeight, imageSrc,
-        sourceId: imageSrc ? saved.capture.rasterDigest : undefined, frames, highlights, draftRect: draft,
+        sourceId: imageSrc ? saved.capture.rasterDigest : undefined, frames, highlights, draftRect: draft, cameraGuideX,
         ...viewportSelection(selection, saved), liveRect,
         editable: editable(), mode: pending?.kind === "highlight" && commit ? "draw" : "select" },
       timeline: timeline ? { ...timelineWithEdges(), holds, pairs: layout?.pairs, sourceTimeSeconds: null, playing: false, clockAvailable: false,
@@ -121,7 +121,7 @@ export function createPresentationEditorController({ projection, current, publis
   const cancel = () => {
     if (pending?.anchor && (pending.kind === "camera" || !commit)) emit({ type: "cancel-add", kind: pending.kind, anchor: pending.anchor });
     if (gesture?.target && !commit) emit({ type: "geometry", selection: gesture.target, sample: { ...gesture.sample, phase: "cancel" } });
-    pending = gesture = draft = edgeGesture = cameraDraft = null;
+    pending = gesture = draft = edgeGesture = cameraDraft = cameraGuideX = null;
   };
   const select = next => {
     if (!active() || transaction || locked || !saved?.enabled || !imageSrc || !next) return;
@@ -132,7 +132,7 @@ export function createPresentationEditorController({ projection, current, publis
     if (!active() || !editable()) return;
     const token = {};
     const before = projection;
-    transaction = token; pending = gesture = draft = edgeGesture = cameraDraft = null; message = ""; change();
+    transaction = token; pending = gesture = draft = edgeGesture = cameraDraft = cameraGuideX = null; message = ""; change();
     let result;
     try { result = await action(before); } catch { result = { ok: false, message: "Presentation save could not be confirmed. Reopen this footage." }; }
     if (!active() || transaction !== token) return;
@@ -198,6 +198,7 @@ export function createPresentationEditorController({ projection, current, publis
     },
     capture(src) {
       if (!active() || transaction || locked || projection.captureStatus !== "ready" || !projection.capture || !saved?.enabled) return;
+      if (src !== imageSrc) cancel();
       imageSrc = src; change();
     },
     viewportCallbacks: {
@@ -225,8 +226,9 @@ export function createPresentationEditorController({ projection, current, publis
           emit({ type: "geometry", selection: g.target, sample }); return;
         }
         if (g.target?.kind === "camera") {
-          const frames = sample.phase === "cancel" ? null : changeCameraCrop(saved, g.target.id, sample);
+          const { frames, guideX } = sample.phase === "cancel" ? { frames: null, guideX: null } : cameraCropProposal(saved, g.target.id, sample);
           cameraDraft = terminal ? null : frames;
+          cameraGuideX = terminal ? null : guideX;
           if (sample.phase === "end" && frames && !same(frames, saved.frames)) { saveCamera(frames, "Change camera crop"); return; }
           change(); return;
         }
@@ -310,7 +312,7 @@ export function createPresentationEditorController({ projection, current, publis
     resize(available) { return appliedInspectorWidth(width, available, MIN_CANVAS, DIVIDER); },
     setWidth(value) { if (active()) width = preferredInspectorWidth(value); return width; },
     done() { if (!active() || transaction) return; cancel(); disposed = true; close(); },
-    dispose() { disposed = true; transaction = pending = gesture = draft = edgeGesture = cameraDraft = null; },
+    dispose() { disposed = true; transaction = pending = gesture = draft = edgeGesture = cameraDraft = cameraGuideX = null; },
   };
 }
 
