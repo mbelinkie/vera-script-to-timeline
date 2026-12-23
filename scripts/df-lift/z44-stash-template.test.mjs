@@ -98,7 +98,9 @@ test("shell binds actual count or true empty state, not prototype data; controls
   }
   assert.equal(z44Template(receipt(rows), "default"), null);
   assert.equal(z44Template(receipt(rows), "comments"), null);
-  assert.equal(z44Template(receipt(rows, "viewer"), "stash"), null);
+  for (const role of ["viewer", "researcher", null, "unknown", "owner", "administrator"]) {
+    assert.equal(z44Template(receipt(rows, role), "stash"), null);
+  }
   assert.equal(z44Template(null, "stash"), null);
   assert.equal(z44Template(receipt(rows, null), "stash"), null);
   assert.equal(z44Template(receipt([{ id: "duplicate" }, { id: "duplicate" }]), "stash"), null);

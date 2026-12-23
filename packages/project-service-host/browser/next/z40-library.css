@@ -85,3 +85,9 @@
   outline: 2px solid #c49b50;
   outline-offset: 2px;
 }
+
+/* r36's style-focus for the search box and the Usage filter. */
+#next-side-panel [data-fpanel] :is(input[type="search"], [data-fp-use]):focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
