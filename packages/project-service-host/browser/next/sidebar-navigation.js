@@ -1,3 +1,5 @@
+import { isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
+
 // Shared page navigation state, independent of region rendering or projections.
 // Captured row-two templates. The live selection follows the saved role and sidebar.
 // Never use this state as an authorization role.
@@ -10,19 +12,25 @@ export function row2State(value) {
 // never URL-selectable.
 export function sidebarPanel(params) {
   const requested = params?.get("panel");
-  return requested === "stash" || requested === "comments" ? requested : "library";
+  if (requested === "stash" || requested === "comments") return requested;
+  // r36's srtStart: Sorting opens with Stash where the Library was. Sorting has no Library tab.
+  return params?.get("z56-state") === "sorting" ? "stash" : "library";
 }
 
-// Viewer chrome follows only the real role. A Viewer may open Comments (DF-58)
-// but never the Stash.
+// Verified read-only members may read Comments but never Stash. Unknown
+// receipts render the conservative Library chrome, without granting a tab.
 export function row2Selected(role, requested) {
-  if (role === "viewer") return requested === "comments" ? "viewer-comments" : "role-viewer";
-  if (role === "producer" || role === "editor") {
-    if (requested === "stash" || requested === "comments") return requested;
-    if (role === "producer") return "role-producer";
+  if (isAuthoringReadOnly(role)) {
+    return isAuthoringRole(role) && requested === "comments" ? "viewer-comments" : "role-viewer";
   }
-  return "default";
+  if (requested === "stash" || requested === "comments") return requested;
+  return role === "producer" ? "role-producer" : "default";
 }
+
+// Row 2's controls, by the marker each keeps when a redraw replaces the row.
+export const row2TabMarkers = Object.freeze({ library: "data-foot-btn", stash: "data-stash-btn", comments: "data-cmt-view-btn" });
+export const row2Markers = Object.freeze(["data-otosort", "data-oback", "data-undo", "data-undomenu", "data-r32hist-btn",
+  "data-cxbtn", ...Object.values(row2TabMarkers), "data-r32build-btn"]);
 
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
@@ -41,4 +49,23 @@ export function tabAddress(href, tab) {
 export function shouldMountLibrary(ctx) {
   const selected = row2Tab(row2Selected(ctx.savedProject?.headerContext?.role, sidebarPanel(ctx.params)));
   return Boolean(ctx.savedProject) && selected !== "stash" && selected !== "comments";
+}
+
+// Opening a tab or History from the keyboard loads a new address. The arriving
+// page puts focus back where the design's single page would have left it, once,
+// and only at the exact address that was opened.
+// A keyboard or screen-reader press reports no pointer. A real pointer press keeps
+// the plain page load, as the design draws no ring for it.
+export const pressedWithoutPointer = (event) => !event?.pointerType;
+const arrivalKey = (target) => "vera.next.arrival-focus." + target;
+export function rememberArrival(view, target, destination) {
+  try { view.sessionStorage.setItem(arrivalKey(target), destination); } catch { /* Navigation still works. */ }
+}
+export function takeArrival(view, target) {
+  try {
+    const destination = view.sessionStorage.getItem(arrivalKey(target));
+    if (destination === null || destination === undefined) return false;
+    view.sessionStorage.removeItem(arrivalKey(target));
+    return destination === view.location.href;
+  } catch { return false; }
 }

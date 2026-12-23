@@ -86,6 +86,44 @@ note there which locked version it grew from.
 Two entries have no file to lock: `footage-jump-695` is covered by the S03
 designs, and `research-producer-controls` has not been found.
 
+## Making an approved improvement the locked look
+
+For a deliberate improvement from the fresh-eyes passes (#1933), when the app
+should now look better than the locked design (#1934). Ordinary work still
+matches the design. Use one entry per PR, not one per tweak.
+
+1. **Copy, then edit the copy.** Copy the design file that the region renders
+   (`reference`) under a new name and change only the improved part. Commit it
+   in `docs/prototypes/issue-<n>/` with every file it loads. Zip large ones.
+2. **Add it to `references.json`** as a new `feature` entry with a new id.
+   `authority` names only the improved part. `accepted.link` is the decision on
+   #1933. Anything on its "Ask Matthew first" list needs his own comment
+   instead. Never describe an improvement as seen by him if it wasn't.
+3. **Point the region at it:** set `authority` and `reference.design` to the new
+   id. Keep it `locked`, or lock it. If the region names a `state`, or its styles
+   are lifted, add a copy of that state for the new entry in `states.json`.
+   Do the same for every other region that shows the improved part.
+4. **Change the app.** For generated styles, point the recipe in
+   `scripts/df-lift/regions/` at the new entry and regenerate. Don't edit
+   generated files, because the next run overwrites them. Use the pinned
+   Chromium: a newer one adds properties that CI's drift check rejects.
+5. **Prove it both ways.** `fidelity:verify` and the region's gate pass at both
+   sizes. Put the old look back in the app, and the same gate must fail.
+6. **Record it** in `docs/prototypes/issue-<n>/README.md`: before and after
+   pictures, the rule it follows or the exception it adds
+   (`docs/design-rules.md`, #1952), and the decision link. The PR's independent
+   reviewer checks the record.
+
+Don't add or widen a mask, size or ignored property to make an improvement pass,
+and don't set a locked region back to `pending`. The old entry stays, because
+other regions still use it. A later improvement to the same part starts from the
+newest entry. Example: [the row menu](../../docs/prototypes/issue-1934/README.md).
+
+Research has its own version of these steps, written but not merged yet: branch
+`claude/1934-improved-look` of `vera-research-video-clips`, commit
+[`0cc77b87`](https://github.com/mbelinkie/vera-research-video-clips/blob/0cc77b87bf1a622a9654369648af03fc448beaec/design/fidelity/README.md#making-an-approved-improvement-the-locked-look).
+It has no reference entry or committed trial.
+
 ## Formats
 
 A state (`states.json`, DF-02): one named state of one locked design, and how to
@@ -334,3 +372,52 @@ the book asks for is missing from the reports (for example, a lost shard).
 - Table's decision threads and the Claude Design version ids were not available.
 - Linux system fonts differ from the Mac. Only Inter is fixed, so text in another
   family can differ between a Mac run and CI.
+
+## Whole-window composition and review (#1856)
+
+Crop fidelity alone is not whole-window acceptance. The first-batch
+[composition inventory](composition.json) maps the actual Authoring areas and
+workflows to individual governing regions, their existing lock status and an
+outstanding issue. Pending references may later be locked through the normal
+approval path; the inventory grants no approvals, masks or new pixel locks.
+CI compares coverage to the commit the PR branched from, refuses disappearing entries and
+lock downgrades, and checks the merged region map in the ordinary root tests.
+
+The existing required Design seed jobs exercise the enrolled synthetic
+Harbor Lights project on the shipped /next/ renderer, including the default
+Script and Sorting screens at both design sizes. Composition checks cover
+header controls, row containment, overlap, body/footer and the adjacent
+Script panes. A temporary displaced Settings control is a negative control;
+it must fail and must be restored before further checks. Seed artifacts
+include actual full-window PNGs and matching JSON (tested SHA, PR head if
+applicable, viewport, role, geometry and visible unwired markers). Geometry
+PASS does not mean image inspection or functional PASS.
+
+For affected UI PRs, the existing PR finish lane must require a separate
+full-window inspection and coverage result on the exact candidate (or an
+explicitly identified tested merge candidate). A source-only reviewer cannot
+provide visual PASS. This requirement applies even when independent code
+review is temporarily waived; do not waive the required CI or mark an
+uninspected image accepted. In the PR comment, link actual PNGs and geometry
+receipts, identify the image-capable reviewer, governing design, renderer,
+role, viewport and result. Include both design sizes and applicable wide and
+narrow/large-text cases. For each affected control/workflow record actual
+action, expected and observed result, saved/reopened/downstream verification
+where relevant, evidence link and PASS, FAIL, BLOCKED or explicitly deferred.
+A missing image, unavailable reviewer, unsupported scenario or missing
+workflow evidence is not PASS; give the exact prerequisite and owning issue.
+A reproducible FAIL needs a deduplicated remediation owner and regression.
+Do not use unrelated UI gaps to hold non-UI PRs.
+
+`findings` in the same file lists each whole-screen defect the audit found: what
+the design asks for, what the app did, its status and the issue that owns it.
+Close one by changing its status. CI refuses a finding without an owner, and
+refuses one that disappears.
+
+The inventory is the starting queue, not a completed audit. In particular,
+#1857 owns Harbor Lights ranges and #1858 owns Build; do not duplicate their
+changes. Settings, other menu/dialog entries, Library/Viewer, card/clip
+workflows, responsive/role/classic cases and remaining destination families
+still require independent inspection and a per-control result. Split follow-up
+issues through the ordinary protected workflow and update the inventory with
+their actual issue links; no fabricated follow-up numbers or inferred PASS.

@@ -110,10 +110,27 @@ class TrackRolesV2(TypedDict):
     markerTrackId: str
 
 
+class DefaultFadeMs(TypedDict):
+    music: int
+    ambience: int
+    effects: int
+    dialogue: int
+
+
+class RowAudioTreatmentV2(TypedDict):
+    defaultFadeMs: DefaultFadeMs
+    speechOverNarration: Literal["warn"]
+
+
 class LogicalSourceBoundsV2(TypedDict):
     startFrame: NonNegativeSafeInteger
     endFrame: PositiveSafeInteger
     frameRate: RationalRate
+
+
+class PixelSizeV1(TypedDict):
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
 
 
 class RecognizedWord(TypedDict):
@@ -331,7 +348,7 @@ class SourceAudioStreamMappingV1(TypedDict):
     streamIndex: NonNegativeSafeInteger
     sampleRate: PositiveSafeInteger
     packagePtsOrigin: NonNegativeRationalTime
-    loggedTimeAtPackageOrigin: NonNegativeRationalTime
+    loggedTimeAtPackageOrigin: RationalTime
     audioHash: ContentHash
     probeHash: ContentHash
 
@@ -352,6 +369,14 @@ type SelectedPageIdentityV2 = (
     script_document_v2_schema.LocalPageCaptureIdentityV2
     | script_document_v2_schema.ResearchPageRevisionSourceV2
 )
+
+
+class YouTubePageInputV1(TypedDict):
+    payloadId: EntityId
+    capture: script_document_v2_schema.YouTubePresentationCapturePinV2
+    raster: PixelSizeV1
+    clip: PixelSizeV1
+    framing: NotRequired[script_document_v2_schema.YouTubePresentationCropV2]
 
 
 class SourceSnapshot(TypedDict):
@@ -763,9 +788,11 @@ class CompilerDependenciesV2(TypedDict):
     roles: TrackRolesV2
     narrationTimingMaps: list[NarrationTokenTimingMapV2]
     rowAudioLowAttenuationDb: NotRequired[float]
+    rowAudioTreatment: NotRequired[RowAudioTreatmentV2]
     musicBindings: NotRequired[list[MusicBindingV2]]
     occurrenceResolutions: list[OccurrenceMediaResolutionV2]
     preparedMedia: list[PreparedMediaBindingV1]
+    youtubePages: NotRequired[list[YouTubePageInputV1]]
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]

@@ -39,7 +39,7 @@ const prompterStatus = element("prompter-status");
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const visualCommandKinds = new Set([
   "add_visual_on_selection", "change_visual_type", "delete_visual",
-  "set_visual_range", "set_on_camera_framing", "set_research_still_credit",
+  "set_visual_range", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit",
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy",
@@ -455,6 +455,7 @@ function observeLiveAuthoring(binding) {
 }
 const canEditAccount = () => !accountPanel.accountMode() ||
   !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
+const canRename = () => !accountPanel.accountMode() || accountRole === "producer" && !accountPanel.catalogManaged();
 const accountPanel = mountAccountPanel({
   root: element("account-panel"), request: api,
   onAccess: updateAccountAccess,
@@ -473,13 +474,13 @@ function updateAccountAccess(access) {
     element("account-notice").hidden = true;
     element("account-access-ended").hidden = false;
     element("account-access-ended").querySelector("h1").focus();
-  } else if (access.unavailable || access.changed || accountRole === "viewer" && previous && previous !== "viewer") {
+  } else if (access.unavailable || access.changed || ["viewer", "researcher"].includes(accountRole) && previous && !["viewer", "researcher"].includes(previous)) {
     if (!accountHold) accountGeneration += 1;
     accountHold = true;
     clearTimeout(saveTimer); cancelScheduledRender();
     const notice = element("account-notice");
     element("account-notice-title").textContent = access.unavailable ? "Access could not be verified" :
-      accountRole === "viewer" ? "You’re now a Viewer" : "Your editing access changed";
+      ["viewer", "researcher"].includes(accountRole) ? `You’re now a ${accountRole === "viewer" ? "Viewer" : "Researcher"}` : "Your editing access changed";
     if (notice.hidden) { notice.hidden = false; notice.focus(); }
   }
   if (accountHold) {
@@ -491,7 +492,7 @@ function updateAccountAccess(access) {
     for (const control of element("script-rows").querySelectorAll("button, input, select, textarea")) control.disabled = true;
     researchPanel?.close(); researchStillPanel?.close(); stashPanel?.close(false, true);
   } else if (previous !== accountRole && scriptDocument?.projectId === activeProjectId) renderEditor();
-  projectTitle.readOnly = accountRole !== "producer" || accountHold;
+  projectTitle.readOnly = !canRename() || accountHold;
   for (const id of ["undo", "open-sorting", "open-stash", "open-footage"]) element(id).hidden = !canEditAccount();
   element("undo-history").closest("details").hidden = !canEditAccount();
   if (!canEditAccount()) retrySave.hidden = true;
@@ -960,6 +961,7 @@ const musicWarningLabels = {
   MUSIC_FILE_MISSING: "Music file missing",
   MUSIC_SPAN_INVALID: "Music cue can’t be placed",
   MUSIC_SETTINGS_UNSUPPORTED: "Music settings aren’t supported",
+  SPEECH_OVER_NARRATION: "Speech over narration",
   MORE_MUSIC_WARNINGS: "Additional warnings",
 };
 let musicWarningRequest = 0;
@@ -1127,6 +1129,7 @@ function renderEditor() {
       attaching: activeAttach?.rowId === cell.closest("[data-row-id]")?.dataset.rowId ? activeAttach : null,
       finishAttach, cancelAttach,
       watchLiveText: sortingTrial ? undefined : liveAuthoring?.watchRowText,
+      textRefused: () => editRefused,
       compositionChange(rowId, active) {
         if (active) { composingRows.add(rowId); clearPreparedPrompter("Save your script before exporting."); }
         else { composingRows.delete(rowId); scheduleRender(); }
@@ -3668,7 +3671,7 @@ function setSortingMode(active) {
   authoring.classList.toggle("sorting-mode", active);
   element("sorting-view").hidden = !active;
   authoring.classList.toggle("sorting-edit", active && !preview);
-  projectTitle.readOnly = active;
+  projectTitle.readOnly = active || !canRename();
   if (!active) {
     stashScriptDrag = null;
     element("script-rows").inert = false;
@@ -3923,7 +3926,7 @@ function lockExtrasEditor(locked) {
   for (const id of ["script-rows", "stash-panel", "footage-panel", "research-still-panel"]) {
     element(id).inert = locked;
   }
-  projectTitle.readOnly = locked || accountPanel.accountMode() && (accountRole !== "producer" || !canEditAccount());
+  projectTitle.readOnly = locked || !canRename() || !canEditAccount();
   for (const id of ["open-footage", "open-stash"]) element(id).disabled = locked;
   updateUndo();
 }
@@ -4736,6 +4739,10 @@ openForm.addEventListener("submit", (event) => {
   else homeStatus.textContent = "Enter a saved script link or project ID.";
 });
 
+// The page shows these buttons before this module runs. Until both handlers exist, a click would
+// submit the form natively, which the page's form-action policy blocks: nothing would happen.
+for (const form of [newForm, openForm]) form.querySelector("button[type=submit]").disabled = false;
+
 function setSaveStatus(message = "Saved") {
   // A failure belongs to its outstanding mutation, not the last UI event.
   // A conflict prevents either retry; otherwise document Retry takes priority.
@@ -4790,7 +4797,7 @@ element("discard-edit").addEventListener("click", () => {
 
 async function saveName() {
   clearTimeout(saveTimer);
-  if (accountPanel.accountMode() && (accountRole !== "producer" || !canEditAccount())) return;
+  if (!canRename() || !canEditAccount()) return;
   if (!project || pendingExtras || saving || conflicted) return;
   const title = projectTitle.value.trim();
   if (!pendingName) {
@@ -5067,7 +5074,7 @@ comments = mountAuthoringComments({
   },
   getContext: () => {
     const member = accountPanel.accountMode() && !accountHold && !accountEnded &&
-      ["producer", "editor", "viewer"].includes(accountRole) && scriptDocument?.projectId === activeProjectId;
+      ["producer", "editor", "researcher", "viewer"].includes(accountRole) && scriptDocument?.projectId === activeProjectId;
     return {
       projectId: activeProjectId, actorId: accountAccess?.actorId,
       canComment: Boolean(member), canEdit: Boolean(member && canEditAccount()),
@@ -5113,8 +5120,8 @@ function historyCapabilities() {
   if (opening || authoring.hidden || !activeProjectId || project?.projectId !== activeProjectId ||
       scriptDocument?.projectId !== activeProjectId || accountHold || accountEnded) return [];
   const role = accountPanel.accountMode() ? accountRole : "producer";
-  if (!["producer", "editor", "viewer"].includes(role)) return [];
-  return ["view_history", ...(role !== "viewer" ? ["create_checkpoint",
+  if (!["producer", "editor", "researcher", "viewer"].includes(role)) return [];
+  return ["view_history", ...(!["viewer", "researcher"].includes(role) ? ["create_checkpoint",
     ...(accountPanel.accountMode() ? ["edit_document"] : [])] : []),
     ...(role === "producer" ? ["approve_checkpoint"] : [])];
 }

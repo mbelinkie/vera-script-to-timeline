@@ -60,6 +60,10 @@
       "minimum": -60,
       "maximum": 0
     },
+    "rowAudioTreatment": {
+      "description": "Frozen Producer sound defaults (#646). Omitted keeps the earlier short fades and the refusal of unacknowledged speech over narration.",
+      "$ref": "#/$defs/RowAudioTreatmentV2"
+    },
     "musicBindings": {
       "description": "Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.",
       "type": "array",
@@ -77,6 +81,13 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/PreparedMediaBindingV1"
+      }
+    },
+    "youtubePages": {
+      "description": "Verified page pictures for enabled YouTube presentations. Absent when none is enabled.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/YouTubePageInputV1"
       }
     },
     "presenterAlignmentResolutions": {
@@ -718,6 +729,29 @@
         }
       }
     },
+    "RowAudioTreatmentV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["defaultFadeMs", "speechOverNarration"],
+      "properties": {
+        "defaultFadeMs": {
+          "description": "Fade in and out for each saved role when the cue saves no fade. A default shortens to fit a short cue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["music", "ambience", "effects", "dialogue"],
+          "properties": {
+            "music": { "type": "integer", "minimum": 0, "maximum": 8000 },
+            "ambience": { "type": "integer", "minimum": 0, "maximum": 8000 },
+            "effects": { "type": "integer", "minimum": 0, "maximum": 8000 },
+            "dialogue": { "type": "integer", "minimum": 0, "maximum": 8000 }
+          }
+        },
+        "speechOverNarration": {
+          "description": "Speech over narration builds with a warning. Neither sound is muted.",
+          "const": "warn"
+        }
+      }
+    },
     "MusicBindingV2": {
       "description": "Precompile music resolution: only verified ready files may become emitted music events.",
       "oneOf": [
@@ -1024,7 +1058,7 @@
           "$ref": "#/$defs/NonNegativeRationalTime"
         },
         "loggedTimeAtPackageOrigin": {
-          "$ref": "#/$defs/NonNegativeRationalTime"
+          "$ref": "#/$defs/RationalTime"
         },
         "audioHash": {
           "$ref": "#/$defs/ContentHash"
@@ -1107,6 +1141,31 @@
         { "$ref": "script-document-v2.schema.json#/$defs/LocalPageCaptureIdentityV2" },
         { "$ref": "script-document-v2.schema.json#/$defs/ResearchPageRevisionSourceV2" }
       ]
+    },
+    "YouTubePageInputV1": {
+      "description": "raster is the decoded size of the pinned page picture; clip is the clip's display size after any pixel aspect ratio.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["payloadId", "capture", "raster", "clip"],
+      "properties": {
+        "payloadId": { "$ref": "#/$defs/EntityId" },
+        "capture": { "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationCapturePinV2" },
+        "raster": { "$ref": "#/$defs/PixelSizeV1" },
+        "clip": { "$ref": "#/$defs/PixelSizeV1" },
+        "framing": {
+          "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationCropV2",
+          "description": "The one framing held for this use. Absent when the placement moves the camera or lights a highlight."
+        }
+      }
+    },
+    "PixelSizeV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "height": { "$ref": "#/$defs/PositiveSafeInteger" }
+      }
     },
     "OccurrenceMediaResolutionV2": {
       "type": "object",

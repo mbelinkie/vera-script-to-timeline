@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
 import type {
@@ -22,11 +23,13 @@ import type {
   StartAttemptResponse,
 } from "@vera/contracts";
 import { chromium } from "playwright";
+import { PNG } from "pngjs";
 import { describe, expect, it, vi } from "vitest";
 
 import { validateProvenance } from "../src/contracts.js";
 import { sha256 } from "../src/crypto.js";
 import type { StagedObject } from "../src/object-store.js";
+import type { PdfObservation, PdfObservationQualification } from "../src/pdf-observation.js";
 import {
   CaptureDenied,
   PublicEgressGuard,
@@ -40,6 +43,7 @@ import {
   OUTPUT_HEIGHT,
   OUTPUT_WIDTH,
   TALL_CAPTURE_PROFILE,
+  YOUTUBE_WATCH_CAPTURE_PROFILE,
 } from "../src/profile.js";
 import { verifyPng } from "../src/raster.js";
 import {
@@ -145,6 +149,7 @@ class FixtureProtocol implements CaptureWorkerProtocolPort {
   readonly cleanProfileIds: string[] = [];
   committedProvenance: unknown;
   committedRaster: Buffer | null = null;
+  committedPdf: PdfObservation | undefined;
   failedProvenance: unknown;
 
   constructor(private readonly claimedAssignment: LeaseAssignment) {}
@@ -260,8 +265,9 @@ class FixtureProtocol implements CaptureWorkerProtocolPort {
     });
   }
 
-  commitAttempt(request: CommitAttemptRequest): Promise<CommitAttemptResponse> {
+  commitAttempt(request: CommitAttemptRequest, pdf?: PdfObservation): Promise<CommitAttemptResponse> {
     this.events.push("commit");
+    this.committedPdf = pdf;
     this.committedRaster = this.staged.get(request.raster.stagingObjectId) ?? null;
     const provenance = this.staged.get(
       request.provenanceObject.stagingObjectId,
@@ -374,9 +380,11 @@ function worker(
   protocol: FixtureProtocol,
   resolver: DnsResolver,
   transport: PinnedTransport,
+  youtubePdfQualification?: PdfObservationQualification,
 ): LocalPublicPageCaptureWorker {
   return new LocalPublicPageCaptureWorker({
     protocol,
+    ...(youtubePdfQualification && { youtubePdfQualification }),
     guardFactory: (profile) => {
       expect(protocol.events).toEqual(["claim", "start"]);
       return new PublicEgressGuard(resolver, transport, {
@@ -392,7 +400,7 @@ function worker(
       installationId: WORKER_ID,
       os: "test",
       resolverName: "synthetic-fixture-v1",
-      sandbox: "process",
+      sandbox: youtubePdfQualification ? "synthetic_fixture" : "process",
       workerBuildDigest: `sha256:${"17".repeat(32)}`,
       workerBuildId: "capture-worker-test",
     },
@@ -542,3 +550,141 @@ describe("LocalPublicPageCaptureWorker browser boundary", () => {
   });
 
 });
+
+// This is deliberately a real browser/Poppler check, not a mocked PDF result.
+// All content and transport are synthetic, including the two raster assets.
+const watchUrl = "https://www.youtube.com/watch?v=fixture0123";
+function colorTile(color: readonly number[]): string {
+  const image = new PNG({ width: 48, height: 48 });
+  for (let offset = 0; offset < image.data.length; offset += 4) {
+    image.data.set([...color, 255], offset);
+  }
+  return PNG.sync.write(image).toString("base64");
+}
+
+function pixelAt(image: PNG, x: number, y: number, scale: number): number[] {
+  const offset = (y * scale * image.width + x * scale) * 4;
+  return [...image.data.subarray(offset, offset + 3)];
+}
+
+function inspectPdf(command: string, args: string[], bytes: Buffer): Buffer {
+  return execFileSync(command, args, {
+    input: bytes, timeout: 10_000, maxBuffer: 12 * 1024 * 1024,
+  });
+}
+
+it.each([
+  { name: "original", playerX: 40, playerWidth: 560, commentY: 1200, titleWidth: 600 },
+  { name: "inset", playerX: 72, playerWidth: 480, commentY: 1104, titleWidth: 180 },
+  { name: "compact", playerX: 12, playerWidth: 560, commentY: 1224, titleWidth: 600 },
+])("qualifies an actual single-page watch PDF and its paired raster ($name)", async ({
+  playerX, playerWidth, commentY, titleWidth,
+}) => {
+  const title = "A longer title on a second line";
+  const thumbnail = [65, 110, 160];
+  const avatar = [100, 55, 90];
+  const html = readFileSync(new URL("./fixtures/youtube-watch.html", import.meta.url), "utf8")
+    .replace("top: 360px;", "top: 510px;")
+    .replace("top: 1200px;", `top: ${commentY}px;`)
+    .replace("</style>", `
+      #player { position:absolute; left:${playerX}px; top:100px; width:${playerWidth}px;
+        aspect-ratio:16/9; background:#224db0; }
+      #thumbnail { position:absolute; left:8px; top:8px; width:48px; height:40px; }
+      #title { position:absolute; left:16px; top:424px; width:${titleWidth}px;
+        font:20px/24px Arial; }
+      ytd-comment-thread-renderer { position:relative; padding-left:28px; }
+      #avatar { position:absolute; left:0; top:0; width:24px; height:24px; }
+      #content-text { font:12px/16px Arial; }
+    </style>`)
+    .replace("<ytd-watch-metadata>", `<div id="player"><img id="thumbnail"
+      src="data:image/png;base64,${colorTile(thumbnail)}"></div>
+      <div id="title">${title}</div><ytd-watch-metadata>`)
+    .replace('id="content-text" style="margin:0"></p>',
+      `id="content-text" style="margin:0"></p><img id="avatar" src="data:image/png;base64,${colorTile(avatar)}">`);
+  const transport: PinnedTransport = {
+    request: (request) => {
+      const isPage = request.url.href === watchUrl && request.method === "GET";
+      const isComment = request.url.pathname === "/youtubei/v1/next" && request.method === "POST";
+      return Promise.resolve({
+        status: isPage || isComment ? 200 : 404,
+        headers: { "content-type": isPage ? "text/html; charset=utf-8" : "application/json" },
+        body: Buffer.from(isPage ? html : JSON.stringify({ comment: "Top public comment." })),
+        remoteAddress: request.pinnedAddress,
+        tls: { availability: "not_applicable", protocol: null, cipher: null,
+          peerCertificateSha256: null, unavailableReason: "Synthetic transport opened no socket." },
+      });
+    },
+  };
+  const protocol = new FixtureProtocol({ ...assignment(watchUrl), profile: YOUTUBE_WATCH_CAPTURE_PROFILE });
+  const playerRect = { x: playerX, y: 100, width: playerWidth, height: playerWidth * 9 / 16 };
+  const pageBox = { x: 0, y: 0, width: 480, height: 1080 };
+  let inspected = false;
+  let inspectionError: Error | undefined;
+  const qualification: PdfObservationQualification = {
+    authorizeScope: (page) => Promise.resolve(page.url() === watchUrl),
+    inspect: (input) => {
+      try {
+        expect(input.viewport).toEqual({ width: 640, height: 1440 });
+        expect(input.deviceScaleFactor).toBe(3);
+        expect(input.playerRect).toEqual(playerRect);
+        const info = inspectPdf("pdfinfo", ["-box", "-"], input.bytes).toString();
+        expect(info).toMatch(/^Pages:\s+1\s*$/m);
+        expect(info).toMatch(/^Encrypted:\s+no\s*$/m);
+        expect(info).toMatch(/^Page rot:\s+0\s*$/m);
+        for (const box of ["MediaBox", "CropBox"]) {
+          const line = info.split("\n").find((entry) => entry.startsWith(`${box}:`));
+          expect(line?.split(":")[1]?.trim().split(/\s+/u).map(Number)).toEqual([0, 0, 480, 1080]);
+        }
+        const text = inspectPdf("pdftotext", ["-layout", "-", "-"], input.bytes).toString();
+        expect(text.replace(/\s+/gu, " ")).toContain(title);
+        expect(text).toContain("1,234 views");
+        expect(text).toContain("First paragraph.");
+        expect(text).toContain("Top public comment.");
+        expect(text).not.toContain("Suggested video");
+        if (titleWidth === 180) expect(text).not.toContain(title);
+        const fonts = inspectPdf("pdffonts", ["-"], input.bytes).toString();
+        expect(fonts).toMatch(/LiberationSans|Arial/u);
+        const rendered = PNG.sync.read(inspectPdf("pdftoppm",
+          ["-r", "96", "-singlefile", "-png", "-"], input.bytes));
+        const paired = PNG.sync.read(input.raster);
+        expect([rendered.width, rendered.height]).toEqual([640, 1440]);
+        expect([paired.width, paired.height]).toEqual([1920, 4320]);
+        const anchors = [
+          { x: playerX + 2, y: 102, color: [34, 77, 176] },
+          { x: playerX - 1, y: 102, color: [255, 255, 255] },
+          { x: playerX + playerWidth - 2, y: 102, color: [34, 77, 176] },
+          { x: playerX + playerWidth + 1, y: 102, color: [255, 255, 255] },
+          { x: playerX + 20, y: 120, color: thumbnail },
+          { x: 28, y: commentY + 12, color: avatar },
+        ];
+        for (const { x, y, color } of anchors) {
+          expect(pixelAt(paired, x, y, 3)).toEqual(color);
+          const actual = pixelAt(rendered, x, y, 1);
+          for (const [index, component] of actual.entries()) {
+            expect(Math.abs(component - color[index]!)).toBeLessThanOrEqual(3);
+          }
+        }
+        inspected = true;
+        return Promise.resolve({ pageCount: 1, encrypted: false, rotation: 0, userUnit: 1,
+          mediaBox: pageBox, cropBox: pageBox, scopeVerified: true,
+          registrationVerified: true, textLayerVerified: true });
+      } catch (error) {
+        inspectionError = error instanceof Error ? error : new Error(String(error));
+        return Promise.reject(inspectionError);
+      }
+    },
+  };
+  const result = await worker(protocol, new FixtureResolver(), transport, qualification).runOnce();
+  if (inspectionError) throw inspectionError;
+  expect(result.kind).toBe("committed");
+  expect(inspected).toBe(true);
+  const pdf = protocol.committedPdf;
+  const raster = protocol.committedRaster;
+  expect(pdf?.outcome).toBe("pdf");
+  if (pdf?.outcome !== "pdf" || !raster) throw new Error("Expected actual qualified PDF and PNG.");
+  expect(pdf.digest).toBe(sha256(pdf.bytes));
+  expect(pdf.byteLength).toBe(pdf.bytes.byteLength);
+  expect(pdf.rasterDigest).toBe(sha256(raster));
+  expect(pdf.playerRect).toEqual(playerRect);
+  expect(pdf.pageBox).toEqual(pageBox);
+}, 60_000);

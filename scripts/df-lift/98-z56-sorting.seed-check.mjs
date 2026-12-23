@@ -2,7 +2,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { withViewerSession, recordNextRequests } from "./measure-seed.mjs";
+import { captureComposition } from "./composition-coverage.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
+import { assertContentStress } from "./authoring-content-stress.mjs";
+import { assertNamedFocus } from "./z81-focus-order.mjs";
 import { setupPending, verifyPending, restorePending } from "./z56-pending-fixture.mjs";
 
 // DF-56 (#1163): Sort rows opens the Sorting list, built from the saved script.
@@ -74,13 +77,14 @@ async function assertCollapse(page) {
   const list = page.locator(body);
   const head = list.locator("[data-ohead]").first();
   const rows = await list.locator('[data-orow][data-z56-section-index="0"]').count();
-  await head.locator("[data-ocollapse]").click();
+  await head.locator("[data-ocollapse]").focus();
+  await page.keyboard.press("Space");
   assert.equal(await list.locator('[data-orow][data-z56-section-index="0"]').count(), 0);
   const shut = list.locator("[data-ohead]").first();
   assert.equal(await shut.locator("[data-ocollapse]").getAttribute("aria-expanded"), "false");
   assert.match(await shut.innerText(), new RegExp(rows + " rows hidden"));
   assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-ocollapse")), true);
-  await shut.locator("[data-ocollapse]").click();
+  await page.keyboard.press("Enter");
   assert.equal(await list.locator('[data-orow][data-z56-section-index="0"]').count(), rows);
 }
 
@@ -189,16 +193,23 @@ export default {
     assert.equal(await sort.getAttribute("data-z11-unwired"), null);
     assert.equal(await sort.getAttribute("data-z56-sort"), "");
   },
-  async afterAllViewports({ next, url, frame, requests, frames, saved, page, origin, projectId, browser, viewer }) {
+  async afterAllViewports({ next, url, frame, requests, frames, saved, page, origin, projectId, browser, viewer, readSaved, evidence }) {
     try {
       for (const [viewport, size] of Object.entries(VIEWPORTS)) {
         await next.setViewportSize(size);
         await next.goto(url);
         await ready(next, frame);
-        await next.locator("#next-z11-row2 [data-otosort]").click();
+        await next.locator("#next-z11-row2 [data-otosort]").focus();
+        await next.keyboard.press("Enter");
         await next.waitForURL(/z56-state=sorting/u);
         await ready(next, frame);
+        await assertNamedFocus(next, { locator: next.locator("#next-z11-row2 [data-oback]"), role: "button",
+          name: "← Back to script", outline: true }, "Sorting entry");
+        // #1856: r36 opens Sorting from the Library with Stash selected and showing.
+        assert.equal(await next.locator("#next-z11-row2 [data-stash-btn]").getAttribute("aria-pressed"), "true");
+        assert.match(await next.locator("#next-side-panel").innerText(), /^Stash\b/u);
         await assertSorting(next, viewport);
+        await captureComposition(next, "sorting", viewport, evidence);
         const initialExcerpts = await next.locator(body).locator("[data-otext]").allTextContents();
         await assertCollapse(next);
         await next.waitForLoadState("networkidle");
@@ -242,8 +253,9 @@ export default {
         assert.match(next.url(), /z56-state=sorting/u);
         await next.waitForFunction(() => !globalThis.sessionStorage.getItem("vera.next.sort-back-focus"));
         await assertSorting(next, viewport);
-        // Explicit Back leaves Sorting, restores the footer and focus.
-        await next.locator("#next-z11-row2 [data-oback]").click();
+        // Explicit keyboard Back leaves Sorting, restores the footer and focus.
+        await next.locator("#next-z11-row2 [data-oback]").focus();
+        await next.keyboard.press("Enter");
         await assertScript(next, url, frame, saved);
         assert.equal(await next.evaluate(() => document.activeElement?.hasAttribute("data-otosort")), true);
         await next.locator("#next-z11-row2 [data-otosort]").click();
@@ -273,6 +285,8 @@ export default {
     // Mutating acceptance is isolated from the shared fidelity seed.
     await assertRealActions({ next, page, origin, saved, frame });
     await assertViewer({ browser, viewer, origin, projectId, saved, frame });
+    await assertRowsBeforePictures({ next, origin, projectId, frame });
+    await assertContentStress({ next, page, origin, projectId, saved, readSaved, evidence });
   },
   async denied({ denied }) {
     assert.equal(await denied.locator(body + ", #next-sort-toolbar, #next-sort-status, [data-otosort], [data-oback]").count(), 0);
@@ -437,16 +451,44 @@ async function assertRealActions({ next, page, origin, saved, frame }) {
 
       const move = async () => {
         await waitEnabled(trialPage, "data-omoveto");
-        await trialPage.locator("[data-omoveto]").click();
+        const trigger = trialPage.locator("[data-omoveto]");
+        const dialog = trialPage.getByRole("dialog", { name: "Move to…", exact: true });
+        const actionCount = actions.length;
+        await trigger.focus();
+        await trialPage.keyboard.press("Enter");
+        await dialog.waitFor();
+        const cancel = dialog.locator("[data-z56-cancel]");
+        await cancel.focus();
+        await trialPage.keyboard.press("Shift+Tab");
+        assert.equal(await dialog.locator("[data-z56-destination]").last().evaluate(el => el === document.activeElement), true);
+        await trialPage.keyboard.press("Tab");
+        await assertNamedFocus(trialPage, { locator: cancel, role: "button", name: "Cancel" }, "Sorting destination cancel");
+        await trialPage.keyboard.press("Escape");
+        await dialog.waitFor({ state: "detached" });
+        assert.equal(await trigger.evaluate(el => el === document.activeElement), true);
+        assert.equal(actions.length, actionCount, "keyboard cancel does not preview");
+        await unchanged();
+        await trigger.focus();
+        await trialPage.keyboard.press("Space");
+        await dialog.waitFor();
         const choice = trialPage.locator(`[data-z56-destination][data-section-id="${destination.id}"][data-before-row-id="${before}"]`);
-        await choice.click();
+        await choice.focus();
+        await trialPage.keyboard.press("Enter");
         await waitOrder(trialPage, projected);
         await waitEnabled(trialPage, "data-oundo");
         await unchanged();
       };
       await move();
-      await trialPage.locator("[data-oback]").click();
-      await trialPage.locator("[data-oreturn]").click();
+      const back = trialPage.locator("[data-oback]");
+      await back.focus();
+      await trialPage.keyboard.press("Enter");
+      const exit = trialPage.getByRole("dialog", { name: "Sorting changes", exact: true });
+      await exit.waitFor();
+      await assertNamedFocus(trialPage, { locator: exit.locator("[data-oreturn]"), role: "button",
+        name: "Return to sorting" }, "Sorting pending exit");
+      await trialPage.keyboard.press("Escape");
+      await exit.waitFor({ state: "detached" });
+      assert.equal(await back.evaluate(el => el === document.activeElement), true);
       await waitOrder(trialPage, projected);
       await unchanged();
       // Explicit discard restores baseline without a PUT, then returns to script.
@@ -592,4 +634,31 @@ async function assertViewer({ browser, viewer, origin, projectId, saved, frame }
       }
     } finally { await page.close(); }
   });
+}
+
+// #1856: slow thumbnails must not hold back the list. Rows show at once, and a late
+// picture fills its own tile without rebuilding the list under the writer.
+async function assertRowsBeforePictures({ next, origin, projectId, frame }) {
+  const late = await next.context().newPage();
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const pattern = "**/authoring/research-media";
+  const hold = async route => { await held; await route.continue(); };
+  try {
+    await late.route(pattern, hold);
+    await late.goto(origin + "/next/?project=" + projectId + "&z56-state=sorting");
+    const rows = late.locator(body + " [data-orow]");
+    await rows.first().waitFor({ timeout: 30_000 });
+    assert.notEqual(await late.locator(frame).getAttribute("data-state"), "ready", "pictures are still pending");
+    assert.equal(await late.locator(body + ' [data-otile="picture"]').count(), 0);
+    const count = await rows.count(), first = await rows.first().elementHandle();
+    release();
+    await ready(late, frame);
+    assert.ok(await late.locator(body + ' [data-otile="picture"]').count() > 0, "late pictures fill their tiles");
+    assert.equal(await rows.count(), count);
+    assert.equal(await first.evaluate(node => node.isConnected), true, "the list was not rebuilt");
+  } finally {
+    release();
+    await late.close({ runBeforeUnload: false });
+  }
 }
