@@ -6,7 +6,7 @@ import { readPrivateFile, type VerifiedCatalogIdentityPort } from "./qa-identity
 
 /**
  * Research #287: the only way a person reaches shared Authoring. Research checks the
- * browser and signs one short statement about it; docs/design/287-front-door.md there
+ * browser and signs one short statement about it; the front door's design there
  * has the reasons. Nothing the browser wrote is ever read as an identity here.
  */
 export const FRONT_DOOR_HEADER = "x-vera-front-door";
