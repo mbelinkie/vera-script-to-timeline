@@ -16,7 +16,7 @@ export default {
   ],
   mount(ctx) {
     const role = ctx.savedProject.headerContext?.role;
-    const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document, role);
+    const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document, role, ctx.compact);
     const disposeGaps = canEditAuthoring(role)
       ? mountGapControls(root, ctx.savedProject.head.document, ctx.edits) : () => {};
     ctx.defer(() => {
