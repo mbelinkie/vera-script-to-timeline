@@ -383,6 +383,12 @@ function typedBack(
  * a known script since then, or this one, shows another. A word typed back is
  * followed by its new ID from then on. `now` is where each word is in this
  * script, if anywhere; "both" is one typed into two sentences.
+ *
+ * Known limit, left out on purpose (#2050): an unchanged sentence can still show
+ * "changed". When it was joined to the next one and that one is then retyped as
+ * a sentence of its own, the retyped words still count against it, also after a
+ * later join. So does a join that retypes every word of one of a reading's two
+ * ranges. Both only ask for a re-check. Do not add another case here for them.
  */
 function lastHolders(
   script: PresenterScript, use: PresenterReadingUse, recorded: readonly Holder[], heard: Heard,

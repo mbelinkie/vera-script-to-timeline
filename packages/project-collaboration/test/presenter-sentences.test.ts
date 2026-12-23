@@ -143,6 +143,80 @@ describe("recorded sentences in live editing", () => {
   });
 });
 
+describe("one ordinary punctuation edit in live editing keeps the recording", () => {
+  it("one join", () => {
+    const script = live("Birds fly. Fish swim. Bees buzz.");
+    script.replace("fly. Fish", "fly, fish");
+    expect(script.outcomes(script.use())).toEqual(["0-3", "4-5"]);
+    expect(script.outcomes(script.use(0, 1), script.use(2, 3), script.use(4, 5))).toEqual(["0-1 + 2-3", "4-5"]);
+  });
+
+  it("one split", () => {
+    const script = live("Birds fly, fish swim. Bees buzz.");
+    script.replace("fly, fish", "fly. Fish");
+    expect(script.outcomes(script.use())).toEqual(["0-1", "2-3", "4-5"]);
+  });
+
+  it("one join, split again by its punctuation alone", () => {
+    const script = live("Birds fly. Fish swim. Bees buzz.");
+    script.replace("swim.", "swim,");
+    expect(script.outcomes(script.use())).toEqual(["0-1", "2-5"]);
+    script.replace("swim,", "swim.");
+    expect(script.outcomes(script.use())).toEqual(["0-1", "2-3", "4-5"]);
+  });
+});
+
+// These pin the safe side of a limit that was left out on purpose. "changed" is
+// NOT the wanted answer for the unchanged sentences here: #2050 says what is.
+// What must hold is that a sentence with wrong or missing words never matches.
+describe("known limit #2050, not the wanted behavior: an unchanged sentence asks for a re-check", () => {
+  const joinedSplitJoined = () => {
+    const script = live("Birds fly. Fish swim. Bees buzz.");
+    script.replace("swim.", "swim,");
+    script.replace("swim, Bees buzz.", "swim. Bees buzz.");
+    script.replace("fly. Fish", "fly, fish");
+    return script;
+  };
+  const LIGHTS = "The lights went out. Everyone cheered.";
+
+  it("a join, a split and another join show changed (wanted: 0-3)", () => {
+    const script = joinedSplitJoined();
+    expect(script.outcomes(script.use())).toEqual(["changed", "not_linked"]);
+  });
+
+  it("the middle sentence already shows changed after the split (wanted: 2-3)", () => {
+    const script = live("Birds fly. Fish swim. Bees buzz.");
+    script.replace("swim.", "swim,");
+    script.replace("swim, Bees buzz.", "swim. Bees buzz.");
+    expect(script.outcomes(script.use())).toEqual(["0-1", "changed", "not_linked"]);
+  });
+
+  it("a retyped join of one reading saved as two ranges shows changed (wanted: 0-3 + 4-5)", () => {
+    const script = live(LIGHTS);
+    script.replace("The lights went out.", "The lights went out,");
+    expect(script.outcomes(script.use(0, 3), script.use(4, 5))).toEqual(["changed"]);
+  });
+
+  it.each([
+    ["fish swim.", "fish swam."], ["fly, fish", "fly, frogs"], ["Birds fly", "Birds flew"], ["Birds", "Bats"],
+    [" swim.", "."], ["fly, fish", "fly,"], ["Birds fly", "Birds"], ["Birds fly", "Fly"], ["fish swim", "fish can swim"],
+  ])("safe side: after those three edits, %s made %s never matches", (from, to) => {
+    const script = joinedSplitJoined();
+    script.replace(from, to);
+    for (const uses of [[script.use()], [script.use(0, 1), script.use(2, 3), script.use(4, 5)]]) {
+      expect(["changed", "not_linked"]).toContain(script.outcomes(...uses)[0]);
+    }
+  });
+
+  it.each([
+    "The lights went off,", "The lights went,", "Lights went out,", "The lights all went out,", "The lights out went,",
+  ])("safe side: two ranges joined by typing %s show changed", (typed) => {
+    const script = live(LIGHTS);
+    script.replace("The lights went out.", typed);
+    expect(script.outcomes(script.use(0, 3), script.use(4, 5))).toEqual(["changed"]);
+  });
+});
+
 describe("the shared table of edits in live editing", () => {
   it.each(sentenceCases.map((example) => [`${example.group}: ${example.name}`, example] as const))("%s", (_name, example) => {
     const doc = new Y.Doc();
