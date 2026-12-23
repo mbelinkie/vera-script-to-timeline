@@ -396,6 +396,22 @@ For a build made with `--existing-project`, an absent map also requires
 is an error, not a reason to fall back to mapless mode. The readback is not an
 edit-diff report, render check, or substitute for the original delivery check.
 
+### List the script rows an edit changed
+
+After editing the original VERA timeline in Resolve, leave it open and run:
+
+```sh
+uv run --frozen python -m vera_timeline_agent.changed_rows_cli \
+  --output "/absolute/path/to/previous-result-directory"
+```
+
+It prints one line per script row: `unchanged`, `changed` with the proposed
+script change, or `edit not understood`. It recognizes a moved boundary between
+two pictures, a trimmed clip and words cut from the narration, one per row.
+Any other edit is `edit not understood` on its own row, and a clip lying outside
+or across rows gets its own line. The command changes neither the script nor the
+timeline. It does not check volume, effects, grades, transitions or markers.
+
 ### See what changed after editing
 
 Save and reopen the project in Resolve and select the original VERA timeline.
