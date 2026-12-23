@@ -7,7 +7,8 @@
 /* While the script is on screen, a message lies over the script page's dark top margin
    instead of pushing the page down, so the caret and the scroll position stay where they
    are when it appears or clears (without the reserved band that push was 52 px). It stops
-   at the side panel; a longer message scrolls inside it. Before the script mounts, and in
+   at the side panel; a longer message scrolls inside it. While the line being typed is
+   under it, it shows at the page's bottom edge instead (status-place.js). Before the script mounts, and in
    Sorting, a message keeps its own space in the page. */
 #next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status:not(:empty) {
   position: relative;
@@ -19,7 +20,10 @@
   overflow-y: auto;
   background: #0f1116;
 }
-#next-status:not(:empty) ~ #next-body-row > #next-page-scroller {
+#next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status[data-low]:not(:empty) {
+  top: var(--status-drop);
+}
+#next-status:not(:empty, [data-low]) ~ #next-body-row > #next-page-scroller {
   scroll-padding-top: 32px;
 }
 @media (max-width: 1151px) {

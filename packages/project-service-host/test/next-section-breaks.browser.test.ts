@@ -18,12 +18,12 @@ type Block = ScriptDocumentV2["activeDraft"]["blocks"][number];
 const sizes = [{ width: 1280, height: 800 }, { width: 1024, height: 768 }] as const;
 const words = ["Morning at the harbor", "The ferry leaves early", "A bell on the pier", "Fog over the channel"];
 
-async function open(size: { width: number; height: number }) {
+async function open(size: { width: number; height: number }, texts = words) {
   const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
   try {
     const first = h.document.activeDraft.blocks.find(block => block.type === "narration");
     if (first?.type !== "narration") throw new Error("Expected saved narration");
-    const rows = words.map((text): Block => ({ type: "narration", id: randomUUID(), orderKey: "row-" + text.length + text, text,
+    const rows = texts.map((text): Block => ({ type: "narration", id: randomUUID(), orderKey: "row-" + text.length + text, text,
       tokens: [...text.matchAll(/\S+/gu)].map(match => ({ id: randomUUID(), value: match[0], startOffset: match.index,
         endOffset: match.index + match[0].length })),
       primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{ id: randomUUID(), kind: "content", relation: { kind: "base" },
@@ -519,4 +519,78 @@ it("shows a second writer and a Viewer the saved headings, and gives the Viewer 
       await context.close();
     }
   } finally { try { await gateway.stop(); } finally { await stop(); await rm(directory, { recursive: true, force: true }); } }
+}, 120_000);
+
+// #1768: a status message lies over the script instead of pushing it down, so it must stay
+// off the line being typed, wherever that line is, and must never move the text itself.
+it.each(sizes)("a status message never covers the line being typed at $width", async size => {
+  const { page, errors, rowIds, stop } = await open(size, Array.from({ length: 24 }, (_, index) => `Row ${index} ` + "keeps talking about the harbor ".repeat(6)));
+  const say = (text: string) => page.locator("#next-status").evaluate((node, value) => { node.textContent = value; }, text);
+  const place = () => page.evaluate(async () => {
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const active = document.activeElement as HTMLElement;
+    const line = (active.isContentEditable ? getSelection()!.getRangeAt(0).getClientRects()[0] : undefined) ?? active.getBoundingClientRect();
+    const message = document.getElementById("next-status")!.getBoundingClientRect();
+    const scroller = document.getElementById("next-page-scroller")!;
+    const page = scroller.getBoundingClientRect();
+    return { line: line.top, covered: message.height > 0 && line.top < message.bottom && line.bottom > message.top,
+      inPage: message.height === 32 && message.top >= page.top - 1 && message.bottom <= page.bottom + 1,
+      edge: message.top < page.top + page.height / 2 ? "top" : "bottom", scroll: scroller.scrollTop,
+      onTop: document.elementFromPoint(message.left + 30, message.top + message.height / 2)?.id };
+  });
+  /** The message appears and clears: always readable, never on the line, and the text stays put. */
+  const check = async (label: string, edge: string) => {
+    const before = await place();
+    for (const text of ["Your unsaved changes are still here.", "A much longer message. ".repeat(30)]) {
+      await say(text);
+      expect(await place(), label).toEqual({ ...before, covered: false, inPage: true, edge, onTop: "next-status" });
+    }
+    return before;
+  };
+  try {
+    // The very top of the page: the first section's title is the first thing anyone can type in.
+    await more(page, "Opening").focus();
+    await page.keyboard.press("Enter");
+    await page.locator("[data-secmenu]").getByRole("menuitem", { name: /^Rename/u }).click();
+    await focused(field(page));
+    expect((await check("section title at the very top", "bottom")).scroll).toBe(0);
+    await page.keyboard.type("Dawn");
+    expect(await place()).toMatchObject({ covered: false, scroll: 0, edge: "bottom" });
+    await page.keyboard.press("Escape");
+    await say("");
+
+    // A line scrolled up to the page's top edge, then typing on it, then moving away from it.
+    const prose = page.locator(`[data-prose="${rowIds[8]!}"]`);
+    await prose.click({ position: { x: 20, y: 10 } });
+    for (const above of [0, 14, 28]) {
+      await page.evaluate(gap => {
+        const scroller = document.getElementById("next-page-scroller")!;
+        const line = getSelection()!.getRangeAt(0).getClientRects()[0]!;
+        scroller.scrollTop += line.top - scroller.getBoundingClientRect().top - gap;
+      }, above);
+      const before = await check(`script line ${above} px below the top edge`, "bottom");
+      if (above === 14) {
+        await page.keyboard.type("x");
+        expect(await place(), "typing under a message").toMatchObject({ covered: false, line: before.line, scroll: before.scroll });
+      }
+      await say("");
+    }
+    await say("Your unsaved changes are still here.");
+    expect((await place()).edge).toBe("bottom");
+    // Down the page and past its end: the message goes back to the top and never meets the line.
+    for (let press = 0; press < 30; press += 1) {
+      await page.keyboard.press("ArrowDown");
+      expect((await place()).covered, `after ${press + 1} lines down`).toBe(false);
+    }
+    expect((await place()).edge).toBe("top");
+    // Scrolling the line under a message that is already showing moves the message, too.
+    await page.evaluate(() => {
+      const scroller = document.getElementById("next-page-scroller")!;
+      scroller.scrollTop += getSelection()!.getRangeAt(0).getClientRects()[0]!.top - scroller.getBoundingClientRect().top - 4;
+    });
+    expect(await place()).toMatchObject({ covered: false, edge: "bottom" });
+    await page.setViewportSize({ width: size.width, height: size.height - 100 });
+    expect(await place()).toMatchObject({ covered: false, inPage: true });
+    expect(errors).toEqual([]);
+  } finally { await stop(); }
 }, 120_000);

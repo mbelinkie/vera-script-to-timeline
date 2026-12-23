@@ -6,10 +6,10 @@ export const writingPlace = page => page.evaluate(() => {
   const field = document.activeElement;
   const selection = document.getSelection();
   const caret = field.isContentEditable && selection.rangeCount ? selection.getRangeAt(0).getClientRects()[0] : null;
-  const { left, top } = caret ?? field.getBoundingClientRect();
+  const { left, top, bottom } = caret ?? field.getBoundingClientRect();
   const scroll = [];
   for (let node = field; node; node = node.parentElement) scroll.push(node.scrollTop);
-  return { typing: field.isContentEditable || field.matches("textarea, input"), left, top,
+  return { typing: field.isContentEditable || field.matches("textarea, input"), left, top, bottom,
     page: document.getElementById("next-page-scroller").scrollTop, scroll };
 });
 
@@ -32,6 +32,9 @@ export async function assertStatusKeepsPlace(page, label) {
       });
       assert.equal(onTop, true, label + ": message is visible");
       assert.deepEqual(await writingPlace(page), place, label + ": message appears");
+      const message = await status.boundingBox();
+      assert.ok(place.bottom <= message.y || place.top >= message.y + message.height ||
+        place.left >= message.x + message.width, label + ": the message is not over the line being typed");
     }
   } finally {
     await status.evaluate(node => { node.textContent = ""; });
