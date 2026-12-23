@@ -297,3 +297,46 @@ it("leaves the reader in the list when the thread they have open is deleted afte
     expect(await a.locator("body").innerText()).toContain("This comment was deleted, so your reply can’t be posted.");
   });
 }, 90_000);
+
+it("takes a comment or a reply as posted once it is seen saved, when only its answer was lost", async () => {
+  await studio(["hello wide world"], async ({ h, rows, open }) => {
+    const { threadId } = await thread(h, rows[0]!, [["owner", "First note"]]);
+    const a = await open("owner", "&panel=comments");
+    // The server saves the next one, but the page never hears back.
+    await a.addInitScript(() => {
+      const native = window.fetch.bind(window), page = window as unknown as { lose: boolean };
+      window.fetch = async (input, options) => {
+        const response = await native(input, options);
+        if (!page.lose || !response.url.endsWith("/comments/operations")) return response;
+        page.lose = false;
+        throw new TypeError("network");
+      };
+    });
+    await a.reload();
+    await item(a, threadId).waitFor();
+    const lose = () => a.evaluate(() => { (window as unknown as { lose: boolean }).lose = true; });
+    const lost = () => expect.poll(() => a.evaluate(() => (window as unknown as { lose: boolean }).lose)).toBe(false);
+    const settled = async (body: string) => {
+      await expect.poll(() => a.locator("[data-cmt-msg] > p").allInnerTexts().then(all => all.at(-1)), { timeout: 8_000 }).toBe(body);
+      await expect.poll(() => a.locator("[data-z58-discussion] [role=alert]").count()).toBe(0);
+      expect(await composer(a).inputValue()).toBe("");
+    };
+    await openItem(a, threadId);
+    await composer(a).fill("A reply");
+    await lose();
+    await a.locator("[data-cmt-post]").click();
+    await lost();
+    await settled("A reply");
+    await a.locator("[data-cmt-close]").click();
+
+    await caret(a, rows[0]!, 6, 10);
+    await prose(a, rows[0]!).dispatchEvent("mouseup");
+    await a.locator('[data-cmt-selbtn="comment"]').click();
+    await composer(a).fill("About wide");
+    await lose();
+    await a.locator("[data-cmt-post]").click();
+    await lost();
+    await settled("About wide");
+    expect((await saved(h)).threads.map(entry => entry.messages.map(({ body }) => body))).toEqual([["First note", "A reply"], ["About wide"]]);
+  });
+}, 90_000);
