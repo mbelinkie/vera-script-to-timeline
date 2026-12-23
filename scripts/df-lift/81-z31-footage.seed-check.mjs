@@ -229,7 +229,14 @@ export default {
         await next.evaluate(() => document.activeElement?.blur());
         resting = await cardAppearance(card);
       }
-      await card.click({ force: true });
+      // The hover Reselect control is inserted between the header and body.
+      // A forced centre click on the pre-hover card can land on that distinct
+      // control after layout moves. Exercise the actual Footage details target
+      // after hover, with normal pointer actionability (not a forced click).
+      await card.hover();
+      await card.getByRole("img").click();
+      assert.equal(await next.locator("[data-z51-reselect-active]").count(), 0,
+        `Footage body click must not enter Reselect (${oracle.kind}, ${index})`);
       if (hasFrame(oracle)) {
         const panel = next.locator("[data-next-occurrence-footage]");
         await panel.waitFor({ state: "visible" });
