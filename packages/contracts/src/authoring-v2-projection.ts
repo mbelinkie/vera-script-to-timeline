@@ -283,7 +283,7 @@ function projectRow(
 
   const framingBySlot = new Map<string, OnCameraFramingV2>();
   for (const slot of sequence.slots) {
-    // Only an explicit choice is recorded here, so an authored framing wins when passages meet.
+    // Only an explicit framing is recorded here, so it wins over a passage nobody framed.
     if (slot.kind === "content" && slot.payload.kind === "on_camera" && slot.payload.framing) {
       framingBySlot.set(slot.id, onCameraFramingV2(slot.payload)!);
     }
@@ -636,9 +636,11 @@ function payloadId(payload: ContentSlot["payload"]): string | null {
 
 /**
  * One appearance per uninterrupted picture. Adjacent On Camera coverage is a
- * single passage whatever slots store it (D182, D190), and a passage is a
- * return only when the same shot appeared earlier in the row with a real
- * visual in between (D193). Nothing here depends on how the return is stored.
+ * single passage whatever slots store it (D182, D190), unless two explicit
+ * framings differ (TL#1963; the same rule as `cameraRuns` in coverage). A
+ * passage is a return only when a real visual comes right before it and the
+ * same shot appeared earlier in the row (D193). Nothing here depends on how
+ * the return is stored.
  */
 function coalesceAppearances(
   tokens: ProjectedTokenV2[],
@@ -653,19 +655,24 @@ function coalesceAppearances(
       start += 1;
       continue;
     }
+    const onCamera = token.hostState === "on_camera";
+    let explicit = framingBySlot.get(token.primarySlotId);
     let end = start + 1;
-    while (end < tokens.length && (
-      tokens[end]!.primarySlotId === token.primarySlotId ||
-      (token.hostState === "on_camera" && tokens[end]!.hostState === "on_camera")
-    )) end += 1;
+    for (; end < tokens.length; end += 1) {
+      const next = tokens[end]!;
+      if (next.primarySlotId === token.primarySlotId) continue;
+      if (!onCamera || next.hostState !== "on_camera") break;
+      const framing = framingBySlot.get(next.primarySlotId ?? "");
+      if (framing && explicit && framing !== explicit) break;
+      explicit ??= framing;
+    }
     const slot = slotById.get(token.primarySlotId);
     if (slot) {
-      const authored = tokens.slice(start, end).find((item) => item.primarySlotId && framingBySlot.has(item.primarySlotId));
-      const framing = token.hostState === "on_camera" ? framingBySlot.get(authored?.primarySlotId ?? "") ?? "wide" : null;
-      const sinceSameShot = appearances.findLastIndex((earlier) => earlier.hostState === "on_camera" && earlier.framing === framing);
-      const onCameraResumes = framing !== null && sinceSameShot >= 0 &&
-        appearances.slice(sinceSameShot + 1).some((between) => between.hostState !== "on_camera") &&
-        appearances.at(-1)!.endTokenIndexExclusive === start;
+      const framing = onCamera ? explicit ?? "wide" : null;
+      const before = appearances.at(-1);
+      const onCameraResumes = framing !== null && before !== undefined && before.hostState !== "on_camera" &&
+        before.endTokenIndexExclusive === start &&
+        appearances.some((earlier) => earlier.hostState === "on_camera" && earlier.framing === framing);
       appearances.push({
         framing,
         slotId: slot.slotId,

@@ -361,7 +361,7 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   panel.append(page);
   change.append(panel);
   const measure = canvasMeasure(document);
-  let width = null;
+  let width = null, fittedAt = null;
   const render = () => {
     body.replaceChildren();
     const canAct = interaction?.enabled();
@@ -397,12 +397,16 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
     }
   };
   // r36 measures its text column, then fits every row's words into it.
+  // The page stretches between the approved sizes, so a new list width needs a new measurement.
+  const stale = () => width !== null && body.clientWidth !== fittedAt;
   const fit = () => {
+    if (stale()) width = null;
     render();
     if (width !== null) return;
     const measured = body.querySelector("[data-otext]")?.clientWidth;
     if (measured > 0) {
       width = measured;
+      fittedAt = body.clientWidth;
       render();
     }
   };
@@ -425,7 +429,7 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   };
   body.addEventListener("click", toggle);
   const disposeActions = interaction ? bindSortList(body, view.sections, interaction) : () => {};
-  return { panel, collapsed, dispose() { disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
+  return { panel, collapsed, stale, dispose() { disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
 }
 
 // A native modal keeps keyboard focus within a choice until dismissed. The
