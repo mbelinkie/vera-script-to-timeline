@@ -161,3 +161,29 @@ export async function readPinnedResearchPage(client: ResearchPageReadPort, sourc
   if (decoded.digest !== source.rasterDigest) throw new Error("Pinned Research Page raster changed.");
   return { revision, bytes };
 }
+
+/** A qualified PDF pin stays separate from the legacy raster-only document identity.
+ * Reauthorize the current occurrence, then read the original protected selection.
+ * The existing raster-only document contract deliberately remains unchanged. */
+export async function readPinnedLocalPdfCapture(
+  service: ReadPort & Pick<CaptureService, "readPinnedPdfArtifact">,
+  saved: { pin: import("@vera/contracts/pdf-page-representation").PdfPagePinV1;
+    selectionReferenceDigest: string; useDecisionId?: string },
+  reference: DraftOccurrenceReference, principal: PrincipalRef,
+) {
+  const { pin } = saved;
+  if (pin.projectId !== reference.projectId) throw new Error("Foreign pinned PDF representation.");
+  const { revision } = await service.getRevision(pin.projectId, pin.revisionId, principal);
+  if (revision.captureId !== pin.captureId || revision.artifact.artifactId !== pin.rasterArtifactId ||
+      revision.artifact.digest !== pin.rasterDigest) throw new Error("Pinned PDF preview identity changed.");
+  if (revision.status === "review_required") {
+    if (!saved.useDecisionId) throw new Error("Pinned capture requires review.");
+    await service.verifyAuthoringUseDecision(pin.projectId, pin.revisionId, saved.useDecisionId, reference, principal);
+  } else if (saved.useDecisionId) throw new Error("Unexpected capture use decision.");
+  if (saved.selectionReferenceDigest !== reference.resourceVersionDigest) {
+    if (!service.validateAuthoringReference) throw new Error("Current Page reference verification unavailable.");
+    await service.validateAuthoringReference(pin.projectId, reference, principal);
+  }
+  return await service.readPinnedPdfArtifact(pin,
+    { ...reference, resourceVersionDigest: saved.selectionReferenceDigest }, principal);
+}

@@ -4,6 +4,7 @@ import { errors, type Page, type Request } from "playwright";
 
 import { CaptureDenied } from "./policy.js";
 import type { CapturePageAdapter } from "./worker.js";
+import { captureQualifiedPdfObservation, type PdfObservationQualification } from "./pdf-observation.js";
 
 /*
  * The one exception to GET/HEAD (Producer decision on #1032, 2026-12-04): the
@@ -32,6 +33,17 @@ const MAX_SUBRESOURCE_REQUESTS = 300;
 const MAX_TOTAL_REQUESTS = 320;
 // Requests are handled one at a time, so the comment data waits behind the icons.
 const FIRST_COMMENT_MILLISECONDS = 30_000;
+
+/** Internal qualification admits only an exact, public watch URL. */
+export function qualifiedWatchVideoId(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    const id = url.searchParams.get("v");
+    return url.origin === `https://${READ_HOST}` && url.pathname === "/watch" &&
+      !url.username && !url.password && !url.hash && [...url.searchParams].length === 1 &&
+      id !== null && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+  } catch { return null; }
+}
 
 function isWatchPage(url: URL, videoId: string): boolean {
   return url.origin === `https://${READ_HOST}` && url.pathname === "/watch" &&
@@ -104,6 +116,7 @@ const youTubeWatchResponseLimit: NonNullable<CapturePageAdapter["maxResponseByte
 export function youTubeWatchAdapter(
   videoId: string,
   onBounds: (bounds: YouTubeWatchBounds) => void,
+  pdfQualification?: PdfObservationQualification,
 ): CapturePageAdapter {
   return {
     admitPost: youTubeWatchReadAdmission(videoId),
@@ -113,6 +126,14 @@ export function youTubeWatchAdapter(
     maxTotalRequests: MAX_TOTAL_REQUESTS,
     attemptMilliseconds: ATTEMPT_MILLISECONDS,
     prepareViewport: async (page) => onBounds(await prepareYouTubeWatchPage(page, videoId)),
+    ...(pdfQualification && {
+      capturePdf: async (page: Page, raster: Buffer) => {
+        await assertPublicWatchPage(page, videoId);
+        return await captureQualifiedPdfObservation(page, raster, [
+          "#movie_player, #player", selectors.viewCount, selectors.description, selectors.commentThread,
+        ], pdfQualification);
+      },
+    }),
   };
 }
 
