@@ -128,6 +128,7 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess, o
   let access = { projectId: receipt.project.projectId, actorId: receipt.actorId,
     role: receipt.headerContext.role, membershipVersion: receipt.membershipVersion,
     admissionGeneration: receipt.admissionGeneration,
+    archived: receipt.headerContext.archived,
     csrfToken: receipt.requestHeaders["X-VERA-CSRF"] };
   let lifetime, invalidatedVersion = 0, invalidatedAdmission;
   let suspended = false, disposed = false, denied = false;
@@ -149,7 +150,10 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess, o
         if (!current()) return;
         // The ended client's ticket can never be used again. Even a normal
         // bfcache resume must not roll back to an older membership receipt.
-        if (!fresh || (fresh.membershipVersion <= invalidatedVersion &&
+        // Archiving a project and bringing it back (Research #286) keep the number and change
+        // only what the person may do, so an unchanged number is final only if that is too.
+        const same = fresh?.role === access.role && !!fresh?.archived === !!access.archived;
+        if (!fresh || (same && fresh.membershipVersion <= invalidatedVersion &&
             fresh.admissionGeneration === invalidatedAdmission) ||
             fresh.membershipVersion < access.membershipVersion ||
             (access.admissionGeneration !== undefined && (fresh.admissionGeneration === undefined ||
