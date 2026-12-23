@@ -60,13 +60,14 @@ export function createZ20Block(document, block, viewport, role) {
   return element;
 }
 
-export function mountZ20(frame, savedDocument, role) {
+export function mountZ20(frame, savedDocument, role, pageMedia) {
   const document = frame.ownerDocument;
   const view = document.defaultView;
   const blocks = z20Blocks(savedDocument);
   const breakpoint = view.getComputedStyle(frame).getPropertyValue("--bp-compact").trim();
   if (!/^\d+px$/u.test(breakpoint)) throw new Error("Missing locked compact breakpoint");
-  const media = view.matchMedia("(max-width: " + breakpoint + ")");
+  // The page owns one answer for every region; the locked breakpoint is the standalone default.
+  const media = pageMedia ?? view.matchMedia("(max-width: " + breakpoint + ")");
   const viewport = () => media.matches ? "1024x768" : "1280x800";
   const root = document.createElement("div");
   root.id = "z20-script";

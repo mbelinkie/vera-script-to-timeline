@@ -104,6 +104,13 @@ export function resolveMusicFadeOutFrames(fadeOutMs: number, cueFrames: number, 
   return Number((requested + units - 1n) / units);
 }
 
+/** A default fade rounds up to whole frames, then shortens to the room the cue has. */
+export function defaultRowAudioFadeFrames(milliseconds: number, roomFrames: number, rate: RationalRate): number {
+  const units = 1000n * BigInt(rate.denominator);
+  const requested = (BigInt(milliseconds) * BigInt(rate.numerator) + units - 1n) / units;
+  return Math.min(Number(requested), roomFrames);
+}
+
 export function planAnchoredMusicFrames(
   sourceIn: number | undefined,
   sourceOut: number | undefined,
