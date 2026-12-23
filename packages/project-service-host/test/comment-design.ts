@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import type { Browser, Page } from "playwright";
 import { ProjectCommentService } from "@vera/project-documents";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
+import { INTER_FACES, createInterFaceCache } from "../src/next-font.js";
 import { accountFixture } from "./account-fixture.js";
 
 /** TL1278 Comment types r2 against the real /next/ page: the design's own script, threads and times. */
@@ -164,7 +165,10 @@ export async function openThread(page: Page, threadId: string) {
 }
 
 type Reference = { designs: { id: string; entries: { default: string } }[]; runtime: Record<string, { path: string }> };
-/** The approved file, hash-checked and unedited, with the repository's locked React. */
+const FONT_CSS = new URL("../browser/next/font.css", import.meta.url), FONT_ORIGIN = "https://fonts.invalid/";
+const interFace = createInterFaceCache(() => readFile(new URL("../../../design/fidelity/fonts/Inter.ttc", import.meta.url)));
+/** The approved file, hash-checked and unedited, with the repository's locked React and the app's own Inter.
+ * The file only names Inter, so without this a machine that has none installed draws it in another font. */
 export async function approvedDesign(browser: Browser) {
   const root = new URL("../../../", import.meta.url);
   const { stageDesign } = await import(new URL("scripts/visual-fidelity.mjs", root).href) as {
@@ -177,6 +181,11 @@ export async function approvedDesign(browser: Browser) {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1400 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(10_000);
   await page.route(/^https:/u, async route => {
+    const face = INTER_FACES.find(item => route.request().url() === `${FONT_ORIGIN}${item.name}.ttf`);
+    if (face) {
+      return await route.fulfill({ contentType: "font/ttf", headers: { "access-control-allow-origin": "*" },
+        body: Buffer.from(await interFace(face.index)) });
+    }
     const runtime = references.runtime[route.request().url()];
     if (!runtime) return await route.abort();
     await route.fulfill({ contentType: "text/javascript", headers: { "access-control-allow-origin": "*" },
@@ -184,6 +193,14 @@ export async function approvedDesign(browser: Browser) {
   });
   await page.goto(pathToFileURL(join(folder, design.entries.default)).href);
   await page.getByRole("button", { name: "1280 × 800" }).waitFor();
+  await page.addStyleTag({ content: (await readFile(FONT_CSS, "utf8")).replaceAll("./fonts/", FONT_ORIGIN) });
+  // Load every face now: a scene is measured without waiting for one it uses first.
+  const loaded = await page.evaluate(async () => {
+    const faces = [...document.fonts].filter(face => face.family.replaceAll('"', "") === "Inter");
+    await Promise.all(faces.map(face => face.load()));
+    return faces.filter(face => face.status === "loaded").length;
+  });
+  if (loaded !== INTER_FACES.length) throw new Error(`The design has ${loaded} of ${INTER_FACES.length} Inter faces`);
   return {
     page,
     scene: async (name: string, size: Size, role = "Editor") => {

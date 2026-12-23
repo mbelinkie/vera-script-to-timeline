@@ -75,9 +75,7 @@ it.each(Object.keys(SIZES) as Size[])("matches the approved rail, threads, compo
     await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
     await shot(page, "stale-" + size);
     await part("stale", "[data-cmt-pill]"); await part("stale", "[data-cmt-status]");
-    // Only the width is left out: the page's bundled Inter sets "Reattach" 0.28px wider than the installed one.
-    await part("stale", "[data-cmt-act=reattach]", { box: false });
-    expect((await look(page, "[data-cmt-act=reattach]"))!.box[1]).toBe((await look(design.page, "[data-cmt-act=reattach]"))!.box[1]);
+    await part("stale", "[data-cmt-act=reattach]");
 
     await design.scene("Composer · type already used", size);
     await page.locator("[data-cmt-close]").click();
