@@ -380,6 +380,7 @@
     "scripts/df-lift/next-seed.test.mjs",
     "scripts/df-lift/overlay-boundaries.browser.test.mjs",
     "scripts/df-lift/overlay-boundaries.test.mjs",
+    "scripts/df-lift/panel-atlas.test.mjs",
     "scripts/df-lift/premac.test.mjs",
     "scripts/df-lift/regenerate.test.mjs",
     "scripts/df-lift/region-index.test.mjs",
