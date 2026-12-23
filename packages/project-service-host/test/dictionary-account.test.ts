@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { initialProject } from "../../project-documents/test/helpers.js";
+import { createAuthoringHandler } from "../src/authoring.js";
 import { accountFixture } from "./account-fixture.js";
 
 it("serves the shared dictionary over authenticated HTTP, independently of the script lease and revision", async () => {
@@ -74,5 +75,45 @@ it("serves the shared dictionary over authenticated HTTP, independently of the s
       h.documents.getDocument(h.projectId, h.actors.owner!),
       h.documents.getSettings(h.projectId, h.actors.owner!),
     ])).toEqual(before);
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("applies every role's dictionary permission in local mode, where the page has no account of its own", async () => {
+  const h = await accountFixture();
+  try {
+    await h.addResearcher();
+    const producer = "outsider";
+    const origin = "http://127.0.0.1:38429";
+    // The local page never sends an identity: the host adds the one it was started with.
+    const local = async (who: string) => {
+      const host = createAuthoringHandler(origin, h.bearers[who]!, async (request) => await fetch(
+        request.url.replace(origin, h.origin), { method: request.method, headers: request.headers,
+          ...(request.body === null ? {} : { body: await request.text() }) }));
+      const headers = { Origin: origin, "Sec-Fetch-Site": "same-origin", "X-VERA-Authoring": "1", "Content-Type": "application/json" };
+      const enrolled = await host.handle(new Request(origin + "/authoring/session",
+        { method: "POST", headers: { ...headers, "X-VERA-Launch": host.launchCode }, body: "{}" }));
+      const { sessionProof } = await enrolled!.json() as { sessionProof: string };
+      return async (method: string, path = "", body?: unknown) => {
+        const response = (await host.handle(new Request(`${origin}/authoring/projects/${h.projectId}/dictionary${path}`, {
+          method, headers: { ...headers, "X-VERA-Session": sessionProof },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }) })))!;
+        return { status: response.status, body: await response.json() as unknown };
+      };
+    };
+    const outside = await local(producer);
+    expect((await outside("GET")).status).toBe(403);
+    expect((await outside("POST", "/words", { word: "Ada" })).status).toBe(403);
+    expect((await outside("DELETE", "/words/Ada")).status).toBe(403);
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors[producer]!.principalId, "producer");
+    for (const [who, adds, removes] of [["owner", true, true], [producer, true, true], ["editor", true, false],
+      ["researcher", false, false], ["viewer", false, false]] as const) {
+      const call = await local(who);
+      expect((await call("GET")).body, who).toMatchObject({ words: [] });
+      expect((await call("POST", "/words", { word: "José" })).status, who + " add").toBe(adds ? 200 : 403);
+      expect((await call("GET")).body, who).toMatchObject({ words: adds ? ["José"] : [] });
+      expect((await call("DELETE", "/words/" + encodeURIComponent("JOSÉ"))).status, who + " remove").toBe(removes ? 200 : 403);
+      expect((await call("GET")).body, who).toMatchObject({ words: adds && !removes ? ["José"] : [] });
+      await h.documents.removeDictionaryWord(h.projectId, h.actors.owner!, "José");
+    }
   } finally { await h.stop(); }
 }, 90_000);

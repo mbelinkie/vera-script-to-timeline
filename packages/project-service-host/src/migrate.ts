@@ -1,7 +1,10 @@
 import {
   applyProjectAuthorizationMigration,
   applySharedCatalogMigration,
+  applySharedDictionaryMigration,
   SHARED_CATALOG_MIGRATION_NAME,
+  SHARED_DICTIONARY_MIGRATION_DIGEST,
+  SHARED_DICTIONARY_MIGRATION_NAME,
   SHARED_CATALOG_MIGRATION_DIGEST,
   MIGRATION_DIGEST,
   MIGRATION_NAME,
@@ -244,6 +247,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_presenter_analysis_recordings: APPEND,
   stt_presenter_takes: APPEND,
   stt_presenter_readings: APPEND,
+  stt_project_dictionary_words: ["SELECT", "INSERT", "DELETE"],
   stt_build_pairing_offers: HEAD,
   stt_project_build_agents: HEAD,
   stt_build_submissions: APPEND,
@@ -262,6 +266,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
 export const SHARED_EXPECTED_MIGRATIONS = [
   ...EXPECTED_MIGRATIONS,
   { name: SHARED_CATALOG_MIGRATION_NAME, version: 3, checksum: SHARED_CATALOG_MIGRATION_DIGEST },
+  { name: SHARED_DICTIONARY_MIGRATION_NAME, version: 4, checksum: SHARED_DICTIONARY_MIGRATION_DIGEST },
 ] as const;
 
 export class SharedDatabaseRefusal extends Error {
@@ -393,9 +398,11 @@ export async function applySharedAuthoringMigrations(db: SqlClient): Promise<rea
   await applyProjectIdeasMigration(db);
   await applyProjectSubtitleCopiesMigration(db);
   await applyProjectPresenterRecordingsMigration(db);
+  await applyProjectDictionaryMigration(db);
   await applyProjectBuildsMigration(db);
   await applyProjectCollaborationMigration(db);
   await applySharedCatalogMigration(db);
+  await applySharedDictionaryMigration(db);
   await applySharedRuntimeGrants(db);
   return await verifySharedReceipts(db);
 }
