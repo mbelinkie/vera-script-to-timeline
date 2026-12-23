@@ -6,7 +6,7 @@ import { createProjectApiWiring } from "../src/serve.js";
 it("forwards only exact dictionary methods and paths through local browser enrollment", async () => {
   const origin = "http://127.0.0.1:38429";
   const authorization = "Bearer synthetic-dictionary";
-  const projects = vi.fn((_request: Request) => Promise.resolve(Response.json({ accepted: true })));
+  const projects = vi.fn<(request: Request) => Promise<Response>>(() => Promise.resolve(Response.json({ accepted: true })));
   const host = createAuthoringHandler(origin, authorization, projects);
   const headers = { Origin: origin, "Sec-Fetch-Site": "same-origin", "X-VERA-Authoring": "1",
     "Content-Type": "application/json" };
@@ -48,7 +48,7 @@ it("forwards only exact dictionary methods and paths through local browser enrol
 
 it("dispatches dictionary sidecar without materializing or revalidating pending script edits", async () => {
   const path = "http://127.0.0.1/v1/projects/" + randomUUID();
-  const route = vi.fn((_request: Request) => Promise.resolve(Response.json({ accepted: true })));
+  const route = vi.fn<(request: Request) => Promise<Response>>(() => Promise.resolve(Response.json({ accepted: true })));
   const hasPending = vi.fn(() => true), isActive = vi.fn(() => true);
   const flush = vi.fn(() => Promise.resolve(null)), revalidate = vi.fn(() => Promise.resolve());
   const { handleApi } = createProjectApiWiring(route, { hasPending, isActive, flush }, { revalidate });

@@ -107,6 +107,18 @@ postgres("independent PostgreSQL connections", () => {
       ]);
       expect(both.map(result => result.changed)).toEqual([true, true]);
       expect((await service.getDictionary(id, owner)).words).toEqual(["Ada", "Grace"]);
+      // A whole team at the same instant, one of them removing, in a second project too.
+      const team = initialProject();
+      await service.createProject(owner, team);
+      await service.addDictionaryWord(team.projectId, owner, "Zed");
+      const names = ["Anna", "Bela", "Carl", "Dora", "Emil", "Fritz", "Gina", "Hugo"];
+      const everyone = await Promise.all([
+        service.removeDictionaryWord(team.projectId, owner, "Zed"),
+        ...names.map(name => service.addDictionaryWord(team.projectId, owner, name)),
+      ]);
+      expect(everyone.every(result => result.changed)).toBe(true);
+      expect((await service.getDictionary(team.projectId, owner)).words).toEqual(names);
+      expect((await service.getDictionary(id, owner)).words).toEqual(["Ada", "Grace"]);
       const duplicate = await Promise.all([
         service.addDictionaryWord(id, owner, "José"),
         service.addDictionaryWord(id, writer, "JOSE\u0301"),

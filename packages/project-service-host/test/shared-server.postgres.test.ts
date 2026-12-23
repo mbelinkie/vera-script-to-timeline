@@ -254,11 +254,11 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
   });
 
   it("lets catalog Editors add dictionary words, only Producers remove them, and keeps projects and the archive apart", async () => {
-    const words = async (who: Person, project = projectId) => {
+    const words = async (who: Person, project: string = projectId) => {
       const response = await call(who, `/projects/${project}/dictionary`);
       return response.status === 200 ? (await response.json() as { words: string[] }).words : response.status;
     };
-    const add = (who: Person, word: string, project = projectId) => call(who, `/projects/${project}/dictionary/words`, "POST", { word });
+    const add = (who: Person, word: string, project: string = projectId) => call(who, `/projects/${project}/dictionary/words`, "POST", { word });
     const drop = (who: Person, word: string) => call(who, `/projects/${projectId}/dictionary/words/${encodeURIComponent(word)}`, "DELETE");
     const typed = ["José", "हिन्दी", "முருகன்", "東京"];
     // Four adds at once, from two people, through the restricted login.

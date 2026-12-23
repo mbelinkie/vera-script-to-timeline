@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { initialProject } from "../../project-documents/test/helpers.js";
 import { createAuthoringHandler } from "../src/authoring.js";
@@ -25,7 +24,7 @@ it("serves the shared dictionary over authenticated HTTP, independently of the s
       const response = await h.request(target, who);
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("no-store");
-      return await response.json();
+      return await response.json() as unknown;
     };
     const expected = (words: string[], projectId = h.projectId) =>
       ({ schemaVersion: "authoring-project-dictionary/v1", projectId, words });

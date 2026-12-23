@@ -491,16 +491,23 @@ function pgCode(error: unknown): string | undefined {
   return undefined;
 }
 
+// Adding a word counts the project's words, so every pair of simultaneous adds
+// conflicts and one retries. Each round lets one through; three rounds are too
+// few for a small team, and the random pause stops the rest colliding again.
+const DICTIONARY_WRITE_ATTEMPTS = 12;
+const DICTIONARY_RETRY_PAUSE_MS = 15;
+
 /** Retry *whole* SERIALIZABLE operations only; never retry a genuine stale CAS. */
-async function retryTransaction<T>(operation: () => Promise<T>): Promise<T> {
-  for (let attempt = 0; attempt < 3; attempt++) {
+async function retryTransaction<T>(operation: () => Promise<T>, attempts = 3, pauseMs = 0): Promise<T> {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt > 0 && pauseMs > 0) await new Promise(resolve => setTimeout(resolve, Math.random() * pauseMs * attempt));
     try {
       return await operation();
     } catch (error) {
       if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError) throw error;
       if (error instanceof ProjectSerializationConflictError ||
           pgCode(error) === "40001" || pgCode(error) === "40P01") {
-        if (attempt < 2) continue;
+        if (attempt < attempts - 1) continue;
         throw unavailable();
       }
       if (pgCode(error) === "23505") {
@@ -828,6 +835,12 @@ export class ProjectDocumentService {
   ): Promise<T> {
     return await retryTransaction(async () =>
       await this.auth.withAuthorizedMutation(projectId, principal, action, operation, writeSessionId));
+  }
+
+  private async authorizedDictionaryWrite<T>(projectId: string, principal: PrincipalRef,
+    action: "edit_document" | "manage_settings", operation: (db: SqlClient) => Promise<T>): Promise<T> {
+    return await retryTransaction(async () => await this.auth.withAuthorizedMutation(projectId, principal, action, operation),
+      DICTIONARY_WRITE_ATTEMPTS, DICTIONARY_RETRY_PAUSE_MS);
   }
 
   private async selectProject(db: SqlClient, projectId: string): Promise<ProjectRow> {
@@ -1583,7 +1596,7 @@ export class ProjectDocumentService {
     const projectId = requireUuid(projectIdInput);
     if (!isProjectDictionaryWord(word)) throw new ProjectDocumentInputError("Invalid dictionary word.");
     const key = projectDictionaryWordKey(word);
-    return await this.authorized(projectId, principal, "edit_document", async (db) => {
+    return await this.authorizedDictionaryWrite(projectId, principal, "edit_document", async (db) => {
       await this.selectProject(db, projectId);
       const prior = await db.query<{ word: string }>(
         "SELECT word FROM stt_project_dictionary_words WHERE project_id=$1 AND word_key=$2", [projectId, key]);
@@ -1608,7 +1621,7 @@ export class ProjectDocumentService {
     const projectId = requireUuid(projectIdInput);
     if (!isProjectDictionaryWord(word)) throw new ProjectDocumentInputError("Invalid dictionary word.");
     const key = projectDictionaryWordKey(word);
-    return await this.authorized(projectId, principal, "manage_settings", async (db) => {
+    return await this.authorizedDictionaryWrite(projectId, principal, "manage_settings", async (db) => {
       await this.selectProject(db, projectId);
       const removed = await db.query<{ word: string }>(
         "DELETE FROM stt_project_dictionary_words WHERE project_id=$1 AND word_key=$2 RETURNING word", [projectId, key]);
