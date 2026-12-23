@@ -20,7 +20,11 @@ import type {
 import { isDeepStrictEqual } from "node:util";
 import { pagePlacementProblem, selectedPageIdentity } from "@vera/contracts/authoring-v2-page";
 
-import { readPinnedLocalCapture, readPinnedResearchPage, type ResearchPageReadPort } from "./authoring-capture.js";
+import { readPinnedLocalCapture, readPinnedResearchPage, type ResearchPageReadPort,
+  type ResearchPdfPageReadPort, type ResearchPdfInspector } from "./authoring-capture.js";
+import { readResearchPdfPagePin, type ResearchPdfPagePinV1,
+  type ResearchPdfPageManifestV1 } from "@vera/contracts/pdf-page-representation";
+import { attachPinnedResearchPdf, type ResearchPdfAttachmentAuthority } from "./research-pdf-attachment.js";
 import { canonicalJson, type JsonValue, stableUuid } from "./crypto.js";
 import { CaptureDenied, inspectPublicUrl } from "./policy.js";
 import { requestPublicPagePictures } from "./page-pictures.js";
@@ -48,6 +52,10 @@ export interface WebpageCaptureResult {
   readonly highlightRects?: readonly PictureRect[];
   readonly owner?: OccurrenceMediaResolutionV2["owner"];
   readonly selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  /** Explicitly selected and verified original; the registered raster remains
+   * the unchanged Page identity, not a fallback rendering for this pin. */
+  readonly researchPdf?: { readonly path: string; readonly pin: ResearchPdfPagePinV1;
+    readonly manifest: ResearchPdfPageManifestV1 };
 }
 
 export interface WebpagePrepMediaOptions {
@@ -61,7 +69,16 @@ export interface WebpagePrepMediaOptions {
   /** Capture IDs whose origin the trusted host recorded as user supplied. */
   /** Exact pinned reads use the host's current authorized ports, never a URL fallback. */
   readonly pinnedLocal?: Parameters<typeof readPinnedLocalCapture>[0];
-  readonly researchPages?: ResearchPageReadPort;
+  readonly researchPages?: ResearchPageReadPort & Partial<ResearchPdfPageReadPort>;
+  /** Trusted host selection, not a new document field. No automatic upgrade
+   * of old PNG placements or fallback after a selected PDF read fails. */
+  readonly researchPdf?: {
+    readonly pins: ReadonlyMap<string, ResearchPdfPagePinV1>;
+    readonly mode: "online" | "offline";
+    readonly authorize: ResearchPdfAttachmentAuthority;
+    readonly inspect: ResearchPdfInspector;
+    readonly signal?: AbortSignal;
+  };
   readonly suppliedPictures?: Pick<SuppliedPictureReadOptions, "authorization" | "references" | "store"> & {
     readonly captureIds: ReadonlySet<string>;
   };
@@ -338,7 +355,11 @@ export async function preparePublicWebpageVisuals(
   const document = structuredClone(authored);
   const store = new ProjectWebpageStillStore(options.projectRoot);
   const captures: WebpageCaptureResult[] = [];
+  const usedPdfPins = new Set<string>();
   const preparePayload = async (payload: VisualPayload, owner: OccurrenceMediaResolutionV2["owner"]): Promise<void> => {
+    const selectedPdf = options.researchPdf?.pins.get(payload.payloadId);
+    if (selectedPdf && (payload.pictureKind !== "capture" || payload.source.kind !== "research_page_revision"))
+      throw new Error("Research PDF pin does not identify a Research Page occurrence.");
     if (payload.pictureKind !== "capture") return;
     const source = payload.source;
     if (source.kind === "research_page_revision" || (source.kind === "capture_revision" && source.identity)) {
@@ -348,15 +369,34 @@ export async function preparePublicWebpageVisuals(
       let identity: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
       let bytes: Buffer;
       if (source.kind === "research_page_revision") {
+        const validateGroups = (revision: Awaited<ReturnType<typeof readPinnedResearchPage>>["revision"]) => {
+          const groups = new Set(revision.groups.map(group => group.id));
+          if (payload.pagePin?.cuedGroupIds.some(id => !groups.has(id)) ||
+              (payload.pageFraming?.target.kind === "group" && !groups.has(payload.pageFraming.target.groupId))) {
+            throw new Error("Pinned Research Page group is unavailable.");
+          }
+        };
+        if (selectedPdf && options.researchPdf) {
+          const pin = readResearchPdfPagePin(selectedPdf);
+          if (!isDeepStrictEqual(pin.source, source)) throw new Error("Research PDF pin does not match the saved Page identity.");
+          const client = options.researchPages;
+          const attached = await attachPinnedResearchPdf({ projectRoot: options.projectRoot,
+            projectId: options.projectId, principal: options.principal, reference, pin,
+            mode: options.researchPdf.mode, authorize: options.researchPdf.authorize, inspect: options.researchPdf.inspect,
+            ...(client?.exactPagePdf && { client: { exactPagePdf: client.exactPagePdf.bind(client) } }),
+            ...(options.researchPdf.signal && { signal: options.researchPdf.signal }), validateRevision: validateGroups });
+          usedPdfPins.add(payload.payloadId);
+          captures.push({ payloadId: payload.payloadId, label: "Pinned Research PDF Page",
+            status: attached.reused ? "reused" : "ready", reason: null, rasterPath: attached.rasterPath,
+            captureId: source.captureId, revisionId: null, artifactDigest: source.rasterDigest,
+            selectedPage: source, owner, researchPdf: { path: attached.pdfPath, pin: attached.pin, manifest: attached.manifest } });
+          return;
+        }
         if (!options.researchPages) throw new Error("Exact Research Page read is unavailable.");
         identity = source;
         const verified = await readPinnedResearchPage(options.researchPages, source);
         bytes = verified.bytes;
-        const groups = new Set(verified.revision.groups.map(group => group.id));
-        if (payload.pagePin?.cuedGroupIds.some(id => !groups.has(id)) ||
-            (payload.pageFraming?.target.kind === "group" && !groups.has(payload.pageFraming.target.groupId))) {
-          throw new Error("Pinned Research Page group is unavailable.");
-        }
+        validateGroups(verified.revision);
       } else {
         if (!options.pinnedLocal || !source.identity) throw new Error("Exact local Page read is unavailable.");
         identity = source.identity;
@@ -417,6 +457,8 @@ export async function preparePublicWebpageVisuals(
       for (const overlay of block.overlayEvents) await preparePayload(overlay.payload, { kind: "overlay_event", blockId: block.id, overlayEventId: overlay.id });
     }
   }
+  if (options.researchPdf && [...options.researchPdf.pins.keys()].some(id => !usedPdfPins.has(id)))
+    throw new Error("Research PDF pin does not identify a saved Page occurrence.");
   return { document, captures };
 }
 
@@ -428,6 +470,7 @@ export async function preparePublicWebpageVisuals(
 export async function bindVerifiedPageOccurrence(
   capture: WebpageCaptureResult, descriptor: OccurrenceMediaResolutionV2,
 ): Promise<OccurrenceMediaResolutionV2> {
+  if (capture.researchPdf) throw new Error("A pinned Research PDF requires the PDF Spotlight media preparation path.");
   const page = capture.selectedPage;
   if (!page || !capture.owner || !capture.rasterPath ||
       (capture.status !== "ready" && capture.status !== "reused") ||
