@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { initialFilters, planLibrary, sortFootage } from "../../packages/project-service-host/browser/next/z40-library-filter.js";
-import { expectedLibrary, libraryFixture, percentiles, sizes } from "./library-scale-fixture.mjs";
+import { expectedLibrary, libraryFixture, medianGap, percentiles, sizes } from "./library-scale-fixture.mjs";
 
 for (const size of sizes) {
   test(`mixed ${size} catalog keeps exact identity, order and usage/count semantics`, () => {
@@ -42,6 +42,14 @@ for (const size of sizes) {
 test("percentile measurements reject invalid or absent samples", () => {
   assert.deepEqual(percentiles([3, 1, 2, 10]), { count: 4, p50: 2, p95: 10, max: 10 });
   for (const samples of [[], [NaN], [-1], [Infinity]]) assert.throws(() => percentiles(samples));
+});
+
+test("the before/after range spans zero for equal samples and excludes it for a real gap", () => {
+  const samples = Array.from({ length: 60 }, (_, i) => 20 + i % 7);
+  const [low, high] = medianGap(samples, samples, 20);
+  assert.ok(low <= 0 && high >= 0);
+  const slower = medianGap(samples, samples.map(n => n + 30), 20);
+  assert.ok(slower[0] > 0, "a slower version must show as slower");
 });
 
 test("reused title comparator preserves legacy locale ordering and identity ties", () => {

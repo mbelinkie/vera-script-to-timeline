@@ -47,3 +47,21 @@ export function percentiles(samples) {
   const ordered = [...samples].sort((a, b) => a - b);
   return { count: ordered.length, p50: ordered[Math.ceil(ordered.length * .5) - 1], p95: ordered[Math.ceil(ordered.length * .95) - 1], max: ordered.at(-1) };
 }
+
+// The 95% bootstrap range of (median after - median before). Whole opens are
+// resampled, since repeats inside one open are not independent. Seeded, so the
+// same samples always print the same range. A range spanning zero is no change.
+export function medianGap(before, after, opens, rounds = 2000) {
+  let state = 1820;
+  const random = () => (state = (state * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const median = samples => {
+    const per = samples.length / opens, drawn = [];
+    for (let i = 0; i < opens; i++) {
+      const open = Math.floor(random() * opens);
+      for (let j = 0; j < per; j++) drawn.push(samples[open * per + j]);
+    }
+    return percentiles(drawn).p50;
+  };
+  const gaps = Array.from({ length: rounds }, () => median(after) - median(before)).sort((a, b) => a - b);
+  return [gaps[Math.floor(rounds * .025)], gaps[Math.ceil(rounds * .975) - 1]];
+}
