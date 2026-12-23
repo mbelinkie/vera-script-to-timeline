@@ -52,7 +52,7 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>) {
       seed.document.activeDraft.blocks[1] = createResearchClipOccurrenceV2({ rowId, orderKey, payloadId: payloadId, candidate: researchCandidate() });
     }
     await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
-      undefined, { ...infrastructure, accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
+      undefined, undefined, { ...infrastructure, accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 

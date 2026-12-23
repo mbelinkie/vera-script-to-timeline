@@ -177,3 +177,22 @@ def test_malformed_http_response_is_an_optional_publish_failure(tmp_path: Path) 
         report_path, {"VERA_STT_QA_AUTHORING_TOKEN": "a" * 64}, send
     )
     assert not published and "could not receive" in message
+
+
+def test_speech_over_narration_reaches_the_published_report(tmp_path: Path) -> None:
+    project_id, document_id, build_id = (str(uuid.uuid4()) for _ in range(3))
+    report_path = tmp_path / "build-report.json"
+    _write_report(report_path, project_id, document_id, build_id)
+    warning = {
+        "code": "SPEECH_OVER_NARRATION",
+        "message": "Speech clip.wav plays over narration. Both sounds stay on.",
+    }
+    built = json.loads(report_path.read_bytes())
+    built["diagnostics"] = [{**warning, "severity": "warning"}]
+    for path in (
+        report_path,
+        tmp_path / "package" / "Builds" / build_id / report_path.name,
+    ):
+        path.write_text(json.dumps(built))
+
+    assert report_music_warnings(report_path)["musicWarnings"] == [warning]

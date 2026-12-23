@@ -189,5 +189,7 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
       await refresh();
     },
     headers: () => mode === "account" ? { "X-VERA-CSRF": csrfToken } : {},
-    accountMode: () => mode === "account" };
+    accountMode: () => mode === "account",
+    // The VERA catalog owns members and the project's name; Authoring can only show them.
+    catalogManaged: () => catalogManaged };
 }

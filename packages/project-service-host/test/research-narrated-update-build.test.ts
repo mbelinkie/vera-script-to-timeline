@@ -88,7 +88,8 @@ it("builds updated narration uses from the exact new cut without moving them", a
 it.each([
   ["the download failed", () => ({ failed: true } as const), 125, /^RESEARCH_MEDIA_UNRESOLVED: .* needs its verified project cut$/u],
   ["the cut does not say which version it is", () => ({ folder: unversioned }), 125, /does not match the frozen clip revision/u],
-  ["the new range is shorter than its narration", () => ({ folder }), 250, /SOURCE_INSUFFICIENT/u],
+  ["the new range is shorter than its narration", () => ({ folder }), 250,
+    /^SOURCE_INSUFFICIENT: The range used from "Frozen research source" is shorter than the narration it covers\. Use a longer range or shorten the narration\.$/u],
 ])("refuses without a slate, an old cut or a build when %s", async (_name, acquire, wordMs, message) => {
   const { result } = await prepare(acquire(), wordMs);
   expect(result).toMatchObject({ error: expect.stringMatching(message) as string, handoffs: 0 });

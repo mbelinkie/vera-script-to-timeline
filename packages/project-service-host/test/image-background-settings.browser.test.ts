@@ -23,6 +23,7 @@ it("real project gear saves and reads back only the background key, recovers con
     await page.goto(h.origin + "/next/?project=" + h.projectId);
     await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
     await page.locator("[data-gear]").click();
+    await page.locator('[data-set-nav="video"]').click();
     const card = page.locator('[data-sub="bg"]');
     await expect.poll(() => card.getAttribute("data-phase")).toBe("ready");
     return card;
@@ -95,7 +96,7 @@ it("real project gear saves and reads back only the background key, recovers con
         expect(await swatch.inputValue()).toBe("#123abc");
 
         // An Enter event in the new input must not submit an unsaved appearance draft.
-        const appearance = page.locator(".highlight-appearance-body > label input").first();
+        const appearance = page.getByLabel("Dim (%)");
         const dim = size.width === 1280 ? 62 : 63;
         await appearance.fill(String(dim));
         const before = await read();

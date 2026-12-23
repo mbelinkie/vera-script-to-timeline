@@ -526,17 +526,22 @@ export function createEdits({ document, status, remount }) {
         return result;
       });
     },
-    /** A whole-row action (DF-57): redraw every region, then focus `after`. */
-    async action(command, label, { undoFocus = null, after = null, rowIntent } = {}) {
+    /** A whole-row action (DF-57): redraw every region, then focus `after`. `message`
+     * words the receipt. `beforeRedraw` (#1854) lets a press that began elsewhere finish on the old
+     * page; false means the writer is now in a row's text, so the redraw waits until they leave it. */
+    async action(command, label, { undoFocus = null, after = null, rowIntent, beforeRedraw, message: done } = {}) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.action(command, label, undoFocus, after, rowIntent);
       if (owner !== writer) return result;
-      if (result.ok) await redraw(after);
-      const message = command.kind === "stash_rows" && label.startsWith("Stash ")
+      const wait = result.ok && await beforeRedraw?.() === false;
+      if (owner !== writer) return result;
+      if (wait) typedSinceMount = true;
+      else if (result.ok) await redraw(after);
+      const message = done ?? (command.kind === "stash_rows" && label.startsWith("Stash ")
         ? "Stashed " + label.slice(6) + (owner.read().document.stash?.some(bundle =>
           bundle.id === command.bundleId && bundle.rows?.some(row => command.rowIds.includes(row.id))) ? " as a row." : ".")
-        : label + " completed.";
+        : label + " completed.");
       await actionReceipt(owner, sequence, result, message);
       return result;
     },
