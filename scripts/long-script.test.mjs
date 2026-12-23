@@ -119,12 +119,12 @@ test("first-paint distribution reports all misses without relaxing the best-of-t
 });
 
 test("load comparison options preserve defaults and explicitly pin both viewport and density", () => {
-  assert.deepEqual(loadOptions({}), { samples: 3, density: 15 });
+  assert.deepEqual(loadOptions({}), { samples: 3, density: 15, selectorStats: true });
   assert.deepEqual(loadOptions({ DF80_LOAD_SAMPLES: "20", DF80_VIEWPORT: "1024x768", DF80_WORDS_300: "11" }),
-    { samples: 20, density: 11, viewport: { width: 1024, height: 768 } });
-  assert.deepEqual(loadOptions({ DF80_VIEWPORT: "1280x800" }), { samples: 3, density: 15, viewport: { width: 1280, height: 800 } });
+    { samples: 20, density: 11, selectorStats: true, viewport: { width: 1024, height: 768 } });
+  assert.deepEqual(loadOptions({ DF80_VIEWPORT: "1280x800", DF80_SELECTOR_STATS: "0" }), { samples: 3, density: 15, selectorStats: false, viewport: { width: 1280, height: 800 } });
   for (const invalid of [{ DF80_LOAD_SAMPLES: "2" }, { DF80_LOAD_SAMPLES: "101" }, { DF80_LOAD_SAMPLES: "3.5" },
-    { DF80_VIEWPORT: "1000x700" }, { DF80_WORDS_300: "12" }]) assert.throws(() => loadOptions(invalid));
+    { DF80_VIEWPORT: "1000x700" }, { DF80_WORDS_300: "12" }, { DF80_SELECTOR_STATS: "false" }]) assert.throws(() => loadOptions(invalid));
 });
 
 test("report mode lists an over-budget timing instead of failing, and still enforces Undo", () => {

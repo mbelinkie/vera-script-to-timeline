@@ -186,8 +186,10 @@ export function loadOptions(env) {
   assert.ok(viewport === undefined || ["1280x800", "1024x768"].includes(viewport), "unsupported DF80_VIEWPORT");
   const density = Number(env.DF80_WORDS_300 ?? WORDS_PER_ROW[300]);
   assert.ok([LEGACY_WORDS_PER_ROW[300], WORDS_PER_ROW[300]].includes(density), "unsupported DF80_WORDS_300");
+  const selectorStats = env.DF80_SELECTOR_STATS ?? "1";
+  assert.ok(["0", "1"].includes(selectorStats), "DF80_SELECTOR_STATS must be 0 or 1");
   const [width, height] = viewport?.split("x").map(Number) ?? [];
-  return { samples, density, ...(viewport ? { viewport: { width, height } } : {}) };
+  return { samples, density, selectorStats: selectorStats === "1", ...(viewport ? { viewport: { width, height } } : {}) };
 }
 
 // Selector stats make style recalculation far slower, so they get their own load: only the
@@ -225,7 +227,7 @@ async function selectorStats(page, cdp, events, host, projectId) {
 
 // Diagnostic only, after every budget measurement: one more traced load, summarised so a
 // miss can be traced to its cause. It never feeds the budgets (events is restored).
-async function diagnoseLoad(page, cdp, events, host, projectId, size) {
+async function diagnoseLoad(page, cdp, events, host, projectId, size, includeSelectorStats) {
   const before = events.length;
   try {
     await cdp.send("Profiler.enable");
@@ -264,7 +266,7 @@ async function diagnoseLoad(page, cdp, events, host, projectId, size) {
     });
     console.log(size, "load diagnostic (traced, not scored)", JSON.stringify(counts), top);
     console.log(size, "load diagnostic CPU self time:", hot.join(" | "));
-    if (size === 300) await selectorStats(page, cdp, events, host, projectId);
+    if (size === 300 && includeSelectorStats) await selectorStats(page, cdp, events, host, projectId);
   } catch (error) {
     console.log(size, "load diagnostic failed:", error.message);
   } finally { events.length = before; }
@@ -333,12 +335,13 @@ async function run(browser, host, session, size, options) {
     await cdp.send("Tracing.end");
     await complete;
   });
-  if (process.env.DF_LOAD_DIAGNOSTIC) await diagnoseLoad(page, cdp, events, host, projectId, size);
-  await page.close();
-  if (process.env.DF_TRACE) await writeFile(process.env.DF_TRACE + size + ".json", JSON.stringify(events));
   const paint = firstPaintSummary(firstLoads);
   const result = { size, wordsPerRow, viewport, preserved, first: paint.first, firstLoads, paint, ...metrics(events, word.length, frames, passes) };
   console.log(size, result);
+  // Persist the scored result independently of optional, much slower traces.
+  if (process.env.DF_TRACE) await writeFile(process.env.DF_TRACE + size + ".json", JSON.stringify(events));
+  if (process.env.DF_LOAD_DIAGNOSTIC) await diagnoseLoad(page, cdp, events, host, projectId, size, options.selectorStats);
+  await page.close();
   return result;
 }
 
