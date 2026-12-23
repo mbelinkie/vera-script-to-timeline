@@ -33,7 +33,10 @@ test("exact UTF-16 range and ordered evidence survive gaps; no fuzzy repair", ()
   assert.equal(textAttachmentRange({ ...row, text: "a  XX z" }, thread), null);
 });
 test("matching comment view is sanitized and exact project/revision evidence is required", () => {
-  assert.deepEqual(matchingCommentView({ ...view, threads: [{ ...thread, messages: [{ body: "private" }] }] }, head), view);
+  // The script needs a thread's type and how many messages it has, never their words.
+  assert.deepEqual(matchingCommentView({ ...view, threads: [{ ...thread, type: "citation", messages: [{ body: "private" }] }] }, head),
+    { ...view, threads: [{ ...thread, type: "citation", count: 1 }] });
+  assert.deepEqual(matchingCommentView({ ...view, threads: [{ ...thread, type: "private" }] }, head), view);
   assert.deepEqual(commentRanges(row, view, head), [range]);
   for (const changed of [
     { ...view, projectId: "q" }, { ...view, documentRevision: 3 }, { ...view, documentRevision: 5 },

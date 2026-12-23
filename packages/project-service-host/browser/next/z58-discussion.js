@@ -6,6 +6,8 @@ import * as composerOpen from "./z58-composer-open.generated.js";
 import * as composerReply from "./z58-composer-reply.generated.js";
 import * as composerResolved from "./z58-composer-resolved.generated.js";
 
+import { typePill } from "./comment-types.js";
+
 // Every lifted part this region can show; their state styles load with the panel.
 export const discussionTemplates = [panelOpen, panelResolved, person, system, composerOpen, composerReply, composerResolved];
 
@@ -57,6 +59,19 @@ function composer(document, viewport, view, draft, actions) {
   textarea.value = draft;
   const status = byAttribute(root, "data-cmt-resolve");
   if (view.creating) status.remove();
+  else setStatus(status, actions);
+  if (view.choice) root.prepend(typeChoice(document, view.choice, actions.lockDraft));
+  if (actions.postBlocked) byAttribute(root, "data-cmt-post").setAttribute("aria-disabled", "true");
+  if (actions.lockDraft) {
+    textarea.readOnly = true;
+    byAttribute(root, "data-cmt-discard")?.setAttribute("aria-disabled", "true");
+  }
+  return root;
+}
+
+// Resolve and Reopen are for Editors and Producers: a Viewer has no such button (r2).
+function setStatus(status, actions) {
+  if (actions.hideStatus) status.remove();
   else if (actions.status) {
     status.removeAttribute("disabled");
     status.setAttribute("aria-disabled", String(!!actions.statusBlocked));
@@ -64,11 +79,38 @@ function composer(document, viewport, view, draft, actions) {
     status.setAttribute("data-z58-unwired", "");
     status.setAttribute("aria-disabled", "true");
   }
-  if (actions.postBlocked) byAttribute(root, "data-cmt-post").setAttribute("aria-disabled", "true");
-  if (actions.lockDraft) {
-    textarea.readOnly = true;
-    byAttribute(root, "data-cmt-discard")?.setAttribute("aria-disabled", "true");
+}
+
+// r2's Comment | Citation | Production note choice, until the first post.
+function typeChoice(document, choice, locked) {
+  const root = element(document, "div", {"data-cmt-choice": ""});
+  const group = element(document, "div", {role: "radiogroup", "aria-label": "Type", "data-cmt-types-pick": "1"});
+  for (const option of choice.options) {
+    const button = element(document, "button", {type: "button", role: "radio", "data-cmt-typeopt": option.type,
+      "aria-checked": String(option.on), "aria-disabled": String(option.taken || !!locked), tabindex: option.on ? "0" : "-1",
+      ...(option.taken && {"data-cmt-taken": ""})});
+    button.append(element(document, "span", {"aria-hidden": "true", "data-cmt-typedot": option.type}),
+      element(document, "span", {}, option.label));
+    group.append(button);
   }
+  root.append(group, element(document, "span", {"data-cmt-typehelp": "1"}, choice.help));
+  return root;
+}
+
+// r2: a citation has no reply box, only its Resolve button.
+function noReply(document, view, actions) {
+  const root = element(document, "div", {"data-cmt-noreply": "1"});
+  root.append(element(document, "span", {}, "Citations don’t take replies."));
+  const status = element(document, "button", {type: "button", "data-cmt-resolve": "1"}, view.resolveLabel);
+  root.append(status);
+  setStatus(status, actions);
+  return root;
+}
+
+function alsoPart(document, threads) {
+  const root = element(document, "div", {"data-cmt-also": "1"});
+  root.append(element(document, "span", {}, "Also on these words:"));
+  for (const thread of threads) root.append(element(document, "button", {type: "button", "data-cmt-also-go": thread.id}, thread.label));
   return root;
 }
 
@@ -97,7 +139,7 @@ function contextPart(document, template, viewport, values, view) {
 
 // These controls keep the design's affordances, but reattachment and jumping
 // to an original row/Stash are not part of the current slice.
-function locationPart(document, view) {
+function locationPart(document, view, actions) {
   const {location} = view;
   const root = element(document, "div", {"data-cmt-loc": location.key});
   root.append(element(document, "span", {"data-z58-location-title": ""}, location.title),
@@ -111,7 +153,7 @@ function locationPart(document, view) {
     actions.append(location.rowState === "stash" ? action("show-stash", "Show in Stash") : action("show-row", "Show original row"));
     root.append(actions);
   }
-  if (!view.resolved) root.append(action("reattach", "Reattach…", {"aria-expanded": "false"}));
+  if (!view.resolved && !actions.hideStatus) root.append(action("reattach", "Reattach…", {"aria-expanded": "false"}));
   return root;
 }
 
@@ -129,13 +171,23 @@ export function renderDiscussion(document, viewport, view, draft = "", actions =
   if (!view.resolved && view.statusLabel) {
     header.append(element(document, "span", {"data-cmt-status": "orph", "data-z58-status": ""}, view.statusLabel));
   }
+  if (view.type) {
+    // r2 puts the pill and the status side by side under the kind line.
+    const tags = element(document, "div", {"data-cmt-tags": ""});
+    const status = byAttribute(header, "data-cmt-status");
+    tags.append(typePill(document, view.type));
+    if (status) tags.append(status);
+    header.append(tags);
+  }
   root.append(header);
   const context = contextPart(document, template, viewport, values, view);
   if (context) root.append(context);
-  if (view.location) root.append(locationPart(document, view));
+  if (view.also) root.append(alsoPart(document, view.also));
+  if (view.location) root.append(locationPart(document, view, actions));
   const messages = template.instantiate(document, viewport, values, {path: "0.3", shallow: true});
   for (const entry of view.entries) messages.append(message(document, viewport, entry));
-  root.append(messages, composer(document, viewport, view, draft, actions));
+  if (view.creating) messages.append(element(document, "span", {"data-cmt-empty": ""}, "No comments yet."));
+  root.append(messages, view.noReply ? noReply(document, view, actions) : composer(document, viewport, view, draft, actions));
   return root;
 }
 

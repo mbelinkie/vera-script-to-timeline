@@ -776,3 +776,89 @@ test("Z33 capture setup shows the row's \u22ef without another card's note, and 
     }
   } finally { await browser.close(); }
 });
+
+test("Z11 Viewer gate uses the exact header row2 account route and verifies the capture page", async () => {
+  const { captureAccount, viewerCaptureSession } = await import("./visual-fidelity-capture.mjs");
+  const { stateHook } = await import("./df-lift/z11-row2.measure-state.mjs");
+  const { withMeasurementState } = await import("./df-lift/measure-region.mjs");
+  const { regions } = await loadFidelityInputs();
+  const region = regions.regions.find(r => r.id === "s03.dfz-z11-header-row2.role-viewer");
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const account = { origin: "http://127.0.0.1:41235", storageState: { cookies: [] } };
+  const app = { ...seeded, viewer, account };
+  let role = "viewer", mode = "account", head = seeded.saved, closed = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + seeded.projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? seeded.projectId : "119" }),
+      evaluate: async () => ({ project: { projectId: seeded.projectId }, head, headerContext: { mode, role } }),
+      close: async () => closed++,
+    }) };
+  } };
+  const session = r => viewerCaptureSession(browser, app, r);
+  const never = () => assert.fail("must not capture");
+  assert.equal((await captureRegionApp(region, never, [stateHook])).measured, false);
+  assert.equal(await captureAccount(app, region, {}), viewer);
+  await assert.rejects(captureAccount({ ...app, viewer: undefined }, region, {}), /separate/);
+  await assert.rejects(captureAccount({ ...app, viewer: { ...viewer, origin: app.origin } }, region, {}), /separate/);
+  await assert.rejects(captureAccount(app, region, { signedIn: true }), /Producer/);
+  await assert.rejects(captureAccount(app, region, { provisionFixture: never }), /enrolled seed/);
+  for (const wrong of [{ ...region, state: "s03.default" }, { ...region, id: region.id + ".extra.role-viewer" }]) {
+    assert.equal(await session(wrong), undefined);
+    assert.equal(await captureAccount(app, wrong, {}), null);
+    const result = await captureRegionApp(wrong, never, [stateHook], undefined, session);
+    assert.equal(result.measured, false);
+    assert.notEqual(result.captureFailed, true);
+  }
+  const ordinary = regions.regions.find(r => r.id === "s03.dfz-z11-header-row2.default");
+  assert.equal(await captureAccount(app, ordinary, {}), null);
+  assert.equal(await captureAccount(app, ordinary, { signedIn: true }), account);
+  assert.equal(await session(ordinary), undefined);
+  assert.equal(closed, 0);
+  const missingSession = r => viewerCaptureSession(browser, { ...app, viewer: undefined }, r);
+  assert.equal((await captureRegionApp(region, never, [stateHook], undefined, missingSession)).measured, false);
+  for (const viewport of region.viewports) {
+    const measure = async (plan, after = { mode: "account", role: "viewer" }) => {
+      assert.deepEqual(plan.query, {});
+      let receipt = { mode: "account", role: "viewer" };
+      const page = {
+        evaluate: async () => receipt,
+        viewportSize: () => VIEWPORTS[viewport],
+        url: () => viewer.origin + "/next/?project=" + seeded.projectId,
+        locator(selector) {
+          if (selector === "#next-side-panel > [data-fpanel]") return { count: async () => 1 };
+          assert.equal(selector, region.app.selector);
+          return { count: async () => 1, getAttribute: async key =>
+            key === "data-df-lift" ? "z11-row2-role-viewer" : viewport,
+            locator: marker => ({ count: async () => 1,
+              getAttribute: async () => String(marker === "[data-foot-btn]") }) };
+        },
+      };
+      return withMeasurementState(plan, { page, viewport }, () => {
+        receipt = after;
+        return { measured: true, pass: true };
+      });
+    };
+    const before = closed;
+    assert.deepEqual(await captureRegionApp(region, measure, [stateHook], undefined, session),
+      { measured: true, pass: true });
+    for (const [receipt, reason] of [
+      [{ mode: "account", role: "producer" }, /real Viewer receipt/],
+      [{ mode: "local", role: "viewer" }, /account receipt/],
+    ]) {
+      const refused = await captureRegionApp(region, plan => measure(plan, receipt), [stateHook], undefined, session);
+      assert.equal(refused.captureFailed, true);
+      assert.match(refused.reason, reason);
+    }
+    for (const change of [
+      () => { role = "producer"; }, () => { mode = "local"; }, () => { head = { ...seeded.saved, revision: 120 }; },
+    ]) {
+      change();
+      const refused = await captureRegionApp(region, never, [stateHook], undefined, session);
+      assert.equal(refused.captureFailed, true);
+      role = "viewer"; mode = "account"; head = seeded.saved;
+    }
+    assert.equal(closed, before + 12);
+  }
+});

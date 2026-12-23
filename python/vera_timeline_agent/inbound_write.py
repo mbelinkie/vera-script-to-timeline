@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from fractions import Fraction
 from math import ceil
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import NAMESPACE_URL, uuid5
 
 from .observe_timeline_cli import _source_length
@@ -19,6 +19,7 @@ from .review_target_rules import (
 from .v2_package import _compiler_hash
 
 Json = dict[str, Any]
+_BOUNDS = ("narrationSourceStartFrame", "narrationFrames", "narrationAudioHash")
 
 
 def _clip(item: Json, start: int) -> Json:
@@ -182,16 +183,28 @@ def _narration_length(manifest: Json, row: str) -> int:
     )
 
 
-def _recordings(manifest: Json, row: str) -> list[str | None]:
-    """The narration audio one row plays, by content.
+class _Recording(NamedTuple):
+    """The narration audio one row plays in the build under review.
 
-    Not by event or asset ID: each row revision gets new ones for the same audio.
+    By content, not by event or asset ID: each row revision gets new ones for
+    the same audio.
     """
-    return [
-        e["provenance"].get("deliveredSourceHash")
-        for e in _events_by_row(manifest).get(row, [])
-        if e["kind"] == "narration"
-    ]
+
+    audio: str | None = None
+    start: int = 0
+    # Older builds cut any recording with a trim that did not name its own.
+    unsure: bool = False
+
+
+def _recording(manifest: Json, row: str, built_from: Json) -> _Recording:
+    cut = built_from.get("resolveCut", {})
+    unsure = "narrationAudioHash" not in cut and bool(cut.keys() & set(_BOUNDS))
+    for event in _events_by_row(manifest).get(row, []):
+        if event["kind"] == "narration":
+            source = event.get("sourceRange") or {"startFrame": 0}
+            audio = event["provenance"].get("deliveredSourceHash")
+            return _Recording(audio, source["startFrame"], unsure)
+    return _Recording()
 
 
 def _refuse_overlap(clips: list[Json]) -> None:
@@ -248,21 +261,25 @@ def _cut(
     seen: Json,
     history: Json,
     kinds: Json,
+    recording: _Recording,
     prior: Json | None = None,
     edits: Json | None = None,
 ) -> Json:
     """Rebuild one row's cut from the build, Resolve's changes and the script's.
 
-    ``prior`` is the cut the row already had, given only if the row still plays
-    the recording it was made for. Its narration bounds stay unless Resolve
-    changed the narration, because the build alone cannot tell an accepted
-    bound from the natural length.
+    ``prior`` is the cut the row already had and ``recording`` what its build
+    plays. Earlier narration bounds stay unless Resolve changed the narration,
+    because the build alone cannot tell an accepted bound from the natural
+    length. Bounds are always saved with the recording they were measured on,
+    and the compiler applies them to no other. Bounds saved before that was
+    recorded stay unnamed: naming one now would be a guess that could cut words.
+    For the same reason a new trim over them keeps only the edges Resolve moved.
     """
     clips: list[Json] = []
     cut: Json = {"clips": clips}
-    for bound in ("narrationSourceStartFrame", "narrationFrames"):
-        if prior and bound in prior:
-            cut[bound] = prior[bound]
+    audio = recording.audio
+    if prior and prior.get("narrationAudioHash", audio) == audio:
+        cut.update({bound: prior[bound] for bound in _BOUNDS if bound in prior})
     for before in saved["items"]:
         key = before["resolveItemId"]
         delta = seen[key]
@@ -282,11 +299,21 @@ def _cut(
             # A head trim moves the source in point as well as the length.
             # Keep both, or the build would replay the cut head.
             head = item.get("sourceStartFrame")
-            if head is not None and head != before.get("sourceStartFrame", 0):
-                cut["narrationSourceStartFrame"] = head
-                cut["narrationFrames"] = item["durationFrames"]
-            elif item["durationFrames"] != before["durationFrames"]:
-                cut["narrationFrames"] = item["durationFrames"]
+            slipped = head is not None and head != before.get("sourceStartFrame", 0)
+            if slipped or item["durationFrames"] != before["durationFrames"]:
+                for bound in _BOUNDS:
+                    cut.pop(bound, None)
+                first = head if slipped else recording.start
+                end = first + item["durationFrames"]
+                if slipped or (first and not recording.unsure):
+                    cut["narrationSourceStartFrame"] = first
+                else:
+                    first = 0
+                old_end = recording.start + before["durationFrames"]
+                if end != old_end or not recording.unsure:
+                    cut["narrationFrames"] = end - first
+                if audio:
+                    cut["narrationAudioHash"] = audio
         else:
             clips.append(_clip(item, start))
     return cut
@@ -491,7 +518,15 @@ def _merged_cut(
     for row in rows:
         row_start = changes["starts"][row]
         # The joined row gets new narration, so no earlier bounds apply to it.
-        source = _cut(saved[row], row_start, seen, history, kinds, edits=edits.get(row))
+        source = _cut(
+            saved[row],
+            row_start,
+            seen,
+            history,
+            kinds,
+            _Recording(),
+            edits=edits.get(row),
+        )
         shift = row_start - start
         for clip in source["clips"]:
             clip["offset"] += shift
@@ -542,7 +577,6 @@ def reconcile_script(
         i["resolveItemId"]: i for r in case["observation"]["rows"] for i in r["items"]
     }
     kinds = _kinds(case["baselineManifest"])
-    current_words = {b["id"]: b.get("text") for b in document["activeDraft"]["blocks"]}
     changes = resolve_changes(case, history)
     starts = changes["starts"]
     structural = False
@@ -708,18 +742,14 @@ def reconcile_script(
                     for span in document["rowAudioSpans"]
                     if span["id"] not in replaced
                 ]
-            # Earlier bounds would cut words out of a new recording. A row put
-            # back to its old words plays the old recording again.
-            same_recording = _recordings(case["baselineManifest"], key) == _recordings(
-                case["currentManifest"], key
-            ) or block.get("text") != current_words.get(key)
             block["resolveCut"] = _cut(
                 saved[key],
                 changes["starts"][key],
                 seen,
                 history,
                 kinds,
-                prior=block.get("resolveCut") if same_recording else None,
+                _recording(case["baselineManifest"], key, baseline.get(key, {})),
+                prior=block.get("resolveCut"),
                 edits=edits.get(key),
             )
             cut = block["resolveCut"]
