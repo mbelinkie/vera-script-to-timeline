@@ -11,9 +11,10 @@ with its settings copied across. Nothing is retried.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
+from .production_notes import NoteChanges
 from .timeline_update_native import (
     NativeUpdateError,
     _hand_markers,
@@ -47,6 +48,7 @@ def precheck(
     transition_edits: Sequence[Mapping[str, Any]],
     new_markers: Sequence[Mapping[str, Any]] = (),
     old_markers: Sequence[Mapping[str, Any]] = (),
+    freed: Collection[int] = (),
 ) -> dict[str, Any]:
     """Read-only checks before the first write. Returns what to expect after.
 
@@ -54,7 +56,8 @@ def precheck(
     frames later, a new ``duration``, a picture ``swap``, a new VERA marker
     (``restamp``) or removal (``gone``). ``bonds`` are pairs of clips that
     share a transition and must travel in one move. ``end`` is the last frame
-    any clip will reach.
+    any clip will reach. ``freed`` are frames whose production-note marker is
+    taken off before the script's own markers go on.
     """
     items = live_items(timeline)
     by_uid = {op["resolveItemId"]: op for op in ops}
@@ -182,6 +185,8 @@ def precheck(
     ours = {marker["frame"]: _marker_stamp(marker) for marker in old_markers}
     for marker in new_markers:
         frame = marker["frame"]
+        if frame in freed:
+            continue
         present = live_markers.get(frame) or live_markers.get(float(frame))
         if isinstance(present, Mapping) and present.get("customData") != ours.get(
             frame
@@ -243,6 +248,7 @@ def apply(
     old_markers: Sequence[Mapping[str, Any]],
     new_markers: Sequence[Mapping[str, Any]],
     bonds: Sequence[tuple[str, str]] = (),
+    notes: NoteChanges | None = None,
 ) -> dict[str, Any]:
     """Carry out a prechecked retime. Returns the new clips it had to create."""
     items = {uid: item for uid, (_, _, item) in live_items(timeline).items()}
@@ -398,7 +404,10 @@ def apply(
     for op in ops:
         restamp(items[op["resolveItemId"]], op["eventId"], stamps[op["eventId"]])
 
-    # 7. The script's own timeline markers follow their rows.
+    # 7. The script's own timeline markers follow their rows. Production notes
+    # that change come off first and go on last, on frames the others leave free.
+    if notes is not None:
+        notes.take_off(timeline)
     live = timeline.GetMarkers()
     _require(isinstance(live, Mapping), "timeline markers are unreadable")
     for marker in old_markers:
@@ -422,6 +431,8 @@ def apply(
             ),
             "could not add a script marker",
         )
+    if notes is not None:
+        notes.put_on(timeline)
     return {"created": created, "transitions": restored}
 
 

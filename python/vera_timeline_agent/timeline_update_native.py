@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .observe_timeline_cli import _vera_stamps
+from .production_notes import without_notes
 from .workflow_v2 import _read_track_items
 
 MEASURED_VERSION = [21, 1, 1, 10]
@@ -205,17 +206,23 @@ def unread_facts(value: Mapping[str, Any]) -> list[str]:
 
 
 def unexpected_changes(
-    before: Mapping[str, Any], after: Mapping[str, Any], replaced: Mapping[str, bool]
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    replaced: Mapping[str, bool],
+    *,
+    notes_changed: bool = False,
 ) -> list[str]:
     """Differences the update did not intend. Empty means hand work was kept.
 
     ``replaced`` maps each clip the update touched to whether its picture was
     swapped (``True``) or only its VERA marker replaced (``False``).
+    ``notes_changed`` leaves VERA's production-note markers to their own check.
     """
     problems: list[str] = []
     if before["bounds"] != after["bounds"]:
         problems.append("timeline length changed")
-    if before["markers"] != after["markers"]:
+    kept = without_notes if notes_changed else lambda markers: markers
+    if kept(before["markers"]) != kept(after["markers"]):
         problems.append("timeline markers changed")
     old = {row["id"]: row for row in before["items"]}
     new = {row["id"]: row for row in after["items"]}

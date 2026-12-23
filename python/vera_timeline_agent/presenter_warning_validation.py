@@ -170,6 +170,32 @@ def _validate_music_diagnostic(
     )
 
 
+def _validate_production_note_warning(diagnostic: Json) -> None:
+    """Accept only the compiler's exact warning for one note it left out."""
+    thread_id = _identity(diagnostic.get("entity", {}).get("id"))
+    path = f"productionNotes/{thread_id}"
+    message = diagnostic.get("message")
+    code = "PRODUCTION_NOTE_OMITTED"
+    _require(
+        type(message) is str
+        and 0 < len(message) <= 4096
+        and all(unicodedata.category(c) not in {"Cc", "Cf", "Cs"} for c in message)
+        and diagnostic
+        == {
+            "id": _stable_compiler_id(
+                f"{code}:supporting_item:{thread_id}:{path}:{message}"
+            ),
+            "severity": "warning",
+            "code": code,
+            "message": message,
+            "entity": {"id": thread_id, "kind": "supporting_item", "path": path},
+            "evidence": {"kind": "details", "message": message},
+            "recoveryActionKinds": ["none"],
+        },
+        "build report contains a non-canonical production note warning",
+    )
+
+
 _QUOTE_BACKGROUND_MESSAGE = (
     "Quote box background is an intentional Need to Find placeholder."
 )
@@ -688,6 +714,13 @@ def validate_temporary_presenter_report(
                 music_spans,
                 events,
             )
+            recovery_diagnostics.append(diagnostic)
+            continue
+        if (
+            type(diagnostic) is dict
+            and diagnostic.get("code") == "PRODUCTION_NOTE_OMITTED"
+        ):
+            _validate_production_note_warning(diagnostic)
             recovery_diagnostics.append(diagnostic)
             continue
         if type(diagnostic) is dict and (

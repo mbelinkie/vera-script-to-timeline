@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from .production_notes import NOTES_ROW, is_note_event, split_markers
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .workflow_v2 import _read_regular, _regular_absolute, _strict_object
@@ -47,16 +48,18 @@ def compose(
     """
     rows = set(updated_rows)
 
-    def row_of(event: Mapping[str, Any]) -> Any:
-        return event["provenance"].get("blockId")
+    def updated(event: Mapping[str, Any]) -> bool:
+        if is_note_event(event):
+            return NOTES_ROW in rows
+        return event["provenance"].get("blockId") in rows
 
-    events = [event for event in manifest["events"] if row_of(event) not in rows]
-    events += [event for event in new_manifest["events"] if row_of(event) in rows]
+    events = [event for event in manifest["events"] if not updated(event)]
+    events += [event for event in new_manifest["events"] if updated(event)]
     events.sort(
         key=lambda event: (event["recordRange"]["startFrame"], event["eventId"])
     )
-    view_events = [e for e in view["events"] if row_of(e["v2Event"]) not in rows]
-    view_events += [e for e in new_view["events"] if row_of(e["v2Event"]) in rows]
+    view_events = [e for e in view["events"] if not updated(e["v2Event"])]
+    view_events += [e for e in new_view["events"] if updated(e["v2Event"])]
     view_events.sort(key=lambda e: (e["recordRange"]["startFrame"], e["id"]))
     used = {event["sourceId"] for event in view_events}
     sources = {source["id"]: source for source in view["sources"]}
@@ -84,6 +87,11 @@ def compose(
         "events": view_events,
         "sources": [sources[key] for key in sorted(used)],
     }
+    if NOTES_ROW in rows:
+        composed_view["markers"] = sorted(
+            [*split_markers(view)[1], *split_markers(new_view)[0]],
+            key=lambda marker: (marker["frame"], marker["id"]),
+        )
     return composed_manifest, composed_view
 
 

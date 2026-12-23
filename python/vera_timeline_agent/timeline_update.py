@@ -17,9 +17,12 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .production_notes import NOTES_ROW, NoteChanges, split_markers
+
 ROUTE_REPLACE = "replace_in_place"
 ROUTE_RETIME = "retime"
 ROUTE_TRANSITION = "transition"
+ROUTE_NOTES = "production_notes"
 LENGTH_CHANGE = "timeline-length-change"
 PICTURE_KINDS = frozenset({"primary_visual", "overlay_visual"})
 
@@ -711,9 +714,45 @@ def global_gaps(
     unowned = comparison["unownedCompiledEvents"]
     if unowned["baseline"] != unowned["current"]:
         gaps.append("Clips that belong to no script row changed; they are not updated.")
-    if baseline_view.get("markers") != current_view.get("markers"):
+    # Production notes have their own line in the plan, or their own gap.
+    if split_markers(baseline_view)[1] != split_markers(current_view)[1]:
         gaps.append("Script markers changed; timeline markers are not updated.")
     return gaps
+
+
+def plan_notes_row(changes: NoteChanges) -> dict[str, Any]:
+    """Production-note markers as one more line of a same-length update plan.
+
+    Replacing or removing wording the editor changed is a conflict, so it is
+    done only when the line is named.
+    """
+    reason = (
+        "You changed "
+        + ", ".join(changes.reworded)
+        + " in Resolve. This replaces or removes your wording; the archive copy "
+        "keeps it."
+    )
+    return {
+        "rowId": NOTES_ROW,
+        "label": "Production notes",
+        "state": "both_conflict" if changes.reworded else "script_changed",
+        "conflict": bool(changes.reworded),
+        "conflictReason": reason if changes.reworded else None,
+        "hazards": list(changes.lines) if changes.reworded else [],
+        "refusal": None,
+        "edits": [
+            {
+                "route": ROUTE_NOTES,
+                "removeFrames": changes.remove,
+                "addMarkers": [
+                    {"frame": frame, **changes.want[frame]} for frame in changes.add
+                ],
+            }
+        ],
+        "warnings": list(changes.lines),
+        "group": None,
+        "summary": "markers updated",
+    }
 
 
 def choose_rows(
@@ -1048,6 +1087,7 @@ def render_report(report: Mapping[str, Any]) -> str:
                 reason = f": {row['reason']}" if "reason" in row else ""
                 lines.append(f"  {row['label']}{reason}")
     lines.extend(f"Not updated: {gap}" for gap in report["notUpdated"])
+    lines.extend(f"Production note. {line}" for line in report.get("noteChanges", []))
     if report["handWorkKept"]:
         lines.append("Checked unchanged on every clip VERA did not touch:")
         lines.extend(f"  {item}" for item in report["handWorkKept"])

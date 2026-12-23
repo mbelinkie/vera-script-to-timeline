@@ -64,6 +64,7 @@ from vera_timeline_agent.presenter_warning_validation import (
     speech_over_narration_spans,
     validate_temporary_presenter_report,
 )
+from vera_timeline_agent.production_notes import NOTE_COLOR, is_note_event, note_title
 from vera_timeline_agent.quote_box_native import QUOTE_BOX_TEMPLATE_REVISION
 from vera_timeline_agent.source_audio_endpoint import endpoint_plan, endpoint_wav
 from vera_timeline_agent.still_credit import (
@@ -2245,6 +2246,20 @@ def _validate_report_semantics(
     )
     if sorted(warned_speech) != sorted(expected_speech):
         raise _error("speech placed over narration must carry exactly one warning")
+    # Every frozen production note is either one marker or one named warning.
+    accounted = [
+        event["marker"]["supportingItemId"]
+        for event in events.values()
+        if is_note_event(event)
+    ] + [
+        diagnostic["entity"]["id"]
+        for diagnostic in diagnostics
+        if diagnostic["code"] == "PRODUCTION_NOTE_OMITTED"
+    ]
+    if sorted(accounted) != sorted(
+        note["threadId"] for note in dependencies.get("productionNotes", [])
+    ):
+        raise _error("production notes must each have exactly one marker or warning")
     manual_completion_count = len(temporary_presenter_events)
     for event_id, event in events.items():
         result = results[event_id]
@@ -3566,6 +3581,25 @@ def _authored_marker_title(
     raise _error(f"authored marker {origin} has no nonblank title line")
 
 
+def _production_note_text(event: JsonObject, dependencies: JsonObject) -> str:
+    """The note a marker event carries, checked against the frozen notes."""
+    marker = cast(JsonObject, event["marker"])
+    notes = [
+        note
+        for note in dependencies.get("productionNotes", [])
+        if note["threadId"] == marker["supportingItemId"]
+    ]
+    if (
+        len(notes) != 1
+        or notes[0]["status"] != "attached"
+        or notes[0]["note"] != marker["text"]
+    ):
+        raise _error(
+            f"production note {marker['supportingItemId']} differs from its frozen note"
+        )
+    return cast(str, marker["text"])
+
+
 def _delivery_view(
     manifest: JsonObject,
     dependencies: JsonObject,
@@ -3676,6 +3710,19 @@ def _delivery_view(
         }
         if kind == "script_marker":
             marker = cast(JsonObject, event["marker"])
+            if is_note_event(event):
+                text = _production_note_text(event, dependencies)
+                markers.append(
+                    {
+                        "id": event_id,
+                        "frame": record_start,
+                        "color": NOTE_COLOR,
+                        "name": note_title(text),
+                        "note": text,
+                        "provenance": event,
+                    }
+                )
+                continue
             marker_prefix = (
                 f"music-warning:{manifest['document']['documentId']}:"
                 f"{marker['supportingItemId']}:"
