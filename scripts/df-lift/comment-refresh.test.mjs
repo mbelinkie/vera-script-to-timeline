@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+// These tests fake setTimeout, and share one process with every other pure test. Node keeps the fake
+// for good in a timers module that is first loaded meanwhile, so load the real ones before that.
+import "node:timers";
+import "node:timers/promises";
 import { adoptComments, REFRESH_MS, refreshComments } from "../../packages/project-service-host/browser/next/comment-refresh.js";
 import { discussionWork, projectComments, saveEdit } from "../../packages/project-service-host/browser/next/z58-discussion-state.js";
 
