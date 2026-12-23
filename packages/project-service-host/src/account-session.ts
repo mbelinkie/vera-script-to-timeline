@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { browserStructureValidator } from "@vera/contracts/authoring-v2-structure";
 import type { PrincipalRef } from "@vera/contracts";
+import type { FootageReplacementSave, ProjectDocumentService } from "@vera/project-documents";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
@@ -166,6 +167,8 @@ export interface AccountAuthoring {
   researchMedia?: ResearchMediaConfig;
   youtubePresentation?: YouTubePresentationHostPort;
   resolveComputers?: ResolveComputersPort;
+  /** #84: put back the script from before this person's own changed-range choice. */
+  saveRangeUndo?: (projectId: string, input: FootageReplacementSave) => ReturnType<ProjectDocumentService["saveFootageReplacement"]>;
 }
 
 /** Separate opt-in boundary; never enrolls a browser into the shared local identity. */
@@ -320,7 +323,7 @@ export function createAccountAuthoringHandler(
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
         cached = { authorization: session.authorization, catalog: own?.research?.catalog,
           handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
-            own?.authorizeTimelineProject, own?.researchMedia, undefined, transitionEvidence, undefined, own?.youtubePresentation,
+            own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, undefined, own?.youtubePresentation,
             own?.resolveComputers) };
         handlers.set(session.sessionId, cached);
       }

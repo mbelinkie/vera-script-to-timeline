@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import {
   PDF_PAGE_MANIFEST_SCHEMA, pdfPageManifestDigest, readPdfPageManifest, verifyPdfPagePin,
   type PdfPageRepresentationManifestV1, type PdfPagePinV1,
+  RESEARCH_PDF_PAGE_MANIFEST_SCHEMA, readResearchPdfPageManifest, researchPdfPageManifestDigest,
+  verifyResearchPdfPageBytes, verifyResearchPdfPageManifest, type ResearchPdfPageManifestV1, type ResearchPdfPagePinV1,
 } from "../src/pdf-page-representation.js";
 
 const bytes = Buffer.from("%PDF-1.4 synthetic descriptor bytes");
@@ -31,6 +33,61 @@ function pin(m: ReturnType<typeof fixture>): PdfPagePinV1 {
 }
 const wire = new Ajv2020({ strict: true }).compile(JSON.parse(readFileSync(new URL(
   "../../../contracts/pdf-page-representation-manifest-v1.schema.json", import.meta.url), "utf8")) as object);
+const researchWire = new Ajv2020({ strict: true }).compile(JSON.parse(readFileSync(new URL(
+  "../../../contracts/research-pdf-page-manifest-v1.schema.json", import.meta.url), "utf8")) as object);
+
+describe("exact Research page PDF wire contract", () => {
+  const rasterBytes = Buffer.from("registered raster bytes");
+  const rasterDigest = "sha256:" + createHash("sha256").update(rasterBytes).digest("hex");
+  function researchFixture(): ResearchPdfPageManifestV1 {
+    const m = fixture();
+    return { schema: RESEARCH_PDF_PAGE_MANIFEST_SCHEMA,
+      source: { kind: "research_page_revision", researchProjectId: id(11), sourceId: id(12), pageId: id(13),
+        revision: 4, revisionHash: digest, captureId: id(14), rasterDigest, width: m.raster.width, height: m.raster.height },
+      raster: { ...m.raster, digest: rasterDigest, byteLength: rasterBytes.length }, profile: m.profile,
+      logicalRegion: m.logicalRegion, viewport: m.viewport, scrollOrigin: m.scrollOrigin, deviceScaleFactor: m.deviceScaleFactor,
+      pdf: { ...m.pdf, pageIndex: 2 } };
+  }
+  function researchPin(m: ResearchPdfPageManifestV1): ResearchPdfPagePinV1 {
+    return { source: m.source, manifestDigest: researchPdfPageManifestDigest(m), rasterArtifactId: m.raster.artifactId,
+      pdfArtifactId: m.pdf.artifactId, pdfDigest: m.pdf.digest, pageIndex: m.pdf.pageIndex };
+  }
+  it("accepts a multi-page original pin without changing the local HTML manifest", () => {
+    const m = researchFixture();
+    expect(researchWire(m)).toBe(true);
+    expect(readResearchPdfPageManifest(m)).toEqual(m);
+    expect(verifyResearchPdfPageBytes(m, researchPin(m), rasterBytes, bytes)).toEqual(m);
+    expect(researchPdfPageManifestDigest(Object.fromEntries(Object.entries(m).reverse()))).toBe(researchPdfPageManifestDigest(m));
+    expect(researchWire({ ...m, objectUrl: "https://example.test" })).toBe(false);
+    expect(() => readResearchPdfPageManifest({ ...m, objectUrl: "https://example.test" })).toThrow();
+    expect(() => readPdfPageManifest(m)).toThrow();
+  });
+  it("binds separately pinned identity and registered PNG, not producer-selected artifacts", () => {
+    const m = researchFixture(), p = researchPin(m);
+    const other = { ...m, source: { ...m.source, researchProjectId: id(20) } };
+    expect(researchWire(other)).toBe(true);
+    expect(() => verifyResearchPdfPageManifest(other, { ...p, manifestDigest: researchPdfPageManifestDigest(other) })).toThrow();
+    expect(() => verifyResearchPdfPageManifest(m, { ...p, rasterArtifactId: id(20) })).toThrow();
+    expect(() => verifyResearchPdfPageManifest(m, { ...p, pageIndex: 1 })).toThrow();
+    expect(() => verifyResearchPdfPageBytes(m, p, Buffer.from(rasterBytes).fill(0), bytes)).toThrow();
+    expect(() => verifyResearchPdfPageBytes(m, p, rasterBytes, Buffer.from(bytes).fill(0))).toThrow();
+    const tampered = Buffer.from(bytes);
+    tampered[tampered.length - 1] = 0;
+    expect(() => verifyResearchPdfPageBytes(m, p, rasterBytes, tampered)).toThrow();
+  });
+  it("rejects unqualified registration and unsupported pages even if the wire shape fits", () => {
+    const m = researchFixture();
+    const shifted = { ...m, pdf: { ...m.pdf, logicalToPdf: { ...m.pdf.logicalToPdf, translateX: 1 } } };
+    expect(researchWire(shifted)).toBe(true);
+    expect(() => readResearchPdfPageManifest(shifted)).toThrow();
+    for (const pdf of [{ ...m.pdf, pageIndex: 0 }, { ...m.pdf, pageIndex: 101 }, { ...m.pdf, rotation: 90 },
+      { ...m.pdf, userUnit: 2 }]) {
+      expect(researchWire({ ...m, pdf })).toBe(false);
+      expect(() => readResearchPdfPageManifest({ ...m, pdf })).toThrow();
+    }
+    expect(() => readResearchPdfPageManifest({ ...m, raster: { ...m.raster, width: m.raster.width + 1 } })).toThrow();
+  });
+});
 
 describe("immutable PDF representation", () => {
   it("accepts strict separate wire metadata and verifies exact pinned bytes", () => {

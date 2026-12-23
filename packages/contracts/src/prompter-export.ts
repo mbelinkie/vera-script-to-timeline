@@ -65,6 +65,12 @@ type PrompterNarration = Pick<
   "id" | "text" | "annotations" | "performanceBeats"
 > & { tokens: NarrationBlock["tokens"][number][] };
 
+/** The narration text and word offsets that decide where sentences end. */
+export interface SentenceText {
+  text: string;
+  tokens: readonly { value: string; startOffset: number; endOffset: number }[];
+}
+
 interface SourceDocumentIdentity {
   id: string;
   projectId: string;
@@ -331,7 +337,8 @@ function isV2Document(input: unknown): input is ScriptDocumentV2 {
 // Frozen, token-aligned sentence rule: no locale/ICU/provider dependency.
 // Punctuation may be inside or outside the spoken token. Tokens are atomic;
 // explicit authored beats override this default segmentation.
-function isSentenceEnd(block: PrompterNarration, index: number): boolean {
+// Callers pass the index of a word that has another word after it.
+export function isSentenceEnd(block: SentenceText, index: number): boolean {
   const next = block.tokens[index + 1]!;
   const end = textStart(block, index + 1);
   const prefix = block.text.slice(0, end).trimEnd();
@@ -343,7 +350,7 @@ function isSentenceEnd(block: PrompterNarration, index: number): boolean {
   return true;
 }
 
-function textStart(block: PrompterNarration, tokenIndex: number): number {
+function textStart(block: SentenceText, tokenIndex: number): number {
   if (tokenIndex === 0) return 0;
   const offset = block.tokens[tokenIndex]!.startOffset;
   const gap = block.text.slice(block.tokens[tokenIndex - 1]!.endOffset, offset);
