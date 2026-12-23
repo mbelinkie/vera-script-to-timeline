@@ -212,7 +212,14 @@ pixel only one side has counts as changed by 255.
 For a single measured glyph width (#1463), `structure.exactWidth` requires a
 viewport, a `path` common to both elements and exact numeric `design` and `app`
 widths. Only that ordered pair of `box.width` values may differ. Text, other
-properties and pixels are checked separately.
+properties and pixels are checked separately. `appPath` names the app's element
+when its tag differs. With `whenSizeMatches`, the whole exception applies only
+to the exact `size` pair it records.
+
+For a single approved style value (#1675), `structure.exactStyle` requires a
+viewport, the element's `path` in the design and `appPath` in the app, one
+computed-style `property`, and the exact `design` and `app` values. Any other
+value, element or property still fails, and it masks no pixels.
 
 An `ignoreProperties` entry is region-wide (`"text"`) or names one element by
 its path in the design's structure (`"div>div:3>button:1 aria.aria-label"`);

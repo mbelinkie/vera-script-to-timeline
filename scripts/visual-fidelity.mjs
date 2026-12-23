@@ -263,7 +263,7 @@ function omitApprovedDesignOptions(design, app, paths) {
  * by its design path ("div>span:0 text"), so an accepted difference on one
  * element never hides the same property on the others.
  */
-export function compareStructure(design, app, { ignoreProperties = [], exactWidths = [], limit = 40, omitDesignOptions = [] } = {}) {
+export function compareStructure(design, app, { ignoreProperties = [], exactWidths = [], exactStyles = [], limit = 40, omitDesignOptions = [] } = {}) {
   if (!Array.isArray(omitDesignOptions) || omitDesignOptions.length) {
     const elements = { design: design.length, app: app.length };
     const { retained, reason } = ignoreProperties.length ?
@@ -271,7 +271,7 @@ export function compareStructure(design, app, { ignoreProperties = [], exactWidt
       omitApprovedDesignOptions(design, app, omitDesignOptions);
     if (reason) return { match: false, elements, differenceCount: 1,
       differences: [{ property: "approved option omission", design: reason, app: null }] };
-    return { ...compareStructure(retained, app, { exactWidths, limit }), elements };
+    return { ...compareStructure(retained, app, { exactWidths, exactStyles, limit }), elements };
   }
   const ignored = new Set(ignoreProperties);
   const differences = [];
@@ -303,6 +303,9 @@ export function compareStructure(design, app, { ignoreProperties = [], exactWidt
         if (property === "box.width" && exactWidths.some((width) =>
           width.path === left.path && (width.appPath ?? width.path) === right.path &&
           width.design === designValue && width.app === appValue)) continue;
+        if (group === "style" && exactStyles.some((style) =>
+          style.property === key && style.path === left.path && style.appPath === right.path &&
+          style.design === designValue && style.app === appValue)) continue;
         if (designValue !== appValue) note({ index, path: left.path, property, design: designValue, app: appValue });
       }
     }
@@ -708,6 +711,12 @@ export function validateExceptions(list, map) {
         [width.design, width.app].every((value) => Number.isFinite(value) && value > 0),
       `${label}: exactWidth needs a viewport, element path and two positive widths`);
     }
+    const style = exception.structure?.exactStyle;
+    if (style !== undefined) {
+      invariant(exception.viewport && ["path", "appPath", "property", "design", "app"].every((key) =>
+        typeof style?.[key] === "string" && style[key].length > 0) && style.design !== style.app,
+      `${label}: exactStyle needs a viewport, both element paths, one property and two different values`);
+    }
     const omitted = exception.structure?.omitDesignOptions;
     if (omitted !== undefined) {
       invariant(exception.viewport && OPTION_OMISSION_REGIONS.has(exception.region) && validOmissionPaths(omitted),
@@ -743,10 +752,12 @@ export function exceptionsFor(list, regionId, viewport, captures = {}) {
     (!exception.whenSizeMatches || (captures.design && captures.app &&
       acceptedSize([exception.size], captures.design, captures.app))));
   const exactWidths = matching.flatMap((entry) => entry.structure?.exactWidth ?? []);
+  const exactStyles = matching.flatMap((entry) => entry.structure?.exactStyle ?? []);
   const omitDesignOptions = matching.flatMap((entry) => entry.structure?.omitDesignOptions ?? []);
   return {
     ...(omitDesignOptions.length ? { omitDesignOptions } : {}),
     ...(exactWidths.length ? { exactWidths } : {}),
+    ...(exactStyles.length ? { exactStyles } : {}),
     rectangles: matching.flatMap((exception) => exception.pixels?.rectangles ?? []),
     ignoreProperties: matching.flatMap((exception) => exception.structure?.ignoreProperties ?? []),
     sizes: matching.flatMap((exception) => exception.size ? [exception.size] : []),
