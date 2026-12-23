@@ -82,12 +82,11 @@ from vera_timeline_agent.recorded_word_evidence import (
 Json = dict[str, Any]
 RATE = 16000  # the engines' sample rate; all audio work happens at it
 MARKER = re.compile(r"\((on|off|oc|vo)\)", re.IGNORECASE)
-# #37's canonical export puts state and navigation cues on separate lines.
-# Those lines must never become synthetic spoken passages / shift row-N IDs.
-PROMPTER_CUE = re.compile(
-    r"^\[(?:SECTION:|BEAT\s+\d+\]|PERFORMANCE:|PRONUNCIATION:|PHONEME:)",
-    re.IGNORECASE,
-)
+# VERA's prompter export writes camera labels as [OC] and [VO], and everything
+# else that isn't spoken (directions, notes, sections, beats) in other square
+# brackets. None of it may become spoken words or shift row-N IDs.
+EXPORT_CAMERA = re.compile(r"\[(OC|VO)\]")
+BRACKETED = re.compile(r"\[(?:\\.|[^\]\\])*\]")
 TOLERANCE = 0.75  # share of a stretch's script words a read must say as written
 EDGE_WORDS = 2  # ... and fewer than this many words may be missing at either end
 MAX_STRAY_WORDS = 2  # unmatched words allowed inside one continuous read
@@ -263,20 +262,32 @@ def _spoken(text: str, dictionary: set[str]) -> str:
     return " ".join(pieces) + "." if pieces else ""
 
 
+def engine_script(script_text: str) -> str:
+    """The script for the speech engines, which read `[...]` as a pronunciation.
+
+    VERA's own export has directions and labels in brackets, never bare guides.
+    Hand-written scripts have no [OC] or [VO] and are passed on as they are.
+    """
+    if not EXPORT_CAMERA.search(script_text):
+        return script_text
+    marked = EXPORT_CAMERA.sub(
+        lambda label: "(on)" if label[1] == "OC" else "(off)", script_text
+    )
+    return BRACKETED.sub(" ", marked)
+
+
 def script_passages(script_text: str, dictionary: set[str]) -> list[Passage]:
     """The script rows. Each line is a row and each row is one passage.
 
-    `(on)`/`(OC)` and `(off)`/`(VO)` inside a row mark the camera state;
-    standalone export navigation/annotation cues are not spoken rows. State
-    markers may be on separate lines in the #37 prompter export. They
-    voiceover covered by footage. That is recorded per word. It never splits a
-    row: a change of picture is not a cut in the presenter's take.
+    `(on)`/`(OC)`/`[OC]` and `(off)`/`(VO)`/`[VO]` mark the camera state, in a
+    row or on their own line; a line with only bracketed cues is not a row.
+    Voiceover is covered by footage. That is recorded per word. It never splits
+    a row: a change of picture is not a cut in the presenter's take.
     """
     passages: list[Passage] = []
     camera = "unknown"
-    for line in script_text.splitlines():
-        if PROMPTER_CUE.match(line.strip()):
-            continue
+    for written in script_text.splitlines():
+        line = BRACKETED.sub(" ", EXPORT_CAMERA.sub(r"(\1)", written))
         cameras: list[str] = []
         for index, part in enumerate(MARKER.split(line)):
             if index % 2:
@@ -297,7 +308,7 @@ def script_passages(script_text: str, dictionary: set[str]) -> list[Passage]:
                 number,
                 states.pop() if len(states) == 1 else "mixed",
                 tuple(cameras),
-                " ".join(re.sub(r"\[[^\]]*\]", "", line).split()),
+                " ".join(line.split()),
                 text,
             )
         )
@@ -1343,7 +1354,7 @@ def find_takes(
         audio,
         ParakeetRecognizer(config),
         config,
-        script_text=script_text,
+        script_text=engine_script(script_text),
         dictionary_text=dictionary_text,
         policy=ProjectPolicy(),
         guides_out=work / "guides.dict",

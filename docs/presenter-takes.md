@@ -43,7 +43,9 @@ Three kinds of script file work:
   table is bold, the report says the script does not give the camera state.
 - **A prompter file** (RTF or plain text). Each paragraph is a script row.
   `(on)` and `(off)` mark what is on camera and what is covered by footage.
-- `[guide]` pronunciations are understood in all of them.
+  VERA's own prompter export works too: it uses `[OC]` and `[VO]`, and
+  everything else in square brackets is a direction or a note, not spoken.
+- `[guide]` pronunciations are understood in the others.
 
 **The row is the unit.** A take is matched against a whole script row. The
 on-camera and voiceover marks inside a row are recorded word by word, but
@@ -336,8 +338,8 @@ approximate or substituted word is assigned invented timing.
 The command requires an exact, unambiguous correspondence between each
 analyzed `row-N` passage and one active **spoken** V2 narration block and its
 frozen token UUIDs/UTF-16 offsets. Camera markers `(on)/(off)` and
-`(OC)/(VO)` are recognized; standalone `[SECTION:]`, `[BEAT]` and prompter
-annotation cues are not extra passages. If a section, extra cue, beat split,
+`[OC]/[VO]` (or `(OC)/(VO)` in older exports) are recognized; directions,
+`[SECTION:]`, `[BEAT]` and prompter annotation cues are not extra passages. If a section, extra cue, beat split,
 duplicate wording, token discrepancy or reordering prevents proving the
 mapping, the command **refuses instead of guessing**. Multiple unresolved
 approval rows (`undecided`, `needs_pickup`, `needs_another_look`) and unresolved

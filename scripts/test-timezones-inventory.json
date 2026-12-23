@@ -62,6 +62,7 @@
       "test/prompter-export-cli.test.ts",
       "test/prompter-export.test.ts",
       "test/prompter-schema.test.ts",
+      "test/prompter-text.test.ts",
       "test/public-page-capture-schema.test.ts",
       "test/quote-template-profile.test.ts",
       "test/research-clip-browser-insert.test.ts",
