@@ -1,7 +1,7 @@
 // #1984: which Research clips say their times are approximate, and what each surface makes of it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { APPROXIMATE_TIMES, hasApproximateTimes } from "../../packages/project-service-host/browser/next/approximate-times.js";
+import { APPROXIMATE_TIMES, hasApproximateTimes, rowHasApproximateTimes } from "../../packages/project-service-host/browser/next/approximate-times.js";
 import { footageOccurrences } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
 import { createFootageCard } from "../../packages/project-service-host/browser/next/z31-footage.js";
 import { footageCatalogCards } from "../../packages/project-service-host/browser/next/z41-library-data.js";
@@ -55,6 +55,11 @@ for (const [name, selection, expected] of cases) {
     assert.equal(hasApproximateTimes(selection), expected);
     const cards = footageOccurrences(script(selection));
     assert.equal(cards.length, 5);
+    // The same visuals-only row, stashed whole, by its own clip or by one added to it.
+    const [row] = script(selection).activeDraft.blocks;
+    assert.equal(rowHasApproximateTimes(row), expected);
+    assert.equal(rowHasApproximateTimes({ ...row, researchClip: undefined }), expected);
+    assert.equal(rowHasApproximateTimes({ ...row, type: "narration" }), false);
     for (const card of cards) assert.equal(card.approximateTimes, expected, card.kind);
     if (selection) {
       assert.equal(footageCatalogCards(uuid(1), [{ id: uuid(2), projectId: uuid(1), version: 1, selection }])[0].approximateTimes, expected);

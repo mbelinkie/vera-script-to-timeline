@@ -57,10 +57,13 @@ function script(seed: ScriptDocumentV2): ScriptDocumentV2 {
   });
   // The first and the widest clip left the script, so Stash's From the script view lists them too.
   const gap = { sectionId: null, afterRowId: narration!.id, beforeRowId: bound.id };
-  seed.stash = [...stashed, ...notes].map((row, i) => ({ id: randomUUID(), rows: [row], supportingItems: [],
-    ...([0, 2, 5].includes(i) ? { originalGap: gap } : {}) }));
+  // Footage cards stashed whole from the script stay rows there.
+  const rows = [occurrence(764000, cue), occurrence(764100, word)];
+  seed.stash = [...stashed, ...notes, ...rows].map((row, i) => ({ id: randomUUID(), rows: [row], supportingItems: [],
+    ...([0, 2, 5, 10, 11].includes(i) ? { originalGap: gap } : {}) }));
   seed.stashOutline = [...stashed.map(row => ({ rowId: row.id, kind: "clip" as const, parentRowId: null, sectionId: null })),
-    ...notes.map(row => ({ rowId: row.id, kind: "note" as const, parentRowId: null, sectionId: null }))];
+    ...notes.map(row => ({ rowId: row.id, kind: "note" as const, parentRowId: null, sectionId: null })),
+    ...rows.map(row => ({ rowId: row.id, kind: "row" as const, parentRowId: null, sectionId: null }))];
   const checked = validateScriptDocumentV2(seed);
   if (!checked.valid) throw new Error("Invalid test script: " + JSON.stringify(checked.diagnostics));
   return seed;
@@ -170,6 +173,20 @@ async function saysItself(page: Page, mark: Locator, name: string) {
   await whole();
   await page.keyboard.press("Tab");
   expect(await tip.count()).toBe(0);
+  // Back to it from out of sight: the page scrolls it into view after it takes focus, and the tip comes along.
+  const away = await mark.evaluate(node => {
+    for (let box = node.parentElement; box; box = box.parentElement) {
+      if (box.scrollHeight > box.clientHeight + 1 && /auto|scroll/u.test(getComputedStyle(box).overflowY)) box.scrollTop = box.scrollHeight;
+    }
+    const at = node.getBoundingClientRect();
+    return !node.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2));
+  });
+  await page.keyboard.press("Shift+Tab");
+  expect(await mark.evaluate(node => node === document.activeElement)).toBe(true);
+  await page.waitForTimeout(200);
+  await whole();
+  await page.keyboard.press("Escape");
+  return away;
 }
 
 /** Every box under `root` with the marks there, then without them: only the empty stretch a mark sits in may differ. */
@@ -224,7 +241,9 @@ describe.each(views)("for a signed-in %s at %i x %i", (role, width, height) => {
     await shot(page, name);
     await marksMoveNothing(page, "#z20-script");
     expect(await covered(page, "#z20-script")).toEqual([]);
-    for (const at of [0, 2]) await saysItself(page, page.locator("#z20-script " + MARK).nth(at), name + "-" + at);
+    const away = [];
+    for (const at of [0, 2]) away.push(await saysItself(page, page.locator("#z20-script " + MARK).nth(at), name + "-" + at));
+    expect(away).toContain(true);
     await close();
   }, 60_000);
 
@@ -259,23 +278,24 @@ describe.each(views)("for a signed-in %s at %i x %i", (role, width, height) => {
       return;
     }
     const items = page.locator('[data-df-family="z44-stash"] [data-sitem]');
-    await expect.poll(() => items.count()).toBe(10);
-    // Each saved clip, then the clip attached to each note.
+    await expect.poll(() => items.count()).toBe(12);
+    // Each saved clip, the clip attached to each note, then Footage cards stashed whole from the script.
     expect(await items.evaluateAll((nodes, mark) => nodes.map(node => [node.getAttribute("data-kind"),
-      node.querySelector("[data-clipopen] > [data-df-node$='.1'] > :first-child, [data-foottitle] > :first-child")!.textContent, node.querySelectorAll(mark).length]), MARK))
+      node.querySelector("[data-clipopen] > [data-df-node$='.1'] > :first-child, [data-foottitle] > :first-child")?.textContent ?? "stashed row", node.querySelectorAll(mark).length]), MARK))
       .toEqual([...[...clips, long].map(({ notes }) => ["clip", notes, Number([...approximate, long.notes].includes(notes))]), ["clip", "Player marked", 0],
-        ["note", "Cue", 1], ["note", "Word", 0], ["note", long.notes, 1]]);
+        ["note", "Cue", 1], ["note", "Word", 0], ["note", long.notes, 1],
+        ["row", "stashed row", 1], ["row", "stashed row", 0]]);
     await shot(page, `stash-${role}-${width}`);
     await marksMoveNothing(page, "[data-df-family='z44-stash'][data-cmt-stash]");
     expect(await covered(page, "[data-df-family='z44-stash'][data-cmt-stash]")).toEqual([]);
     const marks = page.locator("[data-sitem] " + MARK);
-    for (const at of [0, 4]) await saysItself(page, marks.nth(at), `stash-${role}-${width}-${at}`);
+    for (const at of [0, 4, 5]) await saysItself(page, marks.nth(at), `stash-${role}-${width}-${at}`);
     // The clips that came from the script, in Stash's other view.
     await page.goto(page.url() + "&stash-view=script");
     await page.locator('#next-frame[data-state="ready"]').waitFor();
     const from = '[data-df-family="z68-extras"][data-cmt-stash]';
     expect(await page.locator(from + " [data-sitem]").evaluateAll((nodes, mark) => nodes.map(node =>
-      [node.querySelector("[data-clipopen]")!.textContent.includes("Word"), node.querySelectorAll(mark).length]), MARK)).toEqual([[false, 1], [true, 0], [false, 1]]);
+      [node.textContent.includes("Word"), node.querySelectorAll(mark).length]), MARK)).toEqual([[false, 1], [true, 0], [false, 1], [false, 1], [true, 0]]);
     await marksMoveNothing(page, from);
     expect(await covered(page, from)).toEqual([]);
     await saysItself(page, page.locator(from + " " + MARK).first(), `stash-from-script-${role}-${width}`);
@@ -307,6 +327,18 @@ describe("the clip still works, and only the writer's own choice of a newer vers
       // Trimming by ear is this writer's own use of the clip; Research's times are still approximate.
       expect(await dialog.innerText()).toContain(SENTENCE);
       await dialog.getByRole("button", { name: "Close the clip player" }).click();
+      // Dragged by the mark, the card's picture keeps the mark's look and never prints the sentence.
+      const handle = page.locator("#z20-script " + MARK).first(), look = (node: Element) => getComputedStyle(node).backgroundColor;
+      await handle.hover();
+      const color = await handle.evaluate(look), box = (await handle.boundingBox())!;
+      await page.mouse.down();
+      await page.mouse.move(box.x + 30, box.y + 30, { steps: 4 });
+      const ghost = page.locator("[data-z53-ghost]");
+      expect(await ghost.textContent()).not.toContain(SENTENCE);
+      expect(await ghost.locator(".approximate-times").evaluate(look)).toBe(color);
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      await expect.poll(() => ghost.count()).toBe(0);
       const before = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks;
       const cards = page.locator("#z20-script [data-z31-footage]"), marks = page.locator("#z20-script " + MARK);
       const [cardCount, markCount] = [await cards.count(), await marks.count()];
@@ -347,17 +379,17 @@ describe("the clip still works, and only the writer's own choice of a newer vers
       const marks = page.locator("#z20-script " + MARK), stashMarks = page.locator("[data-sitem] " + MARK);
       await load("&panel=stash");
       // Research has tightened the clip already. Nothing the writer placed changes for that.
-      expect([await card.locator(MARK).count(), await marks.count(), await item.locator(MARK).count(), await stashMarks.count()]).toEqual([1, 4, 1, 5]);
+      expect([await card.locator(MARK).count(), await marks.count(), await item.locator(MARK).count(), await stashMarks.count()]).toEqual([1, 4, 1, 6]);
       await choose(placed.id, "keep");
       await load("&panel=stash");
       expect([await card.locator(MARK).count(), await marks.count()]).toEqual([1, 4]);
       await choose(placed.id, "update");
       await load("&panel=stash");
-      expect([await card.locator(MARK).count(), await marks.count(), await item.locator(MARK).count(), await stashMarks.count()]).toEqual([0, 3, 1, 5]);
+      expect([await card.locator(MARK).count(), await marks.count(), await item.locator(MARK).count(), await stashMarks.count()]).toEqual([0, 3, 1, 6]);
       expect(await card.getAttribute("aria-label")).not.toContain(SENTENCE);
       await choose(stashed.id, "update");
       await load("&panel=stash");
-      expect([await marks.count(), await item.locator(MARK).count(), await stashMarks.count()]).toEqual([3, 0, 4]);
+      expect([await marks.count(), await item.locator(MARK).count(), await stashMarks.count()]).toEqual([3, 0, 5]);
     } finally { await context.close(); await stop(); }
   }, 120_000);
 });

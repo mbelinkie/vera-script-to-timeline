@@ -32,7 +32,7 @@
 /* #1984: the warning mark on a Footage card or a Stash clip whose times are approximate.
    r36's caution chip (⚠) in the approved caution colors, and the page's one tooltip look.
    Its height never counts toward the line it sits on. */
-[data-approximate-times] {
+.approximate-times {
   position: relative;
   display: inline-flex;
   flex: 0 0 auto;
@@ -52,12 +52,12 @@
   cursor: default;
 }
 /* A 24 px target without a taller mark. */
-[data-approximate-times]::before {
+.approximate-times::before {
   content: "";
   position: absolute;
   inset: -4px -3px;
 }
-[data-approximate-times]:focus-visible {
+.approximate-times:focus-visible {
   outline: 2px solid #c49b50;
   outline-offset: 2px;
 }

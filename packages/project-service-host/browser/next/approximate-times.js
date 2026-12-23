@@ -13,6 +13,10 @@ export function hasApproximateTimes(selection) {
     transcriptStartMs === exportStartMs && transcriptEndMs === exportEndMs;
 }
 
+/** A saved row whose own footage, or footage added to it, is approximate. */
+export const rowHasApproximateTimes = row => row?.type === "visual_only" &&
+  [row, ...(row.additionalVisuals ?? [])].some(visual => hasApproximateTimes(visual.researchClip?.loggedSelection));
+
 /**
  * The small warning mark for a card that has no room for the sentence. Hover and
  * keyboard focus show it; Escape hides it. The tip lives inside the mark, so a
@@ -22,6 +26,7 @@ export function approximateTimesMark(document) {
   const element = tag => document.createElementNS("http://www.w3.org/1999/xhtml", tag);
   const mark = element("span");
   mark.setAttribute("data-approximate-times", "");
+  mark.setAttribute("class", "approximate-times"); // A dragged card's picture keeps classes, not this data attribute.
   mark.setAttribute("role", "img");
   mark.setAttribute("aria-label", APPROXIMATE_TIMES);
   mark.setAttribute("tabindex", "0");
@@ -32,13 +37,25 @@ export function approximateTimesMark(document) {
     tip?.remove();
     tip = null;
     document.removeEventListener("keydown", escape, true);
-    document.removeEventListener("scroll", hide, true);
+    document.removeEventListener("scroll", place, true);
   };
   const escape = event => {
     if (event.key !== "Escape") return;
     if (mark.isConnected) { event.preventDefault(); event.stopPropagation(); }
     hide();
   };
+  // Fixed to the window, so neither the card nor a scrolling panel cuts it off. Focus
+  // can scroll the mark into view after it opens, so the tip follows it.
+  function place() {
+    if (!tip || !mark.isConnected) { hide(); return; }
+    const at = mark.getBoundingClientRect(), size = tip.getBoundingClientRect(), view = document.defaultView;
+    const below = at.bottom + 3, above = at.top - size.height - 3;
+    tip.style.left = Math.max(8, Math.min(at.left, view.innerWidth - size.width - 8)) + "px";
+    tip.style.top = (below + size.height > view.innerHeight - 8 ? above : below) + "px";
+    // Scrolled away under the panel's edge, the mark takes its tip with it until it is back.
+    const seen = document.elementFromPoint((at.left + at.right) / 2, (at.top + at.bottom) / 2);
+    tip.style.visibility = seen && mark.contains(seen) ? "visible" : "hidden";
+  }
   const show = () => {
     if (tip) return;
     tip = element("span");
@@ -46,17 +63,14 @@ export function approximateTimesMark(document) {
     tip.setAttribute("data-approximate-times-tip", "");
     tip.append(document.createTextNode(APPROXIMATE_TIMES));
     mark.append(tip);
-    // Fixed to the window, so neither the card nor a scrolling panel cuts it off.
-    const at = mark.getBoundingClientRect(), size = tip.getBoundingClientRect(), view = document.defaultView;
-    const below = at.bottom + 3, above = at.top - size.height - 3;
-    tip.style.left = Math.max(8, Math.min(at.left, view.innerWidth - size.width - 8)) + "px";
-    tip.style.top = (below + size.height > view.innerHeight - 8 ? above : below) + "px";
+    place();
     document.addEventListener("keydown", escape, true);
-    document.addEventListener("scroll", hide, true);
+    document.addEventListener("scroll", place, true);
   };
   mark.addEventListener?.("pointerenter", show);
   mark.addEventListener?.("focus", show);
   mark.addEventListener?.("pointerleave", () => { if (document.activeElement !== mark) hide(); });
   mark.addEventListener?.("blur", hide);
+  mark.addEventListener?.("pointerdown", hide); // A press may start dragging the card.
   return mark;
 }

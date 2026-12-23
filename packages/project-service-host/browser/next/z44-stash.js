@@ -2,7 +2,7 @@ import { sourceSection } from "./z57-placement-model.js";
 import * as populated from "./z44-stash-populated.generated.js";
 import * as empty from "./z44-stash-empty.generated.js";
 import { row2Selected } from "./z11-row2-data.js";
-import { approximateTimesMark } from "./approximate-times.js";
+import { approximateTimesMark, rowHasApproximateTimes } from "./approximate-times.js";
 import { projectZ44, stashBreakdown, stashName, clipPresentation } from "./z44-stash-model.js";
 
 export function z44Template(savedProject, requested) {
@@ -297,6 +297,8 @@ function renderEntry(document, viewport, entry, model) {
       line.append(document.createTextNode(provenance));
       content.append(line);
     }
+    // A Footage card stashed whole from the script.
+    if (rowHasApproximateTimes(entry.row)) content.append(approximateTimesMark(document));
   }
   for (const saved of entry.research) content.append(researchNode(document, saved));
   node.append(content, entryPart(document, viewport, paths.more, entry));
