@@ -48,6 +48,8 @@ async function boundedOrdinaryViewport(page: Page): Promise<boolean> {
     const elements = document.body.querySelectorAll("*");
     if (elements.length > 5000) return false;
     for (const element of elements) {
+      // A shadow tree can hold a canvas, frame or clipped text this walk never sees.
+      if (element.shadowRoot) return false;
       if (element.scrollLeft !== 0 || element.scrollTop !== 0) return false;
       if (element.clientWidth > 0 && element.scrollWidth > element.clientWidth ||
           element.clientHeight > 0 && element.scrollHeight > element.clientHeight) return false;

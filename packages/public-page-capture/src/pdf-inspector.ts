@@ -24,7 +24,11 @@ const CLIPPED_CHARACTERS = 4;
 const TILE = 16;
 const BLOCK = 4;
 export const TILE_TOLERANCE = 20;
-/** Stricter on the player's outline, where a one-pixel shift must show. */
+/** Stricter on the player's outline, where a one-pixel shift must show. An
+ * ordinary page has no player: its outline is the page's own edge, where text may
+ * sit. There the outermost blocks are compared, so antialiasing cancels out too.
+ * Measured with Chromium's default hinting: at most 15 for a faithful print, at
+ * least 29 for a one-pixel line or box edge that moved or went missing. */
 const EDGE_TILE = 4;
 export const EDGE_TOLERANCE = 20;
 
@@ -174,7 +178,8 @@ function largestTileDifference(a: Uint8Array, b: Uint8Array, pageWidth: number, 
   return largest;
 }
 
-/** The worst local difference on the whole page, and along the player's outline. */
+/** The worst local difference on the whole page, and along the player's outline
+ * (or the page's edge, when the registered rectangle is the whole page). */
 export function compareRasters(printed: Pixels, raster: Pixels, scale: number, player: PageRect) {
   if (!Number.isInteger(scale) || printed.width !== raster.width || printed.height !== raster.height ||
       raster.width % scale !== 0 || raster.height % scale !== 0) return { page: Infinity, player: Infinity };
@@ -194,9 +199,18 @@ export function compareRasters(printed: Pixels, raster: Pixels, scale: number, p
   // to the text and outline checks.
   const blocks = (pixels: Uint8Array) => averaged({ width, height, channels: 3, data: Buffer.from(pixels) }, BLOCK);
   const blockArea = { x: 0, y: 0, width: Math.floor(width / BLOCK), height: Math.floor(height / BLOCK) };
+  const blocksA = blocks(a), blocksB = blocks(b);
+  const wholePage = player.x === 0 && player.y === 0 && player.width === width && player.height === height &&
+    width % BLOCK === 0 && height % BLOCK === 0;
+  const pageEdges = [
+    { ...blockArea, height: 1 }, { ...blockArea, y: blockArea.height - 1, height: 1 },
+    { ...blockArea, width: 1 }, { ...blockArea, x: blockArea.width - 1, width: 1 },
+  ];
   return {
-    page: largestTileDifference(blocks(a), blocks(b), blockArea.width, blockArea, TILE / BLOCK),
-    player: Math.max(...outline.map(edge => largestTileDifference(a, b, width, edge, EDGE_TILE))),
+    page: largestTileDifference(blocksA, blocksB, blockArea.width, blockArea, TILE / BLOCK),
+    player: wholePage
+      ? Math.max(...pageEdges.map(edge => largestTileDifference(blocksA, blocksB, blockArea.width, edge, TILE / BLOCK)))
+      : Math.max(...outline.map(edge => largestTileDifference(a, b, width, edge, EDGE_TILE))),
   };
 }
 
