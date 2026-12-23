@@ -562,8 +562,9 @@ function pagingFixture(f, count = 125) {
     const key = isRevision ? "revisions" : "checkpoints";
     const value = url.searchParams.get(cursor);
     const start = value === null ? 0 : all.findIndex(r => String(r[field]) === value) + 1;
-    const rows = all.slice(start, start + 20);
-    const body = { projectId, [key]: rows, [next]: start + 20 < all.length ? rows.at(-1)[field] : null };
+    const end = start + Number(url.searchParams.get("limit"));
+    const rows = all.slice(start, end);
+    const body = { projectId, [key]: rows, [next]: end < all.length ? rows.at(-1)[field] : null };
     const response = { status: 200, ok: true, json: async () => body };
     return intercept ? intercept(response, options) : response;
   };
@@ -575,7 +576,7 @@ test("mounted read-only history pages both lists independently with guarded cont
   await mountZ62(f.ctx);
   const more = kind => f.root().querySelector('[data-z62-more="' + kind + '"]');
   const rows = kind => f.root().querySelectorAll(kind === "revisions" ? "[data-z62-revision]" : "[data-r32cp]");
-  assert.equal(f.requests.length, 10);
+  assert.equal(f.requests.length, 4);
   assert.equal(rows("revisions").length, 100);
   assert.equal(rows("checkpoints").length, 100);
   assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled, "");
@@ -610,7 +611,7 @@ test("mounted read-only history pages both lists independently with guarded cont
   }
   assert.deepEqual(rows("revisions").map(r => r.attrs["data-z62-revision"]), data.revisions.map(r => String(r.revision)));
   assert.deepEqual(rows("checkpoints").map(r => r.attrs["data-r32cp"]), data.checkpoints.map(r => r.checkpointId));
-  assert.equal(f.requests.length, 14);
+  assert.equal(f.requests.length, 8);
   f.dispose();
 });
 
@@ -826,7 +827,7 @@ test("same-head checkpoint refresh and script-only remount retain both verified 
   const before = f.requests.length;
   activate(f.root().querySelector("[data-r32cp-save]"));
   await settle();
-  assert.equal(f.requests.length - before, 10, "normal overlapping refresh must not bridge");
+  assert.equal(f.requests.length - before, 4, "normal overlapping refresh must not bridge");
   assert.equal(f.root().querySelector("input").value, "");
   assert.deepEqual(checkpoints(), data.checkpoints.slice(0, 121).map(r => r.checkpointId));
   assert.deepEqual(revisions(), data.revisions.slice(0, 120).map(r => r.revision));

@@ -1,4 +1,4 @@
-/* global document, getComputedStyle */
+/* global document */
 import assert from "node:assert/strict";
 import { measureRegions } from "./seed-measure.mjs";
 
@@ -89,31 +89,23 @@ export default {
     });
     return { draftRegions };
   },
-  async afterLoad({ next, saved, viewport, projectId, requests, url }) {
+  async afterLoad({ next, saved, viewport, projectId, url }) {
     await assertRegions(next, saved, viewport, projectId);
     const footer = next.locator("#next-footer");
     // Pinned independently of the formula: r36 shows 52 because it stores s11 as three
     // main-level cards, while the seed saves s11 as a cutaway with a return.
     assert.equal(await footer.locator("#next-picture-count").innerText(), "50 picture changes · 0 transitions");
-    const beforeClick = requests.length;
+    // The verified session has settings, so the runtime button opens Narration pace.
     const runtime = footer.locator("button[data-r34rt]");
-    const note = () => runtime.evaluate((el) => {
-      const style = getComputedStyle(el, "::after");
-      return style.display === "none" ? null : style.content;
-    });
-    assert.equal(await note(), null, "no note until hover or focus");
-    await runtime.hover();
-    assert.equal(await note(), '"Not available yet"', "hover says the control is not available yet");
+    assert.equal(await runtime.getAttribute("data-next-unwired"), null);
     await runtime.click();
+    const settings = next.locator("#highlight-appearance-dialog");
+    await settings.locator('[data-sub="pace"][data-phase="ready"]').waitFor();
+    assert.equal(await settings.locator('[data-sub="pace"]').evaluate(el => el === document.activeElement), true);
     assert.equal(next.url(), url);
-    assert.equal(requests.length, beforeClick, "runtime control makes no requests");
-    await next.mouse.move(0, 0);
-    await next.evaluate(() => document.activeElement?.blur());
-    assert.equal(await note(), null);
-    await runtime.focus();
-    await next.keyboard.press("Shift+Tab");
-    await next.keyboard.press("Tab");
-    assert.equal(await note(), '"Not available yet"', "keyboard focus says the control is not available yet");
+    await next.keyboard.press("Escape");
+    assert.equal(await settings.count(), 0);
+    assert.equal(await runtime.evaluate(el => el === document.activeElement), true, "focus returns to the runtime button");
     await next.evaluate(() => document.activeElement?.blur());
   },
 

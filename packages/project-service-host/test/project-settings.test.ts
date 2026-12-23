@@ -1,0 +1,125 @@
+import { randomUUID } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import { barsKind, createProjectSettings, motionKind, paceInUse, paceKind, stillKind, titleKind } from "../browser/next/project-settings.js";
+import { createSettingController, type SettingKind } from "../browser/next/setting-controller.js";
+
+const projectId = randomUUID();
+const hash = (rev: number) => "sha256:" + rev.toString(16).padStart(64, "0");
+const measured = { sampleMediaReferenceId: randomUUID(), spokenWords: 300, durationMs: 120_000, wordsPerMinute: 150 };
+const view = (rev: number, settings: Record<string, unknown> | null, effective: Record<string, unknown> = {}) => ({
+  projectId, settingsRevision: rev, digest: rev ? hash(rev) : null, settings, effective });
+
+describe("project settings kinds", () => {
+  it("reads an unset setting as what VERA does today, not as the design's sample", () => {
+    expect(stillKind.read(view(0, null), projectId)).toMatchObject({ value: 3000, stored: null });
+    expect(barsKind.read(view(2, {}), projectId)).toMatchObject({ value: false, stored: null });
+    expect(motionKind.read(view(2, {}), projectId)).toMatchObject({ value: { mode: "automatic" }, stored: null });
+    const pace = { source: "manual", manualWordsPerMinute: 150 };
+    expect(paceKind.read(view(0, null, { narrationPace: pace }), projectId)).toMatchObject({ value: pace, stored: null });
+  });
+  it("refuses values the saved format would not hold", () => {
+    const id = randomUUID();
+    for (const wpm of [59, 261, 150.5]) expect(() => paceKind.patch(0, { source: "manual", manualWordsPerMinute: wpm }, id)).toThrow();
+    for (const ms of [0, -1, 1.5]) expect(() => stillKind.patch(0, ms, id)).toThrow();
+    expect(() => barsKind.patch(0, "on", id)).toThrow();
+    for (const title of ["", " padded ", "x".repeat(301)]) expect(() => titleKind.patch(1, title, id)).toThrow();
+    // Our default must agree with the server's.
+    expect(() => paceKind.read(view(0, null, { narrationPace: { source: "manual", manualWordsPerMinute: 160 } }), projectId)).toThrow();
+  });
+  it("uses the measured pace only when it is the chosen source", () => {
+    expect(paceInUse({ source: "measured", manualWordsPerMinute: 170, measured })).toEqual({ source: "measured", wpm: 150 });
+    expect(paceInUse({ source: "manual", manualWordsPerMinute: 170, measured })).toEqual({ source: "manual", wpm: 170 });
+  });
+});
+
+const cases: [string, SettingKind<never>, unknown, unknown][] = [
+  ["visualOnlyStillDurationMs", stillKind as never, 5500, 3000],
+  ["imageMotionDefault", motionKind as never, { mode: "none" }, { mode: "automatic" }],
+  ["hideEncodedBars", barsKind as never, true, false],
+  ["narrationPace", paceKind as never, { source: "manual", manualWordsPerMinute: 172 }, { source: "manual", manualWordsPerMinute: 150 }],
+];
+describe.each(cases)("%s", (key, kind, next, unset) => {
+  const answer = (rev: number, value: unknown) => Response.json(view(rev, value === null ? {} : { [key]: value }, { [key]: value ?? unset }));
+  const setup = (role: string) => {
+    const request = vi.fn<typeof fetch>(), id = randomUUID();
+    return { request, id, controller: createSettingController(kind, { projectId, headers: {}, role, request, mutationId: () => id }) };
+  };
+  it("saves only its own key and confirms by reading back", async () => {
+    const { controller, request, id } = setup("producer");
+    request.mockResolvedValueOnce(answer(1, null));
+    await controller.open();
+    controller.edit(next as never);
+    request.mockResolvedValueOnce(Response.json({ projectId, clientMutationId: id, settingsRevision: 2, digest: hash(2),
+      setting: key, value: next, duplicateDelivery: false })).mockResolvedValueOnce(answer(2, next));
+    await controller.save();
+    expect(JSON.parse(request.mock.calls[1]![1]!.body as string)).toEqual({ baseSettingsRevision: 1, setting: key, value: next, clientMutationId: id });
+    expect(controller.state()).toMatchObject({ phase: "ready", current: { stored: next } });
+    expect(controller.state().message).toMatch(/^Saved \d\d:\d\d/u);
+  });
+  it.each(["editor", "viewer", "researcher"])("never writes for %s", async role => {
+    const { controller, request } = setup(role);
+    request.mockResolvedValueOnce(answer(1, null));
+    await controller.open();
+    controller.edit(next as never); await controller.save(); await controller.save(true);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a live role change", () => {
+  const answer = (rev: number, value: boolean | null) => Response.json(view(rev, value === null ? {} : { hideEncodedBars: value }));
+  it("uses the renewed access, shows a reader only what is in effect, and gives the unsaved change back", async () => {
+    const request = vi.fn<typeof fetch>();
+    const settings = createProjectSettings({ projectId, headers: { "X-VERA-CSRF": "old" }, role: "producer", request });
+    request.mockResolvedValueOnce(answer(1, null));
+    await settings.bars.open();
+    settings.bars.edit(true);
+    request.mockResolvedValueOnce(Response.json({}, { status: 409 })).mockResolvedValueOnce(answer(2, null));
+    await settings.bars.save();
+    expect(settings.bars.state()).toMatchObject({ phase: "conflict", intended: true, writable: true });
+    settings.setAccess({ role: "editor", headers: { "X-VERA-CSRF": "new" } });
+    expect(settings.writable).toBe(false);
+    expect(settings.bars.state()).toMatchObject({ phase: "ready", draft: false, intended: null, message: "", writable: false });
+    await settings.bars.resolveConflict(true);
+    expect(request).toHaveBeenCalledTimes(3);
+    settings.setAccess({ role: "producer", headers: { "X-VERA-CSRF": "new" } });
+    expect(settings.bars.state()).toMatchObject({ phase: "conflict", intended: true, writable: true });
+    request.mockResolvedValueOnce(answer(2, null));
+    await settings.bars.reload();
+    expect(request.mock.calls.at(-1)![1]!.headers).toEqual({ "X-VERA-CSRF": "new" });
+    settings.dispose();
+  });
+});
+
+describe("project name", () => {
+  it("is never written where the VERA catalog owns it, while other settings still save", async () => {
+    const request = vi.fn<typeof fetch>();
+    const settings = createProjectSettings({ projectId, headers: {}, role: "producer", request, sharedCatalog: true });
+    request.mockResolvedValueOnce(Response.json(project(4, "Old")));
+    await settings.title.open();
+    settings.title.edit("New"); await settings.title.save(); await settings.title.save(true);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(settings.title.state()).toMatchObject({ writable: false, current: { value: "Old" } });
+    expect(settings.pace.state().writable).toBe(true);
+    settings.dispose();
+  });
+  const project = (projectVersion: number, title: string) => ({ project: { projectId, projectVersion, title, linkedResearchProjectIds: [] } });
+  it("renames against the version it read, tells the page, and keeps the attempt through a conflict", async () => {
+    const request = vi.fn<typeof fetch>(), id = randomUUID(), onTitle = vi.fn();
+    const settings = createProjectSettings({ projectId, headers: {}, role: "producer", request, mutationId: () => id, onTitle });
+    request.mockResolvedValueOnce(Response.json(project(4, "Old")));
+    await settings.title.open();
+    settings.title.edit("New");
+    request.mockResolvedValueOnce(Response.json({ ...project(5, "New"), clientMutationId: id, duplicateDelivery: false }))
+      .mockResolvedValueOnce(Response.json(project(5, "New")));
+    await settings.title.save();
+    expect(request.mock.calls[1]![0]).toBe("/authoring/projects/" + projectId);
+    expect(JSON.parse(request.mock.calls[1]![1]!.body as string)).toEqual({ expectedProjectVersion: 4, clientMutationId: id, title: "New" });
+    expect(onTitle.mock.calls).toEqual([["Old"], ["New"]]);
+    settings.title.edit("Mine");
+    request.mockResolvedValueOnce(Response.json({}, { status: 409 })).mockResolvedValueOnce(Response.json(project(6, "Theirs")));
+    await settings.title.save();
+    expect(settings.title.state()).toMatchObject({ phase: "conflict", intended: "Mine", current: { value: "Theirs" },
+      message: "Now in effect: “Theirs”. Your change, “Mine”, wasn’t saved. It’s kept here so you can apply it again." });
+    settings.dispose();
+  });
+});

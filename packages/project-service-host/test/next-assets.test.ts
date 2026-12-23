@@ -71,7 +71,7 @@ it("serves the DF-53 planner and its existing shared pure helpers through same-o
 });
 
 it("serves the rebuilt divider controller, planner and shared row helper", async () => {
-  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/rows-editor.js"]) {
+  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/next/z20-section-controls.js", "/rows-editor.js"]) {
     const response = await get(path);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toContain("text/javascript");

@@ -129,6 +129,9 @@ case "$sql" in
       if [[ "$db" == *rogue* ]]; then unlisted=$((unlisted + 1)); fi
       echo "$unlisted"
     else echo 0; fi;;
+  *'pg_database_size'*) echo 1500000000;;
+  *'pg_total_relation_size'*)
+    if [[ "$db" == *unsized* ]]; then exit 1; elif [[ "$db" == *large* ]]; then echo 50000000000; else echo 1200000000; fi;;
   *) exit 9;;
 esac
 `;
@@ -181,6 +184,19 @@ touch '${join(scratch, "restored")}'`;
     for (const table of names) {
       expect(readFileSync(join(scratch, "restore-db", table), "utf8")).toBe(`{"id":"row-in-${table}"}\n`);
     }
+  }, testTimeout);
+
+  it("ends a finished backup with the size of saved history, and never fails because of it", () => {
+    const size = (name: string) => {
+      const result = run("backup", { VERA_STT_QA_ARCHIVE_DIR: join(scratch, name),
+        VERA_STT_QA_DATABASE_URL: `postgres://qaowner:synthetic-only@127.0.0.1:5432/vera_stt_qa_${name}` });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.split("\n").slice(1, -1);
+    };
+    expect(size("ordinary")).toEqual(["Saved history: 1.2 GB"]);
+    expect(size("large")).toEqual(["Saved history: 50 GB",
+      "WARNING: Saved history has grown large: 50 GB. For the details, run: npm run history:size"]);
+    expect(size("unsized")).toEqual(["The size of saved history could not be checked"]);
   }, testTimeout);
 
   it("fails restore verification when the archive is missing rows of any covered table", () => {

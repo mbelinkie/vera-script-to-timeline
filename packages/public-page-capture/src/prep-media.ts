@@ -14,7 +14,7 @@ import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import type {
   LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2, NarratedVisualPayloadV2,
   ScriptDocumentV2, OccurrenceMediaResolutionV2,
-  StandaloneVisualPayloadV2,
+  StandaloneVisualPayloadV2, YouTubePresentationCapturePinV2,
 } from "@vera/contracts/v2";
 
 import { isDeepStrictEqual } from "node:util";
@@ -172,7 +172,7 @@ export class ProjectWebpageStillStore {
  * Only called after an authorized verified read; cached bytes never confer access.
  */
 export async function publishPinnedPageStill(projectRoot: string, projectId: string,
-  identity: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2, bytes: Buffer) {
+  identity: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2 | YouTubePresentationCapturePinV2, bytes: Buffer) {
   if (!projectRoot.startsWith("/") || digest(bytes) !== identity.rasterDigest) throw new Error("Invalid pinned Page still.");
   // Keep the new pin cache under the existing independently authorized
   // project Media root. Legacy URL and supplied-picture storage is unchanged.
