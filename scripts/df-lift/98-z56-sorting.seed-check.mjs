@@ -42,11 +42,26 @@ async function assertSorting(page, viewport) {
   assert.equal(await page.locator("#next-footer").boundingBox(), null);
   assert.equal(await page.locator("#next-sort-status").evaluate(node => getComputedStyle(node).boxShadow), "none");
   assert.match(await page.locator("#next-z11-row2 [data-oback]").innerText(), /Back to script/u);
-  // r36 positions within the window, independent of its gallery origin.
+  // #1768: positions below the real header, without r36's drawn window strip.
   const top = (await page.locator("#next-frame").boundingBox()).y;
-  assert.equal((await page.locator("#next-sort-toolbar").boundingBox()).y - top, 134);
+  const nav = await page.locator("[data-product-nav]").boundingBox();
+  const toolbar = await page.locator("#next-sort-toolbar").boundingBox();
+  assert.equal((await page.locator("#next-status").boundingBox()).height, 0, "Sorting has no empty status band");
+  assert.ok(nav.y - top < 2, "no blank band above the nav");
+  assert.equal(toolbar.y, nav.y + nav.height, "toolbar starts immediately below nav");
+  assert.equal(toolbar.y - top, 104);
+  // A message keeps its own space above the toolbar, so it never covers Sorting's controls.
+  try {
+    await page.locator("#next-status").evaluate(node => { node.textContent = "Loading project…"; });
+    const message = await page.locator("#next-status").boundingBox();
+    assert.ok(message.height > 0, "a Sorting message still shows");
+    assert.ok((await page.locator("#next-sort-toolbar").boundingBox()).y >= message.y + message.height);
+  } finally {
+    await page.locator("#next-status").evaluate(node => { node.textContent = ""; });
+  }
+  assert.deepEqual(await page.locator("#next-sort-toolbar").boundingBox(), toolbar, "the message leaves no gap");
   assert.equal((await page.locator("#next-z11-row2 [data-oback]").boundingBox()).y - top,
-    viewport === "1280x800" ? 94.5 : 95.5);
+    viewport === "1280x800" ? 64.5 : 65.5);
   assert.match(await page.locator("#next-sort-toolbar").innerText(), /No changes yet/u);
   const listButtons = list.locator("button[data-ogutter], button[data-ohandle], button[data-osechandle]");
   assert.ok(await listButtons.count() > 0);
