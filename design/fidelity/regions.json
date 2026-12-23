@@ -2446,7 +2446,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "[data-df-lift=\"z11-row2-role-viewer\"]"
       },
-      "note": "Full second header row including panel tabs, captured with a seeded Viewer account. Pending at both viewports; see the #1706 measurements on #1591."
+      "note": "Full second header row including panel tabs, captured with a seeded Viewer account. Pending at both viewports: 3694 px and 225 structure differences at each, measured in #1658 (see PR #2016)."
     },
     {
       "id": "s03.dfz-z11-header-row2.stash",

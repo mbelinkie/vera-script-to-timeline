@@ -242,9 +242,9 @@ async function pickDuringSave(next, row, trigger, head, { dismiss, fail = false 
       const failed = await state();
       assert.equal(failed.save, "failed");
       assert.equal(failed.message, "Couldn’t save the script. Your unsaved changes are still here.");
-      // DF-61 owns the visible save status. A blur remount clears the generic
-      // project-load message, but must preserve the actionable header status
-      // and the unsaved narration, without replaying the canceled pick.
+      assert.equal(await next.locator("#next-status").textContent(), failed.message);
+      // The blur remount must also keep DF-61's header status and Try again, and
+      // the unsaved narration, without replaying the canceled pick.
       const header = next.locator("#next-z10-header [data-topline1]");
       const sync = header.locator("[data-sync]");
       const retry = header.locator("[data-sync-retry]");
