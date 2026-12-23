@@ -2,7 +2,10 @@ import { controlTemplates, mountLibrary, shouldMountLibrary } from "./z40-librar
 
 export default {
   id: "z40-library",
+  // The search, its caret and the filters are the reader's own; Z41 and Z42 redraw the cards.
+  persistOnScriptRemount: true,
   styleOrder: 140,
+  shouldLoadStyles: shouldMountLibrary,
   styles: [
     "z40-library-shell.generated.css",
     "z40-library-header.generated.css",

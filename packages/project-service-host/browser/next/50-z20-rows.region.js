@@ -1,3 +1,4 @@
+import { mountSectionControls } from "./z20-section-controls.js";
 import { mountGapControls } from "./z20-gap-controls.js";
 import { mountZ20 } from "./z20-row-frame.js";
 import { canEditAuthoring } from "./authoring-role.js";
@@ -13,10 +14,11 @@ export default {
     "z20-rowstrip-viewer.generated.css",
     "z20-rowmarks.generated.css",
     "z20-row-frame.css",
+    "z20-section-controls.css",
   ],
   mount(ctx) {
     const role = ctx.savedProject.headerContext?.role;
-    const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document, role);
+    const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document, role, ctx.compact);
     const disposeGaps = canEditAuthoring(role)
       ? mountGapControls(root, ctx.savedProject.head.document, ctx.edits) : () => {};
     ctx.defer(() => {
@@ -25,5 +27,7 @@ export default {
       dispose();
     });
     ctx.slots.set("z20Root", root);
+    // Its ▾ joins the divider controls mounted above, so it also closes before them.
+    ctx.defer(mountSectionControls(root, ctx.savedProject.head.document, ctx.edits, role));
   },
 };

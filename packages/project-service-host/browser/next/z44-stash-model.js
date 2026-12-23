@@ -1,6 +1,7 @@
 // Read-only projection of the authorized saved document. No active draft or
 // prototype content is a source of Stash entries.
 import { savedStashCount } from "./z11-row2-data.js";
+import { hasApproximateTimes } from "./approximate-times.js";
 
 const validId = id => typeof id === "string" && id.length > 0;
 const clipTitleText = (...values) => values.find(value => typeof value === "string" && value.trim().length > 0);
@@ -19,6 +20,7 @@ export function clipPresentation(row) {
     title: clipTitleText(row?.payload?.displayName, snapshot?.video?.title, row?.title) ?? "Saved clip",
     duration: Number.isFinite(start) && Number.isFinite(end) && end >= start
       ? clock(end - start) + " · logged " + clock(start) + "–" + clock(end) : "Logged range unavailable",
+    approximateTimes: hasApproximateTimes(range),
   };
 }
 

@@ -198,24 +198,22 @@ async function typedResizeCases(context) {
   next.on("pageerror", pageerror);
   next.on("request", request);
   try {
-    // Primary lanes only: the writer refuses a typed change to an overlay's end
-    // word (STALE_PLACEMENT_ANCHOR), so there is no saved state to check (#1647).
-    for (const size of typedViewports) {
+    for (const size of typedViewports) for (const kind of ["primary", "overlay"]) {
       for (const edge of ["startTokenId", "lastTokenId"]) {
         const copy = await openTypedCopy(context, size);
         const ranges = savedConnectors(copy.head.document);
         let chosen;
         for (const range of ranges) {
-          if (range.kind === "overlay") continue;
+          if ((range.kind === "overlay") !== (kind === "overlay")) continue;
           const row = copy.head.document.activeDraft.blocks.find(block => block.id === range.rowId);
           const token = row.tokens.find(t => t.id === range[edge]);
-          if (!token || !/^[a-z]{3,}$/iu.test(token.value)) continue;
+          if (!token || !/^[a-z]{3,}[.,;:!?]?$/iu.test(token.value)) continue;
           const prose = next.locator(`[data-prose="${row.id}"][contenteditable=true]`);
           const lane = next.locator(`[data-z34-lane="${range.occurrenceId}"]`);
           if (await prose.count() !== 1 || await lane.count() !== 1) continue;
           chosen = { range, row, token, prose, lane }; break;
         }
-        assert.ok(chosen, "seed has a visible writable primary lane with an editable " + edge);
+        assert.ok(chosen, "seed has a visible writable " + kind + " lane with an editable " + edge);
         const { range, row, token, prose, lane } = chosen;
         const root = await next.locator("#z20-script").elementHandle();
         const originalProse = await prose.elementHandle();
@@ -236,7 +234,7 @@ async function typedResizeCases(context) {
           });
           assert.ok(await root.evaluate(el => el.isConnected && el === document.getElementById("z20-script")));
           assert.ok(await originalProse.evaluate(el => el.isConnected && el === document.activeElement));
-          assert.equal(await lane.count(), 1, edge + " survives " + viewport);
+          assert.equal(await lane.count(), 1, kind + " " + edge + " survives " + viewport);
           assert.deepEqual(await lane.evaluate(el => [el.dataset.z34Start, el.dataset.z34Last,
             el.dataset.z34Payload, el.dataset.dfVariant]),
           [range.startTokenId, range.lastTokenId, range.payloadId, viewport]);
@@ -254,7 +252,7 @@ async function typedResizeCases(context) {
           savedConnectors(typedHead.document));
         await originalProse.dispose();
         await root.dispose();
-        assert.deepEqual(errors, [], edge + " page errors");
+        assert.deepEqual(errors, [], kind + " " + edge + " page errors");
       }
     }
   } finally {

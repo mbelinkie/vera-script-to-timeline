@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { withViewerSession, recordNextRequests } from "./measure-seed.mjs";
+import { captureComposition } from "./composition-coverage.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
+import { assertContentStress } from "./authoring-content-stress.mjs";
 import { assertNamedFocus } from "./z81-focus-order.mjs";
 import { setupPending, verifyPending, restorePending } from "./z56-pending-fixture.mjs";
 
@@ -191,7 +193,7 @@ export default {
     assert.equal(await sort.getAttribute("data-z11-unwired"), null);
     assert.equal(await sort.getAttribute("data-z56-sort"), "");
   },
-  async afterAllViewports({ next, url, frame, requests, frames, saved, page, origin, projectId, browser, viewer }) {
+  async afterAllViewports({ next, url, frame, requests, frames, saved, page, origin, projectId, browser, viewer, readSaved, evidence }) {
     try {
       for (const [viewport, size] of Object.entries(VIEWPORTS)) {
         await next.setViewportSize(size);
@@ -203,7 +205,11 @@ export default {
         await ready(next, frame);
         await assertNamedFocus(next, { locator: next.locator("#next-z11-row2 [data-oback]"), role: "button",
           name: "← Back to script", outline: true }, "Sorting entry");
+        // #1856: r36 opens Sorting from the Library with Stash selected and showing.
+        assert.equal(await next.locator("#next-z11-row2 [data-stash-btn]").getAttribute("aria-pressed"), "true");
+        assert.match(await next.locator("#next-side-panel").innerText(), /^Stash\b/u);
         await assertSorting(next, viewport);
+        await captureComposition(next, "sorting", viewport, evidence);
         const initialExcerpts = await next.locator(body).locator("[data-otext]").allTextContents();
         await assertCollapse(next);
         await next.waitForLoadState("networkidle");
@@ -279,6 +285,8 @@ export default {
     // Mutating acceptance is isolated from the shared fidelity seed.
     await assertRealActions({ next, page, origin, saved, frame });
     await assertViewer({ browser, viewer, origin, projectId, saved, frame });
+    await assertRowsBeforePictures({ next, origin, projectId, frame });
+    await assertContentStress({ next, page, origin, projectId, saved, readSaved, evidence });
   },
   async denied({ denied }) {
     assert.equal(await denied.locator(body + ", #next-sort-toolbar, #next-sort-status, [data-otosort], [data-oback]").count(), 0);
@@ -626,4 +634,31 @@ async function assertViewer({ browser, viewer, origin, projectId, saved, frame }
       }
     } finally { await page.close(); }
   });
+}
+
+// #1856: slow thumbnails must not hold back the list. Rows show at once, and a late
+// picture fills its own tile without rebuilding the list under the writer.
+async function assertRowsBeforePictures({ next, origin, projectId, frame }) {
+  const late = await next.context().newPage();
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const pattern = "**/authoring/research-media";
+  const hold = async route => { await held; await route.continue(); };
+  try {
+    await late.route(pattern, hold);
+    await late.goto(origin + "/next/?project=" + projectId + "&z56-state=sorting");
+    const rows = late.locator(body + " [data-orow]");
+    await rows.first().waitFor({ timeout: 30_000 });
+    assert.notEqual(await late.locator(frame).getAttribute("data-state"), "ready", "pictures are still pending");
+    assert.equal(await late.locator(body + ' [data-otile="picture"]').count(), 0);
+    const count = await rows.count(), first = await rows.first().elementHandle();
+    release();
+    await ready(late, frame);
+    assert.ok(await late.locator(body + ' [data-otile="picture"]').count() > 0, "late pictures fill their tiles");
+    assert.equal(await rows.count(), count);
+    assert.equal(await first.evaluate(node => node.isConnected), true, "the list was not rebuilt");
+  } finally {
+    release();
+    await late.close({ runBeforeUnload: false });
+  }
 }

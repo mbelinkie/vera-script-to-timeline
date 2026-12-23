@@ -32,6 +32,7 @@ from .build_timeline_once import (
 )
 from .observe_timeline_cli import observe_current
 from .package_cache import default_cache_root
+from .presenter_warning_validation import narration_trim_warnings
 from .row_timeline_map import (
     make_row_timeline_map,
     observe_item_details,
@@ -42,6 +43,7 @@ from .timeline_baseline import (
     RECORD_SCHEMA,
     Baseline,
     compose,
+    finished_row_audio_treatment,
     load_baseline,
 )
 from .transition_delivery_v2 import is_edge_wipe
@@ -70,7 +72,10 @@ def prepare_current(options: UpdateOptions, timings: StageTimings) -> VerifiedPa
     """Compile and package the current script. Never contacts Resolve."""
     compiled = compile_prepared(
         BuildOptions(
-            script=options.script, output=options.output, inputs=options.inputs
+            script=options.script,
+            output=options.output,
+            inputs=options.inputs,
+            row_audio_treatment=finished_row_audio_treatment(options.baseline_output),
         ),
         timings=timings,
     )
@@ -382,15 +387,19 @@ def update_once(
             else planning.global_gaps(baseline.view, current.view, comparison)
         )
         emit(planning.render_plan(plans, gaps))
-        # The same music warnings the build prints, so a short file is not missed.
+        # The same warnings the build prints, so a short file is not missed.
         report_path = output / "build-report.json"
         if report_path.is_file():
-            for diagnostic in _read_json(report_path).get("diagnostics", []):
+            build_report = _read_json(report_path)
+            for warning in narration_trim_warnings(build_report):
+                emit(f"Narration trim not used: {warning}")
+            for diagnostic in build_report.get("diagnostics", []):
                 if diagnostic.get("code") in {
                     "MUSIC_FILE_MISSING",
                     "MUSIC_SOURCE_SHORTER",
                     "MUSIC_SPAN_INVALID",
                     "MUSIC_SETTINGS_UNSUPPORTED",
+                    "SPEECH_OVER_NARRATION",
                 }:
                     emit(f"Music warning: {diagnostic.get('message')}")
 

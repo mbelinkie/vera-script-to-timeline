@@ -458,6 +458,7 @@ export function chooseStep(document: ScriptDocumentV2, pick: ReturnType<typeof p
       v({ kind: "delete_slot", blockId, slotId: placed.id, replacementSlotId: id(), replacementPayloadId: id() });
     }
     if (slot?.payload.kind === "on_camera") v({ kind: "set_on_camera_framing", blockId, slotId: slot.id, framing: slot.payload.framing === "wide" ? "tight" : "wide" });
+    v({ kind: "set_on_camera_framing_range", blockId, startTokenId: first, endTokenId: last, framing: pick(2) ? "wide" : "tight", ...(pick(3) ? {} : { framingBy: "vera" }) });
     if (slots.length >= 2) {
       const [a, b] = slots;
       v({ kind: "swap_payloads", blockId, firstSlotId: a!.id, secondSlotId: b!.id });
