@@ -117,7 +117,7 @@ export function pasteBlocks(text) {
 
 // The smallest valid empty row (classic rows-editor createBlankNarrationRow), and
 // the gap after or before a row inside its section (rows-editor rowGaps).
-function blankRow(id, newId) {
+export function blankRow(id, newId) {
   return { type: "narration", id, orderKey: `row-${id}`, text: "", tokens: [],
     primaryVisualSequence: { id: newId(), version: 1, slots: [{ id: newId(), kind: "content", relation: { kind: "base" },
       boundaryBefore: { kind: "row_start" }, payload: { kind: "on_camera", presenterChoiceId: null },
