@@ -3237,7 +3237,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-page-scroller"
       },
-      "note": "#1649 ancestor CI run 49669626445: equal 933x610 and 717x580 crops, but unexplained descendant pixel/structure differences at both sizes. Pending until fresh full-region comparisons pass; no approved exception."
+      "note": "Measured for #1768, which made the scroller 30 px taller: equal 933x640 and 717x610 design and app crops, but unexplained descendant pixel/structure differences at both sizes (CI run 51396543635: 35573 px and 47029 structure at 1280x800; 67114 px and 46960 at 1024x768). Pending until fresh full-region comparisons pass; no approved exception."
     },
     {
       "id": "s03.dfz-z21-prose.default",

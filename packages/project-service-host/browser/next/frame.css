@@ -23,6 +23,9 @@
 #next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status[data-low]:not(:empty) {
   top: var(--status-drop);
 }
+#next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status[data-through] {
+  pointer-events: none;
+}
 #next-status:not(:empty, [data-low]) ~ #next-body-row > #next-page-scroller {
   scroll-padding-top: 32px;
 }

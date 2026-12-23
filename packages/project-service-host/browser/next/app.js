@@ -15,7 +15,7 @@ import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
-keepStatusOffTyping(document, status);
+keepStatusOffTyping(document, status, () => edits.hasRetainedInput());
 // The approved screens are 1280 and 1024 wide. Below 1152 the wide layout's cards lose their
 // padding, then clip Wide/Tight, so in-between windows that narrow use the 1024 layout,
 // stretched to the window by frame.css (#1879).

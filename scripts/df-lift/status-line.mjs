@@ -28,7 +28,11 @@ export async function assertStatusKeepsPlace(page, label) {
       assert.equal(await page.getByRole("status").filter({ hasText: text.trim() }).count(), 1, label + ": announced");
       const onTop = await status.evaluate(node => {
         const { left, top, height } = node.getBoundingClientRect();
-        return height > 0 && document.elementFromPoint(left + 30, top + height / 2) === node;
+        // Clicks go through a short message; make it catch this one look to prove nothing is drawn over it.
+        node.style.pointerEvents = "auto";
+        const hit = document.elementFromPoint(left + 30, top + height / 2);
+        node.style.pointerEvents = "";
+        return height > 0 && hit === node;
       });
       assert.equal(onTop, true, label + ": message is visible");
       assert.deepEqual(await writingPlace(page), place, label + ": message appears");
