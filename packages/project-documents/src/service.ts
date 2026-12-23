@@ -54,7 +54,7 @@ import {
 import { reconcileCommentsForDocumentRevision } from "./comments.js";
 import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, type SemanticChange,
   type StructuredChange } from "./semantic-diff.js";
-import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
+import { chooseVersionForm, SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
 import { applyExtrasHistory } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "./extras-operations.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
@@ -1114,11 +1114,13 @@ export class ProjectDocumentService {
     }
     if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Revision exhausted.");
     const revision = expected + 1;
+    const form = await chooseVersionForm(db, projectId, revision, next.documentJson, next.digest);
     await db.query(
       "INSERT INTO stt_document_revisions(project_id,revision,document_id,expected_revision,actor_id," +
-        "client_mutation_id,request_digest,content_digest,document_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        "client_mutation_id,request_digest,content_digest,document_json,document_delta,base_revision)" +
+        " VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
       [projectId, revision, current.document_id, expected, actor, mutationId,
-        requestDigest, next.digest, next.documentJson],
+        requestDigest, next.digest, form.documentJson, form.delta, form.baseRevision],
     );
     if (restore) {
       await db.query(

@@ -2,13 +2,12 @@ import { randomUUID } from "node:crypto";
 
 import type { PrincipalRef } from "@vera/contracts";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
-import { ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
+import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
 import { ProjectCollaborationService, ContributionEvidenceReader } from "@vera/project-collaboration";
 import { checkedDocument, packVersion, ProjectDocumentService } from "@vera/project-documents";
 import pg from "pg";
 
 import { applyQaMigrations } from "../src/migrate.js";
-import { createQaPgPool } from "../src/pg-pool.js";
 import type { QaConfig } from "../src/qa-config.js";
 import type { DisposablePostgres } from "./disposable-postgres.js";
 
@@ -61,7 +60,15 @@ export function randomEdit(before: ScriptDocumentV2, random: () => number): Scri
 export async function openVersions(postgres: DisposablePostgres, database: string) {
   const config = { deploymentMode: "development-qa", databaseUrl: postgres.url(OWNER, database),
     databaseName: database, databaseUser: OWNER } as QaConfig;
-  const pool = createQaPgPool(config);
+  const backend = new pg.Pool({ connectionString: config.databaseUrl, max: 5 });
+  // The crash test cuts connections while they are in use; the product's own pool only listens to idle ones.
+  backend.on("connect", (client) => { client.on("error", () => undefined); });
+  backend.on("error", () => undefined);
+  const pool: SqlPool = { connect: async () => {
+    const client = await backend.connect();
+    return { query: async <R>(sql: string, values?: readonly unknown[]) => ({ rows: (await client.query(sql, values ? [...values] : [])).rows as R[] }),
+      release: () => { client.release(); } };
+  } };
   const auth = new ProjectAuthorizationService(pool), documents = new ProjectDocumentService(pool, auth);
   const collaboration = new ProjectCollaborationService(pool, auth, documents, { materializeDelayMs: 2 ** 30 });
   const operator = new pg.Client({ connectionString: postgres.url("operator", database) });
@@ -78,7 +85,7 @@ export async function openVersions(postgres: DisposablePostgres, database: strin
         try { return await work(db); } finally { await db.query("ROLLBACK"); }
       } finally { db.release?.(); }
     },
-    close: async () => { await collaboration.close(); await operator.end().catch(() => undefined); await pool.close(); } };
+    close: async () => { await collaboration.close(); await operator.end().catch(() => undefined); await backend.end(); } };
 }
 export type Versions = Awaited<ReturnType<typeof openVersions>>;
 

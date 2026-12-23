@@ -83,3 +83,46 @@ export class SavedVersions {
     return this.base.bytes;
   }
 }
+
+/** A full copy serves the versions after it until it is this many versions old. */
+export const FULL_COPY_EVERY = 50;
+
+export interface VersionForm {
+  readonly documentJson: string | null;
+  readonly delta: Uint8Array | null;
+  readonly baseRevision: number | null;
+}
+
+/** How to store the next version. Call it in the save's transaction, after locking the head: full copies never
+ * change and the lock orders saves, so the choice cannot go stale. Any doubt about the full copy stores the
+ * whole text, so an unreadable old version never blocks a save. */
+export async function chooseVersionForm(db: SqlClient, projectId: string, revision: number,
+  documentJson: string, digest: string): Promise<VersionForm> {
+  const full = { documentJson, delta: null, baseRevision: null };
+  const base = await readableFullCopy(db, projectId, revision);
+  if (!base) return full;
+  const delta = await packVersion(documentJson, base.document_json, digest);
+  return delta ? { documentJson: null, delta, baseRevision: Number(base.revision) } : full;
+}
+
+/** The full copy the previous version uses, or that version itself. A damaged page makes PostgreSQL raise an
+ * error, which would end the caller's transaction, so the read has its own savepoint. */
+async function readableFullCopy(db: SqlClient, projectId: string, revision: number) {
+  await db.query("SAVEPOINT stt_version_base");
+  let copy: { revision: string; document_json: string | null; content_digest: string } | undefined;
+  try {
+    copy = (await db.query<NonNullable<typeof copy>>(
+      "SELECT b.revision::text AS revision,b.document_json,b.content_digest FROM stt_document_revisions p" +
+        " JOIN stt_document_revisions b ON b.project_id=p.project_id AND b.revision=coalesce(p.base_revision,p.revision)" +
+        " WHERE p.project_id=$1 AND p.revision=$2 AND b.revision>$3",
+      [projectId, revision - 1, revision - FULL_COPY_EVERY],
+    )).rows[0];
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === "40001" || code === "40P01") throw error; // The whole save is retried.
+    await db.query("ROLLBACK TO SAVEPOINT stt_version_base");
+  }
+  await db.query("RELEASE SAVEPOINT stt_version_base");
+  return typeof copy?.document_json === "string" && sha256(copy.document_json) === copy.content_digest
+    ? { revision: copy.revision, document_json: copy.document_json } : undefined;
+}
