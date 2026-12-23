@@ -155,6 +155,25 @@ it("keeps typing, Undo, the live connection and presence through every switch", 
   });
 }, 90_000);
 
+it("keeps words that are not saved yet through a switch, and saves them when the connection is back", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const page = await open("owner"), seen = navigations(page);
+    await page.route("**/collaboration-ticket", route => route.abort());
+    await page.evaluate(() => { window.dispatchEvent(new Event("test-cut-sockets")); });
+    await caret(page, rows[0]!, 9);
+    await page.keyboard.type(" unsaved");
+    for (const view of ["stash", "comments", "library"] as const) {
+      await page.locator(row2 + buttons[view]).click();
+      await page.locator(row2 + buttons[view] + '[aria-pressed="true"]').waitFor();
+      expect(await texts(page)).toEqual(["alpha one unsaved", "beta two"]);
+    }
+    expect(await savedTexts(h)).toEqual(["alpha one", "beta two"]);
+    await page.unroute("**/collaboration-ticket");
+    await expect.poll(() => savedTexts(h), { timeout: 30_000 }).toEqual(["alpha one unsaved", "beta two"]);
+    expect(seen).toEqual([]);
+  });
+}, 60_000);
+
 it("asks about pending Sorting before Back, a tab or the browser's Back leaves it, and never loads the page", async () => {
   await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
     const page = await open("owner"), seen = navigations(page);
