@@ -56,6 +56,25 @@ jobs:
           path: candidate
           fetch-depth: 0
           persist-credentials: false
+      # Compare with the commit the PR branched from, not main's tip: a PR that has
+      # not merged main yet removed nothing (#1856).
+      - name: Preserve existing composition coverage
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          VERA_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          VERA_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          file=design/fidelity/composition.json
+          fork=$(git -C candidate merge-base "$VERA_BASE_SHA" "$VERA_HEAD_SHA")
+          if git -C candidate cat-file -e "$fork:$file" 2>/dev/null; then
+            git -C candidate show "$fork:$file" > before.json
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { assertCoverageRetained } from "./trusted/scripts/df-lift/composition-coverage.mjs";
+              const read = file => JSON.parse(readFileSync(file, "utf8"));
+              assertCoverageRetained(read("before.json"), read("candidate/design/fidelity/composition.json"));
+            '
+          fi
       - name: Choose route
         id: route
         env:
@@ -340,7 +359,16 @@ jobs:
         if: ${{ matrix.part != 'app' }}
         env:
           DF_NEXT_SEED_SHARD: ${{ matrix.part }}
+          VERA_COMPOSITION_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: node --test --test-concurrency=1 scripts/df-lift/next-seed.test.mjs
+      - name: Upload actual whole-window composition evidence
+        if: ${{ always() && matrix.part != 'app' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: authoring-composition-${{ strategy.job-index }}
+          path: out/df-lift/next-seeded/composition
+          if-no-files-found: error
+          retention-days: 30
       # The Harbor Lights #1857 regression captures the actual editor, not a
       # locked design reference. Only the shard owning Z22 creates these files.
       - name: Upload Harbor Lights range evidence

@@ -175,7 +175,10 @@ export function historyTransport(saved, request, headers, signal, current = () =
       signal: writing ? AbortSignal.timeout(12_000) : AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
     });
     if (!active()) throw Error("Session changed");
-    if (!response.ok) throw Object.assign(Error("History returned HTTP " + response.status), { status: response.status });
+    if (!response.ok) {
+      const refusal = writing ? await response.json().catch(() => null) : null;
+      throw Object.assign(Error("History returned HTTP " + response.status), { status: response.status, code: refusal?.error });
+    }
     const value = await response.json();
     if (!active()) throw Error("Session changed");
     return value;

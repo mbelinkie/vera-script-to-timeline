@@ -29,6 +29,13 @@ export default {
     };
     schedule();
     ctx.document.fonts.ready.then(schedule);
+    // A script redraw gives the reader's scroll position back next, so the cards must
+    // already have their final heights: a frame later the page would move under them.
+    // Fonts still loading schedule their own measurement.
+    ctx.onRedrawSettled?.(() => {
+      view.cancelAnimationFrame(frame);
+      mounted.resize(ctx.viewport());
+    });
     view.addEventListener("resize", schedule);
     ctx.defer(() => {
       disposed = true;
