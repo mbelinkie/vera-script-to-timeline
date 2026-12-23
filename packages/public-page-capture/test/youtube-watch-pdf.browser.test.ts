@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import type { PdfPagePinV1 } from "@vera/contracts/pdf-page-representation";
 import { PNG } from "pngjs";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { readPinnedLocalPdfCapture } from "../src/authoring-capture.js";
 import { sha256 } from "../src/crypto.js";
@@ -36,7 +36,7 @@ afterAll(async () => { await Promise.all(databases.map(db => db.close())); });
 
 async function captureWatch(html: string, options: {
   service?: CaptureService; prepare?: PdfObservationQualification["authorizeScope"];
-  inspect?: PdfObservationQualification["inspect"]; qualified?: boolean;
+  inspect?: PdfObservationQualification["inspect"]; qualified?: boolean; settle?: () => Promise<void>;
 } = {}) {
   const service = options.service ?? shared.service;
   const inspected: { input: InspectInput; result: PdfInspection }[] = [];
@@ -49,7 +49,7 @@ async function captureWatch(html: string, options: {
       inspected.push({ input, result: verdict });
       return verdict;
     }),
-  }).runOnce();
+  }, options.settle).runOnce();
   if (result.kind !== "committed") throw new Error(`The capture failed: ${result.denial.code}`);
   const { revision } = result.response;
   const reference = await pinRevision(service, revision.revisionId);
@@ -198,6 +198,42 @@ describe("a PDF attempt that fails inside the worker", () => {
     expect(captured.saved.resources).toMatchObject({ pdfByteLength: null, failureCode });
     expect(captured.revision.artifact.digest).toBe(png);
     if (requested) expect(captured.transport.requested).toContain(requested);
+  }, 60_000);
+});
+
+describe("a PDF step that starts late in the attempt", () => {
+  /** The attempt clock jumps while the page settles, as if the page had been slow. */
+  function slowPage(milliseconds: number): () => Promise<void> {
+    const clock = performance.now.bind(performance);
+    return () => {
+      vi.spyOn(performance, "now").mockImplementation(() => clock() + milliseconds);
+      return Promise.resolve();
+    };
+  }
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("keeps the finished PNG when the PDF step hangs near the attempt deadline", async () => {
+    const inspect = vi.fn(() => new Promise<PdfInspection>(() => {}));
+    const captured = await captureWatch(watchPage(), { settle: slowPage(22_000), inspect });
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(captured.saved.manifest).toMatchObject({ outcome: "raster_only", reason: "resource_limit" });
+    expect(captured.saved.resources).toMatchObject({ failureCode: "pdf_time_limit" });
+    expect(captured.revision.artifact.digest).toBe(sha256(captured.raster));
+  }, 60_000);
+
+  it("does not start the PDF step when no time is left for it", async () => {
+    const prepare = vi.fn(() => Promise.resolve(true));
+    const captured = await captureWatch(watchPage(), { settle: slowPage(28_000), prepare });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(captured.saved.resources).toMatchObject({ failureCode: "pdf_time_limit" });
+    expect(captured.revision.artifact.digest).toBe(sha256(captured.raster));
+  }, 60_000);
+
+  it("keeps the finished PNG when printing blocks the page itself", async () => {
+    const captured = await captureWatch(watchPage({ script: "addEventListener('beforeprint', () => { for (;;); });" }),
+      { settle: slowPage(22_000) });
+    expect(captured.saved.resources).toMatchObject({ failureCode: "pdf_time_limit" });
+    expect(captured.revision.artifact.digest).toBe(sha256(captured.raster));
   }, 60_000);
 });
 
