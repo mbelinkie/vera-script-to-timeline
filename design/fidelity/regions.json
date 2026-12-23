@@ -2518,7 +2518,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-z10-header [data-topline1]"
       },
-      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+      "note": "DF-60: actual isolated synthetic Editor account membership; both sizes pending measurement."
     },
     {
       "id": "s03.dfz-z10.header-row1.role-producer",
@@ -2542,7 +2542,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-z10-header [data-topline1]"
       },
-      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+      "note": "DF-60: actual enrolled synthetic Producer; both sizes pending measurement."
     },
     {
       "id": "s03.dfz-z10.header-row1.role-viewer",
@@ -2566,7 +2566,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-z10-header [data-topline1]"
       },
-      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+      "note": "DF-60: actual isolated synthetic Viewer account membership; both sizes pending measurement."
     },
     {
       "id": "s03.dfz-z10.header-row1.sync-offline",
@@ -2686,7 +2686,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-z10-header [data-topline1]"
       },
-      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+      "note": "Pending: distinct live demotion and copy/discard state, not measured from a static Viewer account."
     },
     {
       "id": "s03.dfz-z10.header-row1.role-researcher",
@@ -2710,7 +2710,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-z10-header [data-topline1]"
       },
-      "note": "DF-10 synthetic presentation only; no rollout, role, presence or sync capability is granted."
+      "note": "DF-60: actual isolated synthetic Researcher account membership; both sizes pending measurement."
     },
     {
       "id": "s03.dfz-z10.header-row1.long-sync-failed",
@@ -3458,6 +3458,7 @@
     },
     {
       "id": "s03.dfz-z33-graphic.default",
+      "alignPageY": true,
       "kind": "region",
       "status": "pending",
       "authority": "s03-r29",
@@ -3506,12 +3507,17 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]",
-        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
+        "setup": [
+          { "action": "click", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]" } },
+          { "action": "hover", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"left\"]" } },
+          { "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }
+        ]
       },
-      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes."
+      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes. App: the still gets the same focus, but after a mouse click and with the pointer moved off the cards. Keyboard focus shows the still's \"Not available yet\" note, which hangs over this card; the design has no such note."
     },
     {
       "id": "s03.dfz-z33-graphic.role-viewer",
+      "alignPageY": true,
       "kind": "region",
       "status": "pending",
       "authority": "s03-r29",
@@ -3557,9 +3563,10 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]"
+        "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]",
+        "setup": [{ "action": "reveal", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]" } }]
       },
-      "note": "Full graphic card in s03.role-viewer: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes."
+      "note": "Full graphic card in s03.role-viewer: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. App: the Viewer has no ⋯ to show, so the card is only scrolled into view."
     },
     {
       "id": "s03.dfz-z22-annotations.default",

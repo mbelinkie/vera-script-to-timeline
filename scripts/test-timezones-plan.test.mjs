@@ -53,7 +53,7 @@ test("mixed host and capture suites select the pure cases, never the known real 
   const lift = suites.find(s => s.id === "root/lift");
   const skipPattern = new RegExp(lift.args[1].slice("--test-skip-pattern=".length), "u");
   const omissions = skipped.filter(s => s.reason === "real Chromium case imported by lift");
-  assert.equal(omissions.length, 7);
+  assert.equal(omissions.length, 8);
   for (const omitted of omissions) assert.ok(skipPattern.test(omitted.test));
   assert.ok(!skipPattern.test("Report a problem picks the r3 state from its data; offline wins over a failure"));
 });
@@ -75,5 +75,8 @@ test("audited discovery includes the two new units without recursion and lists r
   const rootSuite = plan.suites.find(suite => suite.id === "root");
   for (const file of ["scripts/test-timezones-plan.test.mjs", "scripts/test-timezones.test.mjs"]) assert.ok(rootSuite.files.includes(file));
   assert.ok(plan.skipped.some(entry => entry.file.endsWith("design-seed-app.test.mjs")));
-  assert.equal(plan.suites.find(suite => suite.id === "root/lift").expectedExcluded.length, 7);
+  const lift = plan.suites.find(suite => suite.id === "root/lift");
+  assert.ok(lift.files.includes("scripts/df-lift/authoring-content-stress.test.mjs"));
+  assert.ok(lift.expectedExcluded.includes("first native pointer click after acknowledged typing reaches History and row2"));
+  assert.equal(lift.expectedExcluded.length, 8);
 });

@@ -1,9 +1,9 @@
-export type ProjectRole = "producer" | "editor" | "viewer";
+export type ProjectRole = "producer" | "editor" | "researcher" | "viewer";
 export type ProjectAction =
   | "view_document" | "view_history" | "view_comments" | "view_build_results"
   | "edit_document" | "comment" | "create_checkpoint" | "preview_build"
   | "approve_checkpoint" | "release_build" | "manage_members"
-  | "manage_settings" | "link_research" | "choose_release_destination"
+  | "manage_settings" | "choose_release_destination"
   | "apply_regeneration_plan"
   | "capture_create" | "capture_configure" | "capture_read"
   | "capture_request_now" | "capture_request_on_build" | "capture_commit"
@@ -22,7 +22,7 @@ const EDITOR: readonly string[] = [
 ];
 const PRODUCER: readonly string[] = [
   ...EDITOR, "approve_checkpoint", "release_build", "manage_members",
-  "manage_settings", "link_research", "choose_release_destination",
+  "manage_settings", "choose_release_destination",
   "apply_regeneration_plan", "capture_use_release", "capture_pin",
 ];
 
@@ -34,6 +34,7 @@ export function canPerformProjectAction(
 ): boolean {
   if (typeof action !== "string") return false;
   switch (role) {
+    case "researcher":
     case "viewer": return VIEWER.includes(action);
     case "editor": return EDITOR.includes(action);
     case "producer": return PRODUCER.includes(action);

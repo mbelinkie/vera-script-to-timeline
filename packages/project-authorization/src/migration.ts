@@ -10,6 +10,18 @@ const SQL = readFileSync(
 );
 export const MIGRATION_DIGEST = createHash("sha256").update(SQL).digest("hex");
 
+export const RESEARCHER_ROLE_MIGRATION = "vera_project_identity_membership_002";
+const RESEARCHER_ROLE_SQL = readFileSync(
+  new URL("../migrations/002_researcher_role.sql", import.meta.url),
+  "utf8",
+);
+export const RESEARCHER_ROLE_MIGRATION_DIGEST = createHash("sha256").update(RESEARCHER_ROLE_SQL).digest("hex");
+
+const migrations = [
+  { name: MIGRATION_NAME, version: 1, digest: MIGRATION_DIGEST, sql: SQL },
+  { name: RESEARCHER_ROLE_MIGRATION, version: 2, digest: RESEARCHER_ROLE_MIGRATION_DIGEST, sql: RESEARCHER_ROLE_SQL },
+] as const;
+
 export async function applyProjectAuthorizationMigration(
   client: SqlClient,
 ): Promise<void> {
@@ -22,24 +34,56 @@ export async function applyProjectAuthorizationMigration(
       "applied_at timestamptz NOT NULL DEFAULT now())",
     );
     await client.query("SELECT pg_advisory_xact_lock($1)", [37_900_001]);
-    const old = await client.query<{ checksum: string; schema_version: number }>(
-      "SELECT encode(checksum, 'hex') AS checksum, schema_version " +
-      "FROM vera_schema_migrations WHERE migration_name=$1",
-      [MIGRATION_NAME],
-    );
-    if (old.rows.length > 0) {
-      if (old.rows[0]?.checksum !== MIGRATION_DIGEST ||
-          Number(old.rows[0]?.schema_version) !== 1) {
-        throw new Error("project authorization migration checksum mismatch");
-      }
-    } else {
-      if (client.exec) await client.exec(SQL);
-      else await client.query(SQL);
-      await client.query(
-        "INSERT INTO vera_schema_migrations " +
-        "(migration_name,schema_version,checksum) VALUES ($1,1,decode($2,'hex'))",
-        [MIGRATION_NAME, MIGRATION_DIGEST],
+    for (const { name, version, digest, sql } of migrations) {
+      const old = await client.query<{ checksum: string; schema_version: number }>(
+        "SELECT encode(checksum, 'hex') AS checksum, schema_version " +
+        "FROM vera_schema_migrations WHERE migration_name=$1",
+        [name],
       );
+      if (old.rows.length > 0) {
+        if (old.rows[0]?.checksum !== digest ||
+            Number(old.rows[0]?.schema_version) !== version) {
+          throw new Error("project authorization migration checksum mismatch");
+        }
+      } else {
+        if (client.exec) await client.exec(sql);
+        else await client.query(sql);
+        await client.query(
+          "INSERT INTO vera_schema_migrations " +
+          "(migration_name,schema_version,checksum) VALUES ($1,$2,decode($3,'hex'))",
+          [name, version, digest],
+        );
+      }
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  }
+}
+
+// Shared mode is opt-in: QA keeps the original schema and pinned receipt set.
+export const SHARED_CATALOG_MIGRATION_NAME = "vera_shared_catalog_003";
+const SHARED_SQL = readFileSync(new URL("../migrations/003_shared_catalog.sql", import.meta.url), "utf8");
+export const SHARED_CATALOG_MIGRATION_DIGEST = createHash("sha256").update(SHARED_SQL).digest("hex");
+
+/** Offline only; caller must have moved/created all Authoring objects in its dedicated schema. */
+export async function applySharedCatalogMigration(client: SqlClient): Promise<void> {
+  await client.query("BEGIN");
+  try {
+    await client.query("SELECT pg_advisory_xact_lock($1)", [37_900_001]);
+    const old = await client.query<{ checksum: string; schema_version: number }>(
+      "SELECT encode(checksum,'hex') AS checksum,schema_version FROM stt_authoring.vera_schema_migrations WHERE migration_name=$1",
+      [SHARED_CATALOG_MIGRATION_NAME],
+    );
+    if (old.rows.length) {
+      if (old.rows[0]?.checksum !== SHARED_CATALOG_MIGRATION_DIGEST ||
+          Number(old.rows[0]?.schema_version) !== 3) throw new Error("shared catalog migration checksum mismatch");
+    } else {
+      if (client.exec) await client.exec(SHARED_SQL);
+      else await client.query(SHARED_SQL);
+      await client.query("INSERT INTO stt_authoring.vera_schema_migrations(migration_name,schema_version,checksum) " +
+        "VALUES($1,3,decode($2,'hex'))", [SHARED_CATALOG_MIGRATION_NAME, SHARED_CATALOG_MIGRATION_DIGEST]);
     }
     await client.query("COMMIT");
   } catch (error) {

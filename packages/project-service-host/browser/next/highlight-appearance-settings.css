@@ -1,24 +1,36 @@
+/* Project settings, until the shared r7 shell lands: its approved surface, border and card width
+   (690 px, or 722 px in the compact layout) around the settings that exist today. */
 .highlight-appearance-dialog {
   position: fixed;
   top: 52px;
   right: 16px;
   z-index: 100;
-  width: min(340px, calc(100vw - 32px));
+  display: flex;
+  width: min(748px, calc(100vw - 32px));
+  max-height: calc(100dvh - 68px);
   box-sizing: border-box;
-  padding: 16px;
-  border: 1px solid #777;
-  border-radius: 8px;
-  background: #fff;
-  color: #222;
-  box-shadow: 0 8px 24px #0003;
+  overflow: hidden;
+  border: 1px solid #2a2f38;
+  border-radius: 10px;
+  background: #171a20;
+  color: #f2efe8;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
   font: 14px/1.4 Inter, sans-serif;
 }
-.highlight-appearance-dialog h2 { font-size: 16px; margin: 0; }
-.highlight-appearance-dialog p { margin: 8px 0; }
-.highlight-appearance-dialog label { display: flex; align-items: center; justify-content: space-between; margin: 12px 0; }
-.highlight-appearance-dialog input { width: 72px; padding: 4px; }
+@media (max-width: 1151px) {
+  .highlight-appearance-dialog { width: min(780px, calc(100vw - 32px)); }
+}
+.highlight-appearance-body { flex: 1 1 auto; min-width: 0; box-sizing: border-box; padding: 16px; overflow-y: auto; }
+.highlight-appearance-body h2 { font-size: 16px; margin: 0; }
+.highlight-appearance-body > h3 { font-size: 14px; margin: 14px 0 0; }
+.highlight-appearance-body p { margin: 8px 0; }
+.highlight-appearance-body > p { color: #9aa1ab; }
+.highlight-appearance-body label { display: flex; align-items: center; justify-content: space-between; margin: 12px 0; }
+.highlight-appearance-body > label { max-width: 306px; }
+.highlight-appearance-body input { width: 72px; padding: 4px; }
+.highlight-appearance-body > label input { border: 1px solid #3a4048; border-radius: 4px; background: #1c2028; color: #f2efe8; }
 .highlight-appearance-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.highlight-appearance-actions button { padding: 6px 10px; border: 1px solid #777; border-radius: 4px; background: #f5f5f5; color: #222; cursor: pointer; }
-.highlight-appearance-actions button:disabled { opacity: .5; cursor: default; }
-.highlight-appearance-dialog :focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.highlight-appearance-actions button { padding: 6px 10px; border: 1px solid #3a4048; border-radius: 6px; background: #1c2028; color: #e7e4dd; cursor: pointer; }
+.highlight-appearance-actions button:disabled, .highlight-appearance-body > label input:disabled { border-color: #2f353e; background: #171a20; color: #7b828c; cursor: default; }
+.highlight-appearance-dialog :focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
 .highlight-appearance-dialog [hidden] { display: none; }

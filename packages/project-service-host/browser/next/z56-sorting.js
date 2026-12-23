@@ -17,6 +17,7 @@ import * as tileMore from "./z56-sort-tile-more.generated.js";
 import { instantiate as tabpanelShell } from "./z56-sort-tabpanel.generated.js";
 import { instantiate as pageShell } from "./z56-sort-page.generated.js";
 import { instantiate as bodyShell } from "./z56-sort-body.generated.js";
+import { pressedWithoutPointer } from "./sidebar-navigation.js";
 import { renderSortBack, renderSortToolbar, renderSortStatus } from "./z56-sort-bar.js";
 import { canSort, scriptAddress } from "./z56-sort-bar-model.js";
 import { laterReserve, rowCount, rowExcerpt, rowName, sortTiles, sortingView } from "./z56-sort-model.js";
@@ -74,7 +75,7 @@ export function createSortNavigation(view, savedProject, sorting) {
   const reset = attempt => {
     if (!attempt || pending !== attempt) return;
     pending = undefined;
-    if (sorting) try {
+    try {
       if (view.sessionStorage.getItem(focusKey) === attempt.destination) view.sessionStorage.removeItem(focusKey);
     } catch { /* Storage is optional. */ }
   };
@@ -89,7 +90,9 @@ export function createSortNavigation(view, savedProject, sorting) {
     const destination = sorting ? scriptAddress(href) : sortingAddress(href);
     const go = () => {
       const attempt = pending = { destination };
-      if (sorting) {
+      // Back to script always returns to Sort rows. Opening from the keyboard
+      // lands on Back to script, which takes the place of Sort rows.
+      if (sorting || pressedWithoutPointer(event)) {
         try { view.sessionStorage.setItem(focusKey, destination); } catch { /* Navigation still works. */ }
       }
       try {
@@ -358,7 +361,7 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   panel.append(page);
   change.append(panel);
   const measure = canvasMeasure(document);
-  let width = null;
+  let width = null, fittedAt = null;
   const render = () => {
     body.replaceChildren();
     const canAct = interaction?.enabled();
@@ -394,12 +397,16 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
     }
   };
   // r36 measures its text column, then fits every row's words into it.
+  // The page stretches between the approved sizes, so a new list width needs a new measurement.
+  const stale = () => width !== null && body.clientWidth !== fittedAt;
   const fit = () => {
+    if (stale()) width = null;
     render();
     if (width !== null) return;
     const measured = body.querySelector("[data-otext]")?.clientWidth;
     if (measured > 0) {
       width = measured;
+      fittedAt = body.clientWidth;
       render();
     }
   };
@@ -422,7 +429,7 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   };
   body.addEventListener("click", toggle);
   const disposeActions = interaction ? bindSortList(body, view.sections, interaction) : () => {};
-  return { panel, collapsed, dispose() { disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
+  return { panel, collapsed, stale, dispose() { disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
 }
 
 // A native modal keeps keyboard focus within a choice until dismissed. The

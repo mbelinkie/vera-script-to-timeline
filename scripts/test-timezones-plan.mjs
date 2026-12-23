@@ -18,12 +18,12 @@ const browserFiles = {
   [host]: [
     "account.browser", "clip-breaker.browser", "collaboration-authoring.browser",
     "collaboration-card-reorder.browser", "countdown-settings.browser", "collaboration-sorting.browser", "comments-authoring.browser",
-    "history-authoring.browser", "history-m3.browser", "history-restore.browser", "live-authoring.browser",
+    "history-authoring.browser", "history-m3.browser", "history-restore.browser", "image-background-settings.browser", "live-authoring.browser", "next-footage-indent.browser", "next-roles.browser", "next-save-receipt.browser",
     "research-still-panel.browser", "youtube-presentation-camera.browser", "youtube-timeline.browser", "youtube-viewport.browser",
     "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",
-    "contributions-panel", "next-z22-account", "next-z45-account", "next-z58-account",
+    "contributions-panel", "next-section-breaks.browser", "next-z22-account", "next-z45-account", "next-z58-account",
   ],
-  [capture]: ["acceptance", "passage.browser", "youtube-watch.browser", "youtube-watch.live"],
+  [capture]: ["acceptance", "passage.browser", "youtube-watch.browser", "youtube-watch.live", "youtube-watch-pdf.browser"],
 };
 const filePath = (name) => "test/" + name + ".test.ts";
 const exactPattern = (names) => "^(?:" + names.map(escapeRegex).join("|") + ")$";
@@ -89,6 +89,7 @@ const liftBrowserCases = {
     "Report a problem survives a script remount and a viewport switch",
   ],
   "z10-row1-tips.test.mjs": ["header long title truncates before the switch and role at both sizes", "row 1 shows the gear tooltip and 'Not available yet' only on hover or focus"],
+  "z50-history-pointer.test.mjs": ["first native pointer click after acknowledged typing reaches History and row2"],
 };
 
 const rootBrowserFiles = {

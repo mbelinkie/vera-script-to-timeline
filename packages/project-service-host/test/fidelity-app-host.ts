@@ -150,13 +150,16 @@ async function main(): Promise<void> {
     .map((key) => ({ key, subject: `fidelity-person-${key}`, token: randomBytes(32).toString("hex") }));
   const viewerFile = process.env.VERA_FIDELITY_VIEWER_FILE;
   const viewer = viewerFile ? { subject: "fidelity-gate-viewer", token: randomBytes(32).toString("hex") } : undefined;
+  const researcherFile = process.env.VERA_FIDELITY_RESEARCHER_FILE;
+  const researcher = researcherFile ? { subject: "fidelity-gate-researcher", token: randomBytes(32).toString("hex") } : undefined;
   await writeFile(identityFile, JSON.stringify({ version: 1, credentials: [{
     tokenSha256: createHash("sha256").update(authoringToken).digest("hex"),
     issuer,
     subject: "fidelity-gate-owner",
   }, ...people.map((person) => ({
     tokenSha256: createHash("sha256").update(person.token).digest("hex"), issuer, subject: person.subject,
-  })), ...(viewer ? [{ tokenSha256: createHash("sha256").update(viewer.token).digest("hex"), issuer, subject: viewer.subject }] : [])] }), { mode: 0o600 });
+  })), ...(viewer ? [{ tokenSha256: createHash("sha256").update(viewer.token).digest("hex"), issuer, subject: viewer.subject }] : []),
+  ...(researcher ? [{ tokenSha256: createHash("sha256").update(researcher.token).digest("hex"), issuer, subject: researcher.subject }] : [])] }), { mode: 0o600 });
   await chmod(identityFile, 0o600);
   const config: QaConfig = {
     deploymentMode: "development-qa",
@@ -191,7 +194,7 @@ async function main(): Promise<void> {
     ? await createPresentationSeed(directory) : undefined;
   // Only the canonical synthetic seed project gets its verified fixture identities.
   const historyProject = process.env.VERA_FIDELITY_HISTORY_PROJECT;
-  if (presentationSeed && (researchMedia || researchCatalog || people.length || viewer || fixtureClock || historyProject)) {
+  if (presentationSeed && (researchMedia || researchCatalog || people.length || viewer || researcher || fixtureClock || historyProject)) {
     throw new Error("YouTube presentation seed requires an isolated host");
   }
   const historyNames = new Map<string, string>();
@@ -262,6 +265,17 @@ async function main(): Promise<void> {
   if (viewerFile && viewer) {
     const actor = await auth.resolveActor({ issuer, subject: viewer.subject });
     await accountGateway(viewerFile, viewer.subject, viewer.token, actor.principalId);
+  }
+  if (researcher && researcherFile) {
+    const actor = await auth.resolveActor({ issuer, subject: researcher.subject });
+    await accountGateway(researcherFile, researcher.subject, researcher.token, actor.principalId);
+  }
+  // One of the design's people, already an ordinary Editor member of the seed.
+  const editorFile = process.env.VERA_FIDELITY_EDITOR_FILE;
+  if (editorFile) {
+    const person = people[0];
+    if (!person) throw new Error("VERA_FIDELITY_EDITOR_FILE needs VERA_FIDELITY_PEOPLE");
+    await accountGateway(editorFile, person.subject, person.token, peopleOut[person.key]!.actorId);
   }
 
   let stopping = false;

@@ -9,6 +9,11 @@ export function previewTarget(target, root, keyboard = false) {
   return !target.closest("button, input, select, textarea, a, [role=button]:not([data-z41-card]), [data-flab], [data-fpill], [data-fplace]");
 }
 
+// The opener is the keyboard card stop or the existing pointer preview title.
+export function previewOpener(root, keyboard) {
+  return keyboard ? root : root.querySelector("[data-ftitle]");
+}
+
 // One player per mounted Library. Actual card objects, not DOM identity strings,
 // select the exact authenticated catalog request.
 export function mountLibraryPlayer(ctx) {
@@ -62,7 +67,7 @@ export function mountLibraryPlayer(ctx) {
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "Clip player");
     panel.tabIndex = -1;
-    const state = { panel, root, opener: root.querySelector("[data-ftitle]"), abort: new AbortController(), card };
+    const state = { panel, root, opener: previewOpener(root, event.type === "keydown"), abort: new AbortController(), card };
     current = state;
     const read = createLibraryMediaRead({ requestHeaders: saved.requestHeaders, actorId: saved.actorId, role: saved.headerContext?.role, projectId, card });
     const alive = () => current === state && !state.abort.signal.aborted;
@@ -363,8 +368,9 @@ export function mountLibraryPlayer(ctx) {
     if (!current.root.isConnected) {
       const replacement = [...list.querySelectorAll("[data-z55-preview]")].find(root => ownedLibraryCard(root) === current.card);
       if (!replacement) { close(false); return; }
+      const keyboardOpener = current.opener === current.root;
       current.root = replacement;
-      current.opener = replacement.querySelector("[data-ftitle]");
+      current.opener = previewOpener(replacement, keyboardOpener);
     }
     if (current.root.closest("[data-z40-hidden], [hidden]")) close(false);
   });

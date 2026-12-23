@@ -105,7 +105,9 @@ declare global {
 // server-side loader that does not exist in Chromium.
 async function exposeVisualTestApi(page: Page): Promise<void> {
   await page.route("**/app.js", async (route) => {
-    const response = await route.fetch();
+    // A fresh connection each time: a kept-alive one can be closed by the host's 3 s idle limit
+    // just as it is reused, which failed this fetch with ECONNRESET and hung the page load.
+    const response = await route.fetch({ headers: { ...route.request().headers(), connection: "close" } });
     await route.fulfill({ response, body: `${await response.text()}\nwindow.__veraVisualTest = { queueCommand, queueVisualCommand, queueResearchClipInsert, queueResearchStillInsert, researchCatalogGet, researchStillCatalogGet, researchTrimBasis, queueResearchTrim, openScript, projectedPrimaryRow, renderEditor, invalidateProjection };` });
   });
 }
@@ -982,11 +984,21 @@ describe("browser authoring over the local project service", () => {
       const scriptUrl = page.url();
       expect(new URL(scriptUrl).searchParams.get("project")).toBe(projectId);
       expect(await page.title()).toBe(`${title} · VERA Authoring`);
+      // Hold app.js so the home page is on screen before its form handlers exist: neither button may
+      // accept a click then, because the browser would block the native submission and do nothing.
+      let releaseApp = () => {};
+      const appHeld = new Promise<void>((resolve) => { releaseApp = resolve; });
+      await page.route("**/app.js", async (route) => { await appHeld; await route.continue(); });
       await page.locator("#project-home").click();
       await eyebrow.waitFor({ state: "visible" });
       expect(await page.title()).toBe("VERA Authoring");
+      const startScript = page.locator("#new-project-form button[type=submit]");
+      const openScript = page.locator("#open-project-form button[type=submit]");
       await page.locator("#open-script-link").fill(scriptUrl);
-      await page.locator("#open-project-form button[type=submit]").click();
+      expect(await startScript.isDisabled()).toBe(true);
+      expect(await openScript.isDisabled()).toBe(true);
+      releaseApp();
+      await openScript.click();
       await page.locator("#script-rows").waitFor({ state: "visible" });
       expect(page.url()).toBe(scriptUrl);
       expect(await page.title()).toBe(`${title} · VERA Authoring`);
@@ -2616,6 +2628,8 @@ describe("browser authoring over the local project service", () => {
   it("#1518 shares exact reversible trim consequences between mounted Footage and editor", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on("pageerror", error => pageErrors.push(error.message));
     const originalCatalog = researchClips;
     const clip = { ...loggedClip, selection: { ...loggedClip.selection,
       exportStartMs: 500, exportEndMs: 834, transcriptStartMs: 542, transcriptEndMs: 792 } };
@@ -2874,21 +2888,73 @@ describe("browser authoring over the local project service", () => {
       }
       // Off/on keeps authored IDs; disabled trims carry no consequences.
       await expect.poll(() => toggle.isEnabled()).toBe(true);
-      const enabledPanel = await panel.elementHandle();
-      await toggle.uncheck();
-      await assertSaved(0, 8, false);
-      // Persistence precedes the toggle's region redraw. Start the synthetic
-      // drag on the replacement panel, not a rail that is about to detach.
-      await expect.poll(() => enabledPanel.evaluate(node => node.isConnected)).toBe(false);
-      await enabledPanel.dispose();
+      const beforeDisable = await assertSaved(0, 8);
+      const priorPanel = await panel.elementHandle();
+      let releaseDisable: () => void = () => undefined;
+      const heldDisable = new Promise<void>(resolve => { releaseDisable = resolve; });
+      let disableRequested = false;
+      let releaseOffProjection: () => void = () => undefined;
+      const heldOffProjection = new Promise<void>(resolve => { releaseOffProjection = resolve; });
+      let offProjectionRequested = false;
+      // Unlike enabled presentation, disabled presentation permits ordinary
+      // trim before its independent presentation projection arrives. Hold
+      // that exact read to force the formerly intermittent no-preview path.
+      await page.route("**/authoring/research-media", async route => {
+        const request = route.request().postDataJSON() as { action?: string; expectedRevision?: number } | null;
+        if (request?.action === "presentation" && request.expectedRevision === beforeDisable.revision + 1) {
+          offProjectionRequested = true;
+          await heldOffProjection;
+        }
+        await route.continue();
+      });
+      await page.route("**/authoring/youtube-presentation", async route => {
+        disableRequested = true;
+        await heldDisable;
+        await route.continue();
+      });
+      try {
+        await toggle.uncheck();
+        await expect.poll(() => disableRequested).toBe(true);
+        expect(await toggle.isChecked()).toBe(false);
+        expect(await toggle.isDisabled()).toBe(true);
+        expect(await panel.locator("[data-occurrence-out]").isDisabled()).toBe(true);
+        expect(await read()).toEqual(beforeDisable);
+        releaseDisable();
+        const disabled = await assertSaved(0, 8, false);
+        expect(disabled.revision).toBe(beforeDisable.revision + 1);
+        // The saved head can arrive before the Footage panel remounts. Wait
+        // for the old owner to detach; propose waits for the replacement trim
+        // control to enable even while its presentation projection is held.
+        await expect.poll(() => priorPanel.evaluate(el => el.isConnected)).toBe(false);
+        await expect.poll(() => offProjectionRequested).toBe(true);
+        const quiet = await propose("out", 1);
+        expect(await quiet.inputValue()).toBe("1");
+        const pendingEntry = panel.locator("[data-youtube-presentation-entry]");
+        expect(await pendingEntry.isHidden()).toBe(true);
+        expect(await pendingEntry.locator('input[type="checkbox"]').isDisabled()).toBe(true);
+        expect(await preview.isHidden()).toBe(true);
+        expect(await preview.getAttribute("data-warning")).toBeNull();
+        expect(pageErrors).toEqual([]);
+        // Prove the released proposal actually crosses the mounted writer
+        // boundary; a lost gesture and a refused save must not look alike.
+        const [quietRequest] = await Promise.all([
+          page.waitForRequest(request => request.method() === "POST" &&
+            new URL(request.url()).pathname === "/authoring/research-trim"),
+          commit(quiet),
+        ]);
+        expect(quietRequest.postDataJSON()).toMatchObject({ expectedRevision: disabled.revision,
+          command: { kind: "trim_research_clip", clipRowId: rowId, edge: "range", startFrame: 0, endFrame: 1 } });
+        await assertSaved(0, 1, false);
+        expect(await notice.isHidden()).toBe(true);
+        expect(pageErrors).toEqual([]);
+      } finally {
+        releaseDisable();
+        releaseOffProjection();
+        await priorPanel.dispose();
+        await page.unrouteAll({ behavior: "wait" });
+      }
       await expect.poll(() => toggle.isEnabled()).toBe(true);
       expect(await toggle.isChecked()).toBe(false);
-      const quiet = await propose("out", 1);
-      expect(await preview.isHidden()).toBe(true);
-      await commit(quiet);
-      await assertSaved(0, 1, false);
-      expect(await notice.isHidden()).toBe(true);
-      await expect.poll(() => toggle.isEnabled()).toBe(true);
       let releaseEnable: () => void = () => undefined;
       const heldEnable = new Promise<void>(resolve => { releaseEnable = resolve; });
       let enableRequested = false;
@@ -5927,6 +5993,60 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("#1963 frames a run of words as Wide, Tight, Wide with one Undo, reload and the same cards on both pages", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Wide and Tight in one passage");
+    const seeded = onCameraDocumentFixture(projectId, "after-still");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await exposeVisualTestApi(page);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const cards = page.locator(`[data-row-id="${seeded.rowId}"] .visuals-list .visual-card__framing-choice[aria-pressed="true"]`);
+    const stored = async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.primaryVisualSequence?.slots
+      .flatMap((slot) => slot.kind === "content" && slot.payload.kind === "on_camera"
+        ? [`${slot.payload.framing ?? "unset"}${slot.payload.framingBy ? " by VERA" : ""}`] : []);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
+    // The passage is words three to eight; the run is words five and six.
+    const setTight = () => page.evaluate(async (rowId) => await window.__veraVisualTest!.queueVisualCommand((document: ScriptDocumentV2) => {
+      const row = document.activeDraft.blocks.find((block) => block.id === rowId);
+      if (row?.type !== "narration") throw new Error("missing row");
+      return { kind: "set_on_camera_framing_range", blockId: rowId,
+        startTokenId: row.tokens[5]!.id, endTokenId: row.tokens[6]!.id, framing: "tight" };
+    }, "Set words Tight"), seeded.rowId);
+    expect(await setTight()).toBe(true);
+    const split = ["wide by VERA", "tight", "wide by VERA"];
+    await expect.poll(stored).toEqual(split);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Set words Tight"]);
+    await page.getByRole("button", { name: "Undo Set words Tight" }).click();
+    await expect.poll(stored).toEqual(["unset"]);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
+    // This page has no Redo (/next/ does); the same choice again writes the same pieces.
+    expect(await setTight()).toBe(true);
+    await expect.poll(stored).toEqual(split);
+    await page.reload();
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
+
+    await page.goto(`${origin}/next/?project=${projectId}`);
+    await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
+    const drawn = page.locator(`[data-z20-block="${seeded.rowId}"] [data-z30-card]`);
+    expect(await drawn.evaluateAll((nodes) => nodes.map((node) =>
+      [node.getAttribute("data-z30-framing"), node.getAttribute("data-next-card-start"), node.getAttribute("data-z30-end")])))
+      .toEqual([["wide", "3", "5"], ["tight", "5", "7"], ["wide", "7", "9"]]);
+    if (process.env.VERA_DESIGN_EVIDENCE_DIR) {
+      await page.locator(`[data-z20-block="${seeded.rowId}"]`).screenshot({ path: join(process.env.VERA_DESIGN_EVIDENCE_DIR, "1963-wide-tight-wide.png") });
+    }
+
+    // The card's own control changes the same saved framing: Wide on the Tight piece makes one Wide passage again.
+    await page.goto(`${origin}/?project=${projectId}`);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
+    await page.locator(`[data-row-id="${seeded.rowId}"] .visuals-list .visual-card`, { has: page.locator('[data-visual-framing="tight"][aria-pressed="true"]') })
+      .getByRole("button", { name: "Wide" }).click();
+    await expect.poll(stored).toEqual(["wide"]);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
+    await page.close();
+  }, 90_000);
+
   it("updates projected OC coverage after a range change without manufacturing a compact return", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -6011,6 +6131,7 @@ describe("browser authoring over the local project service", () => {
     const firstBuild = randomUUID();
     expect((await publish(firstBuild, [
       { code: "MUSIC_SOURCE_SHORTER", message: "ambient.wav ends before the selected rows; no loop was used." },
+      { code: "SPEECH_OVER_NARRATION", message: "Speech clip.wav plays over narration." },
     ], "2025-01-01T00:00:00.000Z")).status).toBe(201);
     await page.goto(`${origin}/?project=${projectId}`);
     await expect.poll(async () => await page.locator("#music-warning-status").textContent())
@@ -6019,6 +6140,8 @@ describe("browser authoring over the local project service", () => {
       .toContain("Music ends early");
     await expect.poll(async () => await page.locator("#music-warning-list").textContent())
       .toContain("ambient.wav ends before the selected rows");
+    await expect.poll(async () => await page.locator("#music-warning-list").textContent())
+      .toContain("Speech over narration: Speech clip.wav plays over narration.");
 
     const latestBuild = randomUUID();
     expect((await publish(latestBuild, [], "2025-01-01T00:00:01.000Z")).status).toBe(201);
@@ -7616,6 +7739,44 @@ describe("browser authoring over the local project service", () => {
     page.once("dialog", async (dialog) => await dialog.accept());
     await page.locator("#discard-edit").click();
     expect(await editorText(editor)).toBe("start finish");
+    await page.close();
+  }, 90_000);
+
+  it("#786 keeps words typed after a refused edit or paste in the unsaved text until it is discarded", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Typing after a refusal");
+    const seeded = editableDocumentFixture(projectId, "start finish");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+    await editor.waitFor({ state: "visible" });
+    let requests = 0;
+    await page.route("**/authoring/command", async (route) => {
+      if (route.request().method() !== "POST") return await route.continue();
+      requests += 1;
+      await route.fulfill({ status: 200, contentType: "application/json",
+        body: JSON.stringify({ ok: false, diagnostics: [{ message: "Deliberate refusal" }] }) });
+    });
+    const refusals = [
+      { edit: () => page.keyboard.type("x"), kept: "start xfinish" },
+      { edit: () => dispatchPlainPaste(editor, "a\n\nb"), kept: "start a\n\nbfinish" },
+    ];
+    for (const [index, { edit, kept }] of refusals.entries()) {
+      await placeCaret(editor, "start ".length);
+      await edit();
+      // The refusal arrives before the next key, as it does on a busy machine.
+      await page.locator("#discard-edit").waitFor({ state: "visible" });
+      await expect.poll(() => page.locator("#discard-edit").isEnabled()).toBe(true);
+      expect(await editorText(editor)).toBe(kept);
+      await page.keyboard.type(" and more ");
+      expect(await editorText(editor)).toBe(kept.replace("finish", " and more finish"));
+      expect(requests).toBe(index + 1);
+      page.once("dialog", async (dialog) => await dialog.accept());
+      await page.locator("#discard-edit").click();
+      expect(await editorText(editor)).toBe("start finish");
+    }
+    expect((await narrationRowsFromApi(page, projectId)).map((row) => row.text)).toEqual(["start finish"]);
     await page.close();
   }, 90_000);
 
@@ -10134,7 +10295,9 @@ describe("browser authoring over the local project service", () => {
         expect(transitionBasis.document.activeDraft).toEqual(before.document.activeDraft);
         await refresh(transitionBasis);
         await focused(addRow);
-        // Actual keyboard traversal within the same shared hover surface.
+        // Actual keyboard traversal within the same shared hover surface: Add row, its ▾ (#1854), Add transition.
+        await page.keyboard.press("Tab");
+        await focused(chosen.getByRole("button", { name: "More ways to add here: Add section", exact: true }));
         await page.keyboard.press("Tab");
         await focused(addTransition);
         expect(await opacity(addTransition)).toBe("1");

@@ -169,7 +169,7 @@ export function headerSaveStatus(host) { return reports.get(host)?.saveStatus; }
 // Use the existing mount's row replacement, not a second mount/listener.
 export function refreshHeader(host) { reports.get(host)?.render?.(); }
 
-export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings, viewFactory, edits) {
+export function mountHeader(host, receipt, media = matchMedia("(max-width: 1151px)"), appearanceSettings, viewFactory, edits) {
   const model = headerModel(receipt);
   let entry = reports.get(host);
   if (!entry) {
@@ -196,7 +196,7 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     attach(wrap) {
       gear.detach();
       const controller = receipt.appearanceSettings ?? appearanceSettings;
-      if (controller) detachGear = attachAppearanceGear(wrap, controller, receipt.countdownSettings);
+      if (controller) detachGear = attachAppearanceGear(wrap, controller, receipt.countdownSettings, receipt.backgroundSettings);
     },
   };
   entry.gear = gear;
