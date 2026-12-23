@@ -8,6 +8,7 @@ import {
 } from "../src/presenter-sentences.js";
 import { exportPrompter } from "../src/prompter-export.js";
 import { docOf, id, narration, rowOf } from "./support/row-direction-examples-v2.js";
+import { exampleReadings, recordingsExample } from "./support/presenter-recordings-example.js";
 
 const edit = (document: ScriptDocumentV2, command: RowEditCommandV2): ScriptDocumentV2 => {
   const result = createRowEditSessionV2(document).apply(command);
@@ -85,6 +86,41 @@ describe("same spoken words", () => {
     ["mother-in-law", "Mother in law", true],
     ["F-16", "F 16", false],
     ["Mr. Fox", "mr fox", true],
+    // Spacing never counts, around symbols and dashes or between a number and its unit.
+    ["5%", "5 %", true],
+    ["fell 5%, then", "fell 5 % then", true],
+    ["$5", "$ 5", true],
+    ["5€", "5 €", true],
+    ["US$5", "US $ 5", true],
+    ["-$5", "- $5", true],
+    ["-$5", "$5", false],
+    ["20°C", "20 °C", true],
+    ["20°C", "20 ° C", true],
+    ["20°C", "20 C", false],
+    ["R&D", "R & D", true],
+    ["R&D", "R D", false],
+    ["#5", "# 5", true],
+    ["1/2", "1 / 2", true],
+    ["+5", "+ 5", true],
+    ["-5", "- 5", true],
+    ["\u22125", "\u2212 5", true],
+    ["3\u20135", "3 \u2013 5", true],
+    ["3-5", "3 \u2013 5", true],
+    ["3 -5", "3 - 5", true],
+    ["$3\u2013$5", "$3 \u2013 $5", true],
+    ["$3\u2013$5", "$3 $5", false],
+    ["2020\u20142021", "2020 \u2014 2021", true],
+    ["F-16", "F - 16", true],
+    ["5-", "5 -", true],
+    ["10am", "10 am", true],
+    ["3.5km", "3.5 km", true],
+    // Before a letter a hyphen or dash is not said, whatever stands in front of it.
+    ["in 2020\u2013and", "in 2020 \u2013 and", true],
+    ["in 2020 - and", "in 2020, and", true],
+    ["16-bit", "16 bit", true],
+    // Inside a number a space still separates two numbers.
+    ["3.5", "3. 5", false],
+    ["1,000", "1, 000", false],
   ])("%s / %s: %s", (left, right, same) => {
     expect(sameSpokenWords(left, right)).toBe(same);
     expect(sameSpokenWords(right, left)).toBe(same);
@@ -176,11 +212,17 @@ describe("what an edit does to a recorded sentence", () => {
     expect(outcomes(retype(original, "evening.", "evening again."), first, second).slice(0, 2)).toEqual(["changed", "T2 5-9"]);
   });
 
-  it("a deletion at a seam nobody recorded counts against both sides", () => {
+  it("a word deleted from the second half of a split leaves the first half recorded", () => {
     const unsplit = docOf(rowOf(1, ONE));
     const whole = reading("T1", wordsOf(unsplit));
     const split = retype(unsplit, "evening foxes", "evening. Foxes");
-    expect(outcomes(retype(split, " Foxes", ""), whole)).toEqual(["changed", "changed"]);
+    expect(outcomes(retype(split, " Foxes", ""), whole)).toEqual(["T1 0-4", "changed"]);
+    expect(outcomes(retype(split, " Foxes guard", ""), whole)).toEqual(["T1 0-4", "changed"]);
+    expect(outcomes(retype(split, " guard", ""), whole)).toEqual(["T1 0-4", "changed"]);
+    // From here alone, a word deleted at the end of the first half looks the
+    // same. What is left there was still read word for word, so it may count.
+    expect(outcomes(retype(split, " evening.", "."), whole)).toEqual(["T1 0-3", "changed"]);
+    expect(outcomes(retype(split, " cities", ""), whole)).toEqual(["changed", "T1 5-9"]);
   });
 
   it("whole sentence deleted: its neighbours are untouched and nothing is linked", () => {
@@ -201,6 +243,18 @@ describe("what an edit does to a recorded sentence", () => {
     expect(reattachRemovedSentences([removed, { ...removed, id: "removed-2" }], only)).toEqual([]);
     expect(reattachRemovedSentences([removed], sentencesOf("Foxes guard hills in June."))).toEqual([]);
     expect(reattachRemovedSentences([{ text: "..." }], sentencesOf("—"))).toEqual([]);
+  });
+
+  it("the original deleted after its line was duplicated: the copy is not taken for a retyped line", () => {
+    const removed = { text: "Foxes guard hills in January." };
+    const beside = docOf(rowOf(1, removed.text), rowOf(3, removed.text));
+    const before = new Set(narration(beside).flatMap((row) => row.tokens.map((token) => token.id)));
+    const [copy] = presenterScript([rowOf(3, removed.text)]).sentences;
+    const [retyped] = presenterScript([rowOf(4, removed.text)]).sentences;
+    expect(reattachRemovedSentences([removed], [copy!], before)).toEqual([]);
+    expect(reattachRemovedSentences([removed], [retyped!], before)).toEqual([{ removed, sentence: retyped }]);
+    // With the copy still there, the retyped line is not the only one either.
+    expect(reattachRemovedSentences([removed], [copy!, retyped!], before)).toEqual([]);
   });
 
   it("row duplicated or line repeated: the copy is never linked", () => {
@@ -293,6 +347,56 @@ describe("matching details", () => {
     expect(outcomes(retype(document, "cities", "villages"), take)).toEqual(["changed", "T1 5-9"]);
   });
 
+  it("never mixes the script's wording with what was said", () => {
+    const document = docOf(rowOf(1, "Take the red bus home."));
+    const words: PresenterReadingWord[] = wordsOf(document).map((word) => ({ ...word, said: word.text }));
+    words[2]!.said = "blue";
+    words[3]!.said = "train";
+    const take = reading("T1", words);
+    const says = (from: string, to: string, ...uses: PresenterReadingUse[]) => outcomes(retype(document, from, to), ...uses);
+    expect(outcomes(document, take)).toEqual(["T1 0-4"]);
+    expect(says("red bus", "blue train", take)).toEqual(["T1 0-4"]);
+    expect(says("red bus", "red train", take)).toEqual(["changed"]);
+    expect(says("red bus", "blue bus", take)).toEqual(["changed"]);
+    // Nor when one reading is used in two parts, as after a row break and rejoining.
+    const parts = [reading("T1", words, 0, 2), reading("T1", words, 3, 4)];
+    expect(outcomes(document, ...parts)).toEqual(["T1 0-2 + T1 3-4"]);
+    expect(says("red bus", "blue train", ...parts)).toEqual(["T1 0-2 + T1 3-4"]);
+    expect(says("red bus", "red train", ...parts)).toEqual(["changed"]);
+    // Another take is another reading, with its own wording.
+    expect(says("red bus", "red train", parts[0]!, { ...parts[1]!, readingId: "T2" })).toEqual(["T1 0-2 + T2 3-4"]);
+  });
+
+  it("does not take an unknown word for one that was said", () => {
+    const document = docOf(rowOf(1, "Take the red bus home."));
+    const words: PresenterReadingWord[] = wordsOf(document).map((word) => ({ ...word, said: word.text }));
+    words[3]!.said = "train";
+    delete words[2]!.said;
+    expect(outcomes(document, reading("T1", words))).toEqual(["T1 0-4"]);
+    expect(outcomes(retype(document, "bus", "train"), reading("T1", words))).toEqual(["changed"]);
+  });
+
+  it("each recorded sentence keeps its own wording when they are joined", () => {
+    const document = docOf(rowOf(1, TWO));
+    const words: PresenterReadingWord[] = wordsOf(document).map((word) => ({ ...word, said: word.text }));
+    words[2]!.said = "towns";
+    words[7]!.said = "valleys";
+    const take = reading("T1", words);
+    const adapted = retype(document, "hills", "valleys");
+    expect(outcomes(adapted, take)).toEqual(["T1 0-4", "T1 5-9"]);
+    expect(outcomes(retype(adapted, "evening. Foxes", "evening, foxes"), take)).toEqual(["T1 0-9"]);
+  });
+
+  it("does not count spacing in a recorded sentence", () => {
+    for (const [tight, loose] of [["5%", "5 %"], ["$5", "$ 5"], ["20°C", "20 °C"], ["R&D", "R & D"], ["3–5", "3 – 5"], ["10am", "10 am"]] as const) {
+      for (const [from, to] of [[tight, loose], [loose, tight]] as const) {
+        const document = docOf(rowOf(1, `It fell ${from} today. Then it rose ${from}.`));
+        expect(outcomes(retype(document, from, to), reading("T1", wordsOf(document))).map((outcome) => outcome.slice(0, 2)), `${from} to ${to}`)
+          .toEqual(["T1", "T1"]);
+      }
+    }
+  });
+
   it("treats a hyphen between letters as a space in both directions, and numbers strictly", () => {
     const hyphen = docOf(rowOf(1, "A well-known fox ate 3.5 pies."));
     const take = reading("T1", wordsOf(hyphen));
@@ -343,5 +447,69 @@ describe("matching details", () => {
     expect(outcomes(document)).toEqual(["wordless"]);
     const words = wordsOf(docOf(rowOf(2, "One.")));
     expect(() => outcomes(docOf(rowOf(2, "One.")), reading("T1", words, 0, 1))).toThrow(RangeError);
+  });
+});
+
+/** Retype words of the shared example, whose words are saved without their punctuation. A changed word gets a new ID. */
+const reword = (document: ScriptDocumentV2, from: string, to: string, rowIndex = 0): ScriptDocumentV2 => {
+  const edited = structuredClone(document);
+  const row = narration(edited)[rowIndex]!;
+  expect(row.text).toContain(from);
+  row.text = row.text.replace(from, () => to);
+  let old = row.tokens;
+  row.tokens = [...row.text.matchAll(/[\p{L}\p{N}]+(?:\.\p{N}+)*/gu)].map((match) => {
+    const kept = old.findIndex((token) => token.value === match[0]);
+    const wordId = kept < 0 ? id(950_000 + (edits += 1)) : old[kept]!.id;
+    old = old.slice(kept + 1);
+    return { id: wordId, value: match[0], startOffset: match.index, endOffset: match.index + match[0].length };
+  });
+  return edited;
+};
+
+describe("the shared recordings example", () => {
+  const { script, rewordedScript } = recordingsExample;
+  const first = exampleReadings(1);
+  const second = exampleReadings(2);
+
+  it("every full reading matches the script it was analysed against", () => {
+    expect(texts(...narration(script))).toEqual([
+      "The harbor gate opened at dawn.", "It cost 3.5 million dollars.", "Nobody could explain the bell.", "The ferry left empty.",
+    ]);
+    expect(outcomes(script, first["09"]!, first["10"]!, first["12"]!, first["14"]!)).toEqual(["09 0-5", "10 0-4", "12 0-4", "14 0-3"]);
+    expect(outcomes(script, first["11"]!)).toEqual(["not_linked", "11 0-4", "not_linked", "not_linked"]);
+    expect(outcomes(rewordedScript, second["09"]!, second["16"]!, second["12"]!)).toEqual(["09 0-5", "16 0-4", "12 0-4", "not_linked"]);
+  });
+
+  it("rewording one sentence changes only that one, and typing it back restores it", () => {
+    const uses = [first["09"]!, first["10"]!, first["12"]!, first["14"]!];
+    expect(outcomes(rewordedScript, ...uses)).toEqual(["09 0-5", "changed", "12 0-4", "14 0-3"]);
+    expect(outcomes(reword(rewordedScript, "euros", "dollars"), ...uses)).toEqual(["09 0-5", "10 0-4", "12 0-4", "14 0-3"]);
+    // The later analysis knows "dollars" as the word said.
+    expect(outcomes(reword(rewordedScript, "euros", "dollars"), second["16"]!)[1]).toBe("16 0-4");
+  });
+
+  it("a script changed to what was said matches, and a mix does not", () => {
+    const costs = reword(script, "cost ", "costs ");
+    expect(outcomes(costs, first["11"]!)[1]).toBe("11 0-4");
+    expect(outcomes(costs, first["10"]!)[1]).toBe("changed");
+    // Matched to "It cost 3.5 million euros", said "It costs 3.5 million dollars".
+    expect(outcomes(costs, second["17"]!)[1]).toBe("17 0-4");
+    expect(outcomes(reword(rewordedScript, "cost ", "costs "), second["17"]!)[1]).toBe("changed");
+    expect(outcomes(script, second["17"]!)[1]).toBe("changed");
+    expect(outcomes(reword(script, "could explain", "could um explain", 1), first["12"]!)[2]).toBe("12 0-4");
+  });
+
+  it("a reading that skipped the start covers only the words it has", () => {
+    expect(first["13"]).toMatchObject({ from: 2, to: 4 });
+    expect(outcomes(script, first["13"]!)[2]).toBe("changed");
+    expect(outcomes(reword(script, "Nobody could ", "", 1), first["13"]!)[2]).toBe("13 2-4");
+  });
+
+  it("a removed sentence is reattached only when it is typed again", () => {
+    const text = "Nobody could explain the bell.";
+    const without = structuredClone(script);
+    without.activeDraft.blocks.splice(1, 1, rowOf(9, text));
+    const sentences = presenterScript(narration(without)).sentences;
+    expect(reattachRemovedSentences([{ text }], sentences)).toEqual([{ removed: { text }, sentence: sentences[2] }]);
   });
 });

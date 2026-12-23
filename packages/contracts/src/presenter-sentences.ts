@@ -22,7 +22,6 @@ export interface WrittenWord {
 }
 
 const LETTER_OR_NUMBER = /[\p{L}\p{N}]/u;
-const LETTER = /[\p{L}\p{M}]/u;
 const DIGIT = /\p{Nd}/u;
 const MARK = /\p{M}/u;
 const SYMBOL = /[\p{S}%‰&@#/]/u;
@@ -31,14 +30,24 @@ const CAMERA_MARKER = /\((?:on|off|oc|vo)\)/gu;
 const plain = (text: string): string =>
   text.normalize("NFC").toLowerCase().replace(/\u2019/gu, "'").replace(/[\u2010\u2011]/gu, "-");
 
+/** Does a dash say something: a sign, or a range between numbers? `before` is the last character that is not a space. */
+function dashIsSaid(dash: string, before: string, rest: string): boolean {
+  if (dash === "\u2212" || /^\s*\.?\p{Nd}/u.test(rest)) return true;
+  if (dash === "\u2014") return false;
+  return (dash === "-" && /^\s*\p{Sc}\s*\.?\p{Nd}/u.test(rest)) ||
+    (DIGIT.test(before) && !/^[^\p{L}\p{N}]*\p{L}/u.test(rest));
+}
+
 /**
  * What each written word says, ignoring capitals, spacing and ordinary
  * punctuation. A word can say nothing (a dash) or several things
  * ("well-known"). Words are read in context, because a dash between two
  * numbers matters and one between two phrases does not.
  *
- * This is `passage_signature` in `presenter_approvals.py` with one change: a
- * hyphen between letters equals a space.
+ * This starts from `passage_signature` in `presenter_approvals.py`, with a
+ * hyphen before a letter equal to a space. Symbols, dashes, numbers and units
+ * are separate parts, so "5 %" is "5%" and "10 am" is "10am". Only inside a
+ * number ("3.5", "1,000", "3:5") does a space still make a difference.
  */
 function spokenPartsByWord(words: readonly WrittenWord[]): string[][] {
   const parts: string[][] = words.map(() => []);
@@ -57,32 +66,35 @@ function spokenPartsByWord(words: readonly WrittenWord[]): string[][] {
     buffer = "";
   };
   let previous = "";
+  let before = "";
   let offset = 0;
   for (const character of joined) {
     const at = offset;
     offset += character.length;
     const next = String.fromCodePoint(joined.codePointAt(offset) ?? 32);
-    const betweenLetters = LETTER.test(previous) && LETTER.test(next);
-    const insideWord = LETTER_OR_NUMBER.test(previous) && LETTER_OR_NUMBER.test(next);
+    const digit = DIGIT.test(character);
+    const known = LETTER_OR_NUMBER.test(character);
+    const decimal = character === "." && DIGIT.test(next);
     if (
-      LETTER_OR_NUMBER.test(character) || MARK.test(character) ||
-      (/[.,:/]/u.test(character) && DIGIT.test(previous) && DIGIT.test(next)) ||
-      (character === "'" && insideWord) ||
-      (character === "-" && insideWord && !betweenLetters) ||
-      (/[.+\-\u2212\u2013\u2014]/u.test(character) && DIGIT.test(next)) ||
-      (/[%‰]/u.test(character) && DIGIT.test(previous))
+      known || MARK.test(character) || decimal ||
+      (/[,:]/u.test(character) && DIGIT.test(previous) && DIGIT.test(next)) ||
+      (character === "'" && LETTER_OR_NUMBER.test(previous) && LETTER_OR_NUMBER.test(next))
     ) {
+      // A number and the letters written against it are two parts.
+      if ((known && LETTER_OR_NUMBER.test(previous) && digit !== DIGIT.test(previous)) ||
+          (decimal && !DIGIT.test(previous))) flush();
       if (!buffer) owner = owners[at]!;
       buffer += character;
+      if (MARK.test(character)) continue;
     } else {
       flush();
       if (/[-\u2212\u2013\u2014]/u.test(character)) {
-        // A separated sign or range changes the quantity; a sentence dash does not.
-        if (character === "\u2212" || (DIGIT.test(previous) && character !== "\u2014") ||
-            /^\s*\.?\p{Nd}/u.test(joined.slice(offset))) parts[owners[at]!]!.push(character);
+        // Hyphens and en dashes are typed for one another, so they are one sign.
+        if (dashIsSaid(character, before, joined.slice(offset))) parts[owners[at]!]!.push(character.replace("\u2013", "-"));
       } else if (SYMBOL.test(character)) parts[owners[at]!]!.push(character);
     }
     previous = character;
+    if (character.trim()) before = character;
   }
   flush();
   return parts;
@@ -181,7 +193,9 @@ export function presenterScript(rows: readonly NarrationBlockV2[]): PresenterScr
 export interface PresenterReadingWord extends PresenterWord {
   /**
    * What the presenter said for this word, including anything extra said
-   * before the next one. Empty means the word was skipped; absent means unknown.
+   * before the next one. Empty means the word was skipped; absent means unknown,
+   * and then only the script's wording can match. A word said as written gets
+   * the script's text, even if a transcript spells it "three point five".
    */
   said?: string;
 }
@@ -218,20 +232,36 @@ interface PreparedUse {
   ranges: { from: number; to: number }[];
 }
 
-/** Every place in `spoken` reached from `start` by saying the reading's words `from` to `to`. */
-type Heard = (spoken: readonly string[], start: number, from: number, to: number) => Set<number>;
+type Wording = "script" | "said";
 
-function heardWords(words: readonly PresenterReadingWord[], script: string[][]): Heard {
+/** A place in the sentence, and the wording used so far of each recorded sentence read only in part. */
+interface Reached {
+  position: number;
+  wordings: ReadonlyMap<string, Wording>;
+}
+
+/** Every place in `spoken` reached from `start` by saying the reading's words `from` to `to`. */
+type Heard = (spoken: readonly string[], start: Reached, from: number, to: number) => Reached[];
+
+/**
+ * Each recorded sentence is taken as the script had it or as it was said, never
+ * a mix, even when several uses of one reading share it. Two recorded sentences
+ * joined later may differ, because each still says what it said before.
+ */
+function heardWords(use: PresenterReadingUse, script: string[][], ends: readonly boolean[]): Heard {
+  const { words, readingId } = use;
   const said = spokenPartsByWord(words.map((word) => word.said === undefined ? word : { text: word.said }));
-  return (spoken, start, from, to) => {
+
+  const read = (wording: Wording, spoken: readonly string[], start: number, from: number, to: number, last: boolean): Set<number> => {
     let positions = new Set([start]);
     for (let index = from; index <= to && positions.size > 0; index += 1) {
-      const options = [script[index]!, said[index]!];
-      // A closing dash counts only before a number, and a row break or a change
-      // of take can put that number on the other side. Accept it either way.
-      if (index === to) {
-        const word = { text: words[index]!.text };
-        options.push(spokenPartsByWord([word])[0]!, spokenPartsByWord([word, { text: "1" }])[0]!);
+      const text = wording === "script" ? words[index]!.text : words[index]!.said;
+      if (text === undefined) return new Set();
+      const options = [(wording === "script" ? script : said)[index]!];
+      // A closing dash counts only by what follows it, and a row break or a
+      // change of take can put that on the other side. Accept it either way.
+      if (last && index === to) {
+        for (const after of ["", "1", "a"]) options.push(spokenPartsByWord([{ text }, { text: after }])[0]!);
       }
       const following = new Set<number>();
       for (const position of positions) {
@@ -243,7 +273,35 @@ function heardWords(words: readonly PresenterReadingWord[], script: string[][]):
     }
     return positions;
   };
+
+  return (spoken, start, from, to) => {
+    let reached = [start];
+    for (let begin = from; begin <= to && reached.length > 0;) {
+      let first = begin;
+      while (first > 0 && !ends[first - 1]) first -= 1;
+      let last = begin;
+      while (!ends[last]) last += 1;
+      const stop = Math.min(last, to);
+      const partly = first < begin || stop < last;
+      const key = JSON.stringify([readingId, words[first]!.wordId]);
+      const next = new Map<string, Reached>();
+      for (const { position, wordings } of reached) {
+        const used = wordings.get(key);
+        for (const wording of used ? [used] : ["script", "said"] as const) {
+          for (const place of read(wording, spoken, position, begin, stop, stop === to)) {
+            const now = partly ? new Map(wordings).set(key, wording) : wordings;
+            next.set(reachedKey({ position: place, wordings: now }), { position: place, wordings: now });
+          }
+        }
+      }
+      reached = [...next.values()];
+      begin = stop + 1;
+    }
+    return reached;
+  };
 }
+
+const reachedKey = ({ position, wordings }: Reached): string => JSON.stringify([position, ...wordings]);
 
 /** Which of the reading's words ended a sentence when it was recorded. */
 function readingSentenceEnds(words: readonly PresenterReadingWord[]): boolean[] {
@@ -276,18 +334,23 @@ function prepareUse(
   if (first < 0) return null;
 
   const scriptParts = spokenPartsByWord(use.words);
-  const heard = heardWords(use.words, scriptParts);
   const ends = readingSentenceEnds(use.words);
+  const heard = heardWords(use, scriptParts, ends);
   const readingIds = new Set(use.words.map((word) => word.wordId));
 
   /**
    * Reading words next to the surviving ones may have lost their IDs. Each
    * possible edge claims some of them for this sentence. The words it leaves
    * behind must be explained: they say nothing, they were a different sentence
-   * in the recording, or new words replaced them in the sentence next door.
+   * in the recording, or the sentence next door lost or replaced them.
    * Otherwise a word was deleted here and the sentence has changed. This stays
    * cautious when nothing beyond the lost words survives: whatever sentence now
    * follows may be unrelated, so it cannot explain them.
+   *
+   * When one recorded sentence was split and words at the split are gone, the
+   * script does not show which side lost them. They count against the second
+   * side: what is left of the first was still read word for word, and one of
+   * the two always shows the change.
    *
    * One recorded word is never claimed twice. If the sentence next door can only
    * be read by claiming the same words, neither gets them.
@@ -306,12 +369,13 @@ function prepareUse(
     const replacements = step === 1 ? beside : after;
     const replaced = replacements.every((word) => !readingIds.has(word.wordId))
       ? spokenPartsByWord(replacements).flat() : [];
-    const replacedNextDoor = !recordedEnd && replaced.length > 0;
+    const goneNextDoor = !recordedEnd && neighbour !== undefined && (step === 1 || replaced.length > 0);
     /** The nearest lost word the sentence next door would need, if its new words are lost ones typed back. */
     const claims: number[] = [];
     if (replaced.length > 0) {
       for (let index = outer; index !== edge; index -= step) {
-        if (heard(replaced, 0, Math.min(index, outer), Math.max(index, outer)).has(replaced.length)) claims.push(index);
+        const reached = heard(replaced, { position: 0, wordings: new Map() }, Math.min(index, outer), Math.max(index, outer));
+        if (reached.some(({ position: end }) => end === replaced.length)) claims.push(index);
       }
     }
     const free = (index: number) => claims.length === 0 || claims.some((claim) => (claim - index) * step > 0);
@@ -320,7 +384,7 @@ function prepareUse(
     for (let index = edge; ; index += step) {
       let silent = true;
       for (let left = index; left !== outer; left += step) silent &&= scriptParts[left + step]!.length === 0;
-      if (endsAfter(index) || ((silent || replacedNextDoor) && free(index))) accepted.push(index);
+      if (endsAfter(index) || ((silent || goneNextDoor) && free(index))) accepted.push(index);
       if (index === outer) return accepted;
     }
   };
@@ -336,9 +400,9 @@ function prepareUse(
  * Do these readings still say what the sentence says?
  *
  * Give one use to test a single reading, or every chosen use to test a sentence
- * fed by several takes. Each word may equal the script it was matched to or
- * what was actually said, so joining an adapted sentence to an untouched one
- * keeps both. Availability of the recording is the caller's concern.
+ * fed by several takes. Each recorded sentence may equal the script it was
+ * matched to or what was actually said, so joining an adapted sentence to an
+ * untouched one keeps both. Availability of the recording is the caller's concern.
  */
 export function matchPresenterSentence(
   script: PresenterScript, sentence: PresenterSentence, uses: readonly PresenterReadingUse[],
@@ -349,20 +413,21 @@ export function matchPresenterSentence(
   if (linked.length === 0) return { kind: "not_linked" };
 
   // How far into the sentence the pieces so far can reach, and how they got there.
-  let reached = new Map<number, PresenterReadingPiece[]>([[0, []]]);
+  let reached: (Reached & { pieces: PresenterReadingPiece[] })[] = [{ position: 0, wordings: new Map(), pieces: [] }];
   for (const { use, heard, ranges } of linked) {
-    const next = new Map<number, PresenterReadingPiece[]>();
-    for (const [start, pieces] of reached) {
+    const next = new Map<string, (typeof reached)[number]>();
+    for (const start of reached) {
       for (const { from, to } of ranges) {
-        for (const position of heard(sentence.spoken, start, from, to)) {
-          if (!next.has(position)) next.set(position, [...pieces, { readingId: use.readingId, from, to }]);
+        for (const place of heard(sentence.spoken, start, from, to)) {
+          const key = reachedKey(place);
+          if (!next.has(key)) next.set(key, { ...place, pieces: [...start.pieces, { readingId: use.readingId, from, to }] });
         }
       }
     }
-    reached = next;
+    reached = [...next.values()];
   }
-  const pieces = reached.get(sentence.spoken.length);
-  return pieces === undefined ? { kind: "changed" } : { kind: "matches", pieces };
+  const whole = reached.find(({ position }) => position === sentence.spoken.length);
+  return whole === undefined ? { kind: "changed" } : { kind: "matches", pieces: whole.pieces };
 }
 
 // ---- sentences that lost every word ID -------------------------------------
@@ -372,9 +437,15 @@ export function matchPresenterSentence(
  * Only a unique pair counts: exactly one removed sentence and exactly one
  * unmatched sentence with the same spoken words. Pass every removed sentence
  * and every sentence of the script that no reading is linked to.
+ *
+ * A copy of the line is not a retyped one, even once the original is deleted,
+ * and only the script's past can tell them apart. `wordIdsBefore` holds every
+ * word ID in the script before the edit being checked: a sentence made only of
+ * those was already there and is never paired, though it still counts as a
+ * second identical line. A caller that leaves it out must check this itself.
  */
 export function reattachRemovedSentences<Removed extends { text: string }>(
-  removed: readonly Removed[], unmatched: readonly PresenterSentence[],
+  removed: readonly Removed[], unmatched: readonly PresenterSentence[], wordIdsBefore?: ReadonlySet<string>,
 ): { removed: Removed; sentence: PresenterSentence }[] {
   const groups = new Map<string, { removed: Removed[]; sentences: PresenterSentence[] }>();
   const group = (spoken: readonly string[]) => {
@@ -391,6 +462,7 @@ export function reattachRemovedSentences<Removed extends { text: string }>(
     if (sentence.spoken.length > 0) group(sentence.spoken).sentences.push(sentence);
   }
   return [...groups.values()].flatMap((found) =>
-    found.removed.length === 1 && found.sentences.length === 1
+    found.removed.length === 1 && found.sentences.length === 1 &&
+    !(wordIdsBefore && found.sentences[0]!.words.every((word) => wordIdsBefore.has(word.wordId)))
       ? [{ removed: found.removed[0]!, sentence: found.sentences[0]! }] : []);
 }

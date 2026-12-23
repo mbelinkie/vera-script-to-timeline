@@ -7,17 +7,21 @@ import type { NarrationBlockV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 
+import { exampleReadings, recordingsExample } from "../../contracts/test/support/presenter-recordings-example.js";
 import { findDraftRowText, readRoot, seedRoot, type JsonObject } from "../src/tree.js";
 import { scriptFor } from "./helpers.js";
 
 /** Live editing changes characters, so a word whose first character goes loses its ID. */
 function live(text: string) {
-  const document = scriptFor(randomUUID(), [text]);
+  return liveRow(scriptFor(randomUUID(), [text]), 1);
+}
+
+function liveRow(document: ReturnType<typeof scriptFor>, rowIndex: number) {
   const doc = new Y.Doc();
   const ideas = { schemaVersion: "stt-idea-outline/v1", documentId: document.id, items: [] };
   doc.transact(() => { seedRoot(doc, { document, ideas } as unknown as JsonObject); });
-  const rowId = document.activeDraft.blocks[1]!.id;
-  const row = () => (readRoot(doc) as unknown as { document: typeof document }).document.activeDraft.blocks[1] as NarrationBlockV2;
+  const rowId = document.activeDraft.blocks[rowIndex]!.id;
+  const row = () => (readRoot(doc) as unknown as { document: typeof document }).document.activeDraft.blocks[rowIndex] as NarrationBlockV2;
   const words = presenterWords(row());
   return {
     row,
@@ -106,5 +110,52 @@ describe("recorded sentences in live editing", () => {
     const script = live(TWO);
     script.replace("Foxes", `${LAST} Foxes`);
     expect(script.outcomes(script.use())).toEqual(["0-4", "not_linked", "5-9"]);
+  });
+
+  it("a word deleted from the second half of a split leaves the first half recorded", () => {
+    const script = live("Ants build cities every evening foxes guard hills in January.");
+    script.replace(" foxes", ". Foxes");
+    script.replace(" Foxes", "");
+    expect(script.outcomes(script.use())).toEqual(["0-4", "changed"]);
+  });
+});
+
+describe("the shared recordings example in live editing", () => {
+  const { script } = recordingsExample;
+  const { "09": gate, "10": cost, "11": costs, "12": bell, "13": bellEnd } = exampleReadings(1);
+
+  it("rewording one sentence changes only that one, and typing it back restores it", () => {
+    const row = liveRow(script, 0);
+    expect(row.outcomes(gate!, cost!)).toEqual(["0-5", "0-4"]);
+    row.replace("dollars", "euros");
+    expect(row.outcomes(gate!, cost!)).toEqual(["0-5", "changed"]);
+    row.replace("euros", "dollars");
+    expect(row.outcomes(gate!, cost!)).toEqual(["0-5", "0-4"]);
+  });
+
+  it("the words said match, a mix does not", () => {
+    const row = liveRow(script, 0);
+    row.replace("cost ", "costs ");
+    expect(row.outcomes(cost!)[1]).toBe("changed");
+    expect(row.outcomes(costs!)[1]).toBe("0-4");
+    row.replace("dollars", "euros");
+    expect(row.outcomes(exampleReadings(2)["17"]!)[1]).toBe("changed");
+  });
+
+  it("sentences joined and split again stay recorded", () => {
+    const row = liveRow(script, 0);
+    row.replace("dawn. It", "dawn, it");
+    expect(row.outcomes(gate!, cost!)).toEqual(["0-5 + 0-4"]);
+    row.replace("dawn, it", "dawn. It");
+    expect(row.outcomes(gate!, cost!)).toEqual(["0-5", "0-4"]);
+  });
+
+  it("a reading of the end covers only the end", () => {
+    const row = liveRow(script, 1);
+    expect(row.outcomes(bell!)).toEqual(["0-4"]);
+    expect(row.outcomes(bellEnd!)).toEqual(["changed"]);
+    row.replace("Nobody could ", "");
+    expect(row.outcomes(bellEnd!)).toEqual(["2-4"]);
+    expect(row.outcomes(bell!)).toEqual(["changed"]);
   });
 });
