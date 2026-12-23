@@ -295,11 +295,24 @@ export type VisualSequenceEditCommandV2 =
       show: boolean;
     }
   | {
-      /** The only authored On Camera choice: Wide or Tight for one passage. */
+      /** The On Camera card's control: Wide or Tight for one whole passage, set by hand. */
       kind: "set_on_camera_framing";
       blockId: string;
       slotId: string;
       framing: OnCameraFramingV2;
+    }
+  | {
+      /**
+       * Wide or Tight for a run of words, splitting the passage they sit in.
+       * It is saved on the same On Camera slots as `set_on_camera_framing`.
+       * Without `framingBy` the choice counts as set by hand.
+       */
+      kind: "set_on_camera_framing_range";
+      blockId: string;
+      startTokenId: string;
+      endTokenId: string;
+      framing: OnCameraFramingV2;
+      framingBy?: "vera";
     }
   | {
       /**
@@ -486,9 +499,9 @@ export {
 } from "./research-clip-usage-v2.js";
 export {
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
-  commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
+  COMMENT_TYPES_V2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
-  type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2,
+  type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2, type CommentTypeV2,
   type CommentOperationV2, type CommentStateV2, type CommentResultV2,
 } from "./authoring-v2-comments.js";
 export { projectPrimarySequenceV2 } from "./authoring-v2-projection.js";

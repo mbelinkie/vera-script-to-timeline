@@ -11,12 +11,16 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from .build_compiler_bridge import invoke_bridge
+from .build_compiler_bridge import BlockedMediaNeeds, invoke_bridge
 from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .build_timeline_once import _companion
 from .media_preparation import MediaPreparationError, MediaTools
-from .music_input import resolve_music_bindings
+from .music_input import (
+    DEFAULT_ROW_AUDIO_TREATMENT,
+    freeze_row_audio_treatment,
+    resolve_music_bindings,
+)
 from .narration.cache import NarrationCache
 from .narration.cli import _validate_script
 from .narration.configuration import DEFAULT_PROFILE_ID, provider_for
@@ -152,19 +156,49 @@ def _reuse_handoff(
     return None
 
 
+def _awaits_first_binding(payload: Json) -> bool:
+    """A saved Update (or new placement) pins a clip but holds no old media claim."""
+    return (
+        payload.get("pictureKind") == "unresolved_visual"
+        and payload.get("frameBinding") is None
+        and payload.get("selectedSourceRange") is None
+        and payload.get("sourceUsage") is None
+    )
+
+
+def _attachment_mirrors(row: Json, payload: Json) -> bool:
+    """Whether this slot is the compiled copy of the row's unbound attached clip."""
+    clip = (row.get("attachedFootage") or {}).get("clip")
+    if clip is None or clip.get("researchClip") is None:
+        return False
+    slots = (row.get("primaryVisualSequence") or {}).get("slots", [])
+    return (
+        len(slots) == 1
+        and slots[0].get("payload") is payload
+        and clip["researchClip"] == payload.get("researchClip")
+        and clip.get("frameBinding") is None
+        and clip["visualOnlyTiming"].get("selectedSourceRange") is None
+        and _awaits_first_binding(payload)
+    )
+
+
 def _check_narrated_research(document: Json) -> None:
     for row in document["activeDraft"]["blocks"]:
         if row["type"] != "narration" or row["state"] != "active":
             continue
         attached = (row.get("attachedFootage") or {}).get("clip", {})
         sequence = row.get("primaryVisualSequence") or {}
-        visuals = [
-            attached,
-            *(slot.get("payload", {}) for slot in sequence.get("slots", [])),
-        ]
-        for visual in visuals:
+        payloads = [slot.get("payload", {}) for slot in sequence.get("slots", [])]
+        for visual in (attached, *payloads):
             snapshot = visual.get("researchClip")
-            if snapshot and not visual.get("frameBinding"):
+            if not snapshot or visual.get("frameBinding"):
+                continue
+            bindable = (
+                any(_attachment_mirrors(row, payload) for payload in payloads)
+                if visual is attached
+                else _awaits_first_binding(visual)
+            )
+            if not bindable:
                 raise ValueError(
                     f"RESEARCH_MEDIA_UNRESOLVED: {_label(snapshot)} on narration "
                     f"row {row['id']} needs a verified source binding"
@@ -188,6 +222,56 @@ def _narrated_research_occurrences(document: Json) -> list[tuple[Json, Json]]:
         for slot in sequence["slots"]
         if slot["kind"] == "content" and slot["payload"].get("researchClip")
     ]
+
+
+def _shorter_than_narration(document: Json, error: BlockedMediaNeeds) -> str | None:
+    """Name the narrated clips when their length is the only thing refused."""
+    clips = {
+        payload["frameBinding"]["mediaReferenceId"]: _label(payload["researchClip"])
+        for payload, _ in _narrated_research_occurrences(document)
+    }
+    names = []
+    for item in error.diagnostics:
+        name = clips.get(item.get("entityId"))
+        if item.get("code") != "SOURCE_INSUFFICIENT" or name is None:
+            return None
+        names.append(f'"{name}"')
+    if not names:
+        return None
+    return (
+        f"SOURCE_INSUFFICIENT: The range used from {', '.join(dict.fromkeys(names))} "
+        "is shorter than the narration it covers. "
+        "Use a longer range or shorten the narration."
+    )
+
+
+def _bind_updated_narration(
+    document: Json, payload: Json, folder: Path, tools: MediaTools
+) -> None:
+    """Give an unbound narration use its whole verified cut, in both saved copies.
+
+    The row, slot and boundary stay as authored. Only this build's copy of the
+    script changes, exactly as for a standalone clip.
+    """
+    row = next(
+        block
+        for block in document["activeDraft"]["blocks"]
+        if any(
+            slot.get("payload") is payload
+            for slot in (block.get("primaryVisualSequence") or {}).get("slots", [])
+        )
+    )
+    owners: list[Json] = [{"id": row["id"], "payload": payload, "visualOnlyTiming": {}}]
+    if _attachment_mirrors(row, payload):
+        owners.append(row["attachedFootage"]["clip"])
+    for owner in owners:
+        owner["researchClip"] = payload["researchClip"]
+        bind_research_cut(owner, folder, tools)
+    payload["frameBinding"] = owners[0]["frameBinding"]
+    payload["selectedSourceRange"] = owners[0]["visualOnlyTiming"][
+        "selectedSourceRange"
+    ]
+    payload["sourceUsage"] = {"sourceInFrame": 0}
 
 
 def _research_still_occurrences(document: Json) -> list[tuple[Json, Json]]:
@@ -362,6 +446,10 @@ def prepare_project(
     # Builds frozen here retain readable citation text in their report. Builds
     # frozen earlier carry no marker and keep their original report rules.
     dependencies["compiler"].setdefault("reportCitationText", "report-citation-text/v1")
+    # The sound rules work the same way: inputs prepared earlier carry none, so
+    # building them again gives the same fades.
+    if raw_document.get("rowAudioSpans"):
+        freeze_row_audio_treatment(dependencies, DEFAULT_ROW_AUDIO_TREATMENT)
     frozen = dependencies["document"]
     for document_key, frozen_key in (
         ("id", "documentId"),
@@ -499,21 +587,31 @@ def prepare_project(
         item_start = monotonic()
         snapshot = payload["researchClip"]
         payload_id = payload["payloadId"]
-        cut = find_cached_research_cut(
-            research_clip_folder(media_root, snapshot), snapshot
-        )
+        directory = research_clip_folder(media_root, snapshot)
+        cut = find_cached_research_cut(directory, snapshot)
+        status = "reused"
+        unbound = _awaits_first_binding(payload)
+        if cut is None and unbound:
+            # Fetch the exact pinned revision or nothing: a narration use never
+            # gets a slate or an earlier range in its place.
+            candidate = acquire(snapshot)
+            if candidate is not None:
+                cut = copy_cut(candidate, snapshot, directory, require_revision=True)
+                status = "copied"
         if cut is None:
             raise ValueError(
                 f"RESEARCH_MEDIA_UNRESOLVED: {_label(snapshot)} "
                 "needs its verified project cut"
             )
+        if unbound:
+            _bind_updated_narration(document, payload, cut, tools)
         path, _, descriptor = bind_narrated_research_cut(payload, owner, cut, tools)
         mappings[:] = [entry for entry in mappings if entry["payloadId"] != payload_id]
         mappings.append(descriptor)
         cut_sources[payload_id] = path
-        clip_times[payload_id] = (_label(snapshot), "reused", monotonic() - item_start)
+        clip_times[payload_id] = (_label(snapshot), status, monotonic() - item_start)
         ready += 1
-        reused += 1
+        reused += status == "reused"
 
     if cut_sources or failed:
         document.pop("liveContentHash")
@@ -531,7 +629,12 @@ def prepare_project(
         prepared_script = stage / "script.json"
         prepared_script.write_bytes(canonical_json(document))
         narration(prepared_script, dependencies, media_paths, media_root)
-        needs = compiler_media_needs(prepared_script, dependencies, media_root)
+        try:
+            needs = compiler_media_needs(prepared_script, dependencies, media_root)
+        except BlockedMediaNeeds as error:
+            if short := _shorter_than_narration(document, error):
+                raise ValueError(short) from error
+            raise
         dependencies["timeline"]["durationFrames"] = needs["durationFrames"]
         still_delivery = prepare_still_inputs(
             needs,

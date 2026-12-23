@@ -715,6 +715,20 @@ describe("live collaboration", () => {
     expect(runs.find((run) => run.text.includes("hello"))?.actorId).toBe(h.owner.principalId);
   });
 
+  it("lists live history in the order it happened past the ninth entry", async () => {
+    const h = await harness(["hello world"]);
+    const [row] = h.rowIds as [string];
+    const writer = client();
+    const connection = await link(h.hub, h.projectId, h.owner, writer);
+    await settle(connection);
+    for (let edit = 0; edit < 11; edit++) {
+      editRow(writer, row, (text) => text + "!");
+      await settle(connection);
+    }
+    const order = (await h.collaboration.history(h.projectId, h.owner)).map(({ liveSequence }) => liveSequence);
+    expect(order).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  });
+
   it("keeps a merge that fails validation, reports it as not buildable, and loses no text", async () => {
     const h = await harness(["hello world", "second row"]);
     const [row, other] = h.rowIds as [string, string];
@@ -1377,6 +1391,7 @@ describe("live collaboration", () => {
         expect(offline.failure).toBe("restore_draft_storage_failed");
         expect(offline.read()).toEqual(draftRoot);
         expect(offline.retainedRestoreDrafts).toHaveLength(1);
+        expect(offline.hasKeptOfflineRestoreDraft).toBe(false); // not kept until it is stored
         offline.retry();
         await settle(owner, returning);
         expect(savedDrafts).toEqual([]);
@@ -1391,6 +1406,8 @@ describe("live collaboration", () => {
         restoreRevision: 0, basis: { documentRevision: revision, liveSequence }, root: draftRoot,
       })]);
       expect(offline.hasUnsyncedChanges).toBe(false);
+      expect(offline.hasKeptOfflineRestoreDraft).toBe(true);
+      expect(online.hasKeptOfflineRestoreDraft).toBe(false);
       expect(await h.documents.getDocument(h.projectId, h.owner)).toMatchObject({
         revision: restored.revision, digest: restored.digest,
       });
@@ -1403,11 +1420,13 @@ describe("live collaboration", () => {
       expect(rowText(offline, row)).toBe("hello world");
       expect(offline.hasAcknowledgedDocument).toBe(true);
       expect(offline.retainedRestoreDrafts).toEqual(savedDrafts);
+      expect(offline.hasKeptOfflineRestoreDraft).toBe(true);
       resumed.drop();
       const reloaded = client({ restoreDraftStore: store });
       const reloadedLink = await link(h.hub, h.projectId, h.editor, reloaded);
       await settle(owner, reloadedLink);
       expect(reloaded.retainedRestoreDrafts).toEqual(savedDrafts);
+      expect(reloaded.hasKeptOfflineRestoreDraft).toBe(false);
       expect(rowText(reloaded, row)).toBe("hello world");
       expect(await h.documents.getDocument(h.projectId, h.owner)).toMatchObject({
         revision: restored.revision, digest: restored.digest,
@@ -1419,6 +1438,39 @@ describe("live collaboration", () => {
       expect(online.hasAcknowledgedDocument).toBe(true);
       expect(online.retainedRestoreDrafts).toEqual([]);
     } finally { await h.hub.close(); }
+  });
+
+  it("#1412 does not say a draft was kept after ordinary offline edits", async () => {
+    const h = await harness();
+    const row = h.rowIds[0]!;
+    const offline = client();
+    try {
+      const editor = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(editor);
+      editor.drop();
+      editRow(offline, row, (text) => text + " offline");
+      await settle(await link(h.hub, h.projectId, h.editor, offline));
+      expect(offline.state).toBe("synced");
+      expect(rowText(offline, row)).toBe("hello world offline");
+      expect(offline.retainedRestoreDrafts).toEqual([]);
+      expect(offline.hasKeptOfflineRestoreDraft).toBe(false);
+    } finally { await h.hub.close(); }
+  });
+
+  it("#1412 does not call an edit offline when a Restore lands while connected", async () => {
+    const item = client();
+    const remote = new Y.Doc();
+    try {
+      remote.getMap("fixture").set("seed", "before");
+      item.attach({ send: () => undefined, close: () => undefined });
+      item.receive(encodeMessage({ type: "stateVector", stateVector: Y.encodeStateVector(remote) }));
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote) }));
+      item.doc.getMap("fixture").set("local", "in flight");
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote), restoreRevision: 1 }));
+      await vi.waitFor(() => { expect(item.hasPendingRestoreDraft).toBe(false); });
+      expect(item.retainedRestoreDrafts).toHaveLength(1);
+      expect(item.hasKeptOfflineRestoreDraft).toBe(false);
+    } finally { remote.destroy(); }
   });
 
   it("#1095 re-enables Try again after a retried draft save fails twice, then succeeds", async () => {

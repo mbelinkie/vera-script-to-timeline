@@ -14,7 +14,8 @@ import settingsSchema from "../../../contracts/authoring-project-settings-v1.sch
 import settingsV2Schema from "../../../contracts/authoring-project-settings-v2.schema.json" with { type: "json" };
 
 export type ErrorCode = "invalid_request" | "not_found" | "version_conflict" |
-  "setting_conflict" | "idempotency_conflict" | "already_exists" | "service_unavailable";
+  "setting_conflict" | "idempotency_conflict" | "already_exists" | "service_unavailable" |
+  "content_mismatch";
 
 export class ProjectDocumentError extends Error {
   override readonly name = "ProjectDocumentError";

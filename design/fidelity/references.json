@@ -1014,6 +1014,272 @@
       "entries": {
         "default": "Script to Timeline - Two-Column Authoring S01-S03 v3.dc.html"
       }
+    },
+    {
+      "id": "clip-breaker-r2",
+      "title": "Clip Breaker r2 (approved 1280 and 1024 screens)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-09",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1108",
+        "note": "SOURCE.md: Producer approved both sizes on 2026-12-09, including intrinsic brick text width and ready stats minimum content width at 1280. Original #1000 remains historical."
+      },
+      "authority": [
+        "The Play while you wait offer in Latest build",
+        "The game overlay",
+        "The 'timeline ready' card"
+      ],
+      "background": [
+        "The build screen behind it"
+      ],
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-1108/clipbreaker-1024-r2/export",
+        "files": {
+          "DESIGN DECISIONS.md": {
+            "size": 7455,
+            "sha256": "4bb2ae52608ec1ecfddfb5a09439115fe5e11d840823e8523cdcb11f0eba75d4"
+          },
+          "README.md": {
+            "size": 2743,
+            "sha256": "16fc05bf974365c0f45ef51c43751df0dddcf82de6669812cdade8ef09e83a27"
+          },
+          "SHA256SUMS": {
+            "size": 987,
+            "sha256": "43f5fc4293059c22ad567edda09a903adaab7263d620b2bd4cdfb981966648a2"
+          },
+          "TL1108 Clip Breaker 1024 r2.dc.html": {
+            "size": 71112,
+            "sha256": "f24d6acbd03e182d19889f994df98a0fee4e81896b63756e46964ebce6ebe496"
+          },
+          "approved-clipbreaker/Main.dc.html": {
+            "size": 4649,
+            "sha256": "a5c61a208d553d8b9647547265dbfa2bd0e71b65b1466d23ec7924cf55e182e1"
+          },
+          "approved-clipbreaker/Play-empty-script.dc.html": {
+            "size": 6423,
+            "sha256": "8a56ef88b987a0cdb1935b56d7c7acaf695def3fde4da2759de39e48d32496ef"
+          },
+          "approved-clipbreaker/Play-long-script.dc.html": {
+            "size": 7145,
+            "sha256": "ef6008e8f8421e83930862e92c8d6f2fc1b6136b59898481b7d83ad83ba3215d"
+          },
+          "approved-clipbreaker/Play-short-script.dc.html": {
+            "size": 7135,
+            "sha256": "86dec6969a0d7a10f7da3d80f0f43cdbcea36ec2a15f1b7518cbec68dd72e03c"
+          },
+          "approved-clipbreaker/Timeline-ready.dc.html": {
+            "size": 8701,
+            "sha256": "105e13996ca157b11c4cae6577350bcf00629cafd1154a5e007256da8f7ecb82"
+          },
+          "approved-clipbreaker/support.js": {
+            "size": 79899,
+            "sha256": "a7ac02b4c1ce0b48018ad93d703ce6e406f6f8f48700e9d87cda31edbaa60e1a"
+          },
+          "support.js": {
+            "size": 79899,
+            "sha256": "a7ac02b4c1ce0b48018ad93d703ce6e406f6f8f48700e9d87cda31edbaa60e1a"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1108 Clip Breaker 1024 r2.dc.html"
+      }
+    },
+    {
+      "id": "table-card-r3",
+      "title": "Table card r3 (approved 1280 and 1024 screens)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-09",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1108",
+        "note": "SOURCE.md: Producer approved both sizes on 2026-12-09, including the three revised 1280 screens and compact panel/pick behavior. Original #1041 remains historical. Table app capture awaits #1177."
+      },
+      "authority": [
+        "Graphic submenu split into Transparent and Opaque",
+        "Table card",
+        "Table panel",
+        "Highlights outside the frame",
+        "Expand view",
+        "Set highlight word"
+      ],
+      "background": [
+        "App frame (26 px strip, 50 px header, 44 px toolbar: r36 governs, C1)",
+        "Role label (C2)",
+        "Script rows and Footage cards (C3)",
+        "The add-visual menu apart from the Graphic submenu (C4)"
+      ],
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-1108/table-1024-r3/export",
+        "files": {
+          "SHA256SUMS": {
+            "size": 1064,
+            "sha256": "90ba40aa9a1116862efd60f059de8bf741462e62035e6dbe4282bf6f31bd1d74"
+          },
+          "TL1108 Table 1024 r3.dc.html": {
+            "size": 565876,
+            "sha256": "1c7ef51fd57605f18a775e29d072c82acf1ec8e9829c57ab8bd3656ec4db7f89"
+          },
+          "approved/Edit.dc.html": {
+            "size": 31183,
+            "sha256": "f9366c58ebb0f42257d2687d8410d792b187107e67acdb4fe57380253cfb36a3"
+          },
+          "approved/Expanded.dc.html": {
+            "size": 29220,
+            "sha256": "0eab72970ee9d265df0adf00ff9628f8aecc948b1d46e0395c5e113bacf15874"
+          },
+          "approved/Groups.dc.html": {
+            "size": 42272,
+            "sha256": "99c2ae47b1d6d53ff16e25f8c0871a94623ee01deb55bb1a88fe1d3ff2c94eb1"
+          },
+          "approved/Main.dc.html": {
+            "size": 15144,
+            "sha256": "c4e32e116d6fd52aab85b27987cf8b7cad778b191da68cfb6065bb997f049ca9"
+          },
+          "approved/Paste.dc.html": {
+            "size": 29670,
+            "sha256": "6ca640ca19621b7575e9d8af5bd3a63e75530fa6e6294b4b414b68693d14088d"
+          },
+          "approved/Pick.dc.html": {
+            "size": 31738,
+            "sha256": "f9b1a1f0a768827a7ee3b99cfad21b8b4a469bc61b60704b8c7e49fa077af085"
+          },
+          "approved/Refuse.dc.html": {
+            "size": 10261,
+            "sha256": "bc89048aff3149d6c33741a128bfdcbd62ac4f5755b1652eff2260ed617d4950"
+          },
+          "approved/Saved.dc.html": {
+            "size": 8152,
+            "sha256": "02be88b620a15c2816d1486496cecab0d3833ec703be90292ccd65ae5c281e7c"
+          },
+          "approved/Unticked.dc.html": {
+            "size": 30763,
+            "sha256": "18fda604705a4c88ca3ff5d00d0d70d4503da961facc51a26dd2d7a5f2301894"
+          },
+          "approved/support.js": {
+            "size": 79899,
+            "sha256": "a7ac02b4c1ce0b48018ad93d703ce6e406f6f8f48700e9d87cda31edbaa60e1a"
+          },
+          "support.js": {
+            "size": 79899,
+            "sha256": "a7ac02b4c1ce0b48018ad93d703ce6e406f6f8f48700e9d87cda31edbaa60e1a"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1108 Table 1024 r3.dc.html"
+      }
+    },
+    {
+      "id": "tl1106-settings-r7",
+      "title": "TL1106 Project settings r7 (approved background card)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-08",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1106",
+        "quote": "Approved by the Producer on 2026-12-08 (mbelinkie/vera-script-to-timeline#1106)."
+      },
+      "authority": [
+        "Background behind images in Project settings, Video & audio (first independent slice of #1170)"
+      ],
+      "background": [
+        "Other r7 sections remain separate slices; no change to the existing S03 or TL1104 region authority."
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1106/tl1106-project-settings-r7-approved.zip",
+        "size": 152395,
+        "sha256": "0349c9b469360cad750cc9d407b2300fbf2f1c6b37ff41e7906c52606bfb2e9b",
+        "members": {
+          "source/TL1106 Project settings r7.dc.html": {
+            "size": 530068,
+            "sha256": "9c50c46e43009b595298a0ea1a6d27dd52e04f9d8d290582e19cc7253f9a116c"
+          },
+          "source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "source/assets/tl1106-presenter.png": {
+            "size": 6629,
+            "sha256": "06901170b449000b119648e1f77f5949e69e8a95420b5f510ca71071409b2bd4"
+          }
+        }
+      },
+      "entries": {
+        "default": "source/TL1106 Project settings r7.dc.html"
+      }
+    },
+    {
+      "id": "s03-r36-1934-row-menu",
+      "title": "S03 r36 with the #1934 row menu improvement",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-22",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1933",
+        "note": "Standing go-ahead in #1933 for improvements that follow the rules (here: alignment). Matthew has not looked at this one separately."
+      },
+      "authority": [
+        "A script row's ⋯ menu and its items"
+      ],
+      "background": [
+        "Everything else in this file is r36, unchanged, and has no authority here"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1934/s03-r36-row-menu.zip",
+        "size": 3220949,
+        "sha256": "02d9415ce987561eb411e691f5963fd1d852c16a0e9603c32e07c1c1e255fd42",
+        "members": {
+          "source/S03 Integrated Authoring r36 - 1934 row menu.dc.html": {
+            "size": 5018642,
+            "sha256": "cff8e7f7c2bb71e1693e08d150414aa780a4cc1acc680e39f5631ebffa52b190"
+          },
+          "source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "source/r30-checks.js": {
+            "size": 37554,
+            "sha256": "33d6a1e2d90f086fc56cbfd6390327fdb384f3b4d3b86f3803ef783c71b76bc6"
+          },
+          "source/assets/scratch_article_capture.png": {
+            "size": 92241,
+            "sha256": "3a0560b46cfb242a61c22cefa2cc540f68138a641b7930e15be44c132d54636f"
+          }
+        }
+      },
+      "entries": {
+        "default": "source/S03 Integrated Authoring r36 - 1934 row menu.dc.html"
+      },
+      "supplements": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-59/r36/supplement",
+        "note": "r36 imports S03 Comment Discussion r32; the handoff zip left it out. Same file, unchanged, from the design archive (claude-design-export-2026-12-03.zip member S03 Comment Discussion r32.dc.html). #1165",
+        "files": {
+          "S03 Comment Discussion r32.dc.html": {
+            "size": 10464,
+            "sha256": "d1c0ccc1faa8da805ecae3ef331cbb34e88d5b61d34c0faf3896468ed31ed45c",
+            "stageAs": "source/S03 Comment Discussion r32.dc.html"
+          }
+        }
+      }
     }
   ]
 }

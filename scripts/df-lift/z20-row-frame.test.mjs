@@ -118,11 +118,12 @@ test("Z20 generated shell bindings are literal saved values and stable mounts at
   };
   const title = "<img src=x onerror=alert(1)>";
   for (const viewport of ["1280x800", "1024x768"]) {
-    for (const role of [undefined, "viewer"]) {
+    for (const role of ["producer", "editor", "viewer", "researcher", undefined, null, "unknown"]) {
+      const readOnly = !["producer", "editor"].includes(role);
       const heading = createZ20Block(document, { kind: "heading", id: "h", title, menuTitle: title }, viewport, role);
       assert.equal(heading.attrs["data-z20-block"], "h");
       assert.equal(heading.children[0].children[0].children[0].text, title);
-      assert.equal(heading.children.length, role === "viewer" ? 2 : 3);
+      assert.equal(heading.children.length, readOnly ? 2 : 3);
       const row = createZ20Block(document, { kind: "row", id: "r", type: "direction", sectionId: "h", label: title, name: title }, viewport, role);
       assert.equal(row.attrs["data-z20-row-kind"], "direction");
       // r36 names the band through its controls, not with a label of its own.
@@ -137,8 +138,8 @@ test("Z20 generated shell bindings are literal saved values and stable mounts at
       assert.equal(row.children[1].attrs["data-rowid"], "r");
       const strip = row.children[1].children[0];
       assert.equal(strip.attrs["data-df-variant"], viewport);
-      assert.equal(strip.children.length, role === "viewer" ? 1 : 2);
-      if (role !== "viewer") {
+      assert.equal(strip.children.length, readOnly ? 1 : 2);
+      if (!readOnly) {
         const menu = strip.children[1];
         assert.equal(menu.attrs.type, "button");
         assert.equal(menu.attrs.id, "rm-r");
@@ -327,4 +328,55 @@ test("Z20 shared divider captures the painted pair, gates controls and releases 
   await addRow.fire("click");
   assert.equal(calls.length, 2);
   assert.ok(original.every(band => band.children.length === 2));
+});
+
+test("Z20 region mounts read-only Reader chrome and preserves Writer controls at both sizes", async () => {
+  const { default: region } = await import("../../packages/project-service-host/browser/next/50-z20-rows.region.js");
+  const blocks = [
+    { id: "h", type: "section", title: "Heading" },
+    { id: "a", type: "narration", text: "One" },
+    { id: "b", type: "narration", text: "Two" },
+  ];
+  for (const compact of [false, true]) {
+    for (const role of ["viewer", "researcher", "unknown", undefined, "producer", "editor"]) {
+      const view = {
+        getComputedStyle: () => ({ getPropertyValue: () => "1100px" }),
+        matchMedia: () => ({ matches: compact, addEventListener() {}, removeEventListener() {} }),
+      };
+      const document = { defaultView: view, createTextNode: text => ({ text, children: [] }) };
+      const element = tag => ({
+        tag, ownerDocument: document, attrs: {}, children: [],
+        setAttribute(key, value) { this.attrs[key] = value; },
+        append(...children) {
+          for (const child of children) { child.parent = this; this.children.push(child); }
+        },
+        remove() {
+          if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this);
+        },
+      });
+      document.createElement = element;
+      document.createElementNS = (_, tag) => element(tag);
+      const frame = element("main"), slots = new Map(), cleanups = [];
+      region.mount({
+        requireSlot: key => { assert.equal(key, "rowMount"); return frame; },
+        savedProject: { head: { document: { activeDraft: { blocks } } }, headerContext: { role } },
+        // Isolate receipt role from the separate writable gap controller.
+        edits: { writable: false },
+        slots, defer: fn => cleanups.push(fn),
+      });
+      const root = slots.get("z20Root");
+      const walk = node => [node, ...(node.children ?? []).flatMap(walk)];
+      const count = attr => walk(root).filter(node => Object.hasOwn(node.attrs ?? {}, attr)).length;
+      const context = role + " " + (compact ? "1024x768" : "1280x800");
+      const writable = role === "producer" || role === "editor";
+      assert.equal(root.children.length, 3, context);
+      assert.equal(count("data-rowmenu"), writable ? 2 : 0, context);
+      assert.equal(count("data-secmore"), writable ? 1 : 0, context);
+      assert.equal(count("data-cmt-addrow"), writable ? 2 : 0, context);
+      assert.equal(count("data-rowstrip"), 2, context);
+      cleanups.forEach(fn => fn());
+      assert.equal(slots.has("z20Root"), false, context);
+      assert.equal(frame.children.length, 0, context);
+    }
+  }
 });

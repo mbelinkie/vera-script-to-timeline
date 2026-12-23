@@ -10,6 +10,8 @@ import { isViewerState, measureCapturedRegion, measurePairs, revealWhole, resolv
 import { isZ23AudioVisualOnly } from "./z23-music-brackets.measure-state.mjs";
 import { viewerFraming } from "./z30-on-camera.measure-state.mjs";
 import { isZ32StillViewer } from "./z32-cards.measure-state.mjs";
+import { headerRoleAccount } from "./z10-header.measure-state.mjs";
+import { isZ33GraphicViewer } from "./z33-graphics.measure-state.mjs";
 
 // /next/ sends only same-origin GETs, with one named exception (Producer, 2026-12-08,
 // TL#1289): the read-only first-frame POST behind footage card pictures.
@@ -33,9 +35,13 @@ export function isNextLibraryRead(request, origin) {
     if (value.action === "frame") {
       if (!frame(value.frame)) return false;
       keys.push("frame");
-    } else if (value.action === "preview") {
+    } else if (value.action === "preview" || value.action === "segment") {
       if (!frame(value.startFrame) || !frame(value.endFrame) || value.endFrame <= value.startFrame) return false;
       keys.push("startFrame", "endFrame");
+      if (value.action === "segment") {
+        if (typeof value.mediaReferenceId !== "string" || !uuid.test(value.mediaReferenceId)) return false;
+        keys.push("mediaReferenceId");
+      }
     } else if (value.action !== "describe") return false;
     return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
   } catch { return false; }
@@ -74,7 +80,7 @@ export function recordNextRequests(page, origin, { allowLibraryReads = false } =
 }
 
 // The callback must finish before main() closes the isolated synthetic host.
-export async function withSeed(afterSeed, { variant = "default", audioVisualOnly = false, viewer = false } = {}) {
+export async function withSeed(afterSeed, { variant = "default", audioVisualOnly = false, viewer = false, editor = false, researcher = false } = {}) {
   const { main } = await import("../seed-design-script.mjs");
   const scratch = await mkdtemp(path.join(os.tmpdir(), "vera-next-seed-"));
   try {
@@ -84,7 +90,7 @@ export async function withSeed(afterSeed, { variant = "default", audioVisualOnly
     return await main(["--start-host", "--research-standin", "--timed", "--media", media,
       "--standins", path.join(scratch, "standins"), "--run", "next-" + process.pid + (audioVisualOnly ? "-z23-visual-only" : ""),
       ...(variant === "default" ? [] : ["--quote-variant", variant]),
-      ...(audioVisualOnly ? ["--z23-audio-visual-only"] : [])], { afterSeed, viewer });
+      ...(audioVisualOnly ? ["--z23-audio-visual-only"] : [])], { afterSeed, viewer, ...(editor ? { editor } : {}), ...(researcher ? { researcher } : {}) });
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
@@ -113,8 +119,11 @@ export async function measureReference({ browser, server, inputs, staged, page, 
   const existing = new Set(browser.contexts());
   try {
     const stateFrame = inputs.states.states.find(state => state.id === region.state)?.frame;
+    // Match the gate's routed-region readiness: a stateless interaction may
+    // create the crop itself. Do not wait for it before replaying its setup.
+    const waitSelector = region.design.setup?.length ? stateFrame ?? null : stateFrame ?? region.design.selector;
     const opened = await openDesign(browser, server, inputs.references, staged,
-      side, viewport, stateFrame ?? region.design.selector);
+      side, viewport, waitSelector);
     // openDesign leaves the design clock paused. Settle the state screen (or, with
     // no named state, the crop itself) before scrolling: its startup replay may create the crop or scroll the page, and
     // would otherwise move a revealed crop during the capture's own settle.
@@ -139,9 +148,17 @@ export async function measureReference({ browser, server, inputs, staged, page, 
   }
 }
 
-export async function assertReceipt(page, projectId, saved) {
+export async function assertReceipt(page, projectId, saved, stage = "initial receipt") {
   const frame = page.locator("#next-frame");
-  await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+  try {
+    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+  } catch (error) {
+    // Preserve failure and the original timeout; report only the bounded public
+    // frame state, not the project's contents, requests or session details.
+    const observed = await frame.getAttribute("data-state", { timeout: 1000 }).catch(() => null);
+    const state = ["loading", "error", "ready"].includes(observed) ? observed : "unknown";
+    throw new Error(`measurement receipt ${stage}: frame state=${state}; ${error.message}`, { cause: error });
+  }
   assert.equal(await frame.getAttribute("data-project-id"), projectId);
   assert.equal(await frame.getAttribute("data-revision"), String(saved.revision));
   const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
@@ -209,27 +226,81 @@ export function groupSeedPairs(pairs, hooks) {
 
 // Only explicitly enrolled region/state pairs (#1555, #1561 and #1585 selection) use the separate Viewer session.
 export function needsViewer(region) {
-  return isViewerState(region) && (
-    viewerFraming(region) !== null || isZ32StillViewer(region) ||
+  return headerRoleAccount(region) === "viewer" || isViewerState(region) && (
+    viewerFraming(region) !== null || isZ32StillViewer(region) || isZ33GraphicViewer(region) ||
     (region.state === "s03.role-viewer" &&
       ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer",
-        "s03.dfz-z21-prose.role-viewer", "s03.dfz-z11-header-row2.role-viewer"].includes(region.id)) ||
+        "s03.dfz-z21-prose.role-viewer", "s03.dfz-z11-header-row2.role-viewer",
+        "s03.dfz-z60-read-only-note.role-viewer"].includes(region.id)) ||
+    (region.id === "tl1106.image-background.role-viewer" && region.state === region.id) ||
     (region.id === "s03.dfz-z51-selection.role-viewer" && region.state === "s03.selected-words-role-viewer") ||
     (region.id === "s03.dfz-z51-selection.invalid.role-viewer" && region.state === "s03.selected-words-invalid")
   );
 }
 
-export async function withViewerSession(browser, { viewer, origin, projectId, saved }, use) {
-  assert.ok(viewer?.storageState && viewer.actorId && viewer.origin !== origin,
-    "a separate seeded Viewer account is required");
-  const context = await browser.newContext({ storageState: viewer.storageState,
+/** The one Editor capture (#1170): the seed's own Editor member, through a real account session. */
+export const needsEditor = region =>
+  region.id === "tl1106.image-background.role-editor" && region.state === region.id;
+
+
+/** The real account a region must be captured from, or null for the enrolled Producer. */
+export function requiredRoleAccount(region) {
+  return needsViewer(region) ? "viewer" : needsEditor(region) ? "editor" : headerRoleAccount(region);
+}
+/** Which separate accounts the seed must provide for these regions. */
+export function requestedRoleAccounts(regions) {
+  const roles = new Set(regions.map(requiredRoleAccount));
+  return { viewer: roles.has("viewer"), editor: roles.has("editor"), researcher: roles.has("researcher") };
+}
+/** Opens the region's required account; the role headers also prove its exact identity. */
+export function withRequiredSession(browser, seed, region, use) {
+  const role = requiredRoleAccount(region);
+  if (headerRoleAccount(region)) return withRoleAccountSession(browser, seed, role, use);
+  return (role === "viewer" ? withViewerSession : withEditorSession)(browser, seed, use);
+}
+
+// New role-header fixtures must prove the identity as well as the role on
+// the same saved project. No caller-supplied role query or rendered override.
+export async function withRoleAccountSession(browser, seed, role, use) {
+  assert.ok(["editor", "researcher", "viewer"].includes(role), "unsupported role account");
+  const { [role]: account, origin, projectId, saved } = seed;
+  assert.ok(account?.storageState && account.actorId && account.origin !== origin, "a separate seeded " + role + " account is required");
+  const context = await browser.newContext({ storageState: account.storageState,
     deviceScaleFactor: 1, locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" });
   try {
-    const receipt = await sessionRole(context, viewer.origin, projectId, saved);
-    assert.equal(receipt.mode, "account", "Viewer must use an account session");
+    const page = await context.newPage();
+    try {
+      await page.goto(new URL("/next/?project=" + projectId, account.origin).href);
+      const receipt = await assertReceipt(page, projectId, saved);
+      assert.equal(receipt.headerContext?.mode, "account");
+      assert.equal(receipt.headerContext?.role, role);
+      const access = await page.evaluate(async projectId => {
+        const { readProjectSession } = await import("/next/read-project.js");
+        return (await readProjectSession(projectId, "", fetch, { includeHeaderContext: true })).accountAccess;
+      }, projectId);
+      assert.equal(access?.actorId, account.actorId, "wrong verified fixture actor");
+      assert.equal(access?.role, role, "wrong verified fixture role");
+      assert.ok(Number.isSafeInteger(access?.membershipVersion) && access.membershipVersion > 0);
+    } finally { await page.close(); }
+    return await use({ context, origin: account.origin, role });
+  } finally { await context.close(); }
+}
+
+export const withViewerSession = (browser, seed, use) => withMemberSession(browser, seed, "viewer", "Viewer", use);
+export const withEditorSession = (browser, seed, use) => withMemberSession(browser, seed, "editor", "Editor", use);
+
+async function withMemberSession(browser, seed, wanted, label, use) {
+  const { [wanted]: member, origin, projectId, saved } = seed;
+  assert.ok(member?.storageState && member.actorId && member.origin !== origin,
+    `a separate seeded ${label} account is required`);
+  const context = await browser.newContext({ storageState: member.storageState,
+    deviceScaleFactor: 1, locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" });
+  try {
+    const receipt = await sessionRole(context, member.origin, projectId, saved);
+    assert.equal(receipt.mode, "account", `${label} must use an account session`);
     const role = receipt.role;
-    assert.equal(role, "viewer", "seeded account must have actual Viewer membership");
-    return await use({ context, origin: viewer.origin, role });
+    assert.equal(role, wanted, `seeded account must have actual ${label} membership`);
+    return await use({ context, origin: member.origin, role });
   } finally { await context.close(); }
 }
 
@@ -257,7 +328,7 @@ async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOn
   const { chromium } = await import("playwright");
   const { LAUNCH_ARGS, startStaticServer, STAGING_ROOT } = await import("../visual-fidelity-capture.mjs");
   let run;
-  await withSeed(async ({ page, origin, projectId, saved, readSaved, account, report, viewer }) => {
+  await withSeed(async ({ page, origin, projectId, saved, readSaved, account, report, viewer, editor, researcher }) => {
     assert.equal(report.quoteVariant ?? "default", variant);
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
@@ -304,10 +375,10 @@ async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOn
               url.searchParams.set("project", prepared.projectId);
               for (const [key, value] of Object.entries(plan.query ?? {})) url.searchParams.set(key, value);
               await next.goto(url.href);
-              await assertReceipt(next, prepared.projectId, prepared.saved);
+              await assertReceipt(next, prepared.projectId, prepared.saved, "before state setup");
               const result = await withMeasurementState(plan, { page: next, viewport, saved: prepared.saved, report }, () =>
                 measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
-              await assertReceipt(next, prepared.projectId, prepared.saved);
+              await assertReceipt(next, prepared.projectId, prepared.saved, "after state restore");
               assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === captureOrigin),
                 "next loads only same-origin GETs");
               assert.deepEqual(errors, []);
@@ -323,8 +394,10 @@ async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOn
           // Preserve order, and contain a failed Viewer probe to its own pair.
           const results = [];
           for (const pair of pairs) {
-            const measured = needsViewer(pair.region) && viewer
-              ? await withViewerSession(browser, { viewer, origin, projectId, saved }, session =>
+            const required = requiredRoleAccount(pair.region);
+            const seed = { viewer, editor, researcher, origin, projectId, saved };
+            const measured = required && (seed[required] || headerRoleAccount(pair.region))
+              ? await withRequiredSession(browser, seed, pair.region, session =>
                 measurePairs([pair], hooks, (p, plan) => capture(p, plan, session), session))
                 .catch(error => ({ results: [{ region: pair.region.id, state: pair.region.state,
                   viewport: pair.viewport, status: "capture failed", error: String(error.message ?? error) }] }))
@@ -336,7 +409,7 @@ async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOn
         } finally { await context.close(); }
       } finally { await browser.close(); }
     } finally { await server.close(); }
-  }, { variant, audioVisualOnly, viewer: pairs.some(({ region }) => needsViewer(region)) });
+  }, { variant, audioVisualOnly, ...requestedRoleAccounts(pairs.map(({ region }) => region)) });
   assert.ok(run, "seed callback did not run");
   return run;
 }

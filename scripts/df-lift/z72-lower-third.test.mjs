@@ -183,8 +183,10 @@ test("ambiguous selection, missing project, empty, viewer, unrelated graphics an
   assert.equal(selectedLowerThird(receipt(row), pinned), null);
   assert.equal(selectedLowerThird(receipt(), pinned), null);
   assert.equal(selectedLowerThird(undefined, pinned), null);
-  const viewer = receipt(savedRow()); viewer.headerContext.role = "viewer";
-  assert.equal(selectedLowerThird(viewer, pinned), null);
+  for (const role of ["viewer", "researcher", null, "unknown"]) {
+    const viewer = receipt(savedRow()); viewer.headerContext.role = role;
+    assert.equal(selectedLowerThird(viewer, pinned), null);
+  }
   delete second.lowerThird;
   assert.equal(selectedLowerThird(receipt(row), pinned).id, "event");
   row.overlayEvents[0].payload.source.revisionId = "";

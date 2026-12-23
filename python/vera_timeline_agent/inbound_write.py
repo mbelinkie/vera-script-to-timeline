@@ -4,10 +4,18 @@ import json
 from collections.abc import Mapping
 from copy import deepcopy
 from fractions import Fraction
+from math import ceil
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
-from .review_target_rules import _kinds, inbound_review, resolve_changes
+from .observe_timeline_cli import _source_length
+from .review_target_rules import (
+    _events_by_row,
+    _kinds,
+    inbound_review,
+    resolve_changes,
+    script_changes,
+)
 from .v2_package import _compiler_hash
 
 Json = dict[str, Any]
@@ -31,19 +39,239 @@ def _clip(item: Json, start: int) -> Json:
     return result
 
 
-def _cut(saved: Json, start: int, seen: Json, history: Json, kinds: Json) -> Json:
+def _clip_key(event: Json) -> str:
+    # A still credit's event ID holds its absolute frames, so name its picture.
+    credit = event.get("stillCredit")
+    return f"credit:{credit['pictureEventId']}" if credit else str(event["eventId"])
+
+
+def _clip_content(event: Json) -> tuple[Any, ...]:
+    """What a native cut cannot carry: a clip's look, level and sound in point.
+
+    The compiler gives source sound no delivered range, so its new in point
+    cannot be placed in the file Resolve already has.
+    """
+    sound = event.get("audio") or {}
+    return (
+        event["kind"],
+        event["provenance"].get("originalSourceHash"),
+        (event.get("resolveClip") or {}).get("mediaId"),
+        (event.get("stillCredit") or {}).get("text"),
+        *(sound.get(k) for k in ("audioPolicy", "gainDb", "streamIndex")),
+        (sound.get("sampleRange") or {}).get("startFrame"),
+        *(
+            repr(event.get(k))
+            for k in ("pictureTreatment", "lowerThird", "quoteBox", "table")
+        ),
+    )
+
+
+def _file_end(event: Json) -> int:
+    """The last source frame known to exist in the file Resolve was given."""
+    provenance = event["provenance"]
+    original = provenance.get("originalSourceHash")
+    if original and original == provenance.get("deliveredSourceHash"):
+        # The original itself was delivered, not a file cut to this clip.
+        frames = event["sourceTimeMapping"]["sourceFrameMap"]
+        return int(frames["decodedPackageFrameCount"])
+    return int(event["sourceRange"]["endFrame"])
+
+
+def _placements(manifest: Json, row: str) -> dict[str, list[Json]]:
+    """One row's clips by identity, placed relative to the row's narration."""
+    events = _events_by_row(manifest).get(row, [])
+    starts = [
+        e["recordRange"]["startFrame"] for e in events if e["kind"] == "narration"
+    ]
+    start = min(starts or [e["recordRange"]["startFrame"] for e in events], default=0)
+    tracks = {t["id"]: t.get("index") for t in manifest.get("tracks", [])}
+    out: dict[str, list[Json]] = {}
+    for event in events:
+        if event["kind"] == "narration":
+            continue
+        span, source = event["recordRange"], event.get("sourceRange")
+        mapping = event.get("sourceTimeMapping") or {}
+        origin = mapping.get("sourceOrigin", {"numerator": 0, "denominator": 1})
+        rate = mapping.get("deliveredRate", {"numerator": 0, "denominator": 1})
+        out.setdefault(_clip_key(event), []).append(
+            {
+                "content": _clip_content(event),
+                "offset": span["startFrame"] - start,
+                "duration": span["endFrame"] - span["startFrame"],
+                "track": (event["trackId"], tracks.get(event["trackId"])),
+                "source": source and (source["startFrame"], source["endFrame"]),
+                "fileEnd": source and _file_end(event),
+                # Where frame 0 of the prepared file sits in its original.
+                "origin": Fraction(origin["numerator"], origin["denominator"]),
+                "rate": Fraction(rate["numerator"], rate["denominator"]),
+            }
+        )
+    return out
+
+
+def _retimed(item: Json, old: Json, new: Json) -> Json:
+    """The saved native clip, moved and trimmed as the script now has it."""
+    if old["content"] != new["content"] or bool(old["source"]) != bool(new["source"]):
+        raise ValueError(
+            "Cannot combine: the script changed a clip's look, sound or media"
+        )
+    longer = new["duration"] - old["duration"]
+    edit = {
+        "offset": new["offset"] - old["offset"],
+        "durationFrames": item["durationFrames"] + longer,
+    }
+    if new["track"] != old["track"]:
+        if new["track"][1] is None:
+            raise ValueError("Cannot combine: a clip moved to an unknown track")
+        edit["trackIndex"] = new["track"][1]
+    if item.get("sourceStartFrame") is None or item.get("sourceEndFrame") is None:
+        return edit
+    head = more = 0
+    if old["source"]:
+        if old["rate"] != new["rate"]:
+            raise ValueError("Cannot combine: a clip's prepared frame rate changed")
+        # A new in point can also be a new prepared file. Resolve still has the
+        # old one, so count in its frames, rounding up as the compiler does.
+        head = ceil((new["origin"] - old["origin"]) * old["rate"])
+        head += new["source"][0] - old["source"][0]
+        used = new["source"][1] - new["source"][0]
+        more = used - (old["source"][1] - old["source"][0])
+        first = old["source"][0] + head
+        if first < 0 or ((head or more) and first + used > old["fileEnd"]):
+            raise ValueError(
+                "Cannot combine: a clip needs more source than Resolve's file has"
+            )
+    length = _source_length(item)
+    if not more and length == item["durationFrames"]:
+        # Stills and slates have no authored source length to follow.
+        more = longer
+    if head or more:
+        edit["sourceStartFrame"] = item["sourceStartFrame"] + head
+        edit["sourceEndFrame"] = edit["sourceStartFrame"] + length + more
+    return edit
+
+
+def _script_beds(case: Json, resolve_beds: Mapping[str, str]) -> set[str]:
+    """Music the script changed, including a bed that only follows its rows."""
+    beds = set(script_changes(case)["music"])
+
+    def lengths(manifest: Json) -> dict[str, int]:
+        return {
+            e["eventId"]: e["recordRange"]["endFrame"] - e["recordRange"]["startFrame"]
+            for e in manifest["events"]
+            if e["kind"] == "music"
+        }
+
+    before = lengths(case["baselineManifest"])
+    after = lengths(case["currentManifest"])
+    beds |= {bed for bed in before if before[bed] != after.get(bed)}
+    return beds - resolve_beds.keys()
+
+
+def _narration_length(manifest: Json, row: str) -> int:
+    return sum(
+        e["recordRange"]["endFrame"] - e["recordRange"]["startFrame"]
+        for e in _events_by_row(manifest).get(row, [])
+        if e["kind"] == "narration"
+    )
+
+
+def _recordings(manifest: Json, row: str) -> list[str | None]:
+    """The narration audio one row plays, by content.
+
+    Not by event or asset ID: each row revision gets new ones for the same audio.
+    """
+    return [
+        e["provenance"].get("deliveredSourceHash")
+        for e in _events_by_row(manifest).get(row, [])
+        if e["kind"] == "narration"
+    ]
+
+
+def _refuse_overlap(clips: list[Json]) -> None:
+    """Two compatible changes can still put two clips in one place."""
+    ends: dict[tuple[str, int], int] = {}
+    for clip in sorted(clips, key=lambda c: int(c["offset"])):
+        track = clip["trackKind"], clip["trackIndex"]
+        if clip["offset"] < ends.get(track, clip["offset"]):
+            raise ValueError("Cannot combine: two clips would overlap on one track")
+        ends[track] = clip["offset"] + clip["durationFrames"]
+
+
+def _script_edits(case: Json, row: str, saved: Json, changed_beds: set[str]) -> Json:
+    """The script's own clip timing in one row, by Resolve item, for Combine.
+
+    ``None`` drops the clip. Compiled event IDs are the identity: a clip that
+    has none in common with the build, or shares one, is refused, not matched.
+    """
+    before = _placements(case["baselineManifest"], row)
+    after = _placements(case["currentManifest"], row)
+    if after.keys() - before.keys():
+        raise ValueError(
+            "Cannot combine: the script added a clip Resolve does not have"
+        )
+    keys = {e["eventId"]: _clip_key(e) for e in case["baselineManifest"]["events"]}
+    kinds = _kinds(case["baselineManifest"])
+    authored_beds = {
+        e["eventId"] for e in case["baselineManifest"]["events"] if e["kind"] == "music"
+    }
+    edits: Json = {}
+    for item in saved["items"]:
+        event = item["eventId"]
+        if event in changed_beds:
+            if event not in authored_beds:
+                raise ValueError("Cannot combine: the script changed a native bed")
+            # Its authored span stays in the script and plays instead.
+            edits[item["resolveItemId"]] = None
+        if kinds[event] in ("music", "narration"):
+            continue
+        old, new = before[keys[event]], after.get(keys[event], [])
+        if not new:
+            edits[item["resolveItemId"]] = None
+        elif len(old) == len(new) == 1:
+            if old != new:
+                edits[item["resolveItemId"]] = _retimed(item, old[0], new[0])
+        elif sorted(map(repr, old)) != sorted(map(repr, new)):
+            raise ValueError("Cannot combine: two clips share one identity")
+    return edits
+
+
+def _cut(
+    saved: Json,
+    start: int,
+    seen: Json,
+    history: Json,
+    kinds: Json,
+    prior: Json | None = None,
+    edits: Json | None = None,
+) -> Json:
+    """Rebuild one row's cut from the build, Resolve's changes and the script's.
+
+    ``prior`` is the cut the row already had, given only if the row still plays
+    the recording it was made for. Its narration bounds stay unless Resolve
+    changed the narration, because the build alone cannot tell an accepted
+    bound from the natural length.
+    """
     clips: list[Json] = []
     cut: Json = {"clips": clips}
+    for bound in ("narrationSourceStartFrame", "narrationFrames"):
+        if prior and bound in prior:
+            cut[bound] = prior[bound]
     for before in saved["items"]:
         key = before["resolveItemId"]
         delta = seen[key]
-        if "removed" in delta["status"]:
+        edit = (edits or {}).get(key, {})
+        if "removed" in delta["status"] or edit is None:
             continue
         item = dict(before)
         for field, change in delta.get("changes", {}).items():
             item[field] = change["after"]
         if key in history.get("framing", {}):
             item["framing"] = history["framing"][key]["after"]
+        if edit:
+            if delta.get("changes", {}).keys() - {"startFrame"}:
+                raise ValueError("Cannot combine: both sides changed one clip")
+            item.update(edit, startFrame=item["startFrame"] + edit["offset"])
         if kinds[before["eventId"]] == "narration":
             # A head trim moves the source in point as well as the length.
             # Keep both, or the build would replay the cut head.
@@ -126,12 +354,169 @@ def _removed_beds(case: Json, rows: list[str], seen: Json) -> set[str]:
     return gone
 
 
+_ROW_LINK_KEYS = {
+    "afterBlockId",
+    "afterRowId",
+    "beforeBlockId",
+    "beforeRowId",
+    "blockId",
+    "endRowId",
+    "fromRowId",
+    "previousEndRowId",
+    "rowId",
+    "sequenceId",
+    "startRowId",
+    "toRowId",
+}
+
+
+def _retarget_row_links(value: Any, replacements: Mapping[str, str]) -> None:
+    """Keep word anchors and row-level links attached after a row is absorbed."""
+    if isinstance(value, list):
+        for child in value:
+            _retarget_row_links(child, replacements)
+    elif isinstance(value, dict):
+        for key, child in list(value.items()):
+            if key in _ROW_LINK_KEYS and isinstance(child, str):
+                value[key] = replacements.get(child, child)
+            elif key == "rowIds" and isinstance(child, list):
+                value[key] = [replacements.get(row, row) for row in child]
+            else:
+                _retarget_row_links(child, replacements)
+
+
+def _spoken_token(row: Json) -> Json | None:
+    return next(
+        (token for token in row.get("tokens", []) if token.get("spoken") is not False),
+        None,
+    )
+
+
+def _append_merged_row(
+    owner: Json, source: Json, replacements: Mapping[str, str]
+) -> None:
+    """Append one source row's words, identities and visuals to the survivor."""
+    original_text = owner.get("text", "")
+    source_text = source.get("text", "")
+    separator = (
+        " "
+        if original_text
+        and source_text
+        and not original_text[-1].isspace()
+        and not source_text[0].isspace()
+        else ""
+    )
+    token_shift = len((original_text + separator).encode("utf-16-le")) // 2
+    owner["text"] = original_text + separator + source_text
+    owner.setdefault("tokens", []).extend(
+        dict(
+            token,
+            startOffset=token["startOffset"] + token_shift,
+            endOffset=token["endOffset"] + token_shift,
+        )
+        for token in source.get("tokens", [])
+    )
+
+    for field in (
+        "annotations",
+        "performanceBeats",
+        "overlayEvents",
+        "unattachedVisuals",
+        "notes",
+    ):
+        if field in source:
+            owner.setdefault(field, []).extend(deepcopy(source[field]))
+
+    source_sequence = source.get("primaryVisualSequence")
+    if source_sequence:
+        source_slots = deepcopy(source_sequence["slots"])
+        target_sequence = owner.get("primaryVisualSequence")
+        if target_sequence:
+            first_slot = next(
+                (slot for slot in source_slots if slot.get("kind") == "content"), None
+            )
+            if first_slot and first_slot.get("relation", {}).get("kind") == "base":
+                first_slot["relation"] = {"kind": "sequential"}
+                boundary = first_slot.get("boundaryBefore", {})
+                if boundary.get("kind") == "row_start":
+                    token = _spoken_token(source)
+                    if token is None:
+                        raise ValueError(
+                            "Cannot anchor a merged visual sequence "
+                            "without spoken words"
+                        )
+                    first_slot["boundaryBefore"] = {
+                        "kind": "spoken_word",
+                        "anchor": {
+                            "blockId": owner["id"],
+                            "tokenId": token["id"],
+                            "affinity": "before",
+                            "quotedWord": token["value"],
+                            "anchorVersion": 1,
+                        },
+                    }
+                first_slot["version"] = first_slot.get("version", 1) + 1
+            _retarget_row_links(source_slots, replacements)
+            target_sequence["slots"].extend(source_slots)
+            target_sequence["version"] += 1
+        else:
+            owner["primaryVisualSequence"] = deepcopy(source_sequence)
+            _retarget_row_links(owner["primaryVisualSequence"], replacements)
+            owner["primaryVisualSequence"]["version"] += 1
+
+    _retarget_row_links(owner, replacements)
+    owner["version"] = owner.get("version", 0) + 1
+
+
+def _merged_cut(
+    rows: list[str],
+    owner: str,
+    saved: Mapping[str, Json],
+    changes: Json,
+    seen: Json,
+    history: Json,
+    kinds: Json,
+    edits: Mapping[str, Json],
+) -> tuple[Json, dict[str, list[Json]]]:
+    """Keep each source row's exact Resolve cut timing in the surviving row."""
+    start = changes["starts"][owner]
+    merged: Json = {"clips": []}
+    source_clips: dict[str, list[Json]] = {}
+    for row in rows:
+        row_start = changes["starts"][row]
+        # The joined row gets new narration, so no earlier bounds apply to it.
+        source = _cut(saved[row], row_start, seen, history, kinds, edits=edits.get(row))
+        shift = row_start - start
+        for clip in source["clips"]:
+            clip["offset"] += shift
+            merged["clips"].append(clip)
+            source_clips.setdefault(row, []).append(clip)
+        if source.get("fulfilsRequest"):
+            merged["fulfilsRequest"] = True
+    return merged, source_clips
+
+
+def _retarget_active_references(
+    document: Json, replacements: Mapping[str, str]
+) -> None:
+    """Retarget only live references; parked Stash history keeps its own IDs."""
+    for field in ("rowAudioSpans", "rowReferences", "rowTransitions"):
+        for reference in document.get(field, []):
+            _retarget_row_links(reference, replacements)
+    for item in document.get("activeDraft", {}).get("supportingItems", []):
+        for field in ("placement", "displayAttachment"):
+            if field in item:
+                _retarget_row_links(item[field], replacements)
+
+
 def reconcile_script(
     original: bytes, case: Json, answers: Mapping[str, str], history: Json | None = None
 ) -> bytes:
     """Return replacement bytes for the caller's script transaction."""
     history = history or {}
     review = inbound_review(case, history, answers)
+    if review["cannotTell"]:
+        raise ValueError("Cannot reconcile a clip whose timing Resolve could not read")
     if not review["canReconcile"]:
         raise ValueError("Answer every decidable card before reconciling")
     writes = [
@@ -151,12 +536,30 @@ def reconcile_script(
         i["resolveItemId"]: i for r in case["observation"]["rows"] for i in r["items"]
     }
     kinds = _kinds(case["baselineManifest"])
+    current_words = {b["id"]: b.get("text") for b in document["activeDraft"]["blocks"]}
     changes = resolve_changes(case, history)
     starts = changes["starts"]
     structural = False
     for card in writes:
         keys = card["rows"]
         card_kinds = set(card["kinds"])
+        edits: dict[str, Json] = {}
+        script_beds: set[str] = set()
+        if card["decision"] == "Combine both changes":
+            covered = list(card.get("coveredRows", keys))
+            if any(
+                _narration_length(case["baselineManifest"], row)
+                != _narration_length(case["currentManifest"], row)
+                for row in covered[:-1]
+                if "merge" in card_kinds
+            ):
+                # Later rows would no longer start where Resolve left them.
+                raise ValueError("Cannot combine: a joined row changed length")
+            script_beds = _script_beds(case, changes["music"])
+            edits = {
+                row: _script_edits(case, row, saved[row], script_beds)
+                for row in covered
+            }
         if card_kinds == {"new-row"}:
             entries = [e for e in changes["added"] if e["owner"] == keys[0]]
             block = _wordless(case, entries)
@@ -174,6 +577,84 @@ def reconcile_script(
             "rows-removed",
         }:
             raise ValueError("Unsupported inbound change")
+        if "merge" in card_kinds:
+            covered = list(card.get("coveredRows", keys))
+            owner_key = keys[0]
+            if owner_key not in covered:
+                raise ValueError("The merge card lost its surviving row identity")
+            covered = [owner_key, *(row for row in covered if row != owner_key)]
+            if len(covered) < 2:
+                raise ValueError("A merge requires at least two covered rows")
+
+            current = {b["id"]: b for b in blocks}
+            use_baseline = card["decision"] == "Accept Resolve" and card[
+                "state"
+            ].startswith("both_")
+            source_blocks = [
+                deepcopy(
+                    (baseline if use_baseline else current).get(row) or baseline[row]
+                )
+                for row in covered
+            ]
+            if any(row not in saved or row not in changes["starts"] for row in covered):
+                raise ValueError(
+                    "A covered Resolve row is missing its saved timing map"
+                )
+            if any(source.get("type") != "narration" for source in source_blocks):
+                raise ValueError("Only narration rows can be joined by a merge card")
+
+            replacements = {row: owner_key for row in covered if row != owner_key}
+            target_sequence_id = next(
+                (
+                    source["primaryVisualSequence"]["id"]
+                    for source in source_blocks
+                    if source.get("primaryVisualSequence")
+                ),
+                None,
+            )
+            if target_sequence_id:
+                for source in source_blocks:
+                    sequence = source.get("primaryVisualSequence")
+                    if sequence and sequence["id"] != target_sequence_id:
+                        replacements[sequence["id"]] = target_sequence_id
+            owner = source_blocks[0]
+            for source in source_blocks[1:]:
+                _append_merged_row(owner, source, replacements)
+            owner["resolveCut"], source_clips = _merged_cut(
+                covered, owner_key, saved, changes, seen, history, kinds, edits
+            )
+            start = starts[owner_key]
+            for entry in changes["added"]:
+                entry_owner = entry.get("owner")
+                if entry_owner not in covered:
+                    continue
+                top = entry["item"]
+                if entry.get("dormant"):
+                    affected_rows = entry.get("covers") or [entry_owner]
+                    for row in affected_rows:
+                        for clip in source_clips.get(row, []):
+                            if (
+                                clip["trackKind"] == "video"
+                                and clip["trackIndex"] < top["trackIndex"]
+                            ):
+                                clip["dormant"] = True
+                if entry.get("fulfils"):
+                    owner["resolveCut"]["fulfilsRequest"] = True
+                owner["resolveCut"]["clips"].append(_clip(top, start))
+            if edits:
+                _refuse_overlap(owner["resolveCut"]["clips"])
+
+            owner_index = next(
+                (i for i, block in enumerate(blocks) if block["id"] == owner_key), None
+            )
+            if owner_index is None:
+                _insert(blocks, [owner], start, starts)
+            else:
+                blocks[owner_index] = owner
+            blocks[:] = [block for block in blocks if block["id"] not in replacements]
+            _retarget_active_references(document, replacements)
+            structural = True
+            continue
         if "rows-removed" in card_kinds:
             blocks[:] = [b for b in blocks if b["id"] not in keys]
             structural = True
@@ -205,7 +686,8 @@ def reconcile_script(
                 blocks[index] = deepcopy(baseline[key])
             block = blocks[index]
             # A native bed supersedes its old authored span. Remove that
-            # binding too, otherwise the compiler would play both.
+            # binding too, otherwise the compiler would play both. A bed the
+            # script changed stays authored, and its native clip is dropped.
             if "rowAudioSpans" in document:
                 replaced = {
                     e["music"]["spanId"]
@@ -213,14 +695,26 @@ def reconcile_script(
                     if e["kind"] == "music"
                     and e["provenance"]["blockId"] == key
                     and "music" in e
+                    and e["eventId"] not in script_beds
                 }
                 document["rowAudioSpans"] = [
                     span
                     for span in document["rowAudioSpans"]
                     if span["id"] not in replaced
                 ]
+            # Earlier bounds would cut words out of a new recording. A row put
+            # back to its old words plays the old recording again.
+            same_recording = _recordings(case["baselineManifest"], key) == _recordings(
+                case["currentManifest"], key
+            ) or block.get("text") != current_words.get(key)
             block["resolveCut"] = _cut(
-                saved[key], changes["starts"][key], seen, history, kinds
+                saved[key],
+                changes["starts"][key],
+                seen,
+                history,
+                kinds,
+                prior=block.get("resolveCut") if same_recording else None,
+                edits=edits.get(key),
             )
             cut = block["resolveCut"]
             for entry in changes["added"]:
@@ -238,6 +732,8 @@ def reconcile_script(
                     # Preserve the physical underlay while closing the request.
                     cut["fulfilsRequest"] = True
                 cut["clips"].append(_clip(top, starts[key]))
+            if edits:
+                _refuse_overlap(cut["clips"])
     if structural:
         for index, block in enumerate(blocks):
             block["orderKey"] = f"a{index:08d}"

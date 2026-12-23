@@ -235,7 +235,9 @@ def _case(
     raw_attestation = b"fake attestation for injected verified package"
     (output / "v2-attestation.json").write_bytes(raw_attestation)
 
-    def verified(path: Path, digest: str) -> SimpleNamespace:
+    def verified(
+        path: Path, digest: str, *, allow_missing_media: bool = False
+    ) -> SimpleNamespace:
         assert path == output / "v2-attestation.json"
         assert digest == hashlib.sha256(raw_attestation).hexdigest()
         return SimpleNamespace(

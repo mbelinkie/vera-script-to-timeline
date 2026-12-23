@@ -1,9 +1,12 @@
+import { keepFocus } from "./settings-dom.js";
 // Project-scoped countdown intake and per-key revision CAS. Never use a
 // client folder path as a host locator; the server owns the immutable asset.
 const uuid = v => typeof v === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(v);
 const digest = v => typeof v === "string" && /^sha256:[a-f0-9]{64}$/u.test(v);
 const revision = v => Number.isSafeInteger(v) && v >= 0;
 const positive = v => Number.isSafeInteger(v) && v > 0;
+// Countdown art usually fades in from blank, so the automatic thumbnail is the middle frame.
+const shownFrame = (v) => v.thumbnailFrame ?? Math.ceil(v.frameCount / 2);
 const fields = ["assetId", "contentHash", "folderName", "projectRelativeLocator", "frameCount", "width", "height", "thumbnailFrame"];
 const same = (a, b) => a === null || b === null ? a === b : fields.every(key => a?.[key] === b?.[key]);
 const valid = v => v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => fields.includes(k)) &&
@@ -20,13 +23,17 @@ const reasons = {
   no_transparency: "The frames have no transparency, so the countdown would cover the whole picture. Export the PNGs with an alpha channel.",
   two_sequences: "The folder holds more than one sequence. Put one sequence in its own folder and choose that.",
   different_shape: "The frames are a different shape from this project. Scaling would move the countdown out of place. Export at 1920 × 1080 or 3840 × 2160.",
+  too_large: "The frames add up to more than 1 GB, which is the limit for a project’s countdown. Export a shorter countdown or smaller files, then choose the folder again.",
   invalid_png: "A PNG frame is malformed, empty, or unreadable.",
 };
 const chunkBytes = 256 * 1024;
+// Same limit as countdown-store.ts, which enforces it. Checking here refuses
+// an oversized folder before any of it is copied.
+export const MAX_COUNTDOWN_CLIP_BYTES = 1_000_000_000;
 class Refusal extends Error {
   constructor(code, message) { super(message || reasons[code]); this.code = code; }
 }
-function selection(files) {
+function selection(files, maxClipBytes) {
   const all = Array.from(files);
   const folder = all[0]?.webkitRelativePath?.split("/")[0];
   if (!folder) throw new Refusal("no_pngs");
@@ -36,6 +43,7 @@ function selection(files) {
   }
   if (!frames.length) throw new Refusal("no_pngs");
   if (frames.some(f => !positive(f.size))) throw new Refusal("invalid_png");
+  if (frames.reduce((total, f) => total + f.size, 0) > maxClipBytes) throw new Refusal("too_large");
   return { folder, frames };
 }
 
@@ -50,15 +58,16 @@ export function countdownFacts(value, format) {
         `Builds scale it up to fit, so it will look softer than the rest of the picture. For a sharp countdown, replace it with a ${size} version.`),
   };
 }
-export function createCountdownSettings({ projectId, headers, role, request = fetch, mutationId = () => crypto.randomUUID() }) {
+export function createCountdownSettings(access) {
+  const { projectId, request = fetch, mutationId = () => crypto.randomUUID(), maxClipBytes = MAX_COUNTDOWN_CLIP_BYTES } = access;
   if (!uuid(projectId)) throw new TypeError("Invalid project.");
-  const writable = role === "producer";
+  const canWrite = () => access.role === "producer";
   const root = "/authoring/projects/" + projectId;
   const lifetime = new AbortController();
   const listeners = new Set();
   let data = { phase: "idle", current: null, message: "", refusal: null };
   let pending = null;
-  const state = () => structuredClone({ ...data, writable });
+  const state = () => structuredClone({ ...data, writable: canWrite() });
   const emit = patch => {
     if (lifetime.signal.aborted) return;
     data = { ...data, ...patch };
@@ -68,7 +77,7 @@ export function createCountdownSettings({ projectId, headers, role, request = fe
   const send = (path, method, body, extra = {}, signal = lifetime.signal) => {
     alive();
     return request(root + path, { method, body, credentials: "same-origin", cache: "no-store", redirect: "error",
-      headers: { ...headers, ...extra }, signal: AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(120_000)]) });
+      headers: { ...access.headers, ...extra }, signal: AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(120_000)]) });
   };
   const json = (path, method, value) => send(path, method, JSON.stringify(value), { "Content-Type": "application/json" });
   async function read() {
@@ -85,7 +94,7 @@ export function createCountdownSettings({ projectId, headers, role, request = fe
     return { revision: v.settingsRevision, digest: v.digest, value: stored, format };
   }
   const busy = () => ["loading", "checking", "saving"].includes(data.phase);
-  const editable = () => !lifetime.signal.aborted && writable && ["ready", "refused"].includes(data.phase) && !!data.current;
+  const editable = () => !lifetime.signal.aborted && canWrite() && ["ready", "refused"].includes(data.phase) && !!data.current;
   async function reload() {
     if (lifetime.signal.aborted || busy()) return;
     pending = null;
@@ -141,7 +150,7 @@ export function createCountdownSettings({ projectId, headers, role, request = fe
     let folder = Array.from(files)[0]?.webkitRelativePath?.split("/")[0] || "Selected folder";
     emit({ phase: "checking", refusal: null, message: "Checking " + folder + "…" });
     try {
-      const selected = selection(files);
+      const selected = selection(files, maxClipBytes);
       folder = selected.folder;
       const { frames } = selected;
       const { assetId } = await checked(await json("/countdown/uploads", "POST", { folderName: folder, frameCount: frames.length }));
@@ -181,19 +190,19 @@ export function createCountdownSettings({ projectId, headers, role, request = fe
       const value = data.current?.value;
       if (!editable() || !value) return;
       if (ordinal !== null && (!positive(ordinal) || ordinal > value.frameCount)) {
-        emit({ message: `Enter a frame from 1 to ${value.frameCount}. The thumbnail stays at frame ${value.thumbnailFrame ?? 1}.` });
+        emit({ message: `Enter a frame from 1 to ${value.frameCount}. The thumbnail stays at frame ${shownFrame(value)}.` });
         return;
       }
-      if (ordinal === null ? value.thumbnailFrame === undefined : ordinal === (value.thumbnailFrame ?? 1)) return;
+      if (ordinal === null ? value.thumbnailFrame === undefined : ordinal === shownFrame(value)) return;
       const next = { ...value };
       if (ordinal === null) delete next.thumbnailFrame; else next.thumbnailFrame = ordinal;
       await save(next);
     },
     async remove() { if (editable() && data.current.value) await save(null); },
-    async retry() { if (!lifetime.signal.aborted && writable && data.phase === "uncertain" && pending) await deliver(pending); },
+    async retry() { if (!lifetime.signal.aborted && canWrite() && data.phase === "uncertain" && pending) await deliver(pending); },
     async preview(value, signal) {
       if (!valid(value)) throw new Error("Invalid thumbnail");
-      const response = await send("/countdown/assets/" + value.assetId + "/frames/" + (value.thumbnailFrame ?? 1), "GET", undefined, {}, signal);
+      const response = await send("/countdown/assets/" + value.assetId + "/frames/" + shownFrame(value), "GET", undefined, {}, signal);
       if (!response.ok || response.headers.get("content-type") !== "image/png") throw new Error("Preview unavailable");
       return response.blob();
     },
@@ -211,11 +220,8 @@ export function mountCountdownRow(parent, controller) {
     if (attr) node.setAttribute(attr, "1");
     return node;
   };
-  const section = make("section");
-  section.className = "countdown-settings";
-  section.setAttribute("aria-label", "Video & audio");
-  const heading = make("h3", "Video & audio");
   const row = make("div");
+  row.className = "ps-card countdown-settings"; row.tabIndex = -1;
   row.dataset.sub = "wot";
   const title = make("h4", "Wall of Text countdown");
   const description = make("p", "Plays full-frame over the end of the clip before each Wall of Text and ends on the cut. If that clip is shorter than the countdown, the start of the countdown is cut. Use a folder of numbered PNG frames with transparency.");
@@ -237,7 +243,7 @@ export function mountCountdownRow(parent, controller) {
   const btn = (text, attr, action) => {
     const b = make("button", text, attr); b.type = "button"; b.addEventListener("click", action); return b;
   };
-  const ordinal = () => controller.state().current?.value?.thumbnailFrame ?? 1;
+  const ordinal = () => { const value = controller.state().current?.value; return value ? shownFrame(value) : 1; };
   const prev = btn("‹", "data-wot-prev", () => void controller.thumbnail(ordinal() - 1));
   prev.setAttribute("aria-label", "Previous frame");
   const next = btn("›", "data-wot-next", () => void controller.thumbnail(ordinal() + 1));
@@ -294,9 +300,8 @@ export function mountCountdownRow(parent, controller) {
   const read = btn("Read current settings", undefined, () => void controller.reload());
   const retry = btn("Retry same save", undefined, () => void controller.retry());
   recovery.append(read, retry);
-  const readonly = make("p", "Read only — only a Producer can change project settings.");
-  row.append(title, description, none, configured, picker, status, refusal, actions, confirmation, recovery, readonly);
-  section.append(heading, row); parent.append(section);
+  row.append(title, description, none, configured, picker, status, refusal, actions, confirmation, recovery);
+  parent.append(row);
   let previewKey, previewAbort, url;
   function clearPreview() {
     previewAbort?.abort(); previewAbort = undefined;
@@ -304,7 +309,7 @@ export function mountCountdownRow(parent, controller) {
     url = undefined; image.removeAttribute("src"); image.hidden = true; previewStatus.textContent = "";
   }
   function showPreview(value) {
-    const key = value ? value.assetId + ":" + (value.thumbnailFrame ?? 1) : null;
+    const key = value ? value.assetId + ":" + shownFrame(value) : null;
     if (key === previewKey) return;
     previewKey = key; clearPreview();
     if (!value) return;
@@ -316,7 +321,9 @@ export function mountCountdownRow(parent, controller) {
     }).catch(() => { if (!abort.signal.aborted) previewStatus.textContent = "Thumbnail unavailable."; });
   }
   image.addEventListener("error", () => { image.hidden = true; previewStatus.textContent = "Thumbnail unavailable."; });
+  const focus = keepFocus(row);
   function draw(s) {
+    focus.before();
     const value = s.current?.value, ready = ["ready", "refused"].includes(s.phase);
     const enabled = s.writable && ready && !!s.current;
     none.hidden = !s.current || !!value;
@@ -325,7 +332,7 @@ export function mountCountdownRow(parent, controller) {
       folder.textContent = value.folderName;
       const info = countdownFacts(value, s.current.format);
       facts.textContent = info.facts; warning.textContent = info.warning; warning.hidden = !info.warning;
-      const n = value.thumbnailFrame ?? 1;
+      const n = shownFrame(value);
       frame.max = String(value.frameCount);
       if (doc.activeElement !== frame || !enabled) frame.value = String(n);
       max.textContent = "of " + value.frameCount;
@@ -349,18 +356,18 @@ export function mountCountdownRow(parent, controller) {
       keep.textContent = value ? "Still using " + value.folderName + "." : "Builds still leave the countdown out.";
     }
     again.hidden = !s.writable; again.disabled = !enabled;
-    readonly.hidden = s.writable;
     status.textContent = s.message;
     if (s.phase === "checking") status.setAttribute("data-wot-chk", "1"); else status.removeAttribute("data-wot-chk");
     if (s.message === "Saved.") status.setAttribute("data-ps-saved", "wot"); else status.removeAttribute("data-ps-saved");
     read.hidden = !["unavailable", "uncertain", "conflict"].includes(s.phase);
     retry.hidden = s.phase !== "uncertain" || !s.writable;
     recovery.hidden = read.hidden && retry.hidden;
+    focus.after(["loading", "checking", "saving"].includes(s.phase));
   }
   const unsubscribe = controller.subscribe(draw);
   if (["idle", "ready", "refused"].includes(controller.state().phase)) void controller.reload();
   const cleanup = () => {
-    active = false; unsubscribe(); clearPreview(); section.remove(); removeDispose();
+    active = false; unsubscribe(); clearPreview(); row.remove(); removeDispose();
   };
   const removeDispose = controller.onDispose(cleanup);
   return cleanup;

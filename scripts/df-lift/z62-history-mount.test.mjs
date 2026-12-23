@@ -245,6 +245,8 @@ test("actual lazy owner wires the saved receipt to the two read-only GETs, and c
 
 test("close removes only the selected History float without a reload or another read", async () => {
   const f = fixture();
+  let drains = 0;
+  f.ctx.edits = { state: () => undefined, drainBlur: () => { assert.equal(f.root(), null); drains++; } };
   await mountZ62(f.ctx, async () => ({ mountHistory: (...args) => mountHistory(...args, async () => available) }));
   f.ctx.document.defaultView.location.href += "&panel=stash&stash-view=script#row";
   f.ctx.params.set("panel", "stash");
@@ -252,6 +254,7 @@ test("close removes only the selected History float without a reload or another 
   const close = f.root().querySelector("[data-r32hist-close]");
   close.events.find(([name]) => name === "click")[1]();
   assert.equal(f.root(), null);
+  assert.equal(drains, 1);
   assert.equal(f.ctx.params.has("float"), false);
   assert.equal(f.ctx.document.defaultView.location.href, "http://localhost/next/?project=" + projectId + "&panel=stash&stash-view=script#row");
   assert.equal(f.ctx.params.get("panel"), "stash");
@@ -504,6 +507,13 @@ test("mounted Restore asks before posting, locks close/edits across resize and r
   assert.equal(writes.length,0);
   click("[data-z62-restore-cancel]");
   assert.equal(f.root().querySelector("[data-z62-restore-confirm]"),null);
+  const restoreButton = () => f.root().querySelector("[data-r32cp-restore]");
+  assert.equal(f.ctx.document.activeElement,restoreButton(),"Cancel returns to that checkpoint's Restore");
+  click("[data-r32cp-restore]");
+  f.root().events.find(([name])=>name==="keydown")[1]({key:"Escape",preventDefault() {}});
+  assert.equal(f.root().querySelector("[data-z62-restore-confirm]"),null,"Escape cancels only the confirmation");
+  assert.equal(f.ctx.document.activeElement,restoreButton());
+  assert.equal(writes.length,0);
   click("[data-r32cp-restore]");
   const first = click("[data-z62-restore-confirm]");
   await new Promise(resolve=>setImmediate(resolve));
@@ -552,8 +562,9 @@ function pagingFixture(f, count = 125) {
     const key = isRevision ? "revisions" : "checkpoints";
     const value = url.searchParams.get(cursor);
     const start = value === null ? 0 : all.findIndex(r => String(r[field]) === value) + 1;
-    const rows = all.slice(start, start + 20);
-    const body = { projectId, [key]: rows, [next]: start + 20 < all.length ? rows.at(-1)[field] : null };
+    const end = start + Number(url.searchParams.get("limit"));
+    const rows = all.slice(start, end);
+    const body = { projectId, [key]: rows, [next]: end < all.length ? rows.at(-1)[field] : null };
     const response = { status: 200, ok: true, json: async () => body };
     return intercept ? intercept(response, options) : response;
   };
@@ -565,7 +576,7 @@ test("mounted read-only history pages both lists independently with guarded cont
   await mountZ62(f.ctx);
   const more = kind => f.root().querySelector('[data-z62-more="' + kind + '"]');
   const rows = kind => f.root().querySelectorAll(kind === "revisions" ? "[data-z62-revision]" : "[data-r32cp]");
-  assert.equal(f.requests.length, 10);
+  assert.equal(f.requests.length, 4);
   assert.equal(rows("revisions").length, 100);
   assert.equal(rows("checkpoints").length, 100);
   assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled, "");
@@ -600,7 +611,7 @@ test("mounted read-only history pages both lists independently with guarded cont
   }
   assert.deepEqual(rows("revisions").map(r => r.attrs["data-z62-revision"]), data.revisions.map(r => String(r.revision)));
   assert.deepEqual(rows("checkpoints").map(r => r.attrs["data-r32cp"]), data.checkpoints.map(r => r.checkpointId));
-  assert.equal(f.requests.length, 14);
+  assert.equal(f.requests.length, 8);
   f.dispose();
 });
 
@@ -696,4 +707,158 @@ test("local short clock, long and unsafe names, checkpoint approval and stable r
   assert.equal(root.querySelectorAll('[data-z62-approved="true"]').length, 1);
   const empty = renderHistory(f.ctx.document, "1280x800", saved, { ...available, checkpoints: [] });
   assert.equal(empty.querySelector("[data-z62-checkpoint-empty]").textContent, "No named checkpoints.");
+});
+
+test("acknowledged save retains the loaded older revision page", async () => {
+  const f = fixture(), change = writerFixture(f);
+  const hash = "sha256:" + "b".repeat(64);
+  const rows = head => Array.from({ length: head + 1 }, (_, i) => ({
+    revision: head - i, expectedRevision: head - i === 0 ? null : head - i - 1,
+    actorId: "actor", clientMutationId: "mutation-" + (head - i), digest: hash,
+    createdAt: "2026-12-01T00:00:00Z", restoreOrigin: null,
+  }));
+  change({ revision: 124, digest: hash });
+  const prefix = head => ({ status: "available", revisions: rows(head).slice(0, 100),
+    checkpoints: [], nextBeforeRevision: head - 99, nextBeforeCheckpointId: null });
+  f.ctx.document.defaultView.fetch = async path => {
+    assert.match(path, /history\?limit=20&beforeRevision=25$/);
+    return { ok: true, status: 200, json: async () => ({
+      projectId, revisions: rows(24).slice(0, 20), nextBeforeRevision: 5,
+    }) };
+  };
+  await openWith(f, async receipt => prefix(receipt.head.revision));
+  const revisions = () => f.root().querySelectorAll("[data-z62-revision]").map(n => Number(n.getAttribute("data-z62-revision")));
+  assert.deepEqual(revisions(), rows(124).slice(0, 100).map(r => r.revision));
+  activate(f.root().querySelector('[data-z62-more="revisions"]'));
+  await settle();
+  assert.deepEqual(revisions(), rows(124).slice(0, 120).map(r => r.revision));
+  change({ revision: 125, digest: hash });
+  await settle();
+  assert.deepEqual(revisions(), rows(125).slice(0, 121).map(r => r.revision),
+    "save must retain the previously loaded tail");
+  f.dispose();
+});
+
+test("script remount transfers the draft and desired scroll once, never across a different token or receipt", async () => {
+  for (const kind of ["same", "same-saving", "saving-other-token", "saving-other-proof", "different-token", "different-proof", "different-actor", "different-membership", "full-dispose", "regressing"]) {
+    const saving = kind.includes("saving"), retain = kind === "same" || kind === "same-saving";
+    const f = fixture(), change = writerFixture(f);
+    const hash = saved.head.digest;
+    change({ revision: 124, digest: hash });
+    const prefix = head => ({ status: "available", revisions: Array.from({length: 100}, (_, i) => ({
+      revision: head-i, expectedRevision: head-i-1, digest: hash, actorId: "actor",
+      clientMutationId: "mutation-" + (head-i), createdAt: "2026-12-01T00:00:00Z", restoreOrigin: null,
+    })), checkpoints: [], nextBeforeRevision: head-99, nextBeforeCheckpointId: null });
+    f.ctx.document.defaultView.fetch = async path => {
+      assert.match(path, /history\?limit=20&beforeRevision=25$/);
+      return { ok: true, json: async () => ({ projectId, revisions: prefix(24).revisions.slice(0,20), nextBeforeRevision: 5 }) };
+    };
+    await openWith(f, async receipt => prefix(receipt.head.revision));
+    activate(f.root().querySelector('[data-z62-more="revisions"]'));
+    await settle();
+    assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, 120);
+    const input = f.root().querySelector("input");
+    input.value = "  unsent name  ";
+    activate(input, "input");
+    f.root().scrollTop = 123;
+    const token = {};
+    const optimistic = { ...saved.head.document, title: "Optimistic structural edit" };
+    if (saving) change({ save: "saving", document: optimistic });
+    f.ctx.scriptRemountToken = kind === "full-dispose" ? null : token;
+    f.dispose();
+    f.ctx.scriptRemountToken = ["different-token", "saving-other-token"].includes(kind) ? {} : token;
+    f.ctx.savedProject = { ...f.ctx.savedProject, head: { ...saved.head, revision: kind === "regressing" ? 123 : 124, ...(saving ? { document: optimistic } : {}) },
+      ...(["different-proof", "saving-other-proof"].includes(kind) ? { requestHeaders: { ...headers } } : {}),
+      ...(kind === "different-actor" ? { actorId: "other-actor" } : {}),
+      ...(kind === "different-membership" ? { membershipVersion: 2 } : {}) };
+    if (kind === "regressing") change({ revision: 123 });
+    const held = deferred();
+    let reads = 0;
+    const ready = openWith(f, () => { reads++; return held.promise; });
+    await Promise.resolve();
+    if (saving) {
+      await ready;
+      assert.equal(reads, 0, "optimistic remount cannot authorize a read");
+      assert.equal(f.root().querySelector("input").attrs.disabled, "");
+      assert.equal(f.root().querySelector("input").value, retain ? "  unsent name  " : "", kind);
+      assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, 0);
+      change({ save: "saved", revision: 125 });
+      assert.equal(reads, 1);
+    }
+    assert.equal(f.root().attrs["data-z62-history"], "loading");
+    assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, 0, "handoff is not fresh authorization");
+    assert.equal(f.root().querySelector("input").value, retain ? "  unsent name  " : "", kind);
+    f.root().scrollTop = 0; // short loading placeholder clamps the scroll
+    held.resolve(prefix(saving ? 125 : f.ctx.savedProject.head.revision));
+    await ready;
+    await settle();
+    if (retain) assert.equal(f.root().scrollTop, 123);
+    else assert.notEqual(f.root().scrollTop, 123);
+    assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, retain ? (saving ? 121 : 120) : 100, kind);
+    f.ctx.scriptRemountToken = null;
+    f.dispose();
+  }
+});
+
+test("same-head checkpoint refresh and script-only remount retain both verified tails; denial drops them", async () => {
+  const f = fixture(), change = writerFixture(f), data = pagingFixture(f);
+  f.ctx.savedProject = { ...f.ctx.savedProject, headerContext: { mode: "local", role: "editor" } };
+  change({ revision: 124 });
+  const get = f.ctx.document.defaultView.fetch;
+  f.ctx.document.defaultView.fetch = async (path, options) => {
+    if (options.method !== "POST") return get(path, options);
+    assert.ok(path.endsWith("/checkpoints"));
+    const body = JSON.parse(options.body);
+    const checkpoint = { ...body, documentId: projectId, sourceDigest: saved.head.digest,
+      createdAt: "2026-12-02T00:00:00Z", createdBy: "actor", approval: null };
+    data.checkpoints.unshift(checkpoint);
+    return { ok: true, json: async () => ({ ...checkpoint, projectId, document: saved.head.document, duplicateDelivery: false }) };
+  };
+  const more = kind => f.root().querySelector('[data-z62-more="' + kind + '"]');
+  const revisions = () => f.root().querySelectorAll("[data-z62-revision]").map(n => Number(n.getAttribute("data-z62-revision")));
+  const checkpoints = () => f.root().querySelectorAll("[data-r32cp]").map(n => n.getAttribute("data-r32cp"));
+  await mountZ62(f.ctx);
+  for (const kind of ["revisions", "checkpoints"]) { activate(more(kind)); await settle(); }
+  assert.equal(revisions().length, 120);
+  assert.equal(checkpoints().length, 120);
+  const input = f.root().querySelector("input");
+  input.value = "Fresh checkpoint";
+  activate(input, "input");
+  const before = f.requests.length;
+  activate(f.root().querySelector("[data-r32cp-save]"));
+  await settle();
+  assert.equal(f.requests.length - before, 4, "normal overlapping refresh must not bridge");
+  assert.equal(f.root().querySelector("input").value, "");
+  assert.deepEqual(checkpoints(), data.checkpoints.slice(0, 121).map(r => r.checkpointId));
+  assert.deepEqual(revisions(), data.revisions.slice(0, 120).map(r => r.revision));
+  // A real region-owner teardown and replacement, using the same receipt scope.
+  f.ctx.scriptRemountToken = {};
+  f.dispose();
+  f.ctx.savedProject = { ...f.ctx.savedProject, head: { ...f.ctx.savedProject.head } };
+  await mountZ62(f.ctx);
+  f.ctx.scriptRemountToken = null;
+  assert.deepEqual(checkpoints(), data.checkpoints.slice(0, 121).map(r => r.checkpointId));
+  assert.deepEqual(revisions(), data.revisions.slice(0, 120).map(r => r.revision));
+  for (const kind of ["revisions", "checkpoints"]) { activate(more(kind)); await settle(); }
+  assert.deepEqual(checkpoints(), data.checkpoints.map(r => r.checkpointId));
+  assert.deepEqual(revisions(), data.revisions.map(r => r.revision));
+  assert.equal(more("revisions"), null);
+  assert.equal(more("checkpoints"), null);
+  data.intercept(() => ({ ok: false, status: 403 }));
+  f.root().scrollTop = 123;
+  f.ctx.scriptRemountToken = {};
+  f.dispose();
+  await mountZ62(f.ctx);
+  f.ctx.scriptRemountToken = null;
+  assert.equal(f.root().attrs["data-z62-history"], "unavailable");
+  assert.deepEqual(revisions(), []);
+  assert.deepEqual(checkpoints(), []);
+  data.intercept(null);
+  f.root().scrollTop = 45;
+  activate(more("reload"));
+  await settle();
+  assert.equal(f.root().scrollTop, 45, "failed refresh ends the carried scroll intent");
+  assert.equal(revisions().length, 100, "failed refresh must not resurrect a prior tail");
+  assert.equal(checkpoints().length, 100);
+  f.dispose();
 });

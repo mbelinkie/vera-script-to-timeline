@@ -1,7 +1,9 @@
 const id = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digest = /^sha256:[0-9a-f]{64}$/u;
 const pageSize = 20;
-const maxPages = 5; // Bound the opening read; expose any remaining cursor.
+const maxPages = 5;
+const openingLimit = pageSize * maxPages; // Bound the opening read; expose any remaining cursor.
+const quickPageMs = 500;
 const unavailable = reason => ({ status: "unavailable", reason, revisions: [], checkpoints: [] });
 const revisionNumber = value => Number.isSafeInteger(value) && value >= 0;
 const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
@@ -42,11 +44,11 @@ export function acknowledgedHistoryBasis(previous, state) {
 }
 
 // Project the authorized saved revision page; never use design sample data.
-export function projectHistoryPage(body, saved, beforeRevision = null) {
+export function projectHistoryPage(body, saved, beforeRevision = null, limit = pageSize) {
   const projectId = currentProjectId(saved);
   const head = saved?.head;
   if (!projectId || body?.projectId !== projectId || !Array.isArray(body.revisions) ||
-      body.revisions.length > pageSize ||
+      body.revisions.length > limit ||
       !(body.nextBeforeRevision === null || revisionNumber(body.nextBeforeRevision))) {
     return unavailable("Invalid history receipt");
   }
@@ -87,7 +89,7 @@ export function projectHistoryPage(body, saved, beforeRevision = null) {
   // The service uses an exclusive cursor on the last returned revision.
   // A successful empty page is distinct from a denied or malformed read.
   if (body.nextBeforeRevision !== null &&
-      (revisions.length !== pageSize || body.nextBeforeRevision !== revisions.at(-1)?.revision ||
+      (revisions.length !== limit || body.nextBeforeRevision !== revisions.at(-1)?.revision ||
        body.nextBeforeRevision === 0)) {
     return unavailable("Invalid history cursor");
   }
@@ -95,10 +97,10 @@ export function projectHistoryPage(body, saved, beforeRevision = null) {
 }
 
 // Checkpoint summaries omit projectId on each row; the page owns that identity.
-export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpointId = null, priorCheckpoints = []) {
+export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpointId = null, priorCheckpoints = [], limit = pageSize) {
   const projectId = currentProjectId(saved);
   if (!projectId || body?.projectId !== projectId || !Array.isArray(body.checkpoints) ||
-      body.checkpoints.length > pageSize ||
+      body.checkpoints.length > limit ||
       !(body.nextBeforeCheckpointId === null || matches(id, body.nextBeforeCheckpointId))) {
     return unavailable("Invalid checkpoint receipt");
   }
@@ -148,7 +150,7 @@ export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpo
   }
   if (beforeCheckpointId !== null && !checkpoints.length) return unavailable("Invalid empty continuation");
   if (body.nextBeforeCheckpointId !== null &&
-      (checkpoints.length !== pageSize || body.nextBeforeCheckpointId !== previous?.checkpointId)) {
+      (checkpoints.length !== limit || body.nextBeforeCheckpointId !== previous?.checkpointId)) {
     return unavailable("Invalid checkpoint cursor");
   }
   return { status: "available", checkpoints, nextBeforeCheckpointId: body.nextBeforeCheckpointId };
@@ -186,26 +188,35 @@ export async function readHistory(saved, request, headers, signal, current = () 
   if (!currentProjectId(saved) || !active()) return unavailable("No current saved project");
   const get = historyTransport(saved, request, headers, signal, current);
   if (!get) return unavailable("History session unavailable");
+  // Each read costs a round trip, so after a quick first page the rest of the
+  // opening is one read (#1821). A very long script makes each row slow for the
+  // server: then keep to short pages, each well inside its own time limit.
+  // Never read two at once: on PostgreSQL one member's reads lock the same
+  // membership row, and simultaneous ones can refuse each other.
+  let quick = false;
+  const nextLimit = rows => quick && rows.length ? openingLimit - rows.length : pageSize;
   try {
     const revisions = [], checkpoints = [];
     let nextBeforeRevision = null, nextBeforeCheckpointId = null;
-    for (let i = 0; i < maxPages; i++) {
-      const suffix = "/history?limit=" + pageSize + (nextBeforeRevision === null ? "" : "&beforeRevision=" + nextBeforeRevision);
-      const page = projectHistoryPage(await get(suffix), saved, nextBeforeRevision);
+    const openedAt = performance.now();
+    do {
+      const limit = nextLimit(revisions);
+      const suffix = "/history?limit=" + limit + (nextBeforeRevision === null ? "" : "&beforeRevision=" + nextBeforeRevision);
+      const page = projectHistoryPage(await get(suffix), saved, nextBeforeRevision, limit);
       if (page.status !== "available") return page;
+      if (!revisions.length) quick = performance.now() - openedAt < quickPageMs;
       revisions.push(...page.revisions);
       nextBeforeRevision = page.nextBeforeRevision;
-      if (nextBeforeRevision === null) break;
-    }
-    for (let i = 0; i < maxPages; i++) {
-      const suffix = "/checkpoints?limit=" + pageSize +
+    } while (nextBeforeRevision !== null && revisions.length < openingLimit);
+    do {
+      const limit = nextLimit(checkpoints);
+      const suffix = "/checkpoints?limit=" + limit +
         (nextBeforeCheckpointId === null ? "" : "&beforeCheckpointId=" + nextBeforeCheckpointId);
-      const page = projectCheckpointPage(await get(suffix), saved, revisions, nextBeforeCheckpointId, checkpoints);
+      const page = projectCheckpointPage(await get(suffix), saved, revisions, nextBeforeCheckpointId, checkpoints, limit);
       if (page.status !== "available") return page;
       checkpoints.push(...page.checkpoints);
       nextBeforeCheckpointId = page.nextBeforeCheckpointId;
-      if (nextBeforeCheckpointId === null) break;
-    }
+    } while (nextBeforeCheckpointId !== null && checkpoints.length < openingLimit);
     if (!active()) return unavailable("Session changed");
     return { status: "available", revisions, checkpoints, nextBeforeRevision, nextBeforeCheckpointId };
   } catch {
@@ -245,6 +256,91 @@ export async function readHistoryContinuation(saved, result, kind, request, head
   } catch {
     return unavailable("History continuation failed");
   }
+}
+
+// Inputs are projected, verified results from the same authorized document.
+// Never use the cached tail to replace a fresh overlapping row.
+const revisionIdentity = (a, b) =>
+  a.digest === b.digest && a.expectedRevision === b.expectedRevision &&
+  a.actorId === b.actorId && a.clientMutationId === b.clientMutationId &&
+  a.createdAt === b.createdAt &&
+  (a.restoreOrigin === null ? b.restoreOrigin === null :
+    !!a.restoreOrigin && !!b.restoreOrigin &&
+    a.restoreOrigin.checkpointId === b.restoreOrigin.checkpointId &&
+    a.restoreOrigin.sourceRevision === b.restoreOrigin.sourceRevision &&
+    a.restoreOrigin.sourceDigest === b.restoreOrigin.sourceDigest);
+const checkpointIdentity = (a, b) =>
+  a.projectId === b.projectId && a.documentId === b.documentId &&
+  a.name === b.name && a.sourceRevision === b.sourceRevision &&
+  a.sourceDigest === b.sourceDigest && a.createdBy === b.createdBy &&
+  a.createdAt === b.createdAt;
+const revisionOlder = (a, b) => a.revision < b.revision;
+const checkpointOlder = (a, b) => Date.parse(a.createdAt) < Date.parse(b.createdAt) ||
+  (Date.parse(a.createdAt) === Date.parse(b.createdAt) && a.checkpointId < b.checkpointId);
+
+function mergeList(fresh, freshCursor, prior, priorCursor, key, same, older, follows, terminal) {
+  const valid = (rows, cursor) => rows.every((row, i) => !i || follows(row, rows[i - 1])) &&
+    new Set(rows.map(key)).size === rows.length &&
+    (cursor === null ? terminal(rows) : rows.length > 0 && cursor === key(rows.at(-1)));
+  if (!valid(fresh, freshCursor) || !valid(prior, priorCursor)) return { status: "invalid" };
+  const previous = new Map(prior.map((row, index) => [key(row), { row, index }]));
+  for (const row of fresh) {
+    const overlap = previous.get(key(row));
+    if (overlap && !same(row, overlap.row)) return { status: "invalid" };
+  }
+  const unchanged = { status: "ok", rows: fresh, cursor: freshCursor };
+  // Fresh exhaustion is authoritative, as is coverage beyond the old tail.
+  if (freshCursor === null || older(fresh.at(-1), prior.at(-1))) return unchanged;
+  const boundary = previous.get(key(fresh.at(-1)));
+  if (!boundary) return { status: "bridge" };
+  const suffix = prior.slice(boundary.index + 1);
+  if (!suffix.length) return unchanged;
+  const rows = [...fresh, ...suffix];
+  if (!valid(rows, priorCursor)) return { status: "invalid" };
+  return { status: "ok", rows, cursor: priorCursor };
+}
+
+export function mergeVerifiedHistory(fresh, prior) {
+  if (fresh?.status !== "available") return fresh ?? unavailable("History read failed");
+  if (prior?.status !== "available") return fresh;
+  const keepRevisions = prior.revisions.length > openingLimit;
+  const keepCheckpoints = prior.checkpoints?.length > openingLimit;
+  if (!keepRevisions && !keepCheckpoints) return fresh;
+  const revisions = keepRevisions ? mergeList(fresh.revisions, fresh.nextBeforeRevision,
+    prior.revisions, prior.nextBeforeRevision, row => row.revision, revisionIdentity,
+    revisionOlder, (a, b) => a.revision === b.revision - 1,
+    rows => rows.at(-1)?.revision === 0) :
+    { status: "ok", rows: fresh.revisions, cursor: fresh.nextBeforeRevision };
+  const checkpoints = keepCheckpoints ? mergeList(fresh.checkpoints, fresh.nextBeforeCheckpointId,
+    prior.checkpoints, prior.nextBeforeCheckpointId, row => row.checkpointId, checkpointIdentity,
+    checkpointOlder, checkpointOlder, () => true) :
+    { status: "ok", rows: fresh.checkpoints, cursor: fresh.nextBeforeCheckpointId };
+  if ([revisions, checkpoints].some(list => list.status === "invalid"))
+    return unavailable("History changed inconsistently");
+  const kinds = [ ...(revisions.status === "bridge" ? ["revisions"] : []),
+    ...(checkpoints.status === "bridge" ? ["checkpoints"] : []) ];
+  if (kinds.length) return { status: "bridge", kinds };
+  const known = new Map(revisions.rows.map(row => [row.revision, row.digest]));
+  if (checkpoints.rows.some(row => known.has(row.sourceRevision) &&
+      known.get(row.sourceRevision) !== row.sourceDigest))
+    return unavailable("Checkpoint does not match saved revision");
+  return { status: "available", revisions: revisions.rows, checkpoints: checkpoints.rows,
+    nextBeforeRevision: revisions.cursor, nextBeforeCheckpointId: checkpoints.cursor };
+}
+
+// Bridge a disconnected prefix using only freshly verified continuation
+// cursors, never skipping to an old cursor. Bound extra reads per list.
+export async function refreshVerifiedHistory(saved, fresh, prior, request, headers, signal, current) {
+  const active = () => current() && !signal.aborted;
+  const remaining = { revisions: maxPages, checkpoints: maxPages };
+  while (active()) {
+    const merged = mergeVerifiedHistory(fresh, prior);
+    if (merged.status !== "bridge") return merged;
+    const kind = merged.kinds[0];
+    if (remaining[kind]-- <= 0) return unavailable("History changed beyond the refresh window");
+    fresh = await readHistoryContinuation(saved, fresh, kind, request, headers, signal, current);
+  }
+  return unavailable("Session changed");
 }
 
 // Detail and create receipts must identify the exact immutable source; the

@@ -30,6 +30,8 @@
 .yt-editor__shot { position: absolute; height: auto; max-width: none; max-height: none; display: block; }
 .yt-editor__preview-status { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 8px; }
 .yt-editor__hint { color: #b1b7c1; font-size: 12px; }
+.yt-editor__crop-warning { margin: 0; }
+.yt-editor__crop-warning:not(:empty) { margin: 8px 0; padding: 7px 9px; border-left: 3px solid #e4c792; background: #393126; color: #f0dfbd; font-size: 12px; }
 .yt-editor__details { border-top: 1px solid #41454e; padding-top: 10px; overflow-wrap: anywhere; }
 .yt-editor__details p { margin: 0 0 8px; }
 /* Reserve the source canvas before allocating timeline height. A full-width

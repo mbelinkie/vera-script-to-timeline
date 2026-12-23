@@ -26,8 +26,10 @@
     "./selective-outbound-file-store": "./src/selective-outbound-file-store.ts",
     "./compiler-core": "./src/compiler-core.ts",
     "./compiler-core-v2": "./src/compiler-core-v2.ts",
+    "./preview-plan-v2": "./src/preview-plan-v2.ts",
     "./row-audio-music": "./src/row-audio-music.ts",
     "./research-clip-replacement": "./src/research-clip-replacement.ts",
+    "./authoring-v2-local-relink": "./src/authoring-v2-local-relink.ts",
     "./prompter-export": "./src/prompter-export.ts",
     "./template-library": "./src/template-library.ts",
     "./quote-template-profile": "./src/quote-template-profile.ts",
@@ -42,7 +44,8 @@
     "./transition-menu-v2": "./src/transition-menu-v2.ts",
     "./highlight-appearance": "./src/highlight-appearance.ts",
     "./youtube-presentation-evaluator": "./src/youtube-presentation-evaluator.ts",
-    "./pdf-spotlight-raster-planner": "./src/pdf-spotlight-raster-planner.ts"
+    "./pdf-spotlight-raster-planner": "./src/pdf-spotlight-raster-planner.ts",
+    "./pdf-page-representation": "./src/pdf-page-representation.ts"
   },
   "scripts": {
     "lint": "eslint src test --max-warnings=0",

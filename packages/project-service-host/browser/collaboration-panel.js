@@ -6,10 +6,12 @@ const syncLabels = {
   synced: "Synced",
   "sync failed": "Sync failed",
 };
+// Producer-approved wording (#1412).
+const restoreDraftMessage = "A checkpoint was restored while you were offline. Your edits were kept as a draft.";
 
 /**
  * binding.read() returns { state: SyncState, hasUnsyncedChanges, role, hold,
- * recoverableFailure, connectionRefused, actorId, roster: RosterEntry[], presence: Activity[] }.
+ * recoverableFailure, connectionRefused, keptOfflineRestoreDraft, actorId, roster: RosterEntry[], presence: Activity[] }.
  * The binding projects ephemeral awareness into Activity records keyed by
  * verified roster actorId: { actorId, selectedRowId?, selectedCardId?, cursor?,
  * recentEdit? }. recentEdit is supplied only for an observed accepted edit.
@@ -41,9 +43,16 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
   const live = node("span", "collaboration-panel__live");
   live.setAttribute("role", "status");
   live.setAttribute("aria-live", "polite");
-  live.setAttribute("aria-atomic", "true");
+  // Status and presence are re-read together. The Restore notice is added
+  // beside them once, so a later status change neither replaces nor repeats it.
+  live.setAttribute("aria-atomic", "false");
+  const liveStatus = node("span", "");
+  liveStatus.setAttribute("aria-atomic", "true");
+  live.append(liveStatus);
   panel.append(sync, retry, presence, live);
-  root.append(panel);
+  const restoreNotice = node("div", "collaboration-panel__restore-notice", restoreDraftMessage);
+  restoreNotice.hidden = true;
+  root.append(panel, restoreNotice);
 
   let disposed = false, retryPending = false, canRetry = false;
   let lastAnnouncement = "", lastPresence = "";
@@ -125,8 +134,12 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
     presence.hidden = !message;
     const announcement = [status, message].filter(Boolean).join(". ");
     if (announcement !== lastAnnouncement) {
-      live.textContent = announcement;
+      liveStatus.textContent = announcement;
       lastAnnouncement = announcement;
+    }
+    if (snapshot.keptOfflineRestoreDraft && restoreNotice.hidden) {
+      restoreNotice.hidden = false;
+      live.append(node("span", "", " " + restoreDraftMessage));
     }
     measure();
   }
@@ -161,6 +174,7 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
       presence.removeEventListener("blur", blur);
       retry.removeEventListener("click", onRetry);
       panel.remove();
+      restoreNotice.remove();
     },
   };
 }

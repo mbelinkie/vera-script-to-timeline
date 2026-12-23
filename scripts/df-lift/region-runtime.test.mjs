@@ -278,11 +278,13 @@ test("script redraw retains only opted-in owners through state styles and closes
     ctx.onResize(() => events.push("header resized"));
   }), persistOnScriptRemount: true, release: () => events.push("header released") };
   let oldReceipt, liveContext;
+  const tokens = [];
   const b = { ...descriptor("b", 20, ctx => {
     liveContext = ctx;
     if (!oldReceipt) oldReceipt = ctx.savedProject;
     events.push("script mounted " + ctx.savedProject.head.revision);
-    ctx.defer(() => events.push("script cleaned"));
+    tokens.push(ctx.scriptRemountToken);
+    ctx.defer(() => { tokens.push(ctx.scriptRemountToken); events.push("script cleaned"); });
     ctx.onResize(() => events.push("script resized"));
   }), styleStates: ctx => [{ styleFiles: { base: "b.css", delta: ctx.savedProject.head.revision === 2 ? "held.css" : null } }] };
   const runtime = createRegionRuntime(env, [a, b]);
@@ -302,13 +304,18 @@ test("script redraw retains only opted-in owners through state styles and closes
   env.document.finish("held.css");
   await redraw;
   assert.equal(liveContext.savedProject, next);
+  assert.equal(tokens[0], null);
+  assert.ok(tokens[1]);
+  assert.equal(tokens[1], tokens[2], "old cleanup and replacement mount see exactly the same token");
+  assert.equal(liveContext.scriptRemountToken, null);
   assert.notEqual(liveContext.savedProject, oldReceipt);
   env.compact.dispatchEvent(new Event("change"));
-  for (const key of ["project", "headerContext", "requestHeaders", "actorId", "appearanceSettings", "pictures"]) {
+  for (const key of ["project", "headerContext", "requestHeaders", "actorId", "projectSettings", "pictures"]) {
     await assert.rejects(runtime.remount({ ...next, [key]: {} }), /receipt|project/i);
   }
   runtime.close();
   runtime.close();
+  assert.equal(tokens[3], null, "full teardown never carries a remount token");
   env.compact.dispatchEvent(new Event("change"));
   assert.deepEqual(events, ["header mounted", "script mounted 1", "script cleaned", "header resized",
     "script mounted 2", "header resized", "script resized", "script cleaned", "header cleaned", "header released"]);
@@ -382,6 +389,7 @@ test("closing after remounted owners start reads invalidates the redraw and rele
   finishRead();
   await rejected;
   assert.equal(context.savedProject, undefined);
+  assert.equal(context.scriptRemountToken, null);
   await assert.rejects(runtime.remount(saved), /cannot remount/);
   assert.deepEqual(events, ["script mounted 1", "script cleaned 1", "script mounted 2",
     "script cleaned 2", "header cleaned", "header released"]);

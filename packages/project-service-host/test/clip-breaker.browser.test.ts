@@ -150,3 +150,72 @@ it("Chromium: approved wall layouts fit both sizes; reduced motion and typed wal
     }
   } finally { await browser.close(); }
 }, 120_000);
+
+// Exercise the same saved-project fixture and capture recipes used by the gate.
+it("Chromium: real saved Clip Breaker fidelity states at both viewports", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const { seedClipBreakerFixtures } = await import("./clip-breaker-fidelity-fixture.js");
+    const { openClipBreakerState } = await import("../../../scripts/clip-breaker-fidelity-state.mjs");
+    const clipBreakerFixtures = await seedClipBreakerFixtures(h.documents, h.actors.owner!);
+    for (const [width, height] of [[1024, 768], [1280, 800]] as const) {
+      for (const state of ["offer", "long", "short", "empty", "ready"]) {
+        const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
+        try {
+          await context.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
+            url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+          const page = await context.newPage();
+          const errors: string[] = [];
+          page.on("pageerror", error => errors.push(error.message));
+          const capture = await openClipBreakerState(page, { origin: h.origin, clipBreakerFixtures }, "clip-breaker-" + state);
+          await capture.verify();
+          if (state !== "offer") {
+            const dialog = page.locator("#clip-breaker");
+            expect((await dialog.boundingBox())?.width).toBe(982);
+            await page.keyboard.press("Escape");
+            await expect.poll(() => dialog.isVisible()).toBe(false);
+            await expect(capture.verify()).rejects.toThrow(/wrong mounted wall/);
+          } else {
+            await page.getByRole("button", { name: /Play while you wait/ }).click();
+            await page.locator("#clip-breaker[open]").waitFor({ state: "visible" });
+            await expect(capture.verify()).rejects.toThrow(/offer not mounted/);
+          }
+          expect(errors).toEqual([]);
+        } finally { await context.close(); }
+      }
+    }
+  } finally { await browser.close(); await h.stop(); }
+}, 120_000);
+
+// A busy runner answers the poll slowly. The capture's clock must not expire that healthy read.
+it("Chromium: a slow build read does not withdraw the offer or close the game while the capture settles", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const { seedClipBreakerFixtures } = await import("./clip-breaker-fidelity-fixture.js");
+    const { openClipBreakerState } = await import("../../../scripts/clip-breaker-fidelity-state.mjs");
+    const clipBreakerFixtures = await seedClipBreakerFixtures(h.documents, h.actors.owner!);
+    for (const state of ["offer", "empty"]) {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+      try {
+        await context.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
+          url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+        const page = await context.newPage();
+        page.setDefaultTimeout(10_000);
+        await page.clock.install({ time: new Date("2026-12-04T15:00:00.000Z") });
+        const capture = await openClipBreakerState(page, { origin: h.origin, clipBreakerFixtures }, "clip-breaker-" + state);
+        let slowReads = 0;
+        await page.route("**/builds/latest-display", async route => {
+          slowReads++;
+          await new Promise(resolve => setTimeout(resolve, 200));
+          await route.fallback();
+        });
+        await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+        await capture.advance(20_000); // How far the gate's settle() runs the paused clock.
+        expect(slowReads).toBeGreaterThan(0);
+        await capture.verify();
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); await h.stop(); }
+}, 120_000);

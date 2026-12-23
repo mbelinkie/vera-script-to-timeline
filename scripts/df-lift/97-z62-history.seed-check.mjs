@@ -8,6 +8,7 @@ import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { blankNarrationRow } from "../seed-design-script.mjs";
 import { verifyTemplate } from "./measure-region.mjs";
 import { historyRegionId, historySelector as selector, darkSelectors } from "./z62-history.measure-state.mjs";
+import { waitForAsync } from "./wait-async.mjs";
 
 const allFloats = selector + ", " + darkSelectors;
 const historyPath = url => /\/authoring\/projects\/[^/]+\/(?:history|checkpoints)(?:\/|$)/u.test(new URL(url).pathname);
@@ -32,6 +33,15 @@ const summary = row => typeof row.changeSummary === "string" && row.changeSummar
   !/[\p{Cc}\p{Cf}]/u.test(row.changeSummary.replace(/\p{RGI_Emoji_ZWJ_Sequence}/gv, ""))
   ? row.changeSummary.trim() : "Saved revision";
 
+// The opening asks for 20 rows, then either 20 more at a time or, after a quick
+// first page, everything its bound of 100 still lacks (#1821). Nothing else.
+function pageLimit(actual, loaded) {
+  const limit = Number(new URL(actual).searchParams.get("limit"));
+  assert.ok(limit === 20 || (loaded >= 20 && limit === 100 - loaded), "one actual page per cursor asks for 20 rows or the rest; got " + limit);
+  return limit;
+}
+const pageURL = (url, limit) => url.replace("limit=20", "limit=" + limit);
+
 // Independent oracle from the real HTTP response, never the product reader or
 // renderer. Reject partial/malformed receipts without inventing sample records.
 export async function historyOracle(responses, url, saved) {
@@ -42,13 +52,14 @@ export async function historyOracle(responses, url, saved) {
   const rows = [];
   let expectedRevision = saved.revision, cursor = null;
   for (const [index, res] of pages.entries()) {
-    assert.equal(res.url, url + (cursor === null ? "" : "&beforeRevision=" + cursor), "one actual history response per cursor");
+    const limit = pageLimit(res.url, rows.length);
+    assert.equal(res.url, pageURL(url, limit) + (cursor === null ? "" : "&beforeRevision=" + cursor), "one actual history response per cursor");
     if (res.status < 200 || res.status >= 300) return unavailable("History read returned HTTP " + res.status);
     let body;
     try { body = await res.response.json(); }
     catch { return unavailable("History response was not JSON"); }
     if (body?.projectId !== saved.projectId || !Array.isArray(body.revisions) ||
-        body.revisions.length > 20 || !(body.nextBeforeRevision === null || isRevision(body.nextBeforeRevision))) {
+        body.revisions.length > limit || !(body.nextBeforeRevision === null || isRevision(body.nextBeforeRevision))) {
       return unavailable("Invalid history receipt");
     }
     for (const row of body.revisions) {
@@ -71,7 +82,7 @@ export async function historyOracle(responses, url, saved) {
         detail: row.restoreOrigin ? "Restored from revision " + row.restoreOrigin.sourceRevision : summary(row) });
       expectedRevision--;
     }
-    if (body.nextBeforeRevision !== null && (body.revisions.length !== 20 ||
+    if (body.nextBeforeRevision !== null && (body.revisions.length !== limit ||
         body.nextBeforeRevision !== body.revisions.at(-1)?.revision || body.nextBeforeRevision === 0)) {
       return unavailable("Invalid history cursor");
     }
@@ -79,7 +90,7 @@ export async function historyOracle(responses, url, saved) {
     cursor = body.nextBeforeRevision;
     if (cursor === null) assert.equal(index, pages.length - 1, "one actual history response per cursor");
   }
-  assert.ok(cursor === null || pages.length === 5, "all bounded history continuation pages were read");
+  assert.ok(cursor === null || rows.length === 100, "all bounded history continuation pages were read");
   return { status: "available", rows, nextBeforeRevision: cursor };
 }
 
@@ -92,12 +103,13 @@ export async function checkpointOracle(responses, url, saved, seededReceipts) {
   let previous = null;
   const seen = new Set();
   for (const [index, response] of matches.entries()) {
-    assert.equal(response.url, url + (cursor === null ? "" : "&beforeCheckpointId=" + cursor));
+    const limit = pageLimit(response.url, rows.length);
+    assert.equal(response.url, pageURL(url, limit) + (cursor === null ? "" : "&beforeCheckpointId=" + cursor));
     assert.equal(response.status, 200);
     const body = await response.response.json();
     assert.equal(body.projectId, saved.projectId);
     assert.ok(Array.isArray(body.checkpoints));
-    assert.ok(body.checkpoints.length <= 20);
+    assert.ok(body.checkpoints.length <= limit);
     assert.ok(index === 0 || body.checkpoints.length > 0, "nonempty checkpoint continuation");
     for (const row of body.checkpoints) {
       assert.match(row.checkpointId, uuid);
@@ -127,13 +139,13 @@ export async function checkpointOracle(responses, url, saved, seededReceipts) {
         approval: row.approval ? "Approved by " + name(row.approvedByDisplayName, row.approval.approvedBy) : "Not approved" });
     }
     if (body.nextBeforeCheckpointId !== null) {
-      assert.equal(body.checkpoints.length, 20);
+      assert.equal(body.checkpoints.length, limit);
       assert.equal(body.nextBeforeCheckpointId, previous?.id);
     }
     cursor = body.nextBeforeCheckpointId;
     if (cursor === null) assert.equal(index, matches.length - 1);
   }
-  assert.ok(cursor === null || matches.length === 5, "all bounded checkpoint continuation pages were read");
+  assert.ok(cursor === null || rows.length === 100, "all bounded checkpoint continuation pages were read");
   if (seededReceipts !== undefined) assert.deepEqual(receipts, seededReceipts, "actual checkpoint list matches immutable seed receipts");
   return { rows, nextBeforeCheckpointId: cursor };
 }
@@ -152,6 +164,19 @@ export function verifySeedCheckpoints(rows) {
 async function ready(next, frame, saved, timeout = 30_000) {
   await next.locator(frame + '[data-state="ready"]').waitFor({ timeout });
   assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
+}
+
+export async function waitForHistorySave(page, { rowId, text, revision }) {
+  await waitForAsync(page, async ({ rowId, text, revision }) => {
+    const state = (await import("/next/app.js")).currentEdits();
+    return state?.save === "saved" && state.revision === revision &&
+      state.document.activeDraft.blocks.find(row => row.id === rowId)?.text === text;
+  }, { rowId, text, revision }, { timeout: 15_000 });
+}
+
+export async function waitForHistoryRemount(page, revision) {
+  await waitForAsync(page, async revision => (await import("/next/app.js")).currentProject().head.revision === revision,
+    revision, { timeout: 15_000 });
 }
 
 async function noHistory(next, requests = []) {
@@ -309,6 +334,24 @@ export async function withHeldHistorySave(editor, documentURL, trigger, inspect,
   if (failed) throw failed.reason;
 }
 
+// Deliberately separate the native press and release; locator.click can
+// retry a detached target and conceal the first-click regression.
+async function firstHistoryClick(page, locator) {
+  await locator.scrollIntoViewIfNeeded();
+  const target = await locator.elementHandle();
+  try {
+    const bounds = await target.boundingBox();
+    assert.ok(bounds, "native History target has a visible box");
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    await page.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(resolve)));
+    assert.equal(await target.evaluate(el => el.isConnected), true, "first History press must survive until release");
+  } finally {
+    await page.mouse.up();
+    await target.dispose();
+  }
+}
+
 async function exerciseHistory({ next, page, origin, frame, viewport, evidence }) {
   const initial = disposableHistoryDocument();
   const { projectId: id, title } = initial;
@@ -384,11 +427,15 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
     "acknowledged save and History refresh preserve typing focus and caret");
     assert.equal(await editor.evaluate(async () => (await import("/next/app.js")).currentProject().head.revision),
       original.revision, "the History refresh did not remount the script");
-    // Normal blur is still allowed to remount the script. Keep the same
-    // selected History float and verify the new owner, without navigation.
-    await prose.evaluate(el => el.blur());
-    await editor.waitForFunction(async revision => (await import("/next/app.js")).currentProject().head.revision === revision,
-      later.revision, { timeout: 15_000 });
+    // The very first native Compare click leaves acknowledged prose focus.
+    // It must act without a preparatory blur or another click.
+    await firstHistoryClick(editor, card.locator("[data-r32cp-compare]"));
+    await comparison.getByText("After: Original later", { exact: true }).waitFor();
+    assert.equal(await editor.evaluate(async () => (await import("/next/app.js")).currentProject().head.revision),
+      original.revision, "comparison keeps the typing remount deferred while History owns focus");
+    // Leaving History now permits normal script reconciliation.
+    await editor.evaluate(() => document.activeElement.blur());
+    await waitForHistoryRemount(editor, later.revision);
     await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="' + later.revision + '"]').waitFor();
     assert.equal(editor.url(), target.href);
     await card.locator("[data-r32cp-compare]").click();
@@ -549,7 +596,7 @@ async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
   const editor = await next.context().newPage();
   try {
     await editor.setViewportSize(VIEWPORTS[viewport]);
-    await editor.goto(origin + "/next/?project=" + id + "&float=history");
+    await editor.goto(origin + "/next/?project=" + id + "&panel=comments&float=history#history-proof");
     await ready(editor, frame, saved);
     const root = editor.locator(selector);
     await editor.locator(selector + '[data-z62-history="available"]').waitFor();
@@ -565,26 +612,100 @@ async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
     };
     await checkRows(100, 100);
     const more = kind => root.getByRole("button", { name: "Load more " + kind, exact: true });
-    for (const [kind, rows, marker] of [
-      ["revisions", revisionRows, "data-z62-revision"],
-      ["checkpoints", checkpointRows, "data-r32cp"],
-    ]) {
-      for (const count of [120, 125]) {
-        await more(kind).click();
-        const last = (kind === "revisions" ? revisions : ids)[count - 1];
-        await root.locator("[" + marker + '="' + last + '"]').waitFor({ state: "attached" });
-        assert.equal(await rows.count(), count);
-        await checkRows(kind === "revisions" ? count : 125, kind === "checkpoints" ? count : 100);
-        if (count === 120) {
-          assert.equal(await more(kind).evaluate(el => el === el.ownerDocument.activeElement), true);
-        }
-      }
-      assert.equal(await more(kind).count(), 0);
-    }
-    await checkRows(125, 125);
-    assert.equal(await root.locator("[data-r32hist-close]").evaluate(el => el === el.ownerDocument.activeElement), true);
+    const writes = [];
+    editor.on("request", req => {
+      if (req.method() !== "GET" && new URL(req.url()).pathname.startsWith(projectPath))
+        writes.push([req.method(), new URL(req.url()).pathname]);
+    });
+    const load = async (kind, count) => {
+      const marker = kind === "revisions" ? "data-z62-revision" : "data-r32cp";
+      const last = (kind === "revisions" ? revisions : ids)[count - 1];
+      await more(kind).click();
+      await root.locator("[" + marker + '="' + last + '"]').waitFor({ state: "attached" });
+      assert.equal(await (kind === "revisions" ? revisionRows : checkpointRows).count(), count);
+    };
+    await load("revisions", 120);
+    await checkRows(120, 100);
+    assert.equal(await more("revisions").evaluate(el => el === el.ownerDocument.activeElement), true);
+    await load("checkpoints", 120);
+    await checkRows(120, 120);
+    assert.equal(await more("checkpoints").evaluate(el => el === el.ownerDocument.activeElement), true);
     assert.deepEqual(await fixtureRequest(page, projectPath + "/document"), saved, "paging is read-only");
-    console.log("Z62 real older History evidence:", JSON.stringify({ viewport, revisions: 125, checkpoints: 125 }));
+    assert.deepEqual(writes, []);
+
+    const rowId = initial.activeDraft.blocks[1].id;
+    const prose = editor.locator('[data-prose="' + rowId + '"]');
+    const input = root.locator("#r32-cp-name");
+    const typeAndSave = async (suffix, expectedRevision, historyOpen = true) => {
+      const before = await prose.textContent();
+      await prose.evaluate(async el => {
+        el.focus();
+        (await import("/next/z50-typing.js")).placeCaret(el, el.textContent.length);
+      });
+      await editor.keyboard.insertText(suffix);
+      await waitForHistorySave(editor, { rowId, text: before + suffix, revision: expectedRevision });
+      const receipt = await fixtureRequest(page, projectPath + "/document");
+      assert.equal(receipt.revision, expectedRevision);
+      assert.equal(receipt.document.activeDraft.blocks.find(row => row.id === rowId).text, before + suffix);
+      if (historyOpen) {
+        await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="' + expectedRevision + '"]').waitFor();
+        revisions.unshift(String(expectedRevision));
+      }
+      assert.equal(await prose.evaluate(el => document.activeElement === el), true);
+      return receipt;
+    };
+    const unsentName = "Unsent older History " + viewport;
+    const first = await typeAndSave(" first", 125);
+    await checkRows(121, 120);
+    await firstHistoryClick(editor, input);
+    assert.equal(await input.evaluate(el => el === document.activeElement), true, "first click focuses the checkpoint input");
+    await editor.keyboard.insertText(unsentName);
+    assert.equal(await input.inputValue(), unsentName);
+    const priorRoot = await root.elementHandle();
+    const scroll = await root.evaluate(el => { el.scrollTop = 240; return el.scrollTop; });
+    assert.ok(scroll > 0, "History has actual nonzero scroll");
+    await input.evaluate(el => el.blur());
+    await waitForHistoryRemount(editor, first.revision);
+    await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="125"]').waitFor();
+    assert.equal(await priorRoot.evaluate(el => el.isConnected), false, "script remount actually replaced History");
+    await priorRoot.dispose();
+    assert.equal(await input.inputValue(), unsentName, "unsent name survives a real script remount");
+    assert.equal(await root.evaluate(el => el.scrollTop), scroll, "actual scroll survives a real script remount");
+    await checkRows(121, 120);
+
+    await load("revisions", 126);
+    await checkRows(126, 120);
+    assert.equal(await more("revisions").count(), 0);
+    await load("checkpoints", 125);
+    await checkRows(126, 125);
+    assert.equal(await more("checkpoints").count(), 0);
+    assert.equal(await root.locator("[data-r32hist-close]").evaluate(el => el === el.ownerDocument.activeElement), true);
+    const second = await typeAndSave(" second", 126);
+    await checkRows(127, 125);
+    assert.equal(await input.inputValue(), unsentName);
+    assert.equal(await more("revisions").count(), 0);
+    assert.equal(await more("checkpoints").count(), 0);
+    assert.deepEqual(writes, [["PUT", projectPath + "/document"], ["PUT", projectPath + "/document"]]);
+
+    // First click Close after typing; then type with History closed and open
+    // it via the actual row2 control. Preserve unrelated URL state.
+    await firstHistoryClick(editor, root.locator("[data-r32hist-close]"));
+    await root.waitFor({ state: "detached" });
+    await waitForHistoryRemount(editor, second.revision);
+    const closedURL = new URL(editor.url());
+    assert.equal(closedURL.searchParams.has("float"), false);
+    const third = await typeAndSave(" third", 127, false);
+    closedURL.searchParams.set("float", "history");
+    await firstHistoryClick(editor, editor.locator("button[data-r32hist-btn]"));
+    await editor.waitForURL(closedURL.href);
+    await ready(editor, frame, third);
+    assert.equal(await root.count(), 1);
+    assert.equal(await input.inputValue(), "", "a real close does not restore the old draft");
+    assert.deepEqual(writes, Array.from({ length: 3 }, () => ["PUT", projectPath + "/document"]));
+    console.log("Z62 real older History evidence:", JSON.stringify({
+      viewport, firstClick: true, remountScroll: scroll, draftRetained: true, afterFirstSave: 121,
+      afterContinuation: 126, afterSecondSave: 127, checkpoints: 125, row2FirstClick: true,
+    }));
   } finally { await editor.close(); }
 }
 
@@ -619,7 +740,7 @@ export default {
       }
       const start = requests.length, responseStart = responses.length;
       await next.goto(url + "&float=history");
-      // The canonical seed can require five sequential revision reads before checkpoints.
+      // The canonical seed fills the opening with revisions before its checkpoints.
       await ready(next, frame, saved, 90_000);
       const actualResponses = responses.slice(responseStart).filter(res => historyPath(res.url));
       assert.deepEqual(requests.slice(start).filter(req => historyPath(req.url)),
@@ -645,6 +766,19 @@ export default {
       const before = requests.length, frameCount = frames.length, panelURL = next.url();
       const input = next.locator(selector + " input");
       if (expected.status === "available") {
+        const close = next.locator(selector + " [data-r32hist-close]");
+        const save = next.locator(selector + " [data-r32cp-save]");
+        await close.focus();
+        await next.keyboard.press("Tab");
+        assert.equal(await input.and(next.getByRole("textbox", { name: /Name a checkpoint of revision/u })).count(), 1);
+        assert.equal(await input.evaluate(el => el === document.activeElement), true);
+        await next.keyboard.press("Tab");
+        assert.equal(await save.and(next.getByRole("button", { name: "Save", exact: true })).count(), 1);
+        assert.equal(await save.evaluate(el => el === document.activeElement), true);
+        await next.keyboard.press("Shift+Tab");
+        assert.equal(await input.evaluate(el => el === document.activeElement), true);
+        await next.keyboard.press("Shift+Tab");
+        assert.equal(await close.evaluate(el => el === document.activeElement), true);
         await input.fill("Resize focus proof");
         await input.focus();
       }
@@ -670,9 +804,21 @@ export default {
           page: next, region, viewport, fixture: "live seeded saved revision and checkpoint history" }),
         [region], viewport, evidence, "Z62 whole-dialog baseline:");
       }
-      await next.locator(selector + " [data-r32hist-close]").click();
+      await next.locator(selector + " [data-r32hist-close]").focus();
+      await next.keyboard.press("Escape");
+      await next.locator(selector).waitFor({ state: "detached" });
       await noHistory(next, requests.slice(before));
       assert.equal(new URL(next.url()).searchParams.has("float"), false);
+      // r36: closing returns to the History button; opening it moves into the dialog.
+      const button = next.locator("#next-z11-row2 [data-r32hist-btn]");
+      assert.equal(await button.evaluate(el => el === document.activeElement), true);
+      await next.keyboard.press("Enter");
+      await next.waitForURL(address => address.searchParams.get("float") === "history");
+      await ready(next, frame, saved, 90_000);
+      assert.equal(await next.locator(selector).evaluate(el => el === document.activeElement), true);
+      await next.keyboard.press("Escape");
+      await next.locator(selector).waitFor({ state: "detached" });
+      assert.equal(await button.evaluate(el => el === document.activeElement), true);
       if (expected.status === "unavailable") {
         assert.ok(region.app.unreachable?.includes(expected.reason),
           "Declare populated History unreachable using real evidence: " + expected.reason);

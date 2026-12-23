@@ -98,6 +98,38 @@ async function authoringRequests(projects: (request: Request) => Promise<Respons
   return { request, authorized, sessionProof, projects, host };
 }
 
+it("#1963 frames a run of words over both command routes and refuses anything but the exact command", async () => {
+  const { document, narrated } = pictureMoveFixture();
+  const row = document.activeDraft.blocks.find((block) => block.id === narrated.id);
+  if (row?.type !== "narration") throw new Error("missing narrated row");
+  row.text = "one two three four five";
+  let offset = 0;
+  const tokens = row.text.split(" ").map((value) => {
+    const token = { id: randomUUID(), value, startOffset: offset, endOffset: offset + value.length };
+    offset += value.length + 1;
+    return token;
+  });
+  row.tokens = [tokens[0]!, ...tokens.slice(1)];
+  row.overlayEvents = [];
+  expect(validateScriptDocumentV2(document).valid).toBe(true);
+  const command = { kind: "set_on_camera_framing_range", blockId: row.id,
+    startTokenId: tokens[1]!.id, endTokenId: tokens[2]!.id, framing: "tight" };
+  const { authorized } = await authoringRequests();
+  const body = { document, command, expectedSequenceVersion: row.primaryVisualSequence!.version };
+  for (const route of ["command", "visual-command"]) {
+    const result = await (await authorized(route, body)).json() as { ok: boolean; document: ScriptDocumentV2 };
+    expect(result.ok, route).toBe(true);
+    const cards = projectPrimarySequenceV2(result.document).rows.find((item) => item.blockId === row.id)!.cards;
+    expect(cards.map((card) => [card.framing, card.startTokenIndex, card.endTokenIndexExclusive]))
+      .toEqual([["wide", 0, 1], ["tight", 1, 3], ["wide", 3, 5]]);
+    const vera = await (await authorized(route, { ...body, command: { ...command, framingBy: "vera" } })).json() as { ok: boolean };
+    expect(vera.ok, route).toBe(true);
+    for (const bad of [{ framing: "close" }, { framingBy: "editor" }, { framingBy: undefined, extra: 1 }, { endTokenId: "" }]) {
+      expect((await authorized(route, { ...body, command: { ...command, ...bad } })).status, route).toBe(400);
+    }
+  }
+});
+
 it("bridges only the exact passive build display GET after local browser proof", async () => {
   const projectId = randomUUID();
   const origin = "http://127.0.0.1:38429";
@@ -1279,7 +1311,7 @@ function fakeResearchCatalog() {
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
     selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
     transcriptOverride: undefined as unknown, extraClips: [] as unknown[], members: [] as unknown, membersStatus: 0, membersOffline: false, membersMalformedJson: false,
-    clipStatus: 0, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1 };
+    clipStatus: 0, lateClipStatus: 0, olderResearch: false, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1 };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -1301,7 +1333,7 @@ function fakeResearchCatalog() {
       if (state.membersMalformedJson) return Promise.resolve(new Response("not JSON"));
       return Promise.resolve(Response.json(state.members));
     }
-    if (state.clipStatus && (pathname === `${project}/clips` || pathname === `${project}/clips/${RESEARCH_CLIP}`)) {
+    if (state.clipStatus && (pathname === `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog` || pathname === `${project}/clips/${RESEARCH_CLIP}`)) {
       return Promise.resolve(new Response(null, { status: state.clipStatus }));
     }
     const quote = { kind: "quote", id: RESEARCH_QUOTE, projectId: state.quoteProject,
@@ -1418,11 +1450,26 @@ function fakeResearchCatalog() {
     const clip = { ...candidate, ...state.clipExtras, createdByName: RESEARCH_SECRET, hiddenBearer: RESEARCH_SECRET,
       video: { ...candidate.video, hiddenBearer: RESEARCH_SECRET },
       selection: { ...candidate.selection, hiddenBearer: RESEARCH_SECRET } };
-    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([
-      ...(state.extraClipsFirst ? state.extraClips : []),
-      ...(state.clipIncluded ? [clip] : []),
-      ...(!state.extraClipsFirst ? state.extraClips : []),
-    ]));
+    // Research before the compact catalog: no such route, and a list silently capped at 500.
+    if (state.olderResearch && pathname.endsWith("/clip-catalog")) {
+      return Promise.resolve(Response.json({ message: "Route not found" }, { status: 404 }));
+    }
+    if (state.olderResearch && pathname === `${project}/clips`) {
+      return Promise.resolve(Response.json([clip, ...state.extraClips].slice(0, 500)));
+    }
+    if (pathname === `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog`) {
+      const rows = [
+        ...(state.extraClipsFirst ? state.extraClips : []),
+        ...(state.clipIncluded ? [clip] : []),
+        ...(!state.extraClipsFirst ? state.extraClips : []),
+      ];
+      const cursor = searchParams.get("cursor");
+      const offset = cursor ? Number(cursor.slice("pageoffset".length)) : 0;
+      if (cursor && state.lateClipStatus) return Promise.resolve(new Response(null, { status: state.lateClipStatus }));
+      if (searchParams.get("limit") !== "50") return Promise.resolve(new Response(null, { status: 400 }));
+      return Promise.resolve(Response.json({ projectId: RESEARCH_PROJECT, clips: rows.slice(offset, offset + 50),
+        nextCursor: offset + 50 < rows.length ? "pageoffset" + (offset + 50) : null, syncCursor: "123" }));
+    }
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) return Promise.resolve(Response.json(clip));
     if (state.playerDetail && pathname === `${project}/clips/${state.playerDetail.id}`) {
       return Promise.resolve(Response.json(state.playerDetail));
@@ -1540,6 +1587,64 @@ describe("Library badge counts", () => {
     }
     expect(head).toEqual(before);
     expect(h.projects).not.toHaveBeenCalled();
+  });
+
+  it("returns exact badge and oldest identity after 500 supported clips, refusing late pages atomically", async () => {
+    const { h } = await setupCounts();
+    const oldest = { ...researchCandidate(), id: researchId(990001), version: 9,
+      englishText: "Unique oldest testimony" };
+    h.fake.state.extraClips = [
+      ...Array.from({ length: 500 }, (_, i) => ({ ...researchCandidate(), id: researchId(991000 + i) })),
+      playerResearchCandidate(), oldest,
+    ];
+    const list = await h.read(`${catalog}/clips`);
+    expect(list.status).toBe(200);
+    const { clips } = await list.json() as { clips: unknown[] };
+    expect(clips).toHaveLength(502);
+    expect(clips.at(-1)).toEqual(oldest);
+    expect(await (await h.read(path)).json()).toEqual({ quotes: 1, clips: 502 });
+    expect(h.fake.calls.filter(call => call.pathname.endsWith("/clip-catalog"))).toHaveLength(22);
+    h.fake.state.lateClipStatus = 403;
+    expect((await h.read(`${catalog}/clips`)).status).toBe(503);
+    expect(await (await h.read(path)).json()).toEqual({ error: "library_counts_unavailable" });
+  });
+
+  it("reports footage unavailable, never a capped list or count, while Research is older than the compact catalog", async () => {
+    const { h } = await setupCounts();
+    h.fake.state.extraClips = Array.from({ length: 501 }, (_, i) => ({ ...researchCandidate(), id: researchId(991000 + i) }));
+    h.fake.state.olderResearch = true;
+    const list = await h.read(`${catalog}/clips`);
+    expect(list.status).toBe(503);
+    expect(await list.json()).toEqual({ error: "research_unavailable" });
+    const count = await h.read(path);
+    expect(count.status).toBe(503);
+    expect(await count.json()).toEqual({ error: "library_counts_unavailable" });
+    expect(h.fake.calls.map(call => call.pathname)).not.toContain(`/api/projects/${RESEARCH_PROJECT}/clips`);
+    // Already placed footage reads one exact clip, which older Research still serves.
+    expect((await h.read(`${catalog}/clips/${RESEARCH_CLIP}`)).status).toBe(200);
+    // Once Research is updated, the next read is complete without restarting Authoring.
+    h.fake.state.olderResearch = false;
+    expect(await (await h.read(path)).json()).toEqual({ quotes: 1, clips: 502 });
+  });
+
+  it("rechecks Research and Timeline access after complete catalog pagination", async () => {
+    const { h } = await setupCounts();
+    const read = h.fake.catalog.clips.bind(h.fake.catalog);
+    h.fake.catalog.clips = async (...args) => {
+      const clips = await read(...args);
+      h.fake.state.visible = false;
+      return clips;
+    };
+    expect((await h.read(`${catalog}/clips`)).status).toBe(403);
+    h.fake.state.visible = true;
+    h.fake.catalog.clips = async (...args) => {
+      const clips = await read(...args);
+      h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+      return clips;
+    };
+    const denied = await h.read(`${catalog}/clips`);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "action_not_allowed" });
   });
 
   it("refuses malformed or foreign player-marked rows in both catalog and badge", async () => {
@@ -1793,7 +1898,7 @@ describe("same-origin, independently authorized Research catalog", () => {
       former, invalid, missing,
     ] });
     expect(h.fake.calls.map(call => call.pathname)).toEqual([
-      "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips`, memberPath,
+      "/api/projects", `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog`, memberPath, "/api/projects",
     ]);
     // Current membership is fetched afresh rather than cached from the list.
     h.fake.state.members = [member(creator, "Renamed logger")];
@@ -1902,10 +2007,10 @@ describe("same-origin, independently authorized Research catalog", () => {
     const one = await h.read(detail);
     expect(one.status).toBe(200);
     expect(await one.json()).toEqual({ clip: researchCandidate() });
-    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(3);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(4);
     expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT);
     expect(h.fake.calls.map((call) => call.pathname)).toEqual([
-      "/api/projects", "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips`, memberPath,
+      "/api/projects", "/api/projects", `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog`, memberPath, "/api/projects",
       "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`, memberPath,
     ]);
     expect(h.fake.calls.every((call) => call.method === "GET" && call.redirect === "manual" &&
@@ -1986,7 +2091,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     expect((await h.read(detail)).status).toBe(403);
     expect((await h.read(`research/${TIMELINE_PROJECT}/projects/${researchId(900082)}/clips`)).status)
       .toBe(403);
-    expect(h.fake.calls.filter((call) => call.pathname.endsWith("/clips"))).toHaveLength(1);
+    expect(h.fake.calls.filter((call) => call.pathname.endsWith("/clip-catalog"))).toHaveLength(1);
     expect(h.fake.calls.filter((call) => call.pathname.endsWith(`/${RESEARCH_CLIP}`))).toHaveLength(0);
     expect(h.fake.calls.filter((call) => call.pathname === memberPath)).toHaveLength(1);
   });
@@ -2874,8 +2979,13 @@ describe("protected Research quote placement", () => {
       picture.original.sha256);
     expect(await readFile(path)).toEqual(thumbnailBytes);
     expect(await readRetainedResearchQuotePicture(picture, home)).toEqual(thumbnailBytes);
+    const replacement = { ...picture, revisionId: randomUUID() };
+    await retainResearchQuotePicture(replacement, thumbnailBytes, home);
+    expect(await readRetainedResearchQuotePicture(replacement, home)).toEqual(thumbnailBytes);
+    expect(await readRetainedResearchQuotePicture(picture, home)).toEqual(thumbnailBytes);
     await writeFile(path, Buffer.alloc(thumbnailBytes.length));
     expect(await readRetainedResearchQuotePicture(picture, home)).toBeNull();
+    expect(await readRetainedResearchQuotePicture(replacement, home)).toEqual(thumbnailBytes);
   });
 });
 
@@ -4138,9 +4248,19 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     const config = await setup();
     const h = infra();
     const member = h.query.getMockImplementation()!;
+    const settingsId = researchId(990004);
+    const settingsJson = JSON.stringify({ schemaVersion: "authoring-project-settings/v2", id: settingsId,
+      projectId: TIMELINE_PROJECT, version: 1, settingsHash: hash,
+      videoFormat: { frameRate: "30", resolution: "3840x2160", audioSampleRateHz: 48000 },
+    });
     let active = false;
     h.query.mockImplementation((sql: string) => sql.includes("SELECT m.role") ? Promise.resolve({
       rows: active ? [{ id: randomUUID(), role: "editor", active: true, version: 1, disabled_at: null }] : [],
+    }) : sql.includes("FROM stt_projects WHERE id") ? Promise.resolve({ rows: [{ id: TIMELINE_PROJECT }] as never[]
+    }) : sql.includes("FROM stt_project_settings") ? Promise.resolve({ rows: [{
+      settings_id: settingsId, settings_revision: "1", settings_json: settingsJson,
+      content_digest: "sha256:" + createHash("sha256").update(settingsJson).digest("hex"),
+    }] as never[]
     }) : sql.includes("FROM stt_document_heads") ? Promise.resolve({ rows: [{
       document_id: f.head.document.id, revision: String(f.head.revision),
       document_json: JSON.stringify(f.head.document), content_digest: f.head.digest,
@@ -4189,10 +4309,12 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     f.head.revision++;
     const after = await read();
     expect(after.status).toBe(200);
-    expect(await after.json()).toMatchObject({ saved: { ...pins, enabled: true }, canEnable: false, canDisable: true,
+    const projection = await after.json() as { outputRaster?: unknown };
+    expect(projection).toMatchObject({ saved: { ...pins, enabled: true }, canEnable: false, canDisable: true,
       captureStatus: injected ? "ready" : "unavailable",
       capture: injected ? { pin: raster.pin, width: 1280, height: 2880, base64: raster.png.toString("base64") } : null,
     });
+    expect(projection.outputRaster).toEqual(injected ? { width: 3840, height: 2160 } : undefined);
     if (injected) {
       expect(selectedPins).toHaveBeenCalledTimes(1);
       expect(readCapture).toHaveBeenCalledExactlyOnceWith(f.head.document, row.id, row.payload.payloadId, raster.pin, expect.any(AbortSignal));
