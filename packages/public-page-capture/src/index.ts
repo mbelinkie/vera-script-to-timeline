@@ -10,6 +10,8 @@ export * from "./object-store.js";
 export * from "./page-pictures.js";
 export * from "./policy.js";
 export * from "./prep-media.js";
+export * from "./youtube-page-prep.js";
+export { youTubeWatchAdapter, type YouTubeWatchBounds } from "./youtube-watch.js";
 export * from "./profile.js";
 export * from "./raster.js";
 export * from "./service.js";

@@ -6,7 +6,7 @@ const rowKinds = new Set(["narration", "direction", "note_draft", "visual_only"]
 const markerTitle = "Saved rows";
 const visualCommandKinds = new Set([
   "add_visual_on_selection", "change_visual_type", "delete_visual", "set_visual_range",
-  "set_on_camera_framing", "move_visual_to_row", "attach_visual_to_words",
+  "set_on_camera_framing", "set_on_camera_framing_range", "move_visual_to_row", "attach_visual_to_words",
 ]);
 
 function clone(value) {

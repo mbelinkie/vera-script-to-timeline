@@ -21,7 +21,9 @@ import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
  * whole sequence back in one canonical shape:
  *
  * - every spoken word is covered by exactly one visible slot;
- * - adjacent On Camera coverage is one slot with one framing;
+ * - adjacent On Camera coverage is one slot per framing: a passage nobody
+ *   framed joins its neighbour, and only two explicit, different framings stay
+ *   apart (TL#1963);
  * - a return exists only where its parent really resumes with words.
  *
  * Slots that an edit does not affect keep their ID, boundary anchor, relation
@@ -29,6 +31,8 @@ import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
  */
 
 export type OnCameraFramingV2 = "wide" | "tight";
+/** Who chose a framing. An explicit framing with no `framingBy` was set by hand. */
+type FramingChoice = "hand" | "vera" | null;
 
 type Slot = ContentSlot | ReturnSlot;
 type OnCameraPayload = Extract<ContentSlot["payload"], { kind: "on_camera" }>;
@@ -59,12 +63,13 @@ interface PlacedVisual {
 }
 
 interface Passage {
-  /** The writer chose this shot (explicit framing or a recorded take); it wins over a passage that only filled a gap. */
+  /** This shot was chosen (explicit framing or a recorded take); it wins over a passage that only filled a gap. */
   authored: boolean;
   slot: ContentSlot;
   start: number;
   end: number;
   framing: OnCameraFramingV2;
+  chosen: FramingChoice;
   presenterChoiceId: string | null;
 }
 
@@ -74,8 +79,20 @@ interface RowLayout {
   passages: Passage[];
 }
 
+/** Neighbouring passages that show as one shot. */
+interface CameraRun {
+  start: number;
+  end: number;
+  framing: OnCameraFramingV2;
+  chosen: FramingChoice;
+  presenterChoiceId: string | null;
+  /** The passage whose stored slot this run keeps; null where a visual left words no passage covers. */
+  identity: Passage | null;
+  members: Passage[];
+}
+
 type Segment =
-  | { kind: "camera"; start: number; end: number; framing: OnCameraFramingV2; presenterChoiceId: string | null; identity: Passage | null }
+  | ({ kind: "camera" } & CameraRun)
   | { kind: "visual"; visual: PlacedVisual; start: number; end: number };
 
 export function onCameraFramingV2(payload: ContentSlot["payload"]): OnCameraFramingV2 | null {
@@ -226,14 +243,73 @@ export function setOnCameraFramingV2(
   if (!target || target.kind !== "content" || target.payload.kind !== "on_camera") {
     return refusal("FRAMING_SLOT_MISSING", "Wide or Tight applies to an On Camera passage in this row.", slotId);
   }
-  if (onCameraFramingV2(target.payload) === framing) {
-    return refusal("FRAMING_UNCHANGED", `This On Camera passage is already ${framing === "wide" ? "Wide" : "Tight"}.`, slotId);
+  const unchanged = refusal("FRAMING_UNCHANGED", `This On Camera passage is already ${framing === "wide" ? "Wide" : "Tight"}.`, slotId);
+  const layout = readLayout(row);
+  if (!isCoverageRefusalV2(layout)) {
+    // The control sits on the whole passage the page shows, whatever slots store it.
+    const runs = rowCameraRuns(layout);
+    const shown = runs.filter((run) => run.members.some((passage) => passage.slot.id === slotId));
+    if (shown.length > 0 && shown.every((run) => run.framing === framing && run.chosen !== "vera")) return unchanged;
+    const passages = runs.map((run): Passage => runPassage(run, shown.includes(run) ? { framing, chosen: "hand" } : {}));
+    const slots = buildSlots(row, { ...layout, passages }, layout.visuals);
+    if (!isCoverageRefusalV2(slots)) return outcome(sequence.slots, slots, [], []);
+  } else if (onCameraFramingV2(target.payload) === framing && target.payload.framingBy !== "vera") {
+    return unchanged;
   }
   const reframed = sequence.slots.map((slot): Slot => slot.id !== slotId || slot.kind !== "content" || slot.payload.kind !== "on_camera"
     ? slot
     : { ...slot, payload: { kind: "on_camera", presenterChoiceId: slot.payload.presenterChoiceId, framing }, version: slot.version + 1 });
-  const slots = normalizeSlots({ ...row, primaryVisualSequence: { ...sequence, slots: reframed } }) ?? reframed;
-  return outcome(sequence.slots, slots, [], []);
+  return outcome(sequence.slots, reframed, [], []);
+}
+
+/**
+ * Set Wide or Tight for a run of words (TL#1963). A passage the run only partly
+ * covers is split, and every piece is written out explicitly: a piece nobody
+ * set by hand is marked `vera`. Words a visual covers are left alone. VERA
+ * never changes a framing that was set by hand.
+ */
+export function setOnCameraFramingRangeV2(
+  row: NarrationBlockV2,
+  startTokenId: string,
+  endTokenId: string,
+  framing: OnCameraFramingV2,
+  framingBy?: "vera",
+): CoverageEditOutcomeV2 | CoverageRefusalV2 {
+  const sequence = row.primaryVisualSequence;
+  if (!sequence) return refusal("PRIMARY_SEQUENCE_MISSING", "The row has no primary visual sequence.");
+  const tokens = spokenTokensV2(row);
+  const first = tokens.findIndex((token) => token.id === startTokenId);
+  const last = tokens.findIndex((token) => token.id === endTokenId);
+  if (first < 0 || last < 0) return refusal("RANGE_OUTSIDE_ROW", "The selection falls outside this row's spoken words.");
+  if (last < first) return refusal("RANGE_REVERSED", "The selection's last word comes before its first word.");
+  const layout = readLayout(row);
+  if (isCoverageRefusalV2(layout)) return layout;
+  const chosen: FramingChoice = framingBy ?? "hand";
+  const runs = rowCameraRuns(layout);
+  const selected = runs.filter((run) => run.start <= last && run.end > first);
+  if (selected.length === 0) {
+    return refusal("FRAMING_NO_CAMERA_WORDS", "A visual covers all of the selected words. Choose words that are On Camera.");
+  }
+  const changing = selected.filter((run) => run.framing !== framing || (chosen === "hand" && run.chosen !== "hand"));
+  if (changing.length === 0) {
+    return refusal("FRAMING_UNCHANGED", `These words are already ${framing === "wide" ? "Wide" : "Tight"}.`);
+  }
+  if (chosen === "vera" && changing.some((run) => run.chosen === "hand")) {
+    return refusal("FRAMING_SET_BY_HAND", "The framing of these words was set by hand, so VERA leaves it alone.");
+  }
+  const passages = runs.flatMap((run): Passage[] => {
+    if (!changing.includes(run)) return [runPassage(run)];
+    const start = Math.max(run.start, first);
+    const end = Math.min(run.end, last + 1);
+    const rest = { chosen: run.chosen ?? "vera" as const };
+    return [
+      ...(run.start < start ? [runPassage(run, { ...rest, end: start })] : []),
+      runPassage(run, { start, end, framing, chosen }),
+      ...(end < run.end ? [runPassage(run, { ...rest, start: end })] : []),
+    ];
+  });
+  const slots = buildSlots(row, { ...layout, passages }, layout.visuals);
+  return isCoverageRefusalV2(slots) ? slots : outcome(sequence.slots, slots, [], []);
 }
 
 /**
@@ -632,6 +708,7 @@ function readLayout(row: NarrationBlockV2): RowLayout | CoverageRefusalV2 {
       const shot = {
         slot: group.root,
         framing: onCameraFramingV2(payload)!,
+        chosen: payload.framing === undefined ? null : payload.framingBy ?? "hand" as const,
         presenterChoiceId: payload.presenterChoiceId,
         authored: payload.framing !== undefined || payload.presenterChoiceId !== null,
       };
@@ -733,6 +810,68 @@ function settleNesting(visuals: PlacedVisual[]): CoverageRefusalV2 | null {
   return null;
 }
 
+/**
+ * The shots in one stretch of On Camera words. A new run starts only where an
+ * explicit framing meets a different explicit one; a passage with no framing,
+ * and words a removed visual left behind, stay with the run before them. The
+ * projection and the script page apply this same rule.
+ */
+function cameraRuns(passages: Passage[], start: number, end: number): CameraRun[] {
+  const groups: { start: number; members: Passage[] }[] = [{ start, members: [] }];
+  let framing: OnCameraFramingV2 | null = null;
+  let reached = start;
+  const covering = passages.filter((passage) => passage.start < end && passage.end > start)
+    .sort((left, right) => left.start - right.start);
+  for (const passage of covering) {
+    if (passage.chosen && framing && passage.framing !== framing) {
+      // Joining words can leave two passages on one word; the earlier keeps it.
+      const cut = Math.max(passage.start, reached);
+      if (cut >= Math.min(passage.end, end)) continue;
+      groups.push({ start: cut, members: [] });
+      framing = null;
+    }
+    if (passage.chosen) framing = passage.framing;
+    groups.at(-1)!.members.push(passage);
+    reached = Math.max(reached, passage.end);
+  }
+  return groups.map(({ start: from, members }, index): CameraRun => {
+    const identity = [...members]
+      .sort((left, right) => Number(right.authored) - Number(left.authored) || left.start - right.start)[0] ?? null;
+    const explicit = members.filter((passage) => passage.chosen);
+    return {
+      start: from,
+      end: groups[index + 1]?.start ?? end,
+      framing: explicit[0]?.framing ?? "wide",
+      chosen: explicit.some((passage) => passage.chosen === "hand") ? "hand" : explicit[0]?.chosen ?? null,
+      presenterChoiceId: identity?.presenterChoiceId ?? null,
+      identity,
+      members,
+    };
+  });
+}
+
+/** Every On Camera run in a stored row, in order. */
+function rowCameraRuns(layout: RowLayout): CameraRun[] {
+  const runs: CameraRun[] = [];
+  let covered = 0;
+  for (const visual of layout.visuals.filter((item) => !item.parentId).sort((left, right) => left.start - right.start)) {
+    if (covered < visual.start) runs.push(...cameraRuns(layout.passages, covered, visual.start));
+    covered = visual.end;
+  }
+  if (covered < layout.wordCount) runs.push(...cameraRuns(layout.passages, covered, layout.wordCount));
+  return runs;
+}
+
+function runPassage(run: CameraRun, change: Partial<Pick<Passage, "start" | "end" | "framing" | "chosen">> = {}): Passage {
+  const chosen = change.chosen === undefined ? run.chosen : change.chosen;
+  return {
+    // A stored row's words are all covered, so every run read from one has a passage.
+    slot: run.identity!.slot, start: run.start, end: run.end, framing: run.framing,
+    presenterChoiceId: run.presenterChoiceId, ...change, chosen,
+    authored: chosen !== null || run.presenterChoiceId !== null,
+  };
+}
+
 /** Write the whole sequence for a layout: roots tile the row, On Camera fills the gaps. */
 function buildSlots(row: NarrationBlockV2, layout: RowLayout, visuals: PlacedVisual[]): Slot[] | CoverageRefusalV2 {
   const sequence = row.primaryVisualSequence!;
@@ -772,14 +911,7 @@ function buildSlots(row: NarrationBlockV2, layout: RowLayout, visuals: PlacedVis
   const segments: Segment[] = [];
   const addCamera = (start: number, end: number): void => {
     if (start >= end) return;
-    const identity = layout.passages
-      .filter((passage) => passage.start < end && passage.end > start)
-      .sort((left, right) => Number(right.authored) - Number(left.authored) || left.start - right.start)[0] ?? null;
-    segments.push({
-      kind: "camera", start, end, identity,
-      framing: identity?.framing ?? "wide",
-      presenterChoiceId: identity?.presenterChoiceId ?? null,
-    });
+    for (const run of cameraRuns(layout.passages, start, end)) segments.push({ kind: "camera", ...run });
   };
   let covered = 0;
   for (const visual of top) {
@@ -794,7 +926,10 @@ function buildSlots(row: NarrationBlockV2, layout: RowLayout, visuals: PlacedVis
     if (camera.identity) continue;
     const source = cameras.slice(0, index).reverse().find((candidate) => candidate.identity) ??
       cameras.slice(index + 1).find((candidate) => candidate.identity);
-    if (source) camera.framing = source.framing;
+    if (source) {
+      camera.framing = source.framing;
+      camera.chosen = source.chosen;
+    }
   }
 
   const priorById = new Map(sequence.slots.map((slot) => [slot.id, slot]));
@@ -886,17 +1021,22 @@ function buildSlots(row: NarrationBlockV2, layout: RowLayout, visuals: PlacedVis
     }
     const resumed = segments[closing];
     const returns = closing > index + 1 && resumed?.kind === "camera" &&
-      resumed.framing === segment.framing && resumed.presenterChoiceId === segment.presenterChoiceId;
+      resumed.framing === segment.framing && resumed.presenterChoiceId === segment.presenterChoiceId &&
+      // One slot has one author: a framing set by hand on one side must not be lost, or claimed for the other.
+      (resumed.chosen === "hand") === (segment.chosen === "hand");
+    const chosen = segment.chosen ?? (returns ? resumed.chosen : null);
+    // Words a visual left behind show Wide without saying so, as they always have.
+    const explicit = segment.framing !== "wide" || segment.identity !== null || (returns && resumed.identity !== null);
     const identityId = segment.identity?.slot.id;
     const id = identityId && !used.has(identityId)
       ? identityId
       : derive(`on_camera:${tokens[segment.start]!.id}`);
     used.add(id);
-    const priorPayload = segment.identity?.slot.payload as OnCameraPayload | undefined;
     const payload: OnCameraPayload = {
       kind: "on_camera",
       presenterChoiceId: segment.presenterChoiceId,
-      ...(segment.framing !== "wide" || priorPayload?.framing !== undefined ? { framing: segment.framing } : {}),
+      ...(chosen && explicit ? { framing: segment.framing } : {}),
+      ...(chosen === "vera" && explicit ? { framingBy: chosen } : {}),
     };
     emitContent(id, segment.start, rootRelation(), payload);
     if (!returns) {
