@@ -357,6 +357,7 @@
     "scripts/df-lift/authoring-content-stress.test.mjs",
     "scripts/df-lift/authoring-role.test.mjs",
     "scripts/df-lift/card-pictures.test.mjs",
+    "scripts/df-lift/composition-coverage.test.mjs",
     "scripts/df-lift/drift-detail.test.mjs",
     "scripts/df-lift/family-styles.test.mjs",
     "scripts/df-lift/family.test.mjs",
