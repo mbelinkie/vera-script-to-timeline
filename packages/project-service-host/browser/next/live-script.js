@@ -28,6 +28,8 @@ const betweenRedrawsMs = 700;
 const unsent = "Couldn’t save the script. Your unsaved changes are still here.";
 const unstorable = "Live changes cannot be saved yet";
 const accessEnded = "Your access to this script changed. Copy anything you want to keep, then reload the page.";
+// While words are held for comparison a reload would lose them, so it does not ask for one.
+const accessHeld = "Your access to this script changed. Copy anything you want to keep.";
 const keptDraft = "A checkpoint was restored while you were offline. Your edits were kept as a draft.";
 const unsettled = "Finish saving the script, then try again.";
 const stillMoving = "The script kept changing while that was being saved. Try again.";
@@ -217,7 +219,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   const { openLiveAuthoring } = await import("/live-authoring.js");
   const view = document.defaultView;
   const lifetime = new AbortController(), { signal } = lifetime;
-  let binding, writer, ended = false, lease = null, presenceEnded = null, renewing = false;
+  let binding, writer, ended = false, lease = null, presenceEnded = null, endedForGood = false, renewing = false, renewTimer;
   let head = { revision: project.head.revision, digest: project.head.digest };
   let applying = false, connected = false;
   // What the page shows, which can be ahead of the document it was drawn from.
@@ -234,7 +236,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   let sameAsDrawn = null;
   let movedTo = null, behind = false, restoring = false, drawnWritable = false;
   let pointer = false, composing = false, timer, dueAt = 0, quietSince = 0, waitingSince = 0, redrawn = 0;
-  const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Set(), unsentRows = new Set();
+  const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Set(), unsentRows = new Set(), unproven = new Map();
   let lastCommit = null;
 
   // ---- connection ------------------------------------------------------------
@@ -244,14 +246,21 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   async function connect() {
     const own = await openLiveAuthoring(access, 0, { signal, onAccessEnded: terminal => {
       if (own !== binding && binding !== undefined) return;
-      // The header re-reads the membership and hands it back; only if it cannot is the session over.
-      renewing = !terminal && presenceEnded !== null;
-      if (renewing) view.setTimeout(() => { renewing = false; if (!signal.aborted) writer?.refresh(); }, renewMs);
-      writer?.refresh();
-      presenceEnded?.(terminal);
+      endedForGood = terminal;
+      // Nobody listens while a connection is still being handed over; openPresence reports it then.
+      if (presenceEnded) reportEnded();
+      else writer?.refresh();
     } });
     binding = own;
     binding.subscribe(changed);
+  }
+  // The header re-reads the membership and hands it back; only if it cannot is the session over.
+  function reportEnded() {
+    renewing = !endedForGood;
+    view.clearTimeout(renewTimer);
+    if (renewing) renewTimer = view.setTimeout(() => { renewing = false; if (!signal.aborted) writer?.refresh(); }, renewMs);
+    writer?.refresh();
+    presenceEnded(endedForGood);
   }
   async function openPresence(fresh, _generation, { signal: presenceSignal, onAccessEnded }) {
     if (binding.readState().held || fresh.membershipVersion !== access.membershipVersion ||
@@ -265,6 +274,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       presenceEnded = null;
       own.pause();
     }, { once: true });
+    // The membership changed again before this connection was ready.
+    if (own.readState().held) reportEnded();
     return { readPresence: () => own.readPresence(), subscribe: listener => own.subscribe(listener),
       setPresence: presence => own.setPresence(presence) };
   }
@@ -282,23 +293,32 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     movedTo = null;
     peerRows.clear();
     connected = false;
+    // Held before the new connection takes over: it knows nothing of these words and reads as saved.
+    if (unsentEdits && before) for (const row of before.activeDraft.blocks)
+      if (unsentRows.has(row.id) && row.text) unproven.set(row.id, row.text);
     await connect();
     previous.close();
-    await until(() => ready() && binding.readState().status, firstHeadMs);
+    await until(() => binding.readState().held || ready() && binding.readState().status, firstHeadMs);
     connected = true;
-    if (unsentEdits && before) {
-      const now = new Map((binding.readDocument() ?? shown).activeDraft.blocks.map(row => [row.id, row.text]));
-      for (const id of unsentRows) {
-        const words = rowOf(before, id)?.text;
-        if (words && now.get(id) !== words) edits.retain(words);
-      }
-    }
     unsentRows.clear();
     known = binding.readDocument() ?? known;
     if (shown === mounted()?.head.document && JSON.stringify(shown) === JSON.stringify(known)) shown = sameAsDrawn = known;
     behind = true;
     changed();
     later(0);
+  }
+
+  // Only the shared script shows which of those words were saved, and it can arrive
+  // after another renewal. Ask before anything here is redrawn from it. Held words are
+  // offered to copy unless the shared row is exactly the same: a longer row that already
+  // has them still offers a copy nobody needed, which loses nothing.
+  function keepUnproven() {
+    if (!unproven.size) return;
+    const now = new Map(binding.readDocument().activeDraft.blocks.map(row => [row.id, row.text]));
+    const waiting = [...unproven];
+    unproven.clear();
+    for (const [id, words] of waiting) if (now.get(id) !== words) edits.retain(words);
+    writer?.refresh();
   }
 
   // A command is prepared by the host under this person's own write session.
@@ -347,6 +367,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const status = { ...head, writable: writable(), save: "saved", message: "",
       settled: at?.revision === head.revision && at.digest === head.digest };
     if (live.keptOfflineRestoreDraft) status.message = keptDraft;
+    if (unproven.size) return { ...status, save: "failed", message: accessHeld };
     if (ended || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
     if (live.failure !== undefined || live.hasUnsyncedChanges && ["offline", "sync failed"].includes(live.state))
       return { ...status, save: "failed", message: unsent };
@@ -777,6 +798,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (!connected) return;
     writer?.refresh();
     if (!ready()) return;
+    keepUnproven();
     if (!binding.readState().hasUnsyncedChanges) unsentRows.clear();
     takeSavedHead();
     const next = binding.readDocument();
@@ -798,6 +820,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   function close() {
     if (signal.aborted) return;
     view.clearTimeout(timer);
+    view.clearTimeout(renewTimer);
     unsubscribe();
     releaseFollows();
     lifetime.abort();

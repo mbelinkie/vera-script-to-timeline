@@ -242,8 +242,7 @@ it("restores a checkpoint for both people, and both go on editing the restored s
     await caret(b, rows[1]!, 8);
     await b.keyboard.type(" after");
     await shows(a, ["alpha one", "beta two after"]);
-    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
-    expect(document.activeDraft.blocks).toHaveLength(2);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["alpha one", "beta two after"]);
     expect(await status(b)).toBe("");
   });
 }, 90_000);

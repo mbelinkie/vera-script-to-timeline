@@ -623,9 +623,11 @@ it("creates selected-word discussions as owner, Researcher and Viewer, reopens t
       const token = tokens[index]!;
       const page = await browser.newPage({viewport:index===0?{width:1280,height:800}:{width:1024,height:768}});
       await page.context().addCookies([{name:"qa_account",value:h.cookies[who]!.slice(11),url:h.origin,httpOnly:true,sameSite:"Strict"}]);
+      const commentStyles: string[] = [];
       page.on("request",request=>{
-        if (request.method() === "GET") return;
         const pathname = new URL(request.url()).pathname;
+        if (/^\/next\/z45-[^/]*\.css$/u.test(pathname)) commentStyles.push(pathname);
+        if (request.method() === "GET") return;
         if (pathname === path+"/comments/operations") operations.push({payload:request.postDataJSON(),leased:!!request.headers()["x-vera-write-session"]});
         else otherWrites.push(pathname);
       });
@@ -636,10 +638,19 @@ it("creates selected-word discussions as owner, Researcher and Viewer, reopens t
       // Capture opens one connection. Remounting from Library to Comments
       // must also reconnect the page's presence subscription.
       let tickets = 0;
+      expect(commentStyles).toEqual([]);
       await Promise.all([
         page.waitForResponse(response => isTicket(response) && ++tickets === 2, { timeout: 10_000 }),
         open(page,token,who!=="owner"),
       ]);
+      // Library loaded no Comments CSS; opening Comments in this same page loads
+      // each file once, and the panel, its header and the read-only note are painted.
+      expect([...commentStyles].sort()).toEqual(["/next/z45-comments-header.generated.css",
+        "/next/z45-comments-list.generated.css", "/next/z45-comments.css"]);
+      expect(await page.locator("[data-z45-comments-panel]").evaluate(panel => [getComputedStyle(panel).backgroundColor,
+        getComputedStyle(panel.querySelector("[data-cmt-side-close]")!).paddingLeft,
+        ...[...panel.querySelectorAll("[data-r32ro-note]")].map(note => getComputedStyle(note).backgroundColor)]))
+        .toEqual(["rgb(251, 251, 250)", "6px", ...(who === "owner" ? [] : ["rgb(247, 248, 249)"])]);
       expect(operations).toHaveLength(index);
       expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
       expect(await page.locator("[data-cmt-echo]").innerText()).toBe("“"+token.value+"”");
