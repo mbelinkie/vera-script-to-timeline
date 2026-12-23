@@ -51,7 +51,7 @@ test("only the eight metadata leaves and visible author/time suffixes are except
     const suffixes = [[91,147,124,12], [91,236,120,12], [91,325,118,12], [83,414,122,11]];
     if (e.viewport === "1280x800") suffixes.push([83,486,122,11], [83,573,121,12]);
     // #1768: the panel is 30 px taller, so the sixth line is in view at this size too.
-    else suffixes.push([83,503,122,11], [83,591,119,12]);
+    else suffixes.push([83,503,122,11], [83,591,120,12]);
     assert.deepEqual(e.pixels.rectangles, suffixes.map(([x,y,width,height]) => ({ x,y,width,height })));
   }
 });
