@@ -10,15 +10,18 @@ import { withSeed, enrolledContext, isNextFrameRequest, isNextLibraryRead } from
 import { openTypedCopy, typeInside } from './typed-bracket-fixture.mjs';
 import { LAUNCH_ARGS } from '../visual-fidelity-capture.mjs';
 import { bracketEndpoints } from '../../packages/project-service-host/browser/next/z22-data.js';
+import { savedConnectors } from '../../packages/project-service-host/browser/next/z34-connector-data.js';
 const unresolved = process.argv.includes("--unresolved");
 const evidenceDir = process.argv.find(arg => arg.startsWith("--evidence-dir="))?.slice("--evidence-dir=".length);
 if (evidenceDir) mkdirSync(evidenceDir, { recursive: true });
+const selectedCases = process.argv.filter(arg => arg.startsWith("--case=")).map(arg => arg.slice(7));
 const cases = [
   {name:'desktop',size:{width:1280,height:800}},
   {name:'compact',size:{width:1024,height:768}},
   {name:'wide',size:{width:1600,height:900}},
   {name:'large',size:{width:1280,height:800},zoom:1.25},
-];
+].filter(c => !selectedCases.length || selectedCases.includes(c.name));
+assert.ok(cases.length, 'at least one valid benchmark case');
 const step = async (label, run, ms=45_000, log=true) => {
   let timer;
   const start=performance.now();
@@ -48,7 +51,7 @@ const expectedPin = c => Math.max(0,Math.min(Math.round(c.cellHeight/c.zoom)-18,
 async function beginTrace(context, page) {
   const session=await context.newCDPSession(page), events=[];
   session.on('Tracing.dataCollected',({value})=>events.push(...value));
-  await session.send('Tracing.start',{categories:'devtools.timeline,disabled-by-default-devtools.timeline.frame,blink.user_timing,benchmark',options:'record-as-much-as-possible'});
+  await session.send('Tracing.start',{categories:'devtools.timeline,disabled-by-default-devtools.timeline.frame,disabled-by-default-devtools.timeline.invalidationTracking,disabled-by-default-devtools.timeline.stack,blink.user_timing,benchmark',options:'record-as-much-as-possible'});
   return async () => {
     const complete=new Promise(resolve=>session.once('Tracing.tracingComplete',resolve));
     await session.send('Tracing.end'); await complete;
@@ -84,7 +87,18 @@ await withSeed(async seed => {
       next.setDefaultNavigationTimeout(30_000);
       try {
       const copy=await step(key+' copy and navigation',()=>openTypedCopy({...seed,next},size),90_000);
-      if(zoom) await step(key+' enlarge',()=>next.locator('#next-doc-body').evaluate((el,z)=>{el.style.zoom=String(z);},zoom));
+      const settleZoom=async()=>{
+        if(!zoom)return;
+        await next.locator('#next-doc-body').evaluate((el,z)=>{el.style.zoom=String(z);},zoom);
+        // The synthetic zoom is not a product preference: force the actual
+        // resize lifecycle after setting it, so Z34 does not retain offsets
+        // measured before the zoom changed. Keep the intended viewport.
+        const viewport=next.viewportSize();
+        await next.setViewportSize({...viewport,height:viewport.height+1});
+        await next.setViewportSize(viewport);
+        await next.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));});
+      };
+      if(zoom) await step(key+' enlarge and settle',settleZoom);
       // Wait for actual Z34 lanes after sibling mounts and fonts. The lane
       // root itself has zero height because its pin/dot are positioned
       // children; require visible child geometry and a matching full card.
@@ -115,6 +129,29 @@ await withSeed(async seed => {
           pin:parseFloat(lane.style.top),dotRight:dot.right-cardBox.left,dotTop:dot.top-cardBox.top,dotBottom:cardBox.bottom-dot.bottom,
           offsets:[...cell.children].filter(n=>n.hasAttribute('data-z34-offset')).map(n=>[n.dataset.z34Offset,n.style.height])};
       });
+      // Independent live-layout oracle: use actual previous card bottoms and
+      // subtract only this spacer from its slot. Do not call alignOffsets or
+      // accept a stale pre-drag layout as the cancellation reference.
+      const alignmentOracle=async doc=>cap.evaluate((node,ranges)=>{
+        const band=node.closest('[data-rowband]'), cell=band.querySelector('[data-z20-mount=right]');
+        const scale=cell.currentCSSZoom;
+        let previous=null;
+        return [...cell.children].filter(n=>n.hasAttribute('data-z34-offset')).map(spacer=>{
+          const id=spacer.dataset.z34Offset, range=ranges.find(r=>r.occurrenceId===id);
+          const slot=spacer.nextElementSibling;
+          const card=[...cell.children].find(n=>n.dataset.nextCardSlot===id&&n.dataset.nextCardPayload===range?.payloadId);
+          const anchor=band.querySelector(range?.kind==='overlay'
+            ? '[data-z34-cap="'+CSS.escape(id)+'"][data-overlay-cap=open]'
+            : '[data-z22-slot="'+CSS.escape(id)+'"][data-z22-cap=start]');
+          if(!range||!slot||!card||!anchor||!(scale>0))throw Error('missing independent alignment input '+id);
+          const actual=Number.parseFloat(spacer.style.height);
+          const natural=slot.getBoundingClientRect().top-spacer.getBoundingClientRect().height;
+          const capTarget=anchor.getBoundingClientRect().top-14*scale;
+          const target=previous===null?capTarget:Math.max(capTarget,previous+(range.transition?24:6)*scale);
+          previous=card.getBoundingClientRect().bottom;
+          return {id,actual,expected:Math.max(0,Math.round((target-natural)/scale)),scale};
+        });
+      },savedConnectors(doc).filter(r=>r.rowId===row.id));
       const commands=[],network=[],requestTimes=new WeakMap();const request=req=>{
         const entry={method:req.method(),path:new URL(req.url()).pathname};
         requestTimes.set(req,{entry,start:performance.now()});
@@ -134,7 +171,14 @@ await withSeed(async seed => {
           const words=row.tokens.filter(t=>t.spoken!==false), initial=words[a].id;
           await cap.scrollIntoViewIfNeeded();
           const idleFrames=await next.evaluate(async()=>{const times=[];for(let i=0;i<4;i++)times.push(await new Promise(r=>requestAnimationFrame(r)));return times.slice(1).map((t,i)=>t-times[i]);});
+          if(zoom)await settleZoom();
           const originalConnector=unresolved?await connectorSnapshot():null;
+          if(zoom&&unresolved){
+            const oracle=await alignmentOracle((await copy.read()).document);
+            console.log('PROFILE_PRE_DRAG_GEOMETRY',JSON.stringify({key,trial,oracle,originalConnector}));
+            assert.ok(oracle.length>=2&&oracle.every(o=>Math.abs(o.scale-zoom)<.001&&Math.abs(o.actual-o.expected)<=1),'pre-drag zoom alignment independently correct');
+            assert.ok(originalConnector&&Math.abs(originalConnector.pin-expectedPin(originalConnector))<=1,'pre-drag zoom pin independently correct');
+          }
           const originalLane=unresolved&&trial===0?await next.locator('[data-z34-lane="'+bracket.slotId+'"]').elementHandle():null;
           const stopTrace=evidenceDir&&name==='desktop'&&kind==='dense'&&trial===0?await beginTrace(context,next):null;
           const before=commands.length,networkBefore=network.length;
@@ -145,7 +189,7 @@ await withSeed(async seed => {
             if(trial===3&&frame===3){
               await step(key+' resize',()=>next.setViewportSize({width:size.width===1024?1280:1024,height:size.height}));
               await step(key+' scroll',()=>next.locator('#next-page-scroller').evaluate(el=>{el.scrollTop+=15;}));
-              if(zoom) await next.locator('#next-doc-body').evaluate((el,z)=>{el.style.zoom=String(z);},zoom);
+              if(zoom) await settleZoom();
             }
             // Only points with a live text hit are eligible. The second burst
             // in the first paired run failed on both SHAs because the old
