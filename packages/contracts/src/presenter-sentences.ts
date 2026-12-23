@@ -322,19 +322,26 @@ type Holder = readonly { wordId: string }[];
 const comesFrom = (script: PresenterScript, sentence: PresenterSentence, holder: Holder): boolean =>
   holder.some(({ wordId }) => script.wordPlaces.get(wordId)?.sentence === sentence);
 
+/** Where a lost word was typed back, and its new ID when the new words line up with the lost ones. */
+interface TypedBack {
+  sentence: PresenterSentence | "both";
+  wordId?: string;
+}
+
 /**
- * Lost words that were typed back next to a surviving one, by the sentence that
- * has them now. The new words between the surviving word and the end of its
- * sentence must be exactly the lost ones, and both must be of one recorded
- * sentence. "both" is one lost word typed into two sentences.
+ * Lost words that were typed back next to a surviving one. The new words between
+ * the surviving word and the end of its sentence must be exactly the lost ones.
+ * The surviving word may be of another recorded sentence, joined to this one
+ * since. A lost word typed into two sentences goes to the only one still holding
+ * some of its recorded sentence, or else to "both". `ids` are the reading's
+ * words as last known: the original ID, or the one it got when typed back.
  */
 function typedBack(
-  script: PresenterScript, use: PresenterReadingUse, recorded: readonly Holder[], heard: Heard,
-): Map<number, PresenterSentence | "both"> {
-  const found = new Map<number, PresenterSentence | "both">();
-  const readingIds = new Set(use.words.map((word) => word.wordId));
-  const place = (index: number) =>
-    index < use.from || index > use.to ? undefined : script.wordPlaces.get(use.words[index]!.wordId);
+  script: PresenterScript, use: PresenterReadingUse, ids: readonly string[], recorded: readonly Holder[], heard: Heard,
+): Map<number, TypedBack> {
+  const found = new Map<number, TypedBack>();
+  const readingIds = new Set([...ids, ...use.words.map((word) => word.wordId)]);
+  const place = (index: number) => index < use.from || index > use.to ? undefined : script.wordPlaces.get(ids[index]!);
   const claim = (edge: number, step: 1 | -1) => {
     const { sentence, position } = place(edge)!;
     let outer = edge + step;
@@ -344,13 +351,21 @@ function typedBack(
     const added = step === 1 ? sentence.words.slice(position + 1, same ? next.position : undefined)
       : sentence.words.slice(same ? next.position + 1 : 0, position);
     if (added.length === 0 || added.some((word) => readingIds.has(word.wordId))) return;
-    const parts = spokenPartsByWord(added).flat();
-    if (parts.length === 0) return;
-    for (let index = edge + step; index !== outer && comesFrom(script, sentence, recorded[index]!); index += step) {
-      const reached = heard(parts, { position: 0, wordings: new Map() }, Math.min(edge + step, index), Math.max(edge + step, index));
-      if (!reached.some(({ position: end }) => end === parts.length)) continue;
-      for (let typed = edge + step; typed !== index + step; typed += step) {
-        found.set(typed, (found.get(typed) ?? sentence) === sentence ? sentence : "both");
+    const parts = spokenPartsByWord(added);
+    const spoken = parts.flat();
+    if (spoken.length === 0) return;
+    for (let index = edge + step; index !== outer; index += step) {
+      const from = Math.min(edge + step, index);
+      const to = Math.max(edge + step, index);
+      if (!heard(spoken, { position: 0, wordings: new Map() }, from, to).some(({ position: end }) => end === spoken.length)) continue;
+      const lost = spokenPartsByWord(use.words.slice(from, to + 1));
+      const aligned = lost.length === parts.length && lost.every((part, at) => sameParts(part, parts[at]!));
+      for (let typed = from; typed <= to; typed += 1) {
+        const holds = (one: PresenterSentence | "both") => one !== "both" && comesFrom(script, one, recorded[typed]!);
+        const other = found.get(typed);
+        if (!other || (holds(sentence) && !holds(other.sentence))) {
+          found.set(typed, { sentence, ...(aligned && { wordId: added[typed - from]!.wordId }) });
+        } else if (other.sentence !== sentence && holds(other.sentence) === holds(sentence)) found.set(typed, { sentence: "both" });
       }
       return;
     }
@@ -365,25 +380,38 @@ function typedBack(
 
 /**
  * The sentence that last held each word of a reading: the recorded one, unless
- * a known script since then shows another.
+ * a known script since then, or this one, shows another. A word typed back is
+ * followed by its new ID from then on. `now` is where each word is in this
+ * script, if anywhere; "both" is one typed into two sentences.
  */
-function lastHolders(script: PresenterScript, use: PresenterReadingUse, recorded: readonly Holder[], heard: Heard): Holder[] {
+function lastHolders(
+  script: PresenterScript, use: PresenterReadingUse, recorded: readonly Holder[], heard: Heard,
+): { homes: Holder[]; now: (PresenterSentence | "both" | undefined)[] } {
   const homes = [...recorded];
+  let now: (PresenterSentence | "both" | undefined)[] = [];
   const used = use.words.slice(use.from, use.to + 1);
   // A script that still has every word settles them all, so nothing older matters.
-  const scripts: PresenterScript[] = [];
+  const scripts = [script];
   for (let earlier = script.before; earlier; earlier = earlier.before) {
     scripts.push(earlier);
     if (used.every((word) => earlier.wordPlaces.has(word.wordId))) break;
   }
-  for (const earlier of scripts.reverse()) {
-    const typed = typedBack(earlier, use, recorded, heard);
-    for (let index = use.from; index <= use.to; index += 1) {
-      const holder = earlier.wordPlaces.get(use.words[index]!.wordId)?.sentence ?? typed.get(index);
-      if (holder && holder !== "both") homes[index] = holder.words;
-    }
+  const ids = use.words.map((word) => word.wordId);
+  for (const known of scripts.reverse()) {
+    use.words.forEach(({ wordId }, index) => { if (known.wordPlaces.has(wordId)) ids[index] = wordId; });
+    const typed = typedBack(known, use, ids, recorded, heard);
+    now = ids.map((wordId, index) => known.wordPlaces.get(wordId)?.sentence ?? typed.get(index)?.sentence);
+    now.forEach((holder, index) => {
+      if (holder && holder !== "both") {
+        // Typed into a sentence recorded separately, a word belongs only with others of its own recorded sentence.
+        const own = comesFrom(known, holder, recorded[index]!);
+        const beside = use.words.filter((word, other) => now[other] === holder && (own || recorded[index]!.includes(word)));
+        homes[index] = own ? [...holder.words, ...beside] : beside;
+      }
+      ids[index] = typed.get(index)?.wordId ?? ids[index]!;
+    });
   }
-  return homes;
+  return { homes, now };
 }
 
 /**
@@ -414,16 +442,18 @@ function wordsToSay(script: PresenterScript, sentence: PresenterSentence, use: P
   const heard = heardWords(use, parts, ends);
   const recorded = use.words.map((_word, index): Holder =>
     use.words.slice(ends.slice(0, index).lastIndexOf(true) + 1, ends.indexOf(true, index) + 1));
-  const homes = lastHolders(script, use, recorded, heard);
-  const typed = typedBack(script, use, recorded, heard);
+  const { homes, now } = lastHolders(script, use, recorded, heard);
   // One recorded word cannot be in two sentences.
   let clear = true;
   for (let index = from; index <= to; index += 1) clear &&= (place(index)?.sentence ?? sentence) === sentence;
+  // Holding a word that was typed back counts as holding it.
+  const cameFrom = (home: Holder) => comesFrom(script, sentence, home) ||
+    use.words.some(({ wordId }, index) => now[index] === sentence && home.some((word) => word.wordId === wordId));
   const reach = (edge: number, step: 1 | -1): number => {
     let end = edge;
     for (let index = edge + step; index >= use.from && index <= use.to && !place(index); index += step) {
-      const holder = typed.get(index);
-      if (holder ? holder !== "both" && holder !== sentence : !comesFrom(script, sentence, homes[index]!)) break;
+      const holder = now[index];
+      if (holder ? holder !== "both" && holder !== sentence : !cameFrom(homes[index]!)) break;
       if (parts[index]!.length === 0) continue;
       clear &&= holder !== "both";
       end = index;

@@ -72,6 +72,29 @@ describe("recorded sentences in live editing", () => {
     expect(script.outcomes(script.use(0, 4), script.use(5, 9))).toEqual(["0-4", "5-9"]);
   });
 
+  it("a sentence retyped with a comma joins the next one and stays recorded", () => {
+    const [first, second] = ["The lights went out.", "Everyone cheered."];
+    const joined = (from: string, to: string) => {
+      const script = live(`${first} ${second}`);
+      script.replace(from, to);
+      return script.outcomes(script.use());
+    };
+    expect(joined(first, "The lights went out,")).toEqual(["0-5"]);
+    expect(joined(`. ${second}`, ", everyone cheered.")).toEqual(["0-5"]);
+    // No original word is left, so nothing links it to the recording.
+    expect(joined(`${first} ${second}`, "the lights went out, everyone cheered.")).toEqual(["not_linked"]);
+    expect(joined(first, "The lights went off,")).toEqual(["changed"]);
+  });
+
+  it("a sentence retyped into the next one and then removed leaves the next one recorded", () => {
+    const script = live("The lights went out. Everyone cheered.");
+    script.replace("The lights went out.", "The lights went out,");
+    script.replace("The lights", "Lights");
+    expect(script.outcomes(script.use())).toEqual(["changed"]);
+    script.replace("Lights went out, ", "");
+    expect(script.outcomes(script.use())).toEqual(["4-5"]);
+  });
+
   it("the first word after a split is replaced: only its own sentence changes", () => {
     const script = live("Ants build cities every evening foxes guard hills in January.");
     script.replace(" foxes", ". Foxes");
