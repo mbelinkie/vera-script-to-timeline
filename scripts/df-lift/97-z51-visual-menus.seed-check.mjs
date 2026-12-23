@@ -165,6 +165,28 @@ async function firstClickAfterTyping(next, row, trigger, head, { label, timing, 
     }, row.id, { timeout: 15_000 });
     assert.deepEqual((await head()).document, before.document);
     assert.equal(await undoTitle(next), "Nothing to undo in this session");
+  } catch (error) {
+    // A saved revision can precede the asynchronous region remount. Keep
+    // enough synthetic state to distinguish lost focus/input from a save
+    // refusal or a stale mounted receipt without dumping a document.
+    const diagnostic = await next.evaluate(async ({ id, expected, original }) => {
+      const app = await import("/next/app.js");
+      const state = app.currentEdits();
+      const mounted = document.querySelector(`[data-prose="${id}"]`);
+      const savedRow = state?.document.activeDraft.blocks.find(b => b.id === id);
+      const active = document.activeElement;
+      return { revision: state?.revision, save: state?.save, message: state?.message,
+        mountedRevision: app.currentProject()?.head.revision,
+        mountedCurrent: app.currentProject()?.head.document === state?.document,
+        frameState: document.querySelector("#next-frame")?.getAttribute("data-state"),
+        reselectActive: !!document.querySelector("[data-z51-reselect-active]"),
+        focusIsProse: active === mounted, focusTag: active?.tagName,
+        editable: mounted?.isContentEditable,
+        domOriginal: mounted?.textContent === original, domExpected: mounted?.textContent === expected,
+        savedOriginal: savedRow?.text === original, savedExpected: savedRow?.text === expected };
+    }, { id: row.id, original: row.text, expected: row.text + suffix }).catch(() => ({ unavailable: true }));
+    console.error("Z51 typing-to-menu failure:", JSON.stringify({ label, timing, close, beforeRevision: before.revision, diagnostic }));
+    throw error;
   } finally {
     allowSave();
     if (down) await next.mouse.up();
@@ -644,6 +666,20 @@ async function reselectRange(next, origin, head, row, slot, size, evidence, entr
     } finally { await reopened.close(); }
     await act(next, () => next.keyboard.press("ControlOrMeta+z"));
     assert.deepEqual((await head()).document, before.document, "Undo restores the entire saved document");
+    // act() observes the writer's save, not completion of its region remount.
+    // Wait for the authoritative restored DOM before starting another native
+    // gesture (particularly ordinary typing after the last Reselect).
+    await waitForAsync(next, async ({ rowId, slotId, text, start, payloadId }) => {
+      const app = await import("/next/app.js");
+      const state = app.currentEdits();
+      const mounted = document.querySelector(`[data-rowid="${rowId}"] [data-slot="${slotId}"]`);
+      return app.currentProject()?.head.document === state.document &&
+        document.querySelector(`[data-prose="${rowId}"]`)?.textContent === text &&
+        mounted?.getAttribute("data-next-card-start") === String(start) &&
+        mounted?.getAttribute("data-next-card-payload") === payloadId &&
+        !document.querySelector("[data-z51-reselect-active], [data-z51-reselect-panel], [data-z51-reselect-overlay]");
+    }, { rowId: row.id, slotId: slot.id, text: row.text, start: old.startTokenIndex,
+      payloadId: slot.payload.payloadId }, { timeout: 15_000 });
     assert.equal(await undoTitle(next), "Nothing to undo in this session");
     console.log("Z51 native reselect:", JSON.stringify({ entry, size, rowId: row.id, slotId: slot.id,
       selected: word.id, oldCards, cards, revision: saved.revision }));
