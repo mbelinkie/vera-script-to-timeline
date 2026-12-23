@@ -33,7 +33,7 @@ try {
 }
 
 const ids = ["z40-library", "z41-library-footage", "z42-quotes", "z43-library-states",
-  "z44-stash", "z45-comments", "z62-history", "z70-dark-panel", "z72-lower-third"];
+  "z44-stash", "z45-comments", "z60-read-only-note", "z62-history", "z70-dark-panel", "z72-lower-third"];
 const owned = ids.map(id => {
   const region = regions.find(region => region.id === id);
   assert.ok(region, id);
@@ -92,8 +92,13 @@ test("real descriptors follow role, side state, authorized catalog and Stash pro
     ["panel=stash", receipt({ stash: "invalid" }), []],
     ["panel=stash&stash-view=script", receipt(), []],
     ["panel=comments", receipt(), ["z45-comments"]],
-    ["panel=stash", receipt({ role: "viewer" }), library],
-    ["panel=comments", receipt({ role: "viewer" }), ["z45-comments"]],
+    ["panel=stash", receipt({ role: "viewer" }), [...library, "z60-read-only-note"]],
+    ["panel=comments", receipt({ role: "viewer" }), ["z45-comments", "z60-read-only-note"]],
+    ["", receipt({ role: "researcher" }), [...library, "z60-read-only-note"]],
+    ["panel=stash", receipt({ role: "researcher" }), [...library, "z60-read-only-note"]],
+    ["panel=comments", receipt({ role: "researcher" }), ["z45-comments", "z60-read-only-note"]],
+    ["panel=stash", receipt({ role: "unknown" }), library],
+    ["panel=comments", receipt({ role: null }), library],
     ["", receipt({ status: "empty", counts: [] }), [...library, "z43-library-states"]],
     ["", receipt({ status: "media", footage: "unavailable" }), ["z40-library", "z42-quotes", "z43-library-states"]],
     ["", receipt({ status: "unknown", footage: "unavailable" }), ["z40-library", "z42-quotes"]],
@@ -110,7 +115,8 @@ test("real floating descriptors distinguish shared shell from inline mismatch al
     ["float=lower-third", receipt(), [...library, "z70-dark-panel", "z72-lower-third"]],
     ["float=lower-third", receipt({ lowerThird: "absent" }), library],
     ["float=lower-third", receipt({ lowerThird: "multiple" }), library],
-    ["float=lower-third", receipt({ role: "viewer" }), library],
+    ["float=lower-third", receipt({ role: "viewer" }), [...library, "z60-read-only-note"]],
+    ["float=history", receipt({ role: "researcher" }), [...library, "z60-read-only-note", "z62-history"]],
     ["float=lower-third", receipt({ lowerThird: "mismatch" }), [...library, "z72-lower-third"]],
     ["", receipt({ lowerThird: "mismatch" }), [...library, "z72-lower-third"]],
     ["float=music", receipt({ lowerThird: "mismatch" }), [...library, "z70-dark-panel", "z72-lower-third"]],
@@ -152,6 +158,7 @@ const sharedHeaderFiles = ["z40-library-header.generated.css", "z40-library.css"
 const stashBase = "z44-stash-base.generated.css", stashEmpty = "z44-stash-empty.generated.css",
   stashPopulated = "z44-stash-populated.generated.css", stashHand = "z44-stash.css";
 const commentsFiles = ["z45-comments-header.generated.css", "z45-comments-list.generated.css", "z45-comments.css"];
+const noteFile = "z60-read-only-note.generated.css";
 const historyFiles = ["z62-history.generated.css","z62-checkpoint-label.generated.css","z62-checkpoint-controls.generated.css","z62-history.css"];
 const floatFiles = ["z70-floating-shell.generated.css", "z70-side-shell.generated.css", "z70-side-header.generated.css", "z70-dark-panel.css"];
 const lowerFiles = ["z72-fields-base.generated.css", "z72-template-missing.generated.css"];
@@ -162,6 +169,8 @@ test("cold CSS sources and family delta sets match visible real owners", async (
     ["panel=stash", receipt(), [...sharedHeaderFiles, stashBase, stashPopulated, stashHand]],
     ["panel=stash", receipt({ stash: "empty" }), [...sharedHeaderFiles, stashBase, stashEmpty, stashHand]],
     ["panel=comments", receipt(), commentsFiles],
+    ["panel=comments", receipt({ role: "viewer" }), [...commentsFiles, noteFile]],
+    ["", receipt({ role: "researcher" }), [...libraryFiles, noteFile]],
     ["float=music", receipt(), [...libraryFiles, ...floatFiles]],
     ["float=history", receipt(), [...libraryFiles, ...historyFiles]],
     ["float=lower-third", receipt(), [...libraryFiles, ...floatFiles, ...lowerFiles]],

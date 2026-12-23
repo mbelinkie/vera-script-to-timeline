@@ -36,9 +36,18 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
           await page.context().addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
             url: h.origin, httpOnly: true, sameSite: "Strict" }]);
           const unexpected: string[] = [];
+          let noteStyles = 0;
           page.on("request", request => {
             if (request.method() !== "GET" && !isPresenceTicket(request, h, who)) unexpected.push(request.url());
+            if (new URL(request.url()).pathname === "/next/z60-read-only-note.generated.css") noteStyles += 1;
           });
+          // The note's CSS loads once per page that shows it, before the note does, and never for a writer.
+          const noteIsStyled = async () => {
+            expect(noteStyles).toBe(readOnly ? 1 : 0);
+            noteStyles = 0;
+            if (readOnly) expect(await page.locator("[data-r32ro-note]").evaluate(el => getComputedStyle(el).backgroundColor))
+              .toBe("rgb(247, 248, 249)");
+          };
           const address = h.origin + "/next/?project=" + h.projectId;
           for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
             await page.setViewportSize(size);
@@ -49,6 +58,7 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             const note = page.locator("#next-side-panel > :first-child[data-r32ro-note]");
             expect(await page.locator("[data-r32ro-note]").count()).toBe(readOnly ? 1 : 0);
             if (readOnly) expect(await note.innerText()).toContain("You can browse, preview and comment.");
+            await noteIsStyled();
             if (readOnly) {
               expect(await page.locator("[data-undo],[data-otosort],[data-cmt-stash]").count()).toBe(0);
               expect(await page.locator("[data-stash-btn]").getAttribute("data-z11-unwired")).not.toBeNull();
@@ -56,6 +66,7 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             await page.locator("[data-r32hist-btn]").click();
             const history = page.locator('[data-z62-history="available"]');
             await history.waitFor();
+            await noteIsStyled();
             expect(await history.locator('[data-z62-revision="1"]').count()).toBe(1);
             const checkpoint = history.locator(`[data-r32cp="${checkpointId}"]`);
             expect(await checkpoint.innerText()).toContain("Before review");
@@ -66,6 +77,7 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             await history.locator("[data-r32hist-close]").click();
             await page.goto(address + "&panel=comments");
             await page.locator('#next-frame[data-state="ready"]').waitFor();
+            await noteIsStyled();
             expect(await note.count()).toBe(readOnly ? 1 : 0);
             await page.locator(`[data-cmt-item="${threadId}"]`).click();
             expect(await note.count()).toBe(readOnly ? 1 : 0);

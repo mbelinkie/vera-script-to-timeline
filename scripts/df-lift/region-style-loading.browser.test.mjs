@@ -10,12 +10,12 @@ import { waitForAsync } from "./wait-async.mjs";
 const stepTimeout = 30_000;
 const ready = '#next-frame[data-state="ready"]';
 const states = [
-  ["default", {}, [40, 41, 42], [43, 44, 45, 62, 70, 72], "#next-side-panel > [data-fpanel]"],
-  ["stash", {panel: "stash"}, [44], [40, 41, 42, 43, 45, 62, 70, 72], "#next-side-panel > [data-cmt-stash]"],
-  ["comments", {panel: "comments"}, [45], [40, 41, 42, 43, 44, 62, 70, 72], "[data-z45-comments-panel]"],
-  ["music", {float: "music"}, [40, 41, 42, 70], [43, 44, 45, 62, 72], "[data-z70-dark-panel]"],
-  ["lower-third", {float: "lower-third"}, [40, 41, 42, 70, 72], [43, 44, 45, 62], "[data-z72-panel]"],
-  ["history", {float: "history"}, [40, 41, 42, 62], [43, 44, 45, 70, 72], "[data-z62-history]"],
+  ["default", {}, [40, 41, 42], [43, 44, 45, 60, 62, 70, 72], "#next-side-panel > [data-fpanel]"],
+  ["stash", {panel: "stash"}, [44], [40, 41, 42, 43, 45, 60, 62, 70, 72], "#next-side-panel > [data-cmt-stash]"],
+  ["comments", {panel: "comments"}, [45], [40, 41, 42, 43, 44, 60, 62, 70, 72], "[data-z45-comments-panel]"],
+  ["music", {float: "music"}, [40, 41, 42, 70], [43, 44, 45, 60, 62, 72], "[data-z70-dark-panel]"],
+  ["lower-third", {float: "lower-third"}, [40, 41, 42, 70, 72], [43, 44, 45, 60, 62], "[data-z72-panel]"],
+  ["history", {float: "history"}, [40, 41, 42, 62], [43, 44, 45, 60, 70, 72], "[data-z62-history]"],
 ];
 
 function address(origin, projectId, query = {}) {
@@ -59,12 +59,109 @@ async function sheets(next) {
   }));
 }
 
+// Every lifted element must arrive with its stylesheet already installed: a mount
+// ahead of its CSS would paint unstyled. Mutation records are delivered before the
+// next paint. "late" counts lifts whose CSS came after the element, "never" those
+// whose shared base was missing. A state with no declarations of its own has no CSS.
+function watchFirstPaint() {
+  const names = new WeakMap(), arrivals = [];
+  const installed = () => {
+    const found = new Set();
+    for (const sheet of [...document.styleSheets, ...document.adoptedStyleSheets]) {
+      if (!names.has(sheet)) {
+        const own = new Set();
+        try {
+          for (const rule of sheet.cssRules) {
+            for (const [, name] of (rule.selectorText ?? "").matchAll(/\[data-df-(?:lift|family)="([^"]+)"\]/gu)) own.add(name);
+          }
+        } catch { continue; }
+        names.set(sheet, own);
+      }
+      for (const name of names.get(sheet)) found.add(name);
+    }
+    return found;
+  };
+  new globalThis.MutationObserver(records => {
+    let known;
+    for (const record of records) for (const node of record.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      for (const el of [node, ...node.querySelectorAll("[data-df-lift]")]) {
+        const lift = el.getAttribute("data-df-lift");
+        if (!lift) continue;
+        known ??= installed();
+        const family = el.getAttribute("data-df-family");
+        arrivals.push({ lift, family, lifted: known.has(lift), based: !family || known.has(family) });
+      }
+    }
+  }).observe(document, { childList: true, subtree: true });
+  globalThis.liftArrivals = () => {
+    const known = installed();
+    const unique = list => [...new Set(list.map(entry => entry.lift))];
+    return { count: arrivals.length,
+      late: unique(arrivals.filter(entry => !entry.lifted && known.has(entry.lift))),
+      never: unique(arrivals.filter(entry => !entry.based || (!entry.family && !entry.lifted))) };
+  };
+}
+
+// One tab, the real controls: every panel opens, closes and opens again looking the same.
+async function reopenPanels({ browser, page, origin, projectId, saved, stage }) {
+  const panels = { library: "#next-side-panel > [data-fpanel]", stash: "#next-side-panel > [data-cmt-stash]",
+    comments: "[data-z45-comments-panel]", history: "[data-z62-history]" };
+  await Promise.all([{width: 1280, height: 800}, {width: 1024, height: 768}].map(async size => {
+    const context = await enrolledContext(browser, page);
+    try {
+      const next = await context.newPage();
+      next.setDefaultTimeout(stepTimeout);
+      next.setDefaultNavigationTimeout(stepTimeout);
+      await next.setViewportSize(size);
+      await next.addInitScript(watchFirstPaint);
+      const looks = new Map();
+      const check = async name => {
+        await receipt(next, saved);
+        const panel = next.locator(panels[name]);
+        await panel.waitFor();
+        const { count, late, never } = await next.evaluate(() => globalThis.liftArrivals());
+        assert.ok(count > 0, name + " mounted lifted elements");
+        assert.deepEqual({ late, never }, { late: [], never: [] }, name + " mounted before its styles");
+        // Keep the pointer and its hover style off the panel being compared.
+        await next.mouse.move(0, 0);
+        const look = await panel.evaluate(el => [el, ...el.querySelectorAll("*")].map(node => {
+          const style = node.ownerDocument.defaultView.getComputedStyle(node);
+          return [node.tagName, style.display, style.color, style.backgroundColor, style.font, style.padding, style.borderWidth].join("|");
+        }));
+        if (looks.has(name)) assert.deepEqual(look, looks.get(name), name + " looks the same when opened again");
+        else looks.set(name, look);
+        stage(`${size.width}: ${name}, ${look.length} elements styled`);
+      };
+      const press = async (control, arrived) => {
+        await next.locator("#next-z11-row2 [" + control + "]").click();
+        await next.waitForURL(arrived);
+      };
+      await next.goto(address(origin, projectId));
+      await check("library");
+      for (let round = 0; round < 2; round++) {
+        await press("data-stash-btn", url => url.searchParams.get("panel") === "stash");
+        await check("stash");
+        await press("data-cmt-view-btn", url => url.searchParams.get("panel") === "comments");
+        await check("comments");
+        await press("data-foot-btn", url => !["stash", "comments"].includes(url.searchParams.get("panel")));
+        await check("library");
+        await press("data-r32hist-btn", url => url.searchParams.get("float") === "history");
+        await check("history");
+        await next.locator(panels.history + " [data-r32hist-close]").click();
+        await next.locator(panels.history).waitFor({ state: "detached" });
+        await check("library");
+      }
+    } finally { await context.close(); }
+  }));
+}
+
 // This is a multi-context integration test, not a startup latency threshold.
 // The managed six-CPU runner completed all twelve cold cases, both held-CSS
 // cases and the saved edit/undo assertions just beyond 300 seconds. Allow
 // headroom for the full seeded walkthrough while retaining the 30-second
 // action/navigation/readiness bounds and every assertion.
-test("cold region CSS requests, readiness, filter and resize", { timeout: 600_000 }, async () => {
+test("cold region CSS requests, readiness, filter, resize and reopening", { timeout: 600_000 }, async () => {
   const started = Date.now();
   const stage = label => console.log(`${label} (+${Date.now() - started}ms)`);
   await withSeed(async ({ page, origin, projectId, saved, readSaved }) => {
@@ -129,6 +226,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 600_00
           } finally { await context.close(); }
         }
       }
+      await reopenPanels({ browser, page, origin, projectId, saved, stage });
       for (const fail of [false, true]) {
         const context = await enrolledContext(browser, page);
         try {
