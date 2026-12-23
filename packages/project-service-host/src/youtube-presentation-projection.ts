@@ -61,6 +61,7 @@ export type YouTubePresentationProjection = {
   staticPreview: ReturnType<typeof evaluateYouTubePresentation> | null;
   pageWidth: number;
   pageHeight: number;
+  outputRaster?: { width: number; height: number };
   capture: ReturnType<typeof verifiedCapture>;
   captureStatus: "ready" | "unavailable" | "selection_unavailable";
   canEnable: boolean;

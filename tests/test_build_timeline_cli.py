@@ -376,7 +376,10 @@ def test_generated_effect_and_legacy_music_through_prep_and_signed_package(
     assert placed["recordRange"] == {"startFrame": 0, "endFrame": 6}
     assert placed["music"]["audioHash"] == effect["source"]["contentHash"]
     assert placed["music"]["gainDb"] == -12
-    assert placed["music"]["fadeInFrames"] == placed["music"]["fadeOutFrames"] == 1
+    # The Producer's defaults: an effect has no fade; a short bed fades at half.
+    assert placed["music"]["fadeInFrames"] == placed["music"]["fadeOutFrames"] == 0
+    bed = events["music"]["music"]
+    assert bed["fadeInFrames"] == bed["fadeOutFrames"] == 12
     assert placed["eventId"] != events["music"]["eventId"]
     source_id = placed["provenance"]["sourceId"]
     verified = next(s for s in package.view["sources"] if s["id"] == source_id)

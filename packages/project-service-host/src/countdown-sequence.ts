@@ -198,7 +198,7 @@ export function countdownThumbnailOrdinal(frameCount: number, chosen?: number): 
   if (!positive(frameCount) || (chosen !== undefined && (!positive(chosen) || chosen > frameCount))) {
     throw new RangeError("Invalid countdown thumbnail frame");
   }
-  return chosen ?? 1;
+  return chosen ?? Math.ceil(frameCount / 2);
 }
 
 export function countdownSeconds(frameCount: number, rate: { numerator: number; denominator: number }): number {

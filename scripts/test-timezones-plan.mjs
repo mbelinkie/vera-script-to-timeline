@@ -18,10 +18,10 @@ const browserFiles = {
   [host]: [
     "account.browser", "clip-breaker.browser", "collaboration-authoring.browser",
     "collaboration-card-reorder.browser", "countdown-settings.browser", "collaboration-sorting.browser", "comments-authoring.browser",
-    "history-authoring.browser", "history-m3.browser", "history-restore.browser", "image-background-settings.browser", "live-authoring.browser", "next-roles.browser", "next-save-receipt.browser",
+    "history-authoring.browser", "history-m3.browser", "history-restore.browser", "image-background-settings.browser", "live-authoring.browser", "next-footage-indent.browser", "next-roles.browser", "next-save-receipt.browser",
     "research-still-panel.browser", "youtube-presentation-camera.browser", "youtube-timeline.browser", "youtube-viewport.browser",
     "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",
-    "contributions-panel", "next-z22-account", "next-z45-account", "next-z58-account",
+    "contributions-panel", "next-section-breaks.browser", "next-z22-account", "next-z45-account", "next-z58-account",
   ],
   [capture]: ["acceptance", "passage.browser", "youtube-watch.browser", "youtube-watch.live"],
 };
