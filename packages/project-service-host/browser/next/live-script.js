@@ -217,7 +217,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   const { openLiveAuthoring } = await import("/live-authoring.js");
   const view = document.defaultView;
   const lifetime = new AbortController(), { signal } = lifetime;
-  let binding, writer, ended = false, lease = null, presenceEnded = null, endedForGood = false, renewing = false;
+  let binding, writer, ended = false, lease = null, presenceEnded = null, endedForGood = false, renewing = false, renewTimer;
   let head = { revision: project.head.revision, digest: project.head.digest };
   let applying = false, connected = false;
   // What the page shows, which can be ahead of the document it was drawn from.
@@ -234,7 +234,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   let sameAsDrawn = null;
   let movedTo = null, behind = false, restoring = false, drawnWritable = false;
   let pointer = false, composing = false, timer, dueAt = 0, quietSince = 0, waitingSince = 0, redrawn = 0;
-  const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Set(), unsentRows = new Set();
+  const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Set(), unsentRows = new Set(), unproven = new Map();
   let lastCommit = null;
 
   // ---- connection ------------------------------------------------------------
@@ -255,7 +255,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // The header re-reads the membership and hands it back; only if it cannot is the session over.
   function reportEnded() {
     renewing = !endedForGood;
-    if (renewing) view.setTimeout(() => { renewing = false; if (!signal.aborted) writer?.refresh(); }, renewMs);
+    view.clearTimeout(renewTimer);
+    if (renewing) renewTimer = view.setTimeout(() => { renewing = false; if (!signal.aborted) writer?.refresh(); }, renewMs);
     writer?.refresh();
     presenceEnded(endedForGood);
   }
@@ -294,13 +295,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     previous.close();
     await until(() => binding.readState().held || ready() && binding.readState().status, firstHeadMs);
     connected = true;
-    if (unsentEdits && before) {
-      // Without the shared script yet, nothing shows that these words were saved: keep them all.
-      const now = new Map(binding.readDocument()?.activeDraft.blocks.map(row => [row.id, row.text]));
-      for (const id of unsentRows) {
-        const words = rowOf(before, id)?.text;
-        if (words && now.get(id) !== words) edits.retain(words);
-      }
+    if (unsentEdits && before) for (const id of unsentRows) {
+      const words = rowOf(before, id)?.text;
+      if (words) unproven.set(id, words);
     }
     unsentRows.clear();
     known = binding.readDocument() ?? known;
@@ -308,6 +305,16 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     behind = true;
     changed();
     later(0);
+  }
+
+  // Only the shared script shows which of those words were saved, and it can arrive
+  // after another renewal. Ask before anything here is redrawn from it.
+  function keepUnproven() {
+    if (!unproven.size) return;
+    const now = new Map(binding.readDocument().activeDraft.blocks.map(row => [row.id, row.text]));
+    const waiting = [...unproven];
+    unproven.clear();
+    for (const [id, words] of waiting) if (now.get(id) !== words) edits.retain(words);
   }
 
   // A command is prepared by the host under this person's own write session.
@@ -786,6 +793,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (!connected) return;
     writer?.refresh();
     if (!ready()) return;
+    keepUnproven();
     if (!binding.readState().hasUnsyncedChanges) unsentRows.clear();
     takeSavedHead();
     const next = binding.readDocument();
@@ -807,6 +815,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   function close() {
     if (signal.aborted) return;
     view.clearTimeout(timer);
+    view.clearTimeout(renewTimer);
     unsubscribe();
     releaseFollows();
     lifetime.abort();
