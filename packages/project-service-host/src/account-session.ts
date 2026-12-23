@@ -10,6 +10,7 @@ import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
 import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { FRONT_DOOR_HEADER } from "./front-door.js";
 import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 /** Host-owned trusted login integration. Never construct this from browser JSON/headers.
@@ -114,6 +115,7 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
   };
   const upgrade: BrowserCollaborationUpgrade = {
     origin,
+    sessionHeader: FRONT_DOOR_HEADER,
     async redeem(request, projectId, proof) {
       const ticket = tickets.get(proof);
       if (!ticket || ticket.projectId !== projectId || ticket.expiresAt <= Date.now()) {
@@ -336,5 +338,7 @@ export function createAccountAuthoringHandler(
     }
     return response;
   };
-  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade, canReadLargeBody };
+  /** The front door ended this session: forget its editor state, tickets and connections now. */
+  const endSession = (sessionId: string) => { handlers.delete(sessionId); collaboration?.endSession(sessionId); };
+  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade, canReadLargeBody, endSession };
 }
