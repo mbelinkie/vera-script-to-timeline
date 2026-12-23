@@ -51,6 +51,7 @@
       "test/page-revision-adversary.test.ts",
       "test/page-revision-compat.test.ts",
       "test/page-revision-property.test.ts",
+      "test/pdf-page-representation.test.ts",
       "test/page-revision.test.ts",
       "test/passage-framing-v2.test.ts",
       "test/pdf-spotlight-raster-planner.test.ts",
@@ -323,6 +324,7 @@
       "test/tall-viewport.browser.test.ts",
       "test/worker-browser.test.ts",
       "test/worker-lifecycle.test.ts",
+      "test/youtube-watch-pdf.browser.test.ts",
       "test/youtube-watch.browser.test.ts",
       "test/youtube-watch.live.test.ts",
       "test/youtube-watch.test.ts"
