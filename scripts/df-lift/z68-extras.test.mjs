@@ -3,7 +3,7 @@
 // the script keep their original gap (section and anchor row).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { URLSearchParams } from "node:url";
+import { URL, URLSearchParams } from "node:url";
 import { fourOrdinaryItems, polishedFewFixture, provisionZ68EmptyFixture } from "./z68-extras-fixture.mjs";
 import * as few from "../../packages/project-service-host/browser/next/z68-extras-few.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z68-extras-empty.generated.js";

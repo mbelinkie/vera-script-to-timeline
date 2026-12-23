@@ -17,6 +17,13 @@
   outline-offset: -2px;
 }
 
+/* #1746: at a whole-pixel position the size control's "Aa" (centred at a half
+   pixel) rounds down and draws 1px lower than TL1107, whose panel sits at .78125
+   of a pixel. Give the panel that same position; nothing inside it moves. */
+[data-df-family="z68-extras"][data-df-variant][data-cmt-stash][data-df-node] {
+  top: -0.21875px;
+}
+
 /* TL1107's accent colour for the size slider; the lift's computed-style list has
    no accent-color, so it would otherwise draw in the browser's blue. */
 [data-df-family="z68-extras"] [data-strel] {
