@@ -57,6 +57,8 @@ export function z32Rows(document) {
     if (!validId(block.id) || seenRows.has(block.id)) throw Error("Invalid or duplicate Z32 row identity");
     seenRows.add(block.id);
     const rowWords = block.type === "narration" && spoken(block.text);
+    // The ⋯ menu's own rule for Reselect range (z51-visual-menus.js visualOf): a saved spoken token.
+    const spokenTokens = (block.tokens ?? []).some(token => token.spoken !== false);
     const cards = [], seen = new Set(), swaps = new Set();
     function reserve(id) {
       if (!validId(id) || seen.has(id)) throw Error("Invalid or duplicate Z32 occurrence identity");
@@ -70,6 +72,7 @@ export function z32Rows(document) {
       cards.push({
         ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal,
         holdSeconds: placement === "standalone" ? savedHold(timing) : null, rowWords,
+        canReselect: model.kind === "still" && placement === "content" && spokenTokens,
       });
     }
     // r36 canSwap: two level-0 visuals, neither On Camera nor a placeholder, and neither

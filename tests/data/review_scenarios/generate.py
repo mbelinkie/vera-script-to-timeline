@@ -908,6 +908,13 @@ def resolve_I03(cur: dict[str, Json], view: Json) -> None:
     )
 
 
+def resolve_I09(cur: dict[str, Json], view: Json) -> None:
+    """C04's gap, with a second clip stacked on V2 over the first one."""
+    s = row_start(view, "r5")
+    resolve_C04(cur, view)
+    cur["res-editor-salt"] = new_clip("salt-crystal-cu_0915", "v2", s + 60, 168)
+
+
 # --------------------------------------------------------------------------
 # Writing one example.
 
@@ -1245,6 +1252,16 @@ def define() -> None:
         design=_design(
             "Graphic 2 still starts later; deferred last review",
             inbound=in_row(["r13"], carriedOver=True),
+        ),
+    )
+    example(
+        "I09",
+        inbound=([], [resolve_I09]),
+        design=_design(
+            "Two clips stacked on V1 and V2 in one gap, one new row",
+            inbound=in_row(["r4b"], summary="1 to decide"),
+            note="Added after r14 from the Producer's decision on TL#1895 "
+            "(Dec 21, 2026); the design has no screen for it.",
         ),
     )
 
