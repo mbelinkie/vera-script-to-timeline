@@ -1,0 +1,105 @@
+import { randomUUID } from "node:crypto";
+
+import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import { deserializeCommentStateV2 } from "@vera/contracts/authoring-v2";
+import { afterEach, expect, it } from "vitest";
+
+import { ProjectCommentService } from "../src/comments.js";
+import { sha256 } from "../src/model.js";
+import { documentFor, harness } from "./helpers.js";
+
+// #2033: the comment state holds the script again for every save. A long script with one
+// comment reached the 8 MiB limit after a few saves, and then no save was ever accepted.
+const id = () => randomUUID();
+const limit = 8 * 1024 * 1024;
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => { for (const close of closers.splice(0)) await close(); });
+
+function longRow(words: number): NarrationBlockV2 {
+  let at = 0;
+  const tokens = Array.from({ length: words }, (_, i) => {
+    const value = "word" + i, startOffset = at;
+    at += value.length + 1;
+    return { id: id(), value, startOffset, endOffset: at - 1 };
+  });
+  return { type: "narration", id: id(), orderKey: "row", text: tokens.map(token => token.value).join(" "), tokens,
+    primaryVisualSequence: { id: id(), version: 1, slots: [{ id: id(), kind: "content", relation: { kind: "base" },
+      boundaryBefore: { kind: "row_start" }, payload: { kind: "on_camera", presenterChoiceId: null },
+      playoutPolicy: "match_structural_interval", version: 1 }] },
+    overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1 };
+}
+
+async function setup(words: number) {
+  const h = await harness();
+  closers.push(async () => { await h.db.close(); });
+  const projectId = id(), document = documentFor(projectId), row = longRow(words), threadId = id();
+  document.activeDraft.blocks.push(row);
+  await h.service.createProject(h.owner, { projectId, title: "Long", clientRequestId: id(), document });
+  const comments = new ProjectCommentService(h.pool, h.auth);
+  const create = { expectedCommentRevision: 0, clientMutationId: id(), operation: { kind: "create", threadId, messageId: id(),
+    body: "Keep me", mentionActorIds: [] as string[],
+    anchor: { kind: "text", blockId: row.id, startTokenId: row.tokens[1]!.id, endTokenId: row.tokens[2]!.id } } };
+  const receipt = await comments.applyOperation(projectId, h.owner, create);
+  const put = (expectedRevision: number, next: ScriptDocumentV2) =>
+    h.service.putDocument(projectId, h.owner, { expectedRevision, clientMutationId: id(), document: next });
+  const stored = async () => (await h.db.query<{ state_json: string; revision: string }>(
+    "SELECT state_json,comment_revision::text AS revision FROM stt_comment_heads WHERE project_id=$1", [projectId])).rows[0]!;
+  return { h, projectId, document, row, threadId, comments, create, receipt, put, stored };
+}
+
+it("keeps saving a long script that has a comment, and loses no comment, receipt or Undo", async () => {
+  const s = await setup(25_000);
+  const size = JSON.stringify(s.document).length, saves = Math.ceil(limit / size) + 2;
+  expect(saves).toBeLessThan(10);
+  for (let n = 0; n < saves; n++) {
+    await s.put(n, { ...s.document, title: "Save " + n, rowEditRevision: n + 1 });
+    expect(Buffer.byteLength((await s.stored()).state_json)).toBeLessThanOrEqual(limit);
+  }
+  const { state_json, revision } = await s.stored();
+  const state = deserializeCommentStateV2(state_json);
+  expect(state.compacted?.operations).toHaveLength(1);
+  expect(Number(revision)).toBe(saves + 1);
+
+  // The first comment is answered exactly as it was the first time, and is still there.
+  expect(await s.comments.applyOperation(s.projectId, s.h.owner, s.create)).toEqual({ ...s.receipt, duplicateDelivery: true });
+  const reply = { expectedCommentRevision: saves + 1, clientMutationId: id(),
+    operation: { kind: "reply", threadId: s.threadId, messageId: id(), body: "Me too", mentionActorIds: [] as string[] } };
+  const replied = await s.comments.applyOperation(s.projectId, s.h.owner, reply);
+  expect(await s.comments.applyOperation(s.projectId, s.h.owner, reply)).toEqual({ ...replied, duplicateDelivery: true });
+
+  // Deleting the commented row and undoing that still brings the comment back.
+  const last = { ...s.document, title: "Save " + (saves - 1) };
+  await s.put(saves, { ...last, activeDraft: { ...last.activeDraft, blocks: [] }, rowEditRevision: saves + 1 });
+  const thread = async () => (await s.comments.getComments(s.projectId, s.h.owner)).threads[0]!;
+  expect((await thread()).attachment.status).toBe("stale");
+  await s.put(saves + 1, { ...last, rowEditRevision: saves + 2 });
+  expect(await thread()).toMatchObject({ attachment: { status: "attached", quotedText: "word1 word2" }, resolved: false,
+    messages: [{ body: "Keep me" }, { body: "Me too" }], history: [{ kind: "create" }, { kind: "reply" }] });
+}, 100_000);
+
+it("saves a script again that was already stuck at the limit", async () => {
+  const s = await setup(3_000);
+  // What the service before #2033 left behind: every past save's whole script, just under the limit.
+  const saved = JSON.parse((await s.stored()).state_json) as { operations: unknown[] };
+  let document = s.document, bytes = JSON.stringify(saved).length, revision = 0;
+  const revisions: string[] = [];
+  for (;;) {
+    const next = { ...document, title: "Old " + (revision + 1) };
+    const operation = { id: `document-revision:${revision + 1}`, actorId: s.h.owner.principalId, document: next, kind: "replace_document" };
+    bytes += JSON.stringify(operation).length + 1;
+    if (bytes > limit) break;
+    saved.operations.push(operation);
+    revisions.push(JSON.stringify(next));
+    document = next;
+    revision++;
+  }
+  const json = JSON.stringify(saved), documentJson = revisions.at(-1)!;
+  await s.h.db.query("UPDATE stt_document_heads SET revision=$2,document_json=$3,content_digest=$4 WHERE project_id=$1",
+    [s.projectId, revision, documentJson, sha256(documentJson)]);
+  await s.h.db.query("UPDATE stt_comment_heads SET document_revision=$2,comment_revision=$3,state_json=$4,state_digest=$5 WHERE project_id=$1",
+    [s.projectId, revision, revision + 1, json, sha256(json)]);
+
+  await expect(s.put(revision, { ...document, title: "Unstuck" })).resolves.toMatchObject({ revision: revision + 1 });
+  expect((await s.comments.getComments(s.projectId, s.h.owner)).threads[0]).toMatchObject({ messages: [{ body: "Keep me" }] });
+  expect(Buffer.byteLength((await s.stored()).state_json)).toBeLessThan(limit / 4);
+}, 100_000);

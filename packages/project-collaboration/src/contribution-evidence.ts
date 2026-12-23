@@ -363,8 +363,10 @@ function commentFact(row: CommentRow): ContributionFact | null {
 /** Only the application event table counts for discussion. Verify actual gaps
  * against the bounded state history, which also includes internal replaces. */
 async function commentHistory(db: SqlClient, projectId: string): Promise<{
-  operations: { kind: string }[] | null;
   reason: ContributionGap["reason"];
+  /** Zero when the history cannot be read. */
+  revision: number;
+  kindAt(position: number): string | undefined;
 }> {
   const { rows } = await db.query<{ payload: string | null; state_digest: string; revision: string }>(
     "SELECT comment_revision::text AS revision,state_digest," +
@@ -372,16 +374,21 @@ async function commentHistory(db: SqlClient, projectId: string): Promise<{
     [projectId, maxCommentStateBytes],
   );
   const row = rows[0];
-  if (!row) return { operations: null, reason: "missing_history" };
-  if (row.payload === null) return { operations: null, reason: "payload_limit" };
+  if (!row) return { revision: 0, kindAt: () => undefined, reason: "missing_history" };
+  if (row.payload === null) return { revision: 0, kindAt: () => undefined, reason: "payload_limit" };
   try {
     if (sha256(row.payload) !== row.state_digest) throw unavailable();
-    const { operations } = JSON.parse(row.payload) as { operations?: { kind: string }[] };
-    if (!Array.isArray(operations) || operations.length !== number(row.revision) ||
-        operations.length > MAX_COMMENT_OPERATIONS) throw unavailable();
-    return { operations, reason: "missing_history" };
+    const saved = JSON.parse(row.payload) as { operations?: { kind: string }[];
+      compacted?: { revision: number; operations: { revision: number; operation: { kind: string } }[] } };
+    const revision = number(row.revision), folded = saved.compacted;
+    if (!Array.isArray(saved.operations) || saved.operations.length + (folded?.revision ?? 0) !== revision ||
+        saved.operations.length + (folded?.operations.length ?? 0) > MAX_COMMENT_OPERATIONS) throw unavailable();
+    // Folding older history keeps every comment operation with its revision; the rest were document edits.
+    const comments = new Map(folded?.operations.map((entry) => [entry.revision, entry.operation.kind]));
+    return { reason: "missing_history", revision, kindAt: (position) => comments.get(position) ??
+      (position <= (folded?.revision ?? 0) ? "replace_document" : saved.operations![position - (folded?.revision ?? 0) - 1]?.kind) };
   } catch {
-    return { operations: null, reason: "invalid_history" };
+    return { revision: 0, kindAt: () => undefined, reason: "invalid_history" };
   }
 }
 
@@ -668,12 +675,12 @@ export class ContributionEvidenceReader {
     async function checkGap(from: number, to: number): Promise<void> {
       if (from > to) return;
       history ??= await commentHistory(db, projectId);
-      if (!history.operations || to > history.operations.length) {
+      if (to > history.revision) {
         gap(page, "comment", from, history.reason);
         return;
       }
       for (let i = from; i <= to; i++) {
-        const kind = history.operations[i - 1]?.kind;
+        const kind = history.kindAt(i);
         if (kind !== "replace_document" && kind !== "undo_document") {
           gap(page, "comment", i, "missing_history");
           return;

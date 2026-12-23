@@ -1,6 +1,11 @@
+import { createHash } from "node:crypto";
+
 import type { PrincipalRef } from "@vera/contracts";
 import {
   applyCommentOperationV2,
+  commentOperationCountV2,
+  commentStatePartsV2,
+  compactCommentStateV2,
   createCommentStateV2,
   deserializeCommentStateV2,
   serializeCommentStateV2,
@@ -146,27 +151,73 @@ async function readCommentState(
   } catch {
     throw unavailable();
   }
-  if (safeInt(row.comment_revision) !== state.revision || state.history.length > MAX_COMMENT_OPERATIONS ||
+  if (safeInt(row.comment_revision) !== state.revision || commentOperationCountV2(state) > MAX_COMMENT_OPERATIONS ||
       state.document.projectId !== projectId || state.document.id !== document.id ||
       fingerprint(state.document) !== fingerprint(document)) throw unavailable();
   return { state, row };
 }
 
-async function persistCommentState(
-  db: SqlClient, projectId: string, documentId: string, documentRevision: number,
-  previous: CommentRow | undefined, state: CommentStateV2, actorId: string,
-): Promise<string> {
-  if (state.history.length > MAX_COMMENT_OPERATIONS) {
-    throw new ProjectDocumentInputError("Comment history limit exceeded.");
-  }
-  let json: string;
+/** The digest of the state each comment operation in `history` was saved in, by revision. */
+function receiptDigests(state: CommentStateV2): Map<number, string> {
+  const { head, operations, tail } = commentStatePartsV2(state);
+  const digests = new Map<number, string>();
+  const hash = createHash("sha256").update(head);
+  const before = state.compacted?.revision ?? 0;
+  operations.forEach((json, i) => {
+    hash.update((i ? "," : "") + json);
+    if ("threadId" in state.history[i]!) {
+      digests.set(before + i + 1, "sha256:" + hash.copy().update(tail).digest("hex"));
+    }
+  });
+  return digests;
+}
+
+/** The same digest for a first answer and for every replay of it. */
+function receiptDigest(state: CommentStateV2, revision: number): string {
+  const digest = state.compacted?.operations.find((entry) => entry.revision === revision)?.digest ??
+    receiptDigests({ ...state, history: state.history.slice(0, revision - (state.compacted?.revision ?? 0)) }).get(revision);
+  if (!digest) throw unavailable();
+  return digest;
+}
+
+function overLimit(state: CommentStateV2): string | null {
+  if (commentOperationCountV2(state) > MAX_COMMENT_OPERATIONS) return "Comment history limit exceeded.";
+  const { head, operations, tail } = commentStatePartsV2(state);
+  const json = [head, ...operations, tail];
+  const bytes = json.reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), Math.max(0, operations.length - 1));
+  return bytes > MAX_STATE_BYTES ? "Comment state size limit exceeded." : null;
+}
+
+/**
+ * The state as it will be stored. Each document save adds a whole copy of the script, so a
+ * long script reaches the limits after a few saves (#2033). The older copies are folded away
+ * then; if that is not enough, the latest edit is too, which only ends its comment Undo.
+ */
+function storableState(state: CommentStateV2): CommentStateV2 {
+  if (!overLimit(state)) return state;
+  let folded: CommentStateV2;
   try {
-    json = serializeCommentStateV2(state);
+    const digests = receiptDigests(state);
+    folded = compactCommentStateV2(state, true, digests);
+    if (overLimit(folded)) folded = compactCommentStateV2(state, false, digests);
   } catch {
     throw unavailable();
   }
-  if (Buffer.byteLength(json, "utf8") > MAX_STATE_BYTES) {
-    throw new ProjectDocumentInputError("Comment state size limit exceeded.");
+  const refusal = overLimit(folded);
+  if (refusal) throw new ProjectDocumentInputError(refusal);
+  return folded;
+}
+
+async function persistCommentState(
+  db: SqlClient, projectId: string, documentId: string, documentRevision: number,
+  previous: CommentRow | undefined, state: CommentStateV2, actorId: string,
+): Promise<CommentStateV2> {
+  const stored = storableState(state);
+  let json: string;
+  try {
+    json = serializeCommentStateV2(stored);
+  } catch {
+    throw unavailable();
   }
   const digest = sha256(json);
   if (previous) {
@@ -185,7 +236,7 @@ async function persistCommentState(
       [projectId, documentId, documentRevision, state.revision, json, digest, actorId],
     );
   }
-  return digest;
+  return stored;
 }
 
 /** Called within the document PUT's authorized transaction, with its document head locked.
@@ -299,7 +350,7 @@ export class ProjectCommentService {
             .map(thread => ({ ...thread, history: [] }));
           const historyByThread = new Map(threads.map(thread => [thread.id, thread.history]));
           // Project the replayed log without exposing document edits or selection evidence.
-          for (const operation of state.history) {
+          for (const operation of [...(state.compacted?.operations ?? []).map(entry => entry.operation), ...state.history]) {
             if ("threadId" in operation) {
               historyByThread.get(operation.threadId)?.push({ kind: operation.kind, actorId: operation.actorId });
             }
@@ -376,17 +427,16 @@ export class ProjectCommentService {
           if (event) {
             if (event.request_digest !== requestDigest) throw reused();
             const revision = safeInt(event.comment_revision);
-            const original = state.history[revision - 1];
+            const folded = state.compacted?.operations.find(entry => entry.revision === revision);
+            const original = folded?.operation ?? state.history[revision - (state.compacted?.revision ?? 0) - 1];
             if (revision === 0 || safeInt(event.expected_comment_revision) !== expected ||
                 safeInt(event.document_revision) > doc.revision ||
                 JSON.stringify(original) !== event.operation_json ||
                 JSON.stringify(original) !== JSON.stringify(operation)) throw unavailable();
             // Reconstitute the exact original saved-state digest, not the
             // possibly newer comment head digest.
-            const historicJson = JSON.stringify({ schemaVersion: "authoring-comments/v1",
-              initialDocument: state.initialDocument, operations: state.history.slice(0, revision) });
             return { projectId, clientMutationId: mutationId, commentRevision: revision,
-              digest: sha256(historicJson), duplicateDelivery: true };
+              digest: receiptDigest(state, revision), duplicateDelivery: true };
           }
           if (state.revision !== expected) {
             throw new ProjectDocumentError("version_conflict", 409, { currentCommentRevision: state.revision });
@@ -416,7 +466,7 @@ export class ProjectCommentService {
           }
           const result = applyCommentOperationV2(state, expected, operation);
           if (!result.ok) throw new ProjectDocumentInputError(result.error);
-          const digest = await persistCommentState(
+          const stored = await persistCommentState(
             db, projectId, doc.document.id, doc.revision, row, result.state, actor,
           );
           await db.query(
@@ -427,7 +477,7 @@ export class ProjectCommentService {
               requestDigest, JSON.stringify(operation)],
           );
           return { projectId, clientMutationId: mutationId, commentRevision: result.state.revision,
-            digest, duplicateDelivery: false };
+            digest: receiptDigest(stored, result.state.revision), duplicateDelivery: false };
         } catch (error) {
           if (error instanceof ProjectDocumentError) throw error;
           // Never swallow PostgreSQL's serialization/deadlock signal here:
