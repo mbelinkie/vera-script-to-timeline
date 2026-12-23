@@ -132,6 +132,7 @@ def _row_shape(events: Sequence[Mapping[str, Any]]) -> dict[str, tuple[Any, ...]
             e.get("resolveClip"),
             e["provenance"].get("deliveredSourceHash"),
             repr(e.get("pictureTreatment")),
+            repr(e.get("youtubePageComposite")),
         )
         for e in events
     }
@@ -410,7 +411,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
             added.append(entry)
 
     # Track enumeration is not chronological. Reserve existing IDs too.
-    # Clips that overlap in one gap (such as linked video and audio) are one row.
+    # Clips that overlap or touch end to end in one gap are one row (#1895).
     occupied = set(order)
     named: list[list[Any]] = []
     added.sort(key=lambda e: (e["item"]["startFrame"], e["item"]["resolveItemId"]))
@@ -419,9 +420,9 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
             continue
         item = entry["item"]
         start, end = item["startFrame"], item["startFrame"] + item["durationFrames"]
-        # Clips come in start order, so a row grows until a clip starts after it.
+        # Clips come in start order, so a row grows until a clip leaves a space.
         same = next(
-            (row for row in named if row[0] == entry["owner"] and start < row[1]), None
+            (row for row in named if row[0] == entry["owner"] and start <= row[1]), None
         )
         if same:
             entry["owner"], same[1] = same[2], max(same[1], end)

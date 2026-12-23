@@ -127,6 +127,23 @@ def expand(case: Json, history: Json) -> tuple[Json, Json]:
                 row["rowId"] = uid(row["rowId"])
     if "deferred" in history:
         history["deferred"] = list(map(uid, history["deferred"]))
+    # The harbour manifests name their recordings by label. Give each its hash,
+    # and the same one to the compiler input and to a cut made for it.
+    for side, inputs in (("currentManifest", frozen), ("baselineManifest", base)):
+        recordings = {}
+        for event in case[side]["events"]:
+            if event["kind"] == "narration":
+                prov = event["provenance"]
+                prov["deliveredSourceHash"] = digest(prov["deliveredSourceHash"])
+                recordings[prov["blockId"]] = prov["deliveredSourceHash"]
+        for timing in inputs["dependencies"]["narrationTimingMaps"]:
+            if timing["blockId"] in recordings:
+                timing["audioHash"] = recordings[timing["blockId"]]
+                timing["audio"]["audioHash"] = recordings[timing["blockId"]]
+        for block in inputs["document"]["activeDraft"]["blocks"]:
+            cut = block.get("resolveCut", {})
+            if "narrationAudioHash" in cut:
+                cut["narrationAudioHash"] = digest(cut["narrationAudioHash"])
     return frozen["dependencies"], base["dependencies"]
 
 
@@ -371,8 +388,16 @@ def test_round_trip() -> None:
         "C17b",
         "C18",
         "I08",
+        "I09",
+        "I09-touching",
     ]:
-        case, history = example(name.split("-trim")[0])
+        case, history = example(name.removesuffix("-trim").removesuffix("-touching"))
+        if name == "I09-touching":
+            # The second clip starts on V1 exactly where the first one ends.
+            gap = next(r for r in case["observation"]["rows"] if r["rowId"] is None)
+            first, second = gap["items"]
+            second["startFrame"] = first["startFrame"] + first["durationFrames"]
+            second["trackIndex"] = first["trackIndex"]
         if name == "C06-trim":
             clip = next(r for r in case["observation"]["rows"] if r["rowId"] == "r12")[
                 "items"

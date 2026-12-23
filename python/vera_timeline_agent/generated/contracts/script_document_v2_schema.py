@@ -242,6 +242,14 @@ class ImageMotionV14(TypedDict):
 type ImageMotionV1 = ImageMotionV13 | ImageMotionV14
 
 
+class YouTubePresentationPlayerRectV2(TypedDict):
+    revisionId: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+
+
 class YouTubePresentationCapturePinV2(TypedDict):
     captureId: EntityId
     revisionId: EntityId
@@ -761,12 +769,9 @@ class CaptureRevisionSource(TypedDict):
     identity: NotRequired[LocalPageCaptureIdentityV2]
 
 
-class YouTubePresentationV2(TypedDict):
-    enabled: bool
-    capture: YouTubePresentationCapturePinV2
-    template: YouTubePresentationTemplatePinV2
-    frames: list[YouTubePresentationFrameV2]
-    groups: list[YouTubePresentationHighlightV2]
+class YouTubePresentationPlayerV2(TypedDict):
+    measured: NotRequired[YouTubePresentationPlayerRectV2]
+    correction: NotRequired[YouTubePresentationPlayerRectV2]
 
 
 class ReturnSlot(TypedDict):
@@ -837,6 +842,7 @@ type SupportingItemPlacement = (
 class ResolveCutV2(TypedDict):
     narrationFrames: NotRequired[int]
     narrationSourceStartFrame: NotRequired[int]
+    narrationAudioHash: NotRequired[ContentHash]
     clips: list[ResolveClipV2]
     fulfilsRequest: NotRequired[bool]
 
@@ -962,6 +968,15 @@ type SourceReference = (
     | IntentionalPlaceholderSource
     | UrlSource
 )
+
+
+class YouTubePresentationV2(TypedDict):
+    enabled: bool
+    capture: YouTubePresentationCapturePinV2
+    template: YouTubePresentationTemplatePinV2
+    player: NotRequired[YouTubePresentationPlayerV2]
+    frames: list[YouTubePresentationFrameV2]
+    groups: list[YouTubePresentationHighlightV2]
 
 
 class NarratedVisualPayloadV2(TypedDict):

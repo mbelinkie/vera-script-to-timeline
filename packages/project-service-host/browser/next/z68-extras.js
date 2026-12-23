@@ -3,6 +3,7 @@
 import * as few from "./z68-extras-few.generated.js";
 import * as empty from "./z68-extras-empty.generated.js";
 import { row2Selected, sidebarPanel, tabAddress } from "./z11-row2-data.js";
+import { approximateTimesMark } from "./approximate-times.js";
 import { projectZ68, extrasBreakdown, extrasCountLine } from "./z68-extras-model.js";
 
 // The address keeps the view: Stash tab plus `stash-view=script`.
@@ -62,7 +63,7 @@ const unknown = (what, key, marker, path) => { throw Error("Unknown Extras " + w
 // The captured TL1107 shapes (few): never a saved item, only a kind of item.
 const shapes = {
   firstBlock: "0.1.0", block: "0.1.1",
-  row: "0.1.0.2", visualRow: "0.1.0.1", nestedRow: "0.1.1.1", group: "0.1.2.1", goneRow: "0.1.3.1",
+  clip: "0.1.0.3", row: "0.1.0.2", visualRow: "0.1.0.1", nestedRow: "0.1.1.1", group: "0.1.2.1", goneRow: "0.1.3.1",
 };
 // TL1107 r4 has no adder or date in the saved Stash: its "@name date" line is left out.
 const noAttribution = node => Object.hasOwn(node.attrs ?? {}, "data-by");
@@ -131,6 +132,8 @@ function itemPart(document, viewport, path, item, options) {
       if (marker === "data-xrestore") return item.restore;
       if (marker === "data-restorewhy") return item.why;
       if (marker === "data-where") return item.where;
+      if (marker === "data-clipopen") return item.text;
+      if (marker === "data-cliprange") return item.duration;
       if (marker === "data-rowopen") return tail === "0.0.0" ? item.badge : item.text;
       if (marker === "data-grpopen") return tail === "0.0.0.0" ? item.badge : tail.startsWith("0.") ? item.first : item.last;
     }
@@ -139,15 +142,26 @@ function itemPart(document, viewport, path, item, options) {
 }
 
 function renderItem(document, viewport, item, parentWhere) {
-  const shape = item.kind === "group" ? shapes.group : item.visual ? shapes.visualRow : parentWhere ? shapes.nestedRow : shapes.row;
+  const shape = item.kind === "group" ? shapes.group : item.kind === "clip" ? shapes.clip : item.visual ? shapes.visualRow : parentWhere ? shapes.nestedRow : shapes.row;
   const node = itemPart(document, viewport, shape, item, { shallow: true });
   node.setAttribute("role", "treeitem"); // TL1107's role; the lift does not carry role attributes.
   node.append(itemPart(document, viewport, shape + ".0", item), itemPart(document, viewport, shape + ".1", item));
   const box = itemPart(document, viewport, shape + ".2", item, { shallow: true });
-  box.append(itemPart(document, viewport, shape + ".2.0", item));
+  const open = itemPart(document, viewport, shape + ".2.0", item);
+  if (item.kind === "clip") {
+    // TL1107's no-thumbnail branch, not the sample clip's image. Keep the
+    // lifted spans and apply the design's alternate appearance to them.
+    const parts = [...open.querySelectorAll("[data-df-node]")];
+    const thumb = parts.find(part => part.getAttribute("data-df-node") === shape + ".2.0.0");
+    const label = parts.find(part => part.getAttribute("data-df-node") === shape + ".2.0.0.0");
+    thumb.setAttribute("data-z68-no-thumbnail", "");
+    label.append(document.createTextNode("No thumbnail"));
+  }
+  box.append(open);
+  if (item.approximateTimes) box.append(approximateTimesMark(document));
   // Where it goes back (none when its section was deleted), then Restore and, when
   // Restore can only open Sorting, why.
-  if (item.where) box.append(itemPart(document, viewport, (item.kind === "group" ? shapes.group : parentWhere ? shapes.nestedRow : shapes.row) + ".2.2", item));
+  if (item.where) box.append(itemPart(document, viewport, (item.kind === "clip" ? shapes.clip : item.kind === "group" ? shapes.group : parentWhere ? shapes.nestedRow : shapes.row) + ".2.2", item));
   if (item.why) box.append(itemPart(document, viewport, shapes.goneRow + ".2.2", item));
   else box.append(itemPart(document, viewport, shape + ".2.3", item));
   node.append(box, itemPart(document, viewport, shape + ".3", item));

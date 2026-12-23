@@ -545,3 +545,43 @@ describe("the shared recordings example", () => {
     expect(outcomesAfter([script, without], first["12"]!)[2]).toBe("not_linked");
   });
 });
+
+describe("one ordinary punctuation edit keeps the recording", () => {
+  it("one join", () => {
+    const before = docOf(rowOf(1, "Birds fly. Fish swim. Bees buzz."));
+    const words = wordsOf(before);
+    const after = retype(before, "fly. Fish", "fly, fish");
+    expect(outcomesAfter([before, after], reading("T1", words))).toEqual(["T1 0-3", "T1 4-5"]);
+    expect(outcomesAfter([before, after], reading("T1", words, 0, 1), reading("T1", words, 2, 5)))
+      .toEqual(["T1 0-1 + T1 2-3", "T1 4-5"]);
+  });
+
+  it("one split", () => {
+    const before = docOf(rowOf(1, "Birds fly, fish swim. Bees buzz."));
+    const after = retype(before, "fly, fish", "fly. Fish");
+    expect(outcomesAfter([before, after], reading("T1", wordsOf(before)))).toEqual(["T1 0-1", "T1 2-3", "T1 4-5"]);
+  });
+});
+
+// The live-editing suite has the cases that show "changed", which is not the wanted answer (#2050).
+// These commands keep the IDs of words typed again unchanged, so the same steps are answered in full here.
+describe("the steps of known limit #2050 with the editing commands", () => {
+  const steps = (document: ScriptDocumentV2, ...edited: [string, string][]) => edited.reduce(
+    (documents, [from, to]) => [...documents, retype(documents.at(-1)!, from, to)], [document],
+  );
+  const three: [string, string][] = [
+    ["swim.", "swim,"], ["swim, Bees buzz.", "swim. Bees buzz."], ["fly. Fish", "fly, fish"],
+  ];
+  const start = () => docOf(rowOf(1, "Birds fly. Fish swim. Bees buzz."));
+
+  it("a join, a split and another join", () => {
+    const before = start();
+    expect(outcomesAfter(steps(before, ...three), reading("T1", wordsOf(before)))).toEqual(["T1 0-3", "T1 4-5"]);
+  });
+
+  it.each([["swim.", "swam."], [" swim.", "."], ["fly,", "flew,"], ["Birds fly", "Fly"]] as [string, string][])(
+    "safe side: %s then made %s shows changed", (from, to) => {
+      const before = start();
+      expect(outcomesAfter(steps(before, ...three, [from, to]), reading("T1", wordsOf(before)))[0]).toBe("changed");
+    });
+});
