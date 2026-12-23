@@ -11,8 +11,8 @@ export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text
 // The transient selected-words controls have their own blur deferral.
 export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu]");
 const historyControl = target => target?.closest?.("[data-z62-history]");
-// Row 2's controls that open another view: a press must finish on the control it began on.
-const viewControls = "[data-r32hist-btn], [data-z11-tab], [data-z56-sort], [data-oback]";
+// Row 2's controls, beside History, that open another view: a press must finish on the control it began on.
+const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback]";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const editableProse = (target) => {
@@ -883,7 +883,7 @@ export function mountHistoryBlur(document, edits) {
     if (!event.isPrimary || event.button !== 0) return;
     release(gesture);
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
-        !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel")) return;
+        !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel")) return;
     gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
   };
   const pointerup = event => {

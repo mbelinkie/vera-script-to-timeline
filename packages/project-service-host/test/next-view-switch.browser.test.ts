@@ -68,6 +68,16 @@ it("opens History in place, and Back, Forward and reload show the view the addre
     expect(await top(page)).toBe(at);
     await go(page, "comments");
     expect(await page.locator("[data-z62-history]").count()).toBe(1);
+    // From the keyboard, focus goes into History and comes back to its button.
+    await page.locator("[data-z62-history] [data-r32hist-close]").click();
+    expect(query(page)).toEqual({ panel: "comments" });
+    await page.locator(row2 + "[data-r32hist-btn]").press("Enter");
+    await expect.poll(() => focused(page)).toContain("data-z62-history");
+    await page.keyboard.press("Escape");
+    expect(await focused(page)).toContain("data-r32hist-btn");
+    expect(await page.locator("[data-z62-history]").count()).toBe(0);
+    await page.goBack();
+    await expect.poll(() => query(page)).toEqual({ panel: "comments" });
 
     const shown = async (expected: Record<string, string>, panel: View) => {
       await expect.poll(() => query(page)).toEqual(expected);
@@ -181,9 +191,28 @@ it("asks about pending Sorting before Back, a tab or the browser's Back leaves i
     await page.locator(row2 + buttons.sort).waitFor();
     await ready(page);
     expect(await texts(page)).toEqual(["gamma three", "alpha one", "beta two"]);
+    // Accepted from a tab, Sorting stays open on that panel and can go on.
+    await go(page, "sort");
+    await move(1, 2);
+    await expect.poll(order).toEqual([rows[1], rows[2], rows[0]]);
+    await page.locator(row2 + buttons.comments).click();
+    await question.locator("[data-oaccept]").click();
+    await page.locator(row2 + buttons.comments + '[aria-pressed="true"]').waitFor();
+    await ready(page);
+    expect(query(page)).toEqual({ "z56-state": "sorting", panel: "comments" });
+    expect(await order()).toEqual([rows[1], rows[2], rows[0]]);
+    await move(2, 1);
+    await expect.poll(order).toEqual([rows[2], rows[1], rows[0]]);
+    await page.locator("[data-oundo]").click();
+    await expect.poll(order).toEqual([rows[1], rows[2], rows[0]]);
+    await expect.poll(() => page.locator("[data-oundo]").getAttribute("aria-disabled")).toBe("true");
+    await go(page, "back");
+    // The accepted order is one step of the script's own Undo.
+    await page.locator("[data-undo]").click();
+    await shows(page, ["gamma three", "alpha one", "beta two"]);
     // The one native question was Discard's own.
     expect(seen).toEqual(["dialog: confirm"]);
-    // The script can be typed in again, and the accepted order undone.
+    // The script can be typed in again.
     await caret(page, rows[0]!, 9);
     await page.keyboard.type("!");
     await expect.poll(() => savedTexts(h)).toEqual(["gamma three", "alpha one!", "beta two"]);

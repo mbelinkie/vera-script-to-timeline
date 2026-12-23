@@ -321,6 +321,40 @@ test("script redraw retains only opted-in owners through state styles and closes
     "script mounted 2", "header resized", "script resized", "script cleaned", "header cleaned", "header released"]);
 });
 
+test("#1982: opening a view replaces only its own kept owners, and readiness waits for its reads", async () => {
+  const env = fixture(), events = [];
+  env.document = styleDocument();
+  let arrived;
+  const read = new Promise(resolve => { arrived = resolve; });
+  const owner = (id, order, extra) => ({ ...descriptor(id, order, ctx => {
+    events.push(id + " mounted" + (ctx.opensView("panel") ? " open" : ""));
+    ctx.defer(() => events.push(id + " cleaned"));
+    if (id === "panel") return ctx.readyAfter(read) ? undefined : Promise.resolve();
+  }), ...extra });
+  const seen = [];
+  const runtime = createRegionRuntime(env, [owner("header", 10, { persistOnScriptRemount: true }), owner("script", 20),
+    owner("panel", 30, { persistOnScriptRemount: true, view: "panel", read: ctx => { seen.push(ctx.params.get("panel")); } }),
+    owner("float", 40, { persistOnScriptRemount: true, view: "float" })]);
+  await installStyles(env.document, loadStyles, runtime.prepare());
+  const saved = { project: {}, headerContext: {}, requestHeaders: {}, head: {} };
+  await runtime.mount(saved);
+  events.length = 0;
+  // The next view is read with its own address, and the mounted one is not touched.
+  await runtime.prepareView({ ...saved }, new URLSearchParams("panel=stash"), () => {});
+  assert.deepEqual([seen, events, env.params.get("panel")], [["stash"], [], null]);
+  const { settled } = await runtime.remount({ ...saved }, new Set(["panel"]));
+  assert.deepEqual(events, ["panel cleaned", "script cleaned", "script mounted open", "panel mounted open"]);
+  let ready = false;
+  void settled.then(() => { ready = true; });
+  await tick();
+  assert.equal(ready, false);
+  arrived();
+  await settled;
+  events.length = 0;
+  await runtime.remount({ ...saved });
+  assert.deepEqual(events, ["script cleaned", "script mounted"], "an ordinary redraw keeps every kept owner");
+});
+
 test("failed or cancelled script redraw cleans and releases the retained header exactly once", async () => {
   for (const failure of ["style", "mount", "cleanup", "close"]) {
     const env = fixture(), events = [];
