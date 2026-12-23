@@ -502,9 +502,13 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const checkpoint = await documents.createCheckpoint(rolesId, owner, { checkpointId: randomUUID(),
       clientMutationId: randomUUID(), sourceRevision: head.revision, name: "Front door" });
     await documents.approveCheckpoint(rolesId, owner, checkpoint.checkpointId, { clientMutationId: randomUUID() });
-    const preview = () => ({ buildClass: "preview", mode: "free", expectedRevision: head.revision, expectedDigest: head.digest,
+    // Earlier tests opened this script live, so a Preview must name the live edit its page saw saved.
+    const [live] = (await admin.query<{ live_sequence: string }>(
+      "SELECT live_sequence FROM stt_authoring.stt_live_heads WHERE project_id=$1", [rolesId])).rows;
+    const intent = () => ({ mode: "free", expectedRevision: head.revision, expectedDigest: head.digest,
       idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false });
-    const release = () => ({ ...preview(), buildClass: "release", checkpointId: checkpoint.checkpointId });
+    const preview = () => ({ ...intent(), buildClass: "preview", expectedLiveSequence: Number(live!.live_sequence) });
+    const release = () => ({ ...intent(), buildClass: "release", checkpointId: checkpoint.checkpointId });
     const send = async (who: Person, body: unknown) => {
       const response = await call(who, `/projects/${rolesId}/builds`, "POST", body);
       return { status: response.status, body: await response.json() as Record<string, unknown> };

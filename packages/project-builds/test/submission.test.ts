@@ -687,7 +687,7 @@ describe("#785 frozen Preview and Release source", () => {
       [new ProjectDocumentError("version_conflict", 409, { liveHead: "conflict" }), "stale_snapshot", 409],
       [new ProjectDocumentError("service_unavailable", 503), "service_unavailable", 503],
     ] as const;
-    const input = h.intent();
+    const input = { ...h.intent(), expectedLiveSequence: 7 };
     for (const [error, code, status] of refusals) {
       h.savedHead.mockRejectedValueOnce(error);
       await expect(h.submissions.submit(h.projectId, h.editor, input)).rejects.toMatchObject({ code, status });
@@ -701,7 +701,7 @@ describe("#785 frozen Preview and Release source", () => {
     // The same request succeeds once the live edit is saved.
     const built = await h.submissions.submit(h.projectId, h.editor, input);
     expect(transaction).toBe("serializable");
-    expect(h.savedHead).toHaveBeenLastCalledWith(expect.anything(), h.projectId);
+    expect(h.savedHead).toHaveBeenLastCalledWith(expect.anything(), h.projectId, 7);
     expect((await h.status().get(h.projectId, h.viewer, built.jobId)).source).toEqual({
       kind: "saved_head", documentId: h.document.id, revision: 0,
       digest: input.expectedDigest, checkpointId: null,

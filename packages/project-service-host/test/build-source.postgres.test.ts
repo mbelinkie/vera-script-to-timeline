@@ -46,16 +46,18 @@ describe.skipIf(!hasPostgres)("a Preview and a live edit at the same instant, on
       await settle(connection);
       const head = await documents.getDocument(projectId, owner);
       const intent = () => ({ buildClass: "preview", mode: "free", expectedRevision: head.revision,
-        expectedDigest: head.digest, idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false });
+        expectedDigest: head.digest, expectedLiveSequence: client.status!.liveSequence,
+        idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false });
       const waiting = async () => (await operator.query<{ n: number }>(
         "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=$1 AND wait_event_type='Lock' " +
           "AND query LIKE '%stt_live_heads%'", [name])).rows[0]!.n;
-      const checked: SavedHeadBuildGuard = (db, id) => collaboration.assertNoPendingPageWrite(db, id);
+      const checked: SavedHeadBuildGuard = (db, id, liveSequence) =>
+        collaboration.assertNoPendingPageWrite(db, id, liveSequence);
 
       // The Preview has checked the live script; the edit arrives before it commits.
       let typing = false;
-      const racing = new ProjectBuildSubmissionService(pool, auth, async (db, id) => {
-        await checked(db, id);
+      const racing = new ProjectBuildSubmissionService(pool, auth, async (db, id, liveSequence) => {
+        await checked(db, id, liveSequence);
         if (typing) return;
         typing = true;
         editRow(client, rowId, () => "During the build");

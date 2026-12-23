@@ -293,11 +293,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         onMaterializerUncertain: () => drain.stopAccepting(),
       }),
     });
-    // Preview refuses typed changes that are accepted but not yet saved,
-    // checked inside the transaction that freezes the saved script.
+    // Preview refuses typed changes that are accepted but not yet saved, or that the
+    // requesting page has not heard of, inside the transaction that freezes the saved script.
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       submissions: new ProjectBuildSubmissionService(pool, auth,
-        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId), infrastructure.acceptedSources),
+        (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
+        infrastructure.acceptedSources),
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector) });
     const live = hub = new CollaborationHub(collaboration);

@@ -1008,10 +1008,10 @@ it("#785 previews the typed words promptly after typing stops, on the scheduled 
     expect(await firstNarration(editor).innerText()).toBe(typed);
 
     // What the person's own page has been told is saved, not a server read.
-    type SavedHead = { revision: number; digest: string; text: string } | null;
+    type SavedHead = { revision: number; digest: string; liveSequence: number; text: string } | null;
     const savedHead = () => editor.evaluate<SavedHead>(`import('/app.js').then(app => {
       const { head } = app.acknowledgedSavedHead();
-      return head && { revision: head.revision, digest: head.digest,
+      return head && { revision: head.revision, digest: head.digest, liveSequence: head.liveSequence,
         text: app.currentLiveAuthoring().read().document.activeDraft.blocks[0].text };
     })`);
     let head: SavedHead = null;
@@ -1021,7 +1021,7 @@ it("#785 previews the typed words promptly after typing stops, on the scheduled 
         "SELECT materialization FROM stt_live_heads WHERE project_id=$1", [h.projectId]);
       return head !== null && head.text === typed && live.rows[0]?.materialization === "current";
     }, { timeout: 3_000, interval: 50 }).toBe(true);
-    const { revision, digest } = head!;
+    const { revision, digest, liveSequence } = head!;
     expect(revision).toBeGreaterThan(baseline.revision);
     expect(forcedSaves).toEqual([]);
 
@@ -1029,7 +1029,8 @@ it("#785 previews the typed words promptly after typing stops, on the scheduled 
       method: body ? "POST" : "GET", headers: { authorization: h.bearers.editor!, "content-type": "application/json" },
       ...(body !== undefined && { body: JSON.stringify(body) }) });
     const response = await request("/builds", { buildClass: "preview", mode: "free", expectedRevision: revision,
-      expectedDigest: digest, idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false });
+      expectedDigest: digest, expectedLiveSequence: liveSequence, idempotencyKey: randomUUID(), selectedSources: [],
+      render: false, delivery: false });
     const built = await response.json() as { jobId: string };
     expect({ status: response.status, body: built }).toMatchObject({ status: 202, body: { status: "queued" } });
     expect(Date.now() - stopped).toBeLessThan(5_000);
@@ -1045,7 +1046,65 @@ it("#785 previews the typed words promptly after typing stops, on the scheduled 
     await h.stop();
   }
 }, 60_000);
+it("#785 asks again by itself, once, when a colleague types just before Preview arrives", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0,
+      clientMutationId: randomUUID(), settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(),
+        projectId: h.projectId, version: 1, settingsHash: "sha256:" + "a".repeat(64) } });
+    browser = await chromium.launch();
+    const editor = await editorPage(browser, h, "editor");
+    const colleague = await editorPage(browser, h, "owner");
+    const original = await firstNarration(colleague).innerText();
+    await setOffsets(colleague, original.length);
 
+    type Sent = { expectedLiveSequence: number; idempotencyKey: string };
+    type Answer = { status: number; body: { jobId?: string; error?: string } };
+    const sent: Sent[] = [], answers: Answer[] = [];
+    // Shared mode sends a page's build requests to the build service as they are.
+    // This test host has no such route, so the test carries each one over itself.
+    const typeFirst = { times: 1 };
+    await editor.route(`**/authoring/projects/${h.projectId}/builds`, async (route) => {
+      const raw = route.request().postData()!;
+      const text = await firstNarration(colleague).innerText();
+      if (typeFirst.times-- > 0) {
+        await colleague.keyboard.type(" again");
+        // The words have reached the host, so this request is now out of date.
+        await firstNarration(editor).filter({ hasText: text + " again" }).waitFor();
+      }
+      sent.push(JSON.parse(raw) as Sent);
+      const response = await fetch(`${h.origin}/v1/projects/${h.projectId}/builds`, { method: "POST", body: raw,
+        headers: { authorization: h.bearers.editor!, "content-type": "application/json" } });
+      const answer = { status: response.status, body: await response.json() as Answer["body"] };
+      answers.push(answer);
+      await route.fulfill({ status: answer.status, json: answer.body });
+    });
+    const preview = () => editor.evaluate<{ jobId?: string; refused?: string }>(`import('/app.js')
+      .then(app => app.submitPreview()).catch(error => ({ refused: error.body?.error ?? String(error) }))`);
+    const jobs = async () => (await h.db.query("SELECT id FROM stt_build_submissions")).rows.length;
+
+    // The person gets their build, of the script their page now shows. No refusal reaches them.
+    const built = await preview();
+    expect(answers).toMatchObject([{ status: 409, body: { error: "stale_snapshot" } }, { status: 202 }]);
+    expect(built).toMatchObject({ jobId: answers[1]!.body.jobId });
+    expect(sent[1]!.expectedLiveSequence).toBeGreaterThan(sent[0]!.expectedLiveSequence);
+    expect(sent[1]!.idempotencyKey).toBe(sent[0]!.idempotencyKey);
+    const frozen = (await h.db.query<{ document_json: string }>("SELECT document_json FROM stt_build_submissions")).rows;
+    expect(frozen).toHaveLength(1);
+    expect(JSON.parse(frozen[0]!.document_json)).toMatchObject({ activeDraft: { blocks: [{ text: original + " again" }] } });
+
+    // It asks once more, not for ever: a second change in a row is reported.
+    typeFirst.times = 2;
+    sent.length = answers.length = 0;
+    expect(await preview()).toEqual({ refused: "stale_snapshot" });
+    expect(answers.map(({ status }) => status)).toEqual([409, 409]);
+    expect(await jobs()).toBe(1);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
 
 it("#910 retains an unstorable warning when reconnect is refused", async () => {
   const h = await accountFixture();
