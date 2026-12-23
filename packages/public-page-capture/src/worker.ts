@@ -1120,6 +1120,8 @@ export interface CapturePageAdapter {
   readonly prepareViewport: (page: Page) => Promise<void>;
   /** Internal opt-in, called only after the guarded PNG from this same Page. */
   readonly capturePdf?: (page: Page, raster: Buffer) => Promise<PdfObservation>;
+  /** Separate opt-in for the settled passage viewport; watch adapters never use it. */
+  readonly capturePassagePdf?: (page: Page, raster: Buffer) => Promise<PdfObservation>;
   /** Absent means every POST is blocked. The returned URL and body are what is sent. */
   readonly admitPost?: (
     request: Request,
@@ -1470,16 +1472,19 @@ export class PublicPageBrowserCapture {
       scale: "device",
       type: "png",
     });
-    if (this.signal || this.adapter?.capturePdf) {
+    const capturePdf = region.kind === "full_viewport" ? this.adapter?.capturePdf
+      : region.kind === "passage" ? this.adapter?.capturePassagePdf
+      : undefined;
+    if (this.signal || capturePdf) {
       // A request started during rasterization can still invalidate the proof.
       await this.drainRoutes(state);
       this.signal?.throwIfAborted();
     }
     let pdfObservation: PdfObservation | undefined;
-    if (region.kind === "full_viewport" && this.adapter?.capturePdf) {
+    if (capturePdf) {
       const beforePrint = state.counters.totalRequests;
       try {
-        pdfObservation = await withinPdfTime(this.adapter.capturePdf(page, Buffer.from(screenshot)));
+        pdfObservation = await withinPdfTime(capturePdf.call(this.adapter, page, Buffer.from(screenshot)));
       } catch {
         pdfObservation = { outcome: "raster_only", reason: "print_failed" };
       }
