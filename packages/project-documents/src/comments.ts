@@ -198,7 +198,10 @@ function storableState(state: CommentStateV2): CommentStateV2 {
   let folded: CommentStateV2;
   try {
     const digests = receiptDigests(state);
-    folded = compactCommentStateV2(state, true, digests);
+    // A comment already answered must keep its receipt's digest, so it is never left outside the fold.
+    const edit = state.history.findLastIndex((op) => op.kind === "replace_document");
+    const answered = state.history.slice(edit + 1, -1).some((op) => "threadId" in op);
+    folded = compactCommentStateV2(state, !answered, digests);
     if (overLimit(folded)) folded = compactCommentStateV2(state, false, digests);
   } catch {
     throw unavailable();

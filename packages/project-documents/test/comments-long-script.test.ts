@@ -77,9 +77,9 @@ it("keeps saving a long script that has a comment, and loses no comment, receipt
     messages: [{ body: "Keep me" }, { body: "Me too" }], history: [{ kind: "create" }, { kind: "reply" }] });
 }, 100_000);
 
-it("saves a script again that was already stuck at the limit", async () => {
+/** A script the service before #2033 left behind: every past save's whole script, just under the limit. */
+async function stuck() {
   const s = await setup(3_000);
-  // What the service before #2033 left behind: every past save's whole script, just under the limit.
   const saved = JSON.parse((await s.stored()).state_json) as { operations: unknown[] };
   let document = s.document, bytes = JSON.stringify(saved).length, revision = 0;
   const revisions: string[] = [];
@@ -98,8 +98,29 @@ it("saves a script again that was already stuck at the limit", async () => {
     [s.projectId, revision, documentJson, sha256(documentJson)]);
   await s.h.db.query("UPDATE stt_comment_heads SET document_revision=$2,comment_revision=$3,state_json=$4,state_digest=$5 WHERE project_id=$1",
     [s.projectId, revision, revision + 1, json, sha256(json)]);
+  return { ...s, document, revision };
+}
 
+it("saves a script again that was already stuck at the limit", async () => {
+  const { document, revision, ...s } = await stuck();
   await expect(s.put(revision, { ...document, title: "Unstuck" })).resolves.toMatchObject({ revision: revision + 1 });
   expect((await s.comments.getComments(s.projectId, s.h.owner)).threads[0]).toMatchObject({ messages: [{ body: "Keep me" }] });
   expect(Buffer.byteLength((await s.stored()).state_json)).toBeLessThan(limit / 4);
+}, 100_000);
+
+it("accepts comments at the limit too, and repeats every receipt exactly", async () => {
+  const s = await stuck();
+  const answered: { input: Parameters<ProjectCommentService["applyOperation"]>[2]; receipt: unknown }[] = [];
+  const folds = async () => !!deserializeCommentStateV2((await s.stored()).state_json).compacted;
+  const reply = async () => {
+    const input = { expectedCommentRevision: Number((await s.stored()).revision), clientMutationId: id(),
+      operation: { kind: "reply", threadId: s.threadId, messageId: id(), body: "x".repeat(9_000), mentionActorIds: [] as string[] } };
+    answered.push({ input, receipt: await s.comments.applyOperation(s.projectId, s.h.owner, input) });
+  };
+  while (!await folds()) await reply();
+  await reply();
+  for (const { input, receipt } of [{ input: s.create, receipt: s.receipt }, answered[0]!, ...answered.slice(-3)]) {
+    expect(await s.comments.applyOperation(s.projectId, s.h.owner, input)).toEqual({ ...receipt as object, duplicateDelivery: true });
+  }
+  expect((await s.comments.getComments(s.projectId, s.h.owner)).threads[0]!.messages).toHaveLength(answered.length + 1);
 }, 100_000);
