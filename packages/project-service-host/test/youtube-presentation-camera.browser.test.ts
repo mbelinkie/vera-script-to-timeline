@@ -151,6 +151,16 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       expect(await pair.getAttribute("data-trim-status")).toBe("active");
       expect(await details.textContent()).not.toContain("Inactive");
       await lane.locator(`[data-item-id="${a.id}"]`).click();
+      const inspector = page.locator(".yt-editor__inspector");
+      const choices = details.getByRole("button", { name: /^(Eased|Linear|Cut)$/ });
+      expect(await choices.count()).toBe(3);
+      const inspectorBounds = (await inspector.boundingBox())!;
+      for (const choice of await choices.all()) {
+        const bounds = (await choice.boundingBox())!;
+        expect(bounds.y).toBeGreaterThanOrEqual(inspectorBounds.y);
+        expect(bounds.y + bounds.height).toBeLessThanOrEqual(inspectorBounds.y + inspectorBounds.height);
+      }
+      expect(await inspector.evaluate(node => node.scrollTop)).toBe(0);
       await lane.getByRole("button", { name: "Frame A end edge" }).press("ArrowRight");
       await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
       expect(calls).toHaveLength(2);
@@ -185,6 +195,25 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       await page.mouse.up();
       expect(calls).toHaveLength(3);
       expect(await pair.getAttribute("data-type")).toBe("linear");
+      // A connector selection leaves the frame unselected. A direct edge
+      // press must select the frame and retain capture across that redraw.
+      await pair.click();
+      expect(await lane.locator(`[data-item-id="${a.id}"]`).getAttribute("aria-pressed")).toBe("false");
+      const unselectedEdge = (await edge.boundingBox())!;
+      const startX = unselectedEdge.x + unselectedEdge.width / 2;
+      const startY = unselectedEdge.y + unselectedEdge.height / 2;
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      expect(await lane.locator(`[data-item-id="${a.id}"]`).getAttribute("aria-pressed")).toBe("true");
+      const targetWord = (await page.locator(`[data-word-id="${anchor(2).ref.tokenId}"]`).boundingBox())!;
+      await page.mouse.move(targetWord.x + targetWord.width, startY);
+      expect(calls).toHaveLength(3);
+      expect(await pair.getAttribute("data-type")).toBe("touching");
+      await page.mouse.up();
+      await expect.poll(() => calls.length).toBe(4);
+      await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+      expect(row.payload.youtubePresentation!.frames[0]!.last).toEqual(anchor(2));
+      expect(row.payload.youtubePresentation!.frames[0]!.outgoing).toBe("linear");
       await page.getByRole("button", { name: "Done", exact: true }).click();
       expect(await page.getByRole("dialog", { name: "YouTube presentation editor" }).count()).toBe(0);
       expect(errors).toEqual([]);

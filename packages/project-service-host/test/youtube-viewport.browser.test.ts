@@ -216,12 +216,26 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         await page.mouse.move(expected.x, expected.y);
         await page.mouse.down();
         await page.mouse.move(expected.x + scale * 8, expected.y + scale * 5);
+        // Modifiers must update a stationary, already captured camera drag.
+        const moved = (await intents(page)).at(-1)!;
+        await page.keyboard.down("Alt");
+        const option = (await intents(page)).at(-1)!;
+        expect(option.phase).toBe("move");
+        expect(option.altKey).toBe(true);
+        expect(option.point).toEqual(moved.point);
+        expect(option.pointerId).toBe(moved.pointerId);
+        await page.keyboard.down("Meta");
+        expect((await intents(page)).at(-1)).toMatchObject({ phase: "move", altKey: true, metaKey: true, point: moved.point });
+        await page.keyboard.up("Meta");
+        expect((await intents(page)).at(-1)).toMatchObject({ phase: "move", altKey: true, metaKey: false, point: moved.point });
+        await page.keyboard.up("Alt");
+        expect((await intents(page)).at(-1)).toMatchObject({ phase: "move", altKey: false, metaKey: false, point: moved.point });
         await page.mouse.up();
         const samples = await intents(page);
-        expect(samples.map(s => s.phase)).toEqual(["start", "move", "end"]);
+        expect(samples.map(s => s.phase)).toEqual(["start", "move", "move", "move", "move", "move", "end"]);
         expect(samples[0]!.hit).toEqual({ id: "late", kind: "frame", role: "nw" });
         near(samples[0]!.start, 640, 1920);
-        near(samples[2]!.point, 648, 1925);
+        near(samples.at(-1)!.point, 648, 1925);
         await page.evaluate(() => { window.viewportFixture.intents.length = 0; });
         // Recenter for next zoom; button-based reveal leaves authored state intact.
         await page.evaluate(() => window.viewportFixture.controller.revealSelection());
