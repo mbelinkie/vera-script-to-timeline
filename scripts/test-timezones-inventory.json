@@ -382,6 +382,8 @@
     "scripts/df-lift/regenerate.test.mjs",
     "scripts/df-lift/region-index.test.mjs",
     "scripts/df-lift/region-runtime.test.mjs",
+    "scripts/df-lift/region-style-loading.browser.test.mjs",
+    "scripts/df-lift/region-style-loading.test.mjs",
     "scripts/df-lift/seed-anchor.test.mjs",
     "scripts/df-lift/seed-dispatch.test.mjs",
     "scripts/df-lift/shard.test.mjs",
