@@ -4,6 +4,9 @@ import { createFooter, readRuntimePace, runtimeText } from "./footer.js";
 
 export default {
   id: "z12-shell",
+  // The side panel column stays in the page while the script beside it is redrawn, so
+  // nothing in it is moved, blurred or closed. Only the script's own page is replaced.
+  persistOnScriptRemount: true,
   styleOrder: 10,
   styles: [
     "dfz-body-row.generated.css",
@@ -22,21 +25,23 @@ export default {
     saved.runtimePace = await readRuntimePace(get, saved.project.projectId);
   },
   mount(ctx) {
-    let mounted;
+    let mounted, saved = ctx.savedProject;
     ctx.defer(() => {
       mounted?.row.remove();
       mounted?.footer.remove();
       ctx.slots.delete("rowMount");
       ctx.slots.delete("sidePanel");
     });
+    // ctx.savedProject is empty while the script beside the footer is being redrawn.
+    const newFooter = viewport => createFooter(ctx.document, viewport,
+      { ...saved, head: { document: ctx.edits?.state()?.document ?? saved.head.document } },
+      () => (ctx.savedProject ?? saved).projectSettings);
     const render = () => {
       const viewport = ctx.viewport();
-      const { root, rowMount } = createPageScroller(ctx.document, viewport, ctx.savedProject, ctx.params);
+      const { root, rowMount } = createPageScroller(ctx.document, viewport, saved, ctx.params);
       const { row, splitter, panel } = createBodyRow(ctx.document, viewport);
       row.append(root, splitter, panel);
-      const latest = ctx.edits?.state()?.document ?? ctx.savedProject.head.document;
-      const footer = createFooter(ctx.document, viewport, { ...ctx.savedProject, head: { document: latest } },
-        () => ctx.savedProject?.projectSettings);
+      const footer = newFooter(viewport);
       if (mounted) {
         const scrollTop = mounted.root.scrollTop;
         // Moving a focused node blurs it. Put focus and the caret back at once, so a
@@ -73,10 +78,20 @@ export default {
     };
     render();
     ctx.onResize(render);
+    ctx.onScriptRedraw?.(() => {
+      saved = ctx.savedProject;
+      const viewport = ctx.viewport();
+      const { root, rowMount } = createPageScroller(ctx.document, viewport, saved, ctx.params);
+      const footer = newFooter(viewport);
+      mounted.root.replaceWith(root);
+      mounted.footer.replaceWith(footer);
+      mounted = { ...mounted, root, rowMount, footer };
+      ctx.slots.set("rowMount", rowMount);
+    });
     const redrawRuntime = () => {
-      const latest = ctx.edits?.state()?.document ?? ctx.savedProject?.head.document;
+      const latest = ctx.edits?.state()?.document ?? saved.head.document;
       if (!latest || !mounted) return;
-      const { main, sub, aria } = runtimeText(latest, ctx.savedProject.runtimePace);
+      const { main, sub, aria } = runtimeText(latest, saved.runtimePace);
       const button = mounted.footer.querySelector("[data-r34rt]");
       const update = (selector, value) => {
         // Update only the inner span of each lifted text binding; keep the button,
@@ -91,8 +106,7 @@ export default {
     if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(redrawRuntime));
     // A saved narration pace changes the estimate at once.
     const paceSaved = event => {
-      if (!ctx.savedProject) return;
-      ctx.savedProject.runtimePace = event.detail;
+      saved.runtimePace = event.detail;
       redrawRuntime();
     };
     ctx.frame.addEventListener?.("vera-narration-pace", paceSaved);

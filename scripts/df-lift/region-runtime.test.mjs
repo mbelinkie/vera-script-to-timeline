@@ -44,7 +44,7 @@ test("registry rejects duplicate IDs, order and CSS, malformed CSS and missing m
   const a = descriptor("a", 10), b = descriptor("b", 20);
   for (const invalid of [[], [a, { ...b, id: "a" }], [a, { ...b, styleOrder: 10 }],
     [a, { ...b, styles: a.styles }], [{ ...a, styles: ["../escape.css"] }],
-    [{ ...a, mount: undefined }], [{ ...a, read: true }], [{ ...a, styles: [] }],
+    [{ ...a, mount: undefined }], [{ ...a, shouldLoadStyles: true }], [{ ...a, read: true }], [{ ...a, styles: [] }],
     [{ ...a, persistOnScriptRemount: "true" }]]) {
     assert.throws(() => orderedStyles(invalid));
   }
@@ -393,4 +393,144 @@ test("closing after remounted owners start reads invalidates the redraw and rele
   await assert.rejects(runtime.remount(saved), /cannot remount/);
   assert.deepEqual(events, ["script mounted 1", "script cleaned 1", "script mounted 2",
     "script cleaned 2", "header cleaned", "header released"]);
+});
+
+test("eligible bases wait for a saved receipt, preserve cascade and load each source once", async () => {
+  const document = styleDocument(), env = {...fixture(), document};
+  let predicates = 0, deltas = 0, mounts = 0;
+  const a = {...descriptor("a", 10), styleStates: () => [{styleFiles:{base:"a.css", delta:"a-state.css"}}]};
+  const b = {...descriptor("b", 20, () => { mounts++; }), styles:["b.css","b-hand.css"],
+    shouldLoadStyles(ctx) { predicates++; return ctx.savedProject.showB; },
+    styleStates() { deltas++; return [{styleFiles:{base:"b.css",delta:"b-state.css"}}]; }};
+  const c = descriptor("c", 30);
+  const runtime = createRegionRuntime(env, [c,b,a]);
+  assert.deepEqual(runtime.prepare(), ["a.css","b.css","b-hand.css","c.css"]);
+  const initial = runtime.loadBaseStyles();
+  assert.equal(predicates, 0);
+  assert.deepEqual(document.requests.map(r => r.file), ["a.css","c.css"]);
+  document.finish("a.css"); document.finish("c.css"); await initial;
+  await runtime.loadBaseStyles({showB:false});
+  const hidden = runtime.loadStateStyles({showB:false});
+  await tick(); document.finish("a-state.css"); await hidden;
+  assert.equal(deltas, 0);
+  assert.equal(document.css, ".a-css {}\n.a-state-css {}\n.c-css {}");
+  await runtime.mount({showB:false}); assert.equal(mounts,1);
+  runtime.dispose();
+  const late = runtime.loadBaseStyles({showB:true});
+  await tick();
+  document.finish("b-hand.css"); await tick();
+  assert.equal(document.css, ".a-css {}\n.a-state-css {}\n.c-css {}", "no partial publication");
+  document.finish("b.css"); await late;
+  const visible = runtime.loadStateStyles({showB:true});
+  await tick(); document.finish("b-state.css"); await visible;
+  const expected = ".a-css {}\n.a-state-css {}\n.b-css {}\n.b-state-css {}\n.b-hand-css {}\n.c-css {}";
+  assert.equal(document.css, expected);
+  await runtime.loadBaseStyles({showB:true}); await runtime.loadStateStyles({showB:true});
+  assert.equal(document.css, expected);
+  assert.equal(document.requests.length,6);
+});
+
+test("late base failure preserves the installed sheet, permits retry and rejects hidden deltas", async () => {
+  const document = styleDocument(), files = ["a.css","b.css","c.css"];
+  const initial = loadStyles(document,files,["a.css"]);
+  document.finish("a.css"); await initial;
+  const original = document.adoptedStyleSheets[1];
+  const late = loadStyles(document,files,["b.css","c.css"]);
+  await tick(); document.finish("b.css"); document.finish("c.css",{ok:false});
+  await assert.rejects(late,/c.css/);
+  assert.equal(document.adoptedStyleSheets[1],original);
+  const retry = loadStyles(document,files,["b.css","c.css"]);
+  await tick(); document.finish("c.css"); document.finish("b.css"); await retry;
+  assert.equal(document.css,".a-css {}\n.b-css {}\n.c-css {}");
+  const hidden = styleDocument();
+  const installed = loadStyles(hidden,files,["a.css"]);
+  hidden.finish("a.css"); await installed;
+  const region = createRegionRuntime({...fixture(),document:hidden},[
+    {...descriptor("b",20),styleStates:()=>[{styleFiles:{base:"b.css",delta:"b-state.css"}}]}]);
+  await assert.rejects(region.loadStateStyles({}),/Base stylesheet is not loaded/);
+  assert.deepEqual(hidden.requests.map(r=>r.file),["a.css"]);
+});
+
+test("script redraw awaits a newly eligible base before mounting and does not re-fetch on later redraws", async () => {
+  const document = styleDocument(), env = {...fixture(), document};
+  const seen = [];
+  const a = descriptor("a",10);
+  const b = {...descriptor("b",20,ctx => {
+    if (ctx.savedProject.show) {
+      assert.ok(document.css.includes(".b-css {}"));
+      seen.push(ctx.savedProject.head.revision);
+    }
+  }), shouldLoadStyles:ctx=>ctx.savedProject.show};
+  const runtime = createRegionRuntime(env,[a,b]);
+  runtime.prepare();
+  const start = runtime.loadBaseStyles();
+  document.finish("a.css"); await start;
+  const saved = {head:{revision:1},show:false};
+  await runtime.mount(saved);
+  const redraw = runtime.remount({...saved,head:{revision:2},show:true});
+  await tick();
+  assert.deepEqual(seen,[]);
+  assert.equal(document.css,".a-css {}");
+  document.finish("b.css"); await redraw;
+  assert.deepEqual(seen,[2]);
+  await runtime.remount({...saved,head:{revision:3},show:true});
+  assert.deepEqual(seen,[2,3]);
+  assert.deepEqual(document.requests.map(r=>r.file),["a.css","b.css"]);
+});
+
+test("a script redraw updates the owners that stay in mount order, and hands a replaced owner's view on once", async () => {
+  const env = fixture(), events = [];
+  env.document = styleDocument();
+  let view = "opened";
+  const kept = [];
+  const stays = { ...descriptor("stays", 10, ctx => {
+    ctx.defer(() => events.push("stays cleaned"));
+    ctx.onScriptRedraw(() => events.push("follows " + ctx.savedProject.head.revision));
+  }), persistOnScriptRemount: true };
+  const replaced = descriptor("replaced", 20, ctx => {
+    kept.push(ctx.carry(() => { events.push("asked"); return view; }));
+    events.push("mounted " + ctx.savedProject.head.revision);
+    ctx.defer(() => events.push("cleaned"));
+  });
+  const last = { ...descriptor("last", 30, ctx => { ctx.onScriptRedraw(() => events.push("last follows")); }), persistOnScriptRemount: true };
+  const runtime = createRegionRuntime(env, [stays, replaced, last]);
+  await installStyles(env.document, loadStyles, runtime.prepare());
+  const saved = { head: { revision: 1 } };
+  await runtime.mount(saved);
+  await runtime.remount({ ...saved, head: { revision: 2 } });
+  view = undefined;
+  await runtime.remount({ ...saved, head: { revision: 3 } });
+  assert.deepEqual(events, ["mounted 1", "asked", "cleaned", "follows 2", "mounted 2", "last follows",
+    "asked", "cleaned", "follows 3", "mounted 3", "last follows"]);
+  assert.deepEqual(kept, [undefined, "opened", undefined]);
+  // A full teardown is not a redraw: nothing is kept for the next mount, or asked for.
+  view = "stale";
+  runtime.dispose();
+  events.length = 0;
+  await runtime.mount(saved);
+  assert.deepEqual(events, ["mounted 1"]);
+  assert.equal(kept.at(-1), undefined);
+  runtime.close();
+});
+
+test("#1979: a script redraw measures again after every owner has mounted, before it reports done", async () => {
+  const env = fixture(), events = [];
+  env.document = styleDocument();
+  const cards = descriptor("cards", 10, ctx => {
+    events.push("cards mounted");
+    ctx.onRedrawSettled(() => events.push("cards measured " + (ctx.scriptRemountToken ? "in the redraw" : "late")));
+  });
+  const zones = descriptor("zones", 20, () => { events.push("zones mounted"); });
+  const runtime = createRegionRuntime(env, [cards, zones]);
+  await installStyles(env.document, loadStyles, runtime.prepare());
+  const saved = { head: { revision: 1 } };
+  await runtime.mount(saved);
+  assert.deepEqual(events, ["cards mounted", "zones mounted"]);
+  for (const revision of [2, 3]) {
+    events.length = 0;
+    await runtime.remount({ ...saved, head: { revision } });
+    // Only the present mount measures; the replaced one's registration went with it.
+    assert.deepEqual(events, ["cards mounted", "zones mounted", "cards measured in the redraw"]);
+  }
+  runtime.close();
 });
