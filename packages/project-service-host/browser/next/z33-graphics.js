@@ -19,7 +19,7 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
     "0.0.0.0.0:text": graphic.number === null ? "" : String(graphic.number),
     "0.0.1.0.0:text": "Graphic",
     "0.1.0:aria-label": graphic.title,
-    "0.1.0.0.0.0:text": graphic.title,
+    "0.1.0.0.0.0:text": graphic.pictureText,
     "0.1.1.0.0.0:text": graphic.title,
   };
   if (template === defaultTemplate) Object.assign(values, {
@@ -32,6 +32,7 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
   card.setAttribute("data-z33-card", graphic.id);
   card.setAttribute("data-z33-payload", graphic.payloadId);
   card.setAttribute("data-z33-kind", graphic.kind);
+  if (graphic.cutaway) card.setAttribute("data-z33-cutaway", "true");
   for (const control of [card, ...card.querySelectorAll("[data-vmore]")]) control.setAttribute("data-z33-unwired", "");
   if (graphic.source?.kind === "graphic_revision") {
     card.setAttribute("data-z33-graphic", graphic.source.graphicId);

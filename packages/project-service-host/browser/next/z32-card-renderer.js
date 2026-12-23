@@ -69,6 +69,8 @@ const z32Headline = card => card.detail ?? (card.kind === "placeholder" ? "Place
 // sentence end, at most 42 characters; a still or capture with no picture shows its title.
 function thumbText(card) {
   if (card.kind === "need-to-find") return "NEED TO FIND";
+  // A web address is too long for the small picture, and is the title beside it anyway.
+  if (card.kind === "web-capture" && card.url && card.detail) return "WEB CAPTURE";
   if (card.kind !== "placeholder") return z32Headline(card);
   const text = (card.detail || "PLACEHOLDER").split("—")[0].trim().split(/(?<=[.:])\s/u)[0] || "PLACEHOLDER";
   return text.slice(0, 42);
@@ -158,6 +160,7 @@ export function createZ32Card(document, card, viewport, role) {
   root.setAttribute("data-z32-payload", card.payloadId);
   root.setAttribute("data-z32-kind", card.kind);
   root.setAttribute("data-z32-placement", card.placement);
+  if (card.cutaway) root.setAttribute("data-z32-cutaway", "true");
   root.setAttribute("data-z32-order", String(card.ordinal));
   root.setAttribute("data-z32-pending", String(card.pending));
   root.setAttribute("data-z32-selected", String(card.selected));

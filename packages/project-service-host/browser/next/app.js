@@ -5,15 +5,17 @@ import { holdPanelPlace } from "./body-row.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
-import { createRegionRuntime, loadStyles } from "./region-runtime.js";
+import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
+import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
+keepStatusOffTyping(document, status, () => edits.hasRetainedInput());
 // The approved screens are 1280 and 1024 wide. Below 1152 the wide layout's cards lose their
 // padding, then clip Wide/Tight, so in-between windows that narrow use the 1024 layout,
 // stretched to the window by frame.css (#1879).
@@ -86,6 +88,7 @@ let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, openComment,
+    openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     refreshPresenceAccess(fresh) {
       // Only the guarded, same-actor presence refresh reaches this callback.
       // Keep later region receipts current without renewing other capabilities.
@@ -147,56 +150,73 @@ async function remount(scriptDocument, restore) {
   if (!document.activeElement?.closest?.('[role="dialog"], #next-z10-header')) await restore();
 }
 
+const showingComments = () => row2Tab(row2Selected(savedProject?.headerContext?.role, sidebarPanel(params))) === "comments";
+// Marked words open their thread, from whichever sidebar tab is showing (#1278).
+// `keepCaret` is a click in words being edited: it never moves focus or rebuilds the page. Showing
+// Comments still rebuilds it (#1982), so from another tab such a click only places the caret.
+const openCommentThread = (threadId, { keepCaret = false } = {}) =>
+  keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
 // Only the tab address enters browser history. Capture, proof and draft never do.
-function openComment(anchor) {
+function openComment(anchor, threadId, keepCaret = false) {
   if (openingComment || !commentAccount?.active || !savedProject) return false;
+  if (threadId && showingComments()) {
+    // The discussion is already on the page: nothing to read, save or draw first.
+    frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret}}));
+    return true;
+  }
   openingComment = true;
   let project = savedProject;
   void (async () => {
     try {
       if (liveScript) { await liveScript.current(); project = savedProject; }
       const capture = await commentAccount.capture(project.head, anchor);
-      if (!capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
+      if (!threadId && !capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
       status.textContent = "";
       status.setAttribute("role", "status");
-      if (row2Tab(row2Selected(project.headerContext?.role, sidebarPanel(params))) === "comments") {
-        if (!project.commentDiscussions) throw Error("Comments unavailable");
-        frame.dispatchEvent(new CustomEvent("vera-open-comment", {detail:capture}));
-        return;
-      }
-      const scrollTop = document.getElementById("next-page-scroller")?.scrollTop ?? 0;
-      const next = {project:project.project, head:project.head, headerContext:project.headerContext};
-      runtime.dispose();
-      params.set("panel", "comments");
-      const load = beginLoad(next);
-      try {
-        await runtime.readRegions(next, sessionGet);
-        if (!next.commentDiscussions) throw Error("Comments unavailable");
-        await runtime.loadStateStyles(next);
-        if (!commentAccount.active) throw Error("Access changed");
-        savedProject = next;
-        const mounted = runtime.mount(regionReceipt(next));
-        await mounted;
-        if (activeLoad !== load) return;
-        void finishLoad(load, mounted).catch(() => {
-          if (activeLoad === load) failProject();
-        });
-      } catch (error) {
-        // Restore an ordinary authorized read rather than leaving a half-mounted page.
-        if (activeLoad === load) endLoad();
-        location.reload();
-        return;
-      }
-      history.replaceState(null, "", tabAddress(location.href, "comments"));
-      const scroller = document.getElementById("next-page-scroller");
-      if (scroller) scroller.scrollTop = scrollTop;
-      frame.dispatchEvent(new CustomEvent("vera-open-comment", {detail:capture}));
+      await showComments(project, threadId ? "vera-open-thread" : "vera-open-comment", threadId ? {threadId} : capture);
     } catch {
-      status.textContent = "Couldn’t capture these words. Reload the project and select them again.";
+      status.textContent = threadId ? "Couldn’t open this comment. Reload the project and try again." :
+        "Couldn’t capture these words. Reload the project and select them again.";
       status.setAttribute("role", "alert");
     } finally { openingComment = false; }
   })();
   return true;
+}
+
+async function showComments(project, event, detail) {
+  if (showingComments()) {
+    if (!project.commentDiscussions) throw Error("Comments unavailable");
+    frame.dispatchEvent(new CustomEvent(event, {detail}));
+    return;
+  }
+  const scrollTop = document.getElementById("next-page-scroller")?.scrollTop ?? 0;
+  const next = {project:project.project, head:project.head, headerContext:project.headerContext};
+  runtime.dispose();
+  params.set("panel", "comments");
+  const load = beginLoad(next);
+  try {
+    await runtime.readRegions(next, sessionGet);
+    if (!next.commentDiscussions) throw Error("Comments unavailable");
+    await runtime.loadBaseStyles(next);
+    await runtime.loadStateStyles(next);
+    if (!commentAccount.active) throw Error("Access changed");
+    savedProject = next;
+    const mounted = runtime.mount(regionReceipt(next));
+    await mounted;
+    if (activeLoad !== load) return;
+    void finishLoad(load, mounted).catch(() => {
+      if (activeLoad === load) failProject();
+    });
+  } catch (error) {
+    // Restore an ordinary authorized read rather than leaving a half-mounted page.
+    if (activeLoad === load) endLoad();
+    location.reload();
+    return;
+  }
+  history.replaceState(null, "", tabAddress(location.href, "comments"));
+  const scroller = document.getElementById("next-page-scroller");
+  if (scroller) scroller.scrollTop = scrollTop;
+  frame.dispatchEvent(new CustomEvent(event, {detail}));
 }
 
 async function start() {
@@ -208,7 +228,8 @@ async function start() {
   try {
     // The region CSS and the project session are independent requests: start both,
     // and let nothing read or mount until the CSS has settled (a failure still fails closed).
-    const styles = loadStyles(document, runtime.prepare());
+    runtime.prepare();
+    const styles = runtime.loadBaseStyles();
     styles.catch(() => {});
     if (projectId === null) { await styles; return; }
     let proof = "";
@@ -271,6 +292,7 @@ async function start() {
         event.returnValue = "";
       }
     });
+    await runtime.loadBaseStyles(project);
     await runtime.loadStateStyles(project);
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;

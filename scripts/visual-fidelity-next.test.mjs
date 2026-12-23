@@ -12,8 +12,62 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
 import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/library-badge-read.js";
-import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, needsChromeFreeReference, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowChromeFreeReference, selfCheckSide, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
+
+const PANEL = { id: "s03.dfz-z45-comments.comments", reference: { design: "s03-r36" }, state: "s03.comments", design: { selector: "[data-cmt-sidebar]" } };
+const SCROLLER = { ...PANEL, id: "s03.dfz-page-scroller.default", state: "s03.default", design: { selector: "[data-scroller]" } };
+const FRAME = { ...SCROLLER, id: "s03.dfz-next-frame.default", design: { selector: '[data-frame="1"]' } };
+
+test("#1768 reference reflow is confined to the full-height r36 regions", async () => {
+  assert.equal(needsChromeFreeReference(PANEL), true);
+  assert.equal(needsChromeFreeReference({ ...PANEL, id: "s03.dfz-z45-comments.header" }), false);
+  assert.equal(needsChromeFreeReference({ ...PANEL, reference: { design: "s03-r29" } }), false);
+  const { regions } = await loadFidelityInputs();
+  const chosen = regions.regions.filter(needsChromeFreeReference);
+  assert.deepEqual(chosen.map(({ id }) => id).filter((id) => !id.startsWith("s03.dfz-z40-library.")).sort(),
+    [FRAME.id, SCROLLER.id, PANEL.id].sort());
+  assert.deepEqual(chosen.filter(({ status }) => status === "locked").map(({ id }) => id), [PANEL.id]);
+  for (const region of chosen) assert.ok(!region.route?.length, `${region.id}: a routed region is captured another way`);
+});
+
+test("#1768 only a pending region proves repeatability on its original capture", () => {
+  const plain = { base: "base", routes: [] }, reflowed = { ...plain, original: "original" };
+  assert.deepEqual(selfCheckSide({ status: "pending" }, reflowed), { base: "original", routes: [] });
+  assert.equal(selfCheckSide({ status: "locked" }, reflowed), reflowed);
+  for (const status of ["pending", "locked"]) assert.equal(selfCheckSide({ status }, plain), plain);
+});
+
+test("#1768 hiding the drawn strip gives the page and panel exactly its 30 px, and the frame none", async () => {
+  const browser = await chromium.launch({ args: LAUNCH_ARGS });
+  try {
+    for (const [name, { width, height }] of Object.entries(VIEWPORTS)) {
+      const page = await browser.newPage({ viewport: { width, height } });
+      const panelWidth = width === 1280 ? 340 : 300, pageWidth = width === 1280 ? 933 : 717;
+      const contentHeight = height === 800 ? 610 : 580;
+      const show = (strip = "height:var(--titlebar-h)", panel = "") => page.setContent(`<body style="margin:0"><div data-frame="1" style="--titlebar-h:30px;width:${width}px;height:${height}px;display:flex;flex-direction:column">
+        <div style="${strip};flex:none">vera.suite / script-to-timeline / harbor-lights-explainer</div>
+        <div data-product-nav="1" style="height:${height - contentHeight - 30 - 0.421875}px;flex:none"></div>
+        <div style="flex:1;display:flex"><div data-scroller style="width:${pageWidth}px"></div><aside data-cmt-sidebar="1" style="width:${panelWidth}px;${panel}"></aside></div></div>`);
+      const all = [FRAME, SCROLLER, PANEL];
+      await show();
+      assert.equal((await page.locator('[data-cmt-sidebar="1"]').boundingBox()).height, contentHeight + 0.421875);
+      const size = (w) => ({ original: { width: w, height: contentHeight }, reflowed: { width: w, height: contentHeight + 30 } });
+      assert.deepEqual(await reflowChromeFreeReference(page, all, name), {
+        [FRAME.id]: { original: { width, height }, reflowed: { width, height } },
+        [SCROLLER.id]: size(pageWidth), [PANEL.id]: size(panelWidth),
+      });
+      await assert.rejects(reflowChromeFreeReference(page, all, name), /unexpected mock chrome/);
+      await show("height:30px");
+      await assert.rejects(reflowChromeFreeReference(page, all, name), /unexpected mock chrome/);
+      await show(undefined, `height:${contentHeight}px`);
+      await assert.rejects(reflowChromeFreeReference(page, [PANEL], name), /did not reflow by exactly the approved 30 px/);
+      await show(undefined, `width:${panelWidth - 1}px`);
+      await assert.rejects(reflowChromeFreeReference(page, [PANEL], name), /unexpected original geometry/);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
 const fakePage = (state) => ({ context: () => ({ storageState: async () => state }) });
@@ -773,4 +827,90 @@ test("Z33 capture setup shows the row's \u22ef without another card's note, and 
       await page.close();
     }
   } finally { await browser.close(); }
+});
+
+test("Z11 Viewer gate uses the exact header row2 account route and verifies the capture page", async () => {
+  const { captureAccount, viewerCaptureSession } = await import("./visual-fidelity-capture.mjs");
+  const { stateHook } = await import("./df-lift/z11-row2.measure-state.mjs");
+  const { withMeasurementState } = await import("./df-lift/measure-region.mjs");
+  const { regions } = await loadFidelityInputs();
+  const region = regions.regions.find(r => r.id === "s03.dfz-z11-header-row2.role-viewer");
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const account = { origin: "http://127.0.0.1:41235", storageState: { cookies: [] } };
+  const app = { ...seeded, viewer, account };
+  let role = "viewer", mode = "account", head = seeded.saved, closed = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + seeded.projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? seeded.projectId : "119" }),
+      evaluate: async () => ({ project: { projectId: seeded.projectId }, head, headerContext: { mode, role } }),
+      close: async () => closed++,
+    }) };
+  } };
+  const session = r => viewerCaptureSession(browser, app, r);
+  const never = () => assert.fail("must not capture");
+  assert.equal((await captureRegionApp(region, never, [stateHook])).measured, false);
+  assert.equal(await captureAccount(app, region, {}), viewer);
+  await assert.rejects(captureAccount({ ...app, viewer: undefined }, region, {}), /separate/);
+  await assert.rejects(captureAccount({ ...app, viewer: { ...viewer, origin: app.origin } }, region, {}), /separate/);
+  await assert.rejects(captureAccount(app, region, { signedIn: true }), /Producer/);
+  await assert.rejects(captureAccount(app, region, { provisionFixture: never }), /enrolled seed/);
+  for (const wrong of [{ ...region, state: "s03.default" }, { ...region, id: region.id + ".extra.role-viewer" }]) {
+    assert.equal(await session(wrong), undefined);
+    assert.equal(await captureAccount(app, wrong, {}), null);
+    const result = await captureRegionApp(wrong, never, [stateHook], undefined, session);
+    assert.equal(result.measured, false);
+    assert.notEqual(result.captureFailed, true);
+  }
+  const ordinary = regions.regions.find(r => r.id === "s03.dfz-z11-header-row2.default");
+  assert.equal(await captureAccount(app, ordinary, {}), null);
+  assert.equal(await captureAccount(app, ordinary, { signedIn: true }), account);
+  assert.equal(await session(ordinary), undefined);
+  assert.equal(closed, 0);
+  const missingSession = r => viewerCaptureSession(browser, { ...app, viewer: undefined }, r);
+  assert.equal((await captureRegionApp(region, never, [stateHook], undefined, missingSession)).measured, false);
+  for (const viewport of region.viewports) {
+    const measure = async (plan, after = { mode: "account", role: "viewer" }) => {
+      assert.deepEqual(plan.query, {});
+      let receipt = { mode: "account", role: "viewer" };
+      const page = {
+        evaluate: async () => receipt,
+        viewportSize: () => VIEWPORTS[viewport],
+        url: () => viewer.origin + "/next/?project=" + seeded.projectId,
+        locator(selector) {
+          if (selector === "#next-side-panel > [data-fpanel]") return { count: async () => 1 };
+          assert.equal(selector, region.app.selector);
+          return { count: async () => 1, getAttribute: async key =>
+            key === "data-df-lift" ? "z11-row2-role-viewer" : viewport,
+            locator: marker => ({ count: async () => 1,
+              getAttribute: async () => String(marker === "[data-foot-btn]") }) };
+        },
+      };
+      return withMeasurementState(plan, { page, viewport }, () => {
+        receipt = after;
+        return { measured: true, pass: true };
+      });
+    };
+    const before = closed;
+    assert.deepEqual(await captureRegionApp(region, measure, [stateHook], undefined, session),
+      { measured: true, pass: true });
+    for (const [receipt, reason] of [
+      [{ mode: "account", role: "producer" }, /real Viewer receipt/],
+      [{ mode: "local", role: "viewer" }, /account receipt/],
+    ]) {
+      const refused = await captureRegionApp(region, plan => measure(plan, receipt), [stateHook], undefined, session);
+      assert.equal(refused.captureFailed, true);
+      assert.match(refused.reason, reason);
+    }
+    for (const change of [
+      () => { role = "producer"; }, () => { mode = "local"; }, () => { head = { ...seeded.saved, revision: 120 }; },
+    ]) {
+      change();
+      const refused = await captureRegionApp(region, never, [stateHook], undefined, session);
+      assert.equal(refused.captureFailed, true);
+      role = "viewer"; mode = "account"; head = seeded.saved;
+    }
+    assert.equal(closed, before + 12);
+  }
 });

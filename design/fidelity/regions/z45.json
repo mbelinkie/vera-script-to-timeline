@@ -11,7 +11,7 @@
       "viewports": ["1280x800", "1024x768"],
       "design": {"selector": "[data-cmt-sidebar]"},
       "app": {"state": "next-project", "title": "Harbor Lights Explainer", "selector": "[data-z45-comments-panel]"},
-      "note": "Whole sidebar with saved threads in the synthetic owner's account."
+      "note": "Whole sidebar with saved threads in the synthetic owner's account. #1768 compares the full r36 panel after removing only the mock browser chrome from the reference render; both sizes must match exactly after the 30 px reflow. The raw reference and original crop are retained."
     },
     {
       "id": "s03.dfz-z45-comments.header",

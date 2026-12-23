@@ -1,5 +1,5 @@
 // #1926: on the script page only a cutaway Footage card is indented (S03 r36 cardStyle:
-// 30 px, or 22 px at 1024 x 768). Draws the live row regions around one saved script.
+// 30 px, or 22 px at 1024 x 768). #1927: the same goes for every other card type. Draws the live row regions around one saved script.
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
@@ -15,17 +15,36 @@ const TEXT = "Down at the piling, the sensor housing sits directly on the waterl
   "around the opening, which changes how quickly the probe responds. A ferry wake can push water past the housing " +
   "for only a few seconds. Once the wake passes, the reading settles back into the pattern we expect.";
 
-function script() {
+// #1927: one main-level card and one cutaway from it, per type, each in its own row.
+const TYPES = ["still", "capture", "graphic", "placeholder", "need", "undefined"] as const;
+const typeId = (index: number, part: number) => id(1000 + index * 10 + part);
+function typePayload(type: typeof TYPES[number], payloadId: string) {
+  if (type === "undefined") return { kind: "undefined", payloadId, description: "Not chosen" };
+  const picture = {
+    still: ["image", { kind: "media_reference", mediaReferenceId: id(900) }],
+    capture: ["capture", { kind: "capture_revision", captureId: id(901), revisionId: id(902) }],
+    graphic: ["graphic", { kind: "graphic_revision", graphicId: id(903), revisionId: id(904) }],
+    placeholder: ["intentional_placeholder", { kind: "intentional_placeholder", text: "Map to come" }],
+    need: ["unresolved_visual", { kind: "unresolved_visual", description: "Harbor at dusk" }],
+  }[type];
+  return { kind: "visual", payloadId, ...(type === "still" ? { displayName: "Salt crystals" } : {}), pictureKind: picture[0], source: picture[1],
+    sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" };
+}
+
+function script(types = false) {
   const clip = (n: number, displayName: string) => ({ kind: "visual", payloadId: id(n * 10), displayName, pictureKind: "clip",
     source: { kind: "media_reference", mediaReferenceId: id(n * 10 + 1) }, audioPolicy: "mute", framingPolicy: "contain" });
   const used = (n: number, name: string) => ({ ...clip(n, name), sourceUsage: { sourceInFrame: 0 } });
-  const empty = { type: "narration", id: id(5), orderKey: "a5", text: "", tokens: [], overlayEvents: [],
-    timingPolicy: "narration_spine", state: "active", notes: [], version: 1 } as unknown as NarrationBlockV2;
-  const typed = spliceNarrationTextV2(empty, { editId: id(500), startOffset: 0, endOffset: 0, insertedText: TEXT },
-    { documentId: id(1), revision: 0, reservedIds: new Set() });
-  if (!typed.ok) throw new Error(typed.message);
-  const row = typed.row;
-  const at = (words: string) => {
+  const narration = (rowId: string, orderKey: string) => {
+    const empty = { type: "narration", id: rowId, orderKey, text: "", tokens: [], overlayEvents: [],
+      timingPolicy: "narration_spine", state: "active", notes: [], version: 1 } as unknown as NarrationBlockV2;
+    const typed = spliceNarrationTextV2(empty, { editId: id(500), startOffset: 0, endOffset: 0, insertedText: TEXT },
+      { documentId: id(1), revision: 0, reservedIds: new Set() });
+    if (!typed.ok) throw new Error(typed.message);
+    return typed.row;
+  };
+  const row = narration(id(5), "a5");
+  const at = (words: string, row: NarrationBlockV2) => {
     const token = row.tokens.find((item) => item.startOffset === TEXT.indexOf(words))!;
     return { blockId: row.id, tokenId: token.id, affinity: "before", quotedWord: token.value, anchorVersion: 1 };
   };
@@ -33,14 +52,23 @@ function script() {
     ({ id: slotId, kind: "content", relation, boundaryBefore, payload, playoutPolicy: "match_structural_interval", version: 1 });
   Object.assign(row, { primaryVisualSequence: { id: id(50), version: 1, slots: [
     slot(MAIN, { kind: "base" }, { kind: "row_start" }, used(51, "Sensor housing at the waterline")),
-    slot(CUTAWAY, { kind: "cutaway", parentSlotId: MAIN }, { kind: "spoken_word", anchor: at("Salt and") }, used(52, "Salt crystals close up")),
-    { id: id(54), kind: "return", parentSlotId: MAIN, inpoint: at("which changes"), version: 1 },
-    slot(FOLLOWING, { kind: "sequential" }, { kind: "spoken_word", anchor: at("A ferry") }, used(53, "Ferry wake crossing the piling")),
+    slot(CUTAWAY, { kind: "cutaway", parentSlotId: MAIN }, { kind: "spoken_word", anchor: at("Salt and", row) }, used(52, "Salt crystals close up")),
+    { id: id(54), kind: "return", parentSlotId: MAIN, inpoint: at("which changes", row), version: 1 },
+    slot(FOLLOWING, { kind: "sequential" }, { kind: "spoken_word", anchor: at("A ferry", row) }, used(53, "Ferry wake crossing the piling")),
   ] } });
   const standalone = { type: "visual_only", id: STANDALONE, orderKey: "a4", version: 1, payload: clip(41, "Marker buoy, settled afternoon"),
     visualOnlyTiming: { kind: "visual_only", selectedSourceRange: { startFrame: 12, durationFrames: 276 } } };
+  const typeRows = TYPES.map((type, index) => {
+    const typeRow = narration(typeId(index, 0), "b" + index), main = typeId(index, 2);
+    return Object.assign(typeRow, { primaryVisualSequence: { id: typeId(index, 1), version: 1, slots: [
+      slot(main, { kind: "base" }, { kind: "row_start" }, typePayload(type, typeId(index, 5))),
+      slot(typeId(index, 3), { kind: "cutaway", parentSlotId: main }, { kind: "spoken_word", anchor: at("Salt and", typeRow) },
+        typePayload(type, typeId(index, 6))),
+      { id: typeId(index, 4), kind: "return", parentSlotId: main, inpoint: at("which changes", typeRow), version: 1 },
+    ] } });
+  });
   const document = { schemaVersion: "script-document/v2", id: id(1), projectId: id(2), title: "Footage indent",
-    activeDraft: { supportingItems: [], blocks: [standalone, row] }, ideaOutline: [], extras: [],
+    activeDraft: { supportingItems: [], blocks: types ? typeRows : [standalone, row] }, ideaOutline: [], extras: [],
     liveHeadSequence: 0, liveStateVector: "", liveContentHash: "sha256:" + "a".repeat(64) };
   const checked = validateScriptDocumentV2(document);
   if (!checked.valid) throw new Error("Invalid test script: " + JSON.stringify(checked.diagnostics));
@@ -67,7 +95,7 @@ const rows = ["z20-rows", "z21-narration", "z22-annotations", "z30-on-camera", "
   "z35-visual-chrome", "z34-connectors"].map(name => regions.find(region => region.id === name));
 const runtime = createRegionRuntime({ document, frame, status: null, compact: matchMedia("(max-width: 1024px)"),
   params: new URLSearchParams(), edits: undefined }, [shell, ...rows]);
-const saved = await (await fetch("/script.json")).json();
+const saved = await (await fetch(new URLSearchParams(location.search).get("script") ?? "/script.json")).json();
 const receipt = { project: { projectId: saved.projectId }, head: { projectId: saved.projectId, revision: 1, digest: "", document: saved },
   headerContext: { mode: "local", role: new URLSearchParams(location.search).get("role"), memberCount: null } };
 await loadStyles(document, runtime.prepare());
@@ -80,6 +108,7 @@ let browser: Browser, server: Server, origin: string;
 beforeAll(async () => {
   const files = new Map([["/next/test", ["text/html", page]], ["/test.js", ["text/javascript", mount]],
     ["/script.json", ["application/json", JSON.stringify(script())]],
+    ["/types.json", ["application/json", JSON.stringify(script(true))]],
     // Imported by the lower-third region, which this page never mounts.
     ["/ev24-lower-third-schema.js", ["text/javascript", "export default {};"]]]);
   server = createServer((request, response) => {
@@ -152,5 +181,45 @@ describe("#1926 Footage card indent", () => {
         expect(lane.drop.right, placement).toBeLessThan(seen.cards[MAIN]!.left);
         expect(lane.drop.right, placement).toBeLessThan(seen.strip.left);
       }
+    }, 60_000);
+
+  it.concurrent.each([["producer", 1280, 800, 30], ["researcher", 1280, 800, 30], ["viewer", 1280, 800, 30],
+    ["producer", 1024, 768, 22], ["researcher", 1024, 768, 22], ["viewer", 1024, 768, 22]] as const)(
+    "#1927 indents a cutaway of every other type for a %s at %i x %i", async (role, width, height, indent) => {
+      const shots = process.env.VERA_FOOTAGE_INDENT_SHOTS;
+      const tab = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: shots ? 2 : 1 });
+      const errors: string[] = [];
+      tab.on("pageerror", (error) => errors.push(error.message));
+      await tab.goto(`${origin}/next/test?role=${role}&script=/types.json`);
+      await tab.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 15_000 }).catch((error: unknown) => {
+        throw new Error(errors.join("\n") || String(error));
+      });
+      if (shots) {
+        mkdirSync(shots, { recursive: true });
+        await tab.locator("#z20-script").screenshot({ path: join(shots, `types-${role}-${width}.png`) });
+      }
+      const seen = await tab.evaluate(() => {
+        const cards = Object.fromEntries([...document.querySelectorAll("[data-z32-occurrence], [data-z33-card]")].map((card) => {
+          const cell = card.parentElement!.getBoundingClientRect(), style = getComputedStyle(card.parentElement!);
+          const { left, right } = card.getBoundingClientRect();
+          return [card.getAttribute("data-slot")!, { left, right,
+            start: cell.left + parseFloat(style.paddingLeft), end: cell.right - parseFloat(style.paddingRight) }];
+        }));
+        const dots = Object.fromEntries([...document.querySelectorAll("[data-z34-lane]")].map((lane) =>
+          [lane.getAttribute("data-z34-lane")!, lane.children[5]!.getBoundingClientRect().left]));
+        return { cards, dots };
+      });
+      await tab.close();
+      expect(errors).toEqual([]);
+      expect(Object.keys(seen.cards)).toHaveLength(TYPES.length * 2);
+      TYPES.forEach((type, index) => {
+        for (const [slotId, inset] of [[typeId(index, 2), 0], [typeId(index, 3), indent]] as const) {
+          const card = seen.cards[slotId]!, name = `${type} ${inset ? "cutaway" : "main"}`;
+          expect(card.left - card.start, name).toBeCloseTo(inset, 1);
+          expect(card.right, name).toBeCloseTo(card.end, 1);
+          // Undefined visuals have no number, so r36 draws them no connector.
+          if (type !== "undefined") expect(seen.dots[slotId], name).toBeCloseTo(card.left - 5, 0);
+        }
+      });
     }, 60_000);
 });
