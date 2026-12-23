@@ -176,6 +176,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
   // how it follows the new script; one that is replaced leaves its view for its successor.
   const redraws = new Map(), carries = new Map();
   let carried = new Map();
+  const settles = new Map();
   const resizes = [];
   let mounted = false, closed = false, owner, pendingRemount;
   // In mount order, whichever of them a script redraw has mounted again since.
@@ -218,6 +219,13 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
       ctx.defer(() => carries.delete(own));
       carries.set(own, save);
       return kept;
+    },
+    /** For an owner whose heights depend on its later siblings: measures again once a script
+     * redraw has mounted them all, before anyone's place on the page is given back. */
+    onRedrawSettled(measure) {
+      const own = owner;
+      ctx.defer(() => settles.delete(own));
+      settles.set(own, measure);
     },
     onResize(render) {
       const entry = { render, at: regions.indexOf(owner) };
@@ -338,6 +346,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
         if (pendingRemount !== token) throw new Error("Region remount cancelled");
         await mountOwners(savedProject, true);
         if (pendingRemount !== token) throw new Error("Region remount cancelled");
+        for (const region of regions) settles.get(region)?.();
       } catch (error) {
         // A style or mount failure is terminal for this project. Do not leave
         // the old header or its captured session alive on a failed redraw.
