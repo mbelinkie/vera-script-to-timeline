@@ -252,7 +252,7 @@ it("never draws deleted words again, even when the script is redrawn before the 
     const [a, b] = await Promise.all([open("owner", "&panel=comments"), open("viewer", "&panel=comments")]);
     // The page reads about the deletion once; every later read is slow.
     await b.addInitScript(() => {
-      const native = window.fetch;
+      const native = window.fetch.bind(window);
       let known = false;
       window.fetch = async (input, options) => {
         const held = known, response = await native(input, options);
