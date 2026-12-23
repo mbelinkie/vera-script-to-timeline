@@ -141,3 +141,14 @@ test("r36's label inputs: row name from its words, spoken words, swappable slots
   assert.deepEqual(c.cards.map(x => [x.occurrenceId, x.swappable]), [["cut-parent", false], ["cut", false], ["free", false]]);
   assert.deepEqual(v.cards.map(x => [x.rowWords, x.swappable]), [[false, true], [false, true]]);
 });
+
+// Approved on #138, 2026-12-22. A captured page picture is saved only as ids, so it still has no name.
+test("a web capture saved by its address is named by it", () => {
+  const named = url => z32CardData(visual("w", "capture", { kind: "url", url })).detail;
+  assert.equal(named("https://www.example.org/status/today/"), "example.org/status/today");
+  assert.equal(named("https://example.org/watch?v=abc#top"), "example.org/watch?v=abc");
+  assert.equal(named("https://example.org/"), "example.org");
+  assert.equal(named("not an address"), null);
+  assert.equal(z32CardData(visual("w", "capture", { kind: "url", url: "https://example.org" }, { displayName: "My page" })).detail, "My page");
+  assert.equal(z32CardData(visual("w", "image", { kind: "url", url: "https://example.org/a.png" })).detail, null);
+});

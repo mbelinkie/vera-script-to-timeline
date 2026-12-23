@@ -1179,6 +1179,162 @@
       }
     },
     {
+      "id": "z33-saved-graphic-name-default-1280",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1280x800",
+      "difference": "The card is named by the graphic's saved text: r36 \"Lower third\"; app \"Lower third · Otis\", with \"Otis\" in the small picture. Only those words and their boxes differ.",
+      "reason": "Blank and generic Graphic cards were hard to review, so the Producer approved naming them from what the script already saves (#138). The seed types no line, so the saved country names it.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/138#issuecomment-7964815319"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 22,
+            "y": 61,
+            "width": 89,
+            "height": 12
+          },
+          {
+            "x": 135,
+            "y": 37,
+            "width": 91,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>span:0 aria.aria-label",
+          "div>div:1>span:0>span:0>span:0 text",
+          "div>div:1>span:0>span:0>span:0 box.width",
+          "div>div:1>span:0>span:0>span:0 box.x",
+          "div>div:1>div:1>span:0>span:0 text",
+          "div>div:1>div:1>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z33-saved-graphic-name-viewer-1280",
+      "region": "s03.dfz-z33-graphic.role-viewer",
+      "viewport": "1280x800",
+      "difference": "The card is named by the graphic's saved text: r36 \"Lower third\"; app \"Lower third · Otis\", with \"Otis\" in the small picture. Only those words and their boxes differ.",
+      "reason": "Blank and generic Graphic cards were hard to review, so the Producer approved naming them from what the script already saves (#138). The seed types no line, so the saved country names it.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/138#issuecomment-7964815319"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 22,
+            "y": 61,
+            "width": 89,
+            "height": 12
+          },
+          {
+            "x": 135,
+            "y": 37,
+            "width": 91,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>span:0 aria.aria-label",
+          "div>div:1>span:0>span:0>span:0 text",
+          "div>div:1>span:0>span:0>span:0 box.width",
+          "div>div:1>span:0>span:0>span:0 box.x",
+          "div>div:1>div:1>span:0>span:0 text",
+          "div>div:1>div:1>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z33-saved-graphic-name-default-1024",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1024x768",
+      "difference": "The card is named by the graphic's saved text: r36 \"Lower third\"; app \"Lower third · Otis\", with \"Otis\" in the small picture. Only those words and their boxes differ.",
+      "reason": "Blank and generic Graphic cards were hard to review, so the Producer approved naming them from what the script already saves (#138). The seed types no line, so the saved country names it.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/138#issuecomment-7964815319"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 8,
+            "y": 26,
+            "width": 49,
+            "height": 34
+          },
+          {
+            "x": 18,
+            "y": 68,
+            "width": 92,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>span:0 aria.aria-label",
+          "div>div:1>span:0>span:0 box.height",
+          "div>div:1>span:0>span:0>span:0 text",
+          "div>div:1>span:0>span:0>span:0 box.height",
+          "div>div:1>span:0>span:0>span:0 box.width",
+          "div>div:1>span:0>span:0>span:0 box.x",
+          "div>div:1>div:1>span:0>span:0 text",
+          "div>div:1>div:1>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z33-saved-graphic-name-viewer-1024",
+      "region": "s03.dfz-z33-graphic.role-viewer",
+      "viewport": "1024x768",
+      "difference": "The card is named by the graphic's saved text: r36 \"Lower third\"; app \"Lower third · Otis\", with \"Otis\" in the small picture. Only those words and their boxes differ.",
+      "reason": "Blank and generic Graphic cards were hard to review, so the Producer approved naming them from what the script already saves (#138). The seed types no line, so the saved country names it.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/138#issuecomment-7964815319"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 8,
+            "y": 26,
+            "width": 49,
+            "height": 34
+          },
+          {
+            "x": 18,
+            "y": 68,
+            "width": 92,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>span:0 aria.aria-label",
+          "div>div:1>span:0>span:0 box.height",
+          "div>div:1>span:0>span:0>span:0 text",
+          "div>div:1>span:0>span:0>span:0 box.height",
+          "div>div:1>span:0>span:0>span:0 box.width",
+          "div>div:1>span:0>span:0>span:0 box.x",
+          "div>div:1>div:1>span:0>span:0 text",
+          "div>div:1>div:1>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
       "id": "z41-size-footage-multiple-labels.default-1024x768",
       "region": "s03.dfz-z41-footage-multiple-labels.default",
       "viewport": "1024x768",
