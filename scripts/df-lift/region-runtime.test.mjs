@@ -310,7 +310,7 @@ test("script redraw retains only opted-in owners through state styles and closes
   assert.equal(liveContext.scriptRemountToken, null);
   assert.notEqual(liveContext.savedProject, oldReceipt);
   env.compact.dispatchEvent(new Event("change"));
-  for (const key of ["project", "headerContext", "requestHeaders", "actorId", "appearanceSettings", "pictures"]) {
+  for (const key of ["project", "headerContext", "requestHeaders", "actorId", "projectSettings", "pictures"]) {
     await assert.rejects(runtime.remount({ ...next, [key]: {} }), /receipt|project/i);
   }
   runtime.close();
@@ -476,4 +476,61 @@ test("script redraw awaits a newly eligible base before mounting and does not re
   await runtime.remount({...saved,head:{revision:3},show:true});
   assert.deepEqual(seen,[2,3]);
   assert.deepEqual(document.requests.map(r=>r.file),["a.css","b.css"]);
+});
+
+test("a script redraw updates the owners that stay in mount order, and hands a replaced owner's view on once", async () => {
+  const env = fixture(), events = [];
+  env.document = styleDocument();
+  let view = "opened";
+  const kept = [];
+  const stays = { ...descriptor("stays", 10, ctx => {
+    ctx.defer(() => events.push("stays cleaned"));
+    ctx.onScriptRedraw(() => events.push("follows " + ctx.savedProject.head.revision));
+  }), persistOnScriptRemount: true };
+  const replaced = descriptor("replaced", 20, ctx => {
+    kept.push(ctx.carry(() => { events.push("asked"); return view; }));
+    events.push("mounted " + ctx.savedProject.head.revision);
+    ctx.defer(() => events.push("cleaned"));
+  });
+  const last = { ...descriptor("last", 30, ctx => { ctx.onScriptRedraw(() => events.push("last follows")); }), persistOnScriptRemount: true };
+  const runtime = createRegionRuntime(env, [stays, replaced, last]);
+  await installStyles(env.document, loadStyles, runtime.prepare());
+  const saved = { head: { revision: 1 } };
+  await runtime.mount(saved);
+  await runtime.remount({ ...saved, head: { revision: 2 } });
+  view = undefined;
+  await runtime.remount({ ...saved, head: { revision: 3 } });
+  assert.deepEqual(events, ["mounted 1", "asked", "cleaned", "follows 2", "mounted 2", "last follows",
+    "asked", "cleaned", "follows 3", "mounted 3", "last follows"]);
+  assert.deepEqual(kept, [undefined, "opened", undefined]);
+  // A full teardown is not a redraw: nothing is kept for the next mount, or asked for.
+  view = "stale";
+  runtime.dispose();
+  events.length = 0;
+  await runtime.mount(saved);
+  assert.deepEqual(events, ["mounted 1"]);
+  assert.equal(kept.at(-1), undefined);
+  runtime.close();
+});
+
+test("#1979: a script redraw measures again after every owner has mounted, before it reports done", async () => {
+  const env = fixture(), events = [];
+  env.document = styleDocument();
+  const cards = descriptor("cards", 10, ctx => {
+    events.push("cards mounted");
+    ctx.onRedrawSettled(() => events.push("cards measured " + (ctx.scriptRemountToken ? "in the redraw" : "late")));
+  });
+  const zones = descriptor("zones", 20, () => { events.push("zones mounted"); });
+  const runtime = createRegionRuntime(env, [cards, zones]);
+  await installStyles(env.document, loadStyles, runtime.prepare());
+  const saved = { head: { revision: 1 } };
+  await runtime.mount(saved);
+  assert.deepEqual(events, ["cards mounted", "zones mounted"]);
+  for (const revision of [2, 3]) {
+    events.length = 0;
+    await runtime.remount({ ...saved, head: { revision } });
+    // Only the present mount measures; the replaced one's registration went with it.
+    assert.deepEqual(events, ["cards mounted", "zones mounted", "cards measured in the redraw"]);
+  }
+  runtime.close();
 });

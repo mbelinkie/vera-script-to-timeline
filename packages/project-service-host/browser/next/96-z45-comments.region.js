@@ -19,6 +19,10 @@ export default {
     let owned, panel, originalLabel;
     // Orphaned and Resolved start collapsed (r36 `cmGrp`); opening one is view state only.
     const expanded = new Set();
+    // A script redraw is not the panel opening: the reader's groups and place stay as they were.
+    const kept = ctx.carry?.(() => ({ expanded: [...expanded], opened,
+      place: owned?.some(node => node.contains(ctx.document.activeElement)) ? place : null }));
+    for (const key of kept?.expanded ?? []) expanded.add(key);
     const clear = () => {
       for (const node of owned ?? []) node.remove();
       owned = undefined;
@@ -85,7 +89,13 @@ export default {
       }
       panel.dataset.z45CommentsPanel = "1";
       panel.setAttribute("aria-label", "Comments");
-      panel.append(...owned);
+      // An open discussion (Z58) keeps its place under the title: moving it would take its focus.
+      const discussion = panel.querySelector(":scope > [data-z58-discussion]");
+      if (discussion) {
+        discussion.before(owned[0]);
+        discussion.after(...owned.slice(1));
+        for (const list of owned.slice(1)) list.setAttribute("data-z58-hidden", "");
+      } else panel.append(...owned);
     };
     render();
     ctx.defer(clear);
@@ -99,6 +109,14 @@ export default {
       render();
       if (lost) focusPlace();
     });
+    if (ctx.scriptRemountToken) {
+      const active = ctx.document.activeElement;
+      if (kept?.place && (!active || active === ctx.document.body)) {
+        ({ place, opened } = kept);
+        focusPlace();
+      }
+      return;
+    }
     // Opening the panel puts focus on its first thread or group, as r36's
     // cmToggleView does (`cmFocus("[data-cmt-item], [data-cmt-grp]")`).
     const first = panel.querySelector("[data-cmt-item], [data-cmt-grp]");

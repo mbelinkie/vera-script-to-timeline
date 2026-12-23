@@ -201,9 +201,17 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
   // Each mount owns its cleanup stack. On a script-only redraw the header
   // keeps its live DOM, listeners and resize subscription; other owners do not.
   const disposals = new Map();
+  // #1979: what a script redraw must not take away. An owner that stays registers
+  // how it follows the new script; one that is replaced leaves its view for its successor.
+  const redraws = new Map(), carries = new Map();
+  let carried = new Map();
+  const settles = new Map();
   const resizes = [];
   let mounted = false, closed = false, owner, pendingRemount, allStyles;
-  const resize = () => { for (const render of resizes) render(); };
+  // In mount order, whichever of them a script redraw has mounted again since.
+  const resize = () => {
+    for (const { render } of [...resizes].sort((a, b) => a.at - b.at)) render();
+  };
   const ctx = {
     document, frame, compact, params, slots, edits,
     get scriptRemountToken() { return pendingRemount ?? null; },
@@ -226,9 +234,32 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
       if (!owner) throw new Error("Cleanup must be registered during region mount");
       disposals.get(owner).push(dispose);
     },
+    /** For an owner kept mounted by a script redraw: runs in its place in the mount order. */
+    onScriptRedraw(update) {
+      const own = owner;
+      ctx.defer(() => redraws.delete(own));
+      redraws.set(own, update);
+    },
+    /** What this owner's last mount kept as the script redraw began, or undefined on a first
+     * mount. `save` is asked for the same before the next redraw removes anything. */
+    carry(save) {
+      const own = owner, kept = carried.get(own);
+      carried.delete(own);
+      ctx.defer(() => carries.delete(own));
+      carries.set(own, save);
+      return kept;
+    },
+    /** For an owner whose heights depend on its later siblings: measures again once a script
+     * redraw has mounted them all, before anyone's place on the page is given back. */
+    onRedrawSettled(measure) {
+      const own = owner;
+      ctx.defer(() => settles.delete(own));
+      settles.set(own, measure);
+    },
     onResize(render) {
-      ctx.defer(() => resizes.splice(resizes.indexOf(render), 1));
-      resizes.push(render);
+      const entry = { render, at: regions.indexOf(owner) };
+      ctx.defer(() => resizes.splice(resizes.indexOf(entry), 1));
+      resizes.push(entry);
     },
   };
   function cleanOwners(scriptOnly = false) {
@@ -278,8 +309,12 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     const reads = [];
     try {
       for (const region of regions) {
-        if (scriptOnly && region.persistOnScriptRemount) continue;
         owner = region;
+        if (scriptOnly && region.persistOnScriptRemount) {
+          // Loose ends of an update belong to the mount it updates.
+          redraws.get(region)?.();
+          continue;
+        }
         disposals.set(region, []);
         reads.push(region.mount(ctx));
       }
@@ -340,13 +375,14 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     async remount(savedProject) {
       if (closed || !mounted || pendingRemount) throw new Error("Regions cannot remount");
       const previous = ctx.savedProject;
-      const stable = ["project", "headerContext", "requestHeaders", "actorId", "appearanceSettings", "countdownSettings", "backgroundSettings", "pictures"];
+      const stable = ["project", "headerContext", "requestHeaders", "actorId", "projectSettings", "pictures"];
       if (stable.some(key => !Object.is(previous[key], savedProject[key]))) {
         throw new Error("Script remount cannot change the project receipt");
       }
       const token = {};
       pendingRemount = token;
       try {
+        carried = new Map([...carries].map(([region, save]) => [region, save()]));
         cleanOwners(true);
         if (regions.some(region => region.shouldLoadStyles)) {
           await loadBaseStyles(savedProject);
@@ -356,6 +392,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
         if (pendingRemount !== token) throw new Error("Region remount cancelled");
         await mountOwners(savedProject, true);
         if (pendingRemount !== token) throw new Error("Region remount cancelled");
+        for (const region of regions) settles.get(region)?.();
       } catch (error) {
         // A style or mount failure is terminal for this project. Do not leave
         // the old header or its captured session alive on a failed redraw.
@@ -366,6 +403,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
         }
         throw error;
       } finally {
+        carried = new Map();
         if (pendingRemount === token) pendingRemount = undefined;
       }
     },

@@ -11,7 +11,7 @@ export type PrepAcquire = { folder: string } | { failed: true } |
   { researchOrigin: string; catalogOrigin: string; exportRoot: string };
 
 export type PreparedBuild = { acquired: number[]; error: string; handoffs: number } | {
-  acquired: number[]; error?: never; scriptUntouched: boolean; document: ScriptDocumentV2;
+  acquired: number[]; error?: never; prepared: string; scriptUntouched: boolean; document: ScriptDocumentV2;
   resolutions: OccurrenceMediaResolutionV2[];
   events: TimelineManifestV2["events"]; sources: TimelineManifestV2["sources"];
   timeline: TimelineManifestV2["timeline"];
@@ -24,9 +24,28 @@ export function prepareForBuild(request: {
   const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: join(repository, "python") };
   delete env.VERA_RESEARCH_BEARER;
   if (researchBearer) env.VERA_RESEARCH_BEARER = researchBearer;
+  return runPython<PreparedBuild>("./research-range-prep.py", request, env);
+}
+
+/** Generated videos with a flash and click every eight frames, and the 18 ranges of #1962. */
+export interface SyncSources {
+  clickFrames: number[]; sources: Record<string, string>;
+  cases: Array<{ rate: string; startMs: number; endMs: number; early: boolean }>;
+}
+export const makeSyncSources = (root: string) =>
+  runPython<SyncSources>("./research-range-sync.py", { action: "sources", root });
+
+/** Package a prepared build and compare every clip in it with Research's own cut. */
+export const checkDeliveredSync = (request: { prepared: string; root: string; clickFrames: number[];
+  clips: Array<{ rowId: string; cut: string; rate: string; startMs: number; early: boolean }> }) =>
+  runPython<{ early: number; clips: number; clicksCompared: number; fewestClicks: number }>(
+    "./research-range-sync.py", { action: "check", ...request });
+
+function runPython<T>(script: string, request: object, env: NodeJS.ProcessEnv = {
+  ...process.env, PYTHONPATH: join(repository, "python") }): Promise<T> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.env.VERA_PROOF_PYTHON ?? join(repository, ".venv", "bin", "python"),
-      [fileURLToPath(new URL("./research-range-prep.py", import.meta.url))],
+      [fileURLToPath(new URL(script, import.meta.url))],
       { cwd: repository, env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
@@ -34,8 +53,8 @@ export function prepareForBuild(request: {
     child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
     child.on("error", reject);
     child.on("close", code => {
-      if (code === 0) resolve(JSON.parse(stdout) as PreparedBuild);
-      else reject(new Error("Synthetic Prep Media failed: " + stderr.slice(-2000)));
+      if (code === 0) resolve(JSON.parse(stdout) as T);
+      else reject(new Error(script + " failed: " + stderr.slice(-2000)));
     });
     child.stdin.end(JSON.stringify(request));
   });
