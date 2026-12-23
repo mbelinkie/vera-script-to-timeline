@@ -14,6 +14,11 @@ import pytest
 from test_inbound_decisions import example
 from test_inbound_write import ROOT, bind, digest, expand, uid
 from vera_timeline_agent.inbound_write import reconcile_script
+from vera_timeline_agent.presenter_warning_validation import (
+    OutputConsistencyError,
+    narration_trim_warnings,
+    validate_temporary_presenter_report,
+)
 from vera_timeline_agent.review_target_rules import inbound_review
 from vera_timeline_agent.v2_package import _compiler_hash
 
@@ -24,7 +29,7 @@ GRAPHIC_1 = "r15-v2-gfx-slow-then-sudden"
 GRAPHIC_2 = "r15-v3-gfx-recorded-signal"
 
 
-def compile_inputs(inputs: Json) -> Json:
+def compile_inputs(inputs: Json, part: str = "manifest") -> Json:
     result = subprocess.run(
         [
             "node_modules/.bin/tsx",
@@ -36,7 +41,8 @@ const {document, dependencies} = JSON.parse(readFileSync(0, 'utf8'));
 const r = compileTimelineV2(document, dependencies);
 const all = r.ok ? r.report.diagnostics : r.diagnostics;
 const bad = all.filter(d => !r.ok || ['blocking', 'error'].includes(d.severity));
-console.log(JSON.stringify(bad.length ? bad : r.manifest));
+const {manifest, report} = r.ok ? r : {};
+console.log(JSON.stringify(bad.length ? bad : {manifest, report}));
 """,
         ],
         input=json.dumps(inputs),
@@ -45,9 +51,10 @@ console.log(JSON.stringify(bad.length ? bad : r.manifest));
         check=True,
         cwd=ROOT,
     )
-    manifest = json.loads(result.stdout)
-    assert isinstance(manifest, dict), str(manifest)[:600]
-    return manifest
+    built = json.loads(result.stdout)
+    assert isinstance(built, dict), str(built)[:600]
+    found: Json = built[part]
+    return found
 
 
 def save_and_reload(script: bytes, folder: Path) -> bytes:
@@ -175,6 +182,7 @@ def narration_cut_already_built(case: Json) -> None:
     cut = {
         "narrationSourceStartFrame": 12,
         "narrationFrames": 300,
+        "narrationAudioHash": "sha256:vo-r6",
         "clips": [
             {
                 "offset": item["startFrame"] - 1500,
@@ -578,8 +586,14 @@ def rebound(script: bytes, sources: Json) -> Json:
     return {"document": document, "dependencies": dependencies}
 
 
-def recorded_again(inputs: Json, text: str, audio: str, frames: int) -> Json:
-    """The next saved script: these words, spoken in this recording."""
+def recorded_again(
+    inputs: Json, text: str, audio: str, frames: int, direction: str | None = None
+) -> Json:
+    """The next saved script: these words, spoken in this recording.
+
+    ``direction`` marks one already bracketed word as a stage direction, as the
+    product does: the text stays, but the word is no longer spoken.
+    """
     after = deepcopy(inputs)
     document, dependencies = after["document"], after["dependencies"]
     block = document["activeDraft"]["blocks"][0]
@@ -587,7 +601,9 @@ def recorded_again(inputs: Json, text: str, audio: str, frames: int) -> Json:
     if text != block["text"]:
         # Words are added at the end, so the visuals keep the words they hang on.
         assert text.startswith(block["text"] + " ")
-        for word in text[len(block["text"]) :].split():
+        for word in (
+            text[len(block["text"]) :].replace("[", "").replace("]", "").split()
+        ):
             token = {
                 "value": word,
                 "startOffset": text.index(word),
@@ -606,6 +622,10 @@ def recorded_again(inputs: Json, text: str, audio: str, frames: int) -> Json:
             )
         block["text"] = text
         timing["textHash"] = digest(text)
+    if direction:
+        (token,) = [t for t in block["tokens"] if t["value"] == direction]
+        token["spoken"] = False
+        timing["tokens"] = [t for t in timing["tokens"] if t["tokenId"] != token["id"]]
     # Narration makes a new asset for every row revision, even for the same audio.
     block["version"] += 1
     timing["blockRevision"] = block["version"]
@@ -619,6 +639,67 @@ def recorded_again(inputs: Json, text: str, audio: str, frames: int) -> Json:
         contentHash=document["liveContentHash"], textHash=digest(block["text"])
     )
     return after
+
+
+def edited_by_the_product(document: Json, inserted: str) -> Json:
+    """The script after the app's own text edit adds words at the end of its row."""
+    result = subprocess.run(
+        [
+            "node_modules/.bin/tsx",
+            "--eval",
+            """
+import { createRowEditSessionV2 } from './packages/contracts/src/authoring-v2.ts';
+import { readFileSync } from 'node:fs';
+const {document, inserted, editId} = JSON.parse(readFileSync(0, 'utf8'));
+const row = document.activeDraft.blocks[0];
+const end = row.text.length;
+console.log(JSON.stringify(createRowEditSessionV2(document).apply({
+  kind: 'edit_narration_text', rowId: row.id, startOffset: end, endOffset: end,
+  insertedText: inserted, editId,
+})));
+""",
+        ],
+        input=json.dumps(
+            {"document": document, "inserted": inserted, "editId": uid("added word")}
+        ),
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=ROOT,
+    )
+    edited = json.loads(result.stdout)
+    assert edited["ok"], str(edited["diagnostics"])
+    found: Json = edited["document"]
+    return found
+
+
+def bound_take(document: Json, sources: Json, audio: str, frames: int) -> Json:
+    """Compiler inputs once this recording of the row's present words is bound."""
+    row = document["activeDraft"]["blocks"][0]
+    inputs = rebound(json.dumps(document).encode(), sources)
+    (timing,) = inputs["dependencies"]["narrationTimingMaps"]
+    sound = {
+        "narrationAssetId": uid(f"{audio}-{row['version']}"),
+        "audioHash": "sha256:" + audio * 64,
+    }
+    timing.update(
+        sound,
+        blockRevision=row["version"],
+        textHash=digest(row["text"]),
+        tokens=[
+            {
+                "tokenId": token["id"],
+                "quotedText": token["value"],
+                "startOffset": token["startOffset"],
+                "endOffset": token["endOffset"],
+                "startTime": {"numerator": second, "denominator": 1},
+                "endBasis": "unknown",
+            }
+            for second, token in enumerate(row["tokens"])
+        ],
+    )
+    timing["audio"].update(sound, durationSamples=frames * 2000)
+    return inputs
 
 
 def review_of(baseline: Json, built: Json, current: Json, after: Json) -> Json:
@@ -643,12 +724,15 @@ def spoken(manifest: Json) -> tuple[int, int]:
     return first, span["endFrame"] - span["startFrame"]
 
 
-def narration_trim_built(folder: Path) -> tuple[Json, Json]:
+def narration_trim_built(
+    folder: Path, text: str | None = None, golden: str = "root-child-overlay-return"
+) -> tuple[Json, Json]:
     """Accept a 12 frame head trim of a 96 frame narration, then build it."""
-    frozen = json.loads(
-        (COMPILER / "root-child-overlay-return.input.golden.json").read_text()
-    )
+    frozen = json.loads((COMPILER / f"{golden}.input.golden.json").read_text())
+    if text:
+        frozen = recorded_again(frozen, text, "f", 96)
     built = compile_inputs(frozen)
+    assert spoken(built) == (0, 96)
     case = review_of(frozen, built, frozen, built)
     narration = next(e for e in built["events"] if e["kind"] == "narration")
     seen_item(case, narration["eventId"]).update(
@@ -670,6 +754,23 @@ def narration_trim_built(folder: Path) -> tuple[Json, Json]:
     manifest = compile_inputs(accepted)
     assert spoken(manifest) == (12, 80)
     return accepted, manifest
+
+
+def trim_overlay(case: Json, built: Json) -> int:
+    """The editor ends the overlay 10 frames early. Returns its old length."""
+    overlay = next(i for i in native_items(built) if i["name"] == "overlay_visual")
+    length: int = overlay["durationFrames"]
+    seen_item(case, overlay["eventId"]).update(
+        status=["trimmed"],
+        changes={
+            "durationFrames": {"before": length, "after": length - 10},
+            "sourceEndFrame": {
+                "before": overlay["sourceEndFrame"],
+                "after": overlay["sourceEndFrame"] - 10,
+            },
+        },
+    )
+    return length
 
 
 SAME_WORDS = "alpha beta gamma"
@@ -703,18 +804,7 @@ def test_an_earlier_narration_cut_applies_only_to_its_own_recording(
     accepted, built = narration_trim_built(tmp_path)
     current = recorded_again(accepted, text, audio, frames)
     case = review_of(accepted, built, current, compile_inputs(current))
-    overlay = next(i for i in native_items(built) if i["name"] == "overlay_visual")
-    length = overlay["durationFrames"]
-    seen_item(case, overlay["eventId"]).update(
-        status=["trimmed"],
-        changes={
-            "durationFrames": {"before": length, "after": length - 10},
-            "sourceEndFrame": {
-                "before": overlay["sourceEndFrame"],
-                "after": overlay["sourceEndFrame"] - 10,
-            },
-        },
-    )
+    length = trim_overlay(case, built)
     row = current["document"]["activeDraft"]["blocks"][0]["id"]
     (card,) = inbound_review(case, {})["cards"]
     assert card["state"] == "both_compatible"
@@ -730,3 +820,221 @@ def test_an_earlier_narration_cut_applies_only_to_its_own_recording(
     manifest = compile_inputs(rebound(script, sources["dependencies"]))
     assert spoken(manifest) == expected
     assert lengths(manifest, row)["overlay_visual"][1] == length - 10
+
+
+@pytest.mark.parametrize(
+    ("text", "audio", "frames", "expected"),
+    [
+        pytest.param(NEW_WORDS, "d", 144, (0, 144), id="rewritten"),
+        pytest.param(SAME_WORDS, "d", 100, (0, 100), id="new voice"),
+        pytest.param(SAME_WORDS, "d", 76, (0, 76), id="shorter"),
+        pytest.param(SAME_WORDS, "f", 96, (12, 80), id="same audio"),
+    ],
+)
+def test_the_next_build_cuts_only_the_recording_the_trim_was_made_for(
+    text: str, audio: str, frames: int, expected: tuple[int, int], tmp_path: Path
+) -> None:
+    """Accept a narration trim, change the row, build. No second review (#1995)."""
+    accepted, _ = narration_trim_built(tmp_path)
+    current = recorded_again(accepted, text, audio, frames)
+    assert spoken(compile_inputs(current)) == expected
+
+
+def test_a_row_rewritten_in_the_app_after_accept_resolve_plays_in_full(
+    tmp_path: Path,
+) -> None:
+    """The four steps of #1995, each done by the product's own code."""
+    # 1 and 2: compile the 96 frame row, then accept the trim to 12 and 80.
+    # The app cannot edit the other tests' row: it holds a cutaway in a visual.
+    accepted, built = narration_trim_built(tmp_path, golden="flat")
+    assert spoken(built) == (12, 80)
+    document = accepted["document"]
+    row = document["activeDraft"]["blocks"][0]
+    # 3: add a word with the app's own edit. The accepted trim stays on the row.
+    edited = edited_by_the_product(document, " delta")
+    rewritten = edited["activeDraft"]["blocks"][0]
+    assert rewritten["text"] == row["text"] + " delta"
+    assert rewritten["version"] == row["version"] + 1
+    assert rewritten["resolveCut"] == row["resolveCut"]
+    # 4: bind the new 144 frame recording and compile.
+    script = save_and_reload(json.dumps(edited).encode(), tmp_path)
+    take = bound_take(json.loads(script), accepted["dependencies"], "d", 144)
+    assert spoken(compile_inputs(take)) == (0, 144)
+
+
+BRACKETED = SAME_WORDS + " [softly]"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "direction", "voice", "expected"),
+    [
+        # The old words come back, but the voice is new: nothing may be cut.
+        pytest.param(SAME_WORDS, NEW_WORDS, None, "e", (0, 100), id="words and voice"),
+        # Only what is spoken changed. The old recording comes back with its trim.
+        pytest.param(BRACKETED, BRACKETED, "softly", "f", (12, 80), id="direction"),
+    ],
+)
+def test_accept_resolve_restores_a_trim_only_with_its_recording(
+    before: str,
+    after: str,
+    direction: str | None,
+    voice: str,
+    expected: tuple[int, int],
+    tmp_path: Path,
+) -> None:
+    """Follow-ups from #1989: ``voice`` speaks the restored row in the next build."""
+    accepted, built = narration_trim_built(tmp_path, before)
+    current = recorded_again(accepted, after, "d", 144, direction)
+    case = review_of(accepted, built, current, compile_inputs(current))
+    trim_overlay(case, built)
+    row = current["document"]["activeDraft"]["blocks"][0]["id"]
+    script = save_and_reload(
+        reconcile_script(
+            json.dumps(current["document"]).encode(), case, {row: "Accept Resolve"}
+        ),
+        tmp_path,
+    )
+    saved = json.loads(script)["activeDraft"]["blocks"][0]
+    assert saved["tokens"] == accepted["document"]["activeDraft"]["blocks"][0]["tokens"]
+    sources = deepcopy(accepted["dependencies"])
+    (timing,) = sources["narrationTimingMaps"]
+    timing["blockRevision"] = saved["version"]
+    if voice != "f":
+        timing["audioHash"] = timing["audio"]["audioHash"] = "sha256:" + voice * 64
+        timing["audio"]["durationSamples"] = 100 * 2000
+    assert spoken(compile_inputs(rebound(script, sources))) == expected
+
+
+def without_recording(inputs: Json) -> Json:
+    """The same script as saved before a trim named its recording."""
+    older = deepcopy(inputs)
+    document = older["document"]
+    del document["activeDraft"]["blocks"][0]["resolveCut"]["narrationAudioHash"]
+    del document["liveContentHash"]
+    document["liveContentHash"] = _compiler_hash(document)
+    older["dependencies"]["document"]["contentHash"] = document["liveContentHash"]
+    return older
+
+
+def test_an_older_unnamed_trim_is_never_guessed_to_fit(tmp_path: Path) -> None:
+    """The build under review was cut by it, but maybe wrongly: see #1995."""
+    accepted, built = narration_trim_built(tmp_path)
+    older = without_recording(accepted)
+    assert spoken(compile_inputs(older)) == (0, 96)
+    # ``built`` is what the compiler of that time made: starts at 12, lasts 80.
+    case = review_of(older, built, older, built)
+    trim_overlay(case, built)
+    row = older["document"]["activeDraft"]["blocks"][0]["id"]
+    original = json.dumps(older["document"]).encode()
+    script = save_and_reload(
+        reconcile_script(original, case, {row: "Accept Resolve"}), tmp_path
+    )
+    cut = cut_of(script, row)
+    # Still there and still unnamed, so every build goes on warning about it.
+    assert (cut["narrationSourceStartFrame"], cut["narrationFrames"]) == (12, 80)
+    assert "narrationAudioHash" not in cut
+    assert spoken(compile_inputs(rebound(script, older["dependencies"]))) == (0, 96)
+
+
+@pytest.mark.parametrize(
+    ("start", "length", "expected"),
+    [
+        # Frames 12 to 92 of a 144 frame recording were built. The edge the
+        # editor left alone came from the older trim, which may be another
+        # recording's, so it goes back to the recording's own edge.
+        pytest.param(12, 70, (0, 82), id="tail"),
+        pytest.param(20, 72, (20, 124), id="head"),
+        pytest.param(20, 60, (20, 60), id="both"),
+    ],
+)
+def test_a_retrim_keeps_only_the_edges_the_editor_moved_from_an_unnamed_trim(
+    start: int, length: int, expected: tuple[int, int], tmp_path: Path
+) -> None:
+    accepted, _ = narration_trim_built(tmp_path)
+    older = without_recording(recorded_again(accepted, NEW_WORDS, "d", 144))
+    # The compiler of that time cut the new recording with the old bounds.
+    built = compile_inputs(older)
+    (narration,) = [e for e in built["events"] if e["kind"] == "narration"]
+    narration["sourceRange"] = {"startFrame": 12, "endFrame": 92}
+    narration["recordRange"] = {"startFrame": 0, "endFrame": 80}
+    case = review_of(older, built, older, built)
+    now = {
+        "durationFrames": (80, length),
+        "sourceStartFrame": (12, start),
+        "sourceEndFrame": (92, start + length),
+    }
+    seen_item(case, narration["eventId"]).update(
+        status=["trimmed"],
+        changes={
+            k: {"before": was, "after": to} for k, (was, to) in now.items() if was != to
+        },
+    )
+    row = older["document"]["activeDraft"]["blocks"][0]["id"]
+    script = save_and_reload(
+        reconcile_script(
+            json.dumps(older["document"]).encode(), case, {row: "Accept Resolve"}
+        ),
+        tmp_path,
+    )
+    assert cut_of(script, row)["narrationAudioHash"] == "sha256:" + "d" * 64
+    assert spoken(compile_inputs(rebound(script, older["dependencies"]))) == expected
+
+
+def test_a_trim_of_the_new_recording_forgets_the_old_ones_start(tmp_path: Path) -> None:
+    accepted, _ = narration_trim_built(tmp_path)
+    current = recorded_again(accepted, NEW_WORDS, "d", 144)
+    built = compile_inputs(current)
+    case = review_of(current, built, current, built)
+    narration = next(e for e in built["events"] if e["kind"] == "narration")
+    seen_item(case, narration["eventId"]).update(
+        status=["trimmed"],
+        changes={
+            "durationFrames": {"before": 144, "after": 130},
+            "sourceEndFrame": {"before": 144, "after": 130},
+        },
+    )
+    row = current["document"]["activeDraft"]["blocks"][0]["id"]
+    script = save_and_reload(
+        reconcile_script(
+            json.dumps(current["document"]).encode(), case, {row: "Accept Resolve"}
+        ),
+        tmp_path,
+    )
+    cut = cut_of(script, row)
+    assert cut["narrationAudioHash"] == "sha256:" + "d" * 64
+    assert "narrationSourceStartFrame" not in cut
+    manifest = compile_inputs(rebound(script, current["dependencies"]))
+    assert spoken(manifest) == (0, 130)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_packaging_admits_only_the_true_trim_warning(
+    named: bool, tmp_path: Path
+) -> None:
+    """An unknown warning would stop the build that now plays every word."""
+    accepted, built = narration_trim_built(tmp_path)
+    inputs = (
+        recorded_again(accepted, NEW_WORDS, "d", 144)
+        if named
+        else without_recording(accepted)
+    )
+    document, manifest = inputs["document"], compile_inputs(inputs)
+    report = compile_inputs(inputs, "report")
+    # The native clips cover the row's presenter still, which packaging refuses
+    # for its own reasons. Only the narration is checked here.
+    for script in (document, accepted["document"]):
+        del script["activeDraft"]["blocks"][0]["primaryVisualSequence"]
+    assert [d["severity"] for d in report["diagnostics"]] == ["warning"]
+    assert validate_temporary_presenter_report(document, manifest, report) == set()
+    (said,) = narration_trim_warnings(report)
+    assert said.endswith(report["diagnostics"][0]["message"])
+
+    changed = deepcopy(report)
+    changed["diagnostics"][0]["message"] = "Something else."
+    twice = dict(report, diagnostics=report["diagnostics"] * 2)
+    for bad in (changed, twice):
+        with pytest.raises(OutputConsistencyError, match="narration trim warning"):
+            validate_temporary_presenter_report(document, manifest, bad)
+    # The trim does fit this recording, so the same warning would be false.
+    with pytest.raises(OutputConsistencyError, match="narration trim warning"):
+        validate_temporary_presenter_report(accepted["document"], built, report)
