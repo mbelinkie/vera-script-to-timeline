@@ -5,9 +5,13 @@ import {
 import { sha256 } from "./crypto.js";
 import { visibleWords, type VisibleWord } from "./visible-words.js";
 
+/** What a PDF that was printed and then not kept had cost. */
+export type PrintedPdfCost = Readonly<{ byteLength: number; printMilliseconds: number }>;
+
 export type PdfObservation =
   | Readonly<{ outcome: "raster_only"; reason: PdfFallbackReason;
-      /** Safe code for the resource record only, never part of the manifest. */ failureCode?: string }>
+      /** Safe code for the resource record only, never part of the manifest. */ failureCode?: string;
+      /** For the resource record only. Absent when nothing was printed. */ printed?: PrintedPdfCost }>
   | Readonly<{ outcome: "pdf"; bytes: Buffer; digest: string; byteLength: number; rasterDigest: string;
       pageBox: PageRect; playerRect: PageRect; viewport: PageSize;
       deviceScaleFactor: number; printMilliseconds: number;
@@ -33,7 +37,9 @@ export interface PdfObservationQualification {
     playerRect: PageRect; deviceScaleFactor: number; words: readonly VisibleWord[] }>) => Promise<PdfInspection>;
 }
 type Fallback = Extract<PdfObservation, { outcome: "raster_only" }>;
-function fallback(reason: PdfFallbackReason): Fallback { return { outcome: "raster_only", reason }; }
+function fallback(reason: PdfFallbackReason, printed?: PrintedPdfCost): Fallback {
+  return { outcome: "raster_only", reason, ...(printed && { printed }) };
+}
 
 type Layout = Readonly<{
   viewport: PageSize; deviceScaleFactor: number; scrollX: number; scrollY: number;
@@ -86,7 +92,7 @@ export async function captureQualifiedPdfObservation(
   let style: Awaited<ReturnType<Page["addStyleTag"]>> | undefined;
   let printed: Buffer | undefined;
   let before: Layout;
-  let printMilliseconds: number;
+  let cost: PrintedPdfCost | undefined;
   try {
     before = await layout(page, selectors);
     if (before.scrollX !== 0 || before.scrollY !== 0 ||
@@ -113,29 +119,30 @@ export async function captureQualifiedPdfObservation(
     if (!sameLayout(before, await layout(page, selectors))) return fallback("layout_changed");
     const start = performance.now();
     printed = await page.pdf({ preferCSSPageSize: true, printBackground: true });
-    printMilliseconds = Math.round(performance.now() - start);
-    if (!sameLayout(before, await layout(page, selectors))) return fallback("layout_changed");
+    cost = { byteLength: printed.byteLength, printMilliseconds: Math.round(performance.now() - start) };
+    if (!sameLayout(before, await layout(page, selectors))) return fallback("layout_changed", cost);
   } catch {
-    return fallback("print_failed");
+    return fallback("print_failed", cost);
   } finally {
     // No subsequent screenshot or acquisition is made from the print layout.
     if (style) await style.evaluate(node => node.parentNode?.removeChild(node)).catch(() => undefined);
     await page.emulateMedia({ media: null }).catch(() => undefined);
   }
-  if (printed.byteLength === 0 || printed.byteLength > PDF_PAGE_MAX_BYTES) return fallback("resource_limit");
-  if (!printed.subarray(0, 5).equals(Buffer.from("%PDF-"))) return fallback("unsupported_geometry");
+  if (printed.byteLength === 0 || printed.byteLength > PDF_PAGE_MAX_BYTES) return fallback("resource_limit", cost);
+  if (!printed.subarray(0, 5).equals(Buffer.from("%PDF-"))) return fallback("unsupported_geometry", cost);
   const { viewport, deviceScaleFactor, playerRect, words } = before;
-  if (!playerRect) return fallback("scope_unproven");
+  if (!playerRect) return fallback("scope_unproven", cost);
   try {
     const verified = await qualification.inspect({ bytes: Buffer.from(printed), raster: Buffer.from(raster),
       viewport, deviceScaleFactor, playerRect, words });
     const refusal = pdfInspectionRefusal(verified, viewport);
-    if (refusal) return fallback(refusal);
+    if (refusal) return fallback(refusal, cost);
     return { outcome: "pdf", bytes: printed, digest: sha256(printed), byteLength: printed.length,
       rasterDigest: sha256(raster),
-      pageBox: verified.cropBox, playerRect, viewport, deviceScaleFactor, printMilliseconds, words };
+      pageBox: verified.cropBox, playerRect, viewport, deviceScaleFactor,
+      printMilliseconds: cost.printMilliseconds, words };
   } catch {
-    return fallback("verification_unavailable");
+    return fallback("verification_unavailable", cost);
   }
 }
 
