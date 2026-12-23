@@ -135,7 +135,7 @@ needs no change for this.
 | Contribution evidence would report wrong reasons or fail whole | One result per row: damage is `invalid_history`, over 2 MB is `payload_limit` |
 | `history:size` samples would be wrong | Every version's stored size is added up |
 | zstd rarely reports damage; no size limit; NULL in the check; search paging | Digest always checked, 32 MB limit, `IS NOT NULL` spelled out, paging counts the rows SQL returned |
-| A search for an ID never used opens every version | Not faster or slower overall than today; done off the main thread, one row at a time, stopping at the first match |
+| A search for an ID never used opens every version | Measured on the ticket. Done off the main thread, one row at a time, stopping at the first match |
 | "Two releases" were two commits | Two pull requests, from the two commits named on the ticket |
 | Hosts that apply only some migrations | 008 runs inside `applyProjectDocumentsMigration` |
 | Saves to different projects often conflict and retry | Already so today, not made worse; left for its own ticket |

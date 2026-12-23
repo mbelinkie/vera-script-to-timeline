@@ -26,7 +26,7 @@ export const damagedVersion = (): ProjectDocumentError =>
   new ProjectDocumentError("service_unavailable", 503, { operationCode: "SAVED_VERSION_DAMAGED" });
 
 const decompress = promisify(zstdDecompress) as (
-  frame: Uint8Array, options: { dictionary: Uint8Array; maxOutputLength: number }) => Promise<Buffer>;
+  frame: Uint8Array, options: { dictionary: Uint8Array; maxOutputLength: number; chunkSize: number }) => Promise<Buffer>;
 
 const compress = promisify(zstdCompress) as (
   text: Uint8Array, options: { dictionary: Uint8Array; params: Record<number, number> }) => Promise<Buffer>;
@@ -50,7 +50,9 @@ export async function packVersion(text: string, base: string, digest: string): P
  * zstd accepts most damaged frames, so only the digest proves the result. */
 export async function unpackVersion(delta: Uint8Array, base: Uint8Array, digest: string): Promise<string | undefined> {
   try {
-    const text = (await decompress(delta, { dictionary: base, maxOutputLength: MAX_UNPACKED_BYTES })).toString("utf8");
+    const text = (await decompress(delta, { dictionary: base, maxOutputLength: MAX_UNPACKED_BYTES,
+      // Node's 16 KB default makes a script of this size about three times slower to open.
+      chunkSize: 1024 * 1024 })).toString("utf8");
     return sha256(text) === digest ? text : undefined;
   } catch { return undefined; }
 }
