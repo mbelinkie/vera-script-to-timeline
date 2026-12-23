@@ -6,6 +6,15 @@ const wanted = new Map([["image", "still"], ["capture", "web-capture"]]);
 const text = value => typeof value === "string" && value.trim() ? value : null;
 const validId = id => typeof id === "string" && id.length > 0;
 
+// A web page saved by its address is named by it, without "https://www." or a closing slash.
+function pageAddress(source) {
+  if (source?.kind !== "url" || !text(source.url)) return null;
+  try {
+    const { host, pathname, search } = new URL(source.url);
+    return host ? host.replace(/^www\./u, "") + pathname.replace(/\/$/u, "") + search : null;
+  } catch { return null; }
+}
+
 export function z32CardData(payload, pin) {
   const kind = z32Kind(payload, pin);
   if (kind === null) return null;
@@ -17,7 +26,7 @@ export function z32CardData(payload, pin) {
   else if (kind === "placeholder") detail = source?.kind === "intentional_placeholder" ? text(source.text) : null;
   else if (kind === "need-to-find" || pending) detail = source?.kind === "unresolved_visual" ? text(source.description) : null;
   else if (kind === "still") detail = text(payload.displayName) ?? text(payload.researchStill?.title);
-  else if (kind === "web-capture") detail = text(payload.displayName);
+  else if (kind === "web-capture") detail = text(payload.displayName) ?? pageAddress(source);
 
   const mediaKind = kind === "still" || kind === "web-capture";
   const selected = mediaKind && !pending && (
