@@ -1,15 +1,15 @@
 import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
-import { createImageBackgroundSettings } from "./image-background-settings.js";
-import { createCountdownSettings } from "./countdown-settings.js";
-import { createAppearanceSettings } from "./highlight-appearance-settings.js";
+import { createProjectSettings, paceInUse } from "./project-settings.js";
+import { holdPanelPlace } from "./body-row.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
-import { createRegionRuntime, loadStyles } from "./region-runtime.js";
+import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
+import { openLiveScript } from "./live-script.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 
 const frame = document.getElementById("next-frame");
@@ -39,11 +39,10 @@ let sessionGet;
 let badgeGet;
 let activeLoad;
 let openingComment = false;
-let appearanceSettings;
-let countdownSettings;
-let backgroundSettings;
+let projectSettings;
 let sortTrial;
 let scriptWriter;
+let liveScript;
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
@@ -68,9 +67,25 @@ function finishLoad(load, mounted) {
   });
 }
 
+// One set of settings for the page's life; a live role change only renews its access. A confirmed
+// name or pace also updates the page's own copy, so a later redraw keeps it.
+function openSettings(options, loading) {
+  const project = () => savedProject ?? loading;
+  projectSettings = createProjectSettings({ ...options,
+    script: () => edits.state()?.document ?? project()?.head.document,
+    onTitle: title => { const saved = project(); if (saved) saved.project.title = title; },
+    onPace: pace => {
+      const saved = project(), detail = paceInUse(pace);
+      if (saved) saved.runtimePace = detail;
+      frame.dispatchEvent(new CustomEvent("vera-narration-pace", { detail }));
+    },
+  });
+}
+
+let mountedReceipt;
 function regionReceipt(project) {
-  const receipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    appearanceSettings, countdownSettings, backgroundSettings, sortTrial, commentAccount, openComment,
+  const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
+    projectSettings, sortTrial, commentAccount, openComment,
     refreshPresenceAccess(fresh) {
       // Only the guarded, same-actor presence refresh reaches this callback.
       // Keep later region receipts current without renewing other capabilities.
@@ -85,25 +100,19 @@ function regionReceipt(project) {
         activeLoad?.badge?.cancel();
       }
       const headers = { ...receipt.requestHeaders, "X-VERA-CSRF": fresh.csrfToken };
-      if ((context.role === "producer") !== (fresh.role === "producer")) {
-        appearanceSettings?.dispose();
-        countdownSettings?.dispose();
-        backgroundSettings?.dispose();
-        const options = { projectId: fresh.projectId, headers, role: fresh.role };
-        appearanceSettings = createAppearanceSettings(options);
-        countdownSettings = createCountdownSettings(options);
-        backgroundSettings = createImageBackgroundSettings(options);
-      }
+      projectSettings?.setAccess({ headers, role: fresh.role });
       membershipVersion = fresh.membershipVersion;
       admissionGeneration = fresh.admissionGeneration;
       requestHeaders = headers;
-      Object.assign(receipt, { membershipVersion, admissionGeneration, requestHeaders, appearanceSettings, countdownSettings, backgroundSettings });
+      // The header keeps its first receipt; a redraw since then mounted the script with another.
+      for (const mounted of new Set([receipt, mountedReceipt])) Object.assign(mounted, { membershipVersion, admissionGeneration, requestHeaders });
       if (changed) {
         context.role = fresh.role;
         // This lightweight refresh does not read the producer roster.
         context.memberCount = null;
       }
     } };
+  if (liveScript) receipt.freshComment = capture => liveScript.freshComment(capture, commentAccount);
   return receipt;
 }
 
@@ -116,12 +125,15 @@ async function remount(scriptDocument, restore) {
   const project = { ...savedProject, head: { ...savedProject.head, document: scriptDocument,
     revision: state.revision, digest: state.digest } };
   try {
+    await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
+    const restorePanel = holdPanelPlace(document);
     const redraw = runtime.remount(regionReceipt(project));
     if (load) load.redraw = redraw;
     await redraw;
     if (activeLoad !== load) return;
     savedProject = project;
+    restorePanel();
   } catch {
     if (activeLoad === load) failProject();
     return;
@@ -139,9 +151,10 @@ async function remount(scriptDocument, restore) {
 function openComment(anchor) {
   if (openingComment || !commentAccount?.active || !savedProject) return false;
   openingComment = true;
-  const project = savedProject;
+  let project = savedProject;
   void (async () => {
     try {
+      if (liveScript) { await liveScript.current(); project = savedProject; }
       const capture = await commentAccount.capture(project.head, anchor);
       if (!capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
       status.textContent = "";
@@ -159,6 +172,7 @@ function openComment(anchor) {
       try {
         await runtime.readRegions(next, sessionGet);
         if (!next.commentDiscussions) throw Error("Comments unavailable");
+        await runtime.loadBaseStyles(next);
         await runtime.loadStateStyles(next);
         if (!commentAccount.active) throw Error("Access changed");
         savedProject = next;
@@ -195,7 +209,8 @@ async function start() {
   try {
     // The region CSS and the project session are independent requests: start both,
     // and let nothing read or mount until the CSS has settled (a failure still fails closed).
-    const styles = loadStyles(document, runtime.prepare());
+    runtime.prepare();
+    const styles = runtime.loadBaseStyles();
     styles.catch(() => {});
     if (projectId === null) { await styles; return; }
     let proof = "";
@@ -203,10 +218,30 @@ async function start() {
     const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     sessionRead.catch(() => {});
     await styles;
-    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess } = await sessionRead;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog } = await sessionRead;
     sessionGet = badgeGet = get;
+    const writeScript = live => scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
+      libraryCatalog: () => (savedProject ?? project).libraryFootage, ...live,
+      onChange: state => {
+        activeLoad?.badge?.checkDocument(state.document);
+        frame.dataset.revision = String(state.revision);
+        frame.dataset.save = state.save;
+        edits.changed();
+      } });
+    addEventListener("pagehide", event => { if (!event.persisted) scriptWriter?.dispose(); });
+    if (accountAccess && verifiedMembershipVersion) {
+      liveScript = await openLiveScript({ document, frame, edits, project, get, params, headers: { ...pictureHeaders },
+        access: { projectId, ...accountAccess, csrfToken: pictureHeaders["X-VERA-CSRF"] },
+        mounted: () => savedProject, opening: () => openingComment, createWriter: writeScript }).catch(() => undefined);
+      if (liveScript) { sessionGet = liveScript.reading; edits.attach(scriptWriter); }
+      if (liveScript && params.get("z56-state") === "sorting") {
+        sortTrial = createSortingTrial({ projectId, head: project.head, context: project.headerContext, headers: pictureHeaders,
+          writer: scriptWriter, request: scriptWriter.request });
+        edits.subscribe(() => sortTrial?.sync());
+      }
+    }
     const load = beginLoad(project);
-    await runtime.readRegions(project, get);
+    await runtime.readRegions(project, sessionGet);
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
     actorId = verifiedActor;
@@ -214,31 +249,20 @@ async function start() {
     admissionGeneration = accountAccess?.admissionGeneration;
     commentAccount = createCommentAccountCapability({mode: project.headerContext?.mode, projectId, access: accountAccess, headers: pictureHeaders});
     addEventListener("pagehide", () => commentAccount?.dispose(), {once: true});
-    // Only an enrolled local Editor or Producer writes here; account sessions
-    // use live collaboration for presence only on this saved snapshot.
+    // An enrolled local Editor or Producer saves here; a signed-in session writes
+    // through its live script (#1979), opened above.
     const context = project.headerContext;
     if (context?.role) {
-      const options = { projectId, headers: requestHeaders, role: context.role };
-      appearanceSettings = createAppearanceSettings(options);
-      countdownSettings = createCountdownSettings(options);
-      backgroundSettings = createImageBackgroundSettings(options);
-      addEventListener("pagehide", event => { if (!event.persisted) backgroundSettings?.dispose(); });
+      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog }, project);
+      addEventListener("pagehide", event => { if (!event.persisted) projectSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
-      const writer = scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
-        libraryCatalog: () => (savedProject ?? project).libraryFootage,
-        onChange: state => {
-          activeLoad?.badge?.checkDocument(state.document);
-          frame.dataset.revision = String(state.revision);
-          frame.dataset.save = state.save;
-          edits.changed();
-        } });
+      const writer = writeScript();
       if (params.get("z56-state") === "sorting") {
         sortTrial = createSortingTrial({ projectId, head: project.head, context, headers: pictureHeaders, writer,
           onAccepted: head => { activeLoad?.badge?.checkDocument(head.document); savedProject = { ...savedProject, head }; } });
         if (sortTrial) edits.attach(writer);
       } else edits.attach(writer);
-      addEventListener("pagehide", event => { if (!event.persisted) writer.dispose(); });
     }
     // Guard the provisional trial as well as ordinary unsaved typing, even
     // while optional region reads are still settling.
@@ -249,6 +273,7 @@ async function start() {
         event.returnValue = "";
       }
     });
+    await runtime.loadBaseStyles(project);
     await runtime.loadStateStyles(project);
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
@@ -277,15 +302,12 @@ function failProject() {
   badgeGet = undefined;
   // A real teardown, not a remount: regions also release what outlives remounts.
   scriptWriter?.dispose();
+  liveScript = undefined;
   try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
   sortTrial?.dispose();
   sortTrial = undefined;
-  appearanceSettings?.dispose();
-  appearanceSettings = undefined;
-  countdownSettings?.dispose();
-  countdownSettings = undefined;
-  backgroundSettings?.dispose();
-  backgroundSettings = undefined;
+  projectSettings?.dispose();
+  projectSettings = undefined;
   pictures?.dispose();
   pictures = undefined;
   requestHeaders = undefined;

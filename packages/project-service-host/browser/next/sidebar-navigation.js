@@ -12,7 +12,9 @@ export function row2State(value) {
 // never URL-selectable.
 export function sidebarPanel(params) {
   const requested = params?.get("panel");
-  return requested === "stash" || requested === "comments" ? requested : "library";
+  if (requested === "stash" || requested === "comments") return requested;
+  // r36's srtStart: Sorting opens with Stash where the Library was. Sorting has no Library tab.
+  return params?.get("z56-state") === "sorting" ? "stash" : "library";
 }
 
 // Verified read-only members may read Comments but never Stash. Unknown

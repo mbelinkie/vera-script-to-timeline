@@ -128,6 +128,11 @@ class LogicalSourceBoundsV2(TypedDict):
     frameRate: RationalRate
 
 
+class PixelSizeV1(TypedDict):
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
 class RecognizedWord(TypedDict):
     text: NonEmptyString
 
@@ -364,6 +369,14 @@ type SelectedPageIdentityV2 = (
     script_document_v2_schema.LocalPageCaptureIdentityV2
     | script_document_v2_schema.ResearchPageRevisionSourceV2
 )
+
+
+class YouTubePageInputV1(TypedDict):
+    payloadId: EntityId
+    capture: script_document_v2_schema.YouTubePresentationCapturePinV2
+    raster: PixelSizeV1
+    clip: PixelSizeV1
+    framing: NotRequired[script_document_v2_schema.YouTubePresentationCropV2]
 
 
 class SourceSnapshot(TypedDict):
@@ -779,6 +792,7 @@ class CompilerDependenciesV2(TypedDict):
     musicBindings: NotRequired[list[MusicBindingV2]]
     occurrenceResolutions: list[OccurrenceMediaResolutionV2]
     preparedMedia: list[PreparedMediaBindingV1]
+    youtubePages: NotRequired[list[YouTubePageInputV1]]
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]

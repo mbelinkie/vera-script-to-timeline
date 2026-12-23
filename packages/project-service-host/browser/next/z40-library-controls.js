@@ -167,7 +167,12 @@ export function renderSidePanelHeader(document, viewport, template, title) {
   attr(values, close, "aria-label", "Close the sidebar. Drafts are kept.");
   text(values, close, "✕");
   text(values, one(children(root).filter(node => node.tag === "span"), "title"), title);
-  return template.instantiate(document, viewport, values);
+  const element = template.instantiate(document, viewport, values);
+  // Library and Stash share the Z40 header lift; Comments retains its own paint.
+  if (title === "Library" || title === "Stash") {
+    element.querySelectorAll("button")[0].setAttribute("data-z40-side-close", "1");
+  }
+  return element;
 }
 
 export function renderLibraryHeader(document, viewport, template) {

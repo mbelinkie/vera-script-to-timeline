@@ -8,6 +8,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import type { PrincipalRef } from "@vera/contracts";
 import { ProjectAuthError, ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
@@ -23,10 +24,11 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, 
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
-import { createAccountAuthoringHandler, type AccountMode, type BrowserAccountPort } from "./account-session.js";
+import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
 import { HttpMaintenanceDrain, listenQaHttp, presenterAnalysisProject } from "./http.js";
+import { createHistorySizeWatch, databaseDisk, readHistorySize } from "./history-size.js";
 import { catalogIdentity, loadQaIdentity, type VerifiedCatalogIdentityPort } from "./qa-identity.js";
 import { parseQaConfig, type QaConfig, type SharedCatalogConfig } from "./qa-config.js";
 import { applyQaMigrations, verifySharedCatalogStartup } from "./migrate.js";
@@ -78,6 +80,13 @@ export interface QaHostInfrastructure {
   pageAuthoringPort?: PageAuthoringPort;
   pageAuthoring?: PageAuthoringInfrastructure;
   researchMedia?: ResearchMediaConfig;
+  /**
+   * #1979: a signed-in person's own Research catalog, read with that person's own
+   * credential, for quotes, trim, binding and presentation. Never the host catalog.
+   * Absent, or undefined for a person, those routes refuse as they always have. Asked
+   * on every request: return the same object for as long as the person's access is the same.
+   */
+  accountResearchCatalog?: (principal: PrincipalRef) => AuthoringResearchCatalog | undefined;
   /** Optional trusted capture/template selection port; no client-supplied pins. */
   youtubePresentationSelection?: NonNullable<YouTubePresentationHostPort["selectedPins"]>;
   /** Optional authorized reader of an immutable pinned capture. No acquisition here. */
@@ -88,6 +97,8 @@ export interface QaHostInfrastructure {
   quoteTemplates?: ProjectQuoteTemplates;
   /** Explicit trusted fixture override; ordinary hosts use the identity/member directory. */
   historyAuthorNames?: HistoryAuthorNames;
+  /** Where the size of saved history is reported; absent means it is not checked. */
+  historySize?: { diskPath: string; write: (line: string) => void };
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
 }
@@ -145,7 +156,7 @@ export async function startQaServer(
 
 /** Only an explicitly integrated front door can start shared mode. No CLI,
  * local token or automatic migration path exposes this seam. */
-export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot"> {
+export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot" | "historySize"> {
   readonly verifiedIdentity: VerifiedCatalogIdentityPort;
   readonly sessions: BrowserAccountPort;
   readonly countdownRoot: string;
@@ -181,6 +192,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let server: Server | undefined;
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
+  let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
   let idleFailed = false;
   let started = false;
   if (shared && !admission) throw new QaStartupRefusal();
@@ -220,7 +232,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           if (shared) await hub?.close(true);
           else await hub?.close().catch(() => undefined);
         }
-      } finally { await pool?.close(); }
+      } finally {
+        await historyWatch?.settled();
+        await pool?.close();
+      }
       if (shared && !listenerClosed) throw new QaStartupRefusal();
       // Failed drain or pool close must leave the durable startup lease.
       await startupLease?.release();
@@ -344,22 +359,40 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
       return saved;
     };
-    const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) => {
-      const principal = await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity);
+    const savePresentationAs = async (principal: PrincipalRef, projectId: string, input: YouTubePresentationSave) => {
       const status = await collaboration.flush(projectId);
       const saved = await documents.saveYouTubePresentation(projectId, principal, input,
         status ? (db) => collaboration.assertSavedHead(db, { projectId, revision: input.expectedRevision,
           digest: input.expectedDigest, liveSequence: status.liveSequence }) : undefined);
-      if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
+      if (collaboration.isActive(projectId)) {
+        await live.revalidate(projectId).catch(() => undefined);
+        // As after any other save made here: it reaches the people editing live now.
+        await collaboration.flush(projectId).catch(() => undefined);
+      }
       return saved;
+    };
+    const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) => savePresentationAs(
+      await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity), projectId, input);
+    const presentationPorts = {
+      ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
+      ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
+    };
+    const accountAuthoringFor = (principal: PrincipalRef): AccountAuthoring => {
+      const authorizeTimelineProject = async (projectId: string, action: "view_document" | "edit_document" = "view_document") => {
+        await auth.authorizeRequest(projectId, principal, action);
+      };
+      const catalog = infrastructure.accountResearchCatalog?.(principal);
+      return { authorizeTimelineProject,
+        ...(catalog && { research: { catalog, authorizeTimelineProject } }),
+        ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
+        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
     };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation,
-          ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
-          ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}) });
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts });
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
-      origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
+      origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
+      infrastructure.accountResearchCatalog && infrastructure.researchMedia,
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The
@@ -376,8 +409,13 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         throw error;
       }
     };
+    const historySize = infrastructure.historySize;
+    const sizePool = pool;
+    historyWatch = historySize && createHistorySizeWatch(
+      () => readHistorySize(sizePool, historySize.diskPath), historySize.write);
     server = await listenQaHttp(config.bindHost, config.port,
       async (request) => {
+        historyWatch?.check();
         // Shared machine endpoints accept only scoped agent/offer credentials;
         // other raw user API routes stay behind the front-door browser adapter.
         const path = new URL(request.url).pathname;
@@ -394,6 +432,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           withSocketAdmission: (work) => drain.socket(() => gate.admit(admission.identity, "authoring", "socket"), work) }) }),
       canReadLargeBody, drain);
     if (idleFailed) throw new QaStartupRefusal();
+    historyWatch?.check();
     started = true;
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
@@ -429,6 +468,7 @@ export async function serveQaFromEnvironment(
   if (env.VERA_STT_MODE === "shared-catalog") throw new QaStartupRefusal();
   const problemReports = problemReportsFromEnvironment(env);
   const countdownRoot = env.VERA_STT_COUNTDOWN_ROOT;
+  const historySize = { diskPath: databaseDisk(env), write: (line: string) => { process.stderr.write(`${line}\n`); } };
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
@@ -444,7 +484,7 @@ export async function serveQaFromEnvironment(
       readers: await loadResearchReaders(readersFile, protectedCheckoutRoots()),
       ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }),
     };
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports,
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports, historySize,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}), ...(researchReaders ? { researchReaders } : {}) });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
@@ -497,6 +537,7 @@ export async function serveQaFromEnvironment(
     return await startQaServer({ ...config, authoringToken }, {
       problemReports,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
+      historySize,
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchReaders ? { researchReaders } : {}),

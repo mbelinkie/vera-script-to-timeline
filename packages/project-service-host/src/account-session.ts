@@ -7,7 +7,9 @@ import type { PrincipalRef } from "@vera/contracts";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
-import { createAuthoringHandler, isHistoryBrowserRoute, type TransitionEvidenceConfig } from "./authoring.js";
+import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
+  type YouTubePresentationHostPort } from "./authoring.js";
+import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 /** Host-owned trusted login integration. Never construct this from browser JSON/headers.
@@ -156,14 +158,26 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
   return { issue, upgrade, endSession };
 }
 
+/** What one signed-in person may reach beyond the script itself. Nothing here is taken from the browser. */
+export interface AccountAuthoring {
+  authorizeTimelineProject: AuthoringResearchAccess["authorizeTimelineProject"];
+  /** This person's own Research reads. Absent, every Research route refuses as before. */
+  research?: AuthoringResearchAccess;
+  researchMedia?: ResearchMediaConfig;
+  youtubePresentation?: YouTubePresentationHostPort;
+}
+
 /** Separate opt-in boundary; never enrolls a browser into the shared local identity. */
 export function createAccountAuthoringHandler(
   origin: string, mode: AccountMode, auth: ProjectAuthorizationService,
   projects: (request: Request) => Promise<Response>,
   transitionEvidence?: TransitionEvidenceConfig,
+  authoringFor?: (principal: PrincipalRef) => AccountAuthoring,
+  /** Only for the page's own headers: verified footage plays from the browser's memory. */
+  playsMedia?: ResearchMediaConfig,
 ) {
-  const handlers = new Map<string, { authorization: string; handler: ReturnType<typeof createAuthoringHandler> }>();
-  const assets = createAuthoringHandler(origin, "unused-account-assets", projects);
+  const handlers = new Map<string, { authorization: string; catalog: AuthoringResearchCatalog | undefined; handler: ReturnType<typeof createAuthoringHandler> }>();
+  const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined, playsMedia);
   const collaboration = mode.sessions && (!auth.sharedCatalog || mode.scriptPresence !== false) ?
     createBrowserCollaboration(origin, mode, auth) : undefined;
   let collaborationBundle: Promise<string> | undefined;
@@ -222,7 +236,9 @@ export function createAccountAuthoringHandler(
     const apiPath = reportsProblem ? PROBLEM_REPORT_API_PATH : "/v1" + url.pathname.slice("/authoring".length);
     const comments = PROJECT_COMMENTS_PATH.test(apiPath);
     const history = isHistoryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-    if ((url.search && !comments && !history) || !sameOriginBrowser(request)) {
+    // A Research read names its page or version; its own route checks exactly that.
+    const researchRead = request.method === "GET" && url.pathname.startsWith("/authoring/research/");
+    if ((url.search && !comments && !history && !researchRead) || !sameOriginBrowser(request)) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||
@@ -269,10 +285,10 @@ export function createAccountAuthoringHandler(
         reply(503, { error: "collaboration_unavailable" });
       if (url.pathname === "/authoring/session") return reply(404, { error: "not_found" });
       let authorizedRequest = request;
-      // A per-setting PATCH is not a script edit. The downstream transaction
+      // A per-setting PATCH, or a new project name, is not a script edit. The downstream transaction
       // checks manage_settings (including replays); never grant a document lease here.
       const settingsPatch = request.method === "PATCH" &&
-        /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/settings$/u.test(url.pathname);
+        /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/settings)?$/u.test(url.pathname);
       const countdownRoute = isCountdownBrowserRoute(url.pathname.slice("/authoring".length), request.method);
       if (request.method !== "GET" && !settingsPatch && !countdownRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
@@ -296,12 +312,14 @@ export function createAccountAuthoringHandler(
         }
       }
       let cached = handlers.get(session.sessionId);
-      if (!cached || cached.authorization !== session.authorization) {
+      // Asked on every request, so Research given or taken away counts at once.
+      const own = authoringFor?.(principal);
+      if (!cached || cached.authorization !== session.authorization || cached.catalog !== own?.research?.catalog) {
         // Bound transient per-session editor state; an eviction only loses Undo/split proof.
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
-        cached = { authorization: session.authorization,
-          handler: createAuthoringHandler(origin, session.authorization, projects, undefined, true,
-            undefined, undefined, undefined, transitionEvidence) };
+        cached = { authorization: session.authorization, catalog: own?.research?.catalog,
+          handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
+            own?.authorizeTimelineProject, own?.researchMedia, undefined, transitionEvidence, undefined, own?.youtubePresentation) };
         handlers.set(session.sessionId, cached);
       }
       return await cached.handler.handle(authorizedRequest);

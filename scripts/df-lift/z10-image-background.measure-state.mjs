@@ -75,6 +75,7 @@ export const stateHook = {
         at.setUTCMinutes(42, 0, 0);
         if (wanted.act) await page.clock.setSystemTime(at);
         await page.locator("[data-gear]").click();
+        await page.locator('[data-set-nav="video"]').click();
         const card = page.locator(selector + '[data-phase="ready"]');
         await card.waitFor({ state: "visible" });
         if (wanted.act) {

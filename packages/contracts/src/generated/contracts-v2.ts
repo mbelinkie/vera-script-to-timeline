@@ -572,6 +572,7 @@ export type TimelineEventV2 = {
           | "motion_route_unproven"
           | "unsupported_picture_kind";
       };
+  youtubePageComposite?: YouTubePageCompositeV1;
   music?: MusicEventV2;
   pictureTreatment?:
     | (StillPictureTreatmentV2 | SlatePictureTreatmentV2 | StillFramePictureTreatmentV2)
@@ -941,6 +942,10 @@ export interface SectionBlock {
 export interface ResolveCutV2 {
   narrationFrames?: number;
   narrationSourceStartFrame?: number;
+  /**
+   * The recording narrationFrames and narrationSourceStartFrame were measured on. They apply to no other recording.
+   */
+  narrationAudioHash?: string;
   clips: ResolveClipV2[];
   fulfilsRequest?: boolean;
 }
@@ -1086,6 +1091,7 @@ export interface YouTubePresentationV2 {
   enabled: boolean;
   capture: YouTubePresentationCapturePinV2;
   template: YouTubePresentationTemplatePinV2;
+  player?: YouTubePresentationPlayerV2;
   /**
    * @minItems 0
    * @maxItems 500
@@ -1105,6 +1111,23 @@ export interface YouTubePresentationCapturePinV2 {
 export interface YouTubePresentationTemplatePinV2 {
   projectRevisionId: string;
   packageDigest: string;
+}
+/**
+ * Where the clip plays on the page. Absent uses the template rectangle. A measurement never replaces a writer's correction for the same revision.
+ */
+export interface YouTubePresentationPlayerV2 {
+  measured?: YouTubePresentationPlayerRectV2;
+  correction?: YouTubePresentationPlayerRectV2;
+}
+/**
+ * Page units (1280 by 2880), checked against one immutable capture revision.
+ */
+export interface YouTubePresentationPlayerRectV2 {
+  revisionId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 export interface YouTubePresentationFrameV2 {
   id: string;
@@ -2020,6 +2043,10 @@ export interface CompilerDependenciesV2 {
   musicBindings?: (ReadyMusicBindingV2 | MissingMusicBindingV2)[];
   occurrenceResolutions: OccurrenceMediaResolutionV2[];
   preparedMedia: PreparedMediaBindingV1[];
+  /**
+   * Verified page pictures for enabled YouTube presentations. Absent when none is enabled.
+   */
+  youtubePages?: YouTubePageInputV1[];
   presenterAlignmentResolutions: PresenterAlignmentResolutionV1[];
   /**
    * Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.
@@ -2320,6 +2347,28 @@ export interface PreparedStillBackgroundV1 {
   color: string;
   width: number;
   height: number;
+}
+/**
+ * raster is the decoded size of the pinned page picture; clip is the clip's display size after any pixel aspect ratio.
+ */
+export interface YouTubePageInputV1 {
+  payloadId: string;
+  capture: YouTubePresentationCapturePinV2;
+  raster: PixelSizeV1;
+  clip: PixelSizeV1;
+  framing?: YouTubePresentationCropV21;
+}
+export interface PixelSizeV1 {
+  width: number;
+  height: number;
+}
+/**
+ * The one framing held for this use. Absent when the placement moves the camera or lights a highlight.
+ */
+export interface YouTubePresentationCropV21 {
+  x: number;
+  y: number;
+  width: number;
 }
 export interface PresenterAlignmentResolutionV1 {
   schemaVersion: "presenter-alignment/v1";
@@ -2628,6 +2677,36 @@ export interface EventProvenanceV2 {
     "reviewed_audio_boundaries/v1" | "measured_audio_boundaries/v1";
 }
 /**
+ * Present when this clip plays inside its frozen YouTube page. The clip, trim and sound stay on the event.
+ */
+export interface YouTubePageCompositeV1 {
+  version: 1;
+  page: {
+    capture: YouTubePresentationCapturePinV2;
+    raster: PixelSizeV1;
+  };
+  template: YouTubePresentationTemplatePinV2;
+  player: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    origin: "correction" | "measured" | "template";
+    reviewRequired: boolean;
+  };
+  /**
+   * The whole clip centered in the player; the rest of the player is fill.
+   */
+  clip: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+  fill: "#000000";
+  framing: YouTubePresentationCropV2;
+}
+/**
  * Verified music bed treatment in timeline-rate frames. The fade-out may be authored and cannot exceed the cue duration.
  */
 export interface MusicEventV2 {
@@ -2910,7 +2989,9 @@ export interface BuildDiagnosticV2 {
     | "LOWER_THIRD_TEMPLATE_MISMATCH"
     | "LOWER_THIRD_TOO_SHORT"
     | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"
-    | "TABLE_BUILD_UNAVAILABLE";
+    | "TABLE_BUILD_UNAVAILABLE"
+    | "YOUTUBE_PAGE_UNAVAILABLE"
+    | "YOUTUBE_PLAYER_REVIEW_REQUIRED";
   message: string;
   entity: EntityReferenceV2;
   evidence:

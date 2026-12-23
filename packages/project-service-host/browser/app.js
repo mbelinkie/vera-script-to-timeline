@@ -455,6 +455,7 @@ function observeLiveAuthoring(binding) {
 }
 const canEditAccount = () => !accountPanel.accountMode() ||
   !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
+const canRename = () => !accountPanel.accountMode() || accountRole === "producer" && !accountPanel.catalogManaged();
 const accountPanel = mountAccountPanel({
   root: element("account-panel"), request: api,
   onAccess: updateAccountAccess,
@@ -491,7 +492,7 @@ function updateAccountAccess(access) {
     for (const control of element("script-rows").querySelectorAll("button, input, select, textarea")) control.disabled = true;
     researchPanel?.close(); researchStillPanel?.close(); stashPanel?.close(false, true);
   } else if (previous !== accountRole && scriptDocument?.projectId === activeProjectId) renderEditor();
-  projectTitle.readOnly = accountRole !== "producer" || accountHold;
+  projectTitle.readOnly = !canRename() || accountHold;
   for (const id of ["undo", "open-sorting", "open-stash", "open-footage"]) element(id).hidden = !canEditAccount();
   element("undo-history").closest("details").hidden = !canEditAccount();
   if (!canEditAccount()) retrySave.hidden = true;
@@ -3670,7 +3671,7 @@ function setSortingMode(active) {
   authoring.classList.toggle("sorting-mode", active);
   element("sorting-view").hidden = !active;
   authoring.classList.toggle("sorting-edit", active && !preview);
-  projectTitle.readOnly = active;
+  projectTitle.readOnly = active || !canRename();
   if (!active) {
     stashScriptDrag = null;
     element("script-rows").inert = false;
@@ -3925,7 +3926,7 @@ function lockExtrasEditor(locked) {
   for (const id of ["script-rows", "stash-panel", "footage-panel", "research-still-panel"]) {
     element(id).inert = locked;
   }
-  projectTitle.readOnly = locked || accountPanel.accountMode() && (accountRole !== "producer" || !canEditAccount());
+  projectTitle.readOnly = locked || !canRename() || !canEditAccount();
   for (const id of ["open-footage", "open-stash"]) element(id).disabled = locked;
   updateUndo();
 }
@@ -4796,7 +4797,7 @@ element("discard-edit").addEventListener("click", () => {
 
 async function saveName() {
   clearTimeout(saveTimer);
-  if (accountPanel.accountMode() && (accountRole !== "producer" || !canEditAccount())) return;
+  if (!canRename() || !canEditAccount()) return;
   if (!project || pendingExtras || saving || conflicted) return;
   const title = projectTitle.value.trim();
   if (!pendingName) {
