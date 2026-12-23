@@ -14,6 +14,10 @@ import pytest
 from test_inbound_decisions import example
 from test_inbound_write import ROOT, bind, digest, expand, uid
 from vera_timeline_agent.inbound_write import reconcile_script
+from vera_timeline_agent.presenter_warning_validation import (
+    OutputConsistencyError,
+    validate_temporary_presenter_report,
+)
 from vera_timeline_agent.review_target_rules import inbound_review
 from vera_timeline_agent.v2_package import _compiler_hash
 
@@ -24,7 +28,7 @@ GRAPHIC_1 = "r15-v2-gfx-slow-then-sudden"
 GRAPHIC_2 = "r15-v3-gfx-recorded-signal"
 
 
-def compile_inputs(inputs: Json) -> Json:
+def compile_inputs(inputs: Json, part: str = "manifest") -> Json:
     result = subprocess.run(
         [
             "node_modules/.bin/tsx",
@@ -36,7 +40,8 @@ const {document, dependencies} = JSON.parse(readFileSync(0, 'utf8'));
 const r = compileTimelineV2(document, dependencies);
 const all = r.ok ? r.report.diagnostics : r.diagnostics;
 const bad = all.filter(d => !r.ok || ['blocking', 'error'].includes(d.severity));
-console.log(JSON.stringify(bad.length ? bad : r.manifest));
+const {manifest, report} = r.ok ? r : {};
+console.log(JSON.stringify(bad.length ? bad : {manifest, report}));
 """,
         ],
         input=json.dumps(inputs),
@@ -45,9 +50,10 @@ console.log(JSON.stringify(bad.length ? bad : r.manifest));
         check=True,
         cwd=ROOT,
     )
-    manifest = json.loads(result.stdout)
-    assert isinstance(manifest, dict), str(manifest)[:600]
-    return manifest
+    built = json.loads(result.stdout)
+    assert isinstance(built, dict), str(built)[:600]
+    found: Json = built[part]
+    return found
 
 
 def save_and_reload(script: bytes, folder: Path) -> bytes:
@@ -175,6 +181,7 @@ def narration_cut_already_built(case: Json) -> None:
     cut = {
         "narrationSourceStartFrame": 12,
         "narrationFrames": 300,
+        "narrationAudioHash": "sha256:vo-r6",
         "clips": [
             {
                 "offset": item["startFrame"] - 1500,
@@ -807,3 +814,107 @@ def test_accept_resolve_restores_a_trim_only_with_its_recording(
         timing["audioHash"] = timing["audio"]["audioHash"] = "sha256:" + voice * 64
         timing["audio"]["durationSamples"] = 100 * 2000
     assert spoken(compile_inputs(rebound(script, sources))) == expected
+
+
+def without_recording(inputs: Json) -> Json:
+    """The same script as saved before a trim named its recording."""
+    older = deepcopy(inputs)
+    document = older["document"]
+    del document["activeDraft"]["blocks"][0]["resolveCut"]["narrationAudioHash"]
+    del document["liveContentHash"]
+    document["liveContentHash"] = _compiler_hash(document)
+    older["dependencies"]["document"]["contentHash"] = document["liveContentHash"]
+    return older
+
+
+def test_an_older_unnamed_trim_is_never_guessed_to_fit(tmp_path: Path) -> None:
+    """The build under review was cut by it, but maybe wrongly: see #1995."""
+    accepted, built = narration_trim_built(tmp_path)
+    older = without_recording(accepted)
+    assert spoken(compile_inputs(older)) == (0, 96)
+    # ``built`` is what the compiler of that time made: starts at 12, lasts 80.
+    case = review_of(older, built, older, built)
+    trim_overlay(case, built)
+    row = older["document"]["activeDraft"]["blocks"][0]["id"]
+    original = json.dumps(older["document"]).encode()
+    script = save_and_reload(
+        reconcile_script(original, case, {row: "Accept Resolve"}), tmp_path
+    )
+    cut = cut_of(script, row)
+    # Still there and still unnamed, so every build goes on warning about it.
+    assert (cut["narrationSourceStartFrame"], cut["narrationFrames"]) == (12, 80)
+    assert "narrationAudioHash" not in cut
+    assert spoken(compile_inputs(rebound(script, older["dependencies"]))) == (0, 96)
+
+    # Trimming the narration itself again measures it on a known recording.
+    narration = next(e for e in built["events"] if e["kind"] == "narration")
+    seen_item(case, narration["eventId"]).update(
+        status=["trimmed"],
+        changes={
+            "durationFrames": {"before": 80, "after": 70},
+            "sourceEndFrame": {"before": 92, "after": 82},
+        },
+    )
+    script = save_and_reload(
+        reconcile_script(original, case, {row: "Accept Resolve"}), tmp_path
+    )
+    assert cut_of(script, row)["narrationAudioHash"] == "sha256:" + "f" * 64
+    assert spoken(compile_inputs(rebound(script, older["dependencies"]))) == (12, 70)
+
+
+def test_a_trim_of_the_new_recording_forgets_the_old_ones_start(tmp_path: Path) -> None:
+    accepted, _ = narration_trim_built(tmp_path)
+    current = recorded_again(accepted, NEW_WORDS, "d", 144)
+    built = compile_inputs(current)
+    case = review_of(current, built, current, built)
+    narration = next(e for e in built["events"] if e["kind"] == "narration")
+    seen_item(case, narration["eventId"]).update(
+        status=["trimmed"],
+        changes={
+            "durationFrames": {"before": 144, "after": 130},
+            "sourceEndFrame": {"before": 144, "after": 130},
+        },
+    )
+    row = current["document"]["activeDraft"]["blocks"][0]["id"]
+    script = save_and_reload(
+        reconcile_script(
+            json.dumps(current["document"]).encode(), case, {row: "Accept Resolve"}
+        ),
+        tmp_path,
+    )
+    cut = cut_of(script, row)
+    assert cut["narrationAudioHash"] == "sha256:" + "d" * 64
+    assert "narrationSourceStartFrame" not in cut
+    manifest = compile_inputs(rebound(script, current["dependencies"]))
+    assert spoken(manifest) == (0, 130)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_packaging_admits_only_the_true_trim_warning(
+    named: bool, tmp_path: Path
+) -> None:
+    """An unknown warning would stop the build that now plays every word."""
+    accepted, built = narration_trim_built(tmp_path)
+    inputs = (
+        recorded_again(accepted, NEW_WORDS, "d", 144)
+        if named
+        else without_recording(accepted)
+    )
+    document, manifest = inputs["document"], compile_inputs(inputs)
+    report = compile_inputs(inputs, "report")
+    # The native clips cover the row's presenter still, which packaging refuses
+    # for its own reasons. Only the narration is checked here.
+    for script in (document, accepted["document"]):
+        del script["activeDraft"]["blocks"][0]["primaryVisualSequence"]
+    assert [d["severity"] for d in report["diagnostics"]] == ["warning"]
+    assert validate_temporary_presenter_report(document, manifest, report) == set()
+
+    changed = deepcopy(report)
+    changed["diagnostics"][0]["message"] = "Something else."
+    twice = dict(report, diagnostics=report["diagnostics"] * 2)
+    for bad in (changed, twice):
+        with pytest.raises(OutputConsistencyError, match="narration trim warning"):
+            validate_temporary_presenter_report(document, manifest, bad)
+    # The trim does fit this recording, so the same warning would be false.
+    with pytest.raises(OutputConsistencyError, match="narration trim warning"):
+        validate_temporary_presenter_report(accepted["document"], built, report)

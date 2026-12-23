@@ -863,6 +863,19 @@ function matchedMusicDurationFrames(
   return sourceOutFrame - sourceInFrame;
 }
 
+/**
+ * The accepted Resolve trim for this recording, or none: bounds measured on
+ * another recording, or on one the script does not name, would cut words.
+ */
+export function narrationTrimV2(block: NarrationBlockV2, audioHash: string): { startFrame?: number; frames?: number; ignored?: string } {
+  const { narrationSourceStartFrame: startFrame, narrationFrames: frames, narrationAudioHash: madeFor } = block.resolveCut ?? {};
+  if (startFrame === undefined && frames === undefined) return {};
+  if (madeFor === audioHash) return { ...(startFrame === undefined ? {} : { startFrame }), ...(frames === undefined ? {} : { frames }) };
+  return { ignored: madeFor === undefined
+    ? "The narration trim accepted from Resolve does not say which recording it was made for, so the narration plays in full. Trim it again in Resolve to keep the cut."
+    : "The narration trim accepted from Resolve was made for another recording, so the new narration plays in full." };
+}
+
 function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, requireVerifiedMusicBinding = true): { rows: ProgramRow[]; diagnostics: BuildDiagnosticV2[] } {
   const diagnostics: BuildDiagnosticV2[] = [];
   const active: Array<NarrationBlockV2 | VisualOnlyBlockV2> = [];
@@ -951,7 +964,7 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
         tokenTimes.set(mark.tokenId, { start, end, evidenced: !!end });
         if (start) tokenFrames.set(mark.tokenId, framesAt(start, rateFraction(dependencies.timeline.frameRate)));
       }
-      const durationFrames = block.resolveCut?.narrationFrames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
+      const durationFrames = narrationTrimV2(block, audio.audioHash).frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
       rows.push({ kind: "narration", block, map, startFrame: cursor, durationFrames, tokenFrames, tokenTimes });
       cursor = safe(BigInt(cursor) + BigInt(durationFrames), "timeline duration");
       continue;
@@ -991,7 +1004,7 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
         tokenFrames.set(item.tokenId, framesAt(start, rateFraction(dependencies.timeline.frameRate)));
         prior = start;
       });
-      const durationFrames = block.resolveCut?.narrationFrames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
+      const durationFrames = narrationTrimV2(block, audio.audioHash).frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
       if (durationFrames <= 0) throw new RangeError("narration audio collapses to zero frames");
       const audioDuration = frac(BigInt(audio.durationSamples), BigInt(audio.sampleRate));
       if (map.tokens.some((item) => {
@@ -3007,7 +3020,8 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
       const provenanceEvidence = "verification" in row.map ? boundaryEvidenceOutputFieldsV2(row.map, sha256CanonicalJson(row.map)) : {};
       const start = row.startFrame; const end = start + row.durationFrames;
       // An accepted Resolve head trim starts the narration audio later in its source.
-      const head = row.block.resolveCut?.narrationSourceStartFrame;
+      const { startFrame: head, ignored } = narrationTrimV2(row.block, row.map.audio!.audioHash);
+      if (ignored) resolved.diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", ignored, entity("block", row.block.id, "resolveCut"), undefined, ["none"], "warning"));
       const narrationSource = head === undefined ? null : { startFrame: head, endFrame: head + row.durationFrames };
       const eventId = stableId(`narration:${document.id}:${row.block.id}:${row.map.audio!.narrationAssetId}`);
       resolved.events.push({ eventId, kind: "narration", trackId: dependencies.roles.narrationTrackId, trackRole: "narration", recordRange: { startFrame: start, endFrame: end }, provenance: { documentId: document.id, blockId: row.block.id, sequenceId: null, slotId: null, payloadId: null, overlayEventId: null, sourceId: row.map.audio!.narrationAssetId, originalSourceHash: row.map.audio!.audioHash, deliveredSourceHash: row.map.audio!.audioHash, timingMapHash: row.map.timingHash, ...provenanceEvidence, compilerVersion: dependencies.compiler.version }, sourceRange: narrationSource, sourceTimeMapping: null, preparationBindingHash: null, audio: null });

@@ -12,7 +12,7 @@ import { placementAnchorKeyV2, resolveTimedPlacementV2 } from "./authoring-v2-pl
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { defaultWordlessHoldV2, wordlessPlacementsV2 } from "./authoring-v2-wordless.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
-import { resolveAuthoringRecordGeometryV2, sourceFramesForDurationV2 } from "./compiler-core-v2.js";
+import { narrationTrimV2, resolveAuthoringRecordGeometryV2, sourceFramesForDurationV2 } from "./compiler-core-v2.js";
 import { EV24_COUNTRY_IDS, type readEv24AutomaticText } from "./ev24-lower-third.js";
 import type {
   AuthoringDefaultsV2, CompilerDependenciesV2, ContentSlot, FrameRangeV2, LowerThirdV2, NarratedVisualPayloadV2,
@@ -503,6 +503,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
       payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval", version: 1 };
     const probed: NarrationBlockV2 = { ...block, primaryVisualSequence: { id: block.id, slots: [probe], version: 1 } };
     let frames: number | null = null;
+    let head = 0;
     let usableMap: TimingMap | undefined;
     if (map) {
       const wordless = !("verification" in map) && (map.precision === "sentence_only" || map.precision === "estimated");
@@ -529,9 +530,11 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
         kind: "narration", voice: "computer", audioId: voice.audioId, name: "Computer voice", status: "available", card: null });
     } else {
       row.voice = "generated";
-      const head = block.resolveCut?.narrationSourceStartFrame ?? 0;
-      frames = block.resolveCut?.narrationFrames ?? frames;
       const audio = map!.audio!;
+      const trim = narrationTrimV2(block, audio.audioHash);
+      if (trim.ignored) row.notices.push(trim.ignored);
+      head = trim.startFrame ?? 0;
+      frames = trim.frames ?? frames;
       sounds.push({ id: `narration:${block.id}`, rowId: block.id, startFrame: row.startFrame, endFrame: row.startFrame + frames, timing: "measured", kind: "narration", voice: "generated",
         audioId: audio.narrationAssetId, cacheAssetId: audio.cacheAssetId, locator: audio.locator, sourceStartFrame: head, name: "Narration", status: "available", card: null });
     }
@@ -539,7 +542,6 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     const words = spreadWords(block, duration, usableMap);
     const spread = spreadMap(block, words, samples, sampleRate);
     row.endFrame = row.startFrame + frames;
-    const head = row.voice === "generated" ? block.resolveCut?.narrationSourceStartFrame ?? 0 : 0;
     const inRow = (frame: number): number => Math.min(row.endFrame, Math.max(row.startFrame, row.startFrame + frame - head));
     words.forEach((word, at) => {
       const following = words[at + 1];

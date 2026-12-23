@@ -221,7 +221,8 @@ describe("preview plan against the build compiler", () => {
     const cue = document.rowAudioSpans![0]!;
     Object.assign(cue, { startRowId: row!.id, endRowId: row!.id, timing: { sourceInFrame: 0, timelineIn: { kind: "word", anchor: wordAnchor(row!, 4) },
       timelineOut: { kind: "word", anchor: { ...wordAnchor(row!, 8), affinity: "after" } } } });
-    row!.resolveCut = { narrationFrames: 200, narrationSourceStartFrame: 10, clips: [
+    const recording = [...dependencies.narrationTimingMaps, ...dependencies.narrationBoundaryEvidence ?? []].find((map) => map.blockId === row!.id)!;
+    row!.resolveCut = { narrationFrames: 200, narrationSourceStartFrame: 10, narrationAudioHash: recording.audioHash, clips: [
       { trackKind: "video", trackIndex: 1, offset: 0, durationFrames: 120, mediaId: "m1", name: "Alternate take" }, { trackKind: "video", trackIndex: 1, offset: 5000, durationFrames: 80, mediaId: "m2" }] };
     const result = compileTimelineV2(document, dependencies);
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
@@ -230,6 +231,19 @@ describe("preview plan against the build compiler", () => {
     expectSameTimes(plan, { ...result.manifest, boundaryEvidence: [] }, false);
     const cut = result.manifest.events.filter((event) => event.kind === "resolve_clip").map((event) => event.recordRange);
     expect(plan.pictures.filter((picture) => picture.kind === "resolve_clip").map(({ startFrame, endFrame }) => ({ startFrame, endFrame }))).toEqual(cut);
+    // Trims made for another recording, or for one the script does not name, are left out here as in the build.
+    for (const madeFor of [`sha256:${"9".repeat(64)}`, undefined]) {
+      const other = structuredClone(document);
+      const { narrationAudioHash: _, ...trim } = row!.resolveCut;
+      narrationRows(other)[1]!.resolveCut = { ...trim, ...(madeFor ? { narrationAudioHash: madeFor } : {}) };
+      const rebuilt = compileTimelineV2(other, dependencies);
+      if (!rebuilt.ok) throw new Error(JSON.stringify(rebuilt.diagnostics));
+      const full = buildPreviewPlanV2(inputFor(other, dependencies));
+      expectSameTimes(full, { ...rebuilt.manifest, boundaryEvidence: [] }, false);
+      const heard = full.sounds.find((sound) => sound.kind === "narration" && sound.rowId === row!.id);
+      expect(heard).toMatchObject({ sourceStartFrame: 0 });
+      expect(full.rows.find((item) => item.rowId === row!.id)!.notices).toEqual(rebuilt.report.diagnostics.filter((item) => item.entity.id === row!.id).map((item) => item.message));
+    }
     const stale = buildPreviewPlanV2({ ...inputFor(document, dependencies), timing: [] });
     expectSound(stale, { ...document, activeDraft: { ...document.activeDraft, blocks: document.activeDraft.blocks.filter((block) => block !== row) } });
     expect(stale.pictures.find((picture) => picture.kind === "resolve_clip")).toMatchObject({ status: "unsupported", card: "Only in Resolve: Alternate take" });

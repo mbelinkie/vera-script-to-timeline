@@ -941,6 +941,10 @@ export interface SectionBlock {
 export interface ResolveCutV2 {
   narrationFrames?: number;
   narrationSourceStartFrame?: number;
+  /**
+   * The recording narrationFrames and narrationSourceStartFrame were measured on. They apply to no other recording.
+   */
+  narrationAudioHash?: string;
   clips: ResolveClipV2[];
   fulfilsRequest?: boolean;
 }
