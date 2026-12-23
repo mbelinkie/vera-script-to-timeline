@@ -6,6 +6,8 @@ name: Validate
 # Other PRs always run lint, types and the other TypeScript tests, and run the
 # Python, service-host and design jobs only when they change what those jobs
 # test (scripts/ci-areas.mjs; unknown or shared paths run everything).
+# Every other test job waits for the four-minute "Fast gate" and is skipped if
+# it fails; the required job then fails too.
 # Branch protection requires the final "TypeScript and Python" job.
 on:
   pull_request:
@@ -109,11 +111,39 @@ jobs:
             -f state=success -f context=independent-review \
             -f description="Docs only: CI is the review (rule 6)"
 
+  gate:
+    # Quick checks that need no test shards: generated contracts, lint, types
+    # and the root script tests. It does not wait for "Classify changes", so it
+    # costs the test jobs no extra turn in the line for a machine, and it runs
+    # on every route.
+    name: Fast gate (contracts, lint, types, root tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Generated contracts
+        run: npm run check:contracts-generated
+      - name: Python lint and types
+        run: npm run lint:python && npm run typecheck:python
+      - name: Root script tests
+        run: VITEST_MAX_WORKERS=1 npm run test:typescript:root
+      - name: TypeScript lint
+        run: npm run lint:typescript
+      - name: TypeScript types
+        run: npm run typecheck:typescript
+      - name: Lockfiles unchanged
+        run: git diff --exit-code -- package-lock.json uv.lock
+
   checks:
-    # Everything except the service-host tests, which run in the sharded jobs
-    # below. Workspaces are chosen by exclusion (scripts/ci-workspace-tests.mjs).
-    name: Lint, types and other TypeScript tests
-    needs: classify
+    # Every workspace's tests except the service host's, which run in the sharded
+    # jobs below. Workspaces are chosen by exclusion (scripts/ci-workspace-tests.mjs).
+    name: Other TypeScript tests
+    needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -124,16 +154,10 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           chromium: "true"
-      - name: Contracts, TypeScript lint, types and tests
-        run: |
-          export VITEST_MAX_WORKERS=1
-          npm run check:contracts-generated
-          npm run lint:typescript
-          npm run typecheck:typescript
-          npm run test:typescript:others
-          npm run test:typescript:root
-      - name: Python lint and types
-        run: npm run lint:python && npm run typecheck:python
+      - name: Install Poppler for synthetic PDF qualification tests
+        run: sudo apt-get install --yes -q --no-install-recommends -o Acquire::Retries=3 poppler-utils
+      - name: Run every other workspace's tests
+        run: VITEST_MAX_WORKERS=1 npm run test:typescript:others
       - name: Lockfiles unchanged
         run: git diff --exit-code -- package-lock.json uv.lock
 
@@ -143,7 +167,7 @@ jobs:
     # it on that Mac (docs/verification/issue-174/qualify.py); never edit the
     # records or skip this job.
     name: Media preparation qualification
-    needs: classify
+    needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -161,7 +185,7 @@ jobs:
 
   service-host:
     name: Service host tests (${{ matrix.shard }}/2)
-    needs: classify
+    needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.service_host == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -181,7 +205,7 @@ jobs:
 
   python:
     name: Python tests (${{ matrix.shard }}/6)
-    needs: classify
+    needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.python == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -209,7 +233,7 @@ jobs:
     # same twice, missing Inter, or a locked region that no longer matches.
     # Six shards: each viewport split three ways by render group.
     name: Design fidelity (${{ matrix.viewport }}, ${{ matrix.shard }}/3)
-    needs: classify
+    needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
     runs-on: ubuntu-24.04
     # The seeded tests run in the separate "Design seed" jobs below (GitHub Pro, 2026-12-15).
@@ -270,7 +294,7 @@ jobs:
     # scripts/df-lift/seed-durations.json. Locally, `npm run fidelity:seed`
     # still runs everything in one go.
     name: Design seed (${{ matrix.part }})
-    needs: classify
+    needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -327,6 +351,14 @@ jobs:
           path: out/df-lift/next-seeded/1857-*.png
           if-no-files-found: ignore
           retention-days: 30
+      - name: Preserve synthetic Authoring stress evidence (#1879)
+        if: ${{ always() && matrix.part != 'app' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: authoring-content-stress-${{ strategy.job-index }}
+          path: out/df-lift/next-seeded/authoring-content-stress-1879
+          if-no-files-found: ignore
+          retention-days: 30
 
   df-lift-drift:
     # DF-05 (#1136): every checked-in df-lift output (browser/next/*.generated.*)
@@ -340,7 +372,7 @@ jobs:
     # Pull requests skip it when no changed path can affect a recipe's output
     # (scripts/ci-areas.mjs); main always runs it.
     name: Design lift drift (${{ matrix.shard }}/6)
-    needs: classify
+    needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' && needs.classify.outputs.lift != 'false' }}
     runs-on: ubuntu-24.04
     # The sequential recipe replay has grown past 45 minutes on hosted CI.
@@ -374,7 +406,7 @@ jobs:
     # drifted design file or a state it cannot reach. It compares two designs,
     # not the app, so pull requests skip it to free runners; main still runs it.
     name: Design fidelity (r30 versus r36)
-    needs: classify
+    needs: [classify, gate]
     if: ${{ github.event_name != 'pull_request' && needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -410,8 +442,8 @@ jobs:
     # DF-02 (#1110): the C0 check-in sheet for the Producer, built from the
     # shards' reports. Download the c0-sheet artifact and open index.html.
     name: Design fidelity (C0 sheet)
-    needs: [classify, fidelity, fidelity-r30-r36]
-    if: ${{ always() && github.event_name != 'pull_request' && needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
+    needs: [classify, gate, fidelity, fidelity-r30-r36]
+    if: ${{ always() && needs.gate.result == 'success' && github.event_name != 'pull_request' && needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -476,11 +508,24 @@ jobs:
           guard="$PWD/trusted/scripts/df-draft-guard.mjs"
           [ -f "$guard" ] || guard="$PWD/candidate/scripts/df-draft-guard.mjs"
           cd candidate && node "$guard"
+      # Tells the reviewer which values the design rules don't have (#1952). It
+      # never fails the job. Like the guard, the script comes from the base branch.
+      - name: List new colors, text sizes and corners
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          VERA_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          VERA_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          report="$PWD/trusted/scripts/design-values-report.mjs"
+          [ -f "$report" ] || report="$PWD/candidate/scripts/design-values-report.mjs"
+          cd candidate && node "$report"
 
   result:
     # The required check. Its name must stay "TypeScript and Python".
     name: TypeScript and Python
-    needs: [classify, docs-only, checks, media-qualification, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed]
+    needs: [classify, gate, docs-only, checks, media-qualification, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
@@ -492,6 +537,7 @@ jobs:
           RUN_DESIGN: ${{ needs.classify.outputs.design }}
           RUN_LIFT: ${{ needs.classify.outputs.design == 'true' && needs.classify.outputs.lift != 'false' }}
           CLASSIFY: ${{ needs.classify.result }}
+          GATE: ${{ needs.gate.result }}
           DOCS: ${{ needs.docs-only.result }}
           CHECKS: ${{ needs.checks.result }}
           MEDIA_QUALIFICATION: ${{ needs.media-qualification.result }}
@@ -505,8 +551,11 @@ jobs:
           SEED: ${{ needs.seed.result }}
         run: |
           echo "route=$ROUTE areas: python=$RUN_PYTHON service_host=$RUN_SERVICE_HOST design=$RUN_DESIGN"
-          echo "classify=$CLASSIFY docs=$DOCS checks=$CHECKS media_qualification=$MEDIA_QUALIFICATION service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0 df_draft_guard=$DF_GUARD lift=$LIFT seed=$SEED"
+          echo "classify=$CLASSIFY gate=$GATE docs=$DOCS checks=$CHECKS media_qualification=$MEDIA_QUALIFICATION service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0 df_draft_guard=$DF_GUARD lift=$LIFT seed=$SEED"
           [ "$CLASSIFY" = success ] || exit 1
+          # The gate always runs. If it fails, the jobs behind it are skipped,
+          # so this must fail here whatever they report.
+          [ "$GATE" = success ] || exit 1
           # The draft guard runs on pull requests only: skipped on push is fine.
           case "$DF_GUARD" in
             success) ;;

@@ -57,8 +57,8 @@ export function renderRowMenu(document, viewport, name, items) {
   for (const action of items) {
     const entry = item.instantiate(document, viewport,
       { "0:data-cmt-rm-item": action.key, "0.0.0.0:text": action.label, "0.1.0.0:text": action.sub });
-    // r36 leaves an empty helper line as an empty span.
-    if (!action.sub) entry.children[1].replaceChildren();
+    // No helper line, no empty span: the label then centres (#1934 row menu).
+    if (!action.sub) entry.children[1].remove();
     if (!action.wired) entry.setAttribute("data-z57-unwired", "");
     menu.append(entry);
   }

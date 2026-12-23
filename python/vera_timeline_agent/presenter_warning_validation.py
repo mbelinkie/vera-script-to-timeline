@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import wraps
 from typing import Any, ParamSpec, TypeVar, cast
 
@@ -45,6 +45,7 @@ _MUSIC_WARNING_CODES = frozenset(
         "MUSIC_SOURCE_SHORTER",
         "MUSIC_SPAN_INVALID",
         "MUSIC_SETTINGS_UNSUPPORTED",
+        "SPEECH_OVER_NARRATION",
     }
 )
 
@@ -88,9 +89,28 @@ def _stable_compiler_id(label: str) -> str:
     )
 
 
+def speech_over_narration_spans(events: Iterable[Json]) -> set[str]:
+    """Name each speech cue whose placed range meets a placed narration clip."""
+    placed = list(events)
+    narration = [
+        event["recordRange"] for event in placed if event.get("kind") == "narration"
+    ]
+    return {
+        event["music"]["spanId"]
+        for event in placed
+        if event.get("kind") == "row_audio" and event.get("trackRole") == "dialogue"
+        if any(
+            spoken["startFrame"] < event["recordRange"]["endFrame"]
+            and spoken["endFrame"] > event["recordRange"]["startFrame"]
+            for spoken in narration
+        )
+    }
+
+
 def _validate_music_diagnostic(
     diagnostic: Any,
     spans: set[str],
+    events: dict[str, Json],
 ) -> None:
     """Accept compiler-shaped music diagnostics for authored spans."""
     _require(
@@ -99,6 +119,11 @@ def _validate_music_diagnostic(
     code = diagnostic.get("code")
     span_id = _identity(diagnostic.get("entity", {}).get("id"))
     _require(span_id in spans, "music warning does not name an authored span")
+    _require(
+        code != "SPEECH_OVER_NARRATION"
+        or span_id in speech_over_narration_spans(events.values()),
+        "speech warning does not name speech placed over narration",
+    )
     message = diagnostic.get("message")
     _require(
         type(message) is str
@@ -591,6 +616,7 @@ def validate_temporary_presenter_report(
             _validate_music_diagnostic(
                 diagnostic,
                 music_spans,
+                events,
             )
             recovery_diagnostics.append(diagnostic)
             continue

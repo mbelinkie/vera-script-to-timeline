@@ -16,6 +16,6 @@
   text-wrap: pretty;
   min-width: 0;
 }
-@media (max-width: 1024px) {
+@media (max-width: 1151px) {
   #next-footer .z50-foot-note { font-size: 11px; }
 }

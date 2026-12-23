@@ -32,6 +32,7 @@ import {
   compareStructure,
   checkMaskLimits,
   exceptionsFor,
+  inRectangles,
   loadFidelityInputs,
   maskRectangles,
   stageDesign,
@@ -170,17 +171,17 @@ async function startAppHost({ clipBreaker = false } = {}) {
  * callback hands the gate the origin, the project and the enrolled browser storage, then holds the
  * host open until stop().
  */
-export async function startSeededApp(seedRun, { viewer: wantViewer = false, editor: wantEditor = false } = {}) {
+export async function startSeededApp(seedRun, { viewer: wantViewer = false, editor: wantEditor = false, researcher: wantResearcher = false } = {}) {
   const run = seedRun ?? (await import("./df-lift/measure-seed.mjs")).withSeed;
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   let opened;
   const ready = new Promise((resolve, reject) => { opened = { resolve, reject }; });
-  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer, editor, readSaved }) => {
+  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer, editor, researcher, readSaved }) => {
     const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
-    opened.resolve({ origin, projectId, account, viewer, editor, saved, revision: saved.revision, selectFixture, storageState: await page.context().storageState() });
+    opened.resolve({ origin, projectId, account, viewer, editor, researcher, saved, revision: saved.revision, selectFixture, storageState: await page.context().storageState() });
     await held;
-  }, { viewer: wantViewer, ...(wantEditor ? { editor: true } : {}) })).then(() => opened.reject(new Error("the seed finished without opening the project")),
+  }, { viewer: wantViewer, ...(wantEditor ? { editor: true } : {}), ...(wantResearcher ? { researcher: true } : {}) })).then(() => opened.reject(new Error("the seed finished without opening the project")),
     (error) => opened.reject(error));
   const app = await ready;
   return { ...app, stop: async () => { release(); await finished; } };
@@ -544,6 +545,18 @@ async function waitForScreen(page, selector) {
   await screen.waitFor({ state: "visible", timeout: 1_000 });
 }
 
+/**
+ * Chromium photographs an area below the fold by making the window 1x1 for a moment. When a design's
+ * resize handler ran in that moment, it laid itself out for a 1 px window: r36's Clip player took 18 to
+ * over 30 seconds and was left in another place. No design is measured at that size, so the design is
+ * not told of it; the resize back to its real size still arrives.
+ */
+export async function hideCaptureWindow(page) {
+  await page.addInitScript(() => window.addEventListener("resize", (event) => {
+    if (window.innerWidth <= 1 && window.innerHeight <= 1) event.stopImmediatePropagation();
+  }, true));
+}
+
 export async function openDesign(browser, server, references, staged, side, viewportName, waitSelector) {
   const viewport = VIEWPORTS[viewportName];
   const window = side.window ?? { width: viewport.width, height: viewport.height };
@@ -551,6 +564,7 @@ export async function openDesign(browser, server, references, staged, side, view
   const log = { errors: [], blocked: new Set(), unmapped: new Set() };
   await routeDesignNetwork(context, references, log);
   const page = await context.newPage();
+  await hideCaptureWindow(page);
   watchPage(page, log);
   // The clock runs until it is paused, and pauseAt refuses a time in the past, so
   // install it a minute early: a busy machine can take over a second to get here.
@@ -665,20 +679,26 @@ export async function selectNextCaptureApp(app, plan) {
 // Probe the real account before resolving a Viewer state. The actual capture
 // opens a fresh isolated context with that same storage and verifies again.
 export async function viewerCaptureSession(browser, app, region) {
-  const { needsEditor, needsViewer, withEditorSession, withViewerSession } = await import("./df-lift/measure-seed.mjs");
-  if (needsEditor(region) && app.editor) return withEditorSession(browser, app, ({ role }) => ({ role }));
-  if (!needsViewer(region) || !app.viewer) return undefined;
-  return withViewerSession(browser, app, ({ role }) => ({ role }));
+  const { requiredRoleAccount, withRequiredSession } = await import("./df-lift/measure-seed.mjs");
+  const { headerRoleAccount } = await import("./df-lift/z10-header.measure-state.mjs");
+  const required = requiredRoleAccount(region);
+  if (!required || !app[required] && !headerRoleAccount(region)) return undefined;
+  return withRequiredSession(browser, app, region, ({ role }) => ({ role }));
 }
 
 export async function captureAccount(app, region, plan) {
-  const { needsEditor, needsViewer } = await import("./df-lift/measure-seed.mjs");
-  if (needsEditor(region)) {
-    if (!app.editor?.storageState || !app.editor.actorId || app.editor.origin === app.origin)
-      throw new Error("Editor capture needs a separate seeded account");
-    return app.editor;
+  const { requiredRoleAccount } = await import("./df-lift/measure-seed.mjs");
+  const { headerRoleAccount } = await import("./df-lift/z10-header.measure-state.mjs");
+  const required = requiredRoleAccount(region);
+  if (required && required !== "viewer") {
+    const label = required === "editor" ? "Editor" : "Researcher", account = app[required];
+    if (!account?.storageState || !account.actorId || account.origin === app.origin)
+      throw new Error(label + " capture needs a separate seeded account");
+    if (headerRoleAccount(region) && (plan?.signedIn || plan?.provisionFixture !== undefined))
+      throw new Error("Role capture cannot use the Producer account or enrolled fixture");
+    return account;
   }
-  if (needsViewer(region)) {
+  if (required === "viewer") {
     if (!app.viewer?.storageState || !app.viewer.actorId || app.viewer.origin === app.origin)
       throw new Error("Viewer capture needs a separate seeded account");
     if (plan?.signedIn) throw new Error("Viewer capture cannot use the Producer account");
@@ -705,9 +725,11 @@ async function openApp(browser, appStorage, app, region, viewportName, plan) {
   const log = { errors: [], blocked: new Set(), unmapped: new Set() };
   watchPage(page, log);
   const selectedTraffic = app.selected ? recordNextRequests(page, app.origin) : null;
+  const { headerRoleAccount } = await import("./df-lift/z10-header.measure-state.mjs");
+  const roleTraffic = headerRoleAccount(region) ? recordNextRequests(page, app.origin) : null;
   try {
     const clipBreaker = await openAppState(page, app, region, viewport, viewportName, plan);
-    return { context, page, log, selected: app.selected, selectedTraffic, clipBreaker };
+    return { context, page, log, selected: app.selected, selectedTraffic, clipBreaker, roleTraffic, origin: app.origin };
   } catch (error) {
     await context.close().catch(() => undefined);
     throw error;
@@ -808,8 +830,12 @@ export function decideSelfRender({ firstSecond, thirdFirst = null, thirdSecond =
   };
 }
 
-/** #122 evidence images: a 50/50 overlay and a magenta difference mask. */
-export function evidenceImages(source, candidate) {
+/**
+ * #122 evidence images: a 50/50 overlay and a magenta difference mask. A pixel only one side has is
+ * painted (blue app-only, red design-only) unless `rectangles` covers it (#1465: an accepted size's
+ * masked strip).
+ */
+export function evidenceImages(source, candidate, rectangles = []) {
   const width = Math.max(source.width, candidate.width);
   const height = Math.max(source.height, candidate.height);
   const overlay = blankPng(width, height, [242, 243, 245]);
@@ -820,6 +846,7 @@ export function evidenceImages(source, candidate) {
       const inSource = x < source.width && y < source.height;
       const inCandidate = x < candidate.width && y < candidate.height;
       if (!inSource || !inCandidate) {
+        if (inRectangles(rectangles, x, y)) continue;
         const color = inSource ? [222, 57, 57] : [55, 114, 220];
         overlay.data.set([...color, 255], outputOffset);
         diff.data.set([...color, 255], outputOffset);
@@ -875,8 +902,9 @@ export function compareCaptures(left, right, { rectangles = [], ignoreProperties
   const stable = left.base.stable && right.base.stable;
   const pass = stable && pixels.pixelIdentical && structure.match && routes.every((route) => route.pass) &&
     maskLimits.every((limit) => limit.pass);
-  // Cut (#1450): the evidence shows every one-sided strip, as on main, even for an accepted size pair.
-  return { pass, stable, pixels, structure, routes, maskLimits, images: evidenceImages(leftPng, rightPng) };
+  // #1465: mask the evidence strips only for an accepted size pair; a rejected size still shows its extra rows.
+  const evidenceRectangles = pixels.acceptedSize ? rectangles : [];
+  return { pass, stable, pixels, structure, routes, maskLimits, images: evidenceImages(leftPng, rightPng, evidenceRectangles) };
 }
 
 function summarize(comparison) {
@@ -1133,9 +1161,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       appStorage = await enrollAppStorage(browser, app);
     }
     if (verification.pass && hosts.next) {
-      const { needsEditor, needsViewer } = await import("./df-lift/measure-seed.mjs");
-      const wants = needs => work.some(({ groups }) => groups.some(group => group.regions.some(needs)));
-      nextApp = await startSeededApp(undefined, { viewer: wants(needsViewer), editor: wants(needsEditor) });
+      const { requestedRoleAccounts } = await import("./df-lift/measure-seed.mjs");
+      nextApp = await startSeededApp(undefined, requestedRoleAccounts(work.flatMap(({ groups }) => groups.flatMap(group => group.regions))));
       nextStorage = await enrollAppStorage(browser, nextApp);
       // Z23's audio over a visuals-only row needs the separate two-bed project.
       const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
@@ -1334,8 +1361,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         let appCapture;
         try {
           opened = await openApp(browser, regionStorage, regionApp, region, viewportName, plan);
-          const { needsEditor, needsViewer, assertReceipt } = await import("./df-lift/measure-seed.mjs");
-          const member = needsViewer(region) || needsEditor(region);
+          const { requiredRoleAccount, assertReceipt } = await import("./df-lift/measure-seed.mjs");
+          const member = requiredRoleAccount(region) !== null;
           if (member) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
           appCapture = await captureSide(opened.page, region, "app", viewportName, opened.clipBreaker?.advance);
           await opened.clipBreaker?.verify();
@@ -1348,6 +1375,10 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           if (member) {
             await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
             await plan.verify({ page: opened.page, viewport: viewportName });
+          }
+          if (opened.roleTraffic) {
+            assert.ok(opened.roleTraffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === opened.origin),
+              "role header capture loads only same-origin GETs");
           }
         } finally {
           await opened?.context.close().catch(() => undefined);
