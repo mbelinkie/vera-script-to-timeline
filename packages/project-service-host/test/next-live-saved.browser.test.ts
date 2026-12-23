@@ -154,6 +154,47 @@ it("moves a section while the other person types in it, and both see it in its n
   });
 }, 90_000);
 
+it("adds, renames and undoes a section break while the other person writes, without losing the name being typed", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const headings = (page: Page) => page.locator("#z20-script [data-sechead] h2").allInnerTexts();
+    await caret(b, rows[0]!, 9);
+    const typing = b.keyboard.type(" typed the whole time", { delay: 60 });
+    await a.locator(`[data-z20-gap-from="${rows[1]!}"][data-z20-gap-to="${rows[2]!}"] [data-z20-gap-more]`).click();
+    await a.locator('[data-z20-section-item="add"]').click();
+    await a.keyboard.type("The crossing", { delay: 60 });
+    await typing;
+    // B adds a row too: the unfinished name stays where it is.
+    await b.keyboard.press("Tab");
+    await b.keyboard.type("new row");
+    await expect.poll(async () => (await texts(b)).includes("new row")).toBe(true);
+    expect(await a.locator("[data-secedit]").inputValue()).toBe("The crossing");
+    await a.keyboard.press("Enter");
+    const words = ["alpha one typed the whole time", "new row", "beta two", "gamma three"];
+    for (const page of [a, b]) {
+      await expect.poll(() => headings(page), { timeout: 5_000 }).toEqual(["The crossing"]);
+      await shows(page, words);
+    }
+    await a.locator("[data-sechead]").hover();
+    await a.locator("[data-secmore]").click();
+    await a.locator('[data-z20-section-item="rename"]').click();
+    await a.keyboard.type("Fog");
+    await a.keyboard.press("Enter");
+    await expect.poll(() => headings(b), { timeout: 5_000 }).toEqual(["Fog"]);
+    await a.locator("[data-undo]").click();
+    await expect.poll(() => headings(b), { timeout: 5_000 }).toEqual(["The crossing"]);
+    await undoFocused(a);
+    // Undoing the break takes nothing of B's with it.
+    await a.locator("[data-undo]").click();
+    for (const page of [a, b]) {
+      await expect.poll(() => headings(page), { timeout: 5_000 }).toEqual([]);
+      await shows(page, words);
+    }
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(words);
+    expect([await status(a), await status(b)]).toEqual(["", ""]);
+  });
+}, 90_000);
+
 it("keeps a pending order when the other person removes a row it moves, and goes on if they undo that", async () => {
   await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner", "&z56-state=sorting"), open("editor")]);

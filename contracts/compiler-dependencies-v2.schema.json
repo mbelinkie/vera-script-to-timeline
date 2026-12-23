@@ -60,6 +60,10 @@
       "minimum": -60,
       "maximum": 0
     },
+    "rowAudioTreatment": {
+      "description": "Frozen Producer sound defaults (#646). Omitted keeps the earlier short fades and the refusal of unacknowledged speech over narration.",
+      "$ref": "#/$defs/RowAudioTreatmentV2"
+    },
     "musicBindings": {
       "description": "Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.",
       "type": "array",
@@ -715,6 +719,29 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        }
+      }
+    },
+    "RowAudioTreatmentV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["defaultFadeMs", "speechOverNarration"],
+      "properties": {
+        "defaultFadeMs": {
+          "description": "Fade in and out for each saved role when the cue saves no fade. A default shortens to fit a short cue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["music", "ambience", "effects", "dialogue"],
+          "properties": {
+            "music": { "type": "integer", "minimum": 0, "maximum": 8000 },
+            "ambience": { "type": "integer", "minimum": 0, "maximum": 8000 },
+            "effects": { "type": "integer", "minimum": 0, "maximum": 8000 },
+            "dialogue": { "type": "integer", "minimum": 0, "maximum": 8000 }
+          }
+        },
+        "speechOverNarration": {
+          "description": "Speech over narration builds with a warning. Neither sound is muted.",
+          "const": "warn"
         }
       }
     },

@@ -306,6 +306,7 @@ class PrimaryVisualPayload1(TypedDict):
     kind: Literal["on_camera"]
     presenterChoiceId: EntityId | None
     framing: NotRequired[Literal["wide", "tight"]]
+    framingBy: NotRequired[Literal["vera"]]
 
 
 class PrimaryVisualPayload2(TypedDict):

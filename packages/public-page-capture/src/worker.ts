@@ -8,7 +8,6 @@ import type {
   FailAttemptResponse,
   LeaseAssignment,
   LeaseProof,
-  PublicPageCaptureProvenanceV1,
   StagedObjectDescriptor,
   StagingGrant,
 } from "@vera/contracts";
@@ -21,7 +20,7 @@ import {
   type Route,
 } from "playwright";
 
-import { validateProvenance } from "./contracts.js";
+import { validateCaptureObservationProvenance } from "./contracts.js";
 import { canonicalJson, sha256, type JsonValue } from "./crypto.js";
 import { captureFailureRecovery } from "./errors.js";
 import { captureConfigurationVersionId } from "./identities.js";
@@ -37,8 +36,12 @@ import {
   CAPTURE_PROFILE_V2_DIGEST,
   OUTPUT_HEIGHT,
   OUTPUT_WIDTH,
+  YOUTUBE_WATCH_CAPTURE_PROFILE,
 } from "./profile.js";
 import { locatePassage, type PassageRect } from "./passage.js";
+import { observationProfileName, observationSchemaVersion, type CaptureObservationProvenance } from "./observation-provenance.js";
+import { qualifiedWatchVideoId, youTubeWatchAdapter } from "./youtube-watch.js";
+import type { PdfObservation, PdfObservationQualification } from "./pdf-observation.js";
 import type { CaptureService } from "./service.js";
 
 export type CaptureWorkerProtocolPort = Pick<
@@ -69,6 +72,7 @@ export interface LocalCaptureWorkerDependencies {
   readonly guardFactory: (profile: CaptureProfileV1) => PublicEgressGuard;
   readonly protocol: CaptureWorkerProtocolPort;
   readonly runtime: CaptureWorkerRuntime;
+  readonly youtubePdfQualification?: PdfObservationQualification;
   readonly browserType?: typeof chromium;
   readonly delay?: (milliseconds: number) => Promise<void>;
   readonly id?: () => string;
@@ -106,6 +110,7 @@ export type CaptureWorkerRunResult =
 interface BrowserObservation {
   readonly highlightRects: readonly PassageRect[];
   readonly raster: Buffer;
+  readonly pdfObservation?: PdfObservation;
   readonly title: string | null;
   readonly warnings: readonly string[];
 }
@@ -165,7 +170,8 @@ function leaseProof(
   };
 }
 
-function stagedDescriptor(staged: StagedObject): StagedObjectDescriptor {
+function stagedDescriptor(staged: StagedObject, profile?: CaptureProfileV1): StagedObjectDescriptor {
+  if (staged.purpose === "pdf") throw new Error("PDF staging requires the internal representation path.");
   if (staged.purpose === "raster") {
     return {
       stagingObjectId: staged.stagingObjectId,
@@ -174,8 +180,8 @@ function stagedDescriptor(staged: StagedObject): StagedObjectDescriptor {
       digest: staged.digest,
       byteLength: staged.byteLength,
       mimeType: "image/png",
-      width: OUTPUT_WIDTH,
-      height: OUTPUT_HEIGHT,
+      width: profile ? profile.render.viewportWidth * profile.render.deviceScaleFactor : OUTPUT_WIDTH,
+      height: profile ? profile.render.viewportHeight * profile.render.deviceScaleFactor : OUTPUT_HEIGHT,
       encoding: "png",
       color: "srgb",
       alpha: "opaque",
@@ -259,7 +265,7 @@ function workerAuthorization(
   runtime: CaptureWorkerRuntime,
   decisionId: string,
   at: Date,
-): PublicPageCaptureProvenanceV1["authorization"] {
+): CaptureObservationProvenance["authorization"] {
   return {
     principal: {
       principalKind: "service",
@@ -278,13 +284,10 @@ function workerAuthorization(
 function workerRequest(
   assignment: LeaseAssignment,
   at: Date,
-): PublicPageCaptureProvenanceV1["request"] {
+): CaptureObservationProvenance["request"] {
   const inspected = inspectPublicUrl(assignment.exactRequestedUrl);
   const regionIntent = assignment.regionIntent ?? { kind: "full_viewport" };
-  const profileName =
-    assignment.profile.profileVersion === 2
-      ? "vera-public-page-capture-v2"
-      : "vera-public-page-capture-v1";
+  const profileName = observationProfileName(assignment.profile.profileVersion);
   return {
     triggerKind: "now",
     requestedUrl: inspected.canonicalUrl,
@@ -310,11 +313,8 @@ function runtimeRecord(
   runtime: CaptureWorkerRuntime,
   profile: CaptureProfileV1,
   cleanProfileId: string,
-): PublicPageCaptureProvenanceV1["runtime"] {
-  const profileName =
-    profile.profileVersion === 2
-      ? "vera-public-page-capture-v2"
-      : "vera-public-page-capture-v1";
+): CaptureObservationProvenance["runtime"] {
+  const profileName = observationProfileName(profile.profileVersion);
   return {
     workerBuildId: runtime.workerBuildId,
     workerBuildDigest: runtime.workerBuildDigest,
@@ -334,8 +334,8 @@ function runtimeRecord(
     locale: "en-US",
     timezone: "UTC",
     userAgentProfile: profileName,
-    viewport: { width: 1920, height: 1080 },
-    deviceScaleFactor: 2,
+    viewport: { width: profile.render.viewportWidth, height: profile.render.viewportHeight },
+    deviceScaleFactor: profile.render.deviceScaleFactor,
     colorProfile: "srgb",
     outputFormat: "png",
     blockedCapabilities: [...blockedCapabilities],
@@ -372,7 +372,7 @@ function elapsedMilliseconds(startedMonotonic: number): number {
 
 function revisionNetwork(
   input: RevisionProvenanceInput,
-): PublicPageCaptureProvenanceV1["network"] {
+): CaptureObservationProvenance["network"] {
   const { finishedAt, network, observation, runtime } = input;
   const top = network.topLevel;
   const dnsAdmissions = network.responses
@@ -409,7 +409,7 @@ function revisionNetwork(
       status: hop.status,
       locationDigest: null,
       admitted: hop.admitted,
-    })) as PublicPageCaptureProvenanceV1["network"]["redirectChain"],
+    })) as CaptureObservationProvenance["network"]["redirectChain"],
     finalUrl: top.finalUrl,
     redactedFinalUrl: top.redactedFinalUrl,
     response: {
@@ -423,7 +423,7 @@ function revisionNetwork(
     subresourceManifestDigest: sha256(network.subresources),
     actualConnectionCount: peerConnections.length,
     denial: null,
-  } as unknown as PublicPageCaptureProvenanceV1["network"];
+  } as unknown as CaptureObservationProvenance["network"];
 }
 
 function provenanceTiming(
@@ -432,7 +432,7 @@ function provenanceTiming(
   finishedAt: Date,
   durationMilliseconds: number,
   terminal: boolean,
-): PublicPageCaptureProvenanceV1["timing"] {
+): CaptureObservationProvenance["timing"] {
   return {
     serverStartedAt: assignment.issuedAt,
     workerStartedAt: assignment.issuedAt,
@@ -447,7 +447,7 @@ function provenanceTiming(
     jobDeadlineMilliseconds:
       assignment.profile.stability.hardDeadlineMilliseconds,
     retryNumber: assignment.leaseEpoch - 1,
-    retryBudget: 2,
+    retryBudget: assignment.profile.limits.retries,
     leaseHistory: [
       {
         event: "claimed",
@@ -482,7 +482,7 @@ function provenanceTiming(
 
 function buildRevisionProvenance(
   input: RevisionProvenanceInput,
-): PublicPageCaptureProvenanceV1 {
+): CaptureObservationProvenance {
   const {
     assignment,
     attemptId,
@@ -500,7 +500,7 @@ function buildRevisionProvenance(
     message: "The capture policy blocked or bounded a page behavior.",
   }));
   const value = {
-    schemaVersion: "public-page-capture-provenance/v1",
+    schemaVersion: observationSchemaVersion(assignment.profile.profileVersion),
     recordType: "revision_observation",
     identity: {
       projectId: assignment.projectId,
@@ -534,13 +534,13 @@ function buildRevisionProvenance(
         mediaType: "image/png",
       },
       encoding: "png",
-      width: OUTPUT_WIDTH,
-      height: OUTPUT_HEIGHT,
+      width: assignment.profile.render.viewportWidth * assignment.profile.render.deviceScaleFactor,
+      height: assignment.profile.render.viewportHeight * assignment.profile.render.deviceScaleFactor,
       capturedRegion: {
         x: 0,
         y: 0,
-        width: OUTPUT_WIDTH,
-        height: OUTPUT_HEIGHT,
+        width: assignment.profile.render.viewportWidth * assignment.profile.render.deviceScaleFactor,
+        height: assignment.profile.render.viewportHeight * assignment.profile.render.deviceScaleFactor,
       },
       highlightRects: observation.highlightRects,
       decoder: "pngjs-7",
@@ -579,14 +579,14 @@ function buildRevisionProvenance(
       redactionPolicyVersion: "vera-url-redaction-v1",
     },
     terminal: null,
-  } as unknown as PublicPageCaptureProvenanceV1;
-  validateProvenance(value);
+  } as unknown as CaptureObservationProvenance;
+  validateCaptureObservationProvenance(value);
   return value;
 }
 
 function buildTerminalProvenance(
   input: TerminalProvenanceInput,
-): PublicPageCaptureProvenanceV1 {
+): CaptureObservationProvenance {
   const {
     assignment,
     attemptId,
@@ -611,7 +611,7 @@ function buildTerminalProvenance(
           ? "render"
           : denial.phase;
   const value = {
-    schemaVersion: "public-page-capture-provenance/v1",
+    schemaVersion: observationSchemaVersion(assignment.profile.profileVersion),
     recordType: "terminal_attempt_evidence",
     identity: {
       projectId: assignment.projectId,
@@ -697,8 +697,8 @@ function buildTerminalProvenance(
       navigationStarted: denial.navigationStarted,
       leaseDisposition: "consumed",
     },
-  } as unknown as PublicPageCaptureProvenanceV1;
-  validateProvenance(value);
+  } as unknown as CaptureObservationProvenance;
+  validateCaptureObservationProvenance(value);
   return value;
 }
 
@@ -720,7 +720,7 @@ export class LocalPublicPageCaptureWorker {
   }
 
   async runOnce(): Promise<CaptureWorkerRunResult> {
-    if (this.active >= 2) {
+    if (this.active >= (this.dependencies.youtubePdfQualification ? 1 : 2)) {
       throw new Error("The worker concurrency limit is already reached.");
     }
     this.active += 1;
@@ -733,6 +733,10 @@ export class LocalPublicPageCaptureWorker {
 
   private async executeOnce(): Promise<CaptureWorkerRunResult> {
     const { protocol, runtime } = this.dependencies;
+    // Watch provenance v2 is synthetic only, so a live worker never offers the
+    // profile. The PDF is a further opt-in; without it the capture keeps its PNG.
+    const watchAdmitted = runtime.evidenceClass === "synthetic" && runtime.sandbox === "synthetic_fixture";
+    const qualification = watchAdmitted ? this.dependencies.youtubePdfQualification : undefined;
     const claimed = await protocol.claimLease({
       schemaVersion: "public-page-capture-worker/v1",
       messageType: "claim_lease",
@@ -741,12 +745,14 @@ export class LocalPublicPageCaptureWorker {
       supportedProfileDigests: [
         CAPTURE_PROFILE_V1_DIGEST,
         CAPTURE_PROFILE_V2_DIGEST,
+        ...(watchAdmitted ? [YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest] : []),
       ],
     });
     const assignment = claimed.assignment;
     if (
       assignment.profile.profileDigest !== CAPTURE_PROFILE_V1_DIGEST &&
-      assignment.profile.profileDigest !== CAPTURE_PROFILE_V2_DIGEST
+      assignment.profile.profileDigest !== CAPTURE_PROFILE_V2_DIGEST &&
+      !(watchAdmitted && assignment.profile.profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest)
     ) {
       throw new Error("The claimed capture profile is not supported.");
     }
@@ -788,6 +794,10 @@ export class LocalPublicPageCaptureWorker {
     heartbeat.unref();
 
     try {
+      const watch = assignment.profile.profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest;
+      const videoId = watch ? qualifiedWatchVideoId(assignment.exactRequestedUrl) : null;
+      if (watch && !videoId) throw new CaptureDenied("invalid_url", "The watch qualification URL is not admitted.", "url_parse");
+      const adapter = videoId ? youTubeWatchAdapter(videoId, () => undefined, qualification) : undefined;
       const guard = this.dependencies.guardFactory(assignment.profile);
       // Fetch and validate every redirect before untrusted bytes reach Chromium.
       const topLevel = await guard.fetch(assignment.exactRequestedUrl);
@@ -815,7 +825,7 @@ export class LocalPublicPageCaptureWorker {
       context = await newCaptureContext(browser, assignment.profile);
       const captured = await new PublicPageBrowserCapture(
         assignment.profile,
-        this.delay,
+        this.delay, undefined, adapter,
       ).capture(context, guard, topLevel, assignment.regionIntent, async () => {
         await protocol.recordNavigationStart({
           schemaVersion: "public-page-capture-worker/v1",
@@ -882,14 +892,14 @@ export class LocalPublicPageCaptureWorker {
         clientRequestId: this.id(),
         lease: proof,
         commitNonce: assignment.commitNonce,
-        raster: stagedDescriptor(rasterStaged),
+        raster: stagedDescriptor(rasterStaged, assignment.profile),
         provenanceObject: stagedDescriptor(provenanceStaged),
         warningCodes: [...captured.observation.warnings],
         reviewClassification:
           captured.observation.warnings.length === 0
             ? "ready"
             : "review_required",
-      });
+      }, watch ? captured.observation.pdfObservation ?? { outcome: "raster_only", reason: "not_qualified" } : undefined);
       return {
         kind: "committed",
         response,
@@ -945,7 +955,7 @@ export class LocalPublicPageCaptureWorker {
     network: NetworkObservation,
     startedMonotonic: number,
     finishedAt: Date,
-  ): PublicPageCaptureProvenanceV1 {
+  ): CaptureObservationProvenance {
     return buildRevisionProvenance({
       assignment,
       attemptId,
@@ -1108,6 +1118,8 @@ export interface CaptureRequestLogEntry {
  */
 export interface CapturePageAdapter {
   readonly prepareViewport: (page: Page) => Promise<void>;
+  /** Internal opt-in, called only after the guarded PNG from this same Page. */
+  readonly capturePdf?: (page: Page, raster: Buffer) => Promise<PdfObservation>;
   /** Absent means every POST is blocked. The returned URL and body are what is sent. */
   readonly admitPost?: (
     request: Request,
@@ -1138,6 +1150,20 @@ function requestLogEntry(request: Request): CaptureRequestLogEntry {
     status: null,
     bytes: null,
   };
+}
+
+/** The PNG is already taken. A print or inspection that hangs must not cost it. */
+const PDF_MILLISECONDS = 12_000;
+async function withinPdfTime(observation: Promise<PdfObservation>): Promise<PdfObservation> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([observation, new Promise<PdfObservation>((resolve) => {
+      timer = setTimeout(() => resolve({ outcome: "raster_only", reason: "resource_limit",
+        failureCode: "pdf_time_limit" }), PDF_MILLISECONDS);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Shared renderer. Only the leased worker can publish to the capture service. */
@@ -1444,10 +1470,26 @@ export class PublicPageBrowserCapture {
       scale: "device",
       type: "png",
     });
-    if (this.signal) {
+    if (this.signal || this.adapter?.capturePdf) {
       // A request started during rasterization can still invalidate the proof.
       await this.drainRoutes(state);
-      this.signal.throwIfAborted();
+      this.signal?.throwIfAborted();
+    }
+    let pdfObservation: PdfObservation | undefined;
+    if (region.kind === "full_viewport" && this.adapter?.capturePdf) {
+      const beforePrint = state.counters.totalRequests;
+      try {
+        pdfObservation = await withinPdfTime(this.adapter.capturePdf(page, Buffer.from(screenshot)));
+      } catch {
+        pdfObservation = { outcome: "raster_only", reason: "print_failed" };
+      }
+      // Do not publish PDF from a changed network observation. A fatal guard
+      // refusal still fails the whole attempt, never hides behind PNG fallback.
+      await this.drainRoutes(state);
+      this.signal?.throwIfAborted();
+      if (state.counters.totalRequests !== beforePrint) {
+        pdfObservation = { outcome: "raster_only", reason: "layout_changed", failureCode: "network_changed" };
+      }
     }
     await context.clearCookies();
     await page.evaluate(() => {
@@ -1472,6 +1514,7 @@ export class PublicPageBrowserCapture {
       observation: {
         highlightRects,
         raster: Buffer.from(screenshot),
+        ...(pdfObservation && { pdfObservation }),
         title,
         warnings: [...state.warnings].sort(),
       },
