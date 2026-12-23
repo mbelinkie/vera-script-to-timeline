@@ -12,7 +12,7 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
 import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/library-badge-read.js";
-import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, needsChromeFreeReference, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowChromeFreeReference, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, needsChromeFreeReference, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowChromeFreeReference, selfCheckSide, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
 
 const PANEL = { id: "s03.dfz-z45-comments.comments", reference: { design: "s03-r36" }, state: "s03.comments", design: { selector: "[data-cmt-sidebar]" } };
@@ -29,6 +29,13 @@ test("#1768 reference reflow is confined to the full-height r36 regions", async 
     [FRAME.id, SCROLLER.id, PANEL.id].sort());
   assert.deepEqual(chosen.filter(({ status }) => status === "locked").map(({ id }) => id), [PANEL.id]);
   for (const region of chosen) assert.ok(!region.route?.length, `${region.id}: a routed region is captured another way`);
+});
+
+test("#1768 only a pending region proves repeatability on its original capture", () => {
+  const plain = { base: "base", routes: [] }, reflowed = { ...plain, original: "original" };
+  assert.deepEqual(selfCheckSide({ status: "pending" }, reflowed), { base: "original", routes: [] });
+  assert.equal(selfCheckSide({ status: "locked" }, reflowed), reflowed);
+  for (const status of ["pending", "locked"]) assert.equal(selfCheckSide({ status }, plain), plain);
 });
 
 test("#1768 hiding the drawn strip gives the page and panel exactly its 30 px, and the frame none", async () => {

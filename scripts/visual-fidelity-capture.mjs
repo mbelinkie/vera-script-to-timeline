@@ -686,6 +686,14 @@ export async function reflowChromeFreeReference(page, regions, viewport) {
   }, { targets, ...VIEWPORTS[viewport] });
 }
 
+/**
+ * What proves the design renders the same twice. A second raster after the reflow can decode a
+ * thumbnail differently (#1245), so a pending region proves it on its original, unmodified
+ * capture. A locked region must also repeat exactly below the strip, where it is compared.
+ */
+export const selfCheckSide = (region, capture) =>
+  capture.original && region.status !== "locked" ? { base: capture.original, routes: [] } : capture;
+
 /** Replace the captures of a state's full-height regions with ones taken below the drawn strip. */
 async function captureChromeFree(page, regions, viewport, captures) {
   const originals = new Map(regions.map((region) => [region.id, captures.get(region.id)?.base]));
@@ -1356,7 +1364,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       if (reachError || !firstCapture || !secondCapture || firstCapture.error || secondCapture.error) {
         selfCheck = { pass: false, summary: reachError ?? `the region could not be captured: ${firstCapture?.error ?? secondCapture?.error ?? "missing"}` };
       } else {
-        const self = compareCaptures(firstCapture, secondCapture);
+        const self = compareCaptures(selfCheckSide(region, firstCapture), selfCheckSide(region, secondCapture));
         await writeFile(path.join(regionPath, "design.png"), firstCapture.base.bytes);
         await writeFile(path.join(regionPath, "design-repeat.png"), secondCapture.base.bytes);
         if (!self.pixels.pixelIdentical) await writePng(path.join(regionPath, "self-diff.png"), self.images.diff);
