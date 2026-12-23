@@ -7,7 +7,10 @@ import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
 import { accountFixture, isPresenceTicket } from "./account-fixture.js";
 
-const lines = async (locator: { innerText(): Promise<string> }) => (await locator.innerText()).split("\n").filter(Boolean);
+// Everything here is posted within the minute, so each message's time reads "Just now" (r2).
+// The times have their own checks in next-comment-types.test.ts.
+const lines = async (locator: { innerText(): Promise<string> }) =>
+  (await locator.innerText()).split("\n").filter(line => line && line !== "Just now");
 
 // #1562: a request-start event alone cannot distinguish a rejected mutation,
 // a failed/stale readback, or a saved reply that never reaches the discussion.
@@ -509,7 +512,8 @@ it("resolves and reopens through a lazy owner lease, preserves a draft, and relo
       await viewer.locator('#next-frame[data-state="ready"]').waitFor();
       await viewer.locator('[data-cmt-grp="res"]').click();
       await viewer.locator(`[data-cmt-item="${threadId}"]`).click();
-      expect(await viewer.locator("[data-cmt-resolve]").getAttribute("aria-disabled")).toBe("true");
+      // r2: Resolve, Reopen and Reattach are hidden from a Viewer, not greyed.
+      expect(await viewer.locator("[data-cmt-resolve]").count()).toBe(0);
       expect(await viewer.locator("[data-cmt-composer]").evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
       expect(viewerWrites).toEqual([]);
       await viewer.context().close();
@@ -667,14 +671,20 @@ it("creates selected-word discussions as owner, Researcher and Viewer, reopens t
       expect(thread.messages[0]?.actorId).toBe(h.actors[who]!.principalId);
       if (who!=="owner") {
         expect(await page.locator("[data-undo],[data-otosort]").count()).toBe(0);
-        expect(await page.locator("[data-cmt-resolve]").getAttribute("aria-disabled")).toBe("true");
+        expect(await page.locator("[data-cmt-resolve]").count()).toBe(0);
       }
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       await page.locator(`[data-cmt-item="${thread.id}"]`).click();
       expect(await page.locator("[data-cmt-msgs]").innerText()).toContain("Selected "+who);
       await page.locator("[data-cmt-close]").click();
+      // One open thread per type (r2, decision 21): these words already have a comment, so it is
+      // greyed out here and "Also on these words" opens it.
       await open(page,token);
+      expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
+      expect(await page.locator('[data-cmt-typeopt="ordinary"]').getAttribute("aria-disabled")).toBe("true");
+      expect(await page.locator('[data-cmt-typeopt="citation"]').getAttribute("aria-checked")).toBe("true");
+      await page.locator(`[data-cmt-also-go="${thread.id}"]`).click();
       expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe(thread.id);
       expect(operations).toHaveLength(index+1);
       if (who==="viewer") {

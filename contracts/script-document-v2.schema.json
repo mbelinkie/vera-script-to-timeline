@@ -3193,6 +3193,10 @@
       "properties": {
         "narrationFrames": { "type": "integer", "minimum": 1 },
         "narrationSourceStartFrame": { "type": "integer", "minimum": 0 },
+        "narrationAudioHash": {
+          "$ref": "#/$defs/ContentHash",
+          "description": "The recording narrationFrames and narrationSourceStartFrame were measured on. They apply to no other recording."
+        },
         "clips": { "type": "array", "items": { "$ref": "#/$defs/ResolveClipV2" } },
         "fulfilsRequest": { "type": "boolean" }
       }

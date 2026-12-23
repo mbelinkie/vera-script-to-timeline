@@ -68,3 +68,20 @@
 #next-side-panel [data-z45-unwired]:not([data-z45-opened]):focus-visible::after {
   display: block;
 }
+
+/* #1278, TL1278 Comment types r2: the name pill on citations and production notes. */
+#next-side-panel [data-cmt-pill] {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid #56609a;
+  border-radius: 999px;
+  background: #e6e7f0;
+  color: #353d6e;
+  font: 600 10.5px/1.2 Inter, sans-serif;
+  white-space: nowrap;
+}
+#next-side-panel [data-cmt-pill="productionNote"] {
+  border-color: #1f5a33;
+  background: #eaf5ed;
+  color: #1f5a33;
+}
