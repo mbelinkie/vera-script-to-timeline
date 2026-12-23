@@ -58,6 +58,7 @@
       "test/presenter-framing-calibration.test.ts",
       "test/presenter-framing-request.test.ts",
       "test/presenter-framing.test.ts",
+      "test/presenter-sentences.test.ts",
       "test/preview-plan-v2.test.ts",
       "test/prompter-export-cli.test.ts",
       "test/prompter-export.test.ts",
@@ -161,6 +162,7 @@
       "test/contribution-review.test.ts",
       "test/materializer-maintenance.test.ts",
       "test/passage-framing.test.ts",
+      "test/presenter-sentences.test.ts",
       "test/socket-maintenance.test.ts",
       "test/tree.test.ts",
       "test/websocket.test.ts"
