@@ -560,6 +560,17 @@ function mountDiscussion(ctx) {
   // Comments newer than those known when a reload was asked for are what it would have shown.
   const caughtUp = () => {
     const before = knownThen, now = saved.commentDiscussions;
+    // Something whose answer was lost, and which is there now, was posted after all.
+    const arrived = ({threadId, messageId}) => now.view.threads.find(({id}) => id === threadId)?.messages.some(({id}) => id === messageId);
+    for (const [id, draft] of failedReplies) {
+      if (!draft.retry || !arrived(draft.retry.operation)) continue;
+      failedReplies.delete(id);
+      if (drafts.get(id) === draft) drafts.delete(id);
+    }
+    if (createRetry && arrived(createRetry.operation)) {
+      if (openId === newId) openId = createRetry.operation.threadId;
+      drafts.delete(newId); createCapture = null; createRetry = null; createNotice = "";
+    }
     if (!refreshRequired || denied || now.view.commentRevision <= before.view.commentRevision) return;
     const created = createdUnseen && now.view.threads.find(thread =>
       typeOf(thread) === createType && thread.messages[0]?.body === drafts.get(newId)?.text.trim() && !before.view.threads.some(known => known.id === thread.id));
