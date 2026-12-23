@@ -13,15 +13,16 @@ import json
 import os
 import re
 import stat
+import subprocess
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from .local_media_import import _identity, _open_root, _source_fd
-from .media_preparation import MediaTools
+from .media_preparation import MediaPreparationError, MediaTools
 from .script_preview_media import PreviewSource, prepare_preview
 
 DEFAULT_CACHE_BYTES = 2 * 1024**3
@@ -36,6 +37,63 @@ _STAGE = re.compile(r"\.stage-[0-9a-f]{32}")
 
 class PreviewCacheError(ValueError):
     """The preview is unavailable; verified original may still be usable."""
+
+
+class _StagingTools(MediaTools):
+    """Monitor output growth without changing the qualified shared media tools."""
+
+    def __init__(self, base: MediaTools, account: Callable[[], None]) -> None:
+        super().__init__(base.ffmpeg, base.ffprobe, base.cancel)
+        self.base = base
+        self.account = account
+        self.commands = base.commands
+
+    def check_cancel(self) -> None:
+        self.base.check_cancel()
+        self.account()
+
+    def run(self, command: list[str], *, timeout: float = 600) -> bytes:
+        self.check_cancel()
+        if command[0] != self.ffmpeg:
+            result = self.base.run(command, timeout=timeout)
+            self.check_cancel()
+            return result
+        # Encoding can grow a file for minutes without returning to Python.
+        # Account for staged bytes during each bounded communication interval.
+        self.commands.append(command)
+        start = time.monotonic()
+        try:
+            with subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            ) as process:
+                try:
+                    while True:
+                        try:
+                            stdout, stderr = process.communicate(timeout=0.1)
+                            break
+                        except subprocess.TimeoutExpired:
+                            self.check_cancel()
+                            if time.monotonic() - start >= timeout:
+                                raise MediaPreparationError(
+                                    "tool_timeout", command[0]
+                                ) from None
+                    self.check_cancel()
+                    if process.returncode != 0 or ("-v" in command and stderr.strip()):
+                        raise MediaPreparationError(
+                            "decode_or_tool_failure",
+                            stderr.decode(errors="replace")[-4000:],
+                        )
+                    return stdout
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.communicate(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.communicate()
+        except OSError as error:
+            raise MediaPreparationError("tool_unavailable", command[0]) from error
 
 
 @dataclass(frozen=True)
@@ -196,6 +254,25 @@ class ScriptPreviewCache:
             size += _ordinary(child).st_size
         return size
 
+    def _stage_size(self, stage: Path) -> int:
+        if not stage.exists():
+            return 0
+        _ordinary(stage, directory=True)
+        size = 0
+        for child in stage.iterdir():
+            info = child.lstat()
+            # Encoders may initially create files with the process umask.
+            # The containing directory is private; reject foreign objects.
+            if (
+                child.name not in _FILES | {_MANIFEST}
+                or not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_uid != os.getuid()
+            ):
+                raise PreviewCacheError("Unsafe preview staging contents")
+            size += info.st_size
+        return size
+
     def _remove(self, path: Path) -> None:
         # Only our exact generated names; refuse symlinks, hardlinks and
         # unexpected children rather than walking arbitrary media trees.
@@ -352,8 +429,24 @@ class ScriptPreviewCache:
                     os.utime(self.root / source.key, None)
                     return hit
             stage = self.root / (".stage-" + uuid.uuid4().hex)
+            reserved = 0
+
+            def account_stage() -> None:
+                nonlocal reserved
+                size = self._stage_size(stage)
+                if size <= reserved:
+                    return
+                # The writer lock excludes other staging/publishing jobs. Readers
+                # can still use existing entries; only unleased recipes are evicted.
+                with self._locked(tools):
+                    self._trim(self._entries(), size)
+                reserved = size
+
             try:
-                paths = prepare_preview(source, stage, tools)
+                paths = prepare_preview(
+                    source, stage, _StagingTools(tools, account_stage)
+                )
+                account_stage()
                 for path in paths:
                     path.chmod(0o600)
                 result = CachedPreview(
@@ -366,9 +459,10 @@ class ScriptPreviewCache:
                     file.flush()
                     os.fsync(file.fileno())
                 for path in paths:
-                    with path.open("rb") as file:
-                        os.fsync(file.fileno())
+                    with path.open("rb") as artifact_file:
+                        os.fsync(artifact_file.fileno())
                 _sync_dir(stage)
+                account_stage()
                 size = self._entry_size(stage)
                 with self._locked(tools):
                     self._check_source(source, tools)

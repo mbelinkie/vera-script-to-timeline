@@ -112,9 +112,17 @@ preview_unavailable; re-prepare only on a current authorized saved head.
 The private Python process exchanges bounded JSON metadata with the host,
 not entire encoded media over stdout. It keeps an eviction lease until the
 host closes its pipe; the host owns one bounded preparation queue and
-cancels it on shutdown. The default cache budget is 2 GiB of completed
-recipes; one in-progress private staging operation is not a filesystem
-quota. Disk or encoding failure cleans staging and preserves originals.
+cancels it on shutdown. The default 2 GiB cache budget counts completed
+recipes and the single in-progress recipe's staged output bytes, including
+its manifest. As staged files grow, the writer reserves their measured bytes
+against the same budget,
+evicting only unleased least-recently-used preview recipes or refusing the job.
+FFmpeg output is checked every 100 ms and after encoding; photo output is
+checked immediately after encoding. This is an application-level monitored
+budget, not a filesystem quota: writes between checks may temporarily exceed
+the reservation. The separately verified temporary source copy is not a cache
+recipe. Disk, cancellation or encoding failure releases staging and preserves
+originals.
 
 Production player/panel and CSP wiring are outside #1919 phase 3 (#1921 owns
 the narrow native same-origin media CSP). Real Mac browser playback, verified

@@ -7,6 +7,7 @@ import hashlib
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,11 @@ from vera_timeline_agent.script_preview_cache import (
     PreviewCacheError,
     ScriptPreviewCache,
 )
-from vera_timeline_agent.script_preview_media import PreviewSource, prepare_preview
+from vera_timeline_agent.script_preview_media import (
+    PreviewClock,
+    PreviewSource,
+    prepare_preview,
+)
 
 
 def photo(path: Path, color: str) -> PreviewSource:
@@ -225,3 +230,106 @@ def test_cached_reader_does_not_wait_for_background_encode(
         finally:
             release.set()
         assert encoding.result(timeout=10).artifacts
+
+
+def test_staged_bytes_reserve_budget_before_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    originals, cache = setup(tmp_path)
+    a = photo(originals / "a.png", "red")
+    b = photo(originals / "b.png", "blue")
+    before = {p: p.read_bytes() for p in originals.iterdir()}
+    entry = cache.prepare(a, MediaTools())
+    sample = cache.prepare(b, MediaTools())
+    size_a = cache._entry_size(cache.root / a.key)
+    size_b = sample.artifacts[0].size_bytes
+    cache._remove(cache.root / b.key)
+    limited = ScriptPreviewCache(
+        cache.root, protected_roots=(originals,), max_bytes=size_a + size_b - 1
+    )
+    reached = []
+
+    def check_before_return(
+        source: PreviewSource, stage: Path, tools: MediaTools
+    ) -> tuple[Path, ...]:
+        paths = prepare_preview(source, stage, tools)
+        # This is before the cache has written a manifest or attempted publication.
+        assert not (cache.root / b.key).exists()
+        assert not (cache.root / a.key).exists()
+        assert (
+            sum(p.stat().st_size for p in cache.root.rglob("*") if p.is_file())
+            <= limited.max_bytes
+        )
+        reached.append(True)
+        return paths
+
+    monkeypatch.setattr(module, "prepare_preview", check_before_return)
+    with limited.pin(a, MediaTools()) as lease:
+        assert lease == entry
+        with pytest.raises(PreviewCacheError, match="active readers"):
+            limited.prepare(b, MediaTools())
+        assert entry.artifacts[0].path.exists()
+        assert not list(cache.root.glob(".stage-*"))
+        assert not reached
+    assert limited.prepare(b, MediaTools()).artifacts
+    assert reached == [True]
+    assert not list(cache.root.glob(".stage-*"))
+    assert {p: p.read_bytes() for p in originals.iterdir()} == before
+
+
+@pytest.mark.slow
+def test_staged_clip_pair_counts_both_outputs(tmp_path: Path) -> None:
+    originals, cache = setup(tmp_path, limit=500_000)
+    path = originals / "clip.mov"
+    MediaTools().run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x64:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-t",
+            "1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-bf",
+            "0",
+            "-c:a",
+            "pcm_s16le",
+            str(path),
+        ]
+    )
+    original = path.read_bytes()
+    source = PreviewSource(
+        path,
+        "sha256:" + hashlib.sha256(original).hexdigest(),
+        len(original),
+        "clip",
+        64,
+        64,
+        PreviewClock(24, Fraction(24), Fraction(0), Fraction(0), 0, 1),
+    )
+    recipe = cache.prepare(source, MediaTools())
+    assert {a.path.name for a in recipe.artifacts} == {"video.mp4", "sound.wav"}
+    output_bytes = sum(a.size_bytes for a in recipe.artifacts)
+    # Each separate output fits, but the staged pair must not.
+    assert max(a.size_bytes for a in recipe.artifacts) < output_bytes - 1
+    limited = ScriptPreviewCache(
+        tmp_path / "limited", protected_roots=(originals,), max_bytes=output_bytes - 1
+    )
+    tools = MediaTools()
+    with pytest.raises(PreviewCacheError, match="exceeds"):
+        limited.prepare(source, tools)
+    assert any(command[-1].endswith("sound.wav") for command in tools.commands)
+    assert not (limited.root / source.key).exists()
+    assert not list(limited.root.glob(".stage-*"))
+    assert path.read_bytes() == original
