@@ -2108,7 +2108,16 @@
                 "wide",
                 "tight"
               ]
+            },
+            "framingBy": {
+              "description": "Who chose an explicit framing. Omission with framing means set by hand, including every value saved before this field; vera marks a piece nobody set by hand, which VERA may change.",
+              "const": "vera"
             }
+          },
+          "dependentRequired": {
+            "framingBy": [
+              "framing"
+            ]
           }
         },
         {
