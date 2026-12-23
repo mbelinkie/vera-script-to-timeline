@@ -26,7 +26,7 @@ describe("generated authoring v2 edit closure", () => {
         "add_visual_on_selection", "change_visual_type", "delete_visual", "move_visual_to_row",
         "delete_slot", "flatten_cutaway_group", "swap_payloads", "swap_ranges", "move_word_boundary",
         "stash_visual", "insert_stash_visual", "rename_visual_placement",
-        "attach_visual_to_words", "set_visual_range", "set_on_camera_framing", "insert_sequential",
+        "attach_visual_to_words", "set_visual_range", "set_on_camera_framing", "set_on_camera_framing_range", "insert_sequential",
         "create_draft_supporting_item", "edit_draft_supporting_item", "reattach_draft_supporting_item",
         "unplace_draft_supporting_item", "dismiss_draft_supporting_item", "create_row_audio_span",
         "delete_row_audio_span", "move_music_cue_endpoint", "music", "add_visual_to_wordless_row",

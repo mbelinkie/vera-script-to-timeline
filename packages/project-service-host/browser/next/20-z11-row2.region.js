@@ -46,7 +46,10 @@ export default {
     ctx.defer(() => ctx.compact.removeEventListener("change", rememberFocus));
     let first = true;
     const libraryVisible = shouldMountLibrary(ctx);
-    const row = mountRow2(host, selected(ctx), row2Counts(saved, null,
+    // The quotes last read, so a script redraw keeps the Library count while it reads them again.
+    let known = null;
+    known = ctx.carry?.(() => known) ?? null;
+    const row = mountRow2(host, selected(ctx), row2Counts(saved, known,
       libraryVisible ? undefined : (saved.libraryBadgeRead?.counts ?? null)), ctx.compact,
       (tab, event) => {
         const go = () => {
@@ -88,6 +91,7 @@ export default {
         first = false;
       });
     const controller = new AbortController();
+    const redrawn = !!ctx.scriptRemountToken;
     ctx.defer(() => { controller.abort(); menu?.stop(); row.stop(); });
     const sort = createSortNavigation(view, saved, sorting);
     host.addEventListener("click", sort);
@@ -121,7 +125,17 @@ export default {
     let proof = "";
     try { proof = view.localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
     const current = () => !controller.signal.aborted && ctx.savedProject === saved;
-    return authorizedQuoteCatalog(saved, (path, options) => view.fetch(path, options), proof, controller.signal, current)
-      .then(quotes => { if (current()) { rememberFocus(); row.update(row2Counts(saved, quotes)); } });
+    const counting = authorizedQuoteCatalog(saved, (path, options) => view.fetch(path, options), proof, controller.signal, current)
+      .then(quotes => {
+        if (!current()) return;
+        known = quotes;
+        if (redrawn) { row.updateLibrary(row2Counts(saved, quotes).library); return; }
+        rememberFocus();
+        row.update(row2Counts(saved, quotes));
+      });
+    // Only the first load waits for the count. A script redraw gives focus and the place on
+    // the page back once every read it waits on has finished, so it must not wait on the
+    // network, and by then the toolbar is in use: only the count itself may change.
+    if (!redrawn) return counting;
   },
 };

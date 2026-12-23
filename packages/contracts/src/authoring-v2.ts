@@ -295,11 +295,24 @@ export type VisualSequenceEditCommandV2 =
       show: boolean;
     }
   | {
-      /** The only authored On Camera choice: Wide or Tight for one passage. */
+      /** The On Camera card's control: Wide or Tight for one whole passage, set by hand. */
       kind: "set_on_camera_framing";
       blockId: string;
       slotId: string;
       framing: OnCameraFramingV2;
+    }
+  | {
+      /**
+       * Wide or Tight for a run of words, splitting the passage they sit in.
+       * It is saved on the same On Camera slots as `set_on_camera_framing`.
+       * Without `framingBy` the choice counts as set by hand.
+       */
+      kind: "set_on_camera_framing_range";
+      blockId: string;
+      startTokenId: string;
+      endTokenId: string;
+      framing: OnCameraFramingV2;
+      framingBy?: "vera";
     }
   | {
       /**

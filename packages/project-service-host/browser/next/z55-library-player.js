@@ -14,11 +14,15 @@ export function previewOpener(root, keyboard) {
   return keyboard ? root : root.querySelector("[data-ftitle]");
 }
 
+// The same logged clip at the same range, however often the script now uses it.
+const sameClip = (a, b) => !!a && a.clipId === b.clipId && a.projectId === b.projectId &&
+  a.clipVersion === b.clipVersion && a.startMs === b.startMs && a.endMs === b.endMs;
+
 // One player per mounted Library. Actual card objects, not DOM identity strings,
 // select the exact authenticated catalog request.
 export function mountLibraryPlayer(ctx) {
   const list = ctx.slots.get("libraryFootage");
-  const saved = ctx.savedProject;
+  let saved = ctx.savedProject;
   if (!list || !saved?.actorId || !saved.requestHeaders) return;
   const doc = ctx.document, view = doc.defaultView;
   const projectId = saved.project.projectId;
@@ -363,17 +367,20 @@ export function mountLibraryPlayer(ctx) {
   list.addEventListener("keydown", activate);
   // A resize can replace card nodes but not their catalog owner. A hidden or
   // removed clip closes and cancels; never resurrect the old player.
-  const observer = new view.MutationObserver(() => {
+  const follow = () => {
     if (!current) return;
     if (!current.root.isConnected) {
-      const replacement = [...list.querySelectorAll("[data-z55-preview]")].find(root => ownedLibraryCard(root) === current.card);
+      const replacement = [...list.querySelectorAll("[data-z55-preview]")].find(root => sameClip(ownedLibraryCard(root), current.card));
       if (!replacement) { close(false); return; }
       const keyboardOpener = current.opener === current.root;
       current.root = replacement;
       current.opener = previewOpener(replacement, keyboardOpener);
     }
     if (current.root.closest("[data-z40-hidden], [hidden]")) close(false);
-  });
+  };
+  // A script redraw takes the cards away and draws them again with their new use counts.
+  const observer = new view.MutationObserver(() => { if (!ctx.scriptRemountToken) follow(); });
+  ctx.onScriptRedraw?.(() => { saved = ctx.savedProject; follow(); });
   observer.observe(ctx.frame, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-z40-hidden", "hidden"] });
   ctx.onResize(() => current?.clamp());
   ctx.defer(() => { observer.disconnect(); list.removeEventListener("click", activate); list.removeEventListener("keydown", activate); close(false); });

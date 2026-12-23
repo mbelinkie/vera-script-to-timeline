@@ -3,7 +3,7 @@ import { matchingCommentView } from "./z22-data.js";
 import { commentTargets } from "./z45-comments-model.js";
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { canSaveEdit, commentToast, discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
-import { TYPE_ORDER } from "./comment-types.js";
+import { TYPE_ORDER, typeOf } from "./comment-types.js";
 import { discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus, takenTypes } from "./z58-discussion-model.js";
 import { postReply, postStatus, postCreate, readDiscussions, saveEdit, discussionWork } from "./z58-discussion-state.js";
 
@@ -28,6 +28,8 @@ export function restoredDiscussionFocus(active, body, node, place) {
 
 export default {
   id: "z58-discussion",
+  // An open discussion and every unsent draft stay as they are while the script is redrawn.
+  persistOnScriptRemount: true,
   styleOrder: 158,
   styles: ["z58-panel-base.generated.css", "z58-message-base.generated.css", "z58-composer-base.generated.css", "z58-discussion.css"],
   styleStates: ctx => showing(ctx) ? discussionTemplates : [],
@@ -37,14 +39,18 @@ export default {
     saved.commentDiscussions = await readDiscussions(get, saved.head, saved.headerContext?.mode, scope);
   },
   mount(ctx) {
-    if (!showing(ctx) || !ctx.savedProject.commentDiscussions) return;
-    mountDiscussion(ctx);
+    if (!showing(ctx)) return;
+    let follow = ctx.savedProject.commentDiscussions && mountDiscussion(ctx);
+    ctx.onScriptRedraw?.(() => {
+      if (follow) follow();
+      else if (ctx.savedProject.commentDiscussions) follow = mountDiscussion(ctx);
+    });
   },
 };
 
 function mountDiscussion(ctx) {
   const { document } = ctx;
-  const saved = ctx.savedProject;
+  let saved = ctx.savedProject;
   // What the reader has written outlives a redraw of the page around it. `work.editing` is their own
   // message being changed; `versions` the messages whose earlier versions are open.
   const work = discussionWork(saved.commentAccount), {drafts, failedReplies, versions, unsaved} = work;
@@ -58,6 +64,10 @@ function mountDiscussion(ctx) {
   };
   ctx.defer(() => dropToast());
   const newId = "new";
+  let drawnView = "", denied = false, createdUnseen = false;
+  // An answer is checked against the script as the page has it when the answer comes.
+  const page = Object.defineProperties({}, Object.fromEntries(["head", "commentDiscussions", "commentAccount", "requestHeaders"]
+    .map(key => [key, { get: () => saved[key] }])));
   ctx.defer(() => { alive = false; });
   const statusAvailable = () => saved.commentAccount?.canStatus === true;
   const statusBlocked = () => work.sending || !!createRetry || refreshRequired || !!saved.commentDiscussions.confirmed?.length ||
@@ -78,9 +88,10 @@ function mountDiscussion(ctx) {
     return null;
   };
   const at = (name, id) => `${name}="${CSS.escape(id)}"`;
-  saved.commentsBusy = () => work.sending || !!createRetry || !!statusRetry || refreshRequired || !!saved.commentDiscussions.confirmed?.length;
+  const busy = () => work.sending || !!createRetry || !!statusRetry || refreshRequired || !!saved.commentDiscussions.confirmed?.length;
+  saved.commentsBusy = busy;
   ctx.defer(() => { saved.commentsBusy = undefined; });
-  const taken = () => createCapture ? takenTypes(saved.commentDiscussions.view, saved.head, createCapture.anchor) : [];
+  const taken = () => createCapture ? takenTypes(saved.commentDiscussions.view, readBasis(), createCapture.anchor) : [];
   // The script shows which thread is open, and the look of the type being chosen (r2).
   const showOpen = () => {
     const next = openId === newId && createCapture ? {anchor: createCapture.anchor, type: createType} : openId ? {threadId: openId} : undefined;
@@ -95,9 +106,21 @@ function mountDiscussion(ctx) {
     const shown = list();
     shown?.removeAttribute("data-z58-hidden");
   };
+  // The comments belong to one saved revision, and the page can already be a revision ahead:
+  // until it has newer ones, an open discussion is read against the script they were read with.
+  let basis = saved.head;
+  const readBasis = () => {
+    if (saved.commentDiscussions.view.documentRevision === saved.head.revision) basis = saved.head;
+    return basis;
+  };
+  const viewOf = id => discussionView(saved.commentDiscussions.view, readBasis(), id, saved.commentAccount?.actorId);
+  const openView = () => openId === newId && createCapture
+    ? newDiscussionView(createCapture, saved.head, createType, saved.commentDiscussions.view, readBasis())
+    : openId && viewOf(openId);
   const render = () => {
     clear();
-    const view = openId === newId && createCapture ? newDiscussionView(createCapture, saved.head, createType, saved.commentDiscussions.view) : openId && discussionView(saved.commentDiscussions.view, saved.head, openId, saved.commentAccount?.actorId);
+    const view = openView();
+    drawnView = shownOf(view);
     if (work.editing?.threadId === openId) {
       const entry = view?.entries.find(item => item.message?.id === work.editing.messageId);
       // Gone, or saved after all: the answer was lost, but the text is there now.
@@ -135,7 +158,9 @@ function mountDiscussion(ctx) {
     node.setAttribute("data-z58-discussion", "");
     // The discussion takes the list's place under the title row (r36 `cmVDisc`).
     list()?.setAttribute("data-z58-hidden", "");
-    panel().querySelector(':scope > [data-df-lift="z45-comments-header"]').after(node);
+    const title = panel().querySelector(':scope > [data-df-lift="z45-comments-header"]');
+    if (title) title.after(node);
+    else panel().prepend(node);
     // Never paint an asynchronously loaded frame into a different discussion.
     const drawn = node;
     const body = saved.pictures && discussionPictureRequest(view, saved.head);
@@ -144,6 +169,10 @@ function mountDiscussion(ctx) {
     });
     return view;
   };
+  // What a view shows, with the replies known only from their receipt and what the panel says.
+  // "Just now" becoming a time is no reason to draw again under someone who is writing.
+  const shownOf = view => JSON.stringify([view, saved.commentDiscussions.confirmed ?? [], refreshRequired, statusNotice, createNotice],
+    (key, value) => ["timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
   // Ordinary redraws instead retain the active control and caret.
   const open = id => {
@@ -195,11 +224,11 @@ function mountDiscussion(ctx) {
       open(newId);
       return;
     }
-    const used = takenTypes(saved.commentDiscussions.view, saved.head, capture.anchor);
+    const used = takenTypes(saved.commentDiscussions.view, readBasis(), capture.anchor);
     const free = TYPE_ORDER.filter(type => !used.includes(type));
     // Every type already has its one open thread on these words: open the oldest (r2).
     if (!free.length && !createRetry && !drafts.get(newId)?.text.trim()) {
-      const existing = commentTargets(saved.commentDiscussions.view,saved.head).find(({thread,attached}) =>
+      const existing = commentTargets(saved.commentDiscussions.view,readBasis()).find(({thread,attached}) =>
         attached && !thread.resolved && sameCommentAnchor(thread.attachment.anchor,capture.anchor));
       open(existing.thread.id);
       return;
@@ -223,6 +252,21 @@ function mountDiscussion(ctx) {
   ctx.frame.addEventListener("vera-open-comment",openCapture);
   ctx.defer(() => ctx.frame.removeEventListener("vera-open-comment",openCapture));
 
+  // The script may have been saved many times since these words were chosen, and again
+  // while this is posted. Only a change to the words themselves refuses the comment.
+  const createOnTheseWords = async draft => {
+    for (let attempt = 0, retry = createRetry; alive && attempt < 3; attempt++, retry = null) {
+      if (!retry && saved.freshComment) {
+        const fresh = await saved.freshComment(createCapture);
+        if (!alive) break;
+        if (!fresh) return {posted:false, stale:true};
+        createCapture = fresh;
+      }
+      const result = await postCreate(page,createCapture,draft.text,{retry,type:createType});
+      if (!result.stale || result.refreshRequired || !saved.freshComment) return result;
+    }
+    return {posted:false, keepsChanging:true};
+  };
   const create = async () => {
     const draft = drafts.get(newId);
     if (!createCapture || createStale || work.sending || refreshRequired || statusRetry || !draft?.text.trim()) return;
@@ -230,16 +274,19 @@ function mountDiscussion(ctx) {
     createNotice = "";
     redraw("data-cmt-composer");
     try {
-      const result = await postCreate(saved,createCapture,draft.text,{retry:createRetry,type:createType});
+      const result = await createOnTheseWords(draft);
       if (!alive) return;
+      createdUnseen = !!result.posted && !result.threadId;
       createRetry = result.retry ?? null;
       refreshRequired = !!result.refreshRequired || !!result.denied;
+      denied ||= !!result.denied;
       createStale = !!result.stale;
       createNotice = result.denied ? "Comment access changed. Reload before trying again." :
         result.stale && result.refreshRequired ? "The script changed. Copy your draft, reload and select the words again." :
         result.refreshRequired ? (result.posted ? "Comment saved. Reload to see it." : "Couldn’t refresh comments. Reload before trying again.") :
         result.stale ? "These words changed. Copy your draft and select the words again." :
         createRetry ? "Couldn’t confirm your comment. Try the same Post again." :
+        result.keepsChanging ? "The script kept changing while this was posted. Post it again." :
         result.posted ? "" : "Comments changed. Review the latest discussion before trying again.";
       if (result.discussions) saved.commentDiscussions = result.discussions;
       if (result.view) {
@@ -270,7 +317,7 @@ function mountDiscussion(ctx) {
     if (work.sending || refreshRequired || statusRetry || createRetry || !id || !draft?.text.trim()) return;
     work.sending = true;
     try {
-      const result = await postReply(saved, id, draft.text, { retry: draft.retry });
+      const result = await postReply(page, id, draft.text, { retry: draft.retry });
       // An input event creates a new draft, even if the author retypes the same text.
       if (result.posted) {
         if (failedReplies.get(id) === draft) failedReplies.delete(id);
@@ -297,17 +344,18 @@ function mountDiscussion(ctx) {
   const changeStatus = async () => {
     const id = openId;
     if (!id || id === newId || !statusAvailable() || statusBlocked() || createRetry) return;
-    const view = discussionView(saved.commentDiscussions.view, saved.head, id);
+    const view = viewOf(id);
     if (!view) return;
     const kind = statusRetry?.operation.kind ?? (view.resolved ? "reopen" : "resolve");
     work.sending = true;
     statusNotice = "";
     redraw("data-cmt-resolve");
     try {
-      const result = await postStatus(saved, id, kind, {retry: statusRetry});
+      const result = await postStatus(page, id, kind, {retry: statusRetry});
       if (!alive) return;
       statusRetry = result.retry ?? null;
       refreshRequired = !!result.refreshRequired || !!result.denied;
+      denied ||= !!result.denied;
       statusNotice = result.denied ? "Comment editing access changed. Reload before trying again." :
         result.refreshRequired ? (result.changed ? "Status saved. Reload to refresh the discussion." : "Couldn’t refresh the discussion. Reload before trying again.") :
         result.retry ? "Couldn’t confirm the status change. Try the same action again." :
@@ -352,7 +400,7 @@ function mountDiscussion(ctx) {
     work.sending = true;
     redraw(at("data-cmt-editsave", edit.messageId));
     try {
-      const result = await saveEdit(saved, {...edit, retry: edit.retryText === edit.text ? edit.retry : undefined});
+      const result = await saveEdit(page, {...edit, retry: edit.retryText === edit.text ? edit.retry : undefined});
       if (result.saved) {
         if (work.editing === edit) work.editing = null;
         if (result.refreshRequired) { refreshRequired = true; statusNotice = "Edit saved. Reload to see it."; }
@@ -490,8 +538,35 @@ function mountDiscussion(ctx) {
     if (name) redraw(name);
     else render();
   };
+  // The script was redrawn, by this person's edit or someone else's. The discussion is not
+  // drawn again unless what it says has changed, so writing in it is never interrupted.
+  const follow = () => {
+    const before = saved.commentDiscussions, next = ctx.savedProject;
+    const confirmedRevision = before.confirmedRevision ?? before.view.commentRevision;
+    saved = next;
+    saved.commentsBusy = busy;
+    // The page's own copy of the comments can be older than the last answer here, or not
+    // be for this revision yet. Neither takes away what is already known.
+    if (!next.commentDiscussions || next.commentDiscussions.view.commentRevision < confirmedRevision) next.commentDiscussions = before;
+    else if (refreshRequired && !denied && next.commentDiscussions.view.commentRevision > before.view.commentRevision) {
+      // These are the comments a reload was asked for.
+      const created = createdUnseen && next.commentDiscussions.view.threads.find(thread =>
+        typeOf(thread) === createType && thread.messages[0]?.body === drafts.get(newId)?.text.trim() && !before.view.threads.some(known => known.id === thread.id));
+      if (created) {
+        drafts.delete(newId); createCapture = null; createdUnseen = false;
+        if (openId === newId) openId = created.id;
+      }
+      if (!createdUnseen && !createStale) { refreshRequired = false; statusNotice = createNotice = ""; }
+    }
+    if (!openId || !node) return;
+    list()?.setAttribute("data-z58-hidden", "");
+    if (shownOf(openView()) !== drawnView) again();
+    // The redrawn script has not been told which words are open.
+    else showOpen();
+  };
   ctx.onResize(again);
   ctx.frame.addEventListener("vera-comments-changed", again);
   ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", again));
   ctx.defer(clear);
+  return follow;
 }
