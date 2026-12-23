@@ -9,6 +9,7 @@ export function mountFirstRow(root, savedDocument, edits, newId = () => crypto.r
   const blocks = savedDocument.activeDraft.blocks;
   if (!edits?.writable || rowSections(blocks).some(section => section.rows.length)) return () => {};
   const box = root.ownerDocument.createElement("div");
+  box.id = "z20-first-row";
   box.className = "z20-first-row";
   box.setAttribute("data-z20-first-row", "");
   const button = root.ownerDocument.createElement("button");
