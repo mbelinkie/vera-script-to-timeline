@@ -5,7 +5,7 @@ import { holdPanelPlace } from "./body-row.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
-import { createRegionRuntime, loadStyles } from "./region-runtime.js";
+import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
@@ -174,6 +174,7 @@ function openComment(anchor) {
       try {
         await runtime.readRegions(next, sessionGet);
         if (!next.commentDiscussions) throw Error("Comments unavailable");
+        await runtime.loadBaseStyles(next);
         await runtime.loadStateStyles(next);
         if (!commentAccount.active) throw Error("Access changed");
         savedProject = next;
@@ -210,7 +211,8 @@ async function start() {
   try {
     // The region CSS and the project session are independent requests: start both,
     // and let nothing read or mount until the CSS has settled (a failure still fails closed).
-    const styles = loadStyles(document, runtime.prepare());
+    runtime.prepare();
+    const styles = runtime.loadBaseStyles();
     styles.catch(() => {});
     if (projectId === null) { await styles; return; }
     let proof = "";
@@ -273,6 +275,7 @@ async function start() {
         event.returnValue = "";
       }
     });
+    await runtime.loadBaseStyles(project);
     await runtime.loadStateStyles(project);
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
