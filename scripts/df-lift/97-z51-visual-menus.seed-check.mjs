@@ -480,7 +480,7 @@ function nativeReselectFixture(payload) {
   // Reuse only the seeded image reference and rendering policies, not
   // another row's optional cue/annotation identities.
   const picture = () => ({ kind: "visual", payloadId: randomUUID(), pictureKind: "image",
-    source: payload.source, sourceUsage: null, audioPolicy: payload.audioPolicy, framingPolicy: payload.framingPolicy });
+    source: payload.source, sourceUsage: null, audioPolicy: payload.audioPolicy, ...(payload.framingPolicy != null ? { framingPolicy: payload.framingPolicy } : {}) });
   const parent = content(picture(), 0, { kind: "base" });
   const child = content(picture(), 14, { kind: "cutaway", parentSlotId: parent.id });
   const resumed = { id: randomUUID(), version: 1, kind: "return", parentSlotId: parent.id, inpoint: anchor(16) };
@@ -562,7 +562,8 @@ async function reselectRange(next, origin, head, row, slot, size, evidence, entr
       await trigger.click();
       await next.locator(menu + ' [data-z51-action="reselect"]').click();
     }
-    await panel.waitFor({ state: "visible" });
+    await hover.waitFor({ state: "visible" });
+    assert.equal(await hover.getAttribute("aria-pressed"), "true");
     await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, row.id);
   };
   const select = async () => {
@@ -583,7 +584,7 @@ async function reselectRange(next, origin, head, row, slot, size, evidence, entr
     } else await selectText(next, prose, word.startOffset + 1, last.endOffset - 1);
     await confirm.waitFor({ state: "visible" });
     const count = (scenario?.last ?? index) - index + 1;
-    assert.match(await panel.innerText(), new RegExp(count + (count === 1 ? " word" : " words") + " selected", "u"));
+    assert.match(await panel.innerText(), new RegExp("New range highlighted in the script · " + count + (count === 1 ? " word" : " words"), "u"));
     if (scenario?.swap) assert.equal(await confirm.evaluate(el => el === el.ownerDocument.activeElement), true,
       "exact match defaults focus to Swap");
     assert.equal(await next.locator(toolbar).count(), 0);

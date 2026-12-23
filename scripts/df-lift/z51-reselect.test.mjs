@@ -293,6 +293,8 @@ test("hover entry holds the first press; native pointer review freezes wrapped w
   assert.equal(f.holds, 1);
   assert.equal(f.doc.activeElement, f.prose);
   assert.equal(f.root.hasAttribute("data-z51-reselect-active"), true);
+  assert.equal(f.panel().hidden, true);
+  assert.match(f.hover.textContent, /Select new words/u);
   f.select(6, 10);
   f.fire("mouseup", f.prose);
   await settleUi();
@@ -301,7 +303,10 @@ test("hover entry holds the first press; native pointer review freezes wrapped w
   const panel = f.panel(), swap = panel.querySelector("[data-z51-reselect-swap]"), set = panel.querySelector("[data-z51-reselect-set]");
   assert.equal(f.doc.activeElement, swap, "exact-match swap is offered and focused first");
   assert.equal(f.frame.querySelector("[data-z51-reselect-overlay]").children.length, 2);
-  assert.match(panel.querySelector("[data-z51-reselect-message]").textContent, /1 word selected/u);
+  assert.equal(panel.getAttribute("role"), "alertdialog");
+  assert.equal(panel.querySelector("[data-z51-reselect-title]").textContent, "New range highlighted in the script · 1 word");
+  assert.match(panel.querySelector("[data-z51-reselect-message]").textContent, /Swap ranges exchanges only the two placements/u);
+  assert.equal(f.hover.getAttribute("aria-pressed"), "true");
   swap.click(); set.click(); swap.click();
   assert.equal(f.calls.filter(c => c.args).length, 1);
   assert.equal(f.calls.find(c => c.args).args[1], f.intentSwap);
@@ -311,6 +316,7 @@ test("hover entry holds the first press; native pointer review freezes wrapped w
   assert.equal(f.owner.owns(), false);
   assert.equal(f.holds, 0);
   assert.equal(f.doc.activeElement, f.hover);
+  assert.equal(f.hover.getAttribute("aria-pressed"), "false");
 });
 
 test("menu entry uses native keyboard selection, rejects typing and restores the menu opener on Cancel/Escape", async t => {
@@ -324,7 +330,9 @@ test("menu entry uses native keyboard selection, rejects typing and restores the
   assert.equal(f.fire("input", f.prose).stopped, true);
   assert.equal(f.fire("compositionstart", f.prose).stopped, true);
   f.fire("selectionchange", f.prose);
-  assert.match(f.panel().querySelector("[data-z51-reselect-message]").textContent, /1 word selected/u);
+  assert.equal(f.panel().hidden, true, "no narration panel while selecting");
+  assert.match(f.hover.textContent, /1 word selected/u);
+  assert.equal(f.hover.getAttribute("aria-pressed"), "true");
   assert.equal(f.calls.length, 0);
   assert.equal(f.fire("keydown", f.prose, { key: "Enter" }).stopped, true);
   await settleUi();

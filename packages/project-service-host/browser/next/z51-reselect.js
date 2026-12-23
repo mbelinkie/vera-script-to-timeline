@@ -1,3 +1,4 @@
+import { makeReselectButton } from "./z51-reselect-hover.js";
 import { canReselect, currentReselectTarget } from "./z51-reselect-model.js";
 import { readSelection, snapSelection } from "./z51-selection-toolbar.js";
 import { resolveSelection } from "./z51-selection-model.js";
@@ -49,6 +50,21 @@ export function mountReselect({ root, frame, edits, onOpen, placementOwns = () =
       return node.querySelector("[data-reselect]") ?? node;
     } };
   };
+  function setInstruction(state, text) {
+    state.message.textContent = text;
+    state.controlLabel.textContent = text;
+    state.control.setAttribute("aria-label", text);
+  }
+  function resetControl(state) {
+    state.control.setAttribute("aria-pressed", "false");
+    state.control.removeAttribute("data-z51-reselect-control");
+    if (state.originalId === null) state.control.removeAttribute("id");
+    else state.control.setAttribute("id", state.originalId);
+    state.controlLabel.textContent = state.originalText;
+    if (state.originalLabel === null) state.control.removeAttribute("aria-label");
+    else state.control.setAttribute("aria-label", state.originalLabel);
+    if (state.temporaryControl) state.control.remove();
+  }
   function finish(restore = false, cancelled = true) {
     const state = active;
     if (!state || state.stage === "committing") return;
@@ -56,6 +72,7 @@ export function mountReselect({ root, frame, edits, onOpen, placementOwns = () =
     releaseOverlay(document, finish);
     state.abort.abort();
     if (state.basis) edits.cancelReselect(state.basis);
+    resetControl(state);
     state.panel.remove();
     state.overlay.remove();
     root.removeAttribute("data-z51-reselect-active");
@@ -78,9 +95,9 @@ export function mountReselect({ root, frame, edits, onOpen, placementOwns = () =
   function layout() {
     const state = active;
     if (!state) return;
-    const at = state.prose.getBoundingClientRect();
+    const at = state.card.getBoundingClientRect();
     const scroller = document.getElementById("next-page-scroller")?.getBoundingClientRect();
-    const left = Math.max(8, at.left), width = Math.max(160, Math.min(at.width, window.innerWidth - left - 8));
+    const width = Math.min(300, window.innerWidth - 16), left = Math.max(8, Math.min(at.right - width, window.innerWidth - width - 8));
     const height = state.panel.getBoundingClientRect().height;
     Object.assign(state.panel.style, { left: left + "px", width: width + "px",
       top: Math.max(scroller?.top ?? 8, Math.min(at.bottom + 6, (scroller?.bottom ?? window.innerHeight) - height - 8)) + "px" });
@@ -108,16 +125,19 @@ export function mountReselect({ root, frame, edits, onOpen, placementOwns = () =
     const next = selection(state);
     const row = edits.state().document.activeDraft.blocks.find(b => b.id === state.rowId);
     const count = next && row.tokens.filter(t => t.spoken !== false && t.startOffset >= next.words.startOffset && t.endOffset <= next.words.endOffset).length;
-    state.message.textContent = count ? count + (count === 1 ? " word" : " words") + " selected · Enter to review · Esc cancels" : instructions;
+    setInstruction(state, count ? count + (count === 1 ? " word" : " words") + " selected · Enter to review · Esc cancels" : instructions);
   }
   async function review() {
     const state = active;
     if (state?.stage !== "selecting" || !live(state)) return;
     const next = selection(state);
-    if (!next) { state.message.textContent = "Select spoken words within this row."; return; }
+    if (!next) { setInstruction(state, "Select spoken words within this row."); return; }
     state.stage = "reviewing";
     snapSelection(state.prose, document.getSelection(), next.words);
     state.range = document.getSelection().getRangeAt(0).cloneRange();
+    document.getSelection()?.removeAllRanges();
+    state.panel.hidden = false;
+    state.title.textContent = "Checking new range…";
     state.message.textContent = "Checking projected On Camera and returns…";
     state.cancel.focus({ preventScroll: true });
     layout();
@@ -134,9 +154,22 @@ export function mountReselect({ root, frame, edits, onOpen, placementOwns = () =
     state.result = result;
     const blocks = edits.state().document.activeDraft.blocks;
     const row = blocks.find(b => b.id === state.rowId);
-    const impact = [["swap", "Swap ranges"], ["set", "Set range"]].filter(([key]) => result[key]?.ok)
-      .map(([key, label]) => label + ": " + reselectImpact(row, blocks, result[key].projection));
-    state.message.textContent = result.wordCount + (result.wordCount === 1 ? " word" : " words") + " selected · " + impact.join(" ");
+    const countLabel = result.wordCount + (result.wordCount === 1 ? " word" : " words");
+    state.title.textContent = "New range highlighted in the script · " + countLabel;
+    const visual = currentReselectTarget(edits.state(), state.basis);
+    const name = visual?.kind === "clip" ? "this footage" : "this still";
+    const first = row.tokens.filter(t => t.spoken !== false).findIndex(t => t.id === words.startTokenId);
+    const swapCard = result.swap?.ok && projectReturnCards(row, blocks).cards.find(c =>
+      c.slotId !== state.slotId && !c.compact && c.startTokenIndex === first &&
+      c.endTokenIndexExclusive === first + result.wordCount);
+    const swapSlot = swapCard && row.primaryVisualSequence.slots.find(slot => slot.id === swapCard.slotId);
+    const other = swapSlot?.payload?.source?.title || "another visual";
+    state.message.textContent = result.swap?.ok
+      ? "That’s exactly the range of " + other + ". Swap ranges exchanges only the two placements’ words; sources, trims and comments stay with each visual. Set range makes room instead."
+      : "Set range moves " + name + " to the highlighted words and makes room for the visuals around it.";
+    if (result.set?.ok) state.message.textContent += " " + reselectImpact(row, blocks, result.set.projection);
+    state.controlLabel.textContent = countLabel + " selected";
+    state.control.setAttribute("aria-label", countLabel + " selected");
     for (const [key, button] of [["swap", state.swap], ["set", state.set]]) {
       button.hidden = !result[key]?.ok;
       button.disabled = !result[key]?.ok;
@@ -176,8 +209,24 @@ export function mountReselect({ root, frame, edits, onOpen, placementOwns = () =
     finish(false);
     claimOverlay(document, finish);
     onOpen?.();
+    let control = card.querySelector("[data-reselect]");
+    const temporaryControl = !control;
+    if (!control) {
+      control = makeReselectButton(document, window.innerWidth <= 1024 ? "1024x768" : "1280x800", slotId, "Reselect range");
+      card.insertBefore(control, card.children[1]);
+    }
+    const controlLabel = control.children[0] ?? control;
+    const originalText = controlLabel.textContent, originalLabel = control.getAttribute("aria-label"), originalId = control.getAttribute("id");
+    control.setAttribute("aria-pressed", "true");
+    control.setAttribute("data-z51-reselect-control", "");
     const panel = make("div", "data-z51-reselect-panel"), overlay = make("div", "data-z51-reselect-overlay");
     overlay.setAttribute("aria-hidden", "true");
+    panel.hidden = true;
+    panel.setAttribute("role", "alertdialog");
+    panel.setAttribute("aria-labelledby", "z51-reselect-title");
+    panel.setAttribute("aria-describedby", "z51-reselect-message");
+    const title = make("p", "data-z51-reselect-title");
+    title.id = "z51-reselect-title";
     const message = make("p", "data-z51-reselect-message", instructions);
     message.id = "z51-reselect-message";
     message.setAttribute("role", "status");
@@ -186,14 +235,18 @@ export function mountReselect({ root, frame, edits, onOpen, placementOwns = () =
     const cancel = make("button", "data-z51-reselect-cancel", "Cancel");
     for (const b of [swap, set, cancel]) b.type = "button";
     swap.hidden = set.hidden = swap.disabled = set.disabled = true;
-    panel.append(message, swap, set, cancel);
-    const state = { rowId, slotId, prose, panel, overlay, message, swap, set, cancel, release,
+    const actions = make("div", "data-z51-reselect-actions");
+    actions.append(swap, set, cancel);
+    panel.append(title, message, actions);
+    const state = { rowId, slotId, prose, card, control, controlLabel, originalText, originalLabel, originalId, temporaryControl, title, panel, overlay, message, swap, set, cancel, release,
       focus: focusFor(rowId, slotId, opener.hasAttribute("data-reselect")), abort: new window.AbortController(),
       stage: "opening", description: prose.getAttribute("aria-describedby") };
     active = state;
+    setInstruction(state, instructions);
     root.setAttribute("data-z51-reselect-active", "");
     frame.append(overlay, panel);
-    prose.setAttribute("aria-describedby", message.id);
+    control.setAttribute("id", "z51-reselect-instruction");
+    prose.setAttribute("aria-describedby", "z51-reselect-instruction");
     status.textContent = "";
     cancel.addEventListener("click", () => finish(true));
     set.addEventListener("click", () => void confirm(state, "set"));
@@ -229,7 +282,7 @@ export function mountReselect({ root, frame, edits, onOpen, placementOwns = () =
     if (active.stage === "committing") { if (root.contains(event.target)) stop(event); return; }
     // Review stays frozen until explicit confirmation or cancellation.
     if (active.prose.contains(event.target)) { stop(event); return; }
-    if (active.stage === "selecting" && event.target.closest?.("[data-prose]")) { stop(event); active.message.textContent = "Select spoken words within this row."; return; }
+    if (active.stage === "selecting" && event.target.closest?.("[data-prose]")) { stop(event); setInstruction(active, "Select spoken words within this row."); return; }
     finish(false);
   };
   const pointerup = event => {
@@ -241,7 +294,8 @@ export function mountReselect({ root, frame, edits, onOpen, placementOwns = () =
     if (!button || !root.contains(button)) return;
     stop(event);
     const rowId = button.closest("[data-rowid]")?.getAttribute("data-rowid");
-    if (rowId) void begin(rowId, button.getAttribute("data-reselect"), button);
+    if (active?.control === button) finish(true);
+    else if (rowId) void begin(rowId, button.getAttribute("data-reselect"), button);
     endGesture();
   };
   const keydown = event => {
@@ -255,9 +309,14 @@ export function mountReselect({ root, frame, edits, onOpen, placementOwns = () =
       return;
     }
     if (!root.contains(event.target)) return;
+    if (event.target === state.control && state.stage === "selecting") {
+      if (event.key === "Tab" && event.shiftKey) { stop(event); state.prose.focus({ preventScroll: true }); }
+      else if (event.key === "Enter" || event.key === " ") { stop(event); finish(true); }
+      return;
+    }
     if (state.stage === "selecting" && state.prose.contains(event.target)) {
       if (event.key === "Enter") { stop(event); void review(); return; }
-      if (event.key === "Tab") { stop(event); state.cancel.focus({ preventScroll: true }); return; }
+      if (event.key === "Tab") { stop(event); state.control.focus({ preventScroll: true }); return; }
       if (navigationKeys.test(event.key) && !event.isComposing) return;
     }
     stop(event);
@@ -282,6 +341,7 @@ export function mountReselect({ root, frame, edits, onOpen, placementOwns = () =
       const state = active;
       active = null;
       releaseOverlay(document, finish);
+      resetControl(state);
       state.panel.remove(); state.overlay.remove();
       root.removeAttribute("data-z51-reselect-active");
       void state.release();

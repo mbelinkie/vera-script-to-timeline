@@ -1,6 +1,14 @@
 import * as template from "./z32-reselect.generated.js";
 import { canReselect } from "./z51-reselect-model.js";
 
+export function makeReselectButton(document, size, slotId, label) {
+  return template.instantiate(document, size, {
+    "0:data-reselect": slotId,
+    "0:aria-label": label,
+    "0.0.0:text": "Reselect range",
+  });
+}
+
 // One shared implementation for both card renderers. A dynamic button belongs
 // to the exact saved slot, not the source or the card's position in the strip.
 export function mountReselectHover(root, model, mounts, viewport, writable) {
@@ -10,18 +18,15 @@ export function mountReselectHover(root, model, mounts, viewport, writable) {
   let shown = null, size = viewport;
   const hover = event => {
     const card = event.target?.closest?.("[data-slot]");
-    if (shown?.card === card) return;
+    if (shown?.card === card || shown?.button.getAttribute("aria-pressed") === "true") return;
     // Moving the pointer away must not remove a keyboard-focused control.
     if (event.type === "pointerover" && shown && shown.button === document.activeElement) return;
     shown?.button.remove();
     shown = null;
     const mount = eligible.get(card);
     if (!mount) return;
-    const button = template.instantiate(document, size, {
-      "0:data-reselect": mount.slotId,
-      "0:aria-label": "Reselect the words this " + mount.kind + " covers",
-      "0.0.0:text": "Reselect range",
-    });
+    if (card.querySelector("[data-reselect]")) return;
+    const button = makeReselectButton(document, size, mount.slotId, "Reselect the words this " + mount.kind + " covers");
     card.insertBefore(button, card.children[1]);
     shown = { card, button };
   };
