@@ -1502,7 +1502,9 @@ export class PublicPageBrowserCapture {
       await this.drainRoutes(state);
       this.signal?.throwIfAborted();
       if (state.counters.totalRequests !== beforePrint) {
-        pdfObservation = { outcome: "raster_only", reason: "layout_changed", failureCode: "network_changed" };
+        const printed = pdfObservation.outcome === "pdf" ? pdfObservation : pdfObservation.printed;
+        pdfObservation = { outcome: "raster_only", reason: "layout_changed", failureCode: "network_changed",
+          ...(printed && { printed: { byteLength: printed.byteLength, printMilliseconds: printed.printMilliseconds } }) };
       }
     }
     await context.clearCookies();
