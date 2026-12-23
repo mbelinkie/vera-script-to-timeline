@@ -5,7 +5,8 @@ import type { PrincipalRef } from "@vera/contracts";
 import { deserializeAuthoringDocumentV2, type CommentOperationV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectSerializationConflictError, type ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
-import { fingerprint, MAX_COMMENT_OPERATIONS, ProjectDocumentError, requireUuid, sha256 } from "@vera/project-documents";
+import { fingerprint, MAX_COMMENT_OPERATIONS, ProjectDocumentError, requireUuid, SavedVersions, sha256,
+  type StoredVersion } from "@vera/project-documents";
 import * as Y from "yjs";
 
 import { documentContributionFacts, EvidenceLimitError, type ContributionFact } from "./contribution-evidence-normalize.js";
@@ -316,13 +317,24 @@ async function readCutoff(db: SqlClient, projectId: string): Promise<Pick<Bounda
   } };
 }
 
-async function documentRow(db: SqlClient, projectId: string, lower: number, upper: number): Promise<DocumentRow | undefined> {
-  return (await db.query<DocumentRow>(
+async function documentRow(db: SqlClient, projectId: string, lower: number, upper: number,
+  versions: SavedVersions): Promise<DocumentRow | undefined> {
+  const row = (await db.query<DocumentRow & Pick<StoredVersion, "document_delta" | "base_revision">>(
     "SELECT revision::text AS position,expected_revision::text AS expected,actor_id,created_at AS occurred_at," +
-    " CASE WHEN octet_length(document_json)<=$4 THEN document_json END AS payload,content_digest " +
+    " CASE WHEN octet_length(document_json)<=$4 THEN document_json END AS payload,content_digest,document_delta," +
+    "base_revision::text AS base_revision " +
     "FROM stt_document_revisions WHERE project_id=$1 AND revision>$2 AND revision<=$3 ORDER BY revision LIMIT 1",
     [projectId, lower, upper, maxRowBytes],
   )).rows[0];
+  if (!row || row.base_revision === null) return row;
+  try {
+    const { document_json: payload } = await versions.open({ ...row, document_json: null });
+    return { ...row, payload: Buffer.byteLength(payload) <= maxRowBytes ? payload : null };
+  } catch (error) {
+    if (!(error instanceof ProjectDocumentError)) throw error;
+    // One damaged version is a gap here, not a failed request. Empty text never matches its digest.
+    return { ...row, payload: "" };
+  }
 }
 
 async function liveRows(db: SqlClient, projectId: string, lower: number, upper: number, limit: number, budget: number) {
@@ -586,12 +598,13 @@ export class ContributionEvidenceReader {
     limit: number, records: ContributionRecord[],
   ): Promise<number> {
     const start = page.position.document;
-    let previous = await documentRow(db, projectId, start - 1, start);
+    const versions = new SavedVersions(db, projectId);
+    let previous = await documentRow(db, projectId, start - 1, start, versions);
     let before = previous && savedDocument(previous, projectId, documentId);
     let scanned = 0;
     while (page.position.document < upper && scanned < limit) {
       const expected = page.position.document;
-      const row = await documentRow(db, projectId, expected, upper);
+      const row = await documentRow(db, projectId, expected, upper, versions);
       scanned++;
       if (!row) {
         gap(page, "document", expected + 1, "missing_history");
