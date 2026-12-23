@@ -833,7 +833,8 @@ export function mountTyping(root, edits, footer) {
 
 // Page-owned: a native press can move focus out of prose before the browser
 // delivers its click. Hold only History gestures (including a gesture leaving
-// the dialog), then let the normal blur reconciliation run when focus departs.
+// the dialog) and presses in the side panel, whose own rows, labels and threads are
+// drawn again too; then let the normal blur reconciliation run when focus departs.
 export function mountHistoryBlur(document, edits) {
   const view = document.defaultView;
   let gesture = null, focusTimer;
@@ -854,7 +855,7 @@ export function mountHistoryBlur(document, edits) {
     if (!event.isPrimary || event.button !== 0) return;
     release(gesture);
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
-        !event.target?.closest?.("[data-r32hist-btn]")) return;
+        !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.("#next-side-panel")) return;
     gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
   };
   const pointerup = event => {

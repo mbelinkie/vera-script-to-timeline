@@ -3,6 +3,7 @@ import { createCommentAccountCapability } from "./comment-account-capability.js"
 import { createImageBackgroundSettings } from "./image-background-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
+import { holdPanelPlace } from "./body-row.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
@@ -105,6 +106,7 @@ function regionReceipt(project) {
         context.memberCount = null;
       }
     } };
+  if (liveScript) receipt.freshComment = capture => liveScript.freshComment(capture, commentAccount);
   return receipt;
 }
 
@@ -119,11 +121,13 @@ async function remount(scriptDocument, restore) {
   try {
     await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
+    const restorePanel = holdPanelPlace(document);
     const redraw = runtime.remount(regionReceipt(project));
     if (load) load.redraw = redraw;
     await redraw;
     if (activeLoad !== load) return;
     savedProject = project;
+    restorePanel();
   } catch {
     if (activeLoad === load) failProject();
     return;

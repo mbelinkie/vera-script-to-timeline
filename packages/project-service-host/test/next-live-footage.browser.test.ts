@@ -8,7 +8,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
-import { caret, narration, opened, prose, savedTexts, status, type Fixture, type Studio } from "./next-live-studio.js";
+import { caret, narration, opened, prose, savedTexts, status, texts, type Fixture, type Studio } from "./next-live-studio.js";
 import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
 
 // #1979: footage edits checked by the host, with two signed-in people on /next/ and
@@ -142,6 +142,42 @@ it("attaches a quote to words while the other person types in another row", asyn
     await a.locator("[data-undo]").click();
     await expect.poll(boxes, { timeout: 15_000 }).toEqual([before, 0, "Another row and B types on"]);
     expect(await status(a)).toBe("");
+  });
+}, 120_000);
+
+it("keeps the Library's clip player and quotes open through both people's edits", async () => {
+  await footage(true, async ({ rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const card = a.locator(`[data-z42-card="${quote.itemId}"]`);
+    await card.waitFor({ state: "attached", timeout: 20_000 });
+    // Never without its quotes from here on, however often the script is redrawn.
+    await a.evaluate(id => {
+      const seen = window as unknown as { missing: number };
+      seen.missing = 0;
+      const look = () => {
+        if (!document.querySelector(`[data-z42-card="${id}"]`)) seen.missing++;
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    }, quote.itemId);
+    await a.locator("[data-z55-preview] [data-ftitle]").first().click();
+    const player = a.locator(".z55-player");
+    await player.waitFor();
+    await player.evaluate(node => { (node as { kept?: boolean }).kept = true; });
+    await caret(b, rows[2]!, 7);
+    await b.keyboard.press("Tab");
+    await expect.poll(async () => (await texts(a)).slice(-2), { timeout: 5_000 }).toEqual(["Another", "row"]);
+    await caret(a, rows[2]!, 7);
+    await a.keyboard.type(" typed");
+    await player.locator("button").first().focus();
+    await expect.poll(async () => (await texts(b)).slice(-2)).toEqual(["Another typed", "row"]);
+    await a.waitForTimeout(1_000);
+    expect(await player.evaluate(node => (node as { kept?: boolean }).kept === true && node.contains(document.activeElement))).toBe(true);
+    expect(await a.evaluate(() => (window as unknown as { missing: number }).missing)).toBe(0);
+    // Still the same clip, and its card still opens it.
+    await player.locator('[aria-label="Close the clip player"]').click();
+    await a.locator("[data-z55-preview] [data-ftitle]").first().click();
+    await player.waitFor();
   });
 }, 120_000);
 

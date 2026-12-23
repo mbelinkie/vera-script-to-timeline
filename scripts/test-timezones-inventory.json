@@ -241,6 +241,7 @@
       "test/next-history.test.ts",
       "test/next-live-edits.browser.test.ts",
       "test/next-live-footage.browser.test.ts",
+      "test/next-live-panels.browser.test.ts",
       "test/next-live-saved.browser.test.ts",
       "test/next-live-shared.browser.test.ts",
       "test/next-narration.test.ts",
