@@ -6,7 +6,7 @@ import { assertUnique, discoverStateHooks, formatMeasurement, isViewerState, mea
   measurePairs, resolveState, revealWhole, selectPairs, unreachableReason, withMeasurementState } from "./measure-region.mjs";
 import { assertReceipt, createFixtureSelector, measureReference, requiredRoleAccount, requestedRoleAccounts, withRoleAccountSession } from "./measure-seed.mjs";
 import { headerRoleAccount } from "./z10-header.measure-state.mjs";
-import { stateHook as extrasHook } from "./z68-extras.measure-state.mjs";
+import { provisionZ68EmptyFixture, provisionZ68Fixture } from "./z68-extras-fixture.mjs";
 
 const sizes = Object.keys(VIEWPORTS);
 const region = { id: "s03.dfz-future.default", status: "pending", state: "s03.default",
@@ -607,18 +607,19 @@ test("measurement readiness timeout identifies receipt stage and frame state wit
   }
 });
 
-test("Extras manifest regions stay pending and only the populated one selects the saved fixture", async () => {
+test("pending Extras regions select their own saved fixtures at both sizes", async () => {
   const { regions } = (await loadFidelityInputs()).regions;
   const hooks = await discoverStateHooks();
-  for (const name of ["empty", "few"]) {
-    const r = regions.find(item => item.id === "tl1107.dfz-z68-extras." + name);
-    assert.equal(r.status, "pending");
-    assert.deepEqual(r.viewports, sizes);
-    const plan = resolveState(r, hooks);
-    assert.ok(plan, r.id);
-    assert.equal(typeof plan.provisionFixture, name === "few" ? "function" : "undefined", r.id);
+  for (const [name, provisionFixture] of [["empty", provisionZ68EmptyFixture], ["few", provisionZ68Fixture]]) {
+    const id = "tl1107.dfz-z68-extras." + name;
+    const region = regions.find(item => item.id === id);
+    assert.ok(region, id);
+    assert.equal(region.status, "pending");
+    assert.deepEqual(region.viewports, sizes);
+    const plan = resolveState(region, hooks);
+    assert.ok(plan, id);
+    assert.equal(plan.provisionFixture, provisionFixture, id);
   }
-  assert.equal(typeof resolveState(regions.find(r => r.id.endsWith("z68-extras.few")), [extrasHook]).provisionFixture, "function");
 });
 
 test("selection measurement routes Viewer and invalid states only through a real Viewer role", async () => {
@@ -748,6 +749,72 @@ test("Viewer fixture routes only opted-in exact states and authenticates the sav
 
 });
 
+test("Z11 Viewer enrollment is exact and the capture page proves the real account at both sizes", async () => {
+  const { needsViewer } = await import("./measure-seed.mjs");
+  const { stateHook } = await import("./z11-row2.measure-state.mjs");
+  const { regions } = await loadFidelityInputs();
+  const region = regions.regions.find(r => r.id === "s03.dfz-z11-header-row2.role-viewer");
+  assert.ok(region);
+  assert.equal(needsViewer(region), true);
+  for (const state of [undefined, null, "s03.default", "s03.stash", "s03.role-producer"]) {
+    const wrong = { ...region, state };
+    assert.equal(needsViewer(wrong), false);
+    assert.equal(stateHook.plan(wrong, { role: "viewer" }), null);
+  }
+  for (const id of ["s03.dfz-z20-row-frame.role-viewer", region.id + ".extra.role-viewer",
+    "s03.dfz-z11-header-row2.default"]) {
+    const wrong = { ...region, id };
+    assert.equal(needsViewer(wrong), false);
+    assert.equal(stateHook.plan(wrong, { role: "viewer" }), null);
+  }
+  for (const role of [undefined, "producer", "editor"]) {
+    assert.equal(resolveState(region, [stateHook], { role }), null);
+    assert.equal(stateHook.plan(region, { role }), null);
+  }
+  const plan = resolveState(region, [stateHook], { role: "viewer" });
+  assert.deepEqual(plan.query, {});
+  assert.equal(plan.signedIn, undefined);
+  assert.equal(plan.provisionFixture, undefined);
+  assert.deepEqual(region.viewports, sizes);
+  for (const viewport of sizes) {
+    let receipt = { mode: "account", role: "viewer" };
+    let count = 1, template = "z11-row2-role-viewer", variant = viewport;
+    const page = {
+      evaluate: async () => receipt,
+      viewportSize: () => VIEWPORTS[viewport],
+      url: () => "http://localhost/next/?project=seed",
+      locator(selector) {
+        if (selector === "#next-side-panel > [data-fpanel]") return { count: async () => 1 };
+        assert.equal(selector, region.app.selector);
+        return { count: async () => count, getAttribute: async key => {
+          assert.ok(["data-df-lift", "data-df-variant"].includes(key));
+          return key === "data-df-lift" ? template : variant;
+        }, locator: marker => ({ count: async () => 1,
+          getAttribute: async () => String(marker === "[data-foot-btn]") }) };
+      },
+    };
+    const verify = () => plan.verify({ page, viewport });
+    await verify();
+    for (receipt of [null, { mode: "local", role: "viewer" }, { role: "viewer" }]) {
+      await assert.rejects(verify(), /account receipt/);
+    }
+    for (const role of ["producer", "editor", undefined]) {
+      receipt = { mode: "account", role };
+      await assert.rejects(verify(), /real Viewer receipt/);
+    }
+    receipt = { mode: "account", role: "viewer" };
+    for (count of [0, 2]) await assert.rejects(verify(), /matched/);
+    count = 1;
+    template = "z11-row2-default";
+    await assert.rejects(verify(), /wrong seeded state/);
+    template = "z11-row2-role-viewer";
+    variant = sizes.find(size => size !== viewport);
+    await assert.rejects(verify(), /wrong seeded state/);
+    variant = viewport;
+    await verify();
+  }
+});
+
 test("held-pointer preview and cancel use real mouse and keyboard, not page scripts", async () => {
   const { runStep } = await import("../visual-fidelity-capture.mjs");
   const calls = [];
@@ -787,7 +854,7 @@ test("Z11 plans prove exact tuple, actual receipt role, selected panel and both 
       const panel = ["stash", "comments"].includes(state) ? state : "library";
       const plan = resolveState(r, [stateHook], { role });
       assert.ok(plan, r.id);
-      const params = { role, state: state === "default" ? "role-producer" : state, viewport,
+      const params = { role, mode: role === "viewer" ? "account" : "local", state: state === "default" ? "role-producer" : state, viewport,
         selected: panel, query: panel === "library" ? "" : "&panel=" + panel };
       await plan.verify({ page: fakePage(params), viewport });
       for (const wrong of [{ role: "researcher" }, { state: "wrong" }, { width: 1 },

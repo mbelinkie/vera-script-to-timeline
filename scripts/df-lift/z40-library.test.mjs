@@ -149,7 +149,9 @@ test("Z40 preserves list mounts and foreign panel children across both breakpoin
   const quote = slots.get("libraryQuotes"), footageList = slots.get("libraryFootage");
   const futureCard = element("article");
   quote.append(futureCard);
+  assert.equal(panel.querySelectorAll("[data-z40-side-close]").length, 1);
   assert.equal(panel.querySelectorAll("[data-cmt-side-close]").length, 1);
+  assert.equal(panel.querySelector("[data-cmt-side-close]"), panel.querySelector("[data-z40-side-close]"));
   assert.equal(panel.querySelector("[data-cmt-side-close]").attrs["data-z40-unwired"], "");
   // A close inside a future list belongs to that list, not to the panel owner.
   futureCard.setAttribute("data-cmt-side-close", "1");
@@ -166,7 +168,8 @@ test("Z40 preserves list mounts and foreign panel children across both breakpoin
     assert.equal(quote.children[0], futureCard);
     assert.equal(sibling.parentNode, panel);
     for (const node of [interior, quote, footageList]) assert.equal(node.attrs["data-df-variant"], size);
-    assert.equal(panel.children.filter(node => node.querySelector("[data-cmt-side-close]") && node !== interior).length, 1);
+    assert.equal(panel.children.filter(node => node !== interior &&
+      (node.querySelector("[data-z40-side-close]") || node.querySelector("[data-cmt-side-close]"))).length, 1);
   };
   resize("1024x768");
   // A subsequently supplied shared header replaces only the Z40 fallback.

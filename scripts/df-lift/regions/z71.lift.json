@@ -1,0 +1,11 @@
+{
+  "commands": [
+    [
+      "--design", "s17-r10",
+      "--state", "s17.2a",
+      "--selector", "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2), aside[data-f=\"panel\"]",
+      "--name", "z71-music-body",
+      "--rules", "2"
+    ]
+  ]
+}

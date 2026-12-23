@@ -1,6 +1,7 @@
 /* global structuredClone, URLSearchParams, setImmediate, Response, Event, EventTarget */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { URL } from "node:url";
 import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress, historyAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
 import { mountRow2, renderRow2 } from "../../packages/project-service-host/browser/next/z11-row2.js";
 import row2Region from "../../packages/project-service-host/browser/next/20-z11-row2.region.js";
@@ -192,6 +193,24 @@ test("Z11 every generated slot is explicitly bound in all five states and both s
   assert.equal(row2State("administrator"), "default");
 });
 
+test("Z11 Viewer Comments and Library expose the actual selected tab at both sizes", () => {
+  for (const viewport of viewports) {
+    for (const state of ["viewer-comments", "role-viewer"]) {
+      const root = renderRow2(fakeDocument, viewport, state, known);
+      const comments = state === "viewer-comments";
+      assert.equal(root.attrs["data-df-lift"], "z11-row2-role-viewer");
+      assert.equal(root.attrs["data-df-variant"], viewport);
+      assert.equal(marker(root, "data-cmt-view-btn").attrs["aria-pressed"], String(comments));
+      assert.equal(marker(root, "data-foot-btn").attrs["aria-pressed"], String(!comments));
+      assert.equal(marker(root, "data-stash-btn").attrs["aria-pressed"], "false");
+      assert.equal(marker(root, "data-foot-btn").attrs["data-z11-tab"], comments ? "library" : undefined);
+      assert.equal(marker(root, "data-stash-btn").attrs["data-z11-tab"], undefined);
+      assert.equal(marker(root, "data-undo"), undefined);
+      assert.equal(marker(root, "data-otosort"), undefined);
+    }
+  }
+});
+
 test("Z11 mount re-renders on breakpoint and count changes, opens tabs and releases listeners", () => {
   const listeners = new Set();
   const media = {
@@ -256,6 +275,13 @@ test("Z11 reads only real panel addresses, not role queries or invalid panel val
     ["role=administrator&panel=stash", "stash"], ["panel=administrator", "library"],
   ]) assert.equal(sidebarPanel(new URLSearchParams(query)), panel, query);
   assert.equal(sidebarPanel(undefined), "library");
+  // r36's srtStart: Sorting replaces an open Library with Stash and keeps Stash or Comments.
+  for (const [query, panel] of [["z56-state=sorting", "stash"], ["z56-state=sorting&panel=stash", "stash"],
+    ["z56-state=sorting&panel=comments", "comments"], ["z56-state=other", "library"]]) {
+    assert.equal(sidebarPanel(new URLSearchParams(query)), panel, query);
+  }
+  assert.equal(row2Selected("viewer", sidebarPanel(new URLSearchParams("z56-state=sorting"))), "role-viewer",
+    "the Sorting address opens no Stash for a Viewer");
   const href = "https://local.example/next/?project=p&role=producer#row";
   for (const tab of ["stash", "comments", "library"]) {
     const address = new URL(tabAddress(href, tab));

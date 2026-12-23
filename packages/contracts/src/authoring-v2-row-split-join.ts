@@ -317,7 +317,8 @@ function setList<K extends "annotations" | "performanceBeats" | "unattachedVisua
 function unmovableWordlessSlot(row: NarrationBlockV2) {
   return row.primaryVisualSequence?.slots.find((slot) => slot.kind === "content" && (
     slot.payload.kind === "undefined" ||
-    slot.payload.kind === "on_camera" && (slot.payload.presenterChoiceId !== null || slot.payload.framing !== undefined)
+    slot.payload.kind === "on_camera" && (slot.payload.presenterChoiceId !== null ||
+      slot.payload.framing !== undefined && slot.payload.framingBy !== "vera")
   ));
 }
 

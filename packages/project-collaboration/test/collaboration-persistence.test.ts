@@ -390,3 +390,25 @@ it("recovers other pending projects and cancels the failed project's retry timer
     await rm(directory, { recursive: true, force: true });
   }
 }, 120_000);
+
+it("strict maintenance refuses failed durable write-back, then can drain from the surviving log", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "vera-maintenance-persistence-"));
+  try {
+    const path = join(directory, "database");
+    const before = await withDatabase(path, async db => {
+      await migrate(db);
+      return await preparePending(db);
+    });
+    await withDatabase(path, async db => {
+      const restarted = server(db);
+      const flush = vi.spyOn(restarted.collaboration, "flush").mockRejectedValue(new Error("Synthetic write-back failure"));
+      try {
+        await expect(restarted.hub.close(true)).rejects.toThrow("Synthetic write-back failure");
+        expect(await snapshot(db, before.projectId)).toEqual(before.pending);
+      } finally { flush.mockRestore(); }
+      const next = server(db);
+      await next.hub.close(true);
+      expect((await snapshot(db, before.projectId)).live[0]?.materialization).toBe("current");
+    });
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}, 120_000);
