@@ -185,8 +185,23 @@ def sample(
         "id": "manifest",
         "document": {"documentId": "doc", "revision": 1, "contentHash": "hash"},
     }
-    if getattr(request, "param", None) == "music":
-        # A bed over the first two rows.
+    variant = getattr(request, "param", None)
+    first = manifest["events"][2]["provenance"]["blockId"]
+    tokens = data["wordTiming"][first]["tokens"]
+    if variant == "pause":
+        # "Token3" is audible for one frame only; the rest is silence.
+        tokens[3]["audibleEnd"] = {"numerator": 34 * 1001, "denominator": 24000}
+    if variant == "trimmed":
+        # The build's narration already stopped at frame 163, before "Token16".
+        manifest["events"][2]["recordRange"]["endFrame"] = 163
+        del tokens[-1]["audibleEnd"]
+    if variant == "two pictures":
+        # The last two clips are both pictures of the fourth row.
+        for event in manifest["events"][-2:]:
+            owner = manifest["events"][9]["provenance"]["blockId"]
+            event["provenance"]["blockId"] = owner
+    if variant == "music":
+        # A bed over the first two rows, and an effect inside the first.
         bed = {"id": "music", "kind": "audio", "index": 3, "name": "Music"}
         manifest["tracks"].append(bed)
         manifest["events"].append(
@@ -196,6 +211,16 @@ def sample(
                 "trackId": "music",
                 "recordRange": {"startFrame": 0, "endFrame": 311},
                 "provenance": manifest["events"][2]["provenance"],
+            }
+        )
+        manifest["tracks"].append(bed | {"id": "effects", "index": 4})
+        manifest["events"].append(
+            manifest["events"][-1]
+            | {
+                "eventId": "effect",
+                "kind": "row_audio",
+                "trackId": "effects",
+                "recordRange": {"startFrame": 150, "endFrame": 170},
             }
         )
     events = []
@@ -389,6 +414,59 @@ def test_deleted_row_is_blamed_and_its_neighbours_are_not(
     assert _only(report(), 2).endswith("This row's clips were deleted")
 
 
+def test_a_move_is_still_seen_after_a_row_that_was_not_understood(
+    sample: tuple[Editor, Report],
+) -> None:
+    editor, report = sample
+    _reframe(editor)
+    assert "reframed" in _only(report(), 4)
+    editor.slide(1044, 48)
+    *_, fourth, fifth = report()
+    assert "edit not understood" in fourth and "edit not understood" in fifth
+
+
+@pytest.mark.parametrize("ripple", [True, False])
+def test_cutting_the_first_word_also_cuts_the_still_over_it(
+    sample: tuple[Editor, Report], ripple: bool
+) -> None:
+    editor, report = sample
+    (editor.ripple if ripple else editor.lift)(311, 319)
+    assert "delete “Token0” (word 1) from" in _only(report(), 3)
+
+
+@pytest.mark.parametrize("sample", ["pause"], indirect=True)
+def test_a_pause_cut_beside_a_word_is_not_swallowed(
+    sample: tuple[Editor, Report],
+) -> None:
+    editor, report = sample
+    editor.ripple(121, 127)
+    assert "delete “Token11”" in _only(report(), 1)
+    # 10 of the 11 silent frames after "Token3", 33 to 44.
+    editor.ripple(34, 44)
+    assert "edit not understood" in _only(report(), 1)
+
+
+@pytest.mark.parametrize("sample", ["trimmed"], indirect=True)
+def test_words_an_earlier_trim_left_out_are_not_deleted_again(
+    sample: tuple[Editor, Report],
+) -> None:
+    editor, report = sample
+    editor.lift(121, 127, only=("audio", 1))
+    line = _only(report(), 1)
+    assert line.endswith("delete “Token11” (word 12) from the narration")
+
+
+@pytest.mark.parametrize("sample", ["two pictures"], indirect=True)
+def test_two_pictures_in_one_wordless_row_are_two_pictures(
+    sample: tuple[Editor, Report],
+) -> None:
+    editor, report = sample
+    for clips in (editor.tracks["video", 1], editor.tracks["audio", 2]):
+        for clip in clips:
+            clip.length -= 10 if clip.start >= 952 else 0
+    assert "edit not understood" in report()[3]
+
+
 def test_moved_row_is_blamed_and_the_rows_that_slid_are_not(
     sample: tuple[Editor, Report],
 ) -> None:
@@ -445,6 +523,11 @@ def test_music_follows_a_cut_under_it_but_its_own_edit_is_reported(
     editor, report = sample
     editor.ripple(121, 127)
     assert "delete “Token11”" in _only(report(), 1)
+    # An edit nobody can explain in the next row is not blamed on the music.
+    editor.at("video", 1, 305).zoom = 2
+    assert "reframed" in report()[2]
+    assert len(report()) == 5
+    editor.at("video", 1, 305).zoom = 1
     editor.tracks["audio", 3][0].length -= 40
     *rows, music = report()
     assert "delete “Token11”" in _only(rows, 1)

@@ -21,7 +21,7 @@ from typing import Any, NamedTuple
 from .build_jobs import NeedsAction
 from .build_timeline_once import _external_resolve, exclusive_resolve_build
 from .observe_timeline_cli import _source_length, observe_current
-from .review_target_rules import resolve_changes
+from .review_target_rules import _is_bed, resolve_changes
 from .timeline_baseline import Baseline, load_baseline, word_timing
 
 Json = dict[str, Any]
@@ -29,7 +29,6 @@ Json = dict[str, Any]
 _EDGE = 2
 _SOURCE = {"sourceStartFrame", "sourceEndFrame"}
 _GEOMETRY = {"startFrame", "durationFrames"} | _SOURCE
-_SOUND_BEDS = {"music", "row_audio"}
 NOT_UNDERSTOOD = "edit not understood"
 
 
@@ -48,6 +47,11 @@ def _is_hold(event: Mapping[str, Any]) -> bool:
     return event["kind"] == "placeholder" or still
 
 
+def _is_sound_cue(event: Mapping[str, Any]) -> bool:
+    """Music, ambience and effects follow the rows; they are not a row's own clips."""
+    return _is_bed(event) or event["kind"] == "row_audio"
+
+
 @dataclass
 class Clip:
     """One built clip and what is left of it in Resolve."""
@@ -63,10 +67,18 @@ class Clip:
         return _is_hold(self.event)
 
     @property
+    def start(self) -> int:
+        return self.pieces[0].start
+
+    @property
+    def end(self) -> int:
+        return self.pieces[-1].end
+
+    @property
     def unit(self) -> tuple[Any, ...]:
         """A picture and its own sound are edited together."""
         owner = self.event["provenance"]
-        return owner.get("slotId"), owner.get("overlayEventId")
+        return tuple(owner.get(k) for k in ("slotId", "overlayEventId", "payloadId"))
 
     def moved_by(self, shift: int) -> list[Piece]:
         return [Piece(p.start - shift, p.end - shift, p.source) for p in self.pieces]
@@ -83,7 +95,7 @@ class Row:
     row_id: str
     label: str
     clips: list[Clip]
-    words: list[tuple[str, int, int]]  # word, first frame, end frame
+    words: list[tuple[str, int, int]]  # name, first frame, end frame
     rate: Fraction
 
 
@@ -137,18 +149,25 @@ def _words(timing: Mapping[str, Any] | None, event: Json, rate: Fraction) -> lis
 
     starts = [frame(onset) for _, onset, _ in marks]
     nexts = [*starts[1:], event["recordRange"]["endFrame"]]
+    spoken = [
+        (f"“{word}” (word {number})", start, frame(end) if end else following)
+        for number, ((word, _, end), start, following) in enumerate(
+            zip(marks, starts, nexts, strict=True), 1
+        )
+    ]
+    # A saved narration trim can already have left some words out of the build.
+    built = event["recordRange"]
     return [
-        (word, start, frame(end) if end else following)
-        for (word, _, end), start, following in zip(marks, starts, nexts, strict=True)
+        (word, start, min(end, built["endFrame"]))
+        for word, start, end in spoken
+        if built["startFrame"] <= start < built["endFrame"] and end > start
     ]
 
 
 def _where(row: Row, frame: int) -> str:
     """Name a frame by the word being spoken, exactly."""
-    for index in range(len(row.words) - 1, -1, -1):
-        word, start, _ = row.words[index]
+    for name, start, _ in reversed(row.words):
         if start <= frame:
-            name = f"“{word}” (word {index + 1})"
             late = frame - start
             return f"on {name}" if not late else f"{_frames(late)} after {name} starts"
     return f"{_frames(frame - min(c.base.start for c in row.clips))} into the row"
@@ -191,23 +210,27 @@ def _cut_words(row: Row, clips: list[Clip], shift: int) -> Iterator[Edit]:
         at = first + piece.end - piece.start
     if at < narration.base.end:
         cuts.append((at, narration.base.end))
-    gone = []
-    for index, (word, start, end) in enumerate(row.words):
+    gone: list[tuple[str, int, int]] = []
+    for word, start, end in row.words:
         lost = sum(max(0, min(end, b) - max(start, a)) for a, b in cuts)
         kept = end - start - lost
         if kept <= _EDGE and kept < lost:
-            gone.append(f"“{word}” (word {index + 1})")
+            gone.append((word, start, end))
         elif lost > _EDGE or lost >= kept:
             return
-    if not cuts or not gone:
+    # Each cut must take a word with it. A pause cut on its own is another edit.
+    if not cuts or not all(
+        any(start < b and a < end for _, start, end in gone) for a, b in cuts
+    ):
         return
-    text = f"delete {', '.join(gone)} from the narration"
-    for ripple in (True, False):
+    text = f"delete {', '.join(word for word, _, _ in gone)} from the narration"
+    # Closed up on every track, left as a gap on every track, or on this one.
+    for ripple, every_track in ((True, True), (False, True), (False, False)):
         if all(
             clip.matches(
                 clip.moved_by(shift),
                 _joined(_without(clip.base, cuts, ripple), clip.hold)
-                if ripple or clip is narration
+                if every_track or clip is narration
                 else [clip.base],
             )
             for clip in clips
@@ -305,7 +328,7 @@ def _picture_edit(row: Row, clips: list[Clip], shift: int) -> Iterator[Edit]:
         yield Edit(" and ".join(edges_text), shift, frozenset({shift}))
 
 
-def _explain(row: Row, allowed: frozenset[int] | None) -> tuple[Edit | None, str]:
+def _explain(row: Row, allowed: frozenset[int]) -> tuple[Edit | None, str]:
     """The one edit that accounts for every clip in this row, or why none does.
 
     ``allowed`` is how far edits in earlier rows can have slid this one.
@@ -317,13 +340,8 @@ def _explain(row: Row, allowed: frozenset[int] | None) -> tuple[Edit | None, str
         return None, "this row's clips were deleted"
     if any(not c.pieces for c in row.clips if c.event["kind"] != "source_audio"):
         problem = "a clip was deleted"
-    shifts = allowed
-    if shifts is None:
-        shifts = frozenset(
-            c.pieces[0].start - c.base.start for c in row.clips if c.pieces
-        )
     found: list[Edit] = []
-    for shift in sorted(shifts):
+    for shift in sorted(allowed):
         if all(c.moved_by(shift) == [c.base] for c in row.clips):
             found.append(Edit(None, shift, frozenset({shift})))
             continue
@@ -333,6 +351,14 @@ def _explain(row: Row, allowed: frozenset[int] | None) -> tuple[Edit | None, str
         return None, problem or "its clips moved or changed length in an unknown way"
     after = frozenset().union(*(edit.after for edit in found))
     return found[0]._replace(after=after), ""
+
+
+def _slides(clips: Sequence[Clip]) -> frozenset[int]:
+    """How far the edges of these clips moved."""
+    alive = [c for c in clips if c.pieces]
+    return frozenset(
+        [c.start - c.base.start for c in alive] + [c.end - c.base.end for c in alive]
+    )
 
 
 def _problem(
@@ -380,17 +406,26 @@ def _split(
             copy[k] is None for k in (_GEOMETRY - _SOURCE if hold else _GEOMETRY)
         )
         if ok and pieces:
-            last = pieces[-1]
+            last, first = pieces[-1], pieces[0]["startFrame"]
             gap = copy["startFrame"] - last["startFrame"] - last["durationFrames"]
             cut = (
                 copy["sourceStartFrame"]
                 - last["sourceStartFrame"]
                 - last["durationFrames"]
             )
-            ok = gap == 0 if hold else cut >= 0 and gap in (0, cut)
+            spread = copy["startFrame"] + copy["durationFrames"] - first
+            ok = (
+                gap >= 0 and spread <= item["durationFrames"]
+                if hold
+                else cut >= 0 and gap in (0, cut)
+            )
         elif ok:
-            # The left part was deleted, so this must start later in the source.
-            ok = not hold and copy["sourceStartFrame"] > item["sourceStartFrame"]
+            # The left part was deleted, so this is the rest and not a whole copy.
+            ok = (
+                copy["durationFrames"] < item["durationFrames"]
+                if hold
+                else copy["sourceStartFrame"] > item["sourceStartFrame"]
+            )
         ok = ok and (
             hold
             or copy["sourceStartFrame"] + copy["durationFrames"]
@@ -443,12 +478,12 @@ def changed_rows(
             )
             copies = [i for i in seen if i.get("copyOf") == item["eventId"]]
             pieces, pasted = _split(item, change, copies, clip.hold)
-            if row_id is None or event["kind"] in _SOUND_BEDS:
+            if row_id is None or _is_sound_cue(event):
                 if pasted:
                     clip.problem = clip.problem or "it was cut up or copied"
             else:
                 additions += pasted
-            if clip.problem is None:
+            if clip.hold or not any(p[k] is None for p in pieces for k in _SOURCE):
                 clip.pieces = _joined(
                     [
                         Piece(
@@ -460,9 +495,9 @@ def changed_rows(
                         )
                         for p in pieces
                     ],
-                    clip.hold or event["kind"] in _SOUND_BEDS,
+                    clip.hold or _is_sound_cue(event),
                 )
-            if row_id is None or event["kind"] in _SOUND_BEDS:
+            if row_id is None or _is_sound_cue(event):
                 beds.append((row_id, clip))
                 continue
             clips.append(clip)
@@ -567,73 +602,75 @@ def _report(
         )
 
     lines: list[Line] = []
-    allowed: frozenset[int] | None = frozenset({0})
-    starts: dict[str, frozenset[int] | None] = {}
+    allowed = frozenset({0})
+    slides: dict[str, frozenset[int]] = {}
+    ends = {
+        r.row_id: max((c.end for c in r.clips if c.pieces), default=0) for r in rows
+    }
     for row in rows:
+        top = min(c.base.start for c in row.clips)
         now = where["starts"].get(row.row_id)
         for start, length in list(gaps):
-            if allowed is not None and now is not None and start < now:
+            if now is not None and start < now:
                 allowed |= {shift + length for shift in allowed}
                 gaps.remove((start, length))
-        if where["moved"]:
-            allowed = None  # A moved passage changes how far every row slid.
+        if where["moved"] and now is not None:
+            # After a move, a row is where it was built or follows its new neighbour.
+            place = where["nowOrder"].index(row.row_id)
+            above = ends[where["nowOrder"][place - 1]] if place else 0
+            allowed = frozenset({0, above - top})
         edit, why = _explain(row, allowed)
         if row.row_id in added:
             edit, why = None, "a clip was added by hand"
         elif row.row_id in where["moved"]:
             edit, why = None, "this row was moved"
-        elif edit is None and row.row_id in where["removed"] and allowed is not None:
-            length = max(c.base.end for c in row.clips) - min(
-                c.base.start for c in row.clips
-            )
-            allowed |= {shift - length for shift in allowed}
-            lines.append(Line(row.label, NOT_UNDERSTOOD, _sentence(why)))
-            continue
-        starts[row.row_id] = frozenset({edit.shift}) if edit else None
-        allowed = edit.after if edit else None
         if edit is None:
             lines.append(Line(row.label, NOT_UNDERSTOOD, _sentence(why)))
-        elif edit.proposal is None:
-            lines.append(Line(row.label, "unchanged"))
+            length = max(c.base.end for c in row.clips) - top
+            closed = {s - length for s in allowed} if now is None else set()
+            # Only these can explain where the next row starts.
+            allowed |= _slides(row.clips) | closed
         else:
-            lines.append(Line(row.label, "changed", f"Proposed: {edit.proposal}"))
-    return [*lines, *_bed_lines(rows, beds, starts, allowed), *loose]
+            detail = f"Proposed: {edit.proposal}" if edit.proposal else ""
+            lines.append(Line(row.label, "changed" if detail else "unchanged", detail))
+            allowed = edit.after
+        slides[row.row_id] = allowed | ({edit.shift} if edit else set())
+    return [*lines, *_sound_lines(rows, beds, slides), *loose]
 
 
 def _sentence(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
-def _bed_lines(
+def _sound_lines(
     rows: list[Row],
-    beds: list[tuple[str | None, Clip]],
-    starts: Mapping[str, frozenset[int] | None],
-    end: frozenset[int] | None,
+    cues: list[tuple[str | None, Clip]],
+    slides: Mapping[str, frozenset[int]],
 ) -> Iterator[Line]:
-    """Music and other long sounds, unless they only followed the rows above them."""
-    for row_id, clip in beds:
-        head = starts.get(row_id or "", frozenset({0}))
-        # The first row after the bed says how far its end should have slid.
-        later = [
-            starts.get(r.row_id)
+    """Music and other sound cues, unless they only followed the rows above them."""
+
+    def followed(base: int, now: int) -> bool:
+        near = [
+            slides[r.row_id]
             for r in rows
-            if min(c.base.start for c in r.clips) >= clip.base.end
+            if min(c.base.start for c in r.clips) <= base
+            and base <= max(c.base.end for c in r.clips)
         ]
-        tail = later[0] if later else end
+        return now - base in frozenset({0}).union(*near)
+
+    for row_id, clip in cues:
         if (
             clip.problem is None
             and len(clip.pieces) == 1
-            and head is not None
-            and tail is not None
-            and clip.pieces[0].start - clip.base.start in head
-            and clip.pieces[0].end - clip.base.end in tail | head
+            and followed(clip.base.start, clip.start)
+            and followed(clip.base.end, clip.end)
         ):
             continue
         label = next((r.label for r in rows if r.row_id == row_id), "no script row")
         yield Line(
             f"Sound starting in {label}",
             NOT_UNDERSTOOD,
-            _sentence(clip.problem or "it was changed, or cut along with other clips"),
+            _sentence(clip.problem or "it was moved, trimmed, cut up or deleted"),
         )
 
 
