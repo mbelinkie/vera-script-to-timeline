@@ -24,6 +24,8 @@ import {
 
 import { exactResearchPage, latestResearchPage, pageRevisionPath, MAX_PAGE_RASTER_BYTES,
   MAX_PAGE_PIXELS, type ResearchPageKey } from "./research-page-records.js";
+import { PDF_PAGE_MAX_BYTES, readResearchPdfPagePin, verifyResearchPdfPageManifest,
+  verifyResearchPdfPageBytes, type ResearchPdfPagePinV1 } from "./pdf-page-representation.js";
 export { pageSource, type ResearchPageKey } from "./research-page-records.js";
 
 export type { ResearchAudioChoice, ResearchAudioRole, AudioSelection, VerifiedAudioSelection } from "./research-music-records.js";
@@ -396,6 +398,22 @@ export function createResearchClient(options: {
     // The public-page-capture adapter performs strict PNG decoding before use.
     return { revision, bytes };
   }
+  /** Explicit versioned read: legacy clients never request these routes. A
+   * missing/denied representation is not permission to read a newer Page. */
+  async function exactPagePdf(expected: ResearchPdfPagePinV1, signal?: AbortSignal) {
+    const pin = readResearchPdfPagePin(expected);
+    const [path, query] = pageRevisionPath(pin.source).split("?");
+    const scope = `${query}&manifestDigest=${encodeURIComponent(pin.manifestDigest)}`;
+    const { revision, bytes } = await exactPageRaster(pin.source, signal);
+    const manifest = verifyResearchPdfPageManifest(parsePageJson(await boundedPageBody(
+      `${path}/pdf-representation?${scope}`, "application/json", 64 * 1024, signal)), pin);
+    // The opaque artifact ID comes from an independently pinned manifest; do
+    // not follow object URLs, redirects, or an ID from an unverified envelope.
+    const pdfBytes = await boundedPageBody(`${path}/pdf-representation/artifacts/${pin.pdfArtifactId}?${scope}`,
+      "application/pdf", PDF_PAGE_MAX_BYTES, signal);
+    verifyResearchPdfPageBytes(manifest, pin, bytes, pdfBytes);
+    return { revision, bytes, manifest, pdfBytes };
+  }
   async function latestPage(projectId: string, sourceId: string, signal?: AbortSignal) {
     if (!UUID.test(projectId) || !UUID.test(sourceId)) throw new Error("Invalid Research Page source.");
     const bytes = await boundedPageBody(`/api/projects/${projectId}/sources/${sourceId}/page`, "application/json", 4 * 1024 * 1024, signal);
@@ -721,7 +739,7 @@ export function createResearchClient(options: {
   }
 
   return {
-    exactPageRevision, exactPageRaster, latestPage,
+    exactPageRevision, exactPageRaster, exactPagePdf, latestPage,
     item,
     matchedClipCues,
     matchedCutTranscript,
