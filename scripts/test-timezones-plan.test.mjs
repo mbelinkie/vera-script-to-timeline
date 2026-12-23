@@ -53,7 +53,19 @@ test("mixed host and capture suites select the pure cases, never the known real 
   const lift = suites.find(s => s.id === "root/lift");
   const skipPattern = new RegExp(lift.args[1].slice("--test-skip-pattern=".length), "u");
   const omissions = skipped.filter(s => s.reason === "real Chromium case imported by lift");
-  assert.equal(omissions.length, lift.expectedExcluded.length);
+  // One line per case, so two PRs that each add one don't share a count. Listing a case here stops it
+  // running in every zone: only add a case that really drives Chromium.
+  assert.deepEqual(omissions.map(s => s.file.slice("scripts/df-lift/".length) + " :: " + s.test).sort(), [
+    "z10-account.test.mjs :: live account menu: keyboard, resize, outside dismissal and fake signout",
+    "z10-header-failed-color.test.mjs :: Z10 failed dot is red in the enrolled synthetic capture at both sizes, with inert retry",
+    "z10-report.test.mjs :: Report a problem survives a script remount and a viewport switch",
+    "z10-report.test.mjs :: live header accepts keyboard input throughout a held script redraw",
+    "z10-report.test.mjs :: the header's bug button opens the panel, sends to the endpoint and shows each state",
+    "z10-row1-tips.test.mjs :: header long title truncates before the switch and role at both sizes",
+    "z10-row1-tips.test.mjs :: row 1 shows the gear tooltip and 'Not available yet' only on hover or focus",
+    "z50-history-pointer.test.mjs :: first native pointer click after acknowledged typing reaches History and row2",
+  ].sort());
+  assert.equal(lift.expectedExcluded.length, omissions.length);
   assert.ok(omissions.some(s => s.file === "scripts/df-lift/z50-history-pointer.test.mjs" &&
     s.test === "first native pointer click after acknowledged typing reaches History and row2"));
   for (const omitted of omissions) assert.ok(skipPattern.test(omitted.test));
