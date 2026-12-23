@@ -2886,6 +2886,52 @@ describe("browser authoring over the local project service", () => {
         await notice.getByRole("button", { name: "Dismiss" }).click();
         expect(await notice.isHidden()).toBe(true);
       }
+      // #1839: the first save fails. Try again saves that same change, and only then
+      // does the panel say what the trim did, with an Undo trim that works.
+      const beforeRetry = await assertSaved(0, 8);
+      const documentPuts: { clientMutationId: string; expectedRevision: number }[] = [];
+      let refuseSaves = true;
+      let releaseSave: () => void = () => undefined;
+      const heldSave = new Promise<void>(resolve => { releaseSave = resolve; });
+      await page.route(`**${path}`, async route => {
+        if (route.request().method() !== "PUT") { await route.continue(); return; }
+        documentPuts.push(route.request().postDataJSON() as typeof documentPuts[number]);
+        if (refuseSaves) { await route.fulfill({ status: 503, json: { error: "service_unavailable" } }); return; }
+        await heldSave;
+        await route.continue();
+      });
+      try {
+        await commit(await propose("out", 4));
+        const tryAgain = page.getByRole("button", { name: "Try again", exact: true });
+        await tryAgain.waitFor({ state: "visible" });
+        const feedback = panel.locator("[data-occurrence-feedback]");
+        await expect.poll(() => feedback.textContent()).toContain("Trim not applied");
+        // Let the one automatic replay fail too, so only the click can save this.
+        await expect.poll(() => documentPuts.length, { timeout: 10_000 }).toBe(2);
+        await tryAgain.waitFor({ state: "visible" });
+        expect(await notice.isHidden()).toBe(true);
+        expect(await read()).toEqual(beforeRetry);
+        refuseSaves = false;
+        await tryAgain.click();
+        await expect.poll(() => documentPuts.length).toBe(3);
+        expect(await notice.isHidden()).toBe(true);
+        expect(await read()).toEqual(beforeRetry);
+        releaseSave();
+        await expect.poll(() => notice.isVisible()).toBe(true);
+        const retried = await assertSaved(0, 4);
+        expect(retried.revision).toBe(beforeRetry.revision + 1);
+        expect(new Set(documentPuts.map(put => put.clientMutationId)).size).toBe(1);
+        expect(new Set(documentPuts.map(put => put.expectedRevision))).toEqual(new Set([beforeRetry.revision]));
+        expect(await notice.getByRole("status").textContent()).toMatch(/inactive.* s selected$/u);
+        expect(await notice.locator("li").count()).toBeGreaterThan(0);
+        expect(await feedback.textContent()).toBe("");
+        await notice.getByRole("button", { name: "Undo trim" }).click();
+        await assertSaved(0, 8);
+        await expect.poll(() => notice.isHidden()).toBe(true);
+      } finally {
+        releaseSave();
+        await page.unrouteAll({ behavior: "wait" });
+      }
       // Off/on keeps authored IDs; disabled trims carry no consequences.
       await expect.poll(() => toggle.isEnabled()).toBe(true);
       const beforeDisable = await assertSaved(0, 8);
