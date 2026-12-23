@@ -183,7 +183,7 @@ describe("section 3 rules for moved and deleted words", () => {
     }
   });
 
-  it("a whole deleted sentence moves to presenterRemoved, and typing it again brings its takes back", () => {
+  it("a whole deleted sentence moves to presenterRemoved, and typing it again starts with no take", () => {
     const base = whole("a b c d e. F g h i j.");
     const marked = change(base, { kind: "set_pickup", rowId: rowAt(base).id, id: fresh(), words: run(rowAt(base), "f", "h"), note: "louder" });
     const deleted = retype(marked, " F g h i j.", "");
@@ -194,14 +194,36 @@ describe("section 3 rules for moved and deleted words", () => {
     expect(removed).toMatchObject({ text: "F g h i j.", place: { afterTokenId: word(row, "e"), beforeTokenId: null },
       readings: [{ readingId: T1, words: { from: 5, to: 9 } }], pickups: [{ note: "louder" }] });
 
-    // Typed a piece at a time, as an editor does. Only the finished sentence matches.
-    let typed = retype(deleted, "e.", "e. F g h");
-    expect(rowAt(typed).presenterRemoved).toHaveLength(1);
-    typed = retype(typed, "g h", "g h i j.");
-    expect(rowAt(typed).presenterRemoved).toBeUndefined();
-    expect(byWord(rowAt(typed))).toEqual(byWord(rowAt(base)));
-    expect(saved(rowAt(typed))).toEqual(["a-j: T1 0-9"]);
-    expect(rowAt(typed).presenterPickups).toMatchObject([{ note: "louder", words: run(rowAt(typed), "f", "h") }]);
+    // Typed again in one go, or a piece at a time: new words, so nobody has chosen a take for them (#2023).
+    const kept = row.presenterRemoved;
+    const pieces = retype(retype(deleted, "e.", "e. F g h"), "g h", "g h i j.");
+    for (const typed of [retype(deleted, "e.", "e. F g h i j."), pieces]) {
+      expect(rowAt(typed).text).toBe(rowAt(base).text);
+      expect(byWord(rowAt(typed))).toEqual(byWord(row));
+      expect(rowAt(typed).presenterPickups).toBeUndefined();
+      expect(rowAt(typed).presenterRemoved).toEqual(kept);
+    }
+    // The person chooses the take again.
+    const again = change(pieces, use(rowAt(pieces), "f", "j", T1, 5, 9));
+    expect(byWord(rowAt(again))).toEqual(byWord(rowAt(base)));
+  });
+
+  it("a copy of a sentence starts with no take, whether or not the original is still there", () => {
+    const base = twoTakes();
+    const beside = retype(base, "j.", "j. F g h i j.");
+    expect(saved(rowAt(beside))).toEqual(saved(rowAt(base)));
+    expect(byWord(rowAt(beside))).toEqual(byWord(rowAt(base)));
+    // A copy pasted into another row, and then the original deleted: the copy is still not the recorded line.
+    const document = docOf(rowAt(base), rowOf(2, "k l m."));
+    const pasted = retype(document, "m.", "m. F g h i j.", 1);
+    expect(hasPresenterChoicesV2(rowAt(pasted, 1))).toBe(false);
+    const cut = retype(pasted, " F g h i j.", "");
+    expect(hasPresenterChoicesV2(rowAt(cut, 1))).toBe(false);
+    expect(rowAt(cut).presenterRemoved).toMatchObject([{ text: "F g h i j.", readings: [{ readingId: T2 }] }]);
+    // The other order: deleted first, then pasted elsewhere.
+    const moved = retype(retype(document, " F g h i j.", ""), "m.", "m. F g h i j.", 1);
+    expect(hasPresenterChoicesV2(rowAt(moved, 1))).toBe(false);
+    expect(rowAt(moved).presenterRemoved).toHaveLength(1);
   });
 
   it("a sentence backspaced away keeps its take, but its last letters never claim another sentence", () => {
@@ -222,14 +244,6 @@ describe("section 3 rules for moved and deleted words", () => {
   });
 
   it("an ID that comes back is renamed, so the edit is not refused", () => {
-    // A merge can leave one half of an item active and the same half removed.
-    const deleted = retype(whole("a b c d e. F g h i j."), " F g h i j.", "");
-    const both = structuredClone(deleted);
-    rowAt(both).presenterReadings!.push(structuredClone(rowAt(both).presenterRemoved![0].readings[0]!));
-    const typed = retype(both, "e.", "e. F g h i j.");
-    expect(rowAt(typed).presenterRemoved).toBeUndefined();
-    expect(byWord(rowAt(typed)).at(-1)).toBe("j T1 9");
-
     // A row restored beside the choices kept from its deletion can be deleted again.
     const base = twoTakes();
     const document = docOf(rowOf(2, "k l m."), rowAt(base));
@@ -258,13 +272,6 @@ describe("section 3 rules for moved and deleted words", () => {
     expect(hasPresenterChoicesV2(rowAt(done))).toBe(false);
   });
 
-  it("two identical sentences are never guessed between", () => {
-    const deleted = retype(twoTakes(), " F g h i j.", "");
-    const twice = retype(deleted, "e.", "e. F g h i j. F g h i j.");
-    expect(rowAt(twice).presenterRemoved).toHaveLength(1);
-    expect(saved(rowAt(twice))).toEqual(["a-e: T1 0-4"]);
-  });
-
   it("clearing a row keeps its choices as removed sentences", () => {
     const document = twoTakes();
     const row = rowAt(document);
@@ -278,8 +285,8 @@ describe("section 3 rules for moved and deleted words", () => {
       expect(rowAt(gone).presenterRemoved, command.kind).toEqual(rowAt(cleared).presenterRemoved);
     }
     const again = edit(cleared, { kind: "edit_narration_text", rowId: row.id, startOffset: 0, endOffset: 0, insertedText: row.text, editId: fresh() });
-    expect(byWord(rowAt(again))).toEqual(byWord(row));
-    expect(rowAt(again).presenterRemoved).toBeUndefined();
+    expect(byWord(rowAt(again))).toEqual([]);
+    expect(rowAt(again).presenterRemoved).toEqual(rowAt(cleared).presenterRemoved);
   });
 
   it("deleting a script row hands its choices to the nearest row", () => {
@@ -290,10 +297,10 @@ describe("section 3 rules for moved and deleted words", () => {
     expect(removed.map((item) => [item.text, item.readings[0]!.readingId])).toEqual([["a b c d e.", T1], ["F g h i j.", T2]]);
     expect(removed[0].place).toEqual({ afterTokenId: word(rowAt(deleted), "m"), beforeTokenId: null });
     expect(hasPresenterChoicesV2(rowAt(deleted, 1))).toBe(false);
-    // Typed again in another row, the choices follow it there.
+    // Typed again in another row, it starts with no take there.
     const typed = retype(deleted, "p.", "p. A b c d e.", 1);
-    expect(saved(rowAt(typed, 1))).toEqual(["a-e: T1 0-4"]);
-    expect(rowAt(typed).presenterRemoved).toHaveLength(1);
+    expect(hasPresenterChoicesV2(rowAt(typed, 1))).toBe(false);
+    expect(rowAt(typed).presenterRemoved).toEqual(removed);
   });
 
   it("a copied note or saved row starts with no choices and the original keeps them", () => {

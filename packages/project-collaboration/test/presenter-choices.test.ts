@@ -235,6 +235,56 @@ describe("TL#1965 live take choices", () => {
     expect((await h.saved()).presenterReadings).toEqual(chosen);
   });
 
+  it("Undo of a deleted sentence brings its take back, also after it was typed again", async () => {
+    const h = await pair();
+    choose(h.a, use(h.row(h.a), 0, 4, T1, 0), use(h.row(h.a), 5, 9, T2, 0),
+      { kind: "set_pickup", rowId: h.id, id: randomUUID(), words: { startTokenId: h.row(h.a).tokens[5]!.id, endTokenId: h.row(h.a).tokens[6]!.id }, note: "louder" });
+    await h.settled();
+    const chosen = await h.saved();
+    const sentence = " Foxes guard hills in January.";
+
+    edit(h.a, h.id, sentence, "");
+    await h.settled();
+    const deleted = await h.saved();
+    expect(words(deleted)).toEqual(words(chosen).slice(0, 5));
+    expect(deleted.presenterRemoved).toMatchObject([{ text: sentence.trim(), readings: [{ readingId: T2 }], pickups: [{ note: "louder" }] }]);
+
+    // Undo straight away, seen by both people and saved.
+    h.a.undo();
+    await h.settled();
+    expect(await h.saved()).toEqual(chosen);
+    expect(h.row(h.b)).toEqual(chosen);
+
+    // Typed again instead: no take. Undoing the typing and then the deletion still brings it back.
+    h.a.redo();
+    edit(h.a, h.id, "evening.", `evening.${sentence}`);
+    await h.settled();
+    const typed = await h.saved();
+    expect(typed.text).toBe(TEXT);
+    expect(words(typed)).toEqual(words(chosen).slice(0, 5));
+    expect(typed.presenterRemoved).toHaveLength(1);
+    h.a.undo(); h.a.undo();
+    await h.settled();
+    expect(await h.saved()).toEqual(chosen);
+  });
+
+  it("Undo of a deleted sentence brings its take back beside a neighbour's typing", async () => {
+    const h = await pair();
+    choose(h.a, use(h.row(h.a), 0, 4, T1, 0), use(h.row(h.a), 5, 9, T2, 0));
+    await h.settled();
+    const chosen = words(h.row(h.a));
+    edit(h.a, h.id, " Foxes guard hills in January.", "");
+    await h.settled();
+    edit(h.b, h.id, "build", "often build");
+    await h.settled();
+    h.a.undo();
+    await h.settled();
+    const back = await h.saved();
+    expect(back.text).toBe("Ants often build cities every evening. Foxes guard hills in January.");
+    expect(words(back)).toEqual(chosen);
+    expect(back.presenterRemoved).toBeUndefined();
+  });
+
   it("choices wait unseen if a neighbour turns the row into a picture at the same moment", async () => {
     const h = await pair();
     await h.together(

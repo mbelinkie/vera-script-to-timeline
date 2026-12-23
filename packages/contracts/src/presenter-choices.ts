@@ -6,7 +6,7 @@ import type {
   NarrationBlockV2, NarrationToken, PresenterCutV2, PresenterPickupV2, PresenterReadingChoiceV2,
   PresenterRemovedSentenceV2, PresenterShortlistedTakeV2, ScriptDocumentV2,
 } from "./generated/contracts-v2.js";
-import { presenterScript, reattachRemovedSentences, spokenWords } from "./presenter-sentences.js";
+import { presenterScript, spokenWords } from "./presenter-sentences.js";
 
 /**
  * Which take the editor chose for each run of words, saved on narration rows.
@@ -662,6 +662,10 @@ function sentencesOf(row: Row): Sentence[] {
  * choices move to `presenterRemoved`, with the sentence's text and place. A
  * sentence that lost only some words keeps its choices where they are.
  *
+ * They stay there until someone gives them up. The same words typed again, or
+ * a copy of them, are new words with no take: text alone cannot tell the two
+ * apart (#2023). Undo brings the original words back, and their choices.
+ *
  * A deleted script row hands them to the nearest narration row that is left.
  * Deleting a row from Stash is final, as it is for the rest of that row.
  */
@@ -749,51 +753,6 @@ export function settlePresenterChoicesV2(before: ScriptDocumentV2, after: Script
       const held = holder.presenterRemoved ?? [];
       writeLists(holder, { presenterRemoved: above ? [...held, ...arriving] : [...arriving, ...held] });
     }
-  }
-}
-
-/**
- * A sentence typed again after all its word IDs were lost gets its choices
- * back, but only when exactly one removed sentence and one sentence without a
- * choice in the script say the same words, and this edit completed it.
- */
-export function reattachPresenterChoicesV2(before: ScriptDocumentV2, after: ScriptDocumentV2): void {
-  const rows = narrationRows(after.activeDraft.blocks).filter((row) => row.state === "active");
-  const removed = narrationRows(after.activeDraft.blocks).flatMap((holder) =>
-    (holder.presenterRemoved ?? []).flatMap((entry) =>
-      entry.text !== null && wholeSentence(marksOf(entry.wordMarks), [...entry.readings, ...entry.pickups ?? []])
-        ? [{ holder, entry, text: entry.text }] : []));
-  if (removed.length === 0 || rows.some((row) => inspectStageDirectionsV2(row).issues.length > 0)) return;
-  const known = new Map([...before.activeDraft.blocks, ...savedRows(before)].flatMap((row) =>
-    row.type === "narration" ? row.tokens.map((token) => [token.id, token.value] as const) : []));
-  const chosen = new Map(rows.map((row) => [row.id, presenterWordChoicesV2(row)]));
-  const unmatched = presenterScript(rows).sentences.filter((sentence) =>
-    !sentence.words.some((word) => chosen.get(sentence.rowId)!.has(word.wordId)));
-  const values = new Map(rows.flatMap((row) => row.tokens.map((token) => [token.id, token.value] as const)));
-  for (const { removed: { holder, entry }, sentence } of reattachRemovedSentences(removed, unmatched)) {
-    const old = marksOf(entry.wordMarks);
-    if (old.length !== sentence.words.length ||
-        sentence.words.every((word) => known.get(word.wordId) === values.get(word.wordId))) continue;
-    const row = rows.find((candidate) => candidate.id === sentence.rowId)!;
-    const now = new Map(old.map((mark, index) => [mark, sentence.words[index]!.wordId]));
-    const move = <T extends RunItem>(item: T): T => {
-      const marks = marksOf(item.words.wordMarks);
-      const ids = marks.flatMap((mark) => now.get(mark) ?? []);
-      return ids.length === 0 ? item : { ...item, words: {
-        ...item.words, startTokenId: now.get(marks[0]!) ?? item.words.startTokenId, endTokenId: now.get(marks.at(-1)!) ?? item.words.endTokenId,
-        wordMarks: marks.map((mark) => now.has(mark) ? presenterWordMarkV2(now.get(mark)!) : mark).join(""),
-      } };
-    };
-    writeLists(holder, { presenterRemoved: (holder.presenterRemoved ?? []).filter((candidate) => candidate !== entry) });
-    const lists = listsOf(row);
-    writeLists(row, {
-      presenterReadings: rejoinReadings([...lists.presenterReadings, ...entry.readings.map(move)], row.tokens),
-      presenterPickups: rejoinPickups([...lists.presenterPickups, ...(entry.pickups ?? []).map((item) => move(item))], row.tokens),
-      presenterCuts: [...lists.presenterCuts, ...(entry.cuts ?? []).map((cut) => {
-        const tokenId = now.get(presenterWordMarkV2(cut.at.tokenId));
-        return tokenId ? { ...cut, at: { ...cut.at, tokenId } } : cut;
-      })],
-    });
   }
 }
 

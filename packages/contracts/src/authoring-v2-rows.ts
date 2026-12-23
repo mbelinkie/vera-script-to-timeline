@@ -28,7 +28,7 @@ import { pageCueRowPayloads, prunePageCues } from "./authoring-v2-page.js";
 import { spliceNarrationTextV2 } from "./authoring-v2-narration-text.js";
 import {
   applyPresenterChoicesV2, hasPresenterChoicesV2, isPresenterChoicesCommandV2, lostPresenterChoicesV2,
-  reattachPresenterChoicesV2, settlePresenterChoicesV2, type PresenterChoicesCommandV2,
+  settlePresenterChoicesV2, type PresenterChoicesCommandV2,
 } from "./presenter-choices.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { refreshTypedWordsV2 } from "./authoring-v2-typed-words.js";
@@ -3954,7 +3954,6 @@ export function applyRowEditV2(
     settlePresenterChoicesV2(document, working);
     const lost = lostPresenterChoicesV2(document, working);
     if (lost) return { ok: false, document, diagnostics: [lost] };
-    if (command.kind === "edit_narration_text" || command.kind === "edit_row") reattachPresenterChoicesV2(document, working);
   }
   const researchLocationProblem = transitionOnly ? null : reconcileResearchStashLocationsV2(working);
   if (researchLocationProblem) return refused(document, "RESEARCH_STASH_INVALID", researchLocationProblem);
