@@ -5,6 +5,8 @@ import { refreshComments } from "./comment-refresh.js";
 export default {
   id: "z45-comments",
   styleOrder: 145,
+  shouldLoadStyles: ctx => Boolean(ctx.savedProject) &&
+    row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "comments",
   styles: ["z45-comments-header.generated.css", "z45-comments-list.generated.css", "z45-comments.css"],
   async read(ctx, get, scope) {
     const { readCommentPanel } = await import("./z45-comments-model.js");

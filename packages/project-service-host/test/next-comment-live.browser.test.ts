@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ProjectCommentService } from "@vera/project-documents";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { caret, prose, shows, status, studio, undoFocused, type Fixture } from "./next-live-studio.js";
+import { caret, place, prose, savedTexts, shows, status, studio, undoFocused, type Fixture } from "./next-live-studio.js";
 
 // #1278, #1075 and #1351 with #1979: the comment features while two people have the same
 // script open and it is redrawn under them, by the other person's edit and by their own Undo.
@@ -340,3 +340,118 @@ it("takes a comment or a reply as posted once it is seen saved, when only its an
     expect((await saved(h)).threads.map(entry => entry.messages.map(({ body }) => body))).toEqual([["First note", "A reply"], ["About wide"]]);
   });
 }, 90_000);
+
+/** A real mouse click between two letters of a row, at a saved-text offset. */
+async function clickAt(page: Page, rowId: string, at: number, clickCount = 1) {
+  const point = await prose(page, rowId).evaluate((root, at) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let offset = at;
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+      if (offset < node.length) {
+        const range = document.createRange();
+        range.setStart(node, offset); range.setEnd(node, offset + 1);
+        const box = range.getBoundingClientRect();
+        return { x: box.left + 1, y: box.top + box.height / 2 };
+      }
+      offset -= node.length;
+    }
+    throw new Error("Outside the row");
+  }, at);
+  await page.mouse.click(point.x, point.y, { clickCount });
+}
+const focusedControl = (page: Page) => page.evaluate(() => ["data-cmt-composer", "data-cmt-close", "data-cmt-item"]
+  .find(name => document.activeElement?.hasAttribute(name)) ?? null);
+
+const types = ["ordinary", "citation", "productionNote"] as const;
+it.each(types)("leaves the caret where an Editor clicks in commented words (%s), and typing goes into the script", async type => {
+  const text = "hello wide world", at = text.indexOf("wide") + 2;
+  await studio(Array.from({ length: 4 }, () => text), async ({ h, rows, open }) => {
+    const threads: string[] = [];
+    for (const row of rows) threads.push((await thread(h, row, [["owner", "Atlas, p. 4"]], { quote: "wide", type })).threadId);
+    const panel = (index: number) => page.locator(`[data-cmt-panel="${threads[index]!}"]`);
+    const page = await open("editor", "&panel=comments");
+    const expected = rows.map(() => text), typed = "hello wiXYde world";
+    const typeHere = async (index: number) => {
+      await page.keyboard.type("XY");
+      expected[index] = typed;
+      await shows(page, expected);
+      await expect.poll(() => savedTexts(h)).toEqual(expected);
+      expect(await place(page)).toEqual([rows[index], at + 2, at + 2]);
+    };
+    // One click opens the thread and leaves the caret there.
+    await clickAt(page, rows[0]!, at);
+    await panel(0).waitFor();
+    expect(await place(page)).toEqual([rows[0], at, at]);
+    await typeHere(0);
+
+    // A second click only moves the caret: the thread stays open.
+    await clickAt(page, rows[1]!, at - 1);
+    await panel(1).waitFor();
+    await page.waitForTimeout(600); // Not a double click.
+    await clickAt(page, rows[1]!, at);
+    expect(await place(page)).toEqual([rows[1], at, at]);
+    expect(await panel(1).count()).toBe(1);
+    await typeHere(1);
+
+    // A double click still selects the word to type over.
+    await clickAt(page, rows[2]!, at, 2);
+    await panel(2).waitFor();
+    expect(await page.evaluate(() => getSelection()!.toString().trim())).toBe("wide");
+    await page.keyboard.type("XY");
+    expected[2] = "hello XY world";
+    await shows(page, expected);
+    await expect.poll(() => savedTexts(h)).toEqual(expected);
+
+    // The keyboard opens a thread to work in it, and closes it, as before.
+    await page.locator(`[data-cmt-hl="${threads[3]!}"][role="button"]`).focus();
+    await page.keyboard.press("Enter");
+    await panel(3).waitFor();
+    expect(await focusedControl(page)).toBe(type === "citation" ? "data-cmt-close" : "data-cmt-composer");
+    await page.locator(`[data-cmt-hl="${threads[3]!}"][role="button"]`).focus();
+    await page.keyboard.press("Enter");
+    await page.locator("[data-cmt-panel]").waitFor({ state: "detached" });
+    expect(await focusedControl(page)).toBe("data-cmt-item");
+    // So does the list.
+    await openItem(page, threads[3]!);
+    expect(await focusedControl(page)).toBe(type === "citation" ? "data-cmt-close" : "data-cmt-composer");
+    expect(await status(page)).toBe("");
+  });
+}, 90_000);
+
+it.each(types)("with another panel showing, a click in commented words (%s) only places the caret", async type => {
+  const text = "hello wide world", at = text.indexOf("wide") + 2;
+  await studio([text], async ({ h, rows, open }) => {
+    const { threadId } = await thread(h, rows[0]!, [["owner", "Atlas, p. 4"]], { quote: "wide", type });
+    const page = await open("editor"), address = page.url();
+    await page.locator(`[data-cmt-hl="${threadId}"]`).first().waitFor();
+    await mark(page, "#next-side-panel");
+    await mark(page, `[data-prose="${rows[0]!}"]`);
+    for (const offset of [at - 1, at]) {
+      await clickAt(page, rows[0]!, offset);
+      // Long enough for the page to have been rebuilt.
+      await page.waitForTimeout(600);
+      expect(await place(page)).toEqual([rows[0], offset, offset]);
+    }
+    expect(await kept(page, "#next-side-panel")).toBe(true);
+    expect(await kept(page, `[data-prose="${rows[0]!}"]`)).toBe(true);
+    expect(page.url()).toBe(address);
+    await page.keyboard.type("XY");
+    await shows(page, ["hello wiXYde world"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["hello wiXYde world"]);
+    expect(await status(page)).toBe("");
+  });
+}, 60_000);
+
+it("still opens and closes a thread by clicking its words for someone who can only read the script", async () => {
+  await studio(["hello wide world"], async ({ h, rows, open }) => {
+    const { threadId } = await thread(h, rows[0]!, [["owner", "Is this right?"]], { quote: "wide" });
+    const page = await open("viewer");
+    // From another panel, this switches to Comments.
+    await clickAt(page, rows[0]!, 8);
+    await page.locator(`[data-cmt-panel="${threadId}"]`).waitFor();
+    expect(await focusedControl(page)).toBe("data-cmt-composer");
+    await clickAt(page, rows[0]!, 8);
+    await page.locator("[data-cmt-panel]").waitFor({ state: "detached" });
+    expect(await focusedControl(page)).toBe("data-cmt-item");
+  });
+}, 60_000);
