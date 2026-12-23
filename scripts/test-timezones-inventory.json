@@ -247,6 +247,8 @@
       "test/migrate.test.ts",
       "test/next-approximate-times.browser.test.ts",
       "test/next-assets.test.ts",
+      "test/next-comment-live.browser.test.ts",
+      "test/next-comment-types.test.ts",
       "test/next-font.test.ts",
       "test/next-footage-indent.browser.test.ts",
       "test/next-history.test.ts",

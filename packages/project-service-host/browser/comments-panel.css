@@ -10,6 +10,8 @@
 .comments-panel__thread { display:grid; width:100%; gap:4px; text-align:left; margin-bottom:6px; }
 .comments-panel__thread > span { display:block; font-weight:400; white-space:pre-wrap; }
 .comments-panel__status { color:#545d69; font-size:12px; }
+.comments-panel .comments-panel__type { justify-self:start; display:inline-block; padding:2px 7px; border:1px solid #56609a; border-radius:999px; background:#e6e7f0; color:#353d6e; font-size:11px; font-weight:600; line-height:1.2; }
+.comments-panel .comments-panel__type[data-comment-type="productionNote"] { border-color:#1f5a33; background:#eaf5ed; color:#1f5a33; }
 .comments-panel blockquote { border-left:3px solid #c49b50; margin:8px 0; padding:4px 8px; white-space:pre-wrap; }
 .comments-panel__messages { padding:0; list-style:none; }
 .comments-panel__messages li { border-bottom:1px solid #d8dce1; padding:8px 0; }
