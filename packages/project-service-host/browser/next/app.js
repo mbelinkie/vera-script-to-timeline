@@ -5,7 +5,7 @@ import { holdPanelPlace } from "./body-row.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
-import { createRegionRuntime, loadStyles } from "./region-runtime.js";
+import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
@@ -151,13 +151,16 @@ async function remount(scriptDocument, restore) {
 
 const showingComments = () => row2Tab(row2Selected(savedProject?.headerContext?.role, sidebarPanel(params))) === "comments";
 // Marked words open their thread, from whichever sidebar tab is showing (#1278).
-const openCommentThread = threadId => openComment(undefined, threadId);
+// `keepCaret` is a click in words being edited: it never moves focus or rebuilds the page. Showing
+// Comments still rebuilds it (#1982), so from another tab such a click only places the caret.
+const openCommentThread = (threadId, { keepCaret = false } = {}) =>
+  keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
 // Only the tab address enters browser history. Capture, proof and draft never do.
-function openComment(anchor, threadId) {
+function openComment(anchor, threadId, keepCaret = false) {
   if (openingComment || !commentAccount?.active || !savedProject) return false;
   if (threadId && showingComments()) {
     // The discussion is already on the page: nothing to read, save or draw first.
-    frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:threadId}));
+    frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret}}));
     return true;
   }
   openingComment = true;
@@ -169,7 +172,7 @@ function openComment(anchor, threadId) {
       if (!threadId && !capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
       status.textContent = "";
       status.setAttribute("role", "status");
-      await showComments(project, threadId ? "vera-open-thread" : "vera-open-comment", threadId ?? capture);
+      await showComments(project, threadId ? "vera-open-thread" : "vera-open-comment", threadId ? {threadId} : capture);
     } catch {
       status.textContent = threadId ? "Couldn’t open this comment. Reload the project and try again." :
         "Couldn’t capture these words. Reload the project and select them again.";
@@ -193,6 +196,7 @@ async function showComments(project, event, detail) {
   try {
     await runtime.readRegions(next, sessionGet);
     if (!next.commentDiscussions) throw Error("Comments unavailable");
+    await runtime.loadBaseStyles(next);
     await runtime.loadStateStyles(next);
     if (!commentAccount.active) throw Error("Access changed");
     savedProject = next;
@@ -223,7 +227,8 @@ async function start() {
   try {
     // The region CSS and the project session are independent requests: start both,
     // and let nothing read or mount until the CSS has settled (a failure still fails closed).
-    const styles = loadStyles(document, runtime.prepare());
+    runtime.prepare();
+    const styles = runtime.loadBaseStyles();
     styles.catch(() => {});
     if (projectId === null) { await styles; return; }
     let proof = "";
@@ -286,6 +291,7 @@ async function start() {
         event.returnValue = "";
       }
     });
+    await runtime.loadBaseStyles(project);
     await runtime.loadStateStyles(project);
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;

@@ -179,11 +179,13 @@ function mountDiscussion(ctx) {
     (key, value) => ["timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
   // Ordinary redraws instead retain the active control and caret.
-  const open = id => {
+  // Opened by a click in words being edited, the discussion leaves focus and caret there.
+  const open = (id, keepCaret = false) => {
     if (openId !== id) leave();
     openId = id;
     place = null;
     const view = render();
+    if (keepCaret) return;
     const status = node?.querySelector("[data-cmt-resolve]");
     const name = initialDiscussionFocus(view, drafts.get(id)?.text ?? "", canFocusReopen(status));
     if (name) focus(name);
@@ -245,11 +247,11 @@ function mountDiscussion(ctx) {
     open(newId);
   };
   const openThread = event => {
-    const id = event.detail;
+    const { threadId: id, keepCaret } = event.detail;
     if (!alive || !saved.commentDiscussions.openable.has(id) || openId === newId && (work.sending || createRetry || refreshRequired)) return;
-    // A second click on the open thread's words closes it (r2).
-    if (openId === id) back();
-    else open(id);
+    // A second click on the open thread's words closes it (r2), unless it is moving the caret.
+    if (openId !== id) open(id, keepCaret);
+    else if (!keepCaret) back();
   };
   ctx.frame.addEventListener("vera-open-thread",openThread);
   ctx.defer(() => ctx.frame.removeEventListener("vera-open-thread",openThread));

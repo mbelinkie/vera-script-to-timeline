@@ -32,9 +32,10 @@ export default {
       ctx.slots.delete("rowMount");
       ctx.slots.delete("sidePanel");
     });
+    // ctx.savedProject is empty while the script beside the footer is being redrawn.
     const newFooter = viewport => createFooter(ctx.document, viewport,
       { ...saved, head: { document: ctx.edits?.state()?.document ?? saved.head.document } },
-      () => ctx.savedProject?.projectSettings);
+      () => (ctx.savedProject ?? saved).projectSettings);
     const render = () => {
       const viewport = ctx.viewport();
       const { root, rowMount } = createPageScroller(ctx.document, viewport, saved, ctx.params);
