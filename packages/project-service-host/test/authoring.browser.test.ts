@@ -18,7 +18,6 @@ import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-pro
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
 import { exportPrompter } from "@vera/contracts/prompter-export";
-import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { boundPrimaryFixture, researchCandidate, researchId, researchNestedNote, researchNote, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 import type { CompilerDependenciesV2, ResearchMusicSelectionV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { applyProjectAuthorizationMigration, type SqlClient } from "@vera/project-authorization";
@@ -38,6 +37,7 @@ import type { QaConfig } from "../src/qa-config.js";
 import type { QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, type QaHostInfrastructure, type QaRunningServer } from "../src/serve.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { prepareTransitionFixture, transitionEvidenceFixture } from "./transition-evidence-fixture.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import type { CaptureRaster, PresentationPins, YouTubePresentationProjection } from "../src/youtube-presentation-projection.js";
@@ -1093,12 +1093,21 @@ describe("browser authoring over the local project service", () => {
     } finally { await page.close(); }
   });
 
-  it("downloads the exact saved #37 text and sidecar bytes with matching hashes: directions in the text only, Stash in neither", async () => {
+  it("downloads the exact saved #37 text and sidecar bytes with matching hashes: directions in the text, Stash and notes in neither", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     const projectId = await createProject(page, origin, "Saved prompter pair");
     const initial = await appRequest(page, `/authoring/projects/${projectId}/document`);
     const document = prompterBrowserFixture((initial.body as SavedDocument).document);
+    // Everything else a script can hold in private, beside the fixture's parked note.
+    const parkedDirectionId = randomUUID();
+    document.stash![0]!.rows.push({ type: "direction", id: parkedDirectionId, orderKey: "parked-2",
+      text: "STASH DIRECTION PRIVATE", buildBehavior: "none", version: 1 });
+    document.stashOutline!.push({ rowId: parkedDirectionId, kind: "row", parentRowId: null, sectionId: null });
+    document.activeDraft.blocks.push({ type: "note_draft", id: randomUUID(), orderKey: "3",
+      text: "DRAFT NOTE PRIVATE", state: "excluded", version: 1 });
+    document.activeDraft.supportingItems = [{ id: randomUUID(), version: 1, orderKey: "note", role: "editor_note",
+      content: "PRODUCTION NOTE PRIVATE", placement: { kind: "unplaced", reason: "Synthetic" } }];
     await saveDocumentFixture(page, projectId, document);
     let prepareRequests = 0;
     page.on("request", (request) => {
@@ -1137,11 +1146,13 @@ describe("browser authoring over the local project service", () => {
     };
     expect(sidecar.sourceDocument.liveHeadSequence)
       .toBe(saved.document.liveHeadSequence);
-    expect(textBytes.toString("utf8")).toContain("Spoken words.");
-    // TL#2009: the presenter sees every stage direction, in brackets. Take matching must not.
-    expect(textBytes.toString("utf8")).toContain("\n[NEVER SPEAK THIS DIRECTION]\n");
-    expect(textBytes.toString("utf8")).not.toMatch(/STASH PRIVATE|\[SECTION:|\[BEAT /u);
-    expect(sidecarBytes.toString("utf8")).not.toMatch(/STASH PRIVATE|NEVER SPEAK THIS DIRECTION/u);
+    // Every active direction is in the text, in square brackets, where it sits (TL#2009). Nothing else is added.
+    expect(textBytes.toString("utf8")).toBe("[OC] Spoken words. Another sentence!\n\n[NEVER SPEAK THIS DIRECTION]\n");
+    // Saved with the script, so its absence below means something.
+    expect(JSON.stringify(saved.document).match(/STASH PRIVATE|(?:STASH DIRECTION|DRAFT NOTE|PRODUCTION NOTE) PRIVATE/gu)).toHaveLength(4);
+    expect(textBytes.toString("utf8")).not.toMatch(/PRIVATE|\[SECTION:|\[BEAT /u);
+    // The companion data is spoken words only: takes are matched against it.
+    expect(sidecarBytes.toString("utf8")).not.toMatch(/PRIVATE|NEVER SPEAK THIS DIRECTION/u);
 
     await page.locator("#prompter-sections").check();
     await page.locator("#prompter-beats").check();
@@ -1159,6 +1170,9 @@ describe("browser authoring over the local project service", () => {
     expect(await readFile(await optionalText.path())).toEqual(Buffer.from(withOptions.text, "utf8"));
     expect(withOptions.text).toContain("[SECTION: Act One]");
     expect(withOptions.text).toContain("[BEAT ");
+    expect(withOptions.text).toContain("[NEVER SPEAK THIS DIRECTION]");
+    expect(withOptions.text).not.toContain("PRIVATE");
+    expect(withOptions.sidecarJson).not.toMatch(/PRIVATE|NEVER SPEAK THIS DIRECTION/u);
     const optionalSidecarDownload = page.waitForEvent("download");
     await page.locator("#download-prompter-sidecar").click();
     const optionalSidecar = await optionalSidecarDownload;
@@ -1264,7 +1278,7 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   });
 
-  it("reports 409 stale head and 422 validation without allowing either download", async () => {
+  it("reports a 409 stale head without allowing either download", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     const projectId = await createProject(page, origin, "Prompter stale and invalid");
@@ -1282,19 +1296,46 @@ describe("browser authoring over the local project service", () => {
     await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("Reload the script");
     await expect.poll(() => page.locator("#download-prompter-text").isDisabled()).toBe(true);
     await expect.poll(() => page.locator("#download-prompter-sidecar").isDisabled()).toBe(true);
-    await page.locator("#close-prompter").click();
+    await page.close();
+  });
 
-    const newest = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
-    const invalid = withClashingPassage(newest.document);
-    expect((await appRequest(page, `/authoring/projects/${projectId}/document`, "PUT", {
-      expectedRevision: newest.revision, clientMutationId: randomUUID(), document: invalid,
-    })).status).toBe(200);
-    await page.reload();
+  it("prepares and downloads a script with no camera choice, labeled OC", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Prompter without a camera choice");
+    const initial = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    const open = prompterBrowserFixture(initial.document);
+    const narration = open.activeDraft.blocks.find((block) => block.type === "narration");
+    if (narration?.type !== "narration" || !narration.primaryVisualSequence) throw new Error("Missing narration");
+    narration.primaryVisualSequence.slots = [];
+    await saveDocumentFixture(page, projectId, open);
+    // No camera choice is unfinished writing, not a damaged script: it no longer blocks (TL#2009).
+    await page.goto(`${origin}/?project=${projectId}`);
+    await page.locator("#open-prompter").click();
+    await page.locator("#prepare-prompter").click();
+    await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("ready to download");
+    const openDownload = page.waitForEvent("download");
+    await page.locator("#download-prompter-text").click();
+    expect((await readFile(await (await openDownload).path())).toString("utf8"))
+      .toBe("[OC] Spoken words. Another sentence!\n\n[NEVER SPEAK THIS DIRECTION]\n");
+    await expect.poll(() => page.locator("#download-prompter-sidecar").isEnabled()).toBe(true);
+    await page.close();
+  });
+
+  it("reports 422 validation for clashing recording IDs without allowing either download", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Prompter clashing recording IDs");
+    const initial = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    // Two recording passages with one ID could send a take to the wrong line, so that is still refused.
+    await saveDocumentFixture(page, projectId, withClashingPassage(prompterBrowserFixture(initial.document)));
+    await page.goto(`${origin}/?project=${projectId}`);
     await page.locator("#open-prompter").click();
     await page.locator("#prepare-prompter").click();
     await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("Prompter validation failed");
-    await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("must have distinct UUID identities");
+    await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("distinct UUID identities");
     await expect.poll(() => page.locator("#download-prompter-text").isDisabled()).toBe(true);
+    await expect.poll(() => page.locator("#download-prompter-sidecar").isDisabled()).toBe(true);
     await page.close();
   });
 

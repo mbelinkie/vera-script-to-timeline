@@ -23,7 +23,6 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { checkedDocument, createProjectApiHandler, type DocumentView } from "@vera/project-documents";
 import { harness } from "../../project-documents/test/helpers.js";
-import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { boundPrimaryFixture, noSpeechResearchCandidate, playerResearchCandidate, researchCandidate, researchId, researchNote, researchStashFixture, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
@@ -35,6 +34,7 @@ import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
@@ -643,7 +643,7 @@ describe("saved prompter export HTTP boundary", () => {
     expect(projects).not.toHaveBeenCalled();
   });
 
-  it("preserves permission denials and refuses stale, inaccessible or corrupted saved heads without output", async () => {
+  it("preserves permission denials and refuses stale, inaccessible or corrupted saved heads without output, but not a missing camera choice", async () => {
     let upstream: Response = Response.json(view);
     const projects = vi.fn(() => Promise.resolve(upstream.clone()));
     const { authorized } = await authoringRequests(projects);
@@ -674,20 +674,49 @@ describe("saved prompter export HTTP boundary", () => {
     }
     upstream = new Response("broken", { status: 200, headers: { "Content-Type": "application/json" } });
     expect((await authorized(path, body)).status).toBe(503);
-    const unresolved = structuredClone(view.document);
-    const row = unresolved.activeDraft.blocks[0];
+    // A damaged script is refused even when its digest honestly describes the damage.
+    const damaged = structuredClone(view.document);
+    damaged.activeDraft.blocks.push(structuredClone(damaged.activeDraft.blocks[0]!));
+    const damagedDigest = `sha256:${createHash("sha256").update(JSON.stringify(damaged)).digest("hex")}`;
+    upstream = Response.json({ ...view, digest: damagedDigest, document: damaged });
+    const unreadable = await authorized(path, { ...body, expectedDigest: damagedDigest });
+    expect(unreadable.status).toBe(503);
+    expect(await unreadable.json()).toEqual({ error: "saved_script_invalid" });
+
+    // No camera choice is unfinished writing: the files are made, with a warning (TL#2009).
+    const unfinished = structuredClone(view.document);
+    const row = unfinished.activeDraft.blocks[0];
     if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("missing fixture narration");
     row.primaryVisualSequence.slots = [];
-    // TL#2009: words with no camera choice no longer stop the export. They come back with a warning.
-    const savedUnresolved = checkedDocument(unresolved, projectId);
-    upstream = Response.json({ ...view, digest: savedUnresolved.digest, document: savedUnresolved.document });
-    const exported = await authorized(path, { ...body, expectedDigest: savedUnresolved.digest });
-    expect(exported.status).toBe(200);
-    const pair = await exported.json() as { text: string; warnings: Array<{ code: string; blockId: string }> };
-    expect(pair.text).toContain("hello");
-    expect(pair.warnings).toEqual([expect.objectContaining({
+    const savedOpen = checkedDocument(unfinished, projectId);
+    const openView = { ...view, digest: savedOpen.digest, document: savedOpen.document };
+    const openBody = { ...body, expectedDigest: savedOpen.digest };
+    upstream = Response.json(openView);
+    const made = await authorized(path, openBody);
+    expect(made.status).toBe(200);
+    const pair = await made.json() as { text: string; sidecarJson: string;
+      warnings: Array<{ code: string; blockId: string }> };
+    expect(pair.text).toMatch(/^\[OC\] \S/u);
+    expect(pair.sidecarJson).toContain("prompter-export/v1");
+    expect(pair.warnings).toContainEqual(expect.objectContaining({
       code: "PROMPTER_HOST_VISIBILITY_UNRESOLVED", blockId: row.id,
-    })]);
+    }));
+    // The same unfinished script gets no way around any other refusal.
+    for (const [response, requested, status] of [
+      [Response.json(openView), { ...openBody, expectedRevision: 6 }, 409],
+      [Response.json(openView), body, 409],
+      [Response.json(openView, { status: 401 }), openBody, 401],
+      [Response.json(openView, { status: 403 }), openBody, 403],
+      [Response.json(openView, { status: 404 }), openBody, 404],
+      [Response.json({ ...openView, document: { ...openView.document, title: "tampered" } }), openBody, 503],
+    ] as const) {
+      upstream = response;
+      const refusal = await authorized(path, requested);
+      expect(refusal.status).toBe(status);
+      expect(Object.keys(await refusal.json() as object)).toEqual(["error"]);
+    }
+
+    // Two recording passages with one ID could send a take to the wrong line, so the exporter still refuses.
     const savedInvalid = checkedDocument(withClashingPassage(view.document), projectId);
     upstream = Response.json({ ...view, digest: savedInvalid.digest, document: savedInvalid.document });
     const refused = await authorized(path, { ...body, expectedDigest: savedInvalid.digest });

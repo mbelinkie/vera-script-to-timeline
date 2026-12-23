@@ -98,7 +98,20 @@ describe("prepareSavedPrompter", () => {
         orderKey: "direction", text: "DIRECTION SECRET", buildBehavior: "none", version: 1 },
       { type: "note_draft", id: "00000000-0000-4000-8000-000000006011",
         orderKey: "note", text: "NOTE SECRET", state: "excluded", version: 1 },
+      { type: "narration", id: "00000000-0000-4000-8000-000000006012", orderKey: "excluded",
+        text: "EXCLUDED SECRET", overlayEvents: [], timingPolicy: "narration_spine", notes: [], version: 1,
+        tokens: [
+          { id: "00000000-0000-4000-8000-000000006013", value: "EXCLUDED", startOffset: 0, endOffset: 8 },
+          { id: "00000000-0000-4000-8000-000000006014", value: "SECRET", startOffset: 9, endOffset: 15 },
+        ],
+        state: "excluded" },
     );
+    const spoken = changed.activeDraft.blocks[0]!;
+    if (spoken.type !== "narration") throw new Error("Expected narration");
+    spoken.notes = ["ROW NOTE SECRET"];
+    changed.activeDraft.supportingItems = (["editor_note", "draft_note", "citation", "reference"] as const)
+      .map((role, index) => ({ id: `00000000-0000-4000-8000-00000000602${index}`, version: 1, orderKey: role, role,
+        content: `${role} SECRET`, placement: { kind: "unplaced" as const, reason: "Synthetic" } }));
     const saved = savedView(changed);
     expect(saved.digest).not.toBe(baseline.digest);
     const first = prepareSavedPrompter(baseline, snapshot(baseline), settings);
@@ -111,9 +124,9 @@ describe("prepareSavedPrompter", () => {
     expect(second.body.sidecarJson).toBe(
       first.body.sidecarJson.replace(first.body.textSha256, second.body.textSha256),
     );
-    expect(second.body.text).not.toMatch(/STASH SECRET|NOTE SECRET/u);
+    expect(second.body.text.match(/\w+ SECRET/gu)).toEqual(["DIRECTION SECRET"]);
     expect(second.body.text).toContain("Spoken words.");
-    expect(second.body.sidecarJson).not.toMatch(/STASH SECRET|DIRECTION SECRET|NOTE SECRET/u);
+    expect(second.body.sidecarJson).not.toContain("SECRET");
   });
 
   it("refuses old expected revision and digest rather than exporting a newer head", () => {
