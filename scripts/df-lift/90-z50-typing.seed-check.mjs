@@ -762,6 +762,60 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
   }
 }
 
+// #2033: every save used to add the whole script to its comments' saved history, which has a
+// size limit. The sample reached it on the 21st save and then no save was ever accepted again.
+const longScriptSaves = 26;
+async function verifyLongScriptKeepsSaving({ next, page, origin, saved: seed, people }) {
+  const copyId = randomUUID();
+  const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
+  copy.id = randomUUID();
+  await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
+    clientRequestId: randomUUID(), document: copy });
+  const { bearer, actorId } = Object.values(people)[0];
+  await fixture(page, `/authoring/projects/${copyId}/members/${actorId}`, "PATCH", { role: "editor" });
+  const comments = async (pathname, body) => {
+    const response = await fetch(`${origin}/v1/projects/${copyId}/comments${pathname}`, { method: body ? "POST" : "GET",
+      headers: { Authorization: bearer, ...(body && { "Content-Type": "application/json" }) }, body: body && JSON.stringify(body) });
+    assert.ok(response.ok, "comments " + response.status);
+    return await response.json();
+  };
+  const plain = copy.activeDraft.blocks.filter(block => block.type === "narration" && !block.plainDirection && block.text.length > 20);
+  const anchor = { kind: "block", blockId: plain[0].id };
+  await comments("/operations", { expectedCommentRevision: 0, clientMutationId: randomUUID(), operation: { kind: "create",
+    threadId: randomUUID(), messageId: randomUUID(), body: "Still here", mentionActorIds: [], anchor,
+    anchorCapture: { projectId: copyId, documentRevision: 0, anchor } } });
+
+  await next.setViewportSize({ width: 1280, height: 800 });
+  await next.goto(origin + "/next/?project=" + copyId);
+  await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+  await next.evaluate(async () => { globalThis.z50Edits = (await import("/next/app.js")).currentEdits; });
+  const typed = [];
+  for (let save = 0; save < longScriptSaves; save++) {
+    const row = plain[save % plain.length].id;
+    if (save % 6 === 4) {
+      await caretAt(next, row, 6);
+      await act(next, () => next.keyboard.press("Tab"));
+    } else if (save % 6 === 5) {
+      await act(next, () => next.locator("#next-z11-row2 [data-undo]").click());
+    } else {
+      const word = " saved" + save;
+      const end = await next.evaluate(id => globalThis.z50Edits().document.activeDraft.blocks.find(block => block.id === id).text.length, row);
+      await caretAt(next, row, end);
+      await act(next, () => next.keyboard.insertText(word));
+      typed.push(word);
+    }
+    await next.waitForFunction(() => globalThis.z50Edits().save === "saved" && !document.querySelector("[data-sync-retry]"));
+  }
+  const words = () => next.locator("#z20-script [data-prose]").evaluateAll(rows => rows.map(row => row.textContent));
+  const written = await words();
+  for (const word of typed) assert.ok(written.some(text => text.includes(word)), "typed" + word);
+  await next.reload();
+  await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+  assert.deepEqual(await words(), written, "every word is there after a reload");
+  assert.ok((await headOf(page, copyId)).revision >= longScriptSaves);
+  assert.equal((await comments("")).threads[0].messages[0].body, "Still here");
+}
+
 export default {
   id: "z50-typing",
   async afterLoad({ next, saved, viewport, readSaved, reload }) {
@@ -810,6 +864,7 @@ export default {
     for (const [viewport, size] of Object.entries({
       "1280x800": { width: 1280, height: 800 }, "1024x768": { width: 1024, height: 768 },
     })) await verifySaveRecovery(context, viewport, size);
+    await verifyLongScriptKeepsSaving(context);
     const unchanged = await headOf(page, seed.document.projectId);
     assert.equal(unchanged.revision, seed.revision, "DF-61 copies leave the enrolled seed revision unchanged");
     assert.equal(unchanged.digest, seed.digest);

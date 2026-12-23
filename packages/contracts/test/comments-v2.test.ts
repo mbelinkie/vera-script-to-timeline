@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   applyCommentOperationV2, createCommentStateV2, serializeCommentStateV2, deserializeCommentStateV2,
+  compactCommentStateV2,
   applyRowEditV2, createRowEditSessionV2, validateScriptDocumentV2,
   type CommentAnchorV2, type CommentOperationV2, type CommentStateV2,
 } from "@vera/contracts/authoring-v2";
@@ -47,6 +48,38 @@ const create = (anchor: CommentAnchorV2, n: number): Extract<CommentOperationV2,
 });
 
 describe("bounded sequential S03 comments", () => {
+  it("folds older script copies away without changing what the comments say or how Undo works", () => {
+    const { document, anchors } = fixture();
+    let state = apply(createCommentStateV2(document), create(anchors[0]!, 1));
+    state = apply(state, { id: "edit-1", actorId, kind: "replace_document", document: { ...document, title: "One", rowEditRevision: 1 } });
+    state = apply(state, { id: "reply-1", actorId, kind: "reply", threadId: "thread-1", messageId: "message-r", body: "Yes", mentionActorIds: [] });
+    const before = { ...document, title: "Two", rowEditRevision: 2 };
+    state = apply(state, { id: "edit-2", actorId, kind: "replace_document", document: before });
+    const removed = { ...before, activeDraft: { ...before.activeDraft, blocks: before.activeDraft.blocks.slice(1) }, rowEditRevision: 3 };
+    state = apply(state, { id: "edit-3", actorId, kind: "replace_document", document: removed });
+    const undo = { id: "undo-3", actorId, kind: "undo_document" as const, document: { ...before, rowEditRevision: 4 }, undoOfOperationId: "edit-3" };
+    const digests = new Map([[1, "digest-1"], [3, "digest-3"]]);
+
+    const folded = compactCommentStateV2(state, true, digests);
+    expect(folded.history.map((op) => op.id)).toEqual(["edit-3"]);
+    expect(folded.compacted?.operations.map(({ revision, digest }) => [revision, digest])).toEqual([[1, "digest-1"], [3, "digest-3"]]);
+    expect({ ...folded, history: [], initialDocument: null, compacted: null })
+      .toEqual({ ...state, history: [], initialDocument: null, compacted: null });
+    const json = serializeCommentStateV2(folded);
+    expect(deserializeCommentStateV2(json)).toEqual(folded);
+    expect(apply(folded, undo).threads).toEqual(apply(state, undo).threads);
+    // Folding again after an Undo keeps the edit it undid; folding everything keeps the comments.
+    expect(serializeCommentStateV2(compactCommentStateV2(apply(folded, undo), true, digests))).toContain("undo-3");
+    const all = compactCommentStateV2(folded, false, digests);
+    expect(deserializeCommentStateV2(serializeCommentStateV2(all)).threads).toEqual(state.threads);
+    expect(applyCommentOperationV2(all, all.revision, create(anchors[2]!, 1)).ok).toBe(false);
+
+    const tampered = JSON.parse(json) as { compacted: { threads: { messages: { body: string }[] }[] } };
+    tampered.compacted.threads[0]!.messages[0]!.body = "Changed";
+    expect(() => deserializeCommentStateV2(JSON.stringify(tampered))).toThrow("do not match");
+    expect(() => compactCommentStateV2(state, true, new Map())).toThrow("receipt digest");
+  });
+
   it("attributes create/reply/resolve/reopen on all four anchor kinds and round trips exact history", () => {
     const { document, anchors } = fixture();
     let state = createCommentStateV2(document);
