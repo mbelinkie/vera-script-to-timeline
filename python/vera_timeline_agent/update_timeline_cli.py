@@ -42,6 +42,7 @@ from .timeline_baseline import (
     RECORD_SCHEMA,
     Baseline,
     compose,
+    finished_row_audio_treatment,
     load_baseline,
 )
 from .transition_delivery_v2 import is_edge_wipe
@@ -70,7 +71,10 @@ def prepare_current(options: UpdateOptions, timings: StageTimings) -> VerifiedPa
     """Compile and package the current script. Never contacts Resolve."""
     compiled = compile_prepared(
         BuildOptions(
-            script=options.script, output=options.output, inputs=options.inputs
+            script=options.script,
+            output=options.output,
+            inputs=options.inputs,
+            row_audio_treatment=finished_row_audio_treatment(options.baseline_output),
         ),
         timings=timings,
     )
@@ -391,6 +395,7 @@ def update_once(
                     "MUSIC_SOURCE_SHORTER",
                     "MUSIC_SPAN_INVALID",
                     "MUSIC_SETTINGS_UNSUPPORTED",
+                    "SPEECH_OVER_NARRATION",
                 }:
                     emit(f"Music warning: {diagnostic.get('message')}")
 

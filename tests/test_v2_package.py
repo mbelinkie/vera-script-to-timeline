@@ -330,6 +330,120 @@ def test_signed_s17_cue_checks_gain_fades_and_calculated_start(
             case.build()
 
 
+def _speech_overlap_warning(span_id: str) -> dict[str, Any]:
+    code, message = "SPEECH_OVER_NARRATION", "Speech bed.wav plays over narration."
+    path = f"rowAudioSpans/{span_id}"
+    return {
+        "id": _stable_id(f"{code}:block:{span_id}:{path}:{message}"),
+        "severity": "warning",
+        "code": code,
+        "message": message,
+        "entity": {"id": span_id, "kind": "block", "path": path},
+        "evidence": {"kind": "details", "message": message},
+        "recoveryActionKinds": ["none"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("role", "settings", "fades", "mutation", "error"),
+    [
+        ("music", {}, (12, 12), None, None),
+        ("music", {"fadeInMs": 0}, (0, 12), None, None),
+        ("music", {"fadeInFrames": 6}, (6, 12), None, None),
+        ("music", {"fadeOutMs": 1000}, (0, 24), None, None),
+        ("ambience", {}, (10, 10), None, None),
+        ("effects", {}, (0, 0), None, None),
+        ("dialogue", {}, (0, 0), None, None),
+        ("dialogue", {"narrationOverlapAcknowledged": True}, (0, 0), None, None),
+        ("music", {}, (6, 6), None, "gain or fades"),
+        ("effects", {}, (1, 1), None, "gain or fades"),
+        ("ambience", {}, (12, 12), None, "gain or fades"),
+        ("music", {"fadeInMs": 0}, (12, 12), None, "gain or fades"),
+        ("dialogue", {}, (0, 0), "no_warning", "exactly one warning"),
+        ("dialogue", {}, (0, 0), "two_warnings", "exactly one warning"),
+        ("effects", {}, (0, 0), "warning", "does not name speech placed over"),
+        ("dialogue", {}, (0, 0), "no_treatment", "writer acknowledgement"),
+        (
+            "dialogue",
+            {"narrationOverlapAcknowledged": False},
+            (0, 0),
+            None,
+            "writer acknowledgement",
+        ),
+    ],
+)
+def test_signed_treatment_checks_default_fades_and_speech_warning(
+    tmp_path: Path,
+    role: str,
+    settings: dict[str, Any],
+    fades: tuple[int, int],
+    mutation: str | None,
+    error: str | None,
+) -> None:
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    document = json.loads(case.document_path.read_text())
+    dependencies = json.loads(case.dependencies_path.read_text())
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    span = document["rowAudioSpans"][0]
+    span["settings"] = {"gainDb": -9, **settings}
+    if mutation != "no_treatment":
+        dependencies["rowAudioTreatment"] = {
+            "defaultFadeMs": {
+                "music": 1000,
+                "ambience": 400,
+                "effects": 0,
+                "dialogue": 0,
+            },
+            "speechOverNarration": "warn",
+        }
+    event = next(event for event in manifest["events"] if event["eventId"] == event_id)
+    if role != "music":
+        lane = {"ambience": 6, "effects": 7, "dialogue": 8}[role]
+        track_id = f"{role}-a{lane}"
+        span["role"] = role
+        for payload in (dependencies, manifest):
+            del payload["roles"]["musicTrackId"]
+            payload["roles"][f"{role}TrackId"] = track_id
+            payload["tracks"][-1] = {
+                "id": track_id,
+                "kind": "audio",
+                "index": lane,
+                "name": f"A{lane}",
+            }
+        event.update({"kind": "row_audio", "trackId": track_id, "trackRole": role})
+    event["music"].update(
+        {"gainDb": -9, "fadeInFrames": fades[0], "fadeOutFrames": fades[1]}
+    )
+    warnings = {"no_warning": 0, "no_treatment": 0, "two_warnings": 2, "warning": 1}
+    count = warnings.get(mutation or "", int(role == "dialogue"))
+    report["diagnostics"] = [_speech_overlap_warning(span["id"])] * count
+    if count:
+        report["recoveryActions"] = [
+            {"kind": "none", "instruction": "No repair action is required."}
+        ]
+    report["summary"]["diagnosticCount"] = count
+    report["summary"]["recoveryActionCount"] = len(report["recoveryActions"])
+    result = next(row for row in report["eventResults"] if row["eventId"] == event_id)
+    result.update({key: event[key] for key in ("kind", "trackId", "recordRange")})
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in (
+        (case.document_path, document),
+        (case.dependencies_path, dependencies),
+        (case.manifest_path, manifest),
+        (case.report_path, report),
+    ):
+        path.write_bytes(canonical_json_bytes(value))
+    if error is None:
+        built = case.build()
+        verify_v2_package(built.project_root)
+    else:
+        with pytest.raises(V2PackageError, match=error):
+            case.build()
+
+
 @pytest.mark.parametrize("gain", [-12, -24])
 @pytest.mark.parametrize(
     "mutation", [None, "track", "geometry", "source", "fade", "gain"]
@@ -3055,6 +3169,32 @@ def test_root_child_overlay_same_track_overlap_is_refused() -> None:
     manifest["events"].append(overlay)
 
     with pytest.raises(V2PackageError, match="overlap on video-overlay"):
+        _validate_manifest_semantics(
+            inputs["document"], inputs["dependencies"], manifest
+        )
+
+
+@pytest.mark.parametrize("where", ["event", "script"])
+def test_clip_inside_a_youtube_page_is_never_packaged_as_plain_footage(
+    where: str,
+) -> None:
+    fixture = Path(__file__).parent / "data/authoring_v2/issue_173/compiler"
+    stem = fixture / "flat"
+    inputs = json.loads(Path(f"{stem}.input.golden.json").read_text())
+    manifest = json.loads(Path(f"{stem}.manifest.golden.json").read_text())
+    _close_test_mapping_hashes(inputs["dependencies"], manifest)
+    _validate_manifest_semantics(inputs["document"], inputs["dependencies"], manifest)
+    if where == "event":
+        event = next(
+            item for item in manifest["events"] if item["kind"] == "primary_visual"
+        )
+        event["youtubePageComposite"] = {"version": 1}
+    else:
+        row = inputs["document"]["activeDraft"]["blocks"][0]
+        payload = row["primaryVisualSequence"]["slots"][0]["payload"]
+        payload["youtubePresentation"] = {"enabled": True}
+
+    with pytest.raises(V2PackageError, match="plays inside a YouTube page"):
         _validate_manifest_semantics(
             inputs["document"], inputs["dependencies"], manifest
         )
