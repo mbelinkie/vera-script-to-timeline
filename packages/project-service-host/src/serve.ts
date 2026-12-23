@@ -356,13 +356,18 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const research = authorization && infrastructure.researchCatalog ? {
       catalog: infrastructure.researchCatalog, authorizeTimelineProject,
     } : undefined;
-    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) => {
-      const principal = await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity);
+    const saveFootageReplacementAs = async (principal: PrincipalRef, projectId: string, input: FootageReplacementSave) => {
       if (collaboration.hasPending(projectId)) await collaboration.flush(projectId);
       const saved = await documents.saveFootageReplacement(projectId, principal, input);
-      if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
+      if (collaboration.isActive(projectId)) {
+        await live.revalidate(projectId).catch(() => undefined);
+        // As after any other save made here: it reaches the people editing live now.
+        await collaboration.flush(projectId).catch(() => undefined);
+      }
       return saved;
     };
+    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) => saveFootageReplacementAs(
+      await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity), projectId, input);
     const savePresentationAs = async (principal: PrincipalRef, projectId: string, input: YouTubePresentationSave) => {
       const status = await collaboration.flush(projectId);
       const saved = await documents.saveYouTubePresentation(projectId, principal, input,
@@ -387,6 +392,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       };
       const catalog = infrastructure.accountResearchCatalog?.(principal);
       return { authorizeTimelineProject,
+        saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
         youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
