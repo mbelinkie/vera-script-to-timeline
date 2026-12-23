@@ -1,19 +1,18 @@
 /* global document, localStorage, MutationObserver, performance, requestAnimationFrame, setTimeout */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
-import { chromium } from "playwright";
 import { AppSession, blankNarrationRow, seedId, startHost } from "./seed-design-script.mjs";
 
 // Whole-document edits and saves have their own larger request ceiling (#1534).
-// Keep DF-80's historical benchmark densities until #1578; exercise dense
-// documents separately for functional persistence without changing the budgets.
-// Issue #1534 was re-scoped on 2026-12-15 (8:05 am): WORDS_PER_ROW[300] stays 11; raising it is #1578.
-export const WORDS_PER_ROW = { 300: 11, 600: 2 };
+// #1578 raises the 300-row timed fixture. Keep the historical fixture available
+// for same-density baseline comparisons and the separate network diagnostic.
+export const LEGACY_WORDS_PER_ROW = { 300: 11, 600: 2 };
+export const WORDS_PER_ROW = { 300: 15, 600: 2 };
 const NARRATION = ("the harbor gate opened at dawn while the ferry crew argued about a bell " +
   "nobody could explain and the caretaker wrote every answer into a blue notebook").split(" ");
 
 export function longScript(size, wordsPerRow = WORDS_PER_ROW[size]) {
-  const fixtureKey = wordsPerRow === WORDS_PER_ROW[size] ? String(size) : `${size}-${wordsPerRow}`;
+  const fixtureKey = wordsPerRow === LEGACY_WORDS_PER_ROW[size] ? String(size) : `${size}-${wordsPerRow}`;
   const projectId = seedId("long", fixtureKey);
   const blocks = Array.from({ length: size }, (_, i) => {
     const key = fixtureKey + "-" + i;
@@ -168,6 +167,29 @@ export function check(result, timings = "enforce") {
 
 export const BUDGETS = { typing: 100, scroll: 65, undo: 250, first: 2000 };
 
+// Additional repeatability samples are report-only. Do not let the best of
+// twenty loads silently relax the original best-of-three 2 s budget.
+export function firstPaintSummary(samples) {
+  assert.ok(samples.length >= 3 && samples.every(ms => Number.isFinite(ms) && ms >= 0), "invalid first-paint samples");
+  const sorted = [...samples].sort((a, b) => a - b);
+  const at = p => sorted[Math.ceil(sorted.length * p) - 1];
+  return { first: Math.min(...samples.slice(0, 3)), count: samples.length,
+    p50: at(.5), p95: at(.95), max: sorted.at(-1),
+    over1000: samples.filter(ms => ms > 1000).length,
+    over2000: samples.filter(ms => ms > BUDGETS.first).length };
+}
+
+export function loadOptions(env) {
+  const samples = Number(env.DF80_LOAD_SAMPLES ?? 3);
+  assert.ok(Number.isSafeInteger(samples) && samples >= 3 && samples <= 100, "DF80_LOAD_SAMPLES must be 3–100");
+  const viewport = env.DF80_VIEWPORT;
+  assert.ok(viewport === undefined || ["1280x800", "1024x768"].includes(viewport), "unsupported DF80_VIEWPORT");
+  const density = Number(env.DF80_WORDS_300 ?? WORDS_PER_ROW[300]);
+  assert.ok([LEGACY_WORDS_PER_ROW[300], WORDS_PER_ROW[300]].includes(density), "unsupported DF80_WORDS_300");
+  const [width, height] = viewport?.split("x").map(Number) ?? [];
+  return { samples, density, ...(viewport ? { viewport: { width, height } } : {}) };
+}
+
 // Selector stats make style recalculation far slower, so they get their own load: only the
 // per-selector attempt and match counts are used, never the timings of this load.
 async function selectorStats(page, cdp, events, host, projectId) {
@@ -179,6 +201,7 @@ async function selectorStats(page, cdp, events, host, projectId) {
     const complete = new Promise(resolve => cdp.once("Tracing.tracingComplete", resolve));
     await cdp.send("Tracing.end");
     await complete;
+    if (process.env.DF_TRACE) await writeFile(process.env.DF_TRACE + "300-selectors.json", JSON.stringify(events.slice(before)));
     const rows = new Map();
     let sample;
     for (const e of events.slice(before)) {
@@ -215,6 +238,7 @@ async function diagnoseLoad(page, cdp, events, host, projectId, size) {
     const complete = new Promise(resolve => cdp.once("Tracing.tracingComplete", resolve));
     await cdp.send("Tracing.end");
     await complete;
+    if (process.env.DF_TRACE) await writeFile(process.env.DF_TRACE + size + "-load.json", JSON.stringify(events.slice(before)));
     const totals = {};
     for (const e of events.slice(before)) {
       if (e.ph === "X" && e.dur) totals[e.name] = (totals[e.name] ?? 0) + e.dur / 1000;
@@ -246,11 +270,14 @@ async function diagnoseLoad(page, cdp, events, host, projectId, size) {
   } finally { events.length = before; }
 }
 
-async function run(browser, host, session, size) {
-  const script = longScript(size);
+async function run(browser, host, session, size, options) {
+  const wordsPerRow = size === 300 ? options.density : WORDS_PER_ROW[size];
+  const script = longScript(size, wordsPerRow);
   const { projectId } = script;
   const initial = await seedLongScript(session, script);
-  const page = await browser.newPage({ storageState: await session.page.context().storageState() });
+  const page = await browser.newPage({ storageState: await session.page.context().storageState(),
+    ...(options.viewport ? { viewport: options.viewport } : {}) });
+  const viewport = page.viewportSize();
   page.on("pageerror", console.error);
   const cdp = await page.context().newCDPSession(page);
   const events = [];
@@ -269,7 +296,7 @@ async function run(browser, host, session, size) {
   // same code loaded in 1.58, 2.24 and 2.26 s, so even the median crossed 2 s. A real
   // regression slows every load, the fastest included.
   const firstLoads = [];
-  for (let load = 0; load < 3; load++) {
+  for (let load = 0; load < options.samples; load++) {
     if (load) await page.reload();
     else await page.goto(host.origin + "/next/?project=" + projectId);
     await page.locator('#next-frame[data-state="ready"]').waitFor();
@@ -309,7 +336,8 @@ async function run(browser, host, session, size) {
   if (process.env.DF_LOAD_DIAGNOSTIC) await diagnoseLoad(page, cdp, events, host, projectId, size);
   await page.close();
   if (process.env.DF_TRACE) await writeFile(process.env.DF_TRACE + size + ".json", JSON.stringify(events));
-  const result = { size, preserved, first: Math.min(...firstLoads), firstLoads, ...metrics(events, word.length, frames, passes) };
+  const paint = firstPaintSummary(firstLoads);
+  const result = { size, wordsPerRow, viewport, preserved, first: paint.first, firstLoads, paint, ...metrics(events, word.length, frames, passes) };
   console.log(size, result);
   return result;
 }
@@ -328,6 +356,8 @@ async function runDenseFunctional(browser, host, session, size, wordsPerRow) {
 }
 
 if (import.meta.main) {
+  const options = loadOptions(process.env);
+  const { chromium } = await import("playwright");
   const host = await startHost();
   try {
     const browser = await chromium.launch();
@@ -337,8 +367,10 @@ if (import.meta.main) {
       await page.waitForFunction(() => Boolean(localStorage.getItem("vera.authoring.sessionProof")));
       const session = new AppSession(page, host.origin);
       const results = [];
-      for (const size of [300, 600]) results.push(await run(browser, host, session, size));
-      await runDenseFunctional(browser, host, session, 300, 15);
+      for (const size of [300, 600]) results.push(await run(browser, host, session, size, options));
+      // At the new default density the timed run already exercises the exact
+      // same full save/Undo/reload path. Do not seed the same project twice.
+      if (options.density !== 15) await runDenseFunctional(browser, host, session, 300, 15);
       await runDenseFunctional(browser, host, session, 40, 130);
       const timings = process.env.DF80_TIMINGS === "report" ? "report" : "enforce";
       const over = results.flatMap(result => check(result, timings));

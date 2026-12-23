@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { longScript, createPayload, savePayload, seedLongScript, metrics, check, WORDS_PER_ROW } from "./long-script.mjs";
+import { longScript, createPayload, savePayload, seedLongScript, metrics, check, WORDS_PER_ROW, LEGACY_WORDS_PER_ROW, firstPaintSummary, loadOptions } from "./long-script.mjs";
 
 test("all fixtures have exact sizes, unique tokens, correct offsets and bounded save envelopes", () => {
   const bytes = value => Buffer.byteLength(JSON.stringify(value));
@@ -10,8 +10,10 @@ test("all fixtures have exact sizes, unique tokens, correct offsets and bounded 
   // The stored-document design limit is stricter than the new save ceiling;
   // keep both whole-document envelopes comfortably within even that bound.
   const storageBound = 8 * 1024 * 1024;
-  assert.deepEqual(WORDS_PER_ROW, { 300: 11, 600: 2 });
-  assert.notEqual(longScript(300).projectId, longScript(300, 15).projectId);
+  assert.deepEqual(WORDS_PER_ROW, { 300: 15, 600: 2 });
+  assert.deepEqual(LEGACY_WORDS_PER_ROW, { 300: 11, 600: 2 });
+  assert.notEqual(longScript(300).projectId, longScript(300, 11).projectId);
+  assert.deepEqual(longScript(300), longScript(300, 15));
   for (const [size, words] of [[300, 11], [300, 15], [40, 130], [600, 2]]) {
     const script = longScript(size, words);
     const rows = script.activeDraft.blocks;
@@ -27,7 +29,7 @@ test("all fixtures have exact sizes, unique tokens, correct offsets and bounded 
     for (const envelope of [save, command]) {
       const length = bytes(envelope);
       assert.ok(length < storageBound);
-      if (words === WORDS_PER_ROW[size]) assert.ok(length < defaultCap, "preserve the original benchmark load");
+      if (words === LEGACY_WORDS_PER_ROW[size]) assert.ok(length < defaultCap, "preserve the original benchmark load");
       else assert.ok(length > defaultCap, "dense fixture must actually exceed the former save cap");
     }
     const ids = new Set();
@@ -109,6 +111,22 @@ test("loaded script paint must be at most 2000 ms for both sizes", () => {
   }
 });
 
+test("first-paint distribution reports all misses without relaxing the best-of-three budget", () => {
+  const summary = firstPaintSummary([2001, 2100, 2500, 999, 1000, 1001]);
+  assert.deepEqual(summary, { first: 2001, count: 6, p50: 1001, p95: 2500, max: 2500, over1000: 4, over2000: 3 });
+  assert.throws(() => check({ size: 300, preserved: true, typing: 20, scroll: 16, undo: 10, first: summary.first }), /first exceeded 2000 ms/);
+  for (const invalid of [[], [1, 2], [1, 2, NaN], [1, 2, -1]]) assert.throws(() => firstPaintSummary(invalid));
+});
+
+test("load comparison options preserve defaults and explicitly pin both viewport and density", () => {
+  assert.deepEqual(loadOptions({}), { samples: 3, density: 15 });
+  assert.deepEqual(loadOptions({ DF80_LOAD_SAMPLES: "20", DF80_VIEWPORT: "1024x768", DF80_WORDS_300: "11" }),
+    { samples: 20, density: 11, viewport: { width: 1024, height: 768 } });
+  assert.deepEqual(loadOptions({ DF80_VIEWPORT: "1280x800" }), { samples: 3, density: 15, viewport: { width: 1280, height: 800 } });
+  for (const invalid of [{ DF80_LOAD_SAMPLES: "2" }, { DF80_LOAD_SAMPLES: "101" }, { DF80_LOAD_SAMPLES: "3.5" },
+    { DF80_VIEWPORT: "1000x700" }, { DF80_WORDS_300: "12" }]) assert.throws(() => loadOptions(invalid));
+});
+
 test("report mode lists an over-budget timing instead of failing, and still enforces Undo", () => {
   const healthy = { size: 600, preserved: true, typing: 20, scroll: 16, undo: 10 };
   assert.deepEqual(check({ ...healthy, first: 2000 }, "report"), []);
@@ -118,9 +136,10 @@ test("report mode lists an over-budget timing instead of failing, and still enfo
 });
 
 test("network diagnostic uses nearest-rank p50/p95 and rejects missing measurements", async () => {
-  const { percentiles, NETWORK_DELAYS, SCRIPT_SIZES } = await import("./long-script-network.mjs");
+  const { percentiles, NETWORK_DELAYS, SCRIPT_SIZES, NETWORK_WORDS_PER_ROW } = await import("./long-script-network.mjs");
   assert.deepEqual(NETWORK_DELAYS, [0, 50, 150]);
   assert.deepEqual(SCRIPT_SIZES, [300, 600]);
+  assert.deepEqual(NETWORK_WORDS_PER_ROW, LEGACY_WORDS_PER_ROW);
   assert.deepEqual(percentiles([9, 1, 4, 2]), { count: 4, p50: 2, p95: 9, max: 9 });
   assert.throws(() => percentiles([]));
   assert.throws(() => percentiles([NaN]));
