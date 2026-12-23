@@ -1,5 +1,8 @@
 import {
   applyProjectAuthorizationMigration,
+  applySharedCatalogMigration,
+  SHARED_CATALOG_MIGRATION_NAME,
+  SHARED_CATALOG_MIGRATION_DIGEST,
   MIGRATION_DIGEST,
   MIGRATION_NAME,
   RESEARCHER_ROLE_MIGRATION,
@@ -35,6 +38,7 @@ import {
   BUILD_REFUSALS_MIGRATION,
   BUILD_REFUSALS_MIGRATION_DIGEST,
   BUILD_BAR_RESULTS_MIGRATION, BUILD_BAR_RESULTS_MIGRATION_DIGEST,
+  CATALOG_CREDENTIAL_MIGRATION, CATALOG_CREDENTIAL_MIGRATION_DIGEST,
   LATEST_MUSIC_WARNINGS_MIGRATION,
   LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST,
   PROJECT_BUILDS_MIGRATION,
@@ -47,7 +51,7 @@ import {
   PROJECT_COLLABORATION_MIGRATION_DIGEST,
 } from "@vera/project-collaboration";
 
-import type { QaConfig } from "./qa-config.js";
+import type { QaConfig, SharedCatalogConfig } from "./qa-config.js";
 
 export class QaDatabaseRefusal extends Error {
   override readonly name = "QaDatabaseRefusal";
@@ -113,6 +117,7 @@ export const EXPECTED_MIGRATIONS = [
   { name: BUILD_REFUSALS_MIGRATION, version: 1, checksum: BUILD_REFUSALS_MIGRATION_DIGEST },
   { name: LATEST_MUSIC_WARNINGS_MIGRATION, version: 1, checksum: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
   { name: BUILD_BAR_RESULTS_MIGRATION, version: 1, checksum: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
+  { name: CATALOG_CREDENTIAL_MIGRATION, version: 1, checksum: CATALOG_CREDENTIAL_MIGRATION_DIGEST },
   { name: PROJECT_COLLABORATION_MIGRATION, version: 1, checksum: PROJECT_COLLABORATION_MIGRATION_DIGEST },
   { name: DOCUMENT_BASIS_MIGRATION, version: 1, checksum: DOCUMENT_BASIS_DIGEST },
 ] as const;
@@ -197,5 +202,220 @@ export async function applyQaMigrations(
     return EXPECTED_MIGRATIONS.map(({ name, version, checksum }) => ({ name, version, checksum }));
   } finally {
     db.release?.();
+  }
+}
+
+export const SHARED_ALLOWED_TABLES: ReadonlySet<string> = new Set([
+  ...ALLOWED_TABLES, "vera_archived_actors", "vera_archived_projects",
+]);
+const READ = ["SELECT"] as const;
+const APPEND = ["SELECT", "INSERT"] as const;
+const HEAD = ["SELECT", "INSERT", "UPDATE"] as const;
+type RuntimeGrant = readonly ("SELECT" | "INSERT" | "UPDATE" | "DELETE")[];
+
+/** Everything the restricted Authoring login may do, table by table. A table
+ * missing here gets nothing, and startup refuses any difference. */
+export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
+  vera_schema_migrations: READ,
+  vera_archived_actors: READ,
+  vera_archived_projects: READ,
+  vera_project_members: READ,
+  vera_project_membership_audit: READ,
+  vera_identity_actors: APPEND,
+  vera_project_write_sessions: ["SELECT", "INSERT", "DELETE"],
+  stt_projects: HEAD,
+  stt_document_heads: HEAD,
+  stt_document_revisions: APPEND,
+  stt_project_settings: HEAD,
+  stt_settings_revisions: APPEND,
+  stt_project_title_mutations: APPEND,
+  stt_comment_heads: HEAD,
+  stt_comment_events: APPEND,
+  stt_document_checkpoints: APPEND,
+  stt_checkpoint_approvals: APPEND,
+  stt_document_restores: APPEND,
+  stt_idea_heads: HEAD,
+  stt_idea_revisions: APPEND,
+  stt_ideas_mutation_receipts: APPEND,
+  stt_subtitle_copy_heads: HEAD,
+  stt_subtitle_copy_revisions: APPEND,
+  stt_presenter_recordings: APPEND,
+  stt_presenter_analyses: APPEND,
+  stt_presenter_analysis_recordings: APPEND,
+  stt_presenter_takes: APPEND,
+  stt_presenter_readings: APPEND,
+  stt_build_pairing_offers: HEAD,
+  stt_project_build_agents: HEAD,
+  stt_build_submissions: APPEND,
+  stt_build_source_pins: APPEND,
+  stt_build_dispatches: HEAD,
+  stt_build_events: APPEND,
+  stt_build_evidence: APPEND,
+  stt_build_preflight_refusals: APPEND,
+  stt_project_latest_music_warnings: HEAD,
+  stt_build_bar_results: APPEND,
+  stt_live_heads: HEAD,
+  stt_live_updates: APPEND,
+  stt_live_clients: APPEND,
+  stt_live_materializations: APPEND,
+};
+export const SHARED_EXPECTED_MIGRATIONS = [
+  ...EXPECTED_MIGRATIONS,
+  { name: SHARED_CATALOG_MIGRATION_NAME, version: 3, checksum: SHARED_CATALOG_MIGRATION_DIGEST },
+] as const;
+
+export class SharedDatabaseRefusal extends Error {
+  override readonly name = "SharedDatabaseRefusal";
+  constructor() { super("unsafe shared catalog database target or migration state"); }
+}
+
+async function verifySharedReceipts(db: SqlClient): Promise<readonly QaMigrationReceipt[]> {
+  const { rows } = await db.query<QaMigrationReceipt>(
+    "SELECT migration_name AS name,schema_version AS version,encode(checksum,'hex') AS checksum " +
+    "FROM stt_authoring.vera_schema_migrations",
+  );
+  if (rows.length !== SHARED_EXPECTED_MIGRATIONS.length ||
+      SHARED_EXPECTED_MIGRATIONS.some(expected => !rows.some(actual =>
+        actual.name === expected.name && Number(actual.version) === expected.version &&
+        actual.checksum === expected.checksum))) throw new SharedDatabaseRefusal();
+  return SHARED_EXPECTED_MIGRATIONS;
+}
+
+/**
+ * Runtime is not a migration owner. Verify the dedicated schema, role and
+ * checksum receipts without DDL; do not relax the isolated QA target guard.
+ * The offline promotion manifest additionally pins the complete catalog ACL,
+ * trigger/function definitions and recovery state before real activation.
+ */
+export async function assertSharedDatabaseTarget(db: SqlClient, config: SharedCatalogConfig): Promise<void> {
+  const { rows: identities } = await db.query<{ safe: boolean }>(
+    "SELECT (current_database()=$1 AND current_user='vera_authoring_runtime' " +
+    "AND session_user=current_user AND (SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database())=$2 " +
+    "AND (SELECT system_identifier::text FROM pg_catalog.pg_control_system())=$3 " +
+    "AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole " +
+    "OR r.rolreplication OR r.rolbypassrls OR r.rolinherit) AND r.rolcanlogin " +
+    "AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid) " +
+    "AND NOT EXISTS (SELECT 1 FROM pg_database WHERE datname=current_database() AND datdba=r.oid) " +
+    "AND NOT has_database_privilege(current_database(),'CREATE,TEMP') " +
+    "AND current_setting('search_path')='pg_catalog, stt_authoring, pg_temp' " +
+    "AND has_schema_privilege('public','USAGE') AND has_schema_privilege('stt_authoring','USAGE') " +
+    "AND NOT has_schema_privilege('public','CREATE') AND NOT has_schema_privilege('stt_authoring','CREATE') " +
+    "AND (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='public')='vera_catalog_owner' " +
+    "AND (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='stt_authoring')='vera_authoring_owner') AS safe " +
+    "FROM pg_roles r WHERE r.rolname=current_user", [config.databaseName, config.databaseOid, config.systemIdentifier],
+  );
+  if (config.deploymentMode !== "shared-catalog" || config.databaseUser !== "vera_authoring_runtime" ||
+      identities.length !== 1 || identities[0]?.safe !== true) throw new SharedDatabaseRefusal();
+  const { rows: tables } = await db.query<{ schema_name: string; table_name: string; owner: string }>(
+    "SELECT n.nspname AS schema_name,c.relname AS table_name,pg_get_userbyid(c.relowner) AS owner " +
+    "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace " +
+    "WHERE n.nspname NOT IN ('pg_catalog','pg_toast','information_schema') " +
+    "AND n.nspname NOT LIKE 'pg_temp_%' AND n.nspname NOT LIKE 'pg_toast_temp_%' " +
+    "AND c.relkind IN ('r','p','v','m','f')",
+  );
+  const authoring = tables.filter(t => t.schema_name === "stt_authoring");
+  if (authoring.length !== SHARED_ALLOWED_TABLES.size ||
+      authoring.some(t => t.owner !== "vera_authoring_owner" || !SHARED_ALLOWED_TABLES.has(t.table_name)) ||
+      tables.some(t => t.schema_name !== "stt_authoring" &&
+        (t.schema_name !== "public" || SHARED_ALLOWED_TABLES.has(t.table_name)))) throw new SharedDatabaseRefusal();
+
+  const { rows: catalogGrants } = await db.query<{ table_name: string; column_name: string; readable: boolean; writable: boolean }>(
+    "SELECT c.relname AS table_name,a.attname AS column_name,has_column_privilege(c.oid,a.attnum,'SELECT') AS readable," +
+    "has_column_privilege(c.oid,a.attnum,'INSERT,UPDATE,REFERENCES') OR " +
+    "has_table_privilege(c.oid,'DELETE,TRUNCATE,TRIGGER') AS writable " +
+    "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace " +
+    "JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped " +
+    "WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')",
+  );
+  const expectedRead = new Set([
+    "users.id", "users.admission_disabled", "users.admission_generation", "users.handle", "users.display_name",
+    "projects.id", "project_members.project_id", "project_members.user_id", "project_members.role", "project_members.version",
+  ]);
+  for (const column of catalogGrants) {
+    const name = column.table_name + "." + column.column_name;
+    if (column.writable || column.readable !== expectedRead.has(name)) throw new SharedDatabaseRefusal();
+    expectedRead.delete(name);
+  }
+  if (expectedRead.size) throw new SharedDatabaseRefusal();
+  const { rows: localGrants } = await db.query<{ table_name: string; readable: boolean; insertable: boolean; updatable: boolean; deletable: boolean; extra: boolean }>(
+    "SELECT c.relname AS table_name,has_table_privilege(c.oid,'SELECT') AS readable," +
+    "has_any_column_privilege(c.oid,'INSERT') AS insertable,has_any_column_privilege(c.oid,'UPDATE') AS updatable," +
+    "has_table_privilege(c.oid,'DELETE') AS deletable," +
+    "has_table_privilege(c.oid,'TRUNCATE,TRIGGER') OR has_any_column_privilege(c.oid,'REFERENCES') AS extra " +
+    "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='stt_authoring' AND c.relkind='r'",
+  );
+  if (localGrants.length !== SHARED_ALLOWED_TABLES.size || localGrants.some(g => {
+    const allowed: RuntimeGrant = SHARED_RUNTIME_GRANTS[g.table_name] ?? [];
+    return g.extra || g.readable !== allowed.includes("SELECT") || g.insertable !== allowed.includes("INSERT") ||
+      g.updatable !== allowed.includes("UPDATE") || g.deletable !== allowed.includes("DELETE");
+  })) throw new SharedDatabaseRefusal();
+  const { rows: lockFunctions } = await db.query<{ name: string; safe: boolean }>(
+    "SELECT p.proname AS name,(pg_get_userbyid(p.proowner)='vera_catalog_lock_owner' AND p.prosecdef " +
+    "AND p.provolatile='v' AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp'] " +
+    "AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')) AS safe " +
+    "FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace " +
+    "WHERE n.nspname='public' AND p.prosecdef AND has_function_privilege(p.oid,'EXECUTE')",
+  );
+  const lockNames = new Set(["lock_authoring_membership", "lock_authoring_memberships"]);
+  if (lockFunctions.length !== 2 || lockFunctions.some(f => !f.safe || !lockNames.delete(f.name))) {
+    throw new SharedDatabaseRefusal();
+  }
+  // The exact argument types must also match, not merely the function names.
+  const { rows: signatures } = await db.query<{ safe: boolean }>(
+    "SELECT has_function_privilege('public.lock_authoring_membership(uuid,uuid)','EXECUTE') AND " +
+    "has_function_privilege('public.lock_authoring_memberships(uuid,uuid[])','EXECUTE') AS safe",
+  );
+  if (signatures[0]?.safe !== true) throw new SharedDatabaseRefusal();
+  await verifySharedReceipts(db);
+}
+
+export async function verifySharedCatalogStartup(pool: SqlPool, config: SharedCatalogConfig): Promise<readonly QaMigrationReceipt[]> {
+  const db = await pool.connect();
+  try {
+    await assertSharedDatabaseTarget(db, config);
+    return SHARED_EXPECTED_MIGRATIONS;
+  } finally { db.release?.(); }
+}
+
+/** Offline migration only on a dedicated, already provisioned schema.
+ * Existing Authoring objects may have been restored into that schema before
+ * this call. Never run these DDL steps from the restricted runtime login. */
+export async function applySharedAuthoringMigrations(db: SqlClient): Promise<readonly QaMigrationReceipt[]> {
+  const { rows } = await db.query<{ safe: boolean }>(
+    "SELECT (session_user='vera_authority_maintenance' AND current_user='vera_authoring_owner' " +
+    "AND current_setting('search_path')='stt_authoring, pg_catalog, pg_temp') AS safe",
+  );
+  if (rows[0]?.safe !== true) throw new SharedDatabaseRefusal();
+  await applyProjectAuthorizationMigration(db);
+  await applyProjectDocumentsMigration(db);
+  await applyProjectCommentsMigration(db);
+  await applyProjectHistoryMigration(db);
+  await applyProjectIdeasMigration(db);
+  await applyProjectSubtitleCopiesMigration(db);
+  await applyProjectPresenterRecordingsMigration(db);
+  await applyProjectBuildsMigration(db);
+  await applyProjectCollaborationMigration(db);
+  await applySharedCatalogMigration(db);
+  await applySharedRuntimeGrants(db);
+  return await verifySharedReceipts(db);
+}
+
+/** Reset the Authoring login to exactly the table above. Runs as the schema
+ * owner in the offline migration, so a restore or update cannot leave a grant behind. */
+async function applySharedRuntimeGrants(db: SqlClient): Promise<void> {
+  await db.query("BEGIN");
+  try {
+    await db.query("REVOKE ALL ON SCHEMA stt_authoring FROM PUBLIC");
+    await db.query("REVOKE ALL ON ALL TABLES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
+    await db.query("REVOKE ALL ON ALL SEQUENCES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
+    await db.query("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
+    await db.query("GRANT USAGE ON SCHEMA stt_authoring TO vera_authoring_runtime");
+    for (const [table, grants] of Object.entries(SHARED_RUNTIME_GRANTS)) {
+      await db.query("GRANT " + grants.join(",") + " ON stt_authoring." + table + " TO vera_authoring_runtime");
+    }
+    await db.query("COMMIT");
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    throw error;
   }
 }

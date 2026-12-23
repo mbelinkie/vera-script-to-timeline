@@ -99,6 +99,13 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
 ]);
+/** Page files read from the checkout. They use no account, API or database, so
+ * shared mode serves them without a maintenance lease. Anything not listed
+ * here, or not a GET, takes one. */
+export function isPublicAssetRequest(method: string | undefined, path: string): boolean {
+  return method === "GET" && (ASSETS.has(path) || path === "/next" || path.startsWith("/next/") ||
+    path === "/ev24-lower-third-schema.js" || path === "/ev24-table-schema.js" || path === "/collaboration-client.js");
+}
 // History exposes saved list/detail/comparison reads and checkpoint operations.
 // The document API independently validates the exact query/body and membership.
 export function isHistoryBrowserRoute(path: string, method: string): boolean {
@@ -141,7 +148,7 @@ const RESEARCH_INSERT = "/research-insert";
 // #66 is allowed to change ranges and OC framing, not to create/move/delete
 // pictures. Other visual operations belong to separate browser stories.
 const AUTHORING_VISUAL_KINDS = new Set<VisualSequenceEditCommandV2["kind"]>([
-  "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_research_still_credit",
+  "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit",
 ]);
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -491,7 +498,7 @@ function researchStashRequest(value: unknown) {
 
 const VISUAL_KINDS = new Set([
   "add_visual_on_selection", "change_visual_type", "delete_visual",
-  "set_visual_range", "set_on_camera_framing", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
+  "set_visual_range", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
@@ -501,7 +508,8 @@ const REVISIONED_ROW_KINDS = new Set([
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
 function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
-  if (!record(value) || !VISUAL_KINDS.has(String(value.kind)) || !id(value.blockId) || !id(value.slotId)) return null;
+  if (!record(value) || !VISUAL_KINDS.has(String(value.kind)) || !id(value.blockId) ||
+      value.kind !== "set_on_camera_framing_range" && !id(value.slotId)) return null;
   switch (value.kind) {
     case "move_visual_to_row": {
       const keys = ["kind", "blockId", "slotId", "destinationBlockId"];
@@ -536,6 +544,15 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
       if (!exact(value, ["kind", "blockId", "slotId", "framing"]) ||
           (value.framing !== "wide" && value.framing !== "tight")) return null;
       break;
+    case "set_on_camera_framing_range": {
+      // A run of words names no card. `framingBy` is only ever "vera"; a choice made by hand leaves it out.
+      const keys = ["kind", "blockId", "startTokenId", "endTokenId", "framing"];
+      if (Object.hasOwn(value, "framingBy")) keys.push("framingBy");
+      if (!exact(value, keys) || !id(value.startTokenId) || !id(value.endTokenId) ||
+          (value.framing !== "wide" && value.framing !== "tight") ||
+          (Object.hasOwn(value, "framingBy") && value.framingBy !== "vera")) return null;
+      break;
+    }
     case "delete_visual":
       if (!exact(value, ["kind", "blockId", "slotId"])) return null;
       break;
@@ -1227,7 +1244,7 @@ export function createAuthoringHandler(
             return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
           }
           const existing = owner.payload.youtubePresentation;
-          const pins = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
+          const pins: import("./youtube-presentation-projection.js").PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
           if (!pins) return researchResponse(422, { error: "youtube_presentation_selection_unavailable" });
           const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
             command.rowId, command.payloadId, request.signal);
@@ -1235,7 +1252,8 @@ export function createAuthoringHandler(
             rowId: command.rowId, payloadId: command.payloadId, rowVersion: owner.row.version,
             sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
             researchClip: owner.researchClip, frameBinding: owner.frameBinding,
-            selectedSourceRange: owner.selectedSourceRange, capture: pins.capture, template: pins.template, timing };
+            selectedSourceRange: owner.selectedSourceRange, capture: pins.capture, template: pins.template,
+            ...(pins.measuredPlayer ? { measuredPlayer: pins.measuredPlayer } : {}), timing };
         }
         await authorizeTimelineProject(projectId, "edit_document");
         const latest = await read();
@@ -2554,7 +2572,7 @@ export function createAuthoringHandler(
         if (!record(body) || !exact(body, ["document", "command", "expectedSequenceVersion"]) ||
             !document || !validateScriptDocumentV2(document).valid || !record(command) ||
             !AUTHORING_VISUAL_KINDS.has(command.kind) ||
-            (command.kind === "set_research_still_credit" && !visualCommand(command)) ||
+            ((command.kind === "set_research_still_credit" || command.kind === "set_on_camera_framing_range") && !visualCommand(command)) ||
             !Number.isSafeInteger(expectedSequenceVersion) || expectedSequenceVersion! < 0) {
           return Response.json({ error: "invalid_visual_command" }, { status: 400 });
         }

@@ -241,8 +241,21 @@ async function pickDuringSave(next, row, trigger, head, { dismiss, fail = false 
       await remounted();
       const failed = await state();
       assert.equal(failed.save, "failed");
-      assert.match(failed.message, /Couldn.t save the script/u);
+      assert.equal(failed.message, "Couldn’t save the script. Your unsaved changes are still here.");
       assert.equal(await next.locator("#next-status").textContent(), failed.message);
+      // The blur remount must also keep DF-61's header status and Try again, and
+      // the unsaved narration, without replaying the canceled pick.
+      const header = next.locator("#next-z10-header [data-topline1]");
+      const sync = header.locator("[data-sync]");
+      const retry = header.locator("[data-sync-retry]");
+      assert.equal(await sync.textContent(), "Sync failed");
+      assert.equal(await sync.getAttribute("role"), "status");
+      assert.equal(await sync.isVisible(), true);
+      assert.equal(await retry.textContent(), "Try again");
+      assert.equal(await retry.isVisible(), true);
+      assert.equal(await retry.isEnabled(), true);
+      assert.equal(await prose.textContent(), row.text + suffix);
+      assert.deepEqual(failed.document, typed);
       assert.deepEqual(failed.undo, [{ label: "Edit narration" }]);
       assert.equal(deletes.length, 0);
       assert.equal(puts.length, 1, "no implicit retry of the failed PUT");
@@ -519,8 +532,13 @@ export default {
 
     // A Still Image: Change type… swaps in r36's type list without saving anything.
     const still = stillRow(saved);
-    await next.locator(`#z20-script [data-rowid="${still.id}"] [data-vmore]`).first().click();
-    assert.equal((await shown(next)).label, "Still Image actions");
+    const stillTrigger = next.locator(`#z20-script [data-rowid="${still.id}"] [data-vmore]`).first();
+    await stillTrigger.click();
+    const stillMenu = await shown(next);
+    assert.equal(stillMenu.label, "Still Image actions");
+    // The trigger names exactly the items in the mounted menu, which has no Trim (#1591).
+    assert.equal(await stillTrigger.getAttribute("aria-label"),
+      "Visual actions: " + stillMenu.items.map(([label]) => label.replace("…", "")).join(", "));
     await next.locator(menu + ' [data-z51-action="type"]').click();
     assert.deepEqual(await shown(next), { label: "Change type", role: "menu", template: "z51-menu", heading: "Change type",
       items: [["Footage", "unwired"], ["On Camera", "unwired"], ["Web Capture", "unwired"], ["Graphic", "unwired"],

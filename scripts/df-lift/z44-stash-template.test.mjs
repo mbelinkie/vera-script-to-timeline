@@ -1,9 +1,11 @@
+/* global URL, URLSearchParams */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile, readdir } from "node:fs/promises";
 import * as populated from "../../packages/project-service-host/browser/next/z44-stash-populated.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z44-stash-empty.generated.js";
 import { z44Elements, z44Part, z44Template, renderZ44Shell } from "../../packages/project-service-host/browser/next/z44-stash.js";
+import libraryRegion from "../../packages/project-service-host/browser/next/96-z40-library.region.js";
 import region from "../../packages/project-service-host/browser/next/98-z44-stash.region.js";
 import { orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
 import { assertSeedOwners } from "./seed-dispatch.mjs";
@@ -114,7 +116,8 @@ test("descriptor owns only its two mounted siblings; resize follows sidePanel an
     viewport: () => viewport, requireSlot(name) { assert.equal(name, "sidePanel"); return slot; },
     onResize(fn) { resize = fn; }, defer(fn) { cleanup = fn; } };
   assert.equal(region.styleOrder, 144);
-  assert.deepEqual(orderedStyles([region]), ["z44-stash-base.generated.css", "z44-stash.css"]);
+  assert.deepEqual(orderedStyles([region, libraryRegion]), [...libraryRegion.styles, "z44-stash-base.generated.css", "z44-stash.css"]);
+  assert.deepEqual(region.sharedStyles, ["z40-library-header.generated.css", "z40-library.css"]);
   assert.deepEqual(region.styleStates(ctx), [populated]);
   region.mount(ctx);
   const [oldTitle, oldRoot] = first.nodes.slice(1);
@@ -123,6 +126,7 @@ test("descriptor owns only its two mounted siblings; resize follows sidePanel an
   assert.match(oldTitle.textContent, /Stash/);
   const close = oldTitle.querySelectorAll("[data-cmt-side-close]")[0];
   assert.equal(close.getAttribute("data-z40-unwired"), "");
+  assert.equal(close.getAttribute("data-z40-side-close"), "1");
   assert.equal(close.getAttribute("disabled"), null);
   assert.equal(close.getAttribute("aria-label"), "Close the sidebar. Drafts are kept.");
   slot = new Element("aside");

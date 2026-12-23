@@ -12,7 +12,7 @@ import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyPro
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import type { PrincipalRef } from "@vera/contracts";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { startQaServer } from "../src/serve.js";
+import { startQaServer, type QaHostInfrastructure } from "../src/serve.js";
 import type { QaPgPool } from "../src/pg-pool.js";
 import type { AccountMode } from "../src/account-session.js";
 import type { AuthoringResearchCatalog } from "../src/authoring.js";
@@ -31,11 +31,15 @@ interface QaAuthoringFixture {
 /** Synthetic credentials never accepted outside this disposable harness. */
 export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number,
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
-  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders) {
+  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
+  database?: { db: PGlite; pool: QaPgPool },
+  accountResearch?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture">,
+  seed?: ScriptDocumentV2) {
   const localMode = qaAuthoring !== undefined || localIdentity;
-  const db = new PGlite(); await db.waitReady;
+  // A measurement may bring its own disposable database and real connection pool.
+  const db = database?.db ?? new PGlite(); await db.waitReady;
   let previous = Promise.resolve();
-  const pool: QaPgPool = { connect: async () => {
+  const pool: QaPgPool = database?.pool ?? { connect: async () => {
     const wait = previous;
     let unlock = () => {};
     previous = new Promise<void>((resolve) => { unlock = resolve; }); await wait;
@@ -87,7 +91,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
         },
       } }),
     };
-    const projectId = randomUUID();
+    const projectId = seed?.projectId ?? randomUUID();
     const researchMedia = qaAuthoring?.media?.(projectId);
     const port = await unusedLoopbackPort();
     const startHost = (migrate: boolean) => startQaServer({ deploymentMode: "development-qa", bindHost: "127.0.0.1", port,
@@ -101,6 +105,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(problemReports && { problemReports }),
       ...(pageAuthoring && { pageAuthoring }),
       ...(countdownRoot && { countdownRoot }),
+      ...accountResearch,
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
       if (!migrate) return [];
@@ -118,9 +123,9 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     const documents = new ProjectDocumentService(pool, auth);
     const actors: Record<string, PrincipalRef> = Object.fromEntries(await Promise.all(Object.keys(cookies).map(async (who) => [who,
       await auth.resolveActor({ issuer: localMode ? qaIssuer : "https://account.synthetic.test", subject: who })] as const)));
-    const document = (JSON.parse(readFileSync(new URL(
+    const document = seed ? structuredClone(seed) : (JSON.parse(readFileSync(new URL(
       "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 }).document;
-    document.projectId = projectId; document.id = randomUUID(); document.title = "Synthetic account script";
+    document.projectId = projectId; document.id = seed?.id ?? randomUUID(); document.title = "Synthetic account script";
     await documents.createProject(actors.owner!, { projectId, title: document.title, clientRequestId: randomUUID(), document });
     await auth.changeMembership(projectId, actors.owner!, actors.editor!.principalId, "editor");
     await auth.changeMembership(projectId, actors.owner!, actors.viewer!.principalId, "viewer");

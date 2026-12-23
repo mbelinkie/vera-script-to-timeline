@@ -13,8 +13,9 @@ export default {
   mount(ctx) {
     if (!z68Template(ctx.savedProject, ctx.params)) return;
     const view = ctx.document.defaultView;
-    // The section filter is view state only; it survives a resize, not a reload.
+    // The section filter is view state only; it survives a resize and a script redraw, not a reload.
     let root, section = "all", focusFilter = false;
+    section = ctx.carry?.(() => section) ?? section;
     ctx.defer(() => root?.remove());
     const render = () => {
       const next = renderZ68(ctx.document, ctx.viewport(), ctx.savedProject, {
