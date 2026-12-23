@@ -93,8 +93,10 @@ it("reads only selected text fragments and rejects cross-layer selections", () =
 
 function viewer(text: string, suppliedPin: PdfPagePinV1 | undefined = pin) {
   const layer = { className: "", hidden: true, dataset: {} as Record<string, string>, textContent: "",
-    style: { setProperty: vi.fn() }, replaceChildren: vi.fn(), contains: vi.fn(() => false), remove: vi.fn(), ownerDocument: {} };
-  const doc = { createElement: vi.fn(() => layer), getSelection: vi.fn(() => null), defaultView: { crypto: globalThis.crypto },
+    style: { setProperty: vi.fn() }, replaceChildren: vi.fn(), contains: vi.fn(() => false), remove: vi.fn(), ownerDocument: {},
+    append: vi.fn(), classList: { add: vi.fn(), remove: vi.fn() }, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  const end = { className: "" };
+  const doc = { createElement: vi.fn().mockReturnValueOnce(layer).mockReturnValue(end), getSelection: vi.fn(() => null), defaultView: { crypto: globalThis.crypto, addEventListener: vi.fn(), removeEventListener: vi.fn() },
     addEventListener: vi.fn(), removeEventListener: vi.fn() };
   layer.ownerDocument = doc;
   const root = { ownerDocument: doc, append: vi.fn() } as unknown as HTMLElement;
@@ -136,13 +138,18 @@ describe("capture PDF viewer port contract", () => {
     expect(opts).not.toHaveProperty("url"); expect(opts).not.toHaveProperty("cMapUrl");
     expect(f.getPage).toHaveBeenCalledWith(1); expect(f.getViewport).toHaveBeenLastCalledWith({ scale: 4 / 3 });
     expect(f.streamTextContent).toHaveBeenCalledWith({ disableNormalization: true });
-    expect(f.doc.createElement).toHaveBeenCalledExactlyOnceWith("div");
+    expect(f.doc.createElement).toHaveBeenCalledTimes(2);
+    expect(f.layer.append).toHaveBeenCalledExactlyOnceWith({ className: "endOfContent" });
     expect(controller.getStatus()).toBe("ready"); expect(f.layer.hidden).toBe(true);
     controller.setEnabled(true); expect(f.layer.hidden).toBe(false);
     controller.setEnabled(false); expect(f.layer.hidden).toBe(true);
     controller.dispose(); await vi.waitFor(() => expect(f.worker.destroy).toHaveBeenCalledTimes(1));
     expect(f.destroy).toHaveBeenCalledTimes(1); expect(f.layer.remove).toHaveBeenCalledTimes(1);
     expect(f.doc.removeEventListener).toHaveBeenCalledWith("selectionchange", expect.any(Function));
+    expect(f.doc.removeEventListener).toHaveBeenCalledWith("pointerup", expect.any(Function));
+    expect(f.doc.removeEventListener).toHaveBeenCalledWith("pointercancel", expect.any(Function));
+    expect(f.doc.defaultView.removeEventListener).toHaveBeenCalledWith("blur", expect.any(Function));
+    expect(f.layer.removeEventListener).toHaveBeenCalledWith("pointerdown", expect.any(Function));
   });
 
   it("allows only packaged renderer assets, never a URL fallback", async () => {

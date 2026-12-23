@@ -140,6 +140,53 @@ export function mountCapturePdfTextLayer(pageElement, options, onSelection = () 
   const selected = () => {
     if (enabled && status === "ready" && !disposed) onSelection(readCapturePdfSelection(pageElement, layer, options.page));
   };
+  // PDF.js TextLayerBuilder normally provides an unselectable backing element
+  // while dragging, so Chromium resolves margin hits to the nearby text
+  // rather than jumping to another absolutely positioned text node.
+  let dragging = false;
+  const startDrag = event => {
+    if (enabled && status === "ready" && event.button === 0) {
+      dragging = true;
+      layer.classList.add("selecting");
+    }
+  };
+  const stopDrag = () => { dragging = false; layer.classList.remove("selecting"); };
+  const finishDrag = event => {
+    if (!dragging) return;
+    stopDrag();
+    const selection = doc.getSelection();
+    if (!selection?.anchorNode || selection.isCollapsed || !layer.contains(selection.anchorNode)) return;
+    const { clientX: x, clientY: y } = event;
+    const bounds = layer.getBoundingClientRect();
+    if (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) { clear(); return; }
+    // Chromium can stop a selection at a stale caret when the drag leaves
+    // the glyph boxes. Resolve horizontal margins on the actual text row;
+    // a blank row has no trustworthy endpoint and must not quote other text.
+    let nearest, distance = Infinity;
+    for (const span of layer.querySelectorAll("span:not(.markedContent)")) {
+      if (!span.textContent) continue;
+      const rect = span.getBoundingClientRect();
+      if (y < rect.top || y > rect.bottom || !validBounds(rect)) continue;
+      if (x >= rect.left && x <= rect.right) return;
+      const gap = Math.min(Math.abs(x - rect.left), Math.abs(x - rect.right));
+      if (gap < distance) { nearest = { span, rect }; distance = gap; }
+    }
+    if (!nearest) { clear(); return; }
+    const { span, rect } = nearest;
+    const inset = Math.min(.25, rect.width / 2);
+    const caretX = x < rect.left ? rect.left + inset : rect.right - inset;
+    const caretY = (rect.top + rect.bottom) / 2;
+    const caret = doc.caretPositionFromPoint?.(caretX, caretY);
+    const legacy = caret ? null : doc.caretRangeFromPoint?.(caretX, caretY);
+    const node = caret?.offsetNode ?? legacy?.startContainer;
+    const offset = caret?.offset ?? legacy?.startOffset;
+    if (!node || !span.contains(node) || !Number.isInteger(offset)) { clear(); return; }
+    selection.extend(node, offset);
+  };
+  layer.addEventListener("pointerdown", startDrag);
+  doc.addEventListener("pointerup", finishDrag);
+  doc.addEventListener("pointercancel", stopDrag);
+  doc.defaultView.addEventListener("blur", stopDrag);
   doc.addEventListener("selectionchange", selected);
   async function release() {
     if (released) return;
@@ -181,17 +228,26 @@ export function mountCapturePdfTextLayer(pageElement, options, onSelection = () 
       await textLayer.render();
       abort.signal.throwIfAborted();
       delete layer.dataset.loading;
-      if (safeText(layer.textContent)) notify("ready");
+      if (safeText(layer.textContent)) {
+        const end = doc.createElement("div");
+        end.className = "endOfContent";
+        layer.append(end);
+        notify("ready");
+      }
       else { layer.replaceChildren(); notify("image-or-unmapped"); await release(); }
     } catch {
       if (!disposed) { layer.replaceChildren(); notify("unavailable"); await release(); }
     } finally { if (!disposed) sync(); }
   })();
   return { ready, getStatus: () => status,
-    setEnabled(value) { if (!disposed) { enabled = !!value; if (!enabled) clear(); sync(); } },
+    setEnabled(value) { if (!disposed) { enabled = !!value; if (!enabled) { stopDrag(); clear(); } sync(); } },
     dispose() {
       if (disposed) return;
       disposed = true; abort.abort(); clear(); doc.removeEventListener("selectionchange", selected);
+      layer.removeEventListener("pointerdown", startDrag);
+      doc.removeEventListener("pointerup", finishDrag);
+      doc.removeEventListener("pointercancel", stopDrag);
+      doc.defaultView.removeEventListener("blur", stopDrag);
       layer.remove(); void release();
     } };
 }

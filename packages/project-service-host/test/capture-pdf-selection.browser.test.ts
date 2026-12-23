@@ -175,6 +175,35 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       expect(requested).toContain("/next/pdf.worker.mjs");
       expect(errors).toEqual([]);
 
+      // Ending a drag in the right margin of the first line must not
+      // extend the quote into the next line or the distant link text.
+      await page.evaluate(() => document.getSelection()?.removeAllRanges());
+      await page.mouse.move(bounds.x + (first.x + 0.5) * scale, bounds.y + (first.y + first.height / 2) * scale);
+      await page.mouse.down();
+      await page.mouse.move(bounds.x + 900 * scale, bounds.y + (first.y + first.height / 2) * scale, { steps: 12 });
+      await page.mouse.up();
+      await expect.poll(() => page.evaluate(() => window.captureSelection?.text)).toBe(lines[0]);
+      expect((await page.evaluate(() => window.captureSelection))?.rectangles).toHaveLength(1);
+
+      // The corresponding reverse drag must keep the second line only.
+      await page.evaluate(() => document.getSelection()?.removeAllRanges());
+      await page.mouse.move(bounds.x + (last.x + last.width - 0.5) * scale, bounds.y + (last.y + last.height / 2) * scale);
+      await page.mouse.down();
+      await page.mouse.move(bounds.x + 30 * scale, bounds.y + (last.y + last.height / 2) * scale, { steps: 12 });
+      await page.mouse.up();
+      await expect.poll(() => page.evaluate(() => window.captureSelection?.text)).toBe(lines[1]);
+      expect((await page.evaluate(() => window.captureSelection))?.rectangles).toHaveLength(1);
+
+      // Blank vertical space has no text row to snap to; do not emit an
+      // unrelated quote or leave a misleading native selection behind.
+      await page.evaluate(() => document.getSelection()?.removeAllRanges());
+      await page.mouse.move(bounds.x + (first.x + 0.5) * scale, bounds.y + (first.y + first.height / 2) * scale);
+      await page.mouse.down();
+      await page.mouse.move(bounds.x + 900 * scale, bounds.y + 260 * scale, { steps: 12 });
+      await page.mouse.up();
+      await expect.poll(() => page.evaluate(() => window.captureSelection)).toBeNull();
+      expect(await page.evaluate(() => document.getSelection()?.toString())).toBe("");
+
       await source.goto(origin + "/image-source");
       await source.locator("img").evaluate((img: HTMLImageElement) => img.decode());
       const imagePdf = await source.pdf({ width: "1280px", height: "720px", printBackground: true });

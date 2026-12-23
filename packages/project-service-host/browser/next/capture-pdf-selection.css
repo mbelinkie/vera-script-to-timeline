@@ -13,6 +13,7 @@
 .capture-pdf-text-layer[data-loading] { visibility: hidden; pointer-events: none; }
 .capture-pdf-text-layer :is(span, br) {
   position: absolute;
+  z-index: 1;
   color: transparent;
   white-space: pre;
   cursor: text;
@@ -24,3 +25,11 @@
   transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size, 1)));
 }
 .capture-pdf-text-layer .markedContent { display: contents; }
+.capture-pdf-text-layer .endOfContent {
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+.capture-pdf-text-layer.selecting .endOfContent { top: 0; }
