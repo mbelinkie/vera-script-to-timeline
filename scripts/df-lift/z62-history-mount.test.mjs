@@ -906,3 +906,19 @@ test("a live notification that changes nothing here leaves the open panel alone;
   assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled, "");
   f.dispose();
 });
+
+test("a role change that leaves the script writable still changes who can approve", async () => {
+  const f = fixture(), change = writerFixture(f), context = { mode: "local", role: "producer" };
+  // The page renews a member's role in place, then the shared script notifies.
+  f.ctx.savedProject = { ...saved, headerContext: context };
+  await openWith(f, async () => available);
+  assert.ok(f.root().querySelector("[data-r32cp-approve]"));
+  context.role = "editor";
+  change({ message: "Reconnected" });
+  assert.ok(!f.root().querySelector("[data-r32cp-approve]"));
+  assert.ok(f.root().querySelector("[data-r32cp-restore]"));
+  context.role = "producer";
+  change({ message: "Reconnected" });
+  assert.ok(f.root().querySelector("[data-r32cp-approve]"));
+  f.dispose();
+});

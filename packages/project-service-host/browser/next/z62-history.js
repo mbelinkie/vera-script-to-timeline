@@ -305,7 +305,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
   const drawable = () => {
     const writer = state();
     return [activeBasis, resultBasis, result, pendingRead, waiting, writer?.save, writer?.writable,
-      writer?.revision, writer?.digest, ctx.edits?.live];
+      writer?.revision, writer?.digest, ctx.edits?.live, basis.headerContext?.role];
   };
   function sync() {
     if (!current()) { cancelRead(); clear(); return; }

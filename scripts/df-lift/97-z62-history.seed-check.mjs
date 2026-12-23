@@ -669,10 +669,15 @@ async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
     const priorRoot = await root.elementHandle();
     const scroll = await root.evaluate(el => { el.scrollTop = 240; return el.scrollTop; });
     assert.ok(scroll > 0, "History has actual nonzero scroll");
+    const priorProse = await prose.elementHandle();
     await input.evaluate(el => el.blur());
     await waitForHistoryRemount(editor, first.revision);
     await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="125"]').waitFor();
-    assert.equal(await priorRoot.evaluate(el => el.isConnected), false, "script remount actually replaced History");
+    // An open History stays in place while the script is redrawn (#1979), and is not
+    // drawn again when nothing in it changed (#896). The script row proves the redraw.
+    assert.equal(await priorProse.evaluate(el => el.isConnected), false, "script remount actually replaced the script");
+    assert.equal(await priorRoot.evaluate(el => el.isConnected), true, "script remount leaves the open History in place");
+    await priorProse.dispose();
     await priorRoot.dispose();
     assert.equal(await input.inputValue(), unsentName, "unsent name survives a real script remount");
     assert.equal(await root.evaluate(el => el.scrollTop), scroll, "actual scroll survives a real script remount");
