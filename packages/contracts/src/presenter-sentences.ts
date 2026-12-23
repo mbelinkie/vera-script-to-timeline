@@ -8,8 +8,10 @@ import { isSentenceEnd, type SentenceText } from "./prompter-export.js";
  *
  * Everything here is pure. A sentence is linked to a recorded reading only by
  * word IDs that survive in the script; text is compared to decide whether a
- * linked sentence still says the same thing, never to look for a link. The one
- * exception is `reattachRemovedSentences`, which needs a unique identical pair.
+ * linked sentence still says the same thing, never to look for a link. So a
+ * copy of a recorded line, or a line typed again from nothing, has no recording
+ * until someone chooses one. Every case is in
+ * `tests/data/presenter_sentences/cases.v1.json`.
  */
 
 // ---- wording ---------------------------------------------------------------
@@ -136,6 +138,8 @@ export interface PresenterScript {
   sentences: PresenterSentence[];
   /** Where each spoken word is now. */
   wordPlaces: ReadonlyMap<string, { sentence: PresenterSentence; position: number }>;
+  /** The script one edit earlier, which shows which sentence lost a word. */
+  before?: PresenterScript;
 }
 
 /** Spoken words of a row, each keeping the punctuation written against it. */
@@ -164,8 +168,13 @@ function writtenWords(view: ReturnType<typeof spokenNarrationViewV2>): Presenter
  * Every sentence of the given rows, in order, using the prompter's own rule.
  * Pass every active row of the script: a word missing from these rows counts
  * as deleted. A proposed edit is checked by passing the row as it would become.
+ *
+ * `before` is the script one edit earlier, itself made with the one before it,
+ * back to the recording. For steps left out, the sentences as recorded are the
+ * last ones known: a word lost where one was split then counts against both
+ * halves, because the final script cannot show which of them lost it.
  */
-export function presenterScript(rows: readonly NarrationBlockV2[]): PresenterScript {
+export function presenterScript(rows: readonly NarrationBlockV2[], before?: PresenterScript): PresenterScript {
   const sentences: PresenterSentence[] = [];
   const wordPlaces = new Map<string, { sentence: PresenterSentence; position: number }>();
   for (const row of rows) {
@@ -184,7 +193,7 @@ export function presenterScript(rows: readonly NarrationBlockV2[]): PresenterScr
       start = index + 1;
     }
   }
-  return { sentences, wordPlaces };
+  return { sentences, wordPlaces, ...(before && { before }) };
 }
 
 // ---- matching a sentence to recorded readings ------------------------------
@@ -223,14 +232,6 @@ export type PresenterSentenceMatch =
   | { kind: "not_linked" }
   /** The sentence is only punctuation, so there is nothing to record. */
   | { kind: "wordless" };
-
-interface PreparedUse {
-  use: PresenterReadingUse;
-  /** Position in the sentence of the first surviving word, to order the uses. */
-  position: number;
-  heard: Heard;
-  ranges: { from: number; to: number }[];
-}
 
 type Wording = "script" | "said";
 
@@ -314,90 +315,130 @@ function readingSentenceEnds(words: readonly PresenterReadingWord[]): boolean[] 
   return words.map((_word, index) => index + 1 === words.length || isSentenceEnd({ text, tokens }, index));
 }
 
-function prepareUse(
-  script: PresenterScript, sentence: PresenterSentence, use: PresenterReadingUse,
-): PreparedUse | null {
+/** The words of a sentence, by ID, whichever script it was in. */
+type Holder = readonly { wordId: string }[];
+
+/** Is this sentence, or part of it, what became of `holder`? */
+const comesFrom = (script: PresenterScript, sentence: PresenterSentence, holder: Holder): boolean =>
+  holder.some(({ wordId }) => script.wordPlaces.get(wordId)?.sentence === sentence);
+
+/**
+ * Lost words that were typed back next to a surviving one, by the sentence that
+ * has them now. The new words between the surviving word and the end of its
+ * sentence must be exactly the lost ones, and both must be of one recorded
+ * sentence. "both" is one lost word typed into two sentences.
+ */
+function typedBack(
+  script: PresenterScript, use: PresenterReadingUse, recorded: readonly Holder[], heard: Heard,
+): Map<number, PresenterSentence | "both"> {
+  const found = new Map<number, PresenterSentence | "both">();
+  const readingIds = new Set(use.words.map((word) => word.wordId));
+  const place = (index: number) =>
+    index < use.from || index > use.to ? undefined : script.wordPlaces.get(use.words[index]!.wordId);
+  const claim = (edge: number, step: 1 | -1) => {
+    const { sentence, position } = place(edge)!;
+    let outer = edge + step;
+    while (outer >= use.from && outer <= use.to && !place(outer)) outer += step;
+    const next = place(outer);
+    const same = next?.sentence === sentence;
+    const added = step === 1 ? sentence.words.slice(position + 1, same ? next.position : undefined)
+      : sentence.words.slice(same ? next.position + 1 : 0, position);
+    if (added.length === 0 || added.some((word) => readingIds.has(word.wordId))) return;
+    const parts = spokenPartsByWord(added).flat();
+    if (parts.length === 0) return;
+    for (let index = edge + step; index !== outer && comesFrom(script, sentence, recorded[index]!); index += step) {
+      const reached = heard(parts, { position: 0, wordings: new Map() }, Math.min(edge + step, index), Math.max(edge + step, index));
+      if (!reached.some(({ position: end }) => end === parts.length)) continue;
+      for (let typed = edge + step; typed !== index + step; typed += step) {
+        found.set(typed, (found.get(typed) ?? sentence) === sentence ? sentence : "both");
+      }
+      return;
+    }
+  };
+  for (let index = use.from; index <= use.to; index += 1) {
+    if (!place(index)) continue;
+    if (index < use.to && !place(index + 1)) claim(index, 1);
+    if (index > use.from && !place(index - 1)) claim(index, -1);
+  }
+  return found;
+}
+
+/**
+ * The sentence that last held each word of a reading: the recorded one, unless
+ * a known script since then shows another.
+ */
+function lastHolders(script: PresenterScript, use: PresenterReadingUse, recorded: readonly Holder[], heard: Heard): Holder[] {
+  const homes = [...recorded];
+  const used = use.words.slice(use.from, use.to + 1);
+  // A script that still has every word settles them all, so nothing older matters.
+  const scripts: PresenterScript[] = [];
+  for (let earlier = script.before; earlier; earlier = earlier.before) {
+    scripts.push(earlier);
+    if (used.every((word) => earlier.wordPlaces.has(word.wordId))) break;
+  }
+  for (const earlier of scripts.reverse()) {
+    const typed = typedBack(earlier, use, recorded, heard);
+    for (let index = use.from; index <= use.to; index += 1) {
+      const holder = earlier.wordPlaces.get(use.words[index]!.wordId)?.sentence ?? typed.get(index);
+      if (holder && holder !== "both") homes[index] = holder.words;
+    }
+  }
+  return homes;
+}
+
+/**
+ * The words of one reading that this sentence must say: those it still holds,
+ * and the lost ones beside them that it was the last to hold, unless they were
+ * typed back into the sentence next door. Null when it holds none of them.
+ */
+function wordsToSay(script: PresenterScript, sentence: PresenterSentence, use: PresenterReadingUse) {
   if (!Number.isInteger(use.from) || !Number.isInteger(use.to) ||
       use.from < 0 || use.to < use.from || use.to >= use.words.length) {
     throw new RangeError(`Reading ${use.readingId} has no words ${use.from} to ${use.to}.`);
   }
-  let first = -1;
-  let last = -1;
+  const place = (index: number) => script.wordPlaces.get(use.words[index]!.wordId);
+  let from = -1;
+  let to = -1;
   let position = sentence.words.length;
   for (let index = use.from; index <= use.to; index += 1) {
-    const place = script.wordPlaces.get(use.words[index]!.wordId);
-    if (place?.sentence !== sentence) continue;
-    if (first < 0) first = index;
-    last = index;
-    position = Math.min(position, place.position);
+    const here = place(index);
+    if (here?.sentence !== sentence) continue;
+    if (from < 0) from = index;
+    to = index;
+    position = Math.min(position, here.position);
   }
-  if (first < 0) return null;
+  if (from < 0) return null;
 
-  const scriptParts = spokenPartsByWord(use.words);
+  const parts = spokenPartsByWord(use.words);
   const ends = readingSentenceEnds(use.words);
-  const heard = heardWords(use, scriptParts, ends);
-  const readingIds = new Set(use.words.map((word) => word.wordId));
-
-  /**
-   * Reading words next to the surviving ones may have lost their IDs. Each
-   * possible edge claims some of them for this sentence. The words it leaves
-   * behind must be explained: they say nothing, they were a different sentence
-   * in the recording, or the sentence next door lost or replaced them.
-   * Otherwise a word was deleted here and the sentence has changed. This stays
-   * cautious when nothing beyond the lost words survives: whatever sentence now
-   * follows may be unrelated, so it cannot explain them.
-   *
-   * When one recorded sentence was split and words at the split are gone, the
-   * script does not show which side lost them. They count against the second
-   * side: what is left of the first was still read word for word, and one of
-   * the two always shows the change.
-   *
-   * One recorded word is never claimed twice. If the sentence next door can only
-   * be read by claiming the same words, neither gets them.
-   */
-  const edges = (edge: number, step: 1 | -1): number[] => {
-    const limit = step === 1 ? use.to : use.from;
-    let outer = edge;
-    while (outer !== limit && !script.wordPlaces.has(use.words[outer + step]!.wordId)) outer += step;
-    /** Did a recorded sentence end between this word and the next one outwards? */
-    const endsAfter = (index: number) => ends[step === 1 ? index : index - 1] ?? true;
-    let recordedEnd = false;
-    for (let index = edge; index !== outer + step; index += step) recordedEnd ||= endsAfter(index);
-    const neighbour = outer === limit ? undefined : script.wordPlaces.get(use.words[outer + step]!.wordId);
-    const beside = neighbour?.sentence.words.slice(0, neighbour.position) ?? [];
-    const after = neighbour?.sentence.words.slice(neighbour.position + 1) ?? [];
-    const replacements = step === 1 ? beside : after;
-    const replaced = replacements.every((word) => !readingIds.has(word.wordId))
-      ? spokenPartsByWord(replacements).flat() : [];
-    const goneNextDoor = !recordedEnd && neighbour !== undefined && (step === 1 || replaced.length > 0);
-    /** The nearest lost word the sentence next door would need, if its new words are lost ones typed back. */
-    const claims: number[] = [];
-    if (replaced.length > 0) {
-      for (let index = outer; index !== edge; index -= step) {
-        const reached = heard(replaced, { position: 0, wordings: new Map() }, Math.min(index, outer), Math.max(index, outer));
-        if (reached.some(({ position: end }) => end === replaced.length)) claims.push(index);
-      }
+  const heard = heardWords(use, parts, ends);
+  const recorded = use.words.map((_word, index): Holder =>
+    use.words.slice(ends.slice(0, index).lastIndexOf(true) + 1, ends.indexOf(true, index) + 1));
+  const homes = lastHolders(script, use, recorded, heard);
+  const typed = typedBack(script, use, recorded, heard);
+  // One recorded word cannot be in two sentences.
+  let clear = true;
+  for (let index = from; index <= to; index += 1) clear &&= (place(index)?.sentence ?? sentence) === sentence;
+  const reach = (edge: number, step: 1 | -1): number => {
+    let end = edge;
+    for (let index = edge + step; index >= use.from && index <= use.to && !place(index); index += step) {
+      const holder = typed.get(index);
+      if (holder ? holder !== "both" && holder !== sentence : !comesFrom(script, sentence, homes[index]!)) break;
+      if (parts[index]!.length === 0) continue;
+      clear &&= holder !== "both";
+      end = index;
     }
-    const free = (index: number) => claims.length === 0 || claims.some((claim) => (claim - index) * step > 0);
-
-    const accepted: number[] = [];
-    for (let index = edge; ; index += step) {
-      let silent = true;
-      for (let left = index; left !== outer; left += step) silent &&= scriptParts[left + step]!.length === 0;
-      if (endsAfter(index) || ((silent || goneNextDoor) && free(index))) accepted.push(index);
-      if (index === outer) return accepted;
-    }
+    return end;
   };
-  const starts = edges(first, -1);
-  const finishes = edges(last, 1);
-  return {
-    use, position, heard,
-    ranges: starts.flatMap((from) => finishes.map((to) => ({ from, to }))),
-  };
+  return { use, position, heard, from: reach(from, -1), to: reach(to, 1), clear };
 }
 
 /**
  * Do these readings still say what the sentence says?
+ *
+ * A sentence matches when it says exactly the recorded words it holds, plus any
+ * it was the last to hold and has lost. A lost or added word therefore counts
+ * against the sentence that lost or gained it, and any doubt is "changed".
  *
  * Give one use to test a single reading, or every chosen use to test a sentence
  * fed by several takes. Each recorded sentence may equal the script it was
@@ -408,61 +449,23 @@ export function matchPresenterSentence(
   script: PresenterScript, sentence: PresenterSentence, uses: readonly PresenterReadingUse[],
 ): PresenterSentenceMatch {
   if (sentence.spoken.length === 0) return { kind: "wordless" };
-  const linked = uses.map((use) => prepareUse(script, sentence, use))
+  const linked = uses.map((use) => wordsToSay(script, sentence, use))
     .filter((use) => use !== null).sort((left, right) => left.position - right.position);
   if (linked.length === 0) return { kind: "not_linked" };
+  if (linked.some(({ clear }) => !clear)) return { kind: "changed" };
 
   // How far into the sentence the pieces so far can reach, and how they got there.
   let reached: (Reached & { pieces: PresenterReadingPiece[] })[] = [{ position: 0, wordings: new Map(), pieces: [] }];
-  for (const { use, heard, ranges } of linked) {
+  for (const { use, heard, from, to } of linked) {
     const next = new Map<string, (typeof reached)[number]>();
     for (const start of reached) {
-      for (const { from, to } of ranges) {
-        for (const place of heard(sentence.spoken, start, from, to)) {
-          const key = reachedKey(place);
-          if (!next.has(key)) next.set(key, { ...place, pieces: [...start.pieces, { readingId: use.readingId, from, to }] });
-        }
+      for (const place of heard(sentence.spoken, start, from, to)) {
+        const key = reachedKey(place);
+        if (!next.has(key)) next.set(key, { ...place, pieces: [...start.pieces, { readingId: use.readingId, from, to }] });
       }
     }
     reached = [...next.values()];
   }
   const whole = reached.find(({ position }) => position === sentence.spoken.length);
   return whole === undefined ? { kind: "changed" } : { kind: "matches", pieces: whole.pieces };
-}
-
-// ---- sentences that lost every word ID -------------------------------------
-
-/**
- * Pair a removed sentence with one retyped after all its word IDs were lost.
- * Only a unique pair counts: exactly one removed sentence and exactly one
- * unmatched sentence with the same spoken words. Pass every removed sentence
- * and every sentence of the script that no reading is linked to.
- *
- * A copy of the line is not a retyped one, even once the original is deleted,
- * and only the script's past can tell them apart. `wordIdsBefore` holds every
- * word ID in the script before the edit being checked: a sentence made only of
- * those was already there and is never paired, though it still counts as a
- * second identical line. A caller that leaves it out must check this itself.
- */
-export function reattachRemovedSentences<Removed extends { text: string }>(
-  removed: readonly Removed[], unmatched: readonly PresenterSentence[], wordIdsBefore?: ReadonlySet<string>,
-): { removed: Removed; sentence: PresenterSentence }[] {
-  const groups = new Map<string, { removed: Removed[]; sentences: PresenterSentence[] }>();
-  const group = (spoken: readonly string[]) => {
-    const key = JSON.stringify(spoken);
-    const found = groups.get(key) ?? { removed: [], sentences: [] };
-    groups.set(key, found);
-    return found;
-  };
-  for (const item of removed) {
-    const spoken = spokenWords(item.text);
-    if (spoken.length > 0) group(spoken).removed.push(item);
-  }
-  for (const sentence of unmatched) {
-    if (sentence.spoken.length > 0) group(sentence.spoken).sentences.push(sentence);
-  }
-  return [...groups.values()].flatMap((found) =>
-    found.removed.length === 1 && found.sentences.length === 1 &&
-    !(wordIdsBefore && found.sentences[0]!.words.every((word) => wordIdsBefore.has(word.wordId)))
-      ? [{ removed: found.removed[0]!, sentence: found.sentences[0]! }] : []);
 }

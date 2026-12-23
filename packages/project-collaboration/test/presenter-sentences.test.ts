@@ -1,15 +1,17 @@
 import { randomUUID } from "node:crypto";
 
+import { createRowEditSessionV2, type RowEditCommandV2 } from "@vera/contracts/authoring-v2";
 import {
-  matchPresenterSentence, presenterScript, presenterWords, reattachRemovedSentences, type PresenterReadingUse,
+  matchPresenterSentence, presenterScript, presenterWords, type PresenterReadingUse,
 } from "@vera/contracts/presenter-sentences";
-import type { NarrationBlockV2 } from "@vera/contracts/v2";
+import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 
+import { answersFor, expected, sentenceCases } from "../../contracts/test/support/presenter-sentence-cases.js";
 import { exampleReadings, recordingsExample } from "../../contracts/test/support/presenter-recordings-example.js";
-import { findDraftRowText, readRoot, seedRoot, type JsonObject } from "../src/tree.js";
-import { scriptFor } from "./helpers.js";
+import { applyRootChange, findDraftRowText, readRoot, seedRoot, type JsonObject } from "../src/tree.js";
+import { narrationRow, scriptFor } from "./helpers.js";
 
 /** Live editing changes characters, so a word whose first character goes loses its ID. */
 function live(text: string) {
@@ -23,6 +25,7 @@ function liveRow(document: ReturnType<typeof scriptFor>, rowIndex: number) {
   const rowId = document.activeDraft.blocks[rowIndex]!.id;
   const row = () => (readRoot(doc) as unknown as { document: typeof document }).document.activeDraft.blocks[rowIndex] as NarrationBlockV2;
   const words = presenterWords(row());
+  let script = presenterScript([row()]);
   return {
     row,
     use: (from = 0, to = words.length - 1): PresenterReadingUse => ({ readingId: "T1", words, from, to }),
@@ -31,9 +34,9 @@ function liveRow(document: ReturnType<typeof scriptFor>, rowIndex: number) {
       const start = shared.toJSON().indexOf(from);
       expect(start).toBeGreaterThanOrEqual(0);
       doc.transact(() => { shared.delete(start, from.length); shared.insert(start, to); });
+      script = presenterScript([row()], script);
     },
     outcomes(...uses: PresenterReadingUse[]) {
-      const script = presenterScript([row()]);
       return script.sentences.map((sentence) => {
         const match = matchPresenterSentence(script, sentence, uses);
         return match.kind === "matches" ? match.pieces.map((piece) => `${piece.from}-${piece.to}`).join(" + ") : match.kind;
@@ -53,14 +56,11 @@ describe("recorded sentences in live editing", () => {
     expect(script.row().tokens.slice(5).some((token) => before.has(token.id))).toBe(false);
     expect(script.outcomes(script.use())).toEqual(["0-4", "not_linked"]);
 
-    // Typed back, it has the same words but no link. Only the unique-pair rule may restore it.
+    // Typed back, it has the same words but no link.
     script.replace("Owls sleep late.", LAST);
     expect(script.outcomes(script.use())).toEqual(["0-4", "not_linked"]);
-    const unmatched = presenterScript([script.row()]).sentences.slice(1);
-    expect(reattachRemovedSentences([{ text: LAST }], unmatched)).toEqual([{ removed: { text: LAST }, sentence: unmatched[0] }]);
-
     script.replace(LAST, `${LAST} ${LAST}`);
-    expect(reattachRemovedSentences([{ text: LAST }], presenterScript([script.row()]).sentences.slice(1))).toEqual([]);
+    expect(script.outcomes(script.use())).toEqual(["0-4", "not_linked", "not_linked"]);
   });
 
   it.each(["Ants", "cities", "evening."])("%s replaced and typed back restores the sentence", (word) => {
@@ -117,6 +117,54 @@ describe("recorded sentences in live editing", () => {
     script.replace(" foxes", ". Foxes");
     script.replace(" Foxes", "");
     expect(script.outcomes(script.use())).toEqual(["0-4", "changed"]);
+  });
+});
+
+describe("the shared table of edits in live editing", () => {
+  it.each(sentenceCases.map((example) => [`${example.group}: ${example.name}`, example] as const))("%s", (_name, example) => {
+    const doc = new Y.Doc();
+    const seed = scriptFor(randomUUID(), example.rows);
+    const ideas = { schemaVersion: "stt-idea-outline/v1", documentId: seed.id, items: [] };
+    doc.transact(() => { seedRoot(doc, { document: seed, ideas } as unknown as JsonObject); });
+    const current = () => (readRoot(doc) as unknown as { document: ScriptDocumentV2 }).document;
+    const rows = () => current().activeDraft.blocks.filter((block) => block.type === "narration");
+    const change = (mutate: (document: ScriptDocumentV2) => ScriptDocumentV2) => {
+      const before = readRoot(doc);
+      const after = { ...before, document: mutate(current()) as unknown as JsonObject };
+      doc.transact(() => { applyRootChange(doc, before, after); });
+    };
+    const command = (edit: RowEditCommandV2) => {
+      change((document) => {
+        const result = createRowEditSessionV2(document).apply(edit);
+        expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+        return result.document;
+      });
+    };
+    const found = answersFor(example, rows, (step) => {
+      if (step[0] === "replace") {
+        const shared = findDraftRowText(doc, rows()[step[3] ?? 0]!.id)!;
+        const start = shared.toJSON().indexOf(step[1]);
+        expect(start).toBeGreaterThanOrEqual(0);
+        doc.transact(() => { shared.delete(start, step[1].length); shared.insert(start, step[2]); });
+        return;
+      }
+      const row = rows()[step[1]]!;
+      if (step[0] === "split_row") {
+        command({ kind: "split_row", rowId: row.id, newRowId: randomUUID(), at: { beforeTokenId: row.tokens[step[2]]!.id } });
+      } else if (step[0] === "join_row") {
+        const destinationRowId = rows()[step[1] - 1]!.id;
+        command({ kind: "join_rows", rowId: row.id, direction: "previous", destinationRowId, words: null });
+      } else if (step[0] === "delete_row") {
+        command({ kind: "delete_rows", rowIds: [row.id] });
+      } else {
+        change((document) => {
+          const { blocks } = document.activeDraft;
+          blocks.splice(blocks.findIndex((block) => block.id === row.id) + 1, 0, narrationRow(row.text));
+          return document;
+        });
+      }
+    });
+    expect(found).toEqual(expected(example, "live"));
   });
 });
 

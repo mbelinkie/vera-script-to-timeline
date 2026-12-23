@@ -3,11 +3,12 @@ import { describe, expect, it } from "vitest";
 import { createRowEditSessionV2, type RowEditCommandV2 } from "../src/authoring-v2.js";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
 import {
-  matchPresenterSentence, presenterScript, presenterWords, reattachRemovedSentences, sameSpokenWords, spokenWords,
-  type PresenterReadingUse, type PresenterReadingWord,
+  matchPresenterSentence, presenterScript, presenterWords, sameSpokenWords, spokenWords,
+  type PresenterReadingUse, type PresenterReadingWord, type PresenterScript,
 } from "../src/presenter-sentences.js";
 import { exportPrompter } from "../src/prompter-export.js";
 import { docOf, id, narration, rowOf } from "./support/row-direction-examples-v2.js";
+import { answers, answersFor, expected, sentenceCases } from "./support/presenter-sentence-cases.js";
 import { exampleReadings, recordingsExample } from "./support/presenter-recordings-example.js";
 
 const edit = (document: ScriptDocumentV2, command: RowEditCommandV2): ScriptDocumentV2 => {
@@ -33,13 +34,13 @@ const reading = (readingId: string, words: readonly PresenterReadingWord[], from
   ({ readingId, words, from, to });
 const wordsOf = (document: ScriptDocumentV2, rowIndex = 0) => presenterWords(narration(document)[rowIndex]!);
 
-const outcomes = (document: ScriptDocumentV2, ...uses: PresenterReadingUse[]): string[] => {
-  const script = presenterScript(narration(document));
-  return script.sentences.map((sentence) => {
-    const match = matchPresenterSentence(script, sentence, uses);
-    return match.kind === "matches"
-      ? match.pieces.map((piece) => `${piece.readingId} ${piece.from}-${piece.to}`).join(" + ") : match.kind;
-  });
+const outcomes = (document: ScriptDocumentV2, ...uses: PresenterReadingUse[]): string[] =>
+  answers(presenterScript(narration(document)), uses);
+/** The answers for the last of these documents, knowing the ones before it. */
+const outcomesAfter = (documents: ScriptDocumentV2[], ...uses: PresenterReadingUse[]): string[] => {
+  let script: PresenterScript | undefined;
+  for (const document of documents) script = presenterScript(narration(document), script);
+  return answers(script!, uses);
 };
 const texts = (...rows: NarrationBlockV2[]) =>
   presenterScript(rows).sentences.map((sentence) => sentence.words.map((word) => word.text).join(" "));
@@ -216,13 +217,29 @@ describe("what an edit does to a recorded sentence", () => {
     const unsplit = docOf(rowOf(1, ONE));
     const whole = reading("T1", wordsOf(unsplit));
     const split = retype(unsplit, "evening foxes", "evening. Foxes");
-    expect(outcomes(retype(split, " Foxes", ""), whole)).toEqual(["T1 0-4", "changed"]);
-    expect(outcomes(retype(split, " Foxes guard", ""), whole)).toEqual(["T1 0-4", "changed"]);
-    expect(outcomes(retype(split, " guard", ""), whole)).toEqual(["T1 0-4", "changed"]);
-    // From here alone, a word deleted at the end of the first half looks the
-    // same. What is left there was still read word for word, so it may count.
-    expect(outcomes(retype(split, " evening.", "."), whole)).toEqual(["T1 0-3", "changed"]);
-    expect(outcomes(retype(split, " cities", ""), whole)).toEqual(["changed", "T1 5-9"]);
+    const then = (from: string, to: string) => outcomesAfter([unsplit, split, retype(split, from, to)], whole);
+    expect(then(" Foxes", "")).toEqual(["T1 0-4", "changed"]);
+    expect(then(" Foxes guard", "")).toEqual(["T1 0-4", "changed"]);
+    expect(then(" guard", "")).toEqual(["T1 0-4", "changed"]);
+    // A word deleted at the end of the first half counts against the first half.
+    expect(then(" evening.", ".")).toEqual(["changed", "T1 5-9"]);
+    expect(then(" cities", "")).toEqual(["changed", "T1 5-9"]);
+  });
+
+  it("the same final script gets the answer its own history gives, and neither half when that is unknown", () => {
+    const unsplit = docOf(rowOf(1, ONE));
+    const whole = reading("T1", wordsOf(unsplit));
+    const late = retype(unsplit, "evening foxes", "evening. foxes");
+    const early = retype(unsplit, "every evening", "every. evening");
+    const fromFirst = retype(late, " evening.", ".");
+    const fromSecond = retype(early, " evening", "");
+    expect(narration(fromFirst)[0]!.text).toBe(narration(fromSecond)[0]!.text);
+    expect(wordsOf(fromFirst)).toEqual(wordsOf(fromSecond));
+    expect(outcomesAfter([unsplit, late, fromFirst], whole)).toEqual(["changed", "T1 5-9"]);
+    expect(outcomesAfter([unsplit, early, fromSecond], whole)).toEqual(["T1 0-3", "changed"]);
+    expect(outcomes(fromFirst, whole)).toEqual(["changed", "changed"]);
+    // A step missing in between is unknown too.
+    expect(outcomesAfter([unsplit, fromFirst], whole)).toEqual(["changed", "changed"]);
   });
 
   it("whole sentence deleted: its neighbours are untouched and nothing is linked", () => {
@@ -233,28 +250,9 @@ describe("what an edit does to a recorded sentence", () => {
     expect(outcomes(shorter, reading("T2", wordsOf(three), 5, 9))).toEqual(["not_linked", "not_linked"]);
   });
 
-  it("retyped after all IDs were lost: reattached only to a single identical sentence", () => {
-    const sentencesOf = (...sentences: string[]) =>
-      presenterScript(sentences.map((text, index) => rowOf(20 + index, text))).sentences;
-    const removed = { id: "removed-1", text: "Foxes guard hills in January." };
-    const only = sentencesOf("Something else.", "foxes guard hills, in January!");
-    expect(reattachRemovedSentences([removed], only)).toEqual([{ removed, sentence: only[1] }]);
-    expect(reattachRemovedSentences([removed], sentencesOf("Foxes guard hills in January. Foxes guard hills in January."))).toEqual([]);
-    expect(reattachRemovedSentences([removed, { ...removed, id: "removed-2" }], only)).toEqual([]);
-    expect(reattachRemovedSentences([removed], sentencesOf("Foxes guard hills in June."))).toEqual([]);
-    expect(reattachRemovedSentences([{ text: "..." }], sentencesOf("—"))).toEqual([]);
-  });
-
-  it("the original deleted after its line was duplicated: the copy is not taken for a retyped line", () => {
-    const removed = { text: "Foxes guard hills in January." };
-    const beside = docOf(rowOf(1, removed.text), rowOf(3, removed.text));
-    const before = new Set(narration(beside).flatMap((row) => row.tokens.map((token) => token.id)));
-    const [copy] = presenterScript([rowOf(3, removed.text)]).sentences;
-    const [retyped] = presenterScript([rowOf(4, removed.text)]).sentences;
-    expect(reattachRemovedSentences([removed], [copy!], before)).toEqual([]);
-    expect(reattachRemovedSentences([removed], [retyped!], before)).toEqual([{ removed, sentence: retyped }]);
-    // With the copy still there, the retyped line is not the only one either.
-    expect(reattachRemovedSentences([removed], [copy!, retyped!], before)).toEqual([]);
+  it("retyped after all IDs were lost: never recorded until someone chooses", () => {
+    const retyped = docOf(rowOf(4, TWO), rowOf(2, "Another row."));
+    expect(outcomesAfter([original, retyped], first, second)).toEqual(["not_linked", "not_linked", "not_linked"]);
   });
 
   it("row duplicated or line repeated: the copy is never linked", () => {
@@ -329,6 +327,42 @@ describe("worked examples", () => {
     const changed = retype(retype(two, "evening. Foxes", "evening, foxes"), "build", "raise");
     expect(outcomes(changed, ...uses)).toEqual(["changed"]);
     expect(outcomes(retype(changed, "raise", "build"), ...uses)).toEqual(["T1 0-4 + T2 5-9"]);
+  });
+});
+
+describe("the shared table of edits", () => {
+  it.each(sentenceCases.map((example) => [`${example.group}: ${example.name}`, example] as const))("%s", (_name, example) => {
+    let document = docOf(...example.rows.map((text, index) => rowOf(index + 1, text)));
+    const rowId = (index: number) => narration(document)[index]!.id;
+    const found = answersFor(example, () => narration(document), (step) => {
+      edits += 1;
+      if (step[0] === "replace") {
+        document = retype(document, step[1], step[2], step[3]);
+      } else if (step[0] === "split_row") {
+        const at = { beforeTokenId: narration(document)[step[1]]!.tokens[step[2]]!.id };
+        document = edit(document, { kind: "split_row", rowId: rowId(step[1]), newRowId: id(800_000 + edits), at });
+      } else if (step[0] === "join_row") {
+        document = edit(document, {
+          kind: "join_rows", rowId: rowId(step[1]), direction: "previous", destinationRowId: rowId(step[1] - 1), words: null,
+        });
+      } else if (step[0] === "delete_row") {
+        document = edit(document, { kind: "delete_rows", rowIds: [rowId(step[1])] });
+      } else {
+        document = structuredClone(document);
+        document.activeDraft.blocks.splice(step[1] + 1, 0, rowOf(50 + edits, narration(document)[step[1]]!.text));
+      }
+    });
+    expect(found).toEqual(expected(example, "commands"));
+  });
+
+  it("without the steps, an answer may only be more careful", () => {
+    for (const example of sentenceCases) {
+      for (const editor of ["commands", "live"] as const) {
+        const { known, unknown } = expected(example, editor);
+        expect(unknown, example.name).toHaveLength(known.length);
+        unknown.forEach((answer, index) => { expect(["changed", known[index]], example.name).toContain(answer); });
+      }
+    }
   });
 });
 
@@ -505,11 +539,9 @@ describe("the shared recordings example", () => {
     expect(outcomes(reword(script, "Nobody could ", "", 1), first["13"]!)[2]).toBe("13 2-4");
   });
 
-  it("a removed sentence is reattached only when it is typed again", () => {
-    const text = "Nobody could explain the bell.";
+  it("a removed sentence that is typed again is not recorded", () => {
     const without = structuredClone(script);
-    without.activeDraft.blocks.splice(1, 1, rowOf(9, text));
-    const sentences = presenterScript(narration(without)).sentences;
-    expect(reattachRemovedSentences([{ text }], sentences)).toEqual([{ removed: { text }, sentence: sentences[2] }]);
+    without.activeDraft.blocks.splice(1, 1, rowOf(9, "Nobody could explain the bell."));
+    expect(outcomesAfter([script, without], first["12"]!)[2]).toBe("not_linked");
   });
 });
