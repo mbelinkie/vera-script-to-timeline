@@ -348,6 +348,7 @@ the normal sign-in.
 | **Graphic…** | Adds a lower third (a name and title) over the selected words. | **Works** as far as choosing it. Placing one passes by test. |
 | **Saved Research still…** | Adds a picture from the Library to the selected words. | **Works** as far as the picker. Placing one passes by test. |
 | **Reselect range** | Change which words a picture covers. You can also drag its brackets, or move them with the arrow keys. | **Works, by test** |
+| Move a picture to another row | Drag its card there. | **Partly**. Not tried by hand, and one automated check of it failed. |
 | **Change type**, **Stash visual**, **Delete** | In a picture's **⋯** menu. | **Works, by test** |
 | ★ **Refine clip** | Trim a clip in the script: step frame by frame and press `I` or `O`. **Reset to logged range** puts it back. | **Works** |
 | **Add audio bed** | Runs music under one or more rows. In the row's **⋯** menu. **Edit music cue** changes its level and trim. | **Works** to add. Editing passes by test. |
