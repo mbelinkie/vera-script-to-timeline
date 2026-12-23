@@ -35,7 +35,8 @@ export default {
       const { row, splitter, panel } = createBodyRow(ctx.document, viewport);
       row.append(root, splitter, panel);
       const latest = ctx.edits?.state()?.document ?? ctx.savedProject.head.document;
-      const footer = createFooter(ctx.document, viewport, { ...ctx.savedProject, head: { document: latest } });
+      const footer = createFooter(ctx.document, viewport, { ...ctx.savedProject, head: { document: latest } },
+        () => ctx.savedProject?.projectSettings);
       if (mounted) {
         const scrollTop = mounted.root.scrollTop;
         // Moving a focused node blurs it. Put focus and the caret back at once, so a
@@ -72,8 +73,8 @@ export default {
     };
     render();
     ctx.onResize(render);
-    if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(() => {
-      const latest = ctx.edits.state()?.document;
+    const redrawRuntime = () => {
+      const latest = ctx.edits?.state()?.document ?? ctx.savedProject?.head.document;
       if (!latest || !mounted) return;
       const { main, sub, aria } = runtimeText(latest, ctx.savedProject.runtimePace);
       const button = mounted.footer.querySelector("[data-r34rt]");
@@ -86,6 +87,15 @@ export default {
       update("[data-r34rt-main]", main);
       update("[data-r34rt-sub]", sub);
       button.setAttribute("aria-label", aria);
-    }));
+    };
+    if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(redrawRuntime));
+    // A saved narration pace changes the estimate at once.
+    const paceSaved = event => {
+      if (!ctx.savedProject) return;
+      ctx.savedProject.runtimePace = event.detail;
+      redrawRuntime();
+    };
+    ctx.frame.addEventListener?.("vera-narration-pace", paceSaved);
+    ctx.defer(() => ctx.frame.removeEventListener?.("vera-narration-pace", paceSaved));
   },
 };
