@@ -44,6 +44,18 @@ export function builtRelease(root: string = ROOT): { commit: string; contract: n
   return { commit, contract };
 }
 
+/** One Node program runs both services on the Mac, so it may be older than this release needs. */
+export function nodeProblem(root: string = ROOT, version: string = process.versions.node): string | undefined {
+  const { engines } = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")) as { engines?: { node?: string } };
+  const range = /^>=(\d+)\.(\d+)\.(\d+) <(\d+)$/u.exec(engines?.node ?? "")?.slice(1).map(Number);
+  const [major, minor, patch] = version.split(".").map(Number) as [number, number, number];
+  if (range) {
+    const [a, b, c, below] = range as [number, number, number, number];
+    if (major < below && (major > a || (major === a && (minor > b || (minor === b && patch >= c))))) return undefined;
+  }
+  return `this Authoring release needs Node ${engines?.node ?? "(unknown)"}, but was started with ${version}`;
+}
+
 const portIsFree = (port: number) => new Promise<boolean>(done => {
   const probe = createServer().once("error", () => { done(false); });
   probe.listen(port, "127.0.0.1", () => { probe.close(() => { done(true); }); });
@@ -77,6 +89,9 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
     problems.push(`versions do not match: this is Authoring ${built.commit.slice(0, 12)}, but ${expected.slice(0, 12)} was opened with Research`);
   if (built && contract && String(built.contract) !== contract)
     problems.push(`versions do not match: Authoring speaks host contract ${built.contract}, Research expects ${contract}`);
+
+  const node = nodeProblem();
+  if (node) problems.push(node);
 
   let roots: readonly string[] = [root];
   try { roots = protectedCheckoutRoots(root); } catch { problems.push("this Authoring folder is neither a built release nor a checkout"); }
@@ -145,6 +160,8 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
 
 async function main(): Promise<void> {
   if (process.argv[2] === "--check") {
+    const node = nodeProblem();
+    if (node) throw new SharedStartRefusal([node]);
     process.stdout.write(JSON.stringify(builtRelease()) + "\n");
     return;
   }

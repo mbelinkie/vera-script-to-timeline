@@ -9,7 +9,7 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { FRONT_DOOR_HEADER, signHandover } from "../src/front-door.js";
 import { protectedCheckoutRoots } from "../src/serve.js";
-import { builtRelease } from "../src/serve-shared.js";
+import { builtRelease, nodeProblem } from "../src/serve-shared.js";
 import { SharedAdmissionGate, type AdmissionIdentity } from "../src/shared-admission-fence.js";
 import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from "./disposable-postgres.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
@@ -29,6 +29,11 @@ it("takes a built folder's commit from its manifest, and needs no Git there", as
     await writeFile(join(root, ".pilot-release.json"), JSON.stringify({ commit: "main" }));
     expect(() => builtRelease(root)).toThrow();
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("names the Node version it needs", () => {
+  for (const right of ["24.19.0", "24.20.1"]) expect(nodeProblem(undefined, right)).toBeUndefined();
+  for (const wrong of ["22.24.0", "24.18.9", "25.0.0"]) expect(nodeProblem(undefined, wrong)).toContain(wrong);
 });
 
 /** Research #287: the real `serve:shared` process on real PostgreSQL, as Research's host starts it. */
