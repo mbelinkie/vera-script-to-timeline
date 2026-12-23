@@ -15,6 +15,7 @@ import { LAUNCH_ARGS,
 import { enrolledContext, measureReference, recordNextRequests, withSeed } from "./measure-seed.mjs";
 import { loadSeedChecks, createSeedDispatcher, parseSeedSelection } from "./seed-dispatch.mjs";
 import { parseShard } from "./shard.mjs";
+import { captureComposition, loadCompositionCoverage, proveCompositionNegativeControl } from "./composition-coverage.mjs";
 import { accountDiscussionSeed } from "./98-z58-discussion.seed-check.mjs";
 
 const frame = "#next-frame";
@@ -115,6 +116,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
     assert.equal(new URL(page.url()).pathname, "/");
     assert.ok(await page.locator("[data-row-id]").count() > 0, "old app renders the seeded script");
     const inputs = await loadFidelityInputs();
+    await loadCompositionCoverage(inputs.regions.regions);
     const region = inputs.regions.regions.find((item) => item.id === "s03.dfz-next-frame.default");
     assert.ok(region);
 
@@ -248,6 +250,8 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
             assert.equal(requests.length, beforeResize, "resize performs no requests");
             assert.equal(frames.length, framesBeforeResize, "resize performs no frame reads");
           });
+          await captureComposition(next, "script", viewport, evidence);
+          if (viewport === "1280x800") await proveCompositionNegativeControl(next);
           const fonts = await actualFonts(next);
           assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
           const capture = (region, fixture) => measureReference({ browser, server, inputs, staged,

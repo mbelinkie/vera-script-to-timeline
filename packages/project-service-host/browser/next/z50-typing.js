@@ -148,7 +148,7 @@ export function createEdits({ document, status, remount }) {
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
-  let restoreTyping;
+  let restoreTyping, paintTyping;
   // Session-only selection survives the writer’s region remount.
   let footage = null;
   const matchesTrimReceipt = (state, receipt) => !!state && state.undoEpoch === receipt.undoToken &&
@@ -171,6 +171,12 @@ export function createEdits({ document, status, remount }) {
     return !handoff.cancelled && writer === handoff.owner && handoff.owner.read().writable &&
       prose === handoff.target && prose?.getAttribute("data-prose") === focus?.rowId && row?.type === "narration" &&
       row.state === "active" && !row.plainDirection && prose.textContent === row.text &&
+      Number.isInteger(focus.offset) && focus.offset >= 0 && focus.offset <= row.text.length ? row : null;
+  };
+  // A live edit lands in the shared row itself, so it needs no focused destination.
+  const liveTarget = (owner, focus) => {
+    const row = owner.read().writable && owner.read().document.activeDraft.blocks.find(block => block.id === focus?.rowId);
+    return row?.type === "narration" && row.state === "active" && !row.plainDirection &&
       Number.isInteger(focus.offset) && focus.offset >= 0 && focus.offset <= row.text.length ? row : null;
   };
   const runWriting = async (rowId, operation) => {
@@ -199,7 +205,7 @@ export function createEdits({ document, status, remount }) {
       }
       // A result is not a destination until the authoritative row is actually mounted.
       while (result.ok && writing === handoff && consumed < handoff.inputs.length) {
-        const row = validTarget(handoff, focus);
+        const row = owner.live ? liveTarget(owner, focus) : validTarget(handoff, focus);
         if (!row) break;
         const input = handoff.inputs[consumed];
         if (input.kind === "unsupported") break;
@@ -215,13 +221,16 @@ export function createEdits({ document, status, remount }) {
         } else {
           const applied = replayText(row.text, focus.offset, input);
           if (applied.text === row.text) { consumed += 1; continue; }
-          next = await owner.edit(row.id, row.text, applied.text, { typing: true });
+          // A live script paints each kept key into the row. A redraw per key would
+          // never catch up with someone who goes on typing.
+          next = await owner.edit(row.id, row.text, applied.text, { typing: true, paint: !!owner.live, caret: applied.offset });
           if (!next.ok) break;
           focus = { rowId: row.id, offset: next.caret };
+          if (owner.live && writing === handoff && writer === owner) { consumed += 1; continue; }
         }
         consumed += 1;
         if (writing !== handoff || writer !== owner) break;
-        await redraw(focus);
+        await redraw(owner.live && handoff.cancelled ? null : focus);
       }
       return { ...result, bufferedInputs: handoff.inputs.slice() };
     } finally {
@@ -244,6 +253,8 @@ export function createEdits({ document, status, remount }) {
       const handoff = writing;
       await handoff?.composition?.promise;
       if (writer !== owner) return;
+      // They are already writing in another row: redraw around that row instead.
+      if (owner.live && handoff?.cancelled && editableProse(document.activeElement)) { owner.redrawSoon(); return; }
       // Keep a real input target alive while the script DOM is absent.
       if (handoff && !handoff.cancelled && handoff.owner === writer && document.createElement &&
           (document.activeElement === handoff.source || document.activeElement === handoff.target)) {
@@ -263,6 +274,11 @@ export function createEdits({ document, status, remount }) {
         if (writer !== owner) return;
         if (handoff && (handoff.cancelled || handoff.owner !== writer || !writer.read().writable ||
             handoff.sink && document.activeElement !== handoff.sink)) return;
+        if (typeof focus === "function") {
+          // Name the row before focusing it: any other focus cancels the handoff.
+          focus(prose => { if (handoff) handoff.target = prose; });
+          return;
+        }
         if (focus?.rowId !== undefined) {
           const prose = document.querySelector(`[data-prose="${CSS.escape(focus.rowId)}"]`);
           if (prose?.isContentEditable) {
@@ -311,6 +327,28 @@ export function createEdits({ document, status, remount }) {
   };
   const edits = {
     onTypingUndo(restore) { restoreTyping = restore; },
+    // #1979: a collaborator's change (live-script.js). The words are painted into
+    // the mounted row, so the row's next edit starts from them; other regions
+    // catch up on the redraw that follows, as they do after typing here.
+    get live() { return !!writer?.live; },
+    get request() { return writer?.request; },
+    settledHead: () => writer?.settledHead?.(),
+    get openPresence() { return writer?.openPresence; },
+    onPaintedText(paint) { paintTyping = paint; },
+    paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
+    retain(text) { preserve([{ kind: "text", text }]); },
+    /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
+    async refresh(restore) {
+      if (!writer || writing || composing || redraws) return;
+      const rowId = activeRow();
+      await runWriting(rowId ?? null, async () => {
+        let place = null;
+        await redraw(taking => { place = restore(taking); });
+        // A click elsewhere meanwhile: the kept keys still belong where they were typed.
+        place ??= restore(null);
+        return { ok: true, focus: place };
+      });
+    },
     attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; writer = next; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
     writingTarget(target) {
@@ -432,11 +470,11 @@ export function createEdits({ document, status, remount }) {
       return edits.undoAction(receipt.undoToken);
     },
     /** Run one typed change of a row's text through the queue. */
-    async type(rowId, before, after) {
+    async type(rowId, before, after, caret) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       typedSinceMount = true;
       const owner = writer;
-      const result = await owner.edit(rowId, before, after, { typing: true });
+      const result = await owner.edit(rowId, before, after, { typing: true, caret });
       if (writer !== owner) {
         if (!result.ok) preserve([{ kind: "text", text: after }]);
         return result;
@@ -448,7 +486,7 @@ export function createEdits({ document, status, remount }) {
       const stale = result.ok && prose?.textContent === after && resultText !== after;
       // Refusal is not a saved edit. Keep the attempted text available to copy
       // before restoring the authoritative row, including a model timing refusal.
-      if (!result.ok) preserve([{ kind: "text", text: after }]);
+      if (!result.ok) preserve([{ kind: "text", text: result.unsaved ?? after }]);
       if (!result.ok || stale) {
         await owner.settled();
         if (writer !== owner) return result;
@@ -667,6 +705,10 @@ export function mountTyping(root, edits, footer) {
     return true;
   });
   let composing = false;
+  edits.onPaintedText((rowId, text) => {
+    typed.set(rowId, text);
+    snapshot = undefined;
+  });
   const note = document.createElement("span");
   note.className = "z50-foot-note";
   // r36 draws each foot note as a styled span around its text's own span.
@@ -679,7 +721,7 @@ export function mountTyping(root, edits, footer) {
     const after = prose.textContent;
     if (before === after) return;
     typed.set(rowId, after);
-    void edits.type(rowId, before, after);
+    void edits.type(rowId, before, after, edits.live ? caretOffset(prose, document.getSelection()) ?? undefined : undefined);
   };
   // Insert plain text at the selection ourselves: Chromium ignores execCommand inside beforeinput.
   const insertPlain = (prose, text, range) => {
@@ -787,6 +829,7 @@ export function mountTyping(root, edits, footer) {
   for (const [name, listener] of Object.entries(listeners)) root.addEventListener(name, listener);
   return () => {
     edits.onTypingUndo(undefined);
+    edits.onPaintedText(undefined);
     edits.composition(false);
     for (const [name, listener] of Object.entries(listeners)) root.removeEventListener(name, listener);
     note.remove();
@@ -795,7 +838,8 @@ export function mountTyping(root, edits, footer) {
 
 // Page-owned: a native press can move focus out of prose before the browser
 // delivers its click. Hold only History gestures (including a gesture leaving
-// the dialog), then let the normal blur reconciliation run when focus departs.
+// the dialog) and presses in the side panel, whose own rows, labels and threads are
+// drawn again too; then let the normal blur reconciliation run when focus departs.
 export function mountHistoryBlur(document, edits) {
   const view = document.defaultView;
   let gesture = null, focusTimer;
@@ -816,7 +860,7 @@ export function mountHistoryBlur(document, edits) {
     if (!event.isPrimary || event.button !== 0) return;
     release(gesture);
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
-        !event.target?.closest?.("[data-r32hist-btn]")) return;
+        !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.("#next-side-panel")) return;
     gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
   };
   const pointerup = event => {
