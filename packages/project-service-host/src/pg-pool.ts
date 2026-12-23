@@ -9,8 +9,11 @@ export interface QaPgPool extends SqlPool {
   close(): Promise<void>;
 }
 
+/** The size report has only an address; everything else about a development database is checked elsewhere. */
+type QaPoolTarget = Pick<QaConfig, "databaseUrl"> & Partial<Pick<QaConfig, "deploymentMode">>;
+
 function createPgPool(
-  config: QaConfig | SharedCatalogConfig,
+  config: QaPoolTarget | SharedCatalogConfig,
   onIdleError: () => void = () => undefined,
 ): QaPgPool {
   const backend = new pg.Pool({
@@ -53,7 +56,7 @@ function createPgPool(
   };
 }
 
-export function createQaPgPool(config: QaConfig, onIdleError?: () => void): QaPgPool {
+export function createQaPgPool(config: QaPoolTarget, onIdleError?: () => void): QaPgPool {
   return createPgPool(config, onIdleError);
 }
 

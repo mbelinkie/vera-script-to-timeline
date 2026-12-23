@@ -28,6 +28,7 @@ import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode,
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
 import { HttpMaintenanceDrain, listenQaHttp, presenterAnalysisProject } from "./http.js";
+import { createHistorySizeWatch, databaseDisk, readHistorySize } from "./history-size.js";
 import { catalogIdentity, loadQaIdentity, type VerifiedCatalogIdentityPort } from "./qa-identity.js";
 import { parseQaConfig, type QaConfig, type SharedCatalogConfig } from "./qa-config.js";
 import { applyQaMigrations, verifySharedCatalogStartup } from "./migrate.js";
@@ -96,6 +97,8 @@ export interface QaHostInfrastructure {
   quoteTemplates?: ProjectQuoteTemplates;
   /** Explicit trusted fixture override; ordinary hosts use the identity/member directory. */
   historyAuthorNames?: HistoryAuthorNames;
+  /** Where the size of saved history is reported; absent means it is not checked. */
+  historySize?: { diskPath: string; write: (line: string) => void };
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
 }
@@ -153,7 +156,7 @@ export async function startQaServer(
 
 /** Only an explicitly integrated front door can start shared mode. No CLI,
  * local token or automatic migration path exposes this seam. */
-export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot"> {
+export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot" | "historySize"> {
   readonly verifiedIdentity: VerifiedCatalogIdentityPort;
   readonly sessions: BrowserAccountPort;
   readonly countdownRoot: string;
@@ -189,6 +192,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let server: Server | undefined;
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
+  let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
   let idleFailed = false;
   let started = false;
   if (shared && !admission) throw new QaStartupRefusal();
@@ -228,7 +232,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           if (shared) await hub?.close(true);
           else await hub?.close().catch(() => undefined);
         }
-      } finally { await pool?.close(); }
+      } finally {
+        await historyWatch?.settled();
+        await pool?.close();
+      }
       if (shared && !listenerClosed) throw new QaStartupRefusal();
       // Failed drain or pool close must leave the durable startup lease.
       await startupLease?.release();
@@ -408,8 +415,13 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         throw error;
       }
     };
+    const historySize = infrastructure.historySize;
+    const sizePool = pool;
+    historyWatch = historySize && createHistorySizeWatch(
+      () => readHistorySize(sizePool, historySize.diskPath), historySize.write);
     server = await listenQaHttp(config.bindHost, config.port,
       async (request) => {
+        historyWatch?.check();
         // Shared machine endpoints accept only scoped agent/offer credentials;
         // other raw user API routes stay behind the front-door browser adapter.
         const path = new URL(request.url).pathname;
@@ -426,6 +438,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           withSocketAdmission: (work) => drain.socket(() => gate.admit(admission.identity, "authoring", "socket"), work) }) }),
       canReadLargeBody, drain);
     if (idleFailed) throw new QaStartupRefusal();
+    historyWatch?.check();
     started = true;
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
@@ -461,6 +474,7 @@ export async function serveQaFromEnvironment(
   if (env.VERA_STT_MODE === "shared-catalog") throw new QaStartupRefusal();
   const problemReports = problemReportsFromEnvironment(env);
   const countdownRoot = env.VERA_STT_COUNTDOWN_ROOT;
+  const historySize = { diskPath: databaseDisk(env), write: (line: string) => { process.stderr.write(`${line}\n`); } };
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
@@ -476,7 +490,7 @@ export async function serveQaFromEnvironment(
       readers: await loadResearchReaders(readersFile, protectedCheckoutRoots()),
       ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }),
     };
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports,
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports, historySize,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}), ...(researchReaders ? { researchReaders } : {}) });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
@@ -529,6 +543,7 @@ export async function serveQaFromEnvironment(
     return await startQaServer({ ...config, authoringToken }, {
       problemReports,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
+      historySize,
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchReaders ? { researchReaders } : {}),

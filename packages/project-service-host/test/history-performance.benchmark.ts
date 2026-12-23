@@ -55,7 +55,7 @@ async function postgres(serverUrl: string) {
   // The fixture asks its database only for migrations.
   const db = { waitReady: Promise.resolve(), query: (sql: string, values?: unknown[]) => client.query(sql, values),
     exec: async (sql: string) => { await client.query(sql); return []; } } as unknown as PGlite;
-  const pool = createQaPgPool({ databaseUrl: url.href } as Parameters<typeof createQaPgPool>[0]);
+  const pool = createQaPgPool({ databaseUrl: url.href });
   return { db, pool: { ...pool, close: async () => {
     await pool.close();
     await client.end();

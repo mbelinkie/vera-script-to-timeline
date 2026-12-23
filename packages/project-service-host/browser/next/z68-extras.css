@@ -91,3 +91,14 @@
   font: inherit;
   text-align: inherit;
 }
+
+/* #1984: the approximate-times mark, under the item's own ⋯ as in Stash (z44-stash.css). */
+[data-df-family="z68-extras"] [data-sbox]:has(> [data-approximate-times]) {
+  position: relative;
+}
+[data-df-family="z68-extras"] [data-approximate-times] {
+  position: absolute;
+  top: 26px;
+  left: calc(100% + 5px);
+  margin: 0;
+}

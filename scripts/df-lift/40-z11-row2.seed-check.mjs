@@ -232,6 +232,29 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
         assert.deepEqual(await readSaved(), saved);
         await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
         console.log("Seeded Z11 regional measurement:", JSON.stringify(result));
+        // Active account Viewers may navigate Comments, then return to Library.
+        const row = page.locator(row2Selector);
+        const comments = row.locator("[data-cmt-view-btn]");
+        const library = row.locator("[data-foot-btn]");
+        const commentsUrl = new URL(address);
+        commentsUrl.searchParams.set("panel", "comments");
+        for (const key of [null, "Enter", "Space"]) {
+          await Promise.all([page.waitForURL(commentsUrl.href), key === null ? comments.click() : comments.press(key)]);
+          const receipt = await assertReceipt(page, projectId, saved);
+          assert.equal(receipt.headerContext?.mode, "account");
+          assert.equal(receipt.headerContext?.role, "viewer");
+          assert.equal(await row.getAttribute("data-df-variant"), viewport);
+          assert.equal(await row.getAttribute("data-z11-viewer-comments"), "");
+          assert.equal(await comments.getAttribute("aria-pressed"), "true");
+          assert.equal(await library.getAttribute("aria-pressed"), "false");
+          assert.equal(await library.getAttribute("data-z11-tab"), "library");
+          assert.equal(await row.locator("[data-stash-btn]").getAttribute("data-z11-tab"), null);
+          assert.equal(await row.locator("[data-undo], [data-undomenu], [data-otosort], [data-z56-sort]").count(), 0);
+          assert.ok(await page.locator("#next-side-panel[data-z45-comments-panel]").isVisible());
+          await Promise.all([page.waitForURL(address.href), key === null ? library.click() : library.press(key)]);
+          await verify(viewport, counts);
+          assert.deepEqual(await readSaved(), saved);
+        }
         // Forged editing-role/panel addresses cannot mount a different Viewer sidebar.
         // (panel=comments is the Viewer's real Comments address on main, so it is not forged.)
         for (const query of ["panel=stash", "role=producer&panel=stash"]) {

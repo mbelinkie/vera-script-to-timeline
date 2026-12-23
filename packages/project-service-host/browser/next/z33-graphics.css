@@ -1,3 +1,8 @@
+/* r36 cardStyle indents every cutaway: 30 px, or 22 px at 1024 x 768. These lifts were
+   captured from main-level cards, so a cutaway adds the margin here. */
+#z20-script [data-z33-cutaway] { margin-left: 30px; }
+#z20-script [data-z33-cutaway][data-df-variant="1024x768"] { margin-left: 22px; }
+
 /* r36's hover and focus rules for the graphic card (S03 Integrated Authoring r36). The card's ⋯
    rests at opacity 0 and shows while the card or its row is hovered, while any card in the row
    has focus (focusCard sets hoverSlot and hoverRow) or while the ⋯ itself has focus. */

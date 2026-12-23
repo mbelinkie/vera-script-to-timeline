@@ -214,7 +214,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
   let sortingOwner = null;
   const queuedEdits = new Map();
-  let saving = null, dirty = false, failure = null, refusal = "", trustedPending = false;
+  let saving = null, dirty = false, failure = null, refusal = "", trustedPending = false, pendingTrim = null;
   let group = null, placementPending = false, quotePending = false, gapPending = false, undoEpoch = ++historyEpoch;
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
@@ -325,9 +325,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (explicitRetry && failure === "failed") failure = null;
     saving = (async () => {
       let retryable = false;
+      let acknowledgedMutation = null;
       try {
         const response = await send(`/authoring/projects/${projectId}/document`, "PUT", pending);
-        if (response.status === 409) { failure = "conflict"; return; }
+        if (response.status === 409) { pendingTrim = null; failure = "conflict"; return; }
         const receipt = response.ok ? await response.json() : null;
         if (!Number.isSafeInteger(receipt?.revision) || typeof receipt.digest !== "string") {
           failure = "failed";
@@ -335,6 +336,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           retryable = response.ok || response.status === 408 || response.status === 429 || response.status >= 500;
           return;
         }
+        acknowledgedMutation = pending;
         revision = receipt.revision;
         digest = receipt.digest;
         pending = undefined;
@@ -346,6 +348,16 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         saving = null;
         if (retryable) retryLater();
         changed();
+      }
+      // Only the exact retried trim may receive a delayed action receipt.
+      // A newer action, queued work, replacement, or disposal invalidates it.
+      if (pendingTrim && (acknowledgedMutation === pendingTrim.mutation || failure === "conflict")) {
+        const tracked = pendingTrim;
+        pendingTrim = null;
+        if (acknowledgedMutation === tracked.mutation && !disposed && !failure && !dirty && !pending &&
+            !queued && document === tracked.document && undoEpoch === tracked.undoToken) {
+          try { tracked.notify({ ok: true, undoToken: tracked.undoToken, head: headNow() }); } catch { /* observer only */ }
+        }
       }
       if (dirty && !failure) await save();
     })();
@@ -1012,7 +1024,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         finally { trustedPending = false; changed(); }
       });
     },
-    trim(basis, command, focus) {
+    trim(basis, command, focus, onRetryAcknowledged) {
       return run(async () => {
         group = null;
         if (live) return liveTrim(basis, command, focus);
@@ -1028,7 +1040,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               result.document.id !== document.id || same(document, result.document)) return refuse("Trim was not applied.");
           commit({ document, label: "Trim footage", focus }, result.document);
           const undoToken = undoEpoch;
-          return await acknowledged() ? { ok: true, undoToken, head: headNow() } : { ok: false };
+          if (await acknowledged()) return { ok: true, undoToken, head: headNow() };
+          if (!disposed && typeof onRetryAcknowledged === "function" && failure === "failed" && pending?.document === result.document &&
+              document === result.document && undoEpoch === undoToken) {
+            pendingTrim = { mutation: pending, document, undoToken, notify: onRetryAcknowledged };
+          }
+          return { ok: false };
         } catch { return refuse("Trim was not applied."); }
       });
     },
@@ -1553,7 +1570,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (disposed || restoreLock || sortingOwner || failure !== "failed") return Promise.resolve();
       return save(true);
     },
-    dispose() { disposed = true; clearRetry(); live?.close(); },
+    dispose() { disposed = true; pendingTrim = null; clearRetry(); live?.close(); },
     /** The shared script or its save state changed without a command here. */
     refresh() { if (!queued) document = latest(); changed(); },
     /** Resolves once every queued edit has run and no save is in flight. */

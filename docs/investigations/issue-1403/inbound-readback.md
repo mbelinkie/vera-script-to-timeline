@@ -84,6 +84,10 @@ Covered alternatives stay on their lower tracks with `dormant` set. A
 fulfilled request keeps the physical underlay but sets `fulfilsRequest`.
 Combine uses the current narration tokens and audio timing. Accept uses
 the baseline words when both sides edited the row.
+A saved narration trim names the recording it was measured on in
+`narrationAudioHash`. The compiler applies it to that recording only. For any
+other recording, or a trim saved before the field existed, the narration plays
+in full and the build report carries a warning.
 
 The compiler emits `resolve_clip` events marked for manual completion.
 These IDs are not portable source files. Native delivery needs a binding

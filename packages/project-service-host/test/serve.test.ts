@@ -3798,6 +3798,17 @@ describe("development QA service bootstrap and shutdown", () => {
       payload: { payloadId: originalSlot.payload.payloadId }, visualOnlyTiming: { durationOverrideMs: 4000 },
     }] });
   });
+  it("checks the size of saved history at startup and keeps serving when that check fails", async () => {
+    const config = await setup();
+    const h = infra(); // Refuses the size queries, like a database that cannot answer.
+    const lines: string[] = [];
+    const server = await startQaServer(config, { ...h, historySize: { diskPath: tmpdir(), write: line => lines.push(line) } });
+    running.push(server);
+    await vi.waitFor(() => { expect(lines).toEqual(["The size of saved history could not be checked. Try: npm run history:size"]); });
+    expect(h.query).toHaveBeenCalledWith("BEGIN READ ONLY");
+    expect((await fetch(`http://127.0.0.1:${config.port}/v1/projects/${randomUUID()}/document`)).status).toBe(401);
+    expect(lines).toHaveLength(1);
+  });
   it("authenticates only trusted bearer identities through existing API and authorization service", async () => {
     const config = await setup();
     const h = infra();

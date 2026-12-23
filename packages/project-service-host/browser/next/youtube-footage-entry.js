@@ -332,6 +332,8 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     if (renderedReceipt === receipt && renderedProjection === projection) {
       notice.hidden = !!notice.dataset.noChanges; return;
     }
+    // This trim is saved now: a first save that failed (#1839) left "Trim not applied" here.
+    if (renderedReceipt !== receipt) panel.querySelector("[data-occurrence-feedback]").textContent = "";
     renderedReceipt = receipt; renderedProjection = projection;
     const expected = proposedInterval(receipt.before.trimRange, receipt.command);
     const actual = projection?.trimRange;
