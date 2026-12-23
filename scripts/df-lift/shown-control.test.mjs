@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changedPixels, controlFindings, observeControl } from "./1880-coverage-observation.mjs";
+import { controlFindings, observeControl } from "./shown-control.mjs";
 
 const shown = { width: 30, height: 24, opacity: 1, visible: true, samples: Array(5).fill(true) };
 
@@ -13,17 +13,6 @@ test("a layout-visible and reachable control can still be completely unpainted",
 test("a partly clipped or covered control is not fully reachable", () => {
   assert.deepEqual(controlFindings({ ...shown, samples: [true, true, false, true, false] }), ["not-fully-reachable"]);
   assert.deepEqual(controlFindings({ ...shown, width: 0, samples: [] }), ["no-layout", "not-fully-reachable"]);
-});
-
-test("a changed pixel outside a fixed crop is invisible to that crop, but not to the window", () => {
-  const before = { width: 4, height: 4, data: Buffer.alloc(64, 255) };
-  const after = { ...before, data: Buffer.from(before.data) };
-  after.data[(3 * 4 + 3) * 4] = 0;
-  assert.equal(changedPixels(before, after), 1);
-  assert.equal(changedPixels(before, after, { x: 0, y: 0, width: 2, height: 2 }), 0);
-  assert.equal(changedPixels(before, after, { x: 3, y: 3, width: 1, height: 1 }), 1);
-  assert.throws(() => changedPixels(before, after, { x: 4, y: 0, width: 1, height: 1 }), /outside viewport/);
-  assert.throws(() => changedPixels(before, { ...after, width: 3 }), /viewport changed/);
 });
 
 test("an invisible ancestor is detected even with a fully hittable control", () => {
