@@ -135,7 +135,12 @@ test("main runs coalesce by ref and only PR runs cancel in progress (#1420)", ()
 });
 
 test("timezone checkpoint is independent of Validate and runs only by schedule or manual dispatch", () => {
-  assert.match(workflow, /^on:\n {2}pull_request:\n {2}push:\n {4}branches:\n {6}- main\n {2}workflow_dispatch:\n/m);
+  assert.match(workflow, /^on:\n {2}pull_request:\n {2}workflow_dispatch:\n/m);
+  // Main runs are started by the scheduler, not by every merge.
+  const starter = readFileSync(new URL("../.github/workflows/main-validate.yml", import.meta.url), "utf8");
+  assert.match(starter, /^ {4}- cron: '23 \*\/3 \* \* \*'$/m);
+  assert.match(starter, /^ {2}push:\n {4}branches:\n {6}- main$/m);
+  assert.match(starter, /^ {10}gh workflow run validate\.yml --ref main -f timings=report$/m);
   assert.match(workflow, /^permissions:\n {2}contents: read\n/m);
   assert.doesNotMatch(workflow, /^ {2}timezones:|npm run test:timezones/m);
   assert.doesNotMatch(job("result"), /\btimezones\b/);

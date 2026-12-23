@@ -1,0 +1,52 @@
+name: Main validation schedule
+
+# Starts Validate on main: every three hours when main has no run for its head,
+# and at once when main is red (after a merge, or after a red run finished behind
+# the head), so a fix and the Conductor's recovery are never left waiting.
+
+on:
+  schedule:
+    - cron: '23 */3 * * *'
+  push:
+    branches:
+      - main
+  workflow_run:
+    workflows: [Validate]
+    types: [completed]
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: main-validate
+  cancel-in-progress: false
+
+jobs:
+  start:
+    name: Start Validate if main needs it
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Start a run for main's head
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          # Pull request runs are never a verdict on main.
+          runs=$(gh run list --workflow validate.yml --branch main --limit 40 \
+            --json headSha,status,conclusion,event --jq '[.[] | select(.event != "pull_request")]')
+          covered=$(jq --arg head "$head" '[.[] | select(.headSha == $head and .conclusion != "cancelled")] | length' <<<"$runs")
+          if [ "$covered" != 0 ]; then echo "main ${head:0:10} already has a run"; exit 0; fi
+          last=$(jq -r 'map(select(.status == "completed" and .conclusion != "cancelled"))[0].conclusion // "none"' <<<"$runs")
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$last" = success ]; then
+            echo "main is green: the next scheduled start will cover ${head:0:10}"; exit 0
+          fi
+          gh workflow run validate.yml --ref main -f timings=report
+          echo "started Validate for ${head:0:10} (last verdict: $last)"

@@ -1,7 +1,9 @@
 name: Validate
 
-# Every push to main and every manual run runs the ordinary full suite, split
-# across parallel free runners. The advisory timezone matrix runs in timezones.yml.
+# Main runs and manual runs take the ordinary full suite, split across parallel
+# free runners. main-validate.yml starts main's run every three hours when main
+# has moved, and at once after a merge while main is red (not after every merge:
+# that was a fifth of all CI time). The advisory timezone matrix runs in timezones.yml.
 # Plain-Markdown PRs take the fast "Docs only" route.
 # Other PRs always run lint, types and the other TypeScript tests, and run the
 # Python, service-host and design jobs only when they change what those jobs
@@ -11,10 +13,13 @@ name: Validate
 # Branch protection requires the final "TypeScript and Python" job.
 on:
   pull_request:
-  push:
-    branches:
-      - main
   workflow_dispatch:
+    inputs:
+      timings:
+        description: DF-80 long-script timing budgets
+        type: choice
+        options: [enforce, report]
+        default: enforce
 
 permissions:
   contents: read
@@ -92,7 +97,7 @@ jobs:
           VERA_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           VERA_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         # Also from the base branch. Until the base has the script (this
-        # change's own PR), or on push and manual runs, everything runs.
+        # change's own PR), or on main and manual runs, everything runs.
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -f trusted/scripts/ci-areas.mjs ]; then
             cd candidate && node ../trusted/scripts/ci-areas.mjs
@@ -351,7 +356,8 @@ jobs:
         env:
           DF_LOAD_DIAGNOSTIC: "1"
           # Runner speed varies ~1.5x, so PRs and main report timing budgets; manual runs enforce them.
-          DF80_TIMINGS: ${{ github.event_name == 'workflow_dispatch' && 'enforce' || 'report' }}
+          # main-validate.yml dispatches with timings=report.
+          DF80_TIMINGS: ${{ github.event_name == 'workflow_dispatch' && inputs.timings != 'report' && 'enforce' || 'report' }}
         run: |
           node --test scripts/long-script.test.mjs
           node scripts/long-script.mjs
