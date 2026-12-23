@@ -3643,7 +3643,7 @@
     {
       "id": "s03.dfz-z22-open-cap.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -3667,7 +3667,7 @@
     {
       "id": "s03.dfz-z22-close-cap.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",

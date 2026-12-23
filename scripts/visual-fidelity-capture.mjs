@@ -922,13 +922,13 @@ export function evidenceImages(source, candidate, rectangles = []) {
 }
 
 /** Compare two captures of the same region at all three levels. */
-export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], exactWidths = [], limits = [], omitDesignOptions = [] } = {}) {
+export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], exactWidths = [], exactStyles = [], limits = [], omitDesignOptions = [] } = {}) {
   const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
   const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
   const pixels = compareRgba(leftPng, rightPng, { sizes, rectangles });
   const maskLimits = checkMaskLimits(left.base.png, right.base.png, limits, { acceptedSize: pixels.acceptedSize });
   const structure = left.base.structure && right.base.structure ?
-    compareStructure(left.base.structure, right.base.structure, { ignoreProperties, exactWidths, omitDesignOptions }) :
+    compareStructure(left.base.structure, right.base.structure, { ignoreProperties, exactWidths, exactStyles, omitDesignOptions }) :
     { match: false, differenceCount: 1, differences: [{ property: "region root", design: Boolean(left.base.structure), app: Boolean(right.base.structure) }] };
   const routes = (left.routes ?? []).map((route, index) => {
     const other = right.routes?.[index];
@@ -1355,7 +1355,6 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     for (const region of group.regions) {
       const regionPath = path.join(viewportPath, region.id);
       await mkdir(regionPath, { recursive: true });
-      const allowed = exceptionsFor(exceptions, region.id, viewportName);
       const firstCapture = renders[0]?.captures.get(region.id);
       const secondCapture = renders[1]?.captures.get(region.id);
       if (firstCapture?.original) await writeFile(path.join(regionPath, "design-original.png"), firstCapture.original.bytes);
@@ -1414,6 +1413,9 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         } finally {
           await opened?.context.close().catch(() => undefined);
         }
+        const allowed = exceptionsFor(exceptions, region.id, viewportName, {
+          design: firstCapture.base.png, app: appCapture.base.png,
+        });
         const comparison = compareCaptures(firstCapture, appCapture, allowed);
         return {
           measured: true,
