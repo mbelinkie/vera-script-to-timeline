@@ -105,6 +105,6 @@
 }
 
 /* One tip at a time: the approximate-times mark's own sentence (#1984) wins over the card's note. */
-#z20-script [data-z31-footage][data-z31-unwired]:has([data-approximate-times]:is(:hover, :focus))::after {
+#z20-script [data-z31-footage][data-z31-unwired][data-z31-row]:has([data-approximate-times][tabindex]:is(:hover, :focus))::after {
   display: none;
 }

@@ -307,7 +307,9 @@ export function mountLibraryPlayer(ctx) {
       const frameHeight = Math.max(120, bottom - top);
       // Match the locked expanded crop at the default sizes without forcing
       // short content taller or constraining a wider/custom or taller panel.
-      const trimHeight = 543 + Math.max(0, view.innerHeight - 800);
+      // The approximate-times notice adds its own height rather than pushing the trim controls out.
+      const notice = panel.querySelector(".z55-approximate");
+      const trimHeight = 543 + Math.max(0, view.innerHeight - 800) + (notice ? notice.offsetHeight + 8 : 0);
       panel.style.maxHeight = Math.min(frameHeight,
         expanded && state.model && !customWidth ? trimHeight : frameHeight) + "px";
       panel.style.width = width + "px";
