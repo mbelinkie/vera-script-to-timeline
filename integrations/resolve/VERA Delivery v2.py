@@ -37,6 +37,8 @@ TI_RUNTIME_FILES = (
     "lower_third_native.py",
     "ev24_fusion_spike.py",
     "studio_graphics_runtime.py",
+    "presenter_warning_validation.py",
+    "production_notes.py",
 )
 REQUEST_KEYS = {
     "schemaVersion",
