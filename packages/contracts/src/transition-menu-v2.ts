@@ -29,6 +29,11 @@ const catalog = [
   },
 ] as const satisfies readonly TransitionMenuDescriptorV2[];
 
+/** Every transition VERA can offer. */
+export function transitionCatalogIdsV2(): readonly string[] {
+  return catalog.map((entry) => entry.id);
+}
+
 /** Resolve builds on which VERA's own Build route was measured for each effect.
  * A test on someone's computer proves that Resolve accepts an effect there; it
  * does not widen what Build can place. */
@@ -113,6 +118,15 @@ export type TransitionAvailabilityV2 =
 const available = (): TransitionAvailabilityV2 => ({ available: true });
 const unavailable = (reason: string): TransitionAvailabilityV2 => ({ available: false, reason });
 
+/** Why the test results refuse this transition. Undefined when no results were
+ * supplied or they allow it; passing never widens what Build can place. */
+export function transitionTestRefusalV2(id: string, tested: readonly TestedTransitionV2[] | undefined): string | undefined {
+  if (!tested) return undefined;
+  const found = tested.find((entry) => entry.id === id);
+  if (!found) return "Not tested on this computer yet.";
+  return found.selectable ? undefined : found.reason ?? "It didn't pass its test on this computer.";
+}
+
 /** Catalog-level support, not permission to apply any duration or geometry. */
 export function transitionMenuAvailabilityV2(
   id: string, target?: TransitionBuildTargetV2,
@@ -125,11 +139,8 @@ export function transitionMenuAvailabilityV2(
       target.freshProject !== true || target.frameRate?.numerator !== 24 || target.frameRate?.denominator !== 1) {
     return unavailable("Requires a verified Studio target, fresh 24 fps Build and qualified Local CLI scripting.");
   }
-  if (target.testedTransitions) {
-    const tested = target.testedTransitions.find((entry) => entry.id === id);
-    if (!tested) return unavailable("Not tested on this computer yet.");
-    if (!tested.selectable) return unavailable(tested.reason ?? "It didn't pass its test on this computer.");
-  }
+  const refusal = transitionTestRefusalV2(id, target.testedTransitions);
+  if (refusal !== undefined) return unavailable(refusal);
   const cleared = transitionBuildRouteVersionsV2(id).includes(target.build);
   if (id === EDGE_WIPE_MENU_ID) {
     if (!cleared || target.edgeWipeCompositionQualified !== true) {

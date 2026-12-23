@@ -298,11 +298,14 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
+    const resolveInventory = new ProjectResolveInventoryService(auth, agents);
+    const resolveComputersFor = async (projectId: string, principal: PrincipalRef) =>
+      (await resolveInventory.view(projectId, principal)).computers;
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       submissions: new ProjectBuildSubmissionService(pool, auth, infrastructure.acceptedSources),
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector),
-      resolveInventory: new ProjectResolveInventoryService(auth, agents) });
+      resolveInventory });
     // Live collaboration (#384). Saved revisions are written at most every two
     // seconds while people type, and immediately whenever a request below
     // needs the saved script to be current.
@@ -384,13 +387,16 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       };
       const catalog = infrastructure.accountResearchCatalog?.(principal);
       return { authorizeTimelineProject,
+        resolveComputers: (projectId) => resolveComputersFor(projectId, principal),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
         youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
     };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts });
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts },
+        async (projectId) => await resolveComputersFor(projectId, await auth.authenticateRequest(
+          new Request(origin, { headers: { authorization } }), identity)));
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
       infrastructure.accountResearchCatalog && infrastructure.researchMedia,

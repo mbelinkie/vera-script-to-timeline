@@ -291,6 +291,7 @@
       "test/research-stash-audio-prepare.test.ts",
       "test/research-stash-audio.test.ts",
       "test/research-still-panel.browser.test.ts",
+      "test/resolve-inventory-transitions.test.ts",
       "test/role-write-denial.test.ts",
       "test/serve.test.ts",
       "test/shared-admission-fence.test.ts",

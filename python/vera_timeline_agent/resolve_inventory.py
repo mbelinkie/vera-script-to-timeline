@@ -56,6 +56,8 @@ _MAX_ITEM_BYTES = 480 * 1024
 # What reading a missing, damaged or locked template or pack can raise.
 _UNREADABLE = (OSError, RuntimeError, ValueError, EOFError, zlib.error)
 _UNREADABLE_PACK = (*_UNREADABLE, zipfile.BadZipFile)
+# Resolve takes a template bundle under either name; both are zip archives.
+_BUNDLES = {".drfx", ".zip"}
 
 # The transition test joins two 72-frame clips at frame 72 with a centered
 # 24-frame transition, the geometry RK-40 and RK-41 measured.
@@ -229,6 +231,7 @@ def _template(
     read: Callable[[], bytes],
     source: tuple[Path, str | None],
     profiles: Mapping[str, Mapping[str, Any]],
+    bundle: str | None = None,
 ) -> Item | None:
     path = PurePosixPath(relative)
     folder = "/".join(path.parts[:2])
@@ -241,8 +244,11 @@ def _template(
     ):
         return None
     kind, prefix = _FOLDERS[folder]
+    # Bundles often hold the same path inside, so theirs starts with the bundle.
+    # A loose file's id must never change: scripts and test results may hold it.
+    identity = relative if bundle is None else f"{bundle}\0{relative}"
     item = Item(
-        _item_id(prefix, path.stem, relative),
+        _item_id(prefix, path.stem, identity),
         kind,
         _display_name(path.stem),
         native_name=path.stem,
@@ -323,26 +329,30 @@ def scan_templates(
                     # Its drive may only be unplugged.
                     complete = False
                     continue
-                if path.suffix.lower() == ".drfx":
+                relative = path.relative_to(root.path).as_posix()
+                if path.suffix.lower() in _BUNDLES:
                     try:
                         with zipfile.ZipFile(path) as archive:
                             members = sorted(archive.namelist())
                     except _UNREADABLE_PACK:
                         complete = False
                         continue
-                    pack_read = True
+                    # A .zip without templates can't stand in for Resolve's pack.
+                    pack_read = pack_read or path.suffix.lower() == ".drfx"
                     for member in members:
                         item = _template(
                             member,
                             partial(_read_member, path, member),
                             (path, member),
                             profiles,
+                            relative,
                         )
                         if item:
+                            pack_read = True
                             found.append(item)
                     continue
                 item = _template(
-                    path.relative_to(root.path).as_posix(),
+                    relative,
                     partial(_read_file, path),
                     (path, None),
                     profiles,

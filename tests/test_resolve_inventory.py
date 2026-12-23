@@ -39,6 +39,7 @@ from vera_timeline_agent.resolve_inventory import (
     check,
     judge_preset,
     judge_transition,
+    read_setting,
     run_test,
     scan_templates,
 )
@@ -294,6 +295,70 @@ def test_one_damaged_template_does_not_stop_the_check(tmp_path: Path) -> None:
         "Bad": "file_unreadable",
         "Good": None,
     }
+
+
+def test_plain_zip_bundles_are_read_like_drfx(tmp_path: Path) -> None:
+    with zipfile.ZipFile(tmp_path / "Harbor Pack.ZIP", "w") as pack:
+        pack.writestr("Edit/Titles/Harbor Strap.setting", title("Name"))
+        pack.writestr("Edit/Transitions/Whip Pan.setting", "whip")
+    items, complete = scan_templates([TemplateRoot(tmp_path)], {})
+    assert complete
+    assert {(item.kind, item.name) for item in items} == {
+        ("title_template", "Harbor Strap"),
+        ("fusion_transition", "Whip Pan"),
+    }
+    assert [read_setting(item) for item in items if item.name == "Whip Pan"] == [
+        b"whip"
+    ]
+
+
+def test_a_zip_without_templates_is_skipped_but_a_damaged_one_is_not(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "Edit/Titles"
+    folder.mkdir(parents=True)
+    (folder / "Strap.setting").write_bytes(title("Name"))
+    with zipfile.ZipFile(folder / "Holiday photos.zip", "w") as other:
+        other.writestr("photo.jpg", "x")
+    items, complete = scan_templates([TemplateRoot(tmp_path)], {})
+    assert ([item.name for item in items], complete) == (["Strap"], True)
+    # It doesn't stand in for Resolve's own missing template pack either.
+    assert scan_templates([TemplateRoot(tmp_path, bundled=True)], {}) == (items, False)
+    # What a damaged bundle holds is unknown, so nothing may be reported gone.
+    (tmp_path / "Damaged.zip").write_bytes(b"not a zip")
+    assert scan_templates([TemplateRoot(tmp_path)], {}) == (items, False)
+    inventory = check(ExampleResolve([TemplateRoot(tmp_path)]), {})
+    assert inventory.lists is not None
+    for kind in ("title_template", "fusion_transition"):
+        assert inventory.lists[kind].status == "partial"
+
+
+def test_the_same_path_in_two_bundles_is_two_templates(tmp_path: Path) -> None:
+    member = "Edit/Titles/Lower Third 01.setting"
+    for folder, field in (("Harbor", "Name"), ("Coast", "Role")):
+        (tmp_path / folder).mkdir()
+        with zipfile.ZipFile(tmp_path / folder / "Titles.drfx", "w") as pack:
+            pack.writestr(member, title(field))
+    first, _ = scan_templates([TemplateRoot(tmp_path)], {})
+    assert [item.name for item in first] == ["Lower Third 01"] * 2
+    assert len({item.id for item in first}) == 2
+    assert {item.unsupported for item in first} == {"no_field_map"}
+    assert {read_setting(item) for item in first} == {title("Name"), title("Role")}
+    # The ids don't depend on where the Templates folder is.
+    moved = tmp_path.with_name("moved")
+    tmp_path.rename(moved)
+    again, _ = scan_templates([TemplateRoot(moved)], {})
+    assert [item.id for item in again] == [item.id for item in first]
+
+
+def test_templates_outside_a_bundle_keep_the_ids_they_had(tmp_path: Path) -> None:
+    folder = tmp_path / "Edit/Titles"
+    folder.mkdir(parents=True)
+    (folder / "Lower Third 01.setting").write_bytes(title("Name"))
+    items, _ = scan_templates([TemplateRoot(tmp_path)], {})
+    assert [item.id for item in items] == [
+        "resolve/fusion/title/lower-third-01-2da71c1d7f31"
+    ]
 
 
 def test_a_huge_library_still_fits_and_proves_nothing_gone() -> None:

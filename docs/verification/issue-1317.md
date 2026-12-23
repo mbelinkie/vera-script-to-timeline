@@ -90,4 +90,12 @@ The throwaway projects stay in the Resolve library, named `VERA … Test …`.
 - Passing does not widen Build. It places only Cross Dissolve and Edge Wipe,
   on the Resolve builds in `transitionBuildRouteVersionsV2`.
 - Two templates are "the same item" when their path inside the Templates
-  folder matches. Moving a template makes it a new item.
+  folder matches. Moving a template makes it a new item. For a template inside a
+  `.drfx` or `.zip` bundle, the path is the bundle's own path plus the path inside
+  it, so renaming a bundle makes its templates new items. Bundles with the same
+  name in the user and the all-users folders count as the same bundle.
+- Bundles named `.zip` are read like `.drfx`, as Resolve's Fusion Templates README
+  describes. Nobody has yet compared this with what Resolve shows.
+- Any paired computer can take the next Build, so a transition can be chosen only
+  when every paired computer that has completed a check passed it. A computer that
+  has never completed one is ignored. With no completed check, nothing changes.

@@ -1,4 +1,4 @@
-import { transitionBuildRouteVersionsV2, type TestedTransitionV2 } from "@vera/contracts/transition-menu-v2";
+import { transitionBuildRouteVersionsV2, transitionCatalogIdsV2, type TestedTransitionV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import type { ProjectAuthorizationService, SqlClient } from "@vera/project-authorization";
 
 import type { AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
@@ -369,4 +369,37 @@ export function testedTransitionsForBuild(computer: ResolveComputer): readonly T
   return computer.items.filter((item) => item.kind === "builtin_transition" || item.kind === "fusion_transition")
     .map((item) => ({ id: item.id, selectable: item.selectable,
       ...(item.reason ? { reason: item.reason.message } : {}) }));
+}
+
+/** The transitions a project may use now, from every paired computer's last check.
+ *
+ * Any paired computer can take the next Build, so a transition needs to pass on
+ * each one that has completed a check. A computer that never has says nothing,
+ * and with no check at all the answer is undefined: no results to apply. When the
+ * host attests which Resolve will build, only checks of that same Resolve count. */
+export function testedTransitionsForProject(
+  computers: readonly ResolveComputer[], target?: Pick<TransitionBuildTargetV2, "edition" | "build">,
+): readonly TestedTransitionV2[] | undefined {
+  const checked = computers.filter((computer) => computer.lastCheck !== null);
+  if (checked.length === 0) return undefined;
+  const counted = checked.filter(({ lastCheck }) => !target ||
+    lastCheck!.version === target.build && lastCheck!.edition === target.edition);
+  const results = counted.map((computer) => ({ name: computer.name, transitions: testedTransitionsForBuild(computer) }));
+  const ids = new Set([...transitionCatalogIdsV2(), ...results.flatMap(({ transitions }) => transitions.map(({ id }) => id))]);
+  return [...ids].map((id) => {
+    if (results.length === 0) {
+      return { id, selectable: false, reason: `No paired computer has checked Resolve ${target!.build} yet.` };
+    }
+    for (const { name, transitions } of results) {
+      const found = transitions.find((entry) => entry.id === id);
+      if (!found?.selectable) return { id, selectable: false, reason: `${name}: ${found?.reason ?? REASONS.not_tested!}` };
+    }
+    return { id, selectable: true };
+  });
+}
+
+/** Used when the stored checks can't be read: refuse, never guess. */
+export function unreadableTestedTransitions(): readonly TestedTransitionV2[] {
+  return transitionCatalogIdsV2().map((id) => ({ id, selectable: false,
+    reason: "VERA couldn't read which transitions passed their test. Try again." }));
 }
