@@ -121,6 +121,7 @@ async function captureWithinDeadline(
     }
     return {
       raster: observation.raster,
+      ...(observation.pdfObservation && { pdfObservation: observation.pdfObservation }),
       receipt: Object.freeze({
         schemaVersion: "capture-viewport-qualification/v1",
         profileId: profile.profileId,

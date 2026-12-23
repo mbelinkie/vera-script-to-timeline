@@ -56,7 +56,7 @@ export function mountZ70(ctx, pinned = pinnedLowerThirdSchema) {
   ctx.defer(dispose);
   const renderMusic = () => {
     dispose();
-    owned = createFloatingPanel(ctx.document, ctx.viewport(), cue);
+    owned = createFloatingPanel(ctx.document, ctx.viewport(), cue); owned = ctx.composeZ71Music?.(owned, cue) ?? owned;
     ctx.frame.append(owned);
   };
   if (cue) {

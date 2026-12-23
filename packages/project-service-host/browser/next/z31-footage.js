@@ -1,4 +1,5 @@
 import { isAuthoringReadOnly } from "./authoring-role.js";
+import { APPROXIMATE_TIMES, approximateTimesMark } from "./approximate-times.js";
 import { insertCard } from "./z20-card-order.js";
 import { footageCommentAnchorId, footageOccurrences } from "./z31-footage-model.js";
 import * as narrated from "./z31-footage-narrated.generated.js";
@@ -34,7 +35,8 @@ function footageText(card) {
         : "Full-frame footage. Narration is VO over this range.";
   const row = !standalone && card.ordinal !== null && card.rowName ? quoted(card.rowName) + ", visual " + card.ordinal + ", " : "";
   return {
-    headline, note, label: row + "Footage, " + headline + ". " + note + " — activate for details",
+    headline, note, label: row + "Footage, " + headline + ". " + note +
+      (card.approximateTimes ? " " + APPROXIMATE_TIMES : "") + " — activate for details",
     duration: card.waiting ? "Waiting for words · " + duration : duration,
     sound: { mute: "No sound", quiet: "Quiet sound", full: "Full sound" }[card.audioPolicy] ?? "Sound unavailable",
   };
@@ -45,19 +47,23 @@ function commentMarkerLabel(card) {
     (card.commentCount === 1 ? " comment." : " comments.") + " Opens in the Comments sidebar.";
 }
 
-// Narrated lifts have a number and type badge followed by a flexible spacer.
-// Add the runtime chip before that spacer without changing captured paths.
-function insertNarratedCommentMarker(document, element, card) {
+// Every lift's header ends its badges with a flexible spacer. Add a runtime chip
+// before it, in the spacer's own room, without changing captured paths.
+function insertBeforeSpacer(element, spacerPath, chip) {
   const header = [...element.children].find(node => node.getAttribute("data-df-node") === "0.0");
-  const spacer = [...(header?.children ?? [])].find(node => node.getAttribute("data-df-node") === "0.0.2");
-  if (!spacer) throw new Error("Missing narrated footage header spacer");
+  const spacer = [...(header?.children ?? [])].find(node => node.getAttribute("data-df-node") === spacerPath);
+  if (!spacer) throw new Error("Missing footage header spacer");
+  header.insertBefore(chip, spacer);
+}
+
+function insertNarratedCommentMarker(document, element, card) {
   const marker = document.createElementNS("http://www.w3.org/1999/xhtml", "button");
   marker.setAttribute("type", "button");
   marker.setAttribute("data-cmt-marker", card.placementId);
   marker.setAttribute("data-z31-narrated-comment", "");
   marker.setAttribute("aria-label", commentMarkerLabel(card));
   marker.append(document.createTextNode("❝ " + card.commentCount));
-  header.insertBefore(marker, spacer);
+  insertBeforeSpacer(element, "0.0.2", marker);
 }
 
 export function createFootageCard(document, card, viewport, role) {
@@ -97,6 +103,8 @@ export function createFootageCard(document, card, viewport, role) {
   if (!standalone && footageCommentAnchorId(card) && card.commentCount > 0) {
     insertNarratedCommentMarker(document, element, card);
   }
+  // The card is a button, so its own name (footageText) says the sentence as well.
+  if (card.approximateTimes) insertBeforeSpacer(element, standalone && !comments ? "0.0.1" : "0.0.2", approximateTimesMark(document));
   const attributes = {
     "data-z31-footage": card.key, "data-z31-row": card.rowId,
     "data-z31-placement": card.placementId, "data-z31-payload": card.payloadId,
@@ -112,6 +120,7 @@ export function createFootageCard(document, card, viewport, role) {
   });
   if (card.cue !== null) attributes["data-z31-cue"] = String(card.cue);
   if (card.waiting) attributes["data-z31-waiting"] = "true";
+  if (card.cutaway) attributes["data-z31-cutaway"] = "true";
   for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
   // Opening the clip (the card itself), ⋯ and the comment marker are not wired yet. They
   // look as designed, say "Not available yet" only on hover or focus (z31-footage.css),

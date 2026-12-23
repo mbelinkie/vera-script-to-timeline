@@ -9,6 +9,12 @@
   line-clamp: 2;
 }
 
+/* r36 cardStyle indents only a cutaway (30 px, or 22 px at 1024 x 768). The narrated
+   lifts were captured from one, so every other footage card drops that margin. */
+#z20-script [data-z31-footage]:not([data-z31-cutaway]) {
+  margin-left: 0;
+}
+
 /* Runtime narrated marker: the same chip as the lifted standalone marker.
    Leave the type badge, flexible spacer, and menu at their captured paths. */
 #z20-script [data-z31-footage] [data-z31-narrated-comment] {
@@ -96,4 +102,9 @@
 #z20-script [data-z31-footage] [data-z31-unwired]:hover::after,
 #z20-script [data-z31-footage] [data-z31-unwired]:focus-visible::after {
   display: block;
+}
+
+/* One tip at a time: the approximate-times mark's own sentence (#1984) wins over the card's note. */
+#z20-script [data-z31-footage][data-z31-unwired][data-z31-row]:has([data-approximate-times][tabindex]:is(:hover, :focus))::after {
+  display: none;
 }

@@ -72,7 +72,7 @@ it("serves the DF-53 planner and its existing shared pure helpers through same-o
 });
 
 it("serves the rebuilt divider controller, planner and shared row helper", async () => {
-  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/row-model.js"]) {
+  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/next/z20-section-controls.js", "/row-model.js", "/rows-editor.js"]) {
     const response = await get(path);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toContain("text/javascript");
@@ -88,7 +88,7 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
     "/visual-selection.js", "/visual-only-actions.js", "/research-panel.js",
     "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js",
     "/research-search.js", "/lower-third.js", "/contracts/browser/authoring-v2-json.js",
-    "/ev24-lower-third-schema.js", "/collaboration-client.js",
+    "/ev24-lower-third-schema.js", "/collaboration-client.js", "/sorting-rebase.js",
   ]);
   const pending = new Set(["/next/app.js"]);
   const visited = new Set<string>();
