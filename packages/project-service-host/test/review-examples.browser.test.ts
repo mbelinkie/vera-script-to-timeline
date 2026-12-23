@@ -326,6 +326,13 @@ describe("what the review refuses, and how it words an answer", () => {
     // A heading saved again without a change is still the same heading.
     expect(reviewChange(older, edited(blocks => { blocks[heading(blocks)]!.version = 7; })).marks).toEqual([]);
   });
+  it("reads a framing change as one, whoever chose the framing", () => {
+    const eighteen = (framing: object) => bank({ change: { 18: () => narration(18, TEXT[18], () => [base(181, { ...camera("wide"), ...framing })]) } });
+    const older = eighteen({ framing: "wide", framingBy: "vera" });
+    expect(reviewChange(older, eighteen({ framing: "tight" })).marks).toEqual([{ kind: "frame", rowId: id(18), slotId: id(181) }]);
+    // Keeping VERA's framing by hand changes nothing on screen.
+    expect(reviewChange(older, eighteen({ framing: "wide" })).marks).toEqual([]);
+  });
   it("names the timeline version that was really updated", () => {
     const result = (status: string) => reviewStatus("outbound", null, { result: status });
     const done = result("Verified in v5");

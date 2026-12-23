@@ -269,8 +269,9 @@ export function rowStructure(older, newer, moved = null) {
 }
 
 const isCamera = payload => payload?.kind === "on_camera";
-// What a card shows. Framing is a setting of the same card, not a different picture.
-const picture = payload => JSON.stringify(isCamera(payload) ? { ...payload, framing: "" } : payload);
+// What a card shows. Framing is a setting of the same card, not a different picture, and who
+// chose it (`framingBy`) shows nowhere.
+const picture = payload => JSON.stringify(isCamera(payload) ? { ...payload, framing: "", framingBy: "" } : payload);
 const visuals = row => [...content(row).map(slot => ({ id: slot.id, payload: slot.payload })),
   ...(row.overlayEvents ?? []).map(event => ({ id: event.id, payload: event.payload, overlay: event }))];
 
