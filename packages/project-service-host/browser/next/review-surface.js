@@ -96,7 +96,9 @@ async function createChange({ document, host, direction, change, index, count, e
     state.answer = value;
     paint();
     onAnswer();
-    const surface = !follow ? null : direction === "outbound" ? value ? "SCRIPT" : "RESOLVE" : SHOWS[value];
+    // The combined result is only on show while it is the chosen outcome.
+    const shows = SHOWS[value] ?? (state.surface === "RESULT" ? newer : null);
+    const surface = !follow ? null : direction === "outbound" ? value ? "SCRIPT" : "RESOLVE" : shows;
     if (surface && sides[surface]) show(surface);
   };
   const action = name => {
@@ -250,7 +252,7 @@ async function createChange({ document, host, direction, change, index, count, e
   paint();
   paintTabs();
   return {
-    section, change, answer, status: read, extras, sides,
+    section, change, answer, answered: () => state.answer, status: read, extras, sides,
     summary: change.summary ?? change.name,
     async open() {
       await runtime.loadStateStyles(receipt());
@@ -315,6 +317,8 @@ export async function mountReview({ document, host, direction, change, changes =
     old.close();
     old.section.replaceWith(item.section);
     items[index] = item;
+    // The choice belongs to the change, not to the version of its row. Read it last: it can change until here.
+    if (!old.change.blocked && !old.change.result) item.answer(old.answered(), false);
     await item.open();
     paint();
     item.focus();

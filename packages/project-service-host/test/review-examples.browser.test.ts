@@ -163,7 +163,8 @@ describe("the remaining r14 review examples on the live script rows", () => {
     await page.close();
   }, 60_000);
 
-  it.concurrent("redraws a row from the newer script version on request", async () => {
+  // Polling needs the test's own `expect` when tests run side by side.
+  it.concurrent("redraws a row from the newer script version on request", async ({ expect }) => {
     const page = await open("O03", "outbound");
     await page.getByRole("button", { name: "Update row" }).click();
     await expect.poll(() => drawn(page)).toEqual(["words plain words that are"]);
@@ -171,7 +172,44 @@ describe("the remaining r14 review examples on the live script rows", () => {
     await page.close();
   }, 60_000);
 
-  it.concurrent("updates a row once however often the button is pressed", async () => {
+  it.concurrent.each(["1280", "1024"] as const)("keeps the choice made before a row is updated, at %s", async size => {
+    for (const ticked of [false, true]) {
+      const page = await open("O03", "outbound", "", size), box = page.getByRole("checkbox");
+      expect(await box.isChecked()).toBe(true);
+      await box.uncheck();
+      if (ticked) await box.check();
+      await settled(page);
+      await page.getByRole("button", { name: "Update row" }).click();
+      await page.getByRole("button", { name: "Update row" }).waitFor({ state: "detached" });
+      await settled(page);
+      expect(await drawn(page)).toEqual(["words plain words that are"]);
+      expect(await box.isChecked()).toBe(ticked);
+      expect(await page.locator(".review-status").innerText()).toContain(ticked ? "Selected" : "Skipped");
+      expect(await page.locator("#review-totals strong").innerText()).toBe(ticked ? "1 selected" : "0 selected · 1 skipped · 0 blocked");
+      expect(await page.getByRole("button", { name: "Update timeline", exact: true }).getAttribute("aria-disabled")).toBe(String(!ticked));
+      await page.close();
+    }
+  }, 60_000);
+
+  it.concurrent.each(["1280", "1024"] as const)("stops showing the combined script once the change is deferred, at %s", async size => {
+    const page = await open("C17a", "inbound", "", size), source = page.locator(".review-source");
+    await page.getByRole("button", { name: "Combine both changes" }).click();
+    await settled(page);
+    expect(await source.innerText()).toBe("Script after reconciling");
+    await page.getByRole("button", { name: "Defer" }).click();
+    await settled(page);
+    expect(await source.innerText()).toContain("Current Resolve");
+    expect(await page.getByRole("tab", { name: "RESOLVE" }).getAttribute("aria-selected")).toBe("true");
+    expect(await drawn(page)).toEqual(["overlay-edge 151"]);
+    // Deferring while looking at a side leaves that side on screen.
+    await view(page, "SCRIPT");
+    await page.getByRole("button", { name: "Defer" }).click();
+    await settled(page);
+    expect(await source.innerText()).toBe("Current script");
+    await page.close();
+  }, 60_000);
+
+  it.concurrent("updates a row once however often the button is pressed", async ({ expect }) => {
     const page = await open("O03", "outbound");
     await page.getByRole("button", { name: "Update row" }).evaluate((button: HTMLElement) => { button.click(); button.click(); });
     await expect.poll(() => drawn(page)).toEqual(["words plain words that are"]);
