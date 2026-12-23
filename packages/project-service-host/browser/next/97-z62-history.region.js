@@ -52,6 +52,7 @@ export default {
   // It follows the script by itself, so a redraw never closes it or drops what is in it.
   persistOnScriptRemount: true,
   styleOrder: 162,
+  shouldLoadStyles: ctx => Boolean(ctx.savedProject) && requestedFloat(ctx.params) === "history",
   styles: [
     "z62-history.generated.css",
     "z62-checkpoint-label.generated.css",

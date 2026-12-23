@@ -40,6 +40,7 @@
   "test/migrate.test.ts": 0.0,
   "test/next-assets.test.ts": 0.1,
   "test/next-font.test.ts": 0.2,
+  "test/next-approximate-times.browser.test.ts": 110.0,
   "test/next-footage-indent.browser.test.ts": 6.0,
   "test/next-history.test.ts": 2.1,
   "test/next-live-edits.browser.test.ts": 140,
