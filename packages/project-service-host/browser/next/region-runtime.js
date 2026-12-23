@@ -63,7 +63,7 @@ function isSelfContained(css) {
 const styleDocuments = new WeakMap();
 
 async function fetchStyle(document, file) {
-  const response = await document.defaultView.fetch(new URL("./" + file, document.baseURI), {
+  const response = await document.defaultView.fetch(new URL("/next/" + file, document.baseURI), {
     mode: "same-origin", redirect: "error",
   });
   if (!response.ok || !/^text\/css(?:;|$)/iu.test(response.headers.get("content-type") ?? "")) {
