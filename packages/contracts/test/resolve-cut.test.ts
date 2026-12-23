@@ -124,6 +124,12 @@ test.each([
   assert.deepEqual(spoken(bindRecording(input.document, input.dependencies, audioHash, frames)), expected);
 });
 
+test("a trim that moved only the start plays to the end of the recording", () => {
+  const input = trimmedRow();
+  delete rowOf(input.document).resolveCut!.narrationFrames;
+  assert.deepEqual(spoken(bindRecording(input.document, input.dependencies, AUDIO_A, 96)), { start: 12, length: 84, warnings: [] });
+});
+
 test("an older trim that does not name its recording never cuts words, and says so", () => {
   const input = trimmedRow();
   delete rowOf(input.document).resolveCut!.narrationAudioHash;

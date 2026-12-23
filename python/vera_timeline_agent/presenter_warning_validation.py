@@ -452,6 +452,16 @@ def _expected_narration_trim_warnings(
     return expected
 
 
+def narration_trim_warnings(report: Json) -> tuple[str, ...]:
+    """The rows whose saved Resolve trim this build left out, for its output."""
+    return tuple(
+        f"row {diagnostic['entity']['id']}: {diagnostic['message']}"
+        for diagnostic in report.get("diagnostics", [])
+        if diagnostic.get("code") == "SOURCE_MAPPING_MISMATCH"
+        and diagnostic.get("entity", {}).get("path") == "resolveCut"
+    )
+
+
 def _diagnostic_recovery_actions(diagnostics: list[Json], manifest: Json) -> list[Json]:
     """Derive canonical recovery rows in the compiler's global diagnostic order."""
     kinds: list[str] = []

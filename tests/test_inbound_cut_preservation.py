@@ -16,6 +16,7 @@ from test_inbound_write import ROOT, bind, digest, expand, uid
 from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.presenter_warning_validation import (
     OutputConsistencyError,
+    narration_trim_warnings,
     validate_temporary_presenter_report,
 )
 from vera_timeline_agent.review_target_rules import inbound_review
@@ -846,20 +847,49 @@ def test_an_older_unnamed_trim_is_never_guessed_to_fit(tmp_path: Path) -> None:
     assert "narrationAudioHash" not in cut
     assert spoken(compile_inputs(rebound(script, older["dependencies"]))) == (0, 96)
 
-    # Trimming the narration itself again measures it on a known recording.
-    narration = next(e for e in built["events"] if e["kind"] == "narration")
+
+@pytest.mark.parametrize(
+    ("start", "length", "expected"),
+    [
+        # Frames 12 to 92 of a 144 frame recording were built. The edge the
+        # editor left alone came from the older trim, which may be another
+        # recording's, so it goes back to the recording's own edge.
+        pytest.param(12, 70, (0, 82), id="tail"),
+        pytest.param(20, 72, (20, 124), id="head"),
+        pytest.param(20, 60, (20, 60), id="both"),
+    ],
+)
+def test_a_retrim_keeps_only_the_edges_the_editor_moved_from_an_unnamed_trim(
+    start: int, length: int, expected: tuple[int, int], tmp_path: Path
+) -> None:
+    accepted, _ = narration_trim_built(tmp_path)
+    older = without_recording(recorded_again(accepted, NEW_WORDS, "d", 144))
+    # The compiler of that time cut the new recording with the old bounds.
+    built = compile_inputs(older)
+    (narration,) = [e for e in built["events"] if e["kind"] == "narration"]
+    narration["sourceRange"] = {"startFrame": 12, "endFrame": 92}
+    narration["recordRange"] = {"startFrame": 0, "endFrame": 80}
+    case = review_of(older, built, older, built)
+    now = {
+        "durationFrames": (80, length),
+        "sourceStartFrame": (12, start),
+        "sourceEndFrame": (92, start + length),
+    }
     seen_item(case, narration["eventId"]).update(
         status=["trimmed"],
         changes={
-            "durationFrames": {"before": 80, "after": 70},
-            "sourceEndFrame": {"before": 92, "after": 82},
+            k: {"before": was, "after": to} for k, (was, to) in now.items() if was != to
         },
     )
+    row = older["document"]["activeDraft"]["blocks"][0]["id"]
     script = save_and_reload(
-        reconcile_script(original, case, {row: "Accept Resolve"}), tmp_path
+        reconcile_script(
+            json.dumps(older["document"]).encode(), case, {row: "Accept Resolve"}
+        ),
+        tmp_path,
     )
-    assert cut_of(script, row)["narrationAudioHash"] == "sha256:" + "f" * 64
-    assert spoken(compile_inputs(rebound(script, older["dependencies"]))) == (12, 70)
+    assert cut_of(script, row)["narrationAudioHash"] == "sha256:" + "d" * 64
+    assert spoken(compile_inputs(rebound(script, older["dependencies"]))) == expected
 
 
 def test_a_trim_of_the_new_recording_forgets_the_old_ones_start(tmp_path: Path) -> None:
@@ -908,6 +938,8 @@ def test_packaging_admits_only_the_true_trim_warning(
         del script["activeDraft"]["blocks"][0]["primaryVisualSequence"]
     assert [d["severity"] for d in report["diagnostics"]] == ["warning"]
     assert validate_temporary_presenter_report(document, manifest, report) == set()
+    (said,) = narration_trim_warnings(report)
+    assert said.endswith(report["diagnostics"][0]["message"])
 
     changed = deepcopy(report)
     changed["diagnostics"][0]["message"] = "Something else."

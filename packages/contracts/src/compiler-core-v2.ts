@@ -866,6 +866,7 @@ function matchedMusicDurationFrames(
 /**
  * The accepted Resolve trim for this recording, or none: bounds measured on
  * another recording, or on one the script does not name, would cut words.
+ * A bound that is absent is the recording's own edge.
  */
 export function narrationTrimV2(block: NarrationBlockV2, audioHash: string): { startFrame?: number; frames?: number; ignored?: string } {
   const { narrationSourceStartFrame: startFrame, narrationFrames: frames, narrationAudioHash: madeFor } = block.resolveCut ?? {};
@@ -964,7 +965,8 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
         tokenTimes.set(mark.tokenId, { start, end, evidenced: !!end });
         if (start) tokenFrames.set(mark.tokenId, framesAt(start, rateFraction(dependencies.timeline.frameRate)));
       }
-      const durationFrames = narrationTrimV2(block, audio.audioHash).frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
+      const trim = narrationTrimV2(block, audio.audioHash);
+      const durationFrames = trim.frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate) - (trim.startFrame ?? 0);
       rows.push({ kind: "narration", block, map, startFrame: cursor, durationFrames, tokenFrames, tokenTimes });
       cursor = safe(BigInt(cursor) + BigInt(durationFrames), "timeline duration");
       continue;
@@ -1004,7 +1006,8 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
         tokenFrames.set(item.tokenId, framesAt(start, rateFraction(dependencies.timeline.frameRate)));
         prior = start;
       });
-      const durationFrames = narrationTrimV2(block, audio.audioHash).frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
+      const trim = narrationTrimV2(block, audio.audioHash);
+      const durationFrames = trim.frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate) - (trim.startFrame ?? 0);
       if (durationFrames <= 0) throw new RangeError("narration audio collapses to zero frames");
       const audioDuration = frac(BigInt(audio.durationSamples), BigInt(audio.sampleRate));
       if (map.tokens.some((item) => {

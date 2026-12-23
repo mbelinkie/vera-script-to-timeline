@@ -534,7 +534,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
       const trim = narrationTrimV2(block, audio.audioHash);
       if (trim.ignored) row.notices.push(trim.ignored);
       head = trim.startFrame ?? 0;
-      frames = trim.frames ?? frames;
+      frames = trim.frames ?? frames - head;
       sounds.push({ id: `narration:${block.id}`, rowId: block.id, startFrame: row.startFrame, endFrame: row.startFrame + frames, timing: "measured", kind: "narration", voice: "generated",
         audioId: audio.narrationAssetId, cacheAssetId: audio.cacheAssetId, locator: audio.locator, sourceStartFrame: head, name: "Narration", status: "available", card: null });
     }
