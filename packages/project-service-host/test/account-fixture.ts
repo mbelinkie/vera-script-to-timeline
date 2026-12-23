@@ -32,8 +32,9 @@ interface QaAuthoringFixture {
 export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number,
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
   problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
+  database?: { db: PGlite; pool: QaPgPool },
   accountResearch?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture">,
-  seed?: ScriptDocumentV2, database?: { db: PGlite; pool: QaPgPool }) {
+  seed?: ScriptDocumentV2) {
   const localMode = qaAuthoring !== undefined || localIdentity;
   // A measurement may bring its own disposable database and real connection pool.
   const db = database?.db ?? new PGlite(); await db.waitReady;

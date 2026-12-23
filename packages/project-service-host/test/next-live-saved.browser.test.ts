@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import type { SectionBlock } from "@vera/contracts/v2";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { caret, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
+import { accountFixture } from "./account-fixture.js";
+import { caret, narration, opened, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
 
 // #1979: edits the host saves itself (Stash placement, Restore) and Sorting, with
 // two signed-in people on /next/. Each arrives on the other page without a reload.
@@ -112,6 +114,84 @@ it("sorts rows under the other person's typing, and accepting keeps their words"
     await shows(b, after);
     await shows(a, after);
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(after);
+  });
+}, 90_000);
+
+it("moves a section while the other person types in it, and both see it in its new place", async () => {
+  const seed = await accountFixture();
+  const saved = await seed.documents.getDocument(seed.projectId, seed.actors.owner!);
+  const document = structuredClone(saved.document);
+  const section = (title: string): SectionBlock => {
+    const id = randomUUID();
+    return { type: "section", id, orderKey: "section-" + id, title, version: 1 };
+  };
+  const [first, second] = [section("Opening"), section("Ending")];
+  const [one, two, three] = ["alpha one", "beta two", "gamma three"].map(narration);
+  document.activeDraft.blocks = [first, one!, two!, second, three!];
+  await seed.documents.putDocument(seed.projectId, seed.actors.owner!, {
+    expectedRevision: saved.revision, clientMutationId: randomUUID(), document });
+  await opened(seed, async ({ h, open }) => {
+    const [a, b] = await Promise.all([open("owner", "&z56-state=sorting"), open("editor")]);
+    await expect.poll(() => sortOrder(a)).toEqual([one!.id, two!.id, three!.id]);
+    await caret(b, three!.id, 11);
+    const typing = b.keyboard.type(" typed while it moves", { delay: 60 });
+    await a.locator(`[data-osechandle="${second.id}"]`).click();
+    await a.locator(`[data-z56-dialog] [data-before-section-id="${first.id}"]`).click();
+    await expect.poll(() => sortOrder(a), { timeout: 15_000 }).toEqual([three!.id, one!.id, two!.id]);
+    await typing;
+    const words = "gamma three typed while it moves";
+    expect(await texts(b)).toEqual(["alpha one", "beta two", words]);
+    await acceptSorting(a);
+    for (const page of [b, a]) await shows(page, [words, "alpha one", "beta two"]);
+    // B is still in the row that moved, and goes on writing there.
+    expect(await place(b)).toEqual([three!.id, words.length, words.length]);
+    await b.keyboard.type("!");
+    await shows(a, [words + "!", "alpha one", "beta two"]);
+    const order = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.map(block => block.id);
+    await expect.poll(order, { timeout: 10_000 }).toEqual([second.id, three!.id, first.id, one!.id, two!.id]);
+    await expect.poll(async () => (await savedTexts(h))[1], { timeout: 10_000 }).toBe(words + "!");
+    expect([await status(a), await status(b)]).toEqual(["", ""]);
+  });
+}, 90_000);
+
+it("adds, renames and undoes a section break while the other person writes, without losing the name being typed", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const headings = (page: Page) => page.locator("#z20-script [data-sechead] h2").allInnerTexts();
+    await caret(b, rows[0]!, 9);
+    const typing = b.keyboard.type(" typed the whole time", { delay: 60 });
+    await a.locator(`[data-z20-gap-from="${rows[1]!}"][data-z20-gap-to="${rows[2]!}"] [data-z20-gap-more]`).click();
+    await a.locator('[data-z20-section-item="add"]').click();
+    await a.keyboard.type("The crossing", { delay: 60 });
+    await typing;
+    // B adds a row too: the unfinished name stays where it is.
+    await b.keyboard.press("Tab");
+    await b.keyboard.type("new row");
+    await expect.poll(async () => (await texts(b)).includes("new row")).toBe(true);
+    expect(await a.locator("[data-secedit]").inputValue()).toBe("The crossing");
+    await a.keyboard.press("Enter");
+    const words = ["alpha one typed the whole time", "new row", "beta two", "gamma three"];
+    for (const page of [a, b]) {
+      await expect.poll(() => headings(page), { timeout: 5_000 }).toEqual(["The crossing"]);
+      await shows(page, words);
+    }
+    await a.locator("[data-sechead]").hover();
+    await a.locator("[data-secmore]").click();
+    await a.locator('[data-z20-section-item="rename"]').click();
+    await a.keyboard.type("Fog");
+    await a.keyboard.press("Enter");
+    await expect.poll(() => headings(b), { timeout: 5_000 }).toEqual(["Fog"]);
+    await a.locator("[data-undo]").click();
+    await expect.poll(() => headings(b), { timeout: 5_000 }).toEqual(["The crossing"]);
+    await undoFocused(a);
+    // Undoing the break takes nothing of B's with it.
+    await a.locator("[data-undo]").click();
+    for (const page of [a, b]) {
+      await expect.poll(() => headings(page), { timeout: 5_000 }).toEqual([]);
+      await shows(page, words);
+    }
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(words);
+    expect([await status(a), await status(b)]).toEqual(["", ""]);
   });
 }, 90_000);
 

@@ -6,7 +6,7 @@ import { assertUnique, discoverStateHooks, formatMeasurement, isViewerState, mea
   measurePairs, resolveState, revealWhole, selectPairs, unreachableReason, withMeasurementState } from "./measure-region.mjs";
 import { assertReceipt, createFixtureSelector, measureReference, requiredRoleAccount, requestedRoleAccounts, withRoleAccountSession } from "./measure-seed.mjs";
 import { headerRoleAccount } from "./z10-header.measure-state.mjs";
-import { stateHook as extrasHook } from "./z68-extras.measure-state.mjs";
+import { provisionZ68EmptyFixture, provisionZ68Fixture } from "./z68-extras-fixture.mjs";
 
 const sizes = Object.keys(VIEWPORTS);
 const region = { id: "s03.dfz-future.default", status: "pending", state: "s03.default",
@@ -607,18 +607,19 @@ test("measurement readiness timeout identifies receipt stage and frame state wit
   }
 });
 
-test("Extras manifest regions stay pending and only the populated one selects the saved fixture", async () => {
+test("pending Extras regions select their own saved fixtures at both sizes", async () => {
   const { regions } = (await loadFidelityInputs()).regions;
   const hooks = await discoverStateHooks();
-  for (const name of ["empty", "few"]) {
-    const r = regions.find(item => item.id === "tl1107.dfz-z68-extras." + name);
-    assert.equal(r.status, "pending");
-    assert.deepEqual(r.viewports, sizes);
-    const plan = resolveState(r, hooks);
-    assert.ok(plan, r.id);
-    assert.equal(typeof plan.provisionFixture, name === "few" ? "function" : "undefined", r.id);
+  for (const [name, provisionFixture] of [["empty", provisionZ68EmptyFixture], ["few", provisionZ68Fixture]]) {
+    const id = "tl1107.dfz-z68-extras." + name;
+    const region = regions.find(item => item.id === id);
+    assert.ok(region, id);
+    assert.equal(region.status, "pending");
+    assert.deepEqual(region.viewports, sizes);
+    const plan = resolveState(region, hooks);
+    assert.ok(plan, id);
+    assert.equal(plan.provisionFixture, provisionFixture, id);
   }
-  assert.equal(typeof resolveState(regions.find(r => r.id.endsWith("z68-extras.few")), [extrasHook]).provisionFixture, "function");
 });
 
 test("selection measurement routes Viewer and invalid states only through a real Viewer role", async () => {

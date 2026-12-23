@@ -664,6 +664,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     followPlace();
   }
 
+  // What a script redraw leaves mounted, with its focus and everything typed in it. None of
+  // it may hold back someone else's edit: it can stay open for as long as its reader likes.
+  const staysOpen = "#next-z10-header, #next-side-panel, [data-z62-history], .z55-player";
   // Never redraw under a gesture, an open menu or dialog, or a field being filled in.
   function inTheMiddle() {
     // The Sorting list stands in for the script and follows it by itself. A pending
@@ -673,10 +676,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage ||
         frame.dataset.state !== "ready" || overlayOpen(document)) return true;
     const active = document.activeElement;
-    if (active?.matches?.("input, textarea, select") && frame.contains(active)) return true;
-    if (document.querySelector("[data-z58-discussion], [data-cmt-selbar], [data-z54-dragging]")) return true;
+    if (active?.matches?.("input, textarea, select") && frame.contains(active) && !active.closest(staysOpen)) return true;
+    if (document.querySelector("[data-cmt-selbar], [data-z54-dragging]")) return true;
     return [...frame.querySelectorAll('[role="dialog"], [role="menu"], dialog[open]')]
-      .some(node => !node.closest("#next-z10-header") && node.getClientRects().length > 0);
+      .some(node => !node.closest(staysOpen + ', [data-f="float"]') && node.getClientRects().length > 0);
   }
   // A row someone else removed while words were being typed into it here.
   function keepRemovedWords() {
@@ -719,6 +722,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         // They have since gone elsewhere on the page: only say where their keys belong.
         if (!taking) return writing ? { rowId: row.id, offset: at.end } : null;
         if (writing) { taking(prose); prose.focus({ preventScroll: true }); }
+        // A selection left in the script must not take focus out of a field beside it.
+        if (!writing && document.activeElement?.matches("input, textarea, select")) return null;
         select(prose, ...(place.anchor <= place.focus ? [at.start, at.end] : [at.end, at.start]));
         return writing ? { rowId: row.id, offset: at.end } : null;
       });
@@ -831,8 +836,25 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     project.head = { ...project.head, document: shown, ...head };
   }
   drawnWritable = writable();
-  return {
+  const page = {
     writer, reading, withComments,
+    /** The same chosen words in the script as it is saved now, or null if they have changed. */
+    async freshComment(capture, account) {
+      const { blockId, startTokenId, endTokenId } = capture.anchor;
+      try {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await page.current();
+          const { head } = mounted();
+          if (head.revision === capture.documentRevision) return capture;
+          const row = rowOf(head.document, blockId);
+          const [from, to] = [startTokenId, endTokenId].map(id => row?.tokens?.find(token => token.id === id));
+          if (!from || !to || row.text.slice(from.startOffset, to.endOffset) !== capture.liveText.quote) return null;
+          const fresh = await account.capture(head, capture.anchor);
+          if (fresh) return fresh.liveText?.quote === capture.liveText.quote ? fresh : null;
+        }
+      } catch { /* Not known here: the service checks the words it was given. */ }
+      return capture;
+    },
     /** The page as saved, drawn and with its comments: what a new comment is captured against. */
     async current() {
       const saved = () => {
@@ -849,8 +871,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       }
       const drawn = mounted();
       if (drawn.head.revision === head.revision && drawn.head.document === binding.readDocument()) return;
-      if (document.querySelector("[data-z58-discussion]")) throw new Error("Finish the open discussion first.");
       await redraw();
     },
   };
+  return page;
 }

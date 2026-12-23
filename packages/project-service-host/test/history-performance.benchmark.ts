@@ -301,7 +301,7 @@ try {
   console.log("HISTORY_BENCH_CONFIG", JSON.stringify({ baseline, candidate, samples, words: 600, database: server ? "PostgreSQL" : "PGlite" }));
   for (const count of revisionCounts) {
     const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      false, undefined, undefined, undefined, server ? await postgres(server) : undefined);
+      false, undefined, server ? await postgres(server) : undefined);
     try {
       const fixture = await seed(h, count);
       await measure(browser, h, fixture, "main-reader", 0); // Warm the host; not counted.
