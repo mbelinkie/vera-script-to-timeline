@@ -14,12 +14,6 @@ name: Validate
 on:
   pull_request:
   workflow_dispatch:
-    inputs:
-      timings:
-        description: DF-80 long-script timing budgets
-        type: choice
-        options: [enforce, report]
-        default: enforce
 
 permissions:
   contents: read
@@ -355,9 +349,9 @@ jobs:
         if: ${{ matrix.part == 'app' }}
         env:
           DF_LOAD_DIAGNOSTIC: "1"
-          # Runner speed varies ~1.5x, so PRs and main report timing budgets; manual runs enforce them.
-          # main-validate.yml dispatches with timings=report.
-          DF80_TIMINGS: ${{ github.event_name == 'workflow_dispatch' && inputs.timings != 'report' && 'enforce' || 'report' }}
+          # Runner speed varies ~1.5x, so PRs and main report timing budgets; manual runs
+          # on other branches enforce them.
+          DF80_TIMINGS: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'enforce' || 'report' }}
         run: |
           node --test scripts/long-script.test.mjs
           node scripts/long-script.mjs
@@ -621,3 +615,18 @@ jobs:
                   expect "$RUN_DESIGN" "$SEED" ;;
             *) exit 1 ;;
           esac
+
+  cover-new-head:
+    # A red main run may finish behind the head. GitHub fires no workflow_run
+    # event for runs the scheduler started itself, so ask the scheduler here.
+    name: Start a run for a newer main head
+    needs: [result]
+    if: ${{ always() && needs.result.result == 'failure' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run main-validate.yml --ref main --repo "$GITHUB_REPOSITORY"

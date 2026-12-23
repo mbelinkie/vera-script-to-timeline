@@ -5,8 +5,9 @@ The working rules live in [AGENTS.md](../AGENTS.md) (simplified on 2026-11-04,
 
 - **Locally:** focused tests, then `npm run validate:fast`. Never the full
   suite on the Mac.
-- **CI:** every PR and every push to `main` runs the ordinary `Validate`
-  workflow in GitHub Actions, split across parallel free runners. The [advisory
+- **CI:** every PR runs the ordinary `Validate` workflow in GitHub Actions,
+  split across parallel free runners. `main` gets the same run every three hours
+  when it has moved, and at once while it is red (`main-validate.yml`). The [advisory
   timezone checkpoint](TIMEZONE_CHECKPOINT.md) runs separately. PRs that
   change only allowlisted Markdown take the fast `Docs only` route. The
   required check is `TypeScript and Python`.

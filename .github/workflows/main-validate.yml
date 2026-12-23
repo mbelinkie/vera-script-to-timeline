@@ -1,18 +1,14 @@
 name: Main validation schedule
 
 # Starts Validate on main: every three hours when main has no run for its head,
-# and at once when main is red (after a merge, or after a red run finished behind
-# the head), so a fix and the Conductor's recovery are never left waiting.
+# and at once when main is red (after a merge, or when a red run finished behind
+# the head: validate.yml starts this itself), so a fix and the Conductor's
+# recovery are never left waiting.
 
 on:
   schedule:
     - cron: '23 */3 * * *'
   push:
-    branches:
-      - main
-  workflow_run:
-    workflows: [Validate]
-    types: [completed]
     branches:
       - main
   workflow_dispatch:
@@ -28,7 +24,6 @@ concurrency:
 jobs:
   start:
     name: Start Validate if main needs it
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -48,5 +43,5 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$last" = success ]; then
             echo "main is green: the next scheduled start will cover ${head:0:10}"; exit 0
           fi
-          gh workflow run validate.yml --ref main -f timings=report
+          gh workflow run validate.yml --ref main
           echo "started Validate for ${head:0:10} (last verdict: $last)"
