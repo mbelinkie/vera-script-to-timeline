@@ -264,7 +264,8 @@ def test_video_scaled_and_delayed_sound_on_video_clock(tmp_path: Path) -> None:
             "-pix_fmt",
             "yuv420p",
             "-vf",
-            "setsar=1,drawbox=x=0:y=0:w=128:h=128:color=red:t=fill:enable='between(n,10,19)'",
+            "setsar=1,drawbox=x=0:y=0:w=128:h=128:color=red:t=fill:enable='between(n,10,19)'"
+            ",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
             "-colorspace",
             "bt709",
             "-color_primaries",
