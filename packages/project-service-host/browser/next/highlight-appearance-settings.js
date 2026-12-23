@@ -1,3 +1,4 @@
+import { readerView } from "./setting-controller.js";
 import { builder, button as makeButton, card, cardTitle, keepFocus, note, show } from "./settings-dom.js";
 // The browser runs unbundled JS. Keep these input constraints in sync with
 // @vera/contracts/highlight-appearance (covered by the controller tests).
@@ -19,15 +20,16 @@ export function appearancePatch(baseSettingsRevision, value, clientMutationId) {
 }
 
 /** One project/session-scoped controller, independent of the script writer and DOM remounts. */
-export function createAppearanceSettings({ projectId, headers, role, request = fetch, mutationId = () => crypto.randomUUID() }) {
+export function createAppearanceSettings(access) {
+  const { projectId, request = fetch, mutationId = () => crypto.randomUUID() } = access;
   if (!uuid(projectId)) throw new TypeError("Invalid project.");
   const path = "/authoring/projects/" + projectId + "/settings";
-  const writable = role === "producer";
+  const canWrite = () => access.role === "producer";
   let data = { phase: "idle", current: null, draft: null, open: false, message: "" };
   const listeners = new Set();
   let disposed = false;
   let pendingPatch = null;
-  const state = () => structuredClone({ ...data, writable });
+  const state = () => structuredClone({ ...(canWrite() ? data : readerView(data)), writable: canWrite() });
   const emit = patch => {
     if (disposed) return;
     data = { ...data, ...patch };
@@ -36,7 +38,7 @@ export function createAppearanceSettings({ projectId, headers, role, request = f
   const send = (method, body) => request(path, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
     signal: AbortSignal.timeout(12_000),
-    headers: { ...headers, ...(body ? { "Content-Type": "application/json" } : {}) },
+    headers: { ...access.headers, ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   async function read() {
@@ -66,7 +68,7 @@ export function createAppearanceSettings({ projectId, headers, role, request = f
     }
   }
   async function save(reset = false) {
-    if (disposed || !writable || data.phase !== "ready" || !data.current ||
+    if (disposed || !canWrite() || data.phase !== "ready" || !data.current ||
         (!reset && !validPair(data.draft))) return;
     const value = reset ? null : { ...data.draft };
     if (reset ? data.current.stored === null : same(value, data.current.value)) return;
@@ -122,13 +124,13 @@ export function createAppearanceSettings({ projectId, headers, role, request = f
     },
     close() { emit({ open: false }); },
     edit(key, value) {
-      if (!disposed && writable && data.phase === "ready" && keys.includes(key)) {
+      if (!disposed && canWrite() && data.phase === "ready" && keys.includes(key)) {
         emit({ draft: { ...data.draft, [key]: value }, message: "" });
       }
     },
     save, reload,
     async retry() {
-      if (!disposed && writable && data.phase === "uncertain" && pendingPatch) await deliver(pendingPatch);
+      if (!disposed && canWrite() && data.phase === "uncertain" && pendingPatch) await deliver(pendingPatch);
     },
     resolveConflict(keepDraft) {
       if (!disposed && data.phase === "conflict") emit({ phase: "ready",
@@ -191,7 +193,7 @@ export function mountAppearanceCard(parent, controller) {
     reset.disabled = !enabled || s.current?.stored === null;
     show(save, s.writable, actions); show(reset, s.writable, actions);
     show(retry, ["unavailable", "uncertain"].includes(s.phase), actions);
-    show(retrySave, s.phase === "uncertain", actions);
+    show(retrySave, s.writable && s.phase === "uncertain", actions);
     show(keep, s.phase === "conflict", actions); show(useCurrent, s.phase === "conflict", actions);
     currentText.textContent = s.phase === "conflict" && s.current ?
       `Current: Dim ${s.current.value.dimPercent}%, Feather ${s.current.value.featherPageUnits} page units.` : "";

@@ -34,23 +34,28 @@ const number = (h, attrs) => h("input", "ps-number", { type: "number", ...attrs 
 
 function general({ h, add, settings, readOnly, drafts }) {
   add(heading(h, "General", "Name, description, rights basis, archiving and deleting."));
+  // Where the VERA catalog owns the name, it is shown here and changed nowhere in Authoring yet (Research #286).
+  const fixed = settings.sharedCatalog;
   const input = h("input", "ps-text", { type: "text", "data-ps-name": "1", maxlength: "300" });
   const save = button(h, "Save name", " ps-btn-gold", { "data-ps-name-save": "1" });
   const cancel = button(h, "Cancel", "", { "data-ps-name-cancel": "1" });
   const actions = h("div", "ps-actions", null, save, cancel);
   const row = card(h, "name", h("label", "ps-field ps-field-title", null, cardTitle(h, "Project name"), input),
-    note(h, "One name, shown in Research, in Authoring and on the home page."));
+    note(h, fixed ? "The project’s name in Authoring. It can’t be changed here yet, because Research and the home page keep their own copy of it." :
+      "One name, shown in Research, in Authoring and on the home page."));
+  if (fixed) unwired(input, readOnly);
   add(row);
-  const dirty = () => settings.writable && drafts.name !== undefined && drafts.name !== settings.title.state().current?.value;
+  const canRename = settings.writable && !fixed;
+  const dirty = () => canRename && drafts.name !== undefined && drafts.name !== settings.title.state().current?.value;
   const drawActions = () => {
     if (!dirty()) actions.remove(); else if (!actions.parentNode) row.insertBefore(actions, row.children[2] ?? null);
   };
   const setting = mountSetting(row, settings.title, { key: "name", label: titleLabel,
     draw(_s, enabled, value) {
       // Newer typing outlives a retry of the earlier name.
-      const text = drafts.name ?? value ?? "";
+      const text = (canRename ? drafts.name : undefined) ?? value ?? "";
       if (input.value !== text) input.value = text;
-      input.disabled = !enabled;
+      if (!fixed) input.disabled = !enabled;
       drawActions();
     } });
   const commit = () => {
@@ -141,7 +146,7 @@ const silhouettes = {
   Tight: "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22%20height%3D%2290%22%20fill%3D%22%232b3038%22%2F%3E%3Ccircle%20cx%3D%2280%22%20cy%3D%2229%22%20r%3D%2224%22%20fill%3D%22%23626b78%22%2F%3E%3Cpath%20d%3D%22M26%2090c0-23%2024-35%2054-35s54%2012%2054%2035z%22%20fill%3D%22%23626b78%22%2F%3E%3C%2Fsvg%3E",
 };
 
-function script({ h, add, settings, readOnly }) {
+function script({ h, add, settings, readOnly, drafts }) {
   add(heading(h, "Research & script", "What people see while they research and write. Each setting says when a change shows up."));
   add(card(h, "keywords", cardHead(h, "Keywords"),
     note(h, "VERA marks these words in transcripts in Research, so the team can focus on what matters. They aren’t Labels: Labels are what people put on Library items. Matching ignores capitals and finds whole words and phrases; a phrase set to one language only matches transcripts in that language."),
@@ -191,7 +196,7 @@ function script({ h, add, settings, readOnly }) {
       ...(current?.measured ? { measured: current.measured } : {}) });
     void settings.pace.save();
   };
-  const typed = typedField(wpm, { save, invalid: (...args) => setting.invalid(...args),
+  const typed = typedField(wpm, { drafts, key: "pace", save, invalid: (...args) => setting.invalid(...args),
     parse: input => /^\d+$/u.test(input.value) && Number(input.value) >= paceLimits.low && Number(input.value) <= paceLimits.high
       ? { value: Number(input.value) } : { error: "Enter a whole number from 60 to 260 words per minute." } });
   manual.addEventListener("change", () => { if (manual.checked) save(settings.pace.state().current.value.manualWordsPerMinute); });
@@ -202,7 +207,7 @@ function script({ h, add, settings, readOnly }) {
       inUse.hidden = !pace;
       now.textContent = paceNow(settings.script?.(), pace);
       manual.checked = value?.source === "manual"; footage.checked = value?.source === "measured";
-      typed.draw(value ? String(value.manualWordsPerMinute) : "");
+      typed.draw(value ? String(value.manualWordsPerMinute) : "", s.writable);
       manual.disabled = wpm.disabled = !enabled;
     } });
   void settings.pace.open();
@@ -213,7 +218,7 @@ function script({ h, add, settings, readOnly }) {
     h("label", "ps-choice ps-wrap ps-muted", null, "Warn within", frames("12"), "frames of a cut"),
     h("label", "ps-choice ps-wrap ps-muted", null, h("input", "", { type: "checkbox", disabled: true }),
       "Slide the range automatically when it’s within", frames("3"), "frames")));
-  return () => { live = false; typed.release(); setting.release(); };
+  return keep => { live = false; typed.release(keep); setting.release(); };
 }
 
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };
@@ -223,7 +228,7 @@ function resolveRow(h, readOnly) {
   // The design's own line names a computer and a time. Nothing has checked, so only the button shows.
   return !readOnly && h("div", "ps-resolve", null, h("span"), unwired(button(h, "Check Resolve again", " ps-btn-small")));
 }
-function video({ h, add, settings, readOnly, parent }) {
+function video({ h, add, settings, readOnly, parent, drafts }) {
   let live = true;
   add(heading(h, "Video & audio", "How the built video looks and sounds in DaVinci Resolve. Nothing here changes the script."));
   add(h("div", "ps-scope", null, h("span", "ps-caps", null, "Applies from the next build"),
@@ -280,13 +285,13 @@ function video({ h, add, settings, readOnly, parent }) {
     note(h, "How long a still with no narration lasts when nothing else sets its length."),
     h("label", "ps-choice ps-wrap", null, "Lasts", still, h("span", "ps-unit", null, "seconds")));
   add(stillRow);
-  const typed = typedField(still, { invalid: (...args) => stillSetting.invalid(...args),
+  const typed = typedField(still, { drafts, key: "still", invalid: (...args) => stillSetting.invalid(...args),
     parse: input => input.valueAsNumber >= 1 && input.valueAsNumber <= 30 ? { value: Math.round(input.valueAsNumber * 1000) } :
       { error: "Enter a length from 1 to 30 seconds." },
     save(value) { settings.still.edit(value); void settings.still.save(); } });
   const stillSetting = mountSetting(stillRow, settings.still, { key: "still", title: "Still length", label: stillLabel,
     isDefault: value => value === 3000,
-    draw(_s, enabled, value) { typed.draw(value === null ? "" : String(value / 1000)); still.disabled = !enabled; } });
+    draw(s, enabled, value) { typed.draw(value === null ? "" : String(value / 1000), s.writable); still.disabled = !enabled; } });
 
   const automatic = h("input", "", { type: "radio", name: "ps-motion", value: "automatic" });
   const none = h("input", "", { type: "radio", name: "ps-motion", value: "none" });
@@ -323,8 +328,8 @@ function video({ h, add, settings, readOnly, parent }) {
     h("label", "ps-choice ps-muted", null, "Camera color", select(h, ["Automatic"], { disabled: true }))));
   // Not in r7. Kept last so every approved card keeps its place.
   releases.push(mountAppearanceCard(parent, settings.appearance));
-  return () => {
-    live = false; typed.release();
+  return keep => {
+    live = false; typed.release(keep);
     for (const setting of [stillSetting, motion, barsSetting]) setting.release();
     for (const release of releases) release();
   };
@@ -391,7 +396,7 @@ function members({ h, add, settings, actorId, readOnly }) {
   return () => { live = false; };
 }
 
-/** Fill the panel body with one section. Returns its cleanup. */
+/** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */
 export function mountSection(id, context) {
   return ({ members, general, paid, script, video, delivery })[id](context) ?? (() => {});
 }

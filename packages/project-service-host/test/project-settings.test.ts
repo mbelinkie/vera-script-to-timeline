@@ -65,7 +65,43 @@ describe.each(cases)("%s", (key, kind, next, unset) => {
   });
 });
 
+describe("a live role change", () => {
+  const answer = (rev: number, value: boolean | null) => Response.json(view(rev, value === null ? {} : { hideEncodedBars: value }));
+  it("uses the renewed access, shows a reader only what is in effect, and gives the unsaved change back", async () => {
+    const request = vi.fn<typeof fetch>();
+    const settings = createProjectSettings({ projectId, headers: { "X-VERA-CSRF": "old" }, role: "producer", request });
+    request.mockResolvedValueOnce(answer(1, null));
+    await settings.bars.open();
+    settings.bars.edit(true);
+    request.mockResolvedValueOnce(Response.json({}, { status: 409 })).mockResolvedValueOnce(answer(2, null));
+    await settings.bars.save();
+    expect(settings.bars.state()).toMatchObject({ phase: "conflict", intended: true, writable: true });
+    settings.setAccess({ role: "editor", headers: { "X-VERA-CSRF": "new" } });
+    expect(settings.writable).toBe(false);
+    expect(settings.bars.state()).toMatchObject({ phase: "ready", draft: false, intended: null, message: "", writable: false });
+    await settings.bars.resolveConflict(true);
+    expect(request).toHaveBeenCalledTimes(3);
+    settings.setAccess({ role: "producer", headers: { "X-VERA-CSRF": "new" } });
+    expect(settings.bars.state()).toMatchObject({ phase: "conflict", intended: true, writable: true });
+    request.mockResolvedValueOnce(answer(2, null));
+    await settings.bars.reload();
+    expect(request.mock.calls.at(-1)![1]!.headers).toEqual({ "X-VERA-CSRF": "new" });
+    settings.dispose();
+  });
+});
+
 describe("project name", () => {
+  it("is never written where the VERA catalog owns it, while other settings still save", async () => {
+    const request = vi.fn<typeof fetch>();
+    const settings = createProjectSettings({ projectId, headers: {}, role: "producer", request, sharedCatalog: true });
+    request.mockResolvedValueOnce(Response.json(project(4, "Old")));
+    await settings.title.open();
+    settings.title.edit("New"); await settings.title.save(); await settings.title.save(true);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(settings.title.state()).toMatchObject({ writable: false, current: { value: "Old" } });
+    expect(settings.pace.state().writable).toBe(true);
+    settings.dispose();
+  });
   const project = (projectVersion: number, title: string) => ({ project: { projectId, projectVersion, title, linkedResearchProjectIds: [] } });
   it("renames against the version it read, tells the page, and keeps the attempt through a conflict", async () => {
     const request = vi.fn<typeof fetch>(), id = randomUUID(), onTitle = vi.fn();

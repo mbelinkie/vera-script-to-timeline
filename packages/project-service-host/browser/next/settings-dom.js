@@ -127,18 +127,19 @@ export function mountSetting(row, controller, { key, label, isDefault, title, dr
 
 /**
  * A typed value, saved on Enter or on leaving the field. parse returns { value } or { error }.
- * The typed text stays on show until it is saved or fixed.
+ * The typed text stays on show until it is saved or fixed. It is kept in drafts[key], so
+ * release(true) can hand it to the field that replaces this one after a live role change.
  */
-export function typedField(input, { parse, save, invalid }) {
-  let typed = null, released = false;
+export function typedField(input, { parse, save, invalid, drafts, key }) {
+  let released = false;
   const commit = () => {
-    if (typed === null || released) return;
+    if (drafts[key] === undefined || released) return;
     const result = parse(input);
     if (result.error) { invalid(result.error, input); return; }
-    typed = null;
+    drafts[key] = undefined;
     save(result.value);
   };
-  input.addEventListener("input", () => { typed = input.value; invalid(""); });
+  input.addEventListener("input", () => { drafts[key] = input.value; invalid(""); });
   input.addEventListener("change", commit);
   // After a resize moves the panel, the browser no longer reports the earlier edit as a change.
   input.addEventListener("blur", commit);
@@ -146,7 +147,10 @@ export function typedField(input, { parse, save, invalid }) {
     if (event.key === "Enter") { event.preventDefault(); commit(); }
   });
   return {
-    draw(text) { if (typed === null && input.value !== text) input.value = text; },
-    release() { released = true; },
+    draw(text, writable) {
+      const shown = writable ? drafts[key] ?? text : text;
+      if (input.value !== shown) input.value = shown;
+    },
+    release(keep = false) { released = true; if (!keep) drafts[key] = undefined; },
   };
 }

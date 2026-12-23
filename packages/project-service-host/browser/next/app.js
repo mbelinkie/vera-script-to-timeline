@@ -64,10 +64,9 @@ function finishLoad(load, mounted) {
   });
 }
 
-// One set of settings per verified role. A confirmed name or pace also updates the page's
-// own copy, so a later redraw keeps it.
+// One set of settings for the page's life; a live role change only renews its access. A confirmed
+// name or pace also updates the page's own copy, so a later redraw keeps it.
 function openSettings(options, loading) {
-  projectSettings?.dispose();
   const project = () => savedProject ?? loading;
   projectSettings = createProjectSettings({ ...options,
     script: () => edits.state()?.document ?? project()?.head.document,
@@ -97,13 +96,11 @@ function regionReceipt(project) {
         activeLoad?.badge?.cancel();
       }
       const headers = { ...receipt.requestHeaders, "X-VERA-CSRF": fresh.csrfToken };
-      if ((context.role === "producer") !== (fresh.role === "producer")) {
-        openSettings({ projectId: fresh.projectId, headers, role: fresh.role });
-      }
+      projectSettings?.setAccess({ headers, role: fresh.role });
       membershipVersion = fresh.membershipVersion;
       admissionGeneration = fresh.admissionGeneration;
       requestHeaders = headers;
-      Object.assign(receipt, { membershipVersion, admissionGeneration, requestHeaders, projectSettings });
+      Object.assign(receipt, { membershipVersion, admissionGeneration, requestHeaders });
       if (changed) {
         context.role = fresh.role;
         // This lightweight refresh does not read the producer roster.
@@ -209,7 +206,7 @@ async function start() {
     const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     sessionRead.catch(() => {});
     await styles;
-    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess } = await sessionRead;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog } = await sessionRead;
     sessionGet = badgeGet = get;
     const load = beginLoad(project);
     await runtime.readRegions(project, get);
@@ -224,7 +221,7 @@ async function start() {
     // use live collaboration for presence only on this saved snapshot.
     const context = project.headerContext;
     if (context?.role) {
-      openSettings({ projectId, headers: requestHeaders, role: context.role }, project);
+      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog }, project);
       addEventListener("pagehide", event => { if (!event.persisted) projectSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {

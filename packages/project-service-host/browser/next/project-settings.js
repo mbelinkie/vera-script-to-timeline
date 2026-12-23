@@ -58,17 +58,22 @@ export const titleKind = {
   },
 };
 
-/** onTitle and onPace hear only values the server has confirmed. */
-export function createProjectSettings({ onTitle, onPace, script, ...options }) {
+/**
+ * onTitle and onPace hear only values the server has confirmed.
+ * sharedCatalog: the VERA catalog owns the project's name, so it can only be shown here.
+ */
+export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, ...options }) {
+  // Shared by every setting below, and changed in place by setAccess.
+  const access = options;
   const settings = {
-    appearance: createAppearanceSettings(options),
-    countdown: createCountdownSettings(options),
-    background: createImageBackgroundSettings(options),
-    title: createSettingController(titleKind, options),
-    pace: createSettingController(paceKind, options),
-    still: createSettingController(stillKind, options),
-    motion: createSettingController(motionKind, options),
-    bars: createSettingController(barsKind, options),
+    appearance: createAppearanceSettings(access),
+    countdown: createCountdownSettings(access),
+    background: createImageBackgroundSettings(access),
+    title: createSettingController(titleKind, access, { readOnly: sharedCatalog }),
+    pace: createSettingController(paceKind, access),
+    still: createSettingController(stillKind, access),
+    motion: createSettingController(motionKind, access),
+    bars: createSettingController(barsKind, access),
   };
   const lifetime = new AbortController();
   const follow = (controller, hear) => {
@@ -82,9 +87,9 @@ export function createProjectSettings({ onTitle, onPace, script, ...options }) {
   follow(settings.title, onTitle);
   follow(settings.pace, onPace);
   const get = async path => {
-    const response = await (options.request ?? fetch)("/authoring/projects/" + options.projectId + path, {
+    const response = await (access.request ?? fetch)("/authoring/projects/" + access.projectId + path, {
       method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
-      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]), headers: { ...options.headers },
+      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]), headers: { ...access.headers },
     });
     if (!response.ok) throw new Error("Unavailable");
     return response.json();
@@ -98,18 +103,21 @@ export function createProjectSettings({ onTitle, onPace, script, ...options }) {
   };
   return {
     ...settings,
-    writable: options.role === "producer",
+    get writable() { return access.role === "producer"; },
+    sharedCatalog,
+    /** A live role change keeps the open panel and everything typed in it. */
+    setAccess({ role, headers }) { Object.assign(access, { role, headers }); },
     script,
     /** The roster, for Producers only: the server refuses it to everyone else. */
     async members() {
       const roster = await get("/members");
-      if (roster?.projectId !== options.projectId || !Array.isArray(roster.members)) throw new Error("Invalid roster");
+      if (roster?.projectId !== access.projectId || !Array.isArray(roster.members)) throw new Error("Invalid roster");
       return roster.members;
     },
     /** What builds use now, for cards that can only show it. */
     async inUse() {
       const { projectId, settings: saved, effective } = await get("/settings");
-      if (projectId !== options.projectId || !record(effective?.videoFormat) || !record(effective?.narratorVoice)) throw new Error("Invalid settings receipt");
+      if (projectId !== access.projectId || !record(effective?.videoFormat) || !record(effective?.narratorVoice)) throw new Error("Invalid settings receipt");
       return { videoFormat: effective.videoFormat, narratorVoice: effective.narratorVoice,
         presenterPhoto: !!saved?.presenterStill, quoteTemplate: !!saved?.quoteTemplateProjectRevisionId };
     },

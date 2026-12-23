@@ -6,6 +6,10 @@ const digest = value => typeof value === "string" && value.length === 71 && /^sh
 export const uuid = value => typeof value === "string" && value.length === 36 && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
 const savedTime = date => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }).format(date);
 
+/** Someone who can no longer save sees what is in effect. Their unsaved change waits in case they can again. */
+export const readerView = data => data.current && ["ready", "failed", "conflict"].includes(data.phase)
+  ? { ...data, phase: "ready", draft: data.current.value, message: "", ...("intended" in data ? { intended: null } : {}) } : data;
+
 /** JSON equality that ignores key order. */
 export function sameJson(a, b) {
   if (!record(a) || !record(b)) return Object.is(a, b);
@@ -49,17 +53,21 @@ export function settingKind({ key, defaultValue, valid, label, same = sameJson, 
   };
 }
 
-/** One verified project/session lifetime; independent of the document writer and DOM remounts. */
-export function createSettingController(kind, { projectId, headers, role, request = fetch, mutationId = () => crypto.randomUUID(), now = () => new Date() }) {
+/**
+ * One verified project/session lifetime; independent of the document writer and DOM remounts.
+ * access.role and access.headers are read at each use, so a live role change needs no new controller.
+ */
+export function createSettingController(kind, access, { readOnly = false } = {}) {
+  const { projectId, request = fetch, mutationId = () => crypto.randomUUID(), now = () => new Date() } = access;
   if (!uuid(projectId)) throw new TypeError("Invalid project.");
   const path = kind.path(projectId);
-  const writable = role === "producer";
+  const canWrite = () => access.role === "producer" && !readOnly;
   const lifetime = new AbortController();
   const listeners = new Set();
   let data = { phase: "idle", current: null, draft: null, intended: null, open: false, message: "" };
   let pendingPatch = null;
   const disposed = () => lifetime.signal.aborted;
-  const state = () => structuredClone({ ...data, writable });
+  const state = () => structuredClone({ ...(canWrite() ? data : readerView(data)), writable: canWrite() });
   const emit = patch => {
     if (disposed()) return;
     data = { ...data, ...patch };
@@ -68,7 +76,7 @@ export function createSettingController(kind, { projectId, headers, role, reques
   const send = (method, body) => request(path, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
     signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]),
-    headers: { ...headers, ...(body ? { "Content-Type": "application/json" } : {}) },
+    headers: { ...access.headers, ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   async function read() {
@@ -115,7 +123,7 @@ export function createSettingController(kind, { projectId, headers, role, reques
     }
   }
   async function deliver(patch) {
-    if (disposed() || !writable || busy()) return;
+    if (disposed() || !canWrite() || busy()) return;
     const value = kind.valueOf(patch);
     emit({ phase: "saving", intended: value, draft: structuredClone(value ?? kind.defaultValue), message: "Saving…" });
     if (disposed()) return;
@@ -157,7 +165,7 @@ export function createSettingController(kind, { projectId, headers, role, reques
     }
   }
   async function save(reset = false) {
-    if (disposed() || !writable || !editable() || !data.current ||
+    if (disposed() || !canWrite() || !editable() || !data.current ||
         (!reset && !kind.valid(data.draft))) return;
     const value = reset ? null : data.draft;
     if (reset ? data.current.stored === null : kind.same(value, data.current.value)) {
@@ -183,16 +191,16 @@ export function createSettingController(kind, { projectId, headers, role, reques
     },
     close() { emit({ open: false }); },
     edit(value) {
-      if (!disposed() && writable && editable() && kind.valid(value)) {
+      if (!disposed() && canWrite() && editable() && kind.valid(value)) {
         emit({ draft: structuredClone(value) });
       }
     },
     save, reload,
     async retry() {
-      if (!disposed() && writable && ["uncertain", "failed"].includes(data.phase) && pendingPatch) await deliver(pendingPatch);
+      if (!disposed() && canWrite() && ["uncertain", "failed"].includes(data.phase) && pendingPatch) await deliver(pendingPatch);
     },
     async resolveConflict(applyAgain) {
-      if (disposed() || !writable || data.phase !== "conflict" || !data.current) return;
+      if (disposed() || !canWrite() || data.phase !== "conflict" || !data.current) return;
       if (applyAgain && !kind.same(data.intended, data.current.stored)) {
         await deliver(kind.patch(data.current.revision, data.intended, mutationId()));
       } else {

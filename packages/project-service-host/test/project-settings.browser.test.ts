@@ -341,3 +341,82 @@ it("keeps a Viewer's Tab inside the panel and follows a live role change", async
     expect(errors).toEqual([]);
   } finally { await change("viewer"); await context.close(); }
 }, 60_000);
+
+it("keeps the panel open and what was typed when the Producer role is taken away and given back", async () => {
+  const actor = h.actors.editor!.principalId;
+  const change = async (role: string) => { expect((await h.request(`/authoring/projects/${h.projectId}/members/${actor}`, "owner", {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role }) })).ok).toBe(true); };
+  await change("producer");
+  const { context, page, writes, errors } = await open("editor", sizes[0]!);
+  const role = (text: string) => expect.poll(() => page.locator(".ps-role").innerText(), { timeout: 10_000 }).toBe("You: " + text);
+  const about = page.locator(".ps-dialog-heading .ps-about");
+  try {
+    await page.locator("[data-gear]").click();
+    const name = card(page, "name").locator("input"), was = await title();
+    await expect.poll(() => name.isEnabled()).toBe(true);
+    await name.fill("Half a new na");
+    await change("editor"); await role("Editor");
+    // Still open, now read-only, showing what is in effect and not the unsaved text.
+    await expect.poll(() => name.inputValue()).toBe(was);
+    expect(await name.isDisabled()).toBe(true);
+    expect(await card(page, "name").getByRole("button").count()).toBe(0);
+    expect(await about.innerText()).toContain("Only a Producer can change project settings.");
+    expect(await page.locator(".ps-dialog").evaluate(el => el.contains(el.ownerDocument.activeElement))).toBe(true);
+    await change("producer"); await role("Producer");
+    await expect.poll(() => name.inputValue()).toBe("Half a new na");
+    expect(await card(page, "name").locator("[data-ps-name-save]").isVisible()).toBe(true);
+    expect(await about.innerText()).toContain("Only Producers change them");
+    await card(page, "name").locator("[data-ps-name-cancel]").click();
+
+    await section(page, "script");
+    const wpm = card(page, "pace").locator("[data-r34pace-wpm]");
+    await expect.poll(() => wpm.isEnabled()).toBe(true);
+    const pace = await wpm.inputValue();
+    await wpm.fill("14");
+    await change("viewer"); await role("Viewer");
+    await expect.poll(() => wpm.inputValue()).toBe(pace);
+    expect(await wpm.isDisabled()).toBe(true);
+    // The reader is still at the same card, not back at the top of the section.
+    expect(await wpm.evaluate(el => { const at = el.getBoundingClientRect(), box = el.closest("[data-set-body]")!.getBoundingClientRect();
+      return at.top >= box.top && at.bottom <= box.bottom; })).toBe(true);
+    await change("producer"); await role("Producer");
+    await expect.poll(() => wpm.inputValue()).toBe("14");
+
+    await section(page, "video");
+    const dim = card(page, "highlight").getByLabel("Dim (%)");
+    await expect.poll(() => dim.isEnabled()).toBe(true);
+    const dimmed = await dim.inputValue();
+    await dim.fill("33");
+    await change("editor"); await role("Editor");
+    await expect.poll(() => dim.inputValue()).toBe(dimmed);
+    expect(await dim.isDisabled()).toBe(true);
+    await change("producer"); await role("Producer");
+    await expect.poll(() => dim.inputValue()).toBe("33");
+    expect(writes).toEqual([]);
+    // The renewed access really saves.
+    await dim.press("Enter");
+    await expect.poll(() => card(page, "highlight").getByRole("status").innerText()).toBe("Saved.");
+    expect((await stored()).highlightAppearance).toMatchObject({ dimPercent: 33 });
+    expect(errors).toEqual([]);
+  } finally { await change("editor"); await context.close(); }
+}, 90_000);
+
+it("lists the members to a local Producer", async () => {
+  const local = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, { owner: "Olive", editor: "Edda", viewer: "Vic" }, true);
+  // The local browser is the Editor's identity; make that person a Producer.
+  await local.auth.changeMembership(local.projectId, local.actors.owner!, local.actors.editor!.principalId, "producer");
+  const context = await browser.newContext({ viewport: sizes[0]! }), page = await context.newPage();
+  try {
+    await page.goto(local.origin + "/next/");
+    await page.evaluate(async code => {
+      const enrolled = await fetch("/authoring/session", { method: "POST", headers: { "X-VERA-Authoring": "1", "x-vera-launch": code }, body: "{}" });
+      localStorage.setItem("vera.authoring.sessionProof", (await enrolled.json() as { sessionProof: string }).sessionProof);
+    }, local.host.authoringLaunchCode!);
+    await page.goto(local.origin + "/next/?project=" + local.projectId);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await page.locator("[data-gear]").click();
+    await section(page, "members");
+    await expect.poll(() => page.locator("[data-set-body] .ps-about").first().innerText()).toBe("3 members · 2 can write the script");
+    expect((await page.locator(".ps-person-name").allInnerTexts()).length).toBe(3);
+  } finally { await context.close(); await local.stop(); }
+}, 60_000);

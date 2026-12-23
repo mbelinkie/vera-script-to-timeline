@@ -9,11 +9,12 @@ export const barsKind: SettingKind<boolean>;
 export const titleKind: SettingKind<string, { expectedProjectVersion: number; clientMutationId: string; title: string }>;
 export function paceInUse(value: NarrationPace | null): { source: "manual" | "measured"; wpm: number } | null;
 export function createProjectSettings(options: SettingOptions & {
-  script?: () => unknown; onTitle?: (title: string) => void; onPace?: (pace: NarrationPace) => void;
+  script?: () => unknown; onTitle?: (title: string) => void; onPace?: (pace: NarrationPace) => void; sharedCatalog?: boolean;
 }): {
   title: SettingController<string>; pace: SettingController<NarrationPace>; still: SettingController<number>;
   motion: SettingController<ImageMotion>; bars: SettingController<boolean>;
-  writable: boolean;
+  readonly writable: boolean; sharedCatalog: boolean;
+  setAccess(access: Pick<SettingOptions, "role" | "headers">): void;
   view(): { open: boolean; section: string; sub: string | null };
   show(section?: string, sub?: string | null): void;
   close(): void;

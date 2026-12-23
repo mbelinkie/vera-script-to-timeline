@@ -58,16 +58,16 @@ export function countdownFacts(value, format) {
         `Builds scale it up to fit, so it will look softer than the rest of the picture. For a sharp countdown, replace it with a ${size} version.`),
   };
 }
-export function createCountdownSettings({ projectId, headers, role, request = fetch, mutationId = () => crypto.randomUUID(),
-  maxClipBytes = MAX_COUNTDOWN_CLIP_BYTES }) {
+export function createCountdownSettings(access) {
+  const { projectId, request = fetch, mutationId = () => crypto.randomUUID(), maxClipBytes = MAX_COUNTDOWN_CLIP_BYTES } = access;
   if (!uuid(projectId)) throw new TypeError("Invalid project.");
-  const writable = role === "producer";
+  const canWrite = () => access.role === "producer";
   const root = "/authoring/projects/" + projectId;
   const lifetime = new AbortController();
   const listeners = new Set();
   let data = { phase: "idle", current: null, message: "", refusal: null };
   let pending = null;
-  const state = () => structuredClone({ ...data, writable });
+  const state = () => structuredClone({ ...data, writable: canWrite() });
   const emit = patch => {
     if (lifetime.signal.aborted) return;
     data = { ...data, ...patch };
@@ -77,7 +77,7 @@ export function createCountdownSettings({ projectId, headers, role, request = fe
   const send = (path, method, body, extra = {}, signal = lifetime.signal) => {
     alive();
     return request(root + path, { method, body, credentials: "same-origin", cache: "no-store", redirect: "error",
-      headers: { ...headers, ...extra }, signal: AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(120_000)]) });
+      headers: { ...access.headers, ...extra }, signal: AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(120_000)]) });
   };
   const json = (path, method, value) => send(path, method, JSON.stringify(value), { "Content-Type": "application/json" });
   async function read() {
@@ -94,7 +94,7 @@ export function createCountdownSettings({ projectId, headers, role, request = fe
     return { revision: v.settingsRevision, digest: v.digest, value: stored, format };
   }
   const busy = () => ["loading", "checking", "saving"].includes(data.phase);
-  const editable = () => !lifetime.signal.aborted && writable && ["ready", "refused"].includes(data.phase) && !!data.current;
+  const editable = () => !lifetime.signal.aborted && canWrite() && ["ready", "refused"].includes(data.phase) && !!data.current;
   async function reload() {
     if (lifetime.signal.aborted || busy()) return;
     pending = null;
@@ -199,7 +199,7 @@ export function createCountdownSettings({ projectId, headers, role, request = fe
       await save(next);
     },
     async remove() { if (editable() && data.current.value) await save(null); },
-    async retry() { if (!lifetime.signal.aborted && writable && data.phase === "uncertain" && pending) await deliver(pending); },
+    async retry() { if (!lifetime.signal.aborted && canWrite() && data.phase === "uncertain" && pending) await deliver(pending); },
     async preview(value, signal) {
       if (!valid(value)) throw new Error("Invalid thumbnail");
       const response = await send("/countdown/assets/" + value.assetId + "/frames/" + shownFrame(value), "GET", undefined, {}, signal);

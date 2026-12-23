@@ -20,15 +20,21 @@ function createPanel(doc, settings) {
   const h = builder(doc);
   const drafts = {};
   let wrap, gear, unsubscribe, held, project = {}, opener;
-  let scrim, dialog, body, nav, tip, title, role, last, moving, release, shown, drawn, tipFor, stopTitle;
+  let scrim, dialog, body, nav, tip, title, about, role, last, moving, release, shown, drawn, tipFor, stopTitle, readOnly;
   function drawTitle() {
     const text = "Project settings · " + (project.title ?? "");
     title.textContent = text; title.setAttribute("title", project.title ?? ""); dialog.setAttribute("aria-label", text);
     role.textContent = "You: " + (roleNames[project.role] ?? "Read only");
   }
+  function drawAccess() {
+    readOnly = !settings.writable;
+    about.textContent = (readOnly ?
+      "Decisions for this project. Only a Producer can change project settings." :
+      "Decisions for this project. Only Producers change them and manage members.") +
+      " Your own preferences and this computer are in Your settings, under your name.";
+  }
   function build() {
-    const readOnly = !settings.writable;
-    title = h("span", "ps-dialog-title"); role = h("span", "ps-role");
+    title = h("span", "ps-dialog-title"); about = h("span", "ps-about"); role = h("span", "ps-role");
     const close = h("button", "ps-btn ps-close", { type: "button", "data-set-close": "1" }, "Close");
     close.addEventListener("click", () => settings.close());
     nav = h("nav", "ps-nav", { "aria-label": "Settings" }, sections.map(section => {
@@ -46,10 +52,7 @@ function createPanel(doc, settings) {
     tip = h("span", "ps-na-tip", { id: "ps-na-tip", role: "tooltip" }, "Not available yet");
     dialog = h("section", "ps-dialog", { id: "highlight-appearance-dialog", role: "dialog", "aria-modal": "true", tabindex: "-1" },
       h("div", "ps-dialog-head", null,
-        h("div", "ps-dialog-heading", null, title, h("span", "ps-about", null, (readOnly ?
-          "Decisions for this project. Only a Producer can change project settings." :
-          "Decisions for this project. Only Producers change them and manage members.") +
-          " Your own preferences and this computer are in Your settings, under your name.")),
+        h("div", "ps-dialog-heading", null, title, about),
         role, close),
       h("div", "ps-columns", null, nav, body));
     scrim = h("div", "ps-scrim", null, dialog);
@@ -62,7 +65,22 @@ function createPanel(doc, settings) {
     dialog.addEventListener("focusout", () => point(null));
     dialog.addEventListener("scroll", () => { if (tipFor) placeTip(); }, true);
     stopTitle = settings.title?.subscribe(({ current }) => { if (current) project = { ...project, title: current.value }; drawTitle(); });
-    drawTitle();
+    drawTitle(); drawAccess();
+  }
+  function mount(section) {
+    release = mountSection(section, { h, settings, drafts, parent: body, add: node => body.append(node),
+      readOnly, actorId: project.actorId });
+  }
+  // The role changed under an open panel. Redraw the section where the reader is, keeping what was typed.
+  function redrawAccess() {
+    const top = body.scrollTop;
+    drawAccess(); point(null);
+    release?.(true);
+    moving = true;
+    try { body.replaceChildren(); } finally { moving = false; }
+    mount(shown);
+    body.scrollTop = top;
+    if (!dialog.contains(doc.activeElement)) dialog.focus({ preventScroll: true });
   }
   // A control that is not available yet keeps focus and its note, and does nothing else.
   function holdUnwired(event) {
@@ -96,8 +114,7 @@ function createPanel(doc, settings) {
       release?.(); point(null);
       body.replaceChildren(); body.scrollTop = 0;
       shown = section;
-      release = mountSection(section, { h, settings, drafts, parent: body, add: node => body.append(node),
-        readOnly: !settings.writable, actorId: project.actorId });
+      mount(section);
       for (const button of nav.querySelectorAll("[data-set-nav]")) {
         button.setAttribute("aria-current", String(button.getAttribute("data-set-nav") === section));
       }
@@ -184,6 +201,7 @@ function createPanel(doc, settings) {
         body.scrollTop = was.top;
         if (was.node && dialog.contains(was.node) && (!doc.activeElement || [doc.body, doc.documentElement].includes(doc.activeElement))) was.node.focus();
       }
+      if (dialog && readOnly !== !settings.writable) redrawAccess();
       return () => { if (wrap === nextWrap) detach(); };
     },
   };

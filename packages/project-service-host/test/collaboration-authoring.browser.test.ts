@@ -893,6 +893,8 @@ it("refreshes /next/ presence and Producer-only settings authority on promotion 
     const background = panel.locator('[data-sub="bg"]');
     const blur = background.getByRole("radio", { name: "Blurred copy of the image", exact: true });
     const openVideo = async () => { await gear.click(); await panel.locator('[data-set-nav="video"]').click(); };
+    // A role change redraws the open panel where the reader is, rather than closing it (#1170).
+    const stillOpen = async () => { expect(await panel.locator('[data-set-nav="video"]').getAttribute("aria-current")).toBe("true"); };
     const change = (role: "producer" | "viewer") => h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
       method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role }),
     });
@@ -907,18 +909,18 @@ it("refreshes /next/ presence and Producer-only settings authority on promotion 
     await expect.poll(() => ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 }]);
     await expect.poll(() => roleChip.getAttribute("aria-label")).toBe("Your role: Producer");
     await expect.poll(() => serverSockets.size).toBe(1);
-    await openVideo();
+    await stillOpen();
     await expect.poll(() => dim.isEnabled()).toBe(true);
     await expect.poll(() => background.getAttribute("data-phase")).toBe("ready");
     expect(await blur.isEnabled()).toBe(true);
-    // Leave the producer panel open: demotion must retire its writable controller.
+    // The producer panel is still open: demotion must make its controls read-only.
     expect((await change("viewer")).status).toBe(200);
     await expect.poll(() => ticketBodies).toEqual([
       { actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 }, { actorId, membershipVersion: 3 },
     ]);
     await expect.poll(() => roleChip.getAttribute("aria-label")).toBe("Your role: Viewer, read only");
     await expect.poll(() => serverSockets.size).toBe(1);
-    await openVideo();
+    await stillOpen();
     await expect.poll(() => panel.textContent()).toContain("Only a Producer can change project settings.");
     await expect.poll(() => dim.inputValue()).not.toBe("");
     expect(await dim.isDisabled()).toBe(true);
