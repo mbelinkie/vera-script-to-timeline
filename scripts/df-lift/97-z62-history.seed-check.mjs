@@ -33,6 +33,15 @@ const summary = row => typeof row.changeSummary === "string" && row.changeSummar
   !/[\p{Cc}\p{Cf}]/u.test(row.changeSummary.replace(/\p{RGI_Emoji_ZWJ_Sequence}/gv, ""))
   ? row.changeSummary.trim() : "Saved revision";
 
+// The opening asks for 20 rows, then either 20 more at a time or, after a quick
+// first page, everything its bound of 100 still lacks (#1821). Nothing else.
+function pageLimit(actual, loaded) {
+  const limit = Number(new URL(actual).searchParams.get("limit"));
+  assert.ok(limit === 20 || (loaded >= 20 && limit === 100 - loaded), "one actual page per cursor asks for 20 rows or the rest; got " + limit);
+  return limit;
+}
+const pageURL = (url, limit) => url.replace("limit=20", "limit=" + limit);
+
 // Independent oracle from the real HTTP response, never the product reader or
 // renderer. Reject partial/malformed receipts without inventing sample records.
 export async function historyOracle(responses, url, saved) {
@@ -43,13 +52,14 @@ export async function historyOracle(responses, url, saved) {
   const rows = [];
   let expectedRevision = saved.revision, cursor = null;
   for (const [index, res] of pages.entries()) {
-    assert.equal(res.url, url + (cursor === null ? "" : "&beforeRevision=" + cursor), "one actual history response per cursor");
+    const limit = pageLimit(res.url, rows.length);
+    assert.equal(res.url, pageURL(url, limit) + (cursor === null ? "" : "&beforeRevision=" + cursor), "one actual history response per cursor");
     if (res.status < 200 || res.status >= 300) return unavailable("History read returned HTTP " + res.status);
     let body;
     try { body = await res.response.json(); }
     catch { return unavailable("History response was not JSON"); }
     if (body?.projectId !== saved.projectId || !Array.isArray(body.revisions) ||
-        body.revisions.length > 20 || !(body.nextBeforeRevision === null || isRevision(body.nextBeforeRevision))) {
+        body.revisions.length > limit || !(body.nextBeforeRevision === null || isRevision(body.nextBeforeRevision))) {
       return unavailable("Invalid history receipt");
     }
     for (const row of body.revisions) {
@@ -72,7 +82,7 @@ export async function historyOracle(responses, url, saved) {
         detail: row.restoreOrigin ? "Restored from revision " + row.restoreOrigin.sourceRevision : summary(row) });
       expectedRevision--;
     }
-    if (body.nextBeforeRevision !== null && (body.revisions.length !== 20 ||
+    if (body.nextBeforeRevision !== null && (body.revisions.length !== limit ||
         body.nextBeforeRevision !== body.revisions.at(-1)?.revision || body.nextBeforeRevision === 0)) {
       return unavailable("Invalid history cursor");
     }
@@ -80,7 +90,7 @@ export async function historyOracle(responses, url, saved) {
     cursor = body.nextBeforeRevision;
     if (cursor === null) assert.equal(index, pages.length - 1, "one actual history response per cursor");
   }
-  assert.ok(cursor === null || pages.length === 5, "all bounded history continuation pages were read");
+  assert.ok(cursor === null || rows.length === 100, "all bounded history continuation pages were read");
   return { status: "available", rows, nextBeforeRevision: cursor };
 }
 
@@ -93,12 +103,13 @@ export async function checkpointOracle(responses, url, saved, seededReceipts) {
   let previous = null;
   const seen = new Set();
   for (const [index, response] of matches.entries()) {
-    assert.equal(response.url, url + (cursor === null ? "" : "&beforeCheckpointId=" + cursor));
+    const limit = pageLimit(response.url, rows.length);
+    assert.equal(response.url, pageURL(url, limit) + (cursor === null ? "" : "&beforeCheckpointId=" + cursor));
     assert.equal(response.status, 200);
     const body = await response.response.json();
     assert.equal(body.projectId, saved.projectId);
     assert.ok(Array.isArray(body.checkpoints));
-    assert.ok(body.checkpoints.length <= 20);
+    assert.ok(body.checkpoints.length <= limit);
     assert.ok(index === 0 || body.checkpoints.length > 0, "nonempty checkpoint continuation");
     for (const row of body.checkpoints) {
       assert.match(row.checkpointId, uuid);
@@ -128,13 +139,13 @@ export async function checkpointOracle(responses, url, saved, seededReceipts) {
         approval: row.approval ? "Approved by " + name(row.approvedByDisplayName, row.approval.approvedBy) : "Not approved" });
     }
     if (body.nextBeforeCheckpointId !== null) {
-      assert.equal(body.checkpoints.length, 20);
+      assert.equal(body.checkpoints.length, limit);
       assert.equal(body.nextBeforeCheckpointId, previous?.id);
     }
     cursor = body.nextBeforeCheckpointId;
     if (cursor === null) assert.equal(index, matches.length - 1);
   }
-  assert.ok(cursor === null || matches.length === 5, "all bounded checkpoint continuation pages were read");
+  assert.ok(cursor === null || rows.length === 100, "all bounded checkpoint continuation pages were read");
   if (seededReceipts !== undefined) assert.deepEqual(receipts, seededReceipts, "actual checkpoint list matches immutable seed receipts");
   return { rows, nextBeforeCheckpointId: cursor };
 }
@@ -729,7 +740,7 @@ export default {
       }
       const start = requests.length, responseStart = responses.length;
       await next.goto(url + "&float=history");
-      // The canonical seed can require five sequential revision reads before checkpoints.
+      // The canonical seed fills the opening with revisions before its checkpoints.
       await ready(next, frame, saved, 90_000);
       const actualResponses = responses.slice(responseStart).filter(res => historyPath(res.url));
       assert.deepEqual(requests.slice(start).filter(req => historyPath(req.url)),
