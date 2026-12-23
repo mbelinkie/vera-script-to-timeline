@@ -7,6 +7,10 @@
   margin-block: 0;
   flex: 0 0 var(--titlebar-h);
 }
+/* Words offered to copy keep each row on its own line. */
+#next-status {
+  white-space: pre-line;
+}
 /* r36 and TL1104 r3 both draw one page-wide ring: ":focus-visible { outline: 2px solid gold }".
    Every lifted node carries the design's resting "outline-style: none", which hid it. The
    repeated attribute is just enough to beat that rest state (three attributes) while any
