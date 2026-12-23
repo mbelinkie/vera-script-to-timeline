@@ -1,6 +1,5 @@
 import { row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
-import { canEditAuthoring } from "./authoring-role.js";
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
 import { createCardPictures } from "./card-pictures.js";
@@ -56,10 +55,9 @@ const views = createViewSwitch({ view: window, frame, params, runtime, edits, pa
     if (open && sortTrial && !sortTrial.read().accepted) return true;
     sortTrial?.dispose();
     sortTrial = undefined;
-    // Without a writer (a local script opened straight into Sorting) only a page load brings one.
-    if (!open) return !!edits.state() || !canEditAuthoring(savedProject.headerContext?.role);
-    const at = edits.state();
-    sortTrial = at && startSorting({ ...savedProject.head, document: at.document, revision: at.revision, digest: at.digest }) || undefined;
+    if (!open) return true;
+    const { document, revision, digest } = edits.state();
+    sortTrial = startSorting({ ...savedProject.head, document, revision, digest }) ?? undefined;
     return !!sortTrial;
   },
 } });

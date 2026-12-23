@@ -58,6 +58,8 @@ export function createViewSwitch({ view, frame, params, runtime, edits, page }) 
     const project = page.project(), changed = project && changedViews(project, params, next);
     if (!changed || locked() || page.trial()?.read().abandoned) return load(destination, options);
     const sorting = canSort(project) && sortingRequested(next);
+    // Without a writer nothing can be sorted, nor edited after Sorting: only a page load may bring one.
+    if ((sorting || changed.has("sorting")) && !edits.state()) return load(destination, options);
     for (let attempt = 0; attempt < attempts; attempt++) {
       // An answer on its way to a comment still needs the panel that asked.
       while (page.receipt()?.commentsBusy?.()) await pause(askAgainMs);

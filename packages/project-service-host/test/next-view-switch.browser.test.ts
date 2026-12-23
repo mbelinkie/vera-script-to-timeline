@@ -14,6 +14,8 @@ const scrollTo = (page: Page, y: number) => page.locator("#next-page-scroller").
 const query = (page: Page) => Object.fromEntries([...new URL(page.url()).searchParams].filter(([key]) => key !== "project"));
 const focused = (page: Page) => page.evaluate(() => document.activeElement === document.body ? "body" :
   document.activeElement!.getAttributeNames().filter(name => name.startsWith("data-")).join(" "));
+/** Whether the control in focus shows the design's ring: after a key press, never after a mouse press. */
+const ringed = (page: Page) => page.evaluate(() => getComputedStyle(document.activeElement!).outlineStyle === "solid");
 /** Everything that would mean the page was loaded again. */
 function navigations(page: Page) {
   const seen: string[] = [];
@@ -40,11 +42,13 @@ it.each([undefined, "Enter", "Space"] as const)("switches panels, Sorting and ba
       expect(query(page)).toEqual(view === "library" ? {} : { panel: view });
       expect(await page.locator("#next-side-panel [data-fpanel]").count()).toBe(view === "library" ? 1 : 0);
       expect(await focused(page)).not.toBe("body");
+      expect(await ringed(page)).toBe(!!key);
     }
     await go(page, "sort", key);
     expect(query(page)).toEqual({ "z56-state": "sorting" });
     expect(await page.locator("[data-orow]").count()).toBe(many.length);
     expect(await focused(page)).toContain("data-oback");
+    expect(await ringed(page)).toBe(!!key);
     await scrollTo(page, 700);
     await go(page, "back", key);
     expect(await top(page)).toBe(at);
@@ -317,6 +321,25 @@ it("keeps an unsent comment, a reply and an open edit while another panel is sho
     expect(await status(page)).toBe("");
   });
 }, 90_000);
+
+it("still opens panels in place, and Sorting by loading it, for an Editor whose live connection never opened", async () => {
+  await studio(["hello wide world", "second row"], async ({ open }) => {
+    const page = await open("editor");
+    await page.route("**/collaboration-client.js", route => route.abort());
+    await page.reload();
+    await ready(page);
+    expect(await page.locator("[data-prose][contenteditable=true]").count()).toBe(0);
+    const seen = navigations(page);
+    await go(page, "stash");
+    await go(page, "library");
+    await go(page, "comments");
+    expect(seen).toEqual([]);
+    await go(page, "sort");
+    expect(await page.locator("[data-orow]").count()).toBe(2);
+    await go(page, "back");
+    expect(seen).toHaveLength(2);
+  });
+}, 60_000);
 
 it.each(["viewer", "researcher"])("shows a %s the same as today, in place", async who => {
   await studio(many, async ({ h, open }) => {
