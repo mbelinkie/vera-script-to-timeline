@@ -197,8 +197,8 @@ it("never loses an edit or the reader's place while a save or a refresh settles"
     await page.locator(`[data-cmt-editbtn="${mine}"]`).click();
     await page.locator("[data-cmt-editcancel]").click();
     await page.locator("[data-cmt-close]").click();
+    // Its box is open again, as an unsent reply would be.
     await openThread(page, threadId);
-    await page.locator(`[data-cmt-editbtn="${messageId}"]`).click();
     expect(await page.locator("[data-cmt-edit]").inputValue()).toBe("A second long correction");
     await page.locator("[data-cmt-editcancel]").click();
 
