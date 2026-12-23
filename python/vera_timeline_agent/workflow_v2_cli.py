@@ -74,6 +74,7 @@ def attest_package_v2(package_root: Path, output: Path) -> Path:
     verifier_sources = [
         Path("python/vera_timeline_agent/v2_package.py"),
         Path("python/vera_timeline_agent/presenter_warning_validation.py"),
+        Path("python/vera_timeline_agent/production_notes.py"),
         Path("python/vera_timeline_agent/native_image_motion.py"),
         Path("python/vera_timeline_agent/presenter_still_crop.py"),
         Path("python/vera_timeline_agent/cropdetect.py"),
