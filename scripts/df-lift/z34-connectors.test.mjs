@@ -381,9 +381,46 @@ test("#1876 every row is measured before any row is written, so rows never resty
   dom.createElement = tag => { const node = new Node(tag); node.style = new Proxy({}, { set(o, k, v) { dirty = true; o[k] = v; return true; } }); return node; };
   try {
     const mounted = mountConnectors(root, script, "1280x800", "editor");
-    assert.equal(root.querySelectorAll("[data-z34-lane]").length, cells.length * 2);
-    assert.equal(flushes, 2, "one layout for the cards, one after they move");
-    mounted.dispose();
+    const allLanes = () => root.querySelectorAll("[data-z34-lane]");
+    const allOffsets = () => root.querySelectorAll("[data-z34-offset]");
+    const allCaps = () => root.querySelectorAll("[data-z34-cap]");
+    const expected = cells.flatMap(cell => cell.ranges.map(range => [range.occurrenceId, range.rowId,
+      range.startTokenId, range.lastTokenId, range.payloadId, String(range.start)]));
+    const identity = node => ["lane", "row", "start", "last", "payload", "appearance"]
+      .map(key => node.getAttribute("data-z34-" + key));
+    const snapshot = () => ({
+      lanes: allLanes().map(node => [identity(node), { ...node.style }, node.children.map(part => ({ ...part.style }))]),
+      offsets: allOffsets().map(node => [node.getAttribute("data-z34-offset"), node.style.height]),
+    });
+    const capCount = allCaps().length;
+    const check = size => {
+      assert.equal(flushes, 2, "one layout for the cards, one after they move");
+      assert.equal(allLanes().length, 24);
+      assert.equal(new Set(allLanes().map(node => identity(node)[0])).size, 24);
+      assert.deepEqual(allLanes().map(identity).sort(), expected.sort());
+      assert.equal(allOffsets().length, 24);
+      assert.equal(allCaps().length, capCount);
+      assert.ok(allLanes().every(node => node.children.length === 6 && node.getAttribute("data-df-variant") === size));
+    };
+    try {
+      check("1280x800");
+      const original = snapshot();
+      for (const size of ["1280x800", "1024x768", "1280x800"]) {
+        flushes = 0;
+        dirty = false;
+        mounted.resize(size);
+        check(size);
+        // The fixed-box fake only compares like-for-like paint. The seeded
+        // browser check owns real compact viewport geometry.
+        if (size === "1280x800") assert.deepEqual(snapshot(), original);
+      }
+    } finally {
+      mounted.dispose();
+    }
+    assert.equal(allLanes().length, 0);
+    assert.equal(allOffsets().length, 0);
+    assert.equal(allCaps().length, 0);
+    assert.ok(cells.every(cell => cell.prose.textContent === cell.text && cell.cards.every(card => card.parentElement === cell.right)));
   } finally {
     Object.assign(Node.prototype, { getBoundingClientRect: read, insert, append });
     dom.createElement = create;
