@@ -62,7 +62,13 @@ def _clip_content(event: Json) -> tuple[Any, ...]:
         (sound.get("sampleRange") or {}).get("startFrame"),
         *(
             repr(event.get(k))
-            for k in ("pictureTreatment", "lowerThird", "quoteBox", "table")
+            for k in (
+                "pictureTreatment",
+                "youtubePageComposite",
+                "lowerThird",
+                "quoteBox",
+                "table",
+            )
         ),
     )
 

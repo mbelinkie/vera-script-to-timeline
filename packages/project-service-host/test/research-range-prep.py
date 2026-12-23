@@ -80,6 +80,10 @@ def _dependencies(document: Json, inputs: Path, word_ms: int) -> None:
         textHash=_digest("\n".join(row["text"] for row in rows).encode()),
     )
     dependencies["timeline"]["frameRate"] = {"numerator": 24000, "denominator": 1001}
+    dependencies["tracks"].append(
+        {"id": "source-audio", "kind": "audio", "index": 5, "name": "Source audio"}
+    )
+    dependencies["roles"]["sourceAudioTrackIds"] = ["source-audio"]
     dependencies["narrationTimingMaps"] = timings
     dependencies["occurrenceResolutions"] = []
     dependencies["preparedMedia"] = []
@@ -144,6 +148,7 @@ def main() -> None:
         json.dumps(
             {
                 "acquired": acquired,
+                "prepared": str(prepared),
                 "scriptUntouched": json.loads(script.read_bytes()) == document,
                 "document": json.loads(frozen.read_bytes()),
                 "resolutions": json.loads(settings.read_bytes())[

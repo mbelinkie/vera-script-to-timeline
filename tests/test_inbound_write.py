@@ -388,8 +388,16 @@ def test_round_trip() -> None:
         "C17b",
         "C18",
         "I08",
+        "I09",
+        "I09-touching",
     ]:
-        case, history = example(name.split("-trim")[0])
+        case, history = example(name.removesuffix("-trim").removesuffix("-touching"))
+        if name == "I09-touching":
+            # The second clip starts on V1 exactly where the first one ends.
+            gap = next(r for r in case["observation"]["rows"] if r["rowId"] is None)
+            first, second = gap["items"]
+            second["startFrame"] = first["startFrame"] + first["durationFrames"]
+            second["trackIndex"] = first["trackIndex"]
         if name == "C06-trim":
             clip = next(r for r in case["observation"]["rows"] if r["rowId"] == "r12")[
                 "items"

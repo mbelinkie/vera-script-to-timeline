@@ -1,4 +1,4 @@
-import type { YouTubePresentationV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
+import type { YouTubePresentationV2, YouTubePresentationPlayerRectV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
@@ -257,7 +257,9 @@ export type YouTubePresentationCommandV2 = {
   expectedSequenceVersion: number | null;
   expectedSlotVersion: number | null;
   edit: { kind: "set_enabled"; enabled: boolean } |
-    { kind: "set_authored"; frames: YouTubePresentationV2["frames"]; groups: YouTubePresentationV2["groups"] };
+    { kind: "set_authored"; frames: YouTubePresentationV2["frames"]; groups: YouTubePresentationV2["groups"] } |
+    /** The writer's player rectangle in page units for the selected capture; null returns to the measured one. */
+    { kind: "set_player"; rect: { x: number; y: number; width: number; height: number } | null };
 };
 
 /** Trusted caller resolves evidence against the exact saved occurrence and head. */
@@ -274,6 +276,8 @@ export type TrustedYouTubePresentationV2 = {
   selectedSourceRange: { startFrame: number; durationFrames: number };
   capture: YouTubePresentationV2["capture"];
   template: YouTubePresentationV2["template"];
+  /** Read from the pinned page by the host. Saved when the page is turned on. */
+  measuredPlayer?: YouTubePresentationPlayerRectV2;
   timing: ResearchPresentationTiming;
 };
 
@@ -470,6 +474,11 @@ export function validYouTubePresentationCommandV2(value: unknown): value is YouT
   const edit = value.edit;
   if (edit.kind === "set_enabled") return exactKeys(edit, ["kind", "enabled"]) &&
     typeof edit.enabled === "boolean" && isJsonValue(value);
+  if (edit.kind === "set_player") {
+    const { rect } = edit;
+    return exactKeys(edit, ["kind", "rect"]) && (rect === null || plainObject(rect) &&
+      exactKeys(rect, ["x", "y", "width", "height"]) && Object.values(rect).every(Number.isFinite)) && isJsonValue(value);
+  }
   return edit.kind === "set_authored" && exactKeys(edit, ["kind", "frames", "groups"]) &&
     Array.isArray(edit.frames) && edit.frames.length <= 500 &&
     Array.isArray(edit.groups) && edit.groups.length <= 500 &&
@@ -2471,6 +2480,7 @@ export function applyRowEditV2(
         !sameAuthoringJsonV2(proof.researchClip, researchClip) ||
         !sameAuthoringJsonV2(proof.frameBinding, frameBinding) ||
         !sameAuthoringJsonV2(proof.selectedSourceRange, selectedSourceRange) ||
+        (proof.measuredPlayer && proof.measuredPlayer.revisionId !== proof.capture.revisionId) ||
         (old && (!sameAuthoringJsonV2(old.capture, proof.capture) || !sameAuthoringJsonV2(old.template, proof.template))))) {
       return refused(document, "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED", "Current verified source timing and immutable capture/template pins are required.");
     }
@@ -2480,8 +2490,18 @@ export function applyRowEditV2(
     const candidate: YouTubePresentationV2 = old ? structuredClone(old) : {
       enabled: false, capture: structuredClone(proof!.capture), template: structuredClone(proof!.template), frames: [], groups: [],
     };
-    if (edit.kind === "set_enabled") candidate.enabled = edit.enabled;
-    else {
+    if (edit.kind === "set_enabled") {
+      candidate.enabled = edit.enabled;
+      if (edit.enabled && proof?.measuredPlayer) {
+        candidate.player = { ...candidate.player, measured: structuredClone(proof.measuredPlayer) };
+      }
+    } else if (edit.kind === "set_player") {
+      const player = { ...candidate.player };
+      if (edit.rect) player.correction = { revisionId: candidate.capture.revisionId, ...edit.rect };
+      else delete player.correction;
+      if (Object.keys(player).length) candidate.player = player;
+      else delete candidate.player;
+    } else {
       candidate.frames = structuredClone(edit.frames);
       candidate.groups = structuredClone(edit.groups);
     }
