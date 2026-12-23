@@ -56,10 +56,72 @@ export function z68FixtureDocument({ projectId = randomUUID(), documentId = rand
   };
 }
 
+// Four ordinary saved items, shared by the isolated empty and few scenarios.
+export function fourOrdinaryItems({ few = false } = {}) {
+  const document = z68FixtureDocument();
+  const note = document.stash[0].rows[0];
+  const clip = globalThis.structuredClone(document.stash[1].rows[0]);
+  clip.id = entity(800001);
+  clip.orderKey = "row-800001";
+  clip.payload.payloadId = entity(800002);
+  clip.researchClip.clipId = entity(800003);
+  clip.researchClip.video.title = "Gulls lift off the breakwater";
+  Object.assign(clip.researchClip.loggedSelection, { exportStartMs: 1000, exportEndMs: 10000,
+    transcriptStartMs: 1000, transcriptEndMs: 10000 });
+  const question = (n, text) => {
+    const result = globalThis.structuredClone(note);
+    result.id = entity(n);
+    result.orderKey = `row-${n}`;
+    result.text = text;
+    result.tokens = [...text.matchAll(/\S+/gu)].map((match, i) => ({
+      id: entity(n + 1 + i), value: match[0], startOffset: match.index,
+      endOffset: match.index + match[0].length,
+    }));
+    result.primaryVisualSequence.id = entity(n + 90);
+    result.primaryVisualSequence.slots[0].id = entity(n + 91);
+    return result;
+  };
+  const ask = question(801000, "Ask the harbor authority for the date of the maintenance bulletin.");
+  const status = question(802000, "Is the west gauge still on the public status page?");
+  status.stashChecklist = { completed: true, manualRevision: 1 };
+  if (!few) {
+    document.stash = document.stash.slice(0, 1);
+    document.stashOutline = document.stashOutline.slice(0, 1);
+    document.stashGroups = [];
+  }
+  const sectionId = entity(803000);
+  document.stashSections = [{ id: sectionId, title: "Questions for the harbor authority", rowIds: [] }];
+  for (const [index, item, kind, section] of [
+    [1, clip, "clip", null], [2, ask, "note", sectionId], [3, status, "note", sectionId],
+  ]) {
+    document.stash.push({ id: entity(804000 + index), rows: [item], supportingItems: [] });
+    document.stashOutline.push({ rowId: item.id, kind, sectionId: section, parentRowId: null });
+  }
+  return { document, note, clip };
+}
+
+// Only the writer-supported returned compact clip carries originalGap. A
+// separately captured Research quote cannot carry script-gap provenance today.
+export function polishedFewFixture() {
+  const { document, clip: ordinaryClip } = fourOrdinaryItems({ few: true });
+  const clip = globalThis.structuredClone(ordinaryClip);
+  clip.id = entity(806000);
+  clip.orderKey = "row-806000";
+  clip.payload.payloadId = entity(806001);
+  clip.researchClip.clipId = entity(806002);
+  clip.researchClip.video.title = "Channel light · wake reaches the piling";
+  Object.assign(clip.researchClip.loggedSelection, { exportStartMs: 8000, exportEndMs: 14600,
+    transcriptStartMs: 8000, transcriptEndMs: 14600 });
+  const [section, , anchor] = document.activeDraft.blocks;
+  document.stash.push({ id: entity(806003), rows: [clip], supportingItems: [],
+    originalGap: { sectionId: section.id, afterRowId: anchor.id, beforeRowId: null } });
+  document.stashOutline.push({ rowId: clip.id, kind: "clip", sectionId: null, parentRowId: null });
+  return { document, clip, ordinaryClip };
+}
+
 // The enrolled seed page is the existing authorized fixture creation seam.
 // Do not navigate or write from the capture page; reject any failed receipt.
-export async function provisionZ68Fixture(page, { baseProjectId } = {}) {
-  const document = z68FixtureDocument();
+async function provision(page, { baseProjectId } = {}, document) {
   assert.notEqual(document.projectId, baseProjectId);
   const request = async (pathname, method = "GET", body) => {
     const result = await page.evaluate(async ({ pathname, method, body }) => {
@@ -84,4 +146,12 @@ export async function provisionZ68Fixture(page, { baseProjectId } = {}) {
   assert.match(created.documentDigest, /^sha256:[a-f0-9]{64}$/u);
   assert.equal(saved.digest, created.documentDigest);
   return { projectId: document.projectId, saved, readSaved: () => request(`/authoring/projects/${document.projectId}/document`) };
+}
+
+// Distinct stable provisioner identities keep the measurement cache isolated.
+export function provisionZ68Fixture(page, options) {
+  return provision(page, options, polishedFewFixture().document);
+}
+export function provisionZ68EmptyFixture(page, options) {
+  return provision(page, options, fourOrdinaryItems().document);
 }

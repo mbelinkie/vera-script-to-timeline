@@ -231,7 +231,8 @@ describe("adding a file", () => {
   it("stays out of the account pilot, even on a computer that has it", async () => {
     let opened = 0;
     const root = await mkdtemp(join(media, "pilot-"));
-    const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false, undefined, {
+    const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false, undefined,
+      undefined, undefined, undefined, {
       store: new LocalFileStore(root), tools, choose: () => { opened += 1; return Promise.resolve(at("still.png")); },
       registrar: { requireWriter: () => Promise.resolve(), register: () => Promise.resolve({ sourceId: randomUUID() }) },
     });

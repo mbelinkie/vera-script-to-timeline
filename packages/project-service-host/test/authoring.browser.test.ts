@@ -5993,6 +5993,60 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("#1963 frames a run of words as Wide, Tight, Wide with one Undo, reload and the same cards on both pages", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Wide and Tight in one passage");
+    const seeded = onCameraDocumentFixture(projectId, "after-still");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await exposeVisualTestApi(page);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const cards = page.locator(`[data-row-id="${seeded.rowId}"] .visuals-list .visual-card__framing-choice[aria-pressed="true"]`);
+    const stored = async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.primaryVisualSequence?.slots
+      .flatMap((slot) => slot.kind === "content" && slot.payload.kind === "on_camera"
+        ? [`${slot.payload.framing ?? "unset"}${slot.payload.framingBy ? " by VERA" : ""}`] : []);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
+    // The passage is words three to eight; the run is words five and six.
+    const setTight = () => page.evaluate(async (rowId) => await window.__veraVisualTest!.queueVisualCommand((document: ScriptDocumentV2) => {
+      const row = document.activeDraft.blocks.find((block) => block.id === rowId);
+      if (row?.type !== "narration") throw new Error("missing row");
+      return { kind: "set_on_camera_framing_range", blockId: rowId,
+        startTokenId: row.tokens[5]!.id, endTokenId: row.tokens[6]!.id, framing: "tight" };
+    }, "Set words Tight"), seeded.rowId);
+    expect(await setTight()).toBe(true);
+    const split = ["wide by VERA", "tight", "wide by VERA"];
+    await expect.poll(stored).toEqual(split);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Set words Tight"]);
+    await page.getByRole("button", { name: "Undo Set words Tight" }).click();
+    await expect.poll(stored).toEqual(["unset"]);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
+    // This page has no Redo (/next/ does); the same choice again writes the same pieces.
+    expect(await setTight()).toBe(true);
+    await expect.poll(stored).toEqual(split);
+    await page.reload();
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
+
+    await page.goto(`${origin}/next/?project=${projectId}`);
+    await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
+    const drawn = page.locator(`[data-z20-block="${seeded.rowId}"] [data-z30-card]`);
+    expect(await drawn.evaluateAll((nodes) => nodes.map((node) =>
+      [node.getAttribute("data-z30-framing"), node.getAttribute("data-next-card-start"), node.getAttribute("data-z30-end")])))
+      .toEqual([["wide", "3", "5"], ["tight", "5", "7"], ["wide", "7", "9"]]);
+    if (process.env.VERA_DESIGN_EVIDENCE_DIR) {
+      await page.locator(`[data-z20-block="${seeded.rowId}"]`).screenshot({ path: join(process.env.VERA_DESIGN_EVIDENCE_DIR, "1963-wide-tight-wide.png") });
+    }
+
+    // The card's own control changes the same saved framing: Wide on the Tight piece makes one Wide passage again.
+    await page.goto(`${origin}/?project=${projectId}`);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
+    await page.locator(`[data-row-id="${seeded.rowId}"] .visuals-list .visual-card`, { has: page.locator('[data-visual-framing="tight"][aria-pressed="true"]') })
+      .getByRole("button", { name: "Wide" }).click();
+    await expect.poll(stored).toEqual(["wide"]);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
+    await page.close();
+  }, 90_000);
+
   it("updates projected OC coverage after a range change without manufacturing a compact return", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -6077,6 +6131,7 @@ describe("browser authoring over the local project service", () => {
     const firstBuild = randomUUID();
     expect((await publish(firstBuild, [
       { code: "MUSIC_SOURCE_SHORTER", message: "ambient.wav ends before the selected rows; no loop was used." },
+      { code: "SPEECH_OVER_NARRATION", message: "Speech clip.wav plays over narration." },
     ], "2025-01-01T00:00:00.000Z")).status).toBe(201);
     await page.goto(`${origin}/?project=${projectId}`);
     await expect.poll(async () => await page.locator("#music-warning-status").textContent())
@@ -6085,6 +6140,8 @@ describe("browser authoring over the local project service", () => {
       .toContain("Music ends early");
     await expect.poll(async () => await page.locator("#music-warning-list").textContent())
       .toContain("ambient.wav ends before the selected rows");
+    await expect.poll(async () => await page.locator("#music-warning-list").textContent())
+      .toContain("Speech over narration: Speech clip.wav plays over narration.");
 
     const latestBuild = randomUUID();
     expect((await publish(latestBuild, [], "2025-01-01T00:00:01.000Z")).status).toBe(201);
@@ -7682,6 +7739,44 @@ describe("browser authoring over the local project service", () => {
     page.once("dialog", async (dialog) => await dialog.accept());
     await page.locator("#discard-edit").click();
     expect(await editorText(editor)).toBe("start finish");
+    await page.close();
+  }, 90_000);
+
+  it("#786 keeps words typed after a refused edit or paste in the unsaved text until it is discarded", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Typing after a refusal");
+    const seeded = editableDocumentFixture(projectId, "start finish");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+    await editor.waitFor({ state: "visible" });
+    let requests = 0;
+    await page.route("**/authoring/command", async (route) => {
+      if (route.request().method() !== "POST") return await route.continue();
+      requests += 1;
+      await route.fulfill({ status: 200, contentType: "application/json",
+        body: JSON.stringify({ ok: false, diagnostics: [{ message: "Deliberate refusal" }] }) });
+    });
+    const refusals = [
+      { edit: () => page.keyboard.type("x"), kept: "start xfinish" },
+      { edit: () => dispatchPlainPaste(editor, "a\n\nb"), kept: "start a\n\nbfinish" },
+    ];
+    for (const [index, { edit, kept }] of refusals.entries()) {
+      await placeCaret(editor, "start ".length);
+      await edit();
+      // The refusal arrives before the next key, as it does on a busy machine.
+      await page.locator("#discard-edit").waitFor({ state: "visible" });
+      await expect.poll(() => page.locator("#discard-edit").isEnabled()).toBe(true);
+      expect(await editorText(editor)).toBe(kept);
+      await page.keyboard.type(" and more ");
+      expect(await editorText(editor)).toBe(kept.replace("finish", " and more finish"));
+      expect(requests).toBe(index + 1);
+      page.once("dialog", async (dialog) => await dialog.accept());
+      await page.locator("#discard-edit").click();
+      expect(await editorText(editor)).toBe("start finish");
+    }
+    expect((await narrationRowsFromApi(page, projectId)).map((row) => row.text)).toEqual(["start finish"]);
     await page.close();
   }, 90_000);
 
@@ -10200,7 +10295,9 @@ describe("browser authoring over the local project service", () => {
         expect(transitionBasis.document.activeDraft).toEqual(before.document.activeDraft);
         await refresh(transitionBasis);
         await focused(addRow);
-        // Actual keyboard traversal within the same shared hover surface.
+        // Actual keyboard traversal within the same shared hover surface: Add row, its ▾ (#1854), Add transition.
+        await page.keyboard.press("Tab");
+        await focused(chosen.getByRole("button", { name: "More ways to add here: Add section", exact: true }));
         await page.keyboard.press("Tab");
         await focused(addTransition);
         expect(await opacity(addTransition)).toBe("1");

@@ -26,7 +26,7 @@ it("adds a checked file from this Mac to the Library, places it, undoes it, and 
   const unused = () => Promise.reject(new Error("unused"));
   const h = await accountFixture(false, undefined, undefined, { catalog: {
     projects: () => Promise.resolve([{ id: RESEARCH, name: "Synthetic research" }]), clips: () => Promise.resolve([]), clip: unused,
-  } }, undefined, undefined, undefined, undefined, true, undefined, {
+  } }, undefined, undefined, undefined, undefined, true, undefined, undefined, undefined, undefined, {
     store: new LocalFileStore(root), tools: { ffmpeg: "ffmpeg", ffprobe: "ffprobe" },
     // The stand-in for the Mac's own Open window.
     choose: (signal) => picks.length ? Promise.resolve(picks.shift()!) : new Promise((_resolve, reject) => {
