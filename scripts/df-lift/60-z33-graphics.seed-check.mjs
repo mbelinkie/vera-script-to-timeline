@@ -34,7 +34,8 @@ function expectedGraphic(saved, report) {
   assert.ok(row.primaryVisualSequence.slots.some(slot => slot.kind === "content" &&
     slot.payload?.kind === "visual" && slot.payload.pictureKind !== "graphic"),
   "underlying primary visual remains distinct from the overlay");
-  const title = event.payload.displayName?.trim() ? event.payload.displayName : "Lower third";
+  // The seed types no line, so the card is named by the saved country, "otis" (#138, approved 2026-12-22).
+  const title = event.payload.displayName?.trim() ? event.payload.displayName : "Lower third · Otis";
   return { row: row.id, id: event.id, payload: event.payload.payloadId,
     graphic: event.payload.source.graphicId, revision: event.payload.source.revisionId,
     templateRevision: event.lowerThird.templateRevision, title };

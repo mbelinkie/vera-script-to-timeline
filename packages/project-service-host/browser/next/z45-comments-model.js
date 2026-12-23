@@ -1,5 +1,6 @@
 import { matchingCommentView, readCommentReply, textAttachmentRange } from "./z22-data.js";
 import { z20Blocks } from "./z20-model.js";
+import { commentTime, typeName, typeOf } from "./comment-types.js";
 
 const groupNames = Object.freeze({active: "Active", orph: "Orphaned comments", res: "Resolved"});
 const kindOrder = Object.freeze({text: 0, card: 1, block: 2, between_blocks: 3});
@@ -87,9 +88,14 @@ export function commentTargets(view, head) {
   return targets;
 }
 
+// Threads on the same row follow their first word, as r2's rail does.
+function textStart(row, anchor) {
+  return anchor.kind === "text" && row?.tokens?.find(token => token.id === anchor.startTokenId)?.startOffset || 0;
+}
+
 // A separate, explicitly requested projection: Z22's evidence-only receipt
 // never gains message bodies or history. A denied/stale response is not empty.
-// Saved messages carry no author name or time, so the meta line is the count only.
+// Saved messages carry no author name, so the meta line is the count, or a citation's time.
 export function commentPanelView(view, head, includeItems = true) {
   const targets = commentTargets(view, head);
   if (!targets) return null;
@@ -100,17 +106,20 @@ export function commentPanelView(view, head, includeItems = true) {
     const status = key === "active" ? "" : why;
     const last = messages.at(-1);
     const full = anchor.kind === "text" && quotedText ? quote(quotedText) : last.body;
-    const count = messages.length + (messages.length === 1 ? " comment" : " comments");
+    const type = typeOf(thread);
+    // r2: a citation takes no replies, so its line says when it was posted instead of a count.
+    const count = type === "citation" && commentTime(messages[0].postedAt) ||
+      messages.length + (messages.length === 1 ? " comment" : " comments");
     threads.push({id: thread.id, key, target, status,
-      snippet: full.length > 110 ? cut(full, 108) + "…" : full, meta: count,
-      aria: target + ". " + (status ? status + ". " : "") + count + ".",
-      order: [position?.index ?? Number.MAX_SAFE_INTEGER, kindOrder[anchor.kind]]});
+      snippet: full.length > 110 ? cut(full, 108) + "…" : full, meta: count, ...(type !== "ordinary" && {type}),
+      aria: (type === "ordinary" ? "" : typeName(type) + ". ") + target + ". " + (status ? status + ". " : "") + count + ".",
+      order: [position?.index ?? Number.MAX_SAFE_INTEGER, kindOrder[anchor.kind], textStart(position?.row, anchor)]});
   }
   const groups = Object.entries(groupNames).map(([key, title]) => {
     const items = threads.filter(thread => thread.key === key);
-    if (includeItems) items.sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1]);
+    if (includeItems) items.sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1] || a.order[2] - b.order[2]);
     return {key, title, count: items.length,
-      items: includeItems ? items.map(({id, target, status, snippet, meta, aria}) => ({id, target, status, snippet, meta, aria})) : []};
+      items: includeItems ? items.map(({order: _order, key: _key, ...item}) => item) : []};
   }).filter(group => group.key === "active" || group.count);
   return {projectId: view.projectId, documentRevision: view.documentRevision,
     commentRevision: view.commentRevision, groups};

@@ -3,6 +3,7 @@
 import * as few from "./z68-extras-few.generated.js";
 import * as empty from "./z68-extras-empty.generated.js";
 import { row2Selected, sidebarPanel, tabAddress } from "./z11-row2-data.js";
+import { approximateTimesMark } from "./approximate-times.js";
 import { projectZ68, extrasBreakdown, extrasCountLine } from "./z68-extras-model.js";
 
 // The address keeps the view: Stash tab plus `stash-view=script`.
@@ -157,6 +158,7 @@ function renderItem(document, viewport, item, parentWhere) {
     label.append(document.createTextNode("No thumbnail"));
   }
   box.append(open);
+  if (item.approximateTimes) box.append(approximateTimesMark(document));
   // Where it goes back (none when its section was deleted), then Restore and, when
   // Restore can only open Sorting, why.
   if (item.where) box.append(itemPart(document, viewport, (item.kind === "clip" ? shapes.clip : item.kind === "group" ? shapes.group : parentWhere ? shapes.nestedRow : shapes.row) + ".2.2", item));
