@@ -1,3 +1,4 @@
+/* global performance, setTimeout, clearTimeout, document, requestAnimationFrame, CSS, URL, PointerEvent, NodeFilter, innerWidth, innerHeight, window, PerformanceObserver */
 // Manual paired benchmark for #1859. Copy this identical driver into each pinned checkout.
 // Full synthetic fixture setup is outside all drag timing. A step deadline identifies stalls.
 // Large is a test-only 125% document-body zoom, not an exposed product setting.
