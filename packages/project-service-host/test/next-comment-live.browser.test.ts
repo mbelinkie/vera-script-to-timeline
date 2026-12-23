@@ -364,3 +364,61 @@ it("still opens and closes a thread by clicking its words for someone who can on
     expect(await focusedControl(page)).toBe("data-cmt-item");
   });
 }, 60_000);
+
+it("keeps an unsaved edit of a message when another thread's words are clicked or opened", async () => {
+  const text = "hello wide world", at = text.indexOf("wide") + 2;
+  await studio([text, text, text], async ({ h, rows, open }) => {
+    const first = await thread(h, rows[0]!, [["editor", "First note"], ["editor", "And another"]], { quote: "wide" });
+    await thread(h, rows[1]!, [["owner", "On the typo"]], { quote: "wide" });
+    const second = await thread(h, rows[2]!, [["owner", "Second note"]], { quote: "wide" });
+    const page = await open("editor", "&panel=comments");
+    const panel = ({ threadId }: { threadId: string }) => page.locator(`[data-cmt-panel="${threadId}"]`);
+    const edit = (index: number) => page.locator(`[data-cmt-editbtn="${first.messages[index]!}"]`).click();
+    await openItem(page, first.threadId);
+    await edit(0);
+    await editBox(page).fill("First note, corrected");
+
+    // Fixing a typo in other commented words: the caret goes there, and the edit stays on screen.
+    await clickAt(page, rows[1]!, at);
+    expect(await place(page)).toEqual([rows[1], at, at]);
+    await page.keyboard.type("XY");
+    await expect.poll(() => savedTexts(h)).toEqual([text, "hello wiXYde world", text]);
+    expect(await panel(first).count()).toBe(1);
+    expect(await editBox(page).inputValue()).toBe("First note, corrected");
+
+    // Opened from the keyboard, the other thread does open. The edit is there again on return.
+    await page.locator(`[data-cmt-hl="${second.threadId}"][role="button"]`).first().focus();
+    await page.keyboard.press("Enter");
+    await panel(second).waitFor();
+    expect(await editBox(page).count()).toBe(0);
+    await page.locator("[data-cmt-close]").click();
+    await openItem(page, first.threadId);
+    expect(await editBox(page).inputValue()).toBe("First note, corrected");
+
+    // Closing the thread first, or editing another message in it, keeps it too.
+    await page.locator("[data-cmt-close]").click();
+    await openItem(page, second.threadId);
+    await page.locator("[data-cmt-close]").click();
+    await openItem(page, first.threadId);
+    expect(await editBox(page).inputValue()).toBe("First note, corrected");
+    await edit(1);
+    expect(await editBox(page).inputValue()).toBe("And another");
+    await page.locator("[data-cmt-editcancel]").click();
+    await edit(0);
+    expect(await editBox(page).inputValue()).toBe("First note, corrected");
+    await page.locator("[data-cmt-editsave]").click();
+    await message(page, first.messages[0]!).locator("p", { hasText: "First note, corrected" }).waitFor();
+
+    // Cancel still drops it, and with nothing being edited a click opens the other thread again.
+    await edit(1);
+    await editBox(page).fill("Never mind");
+    await page.locator("[data-cmt-editcancel]").click();
+    await edit(1);
+    expect(await editBox(page).inputValue()).toBe("And another");
+    await page.locator("[data-cmt-editcancel]").click();
+    await clickAt(page, rows[2]!, at);
+    await panel(second).waitFor();
+    expect((await saved(h)).threads[0]!.messages.map(({ body }) => body)).toEqual(["First note, corrected", "And another"]);
+    expect(await status(page)).toBe("");
+  });
+}, 90_000);

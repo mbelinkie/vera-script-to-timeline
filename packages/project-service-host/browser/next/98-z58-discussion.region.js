@@ -183,6 +183,7 @@ function mountDiscussion(ctx) {
   const open = (id, keepCaret = false) => {
     if (openId !== id) leave();
     openId = id;
+    resumeEdit();
     place = null;
     const view = render();
     if (keepCaret) return;
@@ -191,9 +192,23 @@ function mountDiscussion(ctx) {
     if (name) focus(name);
     place = control(document.activeElement) || null;
   };
-  // Leaving a thread drops an unfinished edit (r2), but never one still being saved, nor one that
-  // failed after the reader left.
-  const leave = () => { if (work.editing?.status !== "saving" && !work.editing?.unseen) work.editing = null; };
+  // Leaving a thread keeps an unfinished edit for when it is opened again, as an unsent reply is
+  // kept. One still being saved, or that failed after the reader left, stays as it is.
+  const leave = () => { if (work.editing?.status !== "saving" && !work.editing?.unseen) setAsideEdit(); };
+  const bodyOf = ({threadId, messageId}) => saved.commentDiscussions.view.threads.find(({id}) => id === threadId)?.messages.find(({id}) => id === messageId)?.body;
+  const setAsideEdit = () => {
+    const edit = work.editing;
+    if (edit && canSaveEdit(edit, bodyOf(edit))) unsaved.set(edit.messageId, edit.text);
+    work.editing = null;
+  };
+  const resumeEdit = () => {
+    if (work.editing?.status === "saving" || work.editing?.threadId === openId) return;
+    const kept = saved.commentDiscussions.view.threads.find(({id}) => id === openId)?.messages.find(({id}) => unsaved.has(id));
+    if (!kept) return;
+    setAsideEdit();
+    work.editing = {threadId: openId, messageId: kept.id, text: unsaved.get(kept.id), status: "editing"};
+    unsaved.delete(kept.id);
+  };
   // A save settles whenever it settles: only move focus that is still on it, or was lost.
   const settle = name => {
     const active = document.activeElement;
@@ -249,6 +264,8 @@ function mountDiscussion(ctx) {
   const openThread = event => {
     const { threadId: id, keepCaret } = event.detail;
     if (!alive || !saved.commentDiscussions.openable.has(id) || openId === newId && (work.sending || createRetry || refreshRequired)) return;
+    // While a message here is being edited, a click in words that can be edited only places the caret.
+    if (keepCaret && openId && work.editing?.threadId === openId) return;
     // A second click on the open thread's words closes it (r2), unless it is moving the caret.
     if (openId !== id) open(id, keepCaret);
     else if (!keepCaret) back();
@@ -384,8 +401,6 @@ function mountDiscussion(ctx) {
     }
   };
 
-  // An edit that failed after the reader left is still theirs: starting another one keeps its text.
-  const setAsideEdit = () => { if (work.editing?.unseen) unsaved.set(work.editing.messageId, work.editing.text); };
   const startEdit = messageId => {
     const message = saved.commentDiscussions.view.threads.find(thread => thread.id === openId)?.messages.find(item => item.id === messageId);
     if (!message || work.editing?.status === "saving") return;
