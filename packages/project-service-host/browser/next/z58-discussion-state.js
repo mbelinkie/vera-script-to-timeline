@@ -13,14 +13,17 @@ function discussions(view, head) {
 }
 
 /**
- * Comments read after this page's script was replaced by a newer save. The page still shows the
- * older script, so each thread keeps the place it had here, but its messages are always the saved
- * ones: an edit or a deletion must reach a page that has not reloaded. New threads wait for a reload.
+ * Comments read after this page's script was saved again. When the page already shows that very
+ * script, only its number is behind (#1979 draws words before they are saved). Otherwise each thread
+ * keeps the place it had here, but its messages are always the saved ones: an edit or a deletion must
+ * reach a page that has not been drawn again. New threads then wait until it is (`waiting`).
  */
-export function viewForHead(fresh, head, known) {
-  if (!fresh || fresh.projectId !== head.projectId || fresh.documentRevision <= head.revision || !known) return fresh;
+export function viewForHead(fresh, {head, showsRevision}, known) {
+  if (!fresh || fresh.projectId !== head.projectId || fresh.documentRevision <= head.revision) return fresh;
+  if (showsRevision?.(fresh.documentRevision)) return {...fresh, documentRevision: head.revision};
+  if (!known) return fresh;
   const places = new Map(known.threads.map(thread => [thread.id, thread.attachment]));
-  return {...fresh, documentRevision: head.revision, threads: fresh.threads.filter(thread => places.has(thread.id))
+  return {...fresh, documentRevision: head.revision, waiting: true, threads: fresh.threads.filter(thread => places.has(thread.id))
     .map(thread => ({...thread, attachment: places.get(thread.id)}))};
 }
 
@@ -38,9 +41,15 @@ export function discussionWork(account) {
   return work;
 }
 
+/** Every newer read is also what the next script redraw is drawn with. */
+const noted = (saved, fresh) => {
+  if (fresh) saved.keepComments?.(fresh);
+  return fresh;
+};
+
 /** What every comment region shows, from one verified read; null when it cannot be shown. */
 export function projectComments(fresh, saved) {
-  const view = viewForHead(fresh, saved.head, saved.commentDiscussions?.view);
+  const view = viewForHead(fresh, saved, saved.commentDiscussions?.view);
   const next = discussions(view, saved.head);
   return next && {view, discussions: next, panelView: commentPanelView(view, saved.head)};
 }
@@ -91,7 +100,7 @@ export async function postReply(saved, threadId, draft, { request = fetch, makeI
       if (error?.status !== 409) return { posted: false, retry: input };
       conflict = error.body;
     }
-    const view = viewForHead(await client.read(projectId, AbortSignal.timeout(12_000)).catch(() => null), saved.head, current.view);
+    const view = viewForHead(noted(saved, await client.read(projectId, AbortSignal.timeout(12_000)).catch(() => null)), saved, current.view);
     const next = discussions(view, saved.head);
     // Do not replace the composer with a stale view or one that would close it.
     const safe = next?.openable.has(threadId) && view.commentRevision > expectedCommentRevision &&
@@ -141,7 +150,7 @@ export async function postStatus(saved, threadId, kind, {makeId, retry} = {}) {
   }
   const committed = acceptsMutationReceipt(receipt, projectId, body);
   if (!committed && conflict === undefined) return {changed: false, retry: body};
-  const view = viewForHead(await cap.read().catch(() => null), saved.head, current.view);
+  const view = viewForHead(noted(saved, await cap.read().catch(() => null)), saved, current.view);
   if (!cap.active) return {changed: false, denied: true};
   const next = discussions(view, saved.head);
   if (!next?.openable.has(threadId) || view.commentRevision < Math.max(
@@ -188,7 +197,7 @@ export async function postCreate(saved, capture, draft, {makeId, retry, type = "
   }
   const committed = acceptsMutationReceipt(receipt, cap.projectId, body);
   if (!committed && !Number.isSafeInteger(conflict)) return {posted:false,retry:body};
-  const view = await cap.read().catch(() => null);
+  const view = noted(saved, await cap.read().catch(() => null));
   const minimumRevision = Math.max(current.view.commentRevision, conflict ?? receipt.commentRevision);
   // A document replacement also advances the comment CAS revision. That
   // rejection precedes the server's anchor check. A verified newer basis
@@ -234,7 +243,7 @@ export async function postOwn(saved, build, {retry} = {}) {
     }
     const committed = acceptsMutationReceipt(receipt, cap.projectId, body);
     if (!committed && conflict === undefined) return {saved: false, retry: body};
-    const fresh = await cap.read().catch(() => null);
+    const fresh = noted(saved, await cap.read().catch(() => null));
     if (!fresh || fresh.commentRevision < (committed ? receipt.commentRevision : conflict)) {
       return {saved: committed, ...(committed && {refreshRequired: true})};
     }

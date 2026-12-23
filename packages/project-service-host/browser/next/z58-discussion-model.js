@@ -222,15 +222,15 @@ export function createRequest(view, capture, draft, makeId = () => crypto.random
       mentionActorIds:Object.freeze([]),...(type !== "ordinary" && {type}),anchor:anchorCapture.anchor,anchorCapture})});
 }
 
-/** A new thread before its first post: its type is still a choice. */
-export function newDiscussionView(capture, head, type = "ordinary", view = null) {
+/** A new thread before its first post: its type is still a choice. `basis` is the script the other comments were read with. */
+export function newDiscussionView(capture, head, type = "ordinary", view = null, basis = head) {
   const row = head.document.activeDraft.blocks.find(block => block.id === capture.anchor.blockId);
   const kindLabel = "Words in " + quote(firstLast(row?.text));
-  const taken = takenTypes(view, head, capture.anchor);
-  const tokens = row?.tokens ?? [];
+  const taken = takenTypes(view, basis, capture.anchor);
+  const tokens = basis.document.activeDraft.blocks.find(block => block.id === capture.anchor.blockId)?.tokens ?? [];
   const first = tokens.find(token => token.id === capture.anchor.startTokenId);
   const last = tokens.find(token => token.id === capture.anchor.endTokenId);
-  const also = alsoOn(view, head, first && last && {start: first.startOffset, end: last.endOffset}, capture.anchor.blockId);
+  const also = alsoOn(view, basis, first && last && {start: first.startOffset, end: last.endOffset}, capture.anchor.blockId);
   return {id:"new", aria:"New thread · " + kindLabel, kindLabel, resolved:false,
     statusLabel:"", context:quote(capture.liveText.quote), entries:[], placeholder:COMMENT_TYPES[type].placeholder,
     resolveLabel:"Resolve", creating:true, ...(also.length && {also}),

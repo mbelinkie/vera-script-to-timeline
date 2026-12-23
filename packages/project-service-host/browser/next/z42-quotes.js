@@ -140,6 +140,9 @@ async function decodePicture(document, blob, signal, current) {
   }
 }
 
+// The same saved quote, however often the script now uses it.
+const sameQuote = (a, b) => JSON.stringify({ ...a, useCount: 0 }) === JSON.stringify({ ...b, useCount: 0 });
+
 const owners = new WeakSet();
 // Pages that have already made their first quote mount.
 const mounted = new WeakSet();
@@ -151,16 +154,29 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   if (!list || !saved) return;
   if (owners.has(list) || list.querySelector("[data-z42-card]")) throw new Error("Duplicate Z42 card owner");
   owners.add(list);
-  let disposed = false, nodes = [];
-  const pictures = new Set();
+  let disposed = false, nodes = [], drawn = null, handedOver = false;
+  let pictures = new Set();
+  // A script redraw shows the same cards at once and reads the catalog again behind them.
+  const kept = ctx.carry?.(() => {
+    handedOver = drawn !== null;
+    return drawn && { entries: drawn, pictures };
+  });
   const controller = new AbortController();
   const current = () => !disposed && ctx.savedProject === saved &&
     ctx.slots.get("libraryQuotes") === list && ctx.params?.get("project") === saved.project.projectId;
   function clear() {
     for (const node of nodes) node.remove();
     nodes = [];
-    for (const picture of pictures) picture.release();
-    pictures.clear();
+    drawn = null;
+    if (!handedOver) for (const picture of pictures) picture.release();
+    pictures = new Set();
+  }
+  function draw(entries) {
+    drawn = entries;
+    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, placement: ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role)
+      ? ctx.slots.get("quotePlacement") : null, current: () => current() && ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role) }));
+    list.append(...nodes);
+    list.setAttribute("data-z42-state", "available");
   }
   function render() {
     if (!current()) { controller.abort(); clear(); list.removeAttribute("data-z42-state"); return; }
@@ -176,7 +192,10 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   });
   ctx.onResize(render);
   if (!current()) return;
-  list.setAttribute("data-z42-state", "loading");
+  if (kept) {
+    pictures = kept.pictures;
+    draw(kept.entries);
+  } else list.setAttribute("data-z42-state", "loading");
   let proof = "";
   try { proof = ctx.document.defaultView?.localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
   const request = (path, options) => ctx.document.defaultView.fetch(path, options);
@@ -185,6 +204,7 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   }).then(async result => {
     if (!current()) return;
     if (result?.status !== "available") {
+      clear();
       list.setAttribute("data-z42-state", "unavailable");
       return;
     }
@@ -192,14 +212,18 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
     const entries = result.cards.map(card => {
       const shared = card.presentationKind === "article" && seen.has(card.sourceId);
       if (card.presentationKind === "article") seen.add(card.sourceId);
-      return { card, shared, picture: "unavailable" };
+      // A picture already shown for this exact saved quote is not read again.
+      const before = kept?.entries.find(entry => entry.picture === "available" && sameQuote(entry.card, card));
+      return { card, shared, picture: before?.picture ?? "unavailable", pictureUrl: before?.pictureUrl };
     });
+    const loaded = new Set();
     // Bound concurrent media reads, retaining the authorized card identity.
     // Publish in catalog order once the optional media has settled.
     let index = 0;
     async function worker() {
       while (current() && index < entries.length) {
         const entry = entries[index++];
+        if (entry.pictureUrl) continue;
         try {
           const media = await result.readPicture?.(entry.card);
           if (!current()) return;
@@ -209,6 +233,7 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
             if (!decoded) continue;
             if (!current()) { decoded.release(); return; }
             pictures.add(decoded);
+            loaded.add(decoded);
             entry.picture = "available";
             entry.pictureUrl = decoded.url;
           }
@@ -217,10 +242,10 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
     }
     await Promise.all(Array.from({ length: Math.min(6, entries.length) }, worker));
     if (!current()) { clear(); return; }
-    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, placement: ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role)
-      ? ctx.slots.get("quotePlacement") : null, current: () => current() && ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role) }));
-    list.append(...nodes);
-    list.setAttribute("data-z42-state", "available");
+    // Nothing new: leave the cards, and whatever has focus among them, alone.
+    if (drawn && !loaded.size && JSON.stringify(drawn) === JSON.stringify(entries)) return;
+    for (const node of nodes) node.remove();
+    draw(entries);
   }).catch(() => {
     clear();
     if (current()) list.setAttribute("data-z42-state", "unavailable");

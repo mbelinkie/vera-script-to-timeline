@@ -110,3 +110,42 @@ test("a refused read is not repeated until the page has new access headers", asy
   await tick();
   assert.equal(sent.length, 2);
 });
+
+test("a script redrawn again and again never puts the next refresh off", async context => {
+  context.mock.timers.enable({apis: ["setTimeout"]});
+  const saved = savedAt(view(5, [thread("a", "One")]));
+  const target = {addEventListener() {}, removeEventListener() {}, dispatchEvent() {}};
+  const mount = due => refreshComments({document: {hidden: false}, frame: target, savedProject: saved}, async () => Response.json(view(6, [thread("a", "Two")])), due);
+  const now = performance.now;
+  try {
+    let clock = 0, stop;
+    performance.now = () => clock;
+    for (let redraw = 0; redraw < 4; redraw++) {
+      const due = stop?.due();
+      stop?.();
+      stop = mount(due);
+      clock += 700;
+      context.mock.timers.tick(700);
+      for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+    }
+    assert.deepEqual(bodies(saved), ["Two"]);
+    stop();
+  } finally { performance.now = now; }
+});
+
+test("a page already showing the newly saved script takes new threads; one that is behind takes them once it has caught up", () => {
+  const added = view(9, [thread("a", "One"), thread("new", "Later")], 6);
+  const drawn = {...savedAt(view(5, [thread("a", "One")])), showsRevision: revision => revision === 6};
+  assert.equal(adoptComments(drawn, added), true);
+  assert.deepEqual(bodies(drawn), ["One", "Later"]);
+  let caughtUp = false;
+  const behind = {...savedAt(view(5, [thread("a", "One")])), showsRevision: () => caughtUp};
+  assert.equal(adoptComments(behind, added), false);
+  assert.deepEqual(bodies(behind), ["One"]);
+  caughtUp = true;
+  assert.equal(adoptComments(behind, added), true, "the same comments again, now with somewhere to put the new thread");
+  assert.deepEqual(bodies(behind), ["One", "Later"]);
+  const hidden = {head, commentView: view(5, []), commentPanelView: null, showsRevision: () => true};
+  assert.equal(adoptComments(hidden, added), true);
+  assert.equal(hidden.commentPanelView.groups[0].count, 2);
+});

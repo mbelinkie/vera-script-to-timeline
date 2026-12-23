@@ -16,6 +16,7 @@ import { markStashOriginEditedV2 } from "./authoring-v2-stash-origin.js";
 import {
   isCoverageRefusalV2,
   normalizeCoverageV2,
+  setOnCameraFramingRangeV2,
   setOnCameraFramingV2,
   setVisualRangeV2,
   type CoverageEditOutcomeV2,
@@ -108,7 +109,7 @@ export function applyVisualSequenceEditV2(
     // return with nothing to return from. Unresolved rows are left as they
     // are. Only edits that remove or re-relate a slot can create either
     // problem; inserting a slot or moving one cut keeps the row as authored.
-    if (!["delete_slot", "flatten_cutaway_group", "move_payload", "swap_payloads", "swap_ranges", "set_visual_range", "set_on_camera_framing"].includes(command.kind)) continue;
+    if (!["delete_slot", "flatten_cutaway_group", "move_payload", "swap_payloads", "swap_ranges", "set_visual_range", "set_on_camera_framing", "set_on_camera_framing_range"].includes(command.kind)) continue;
     if (command.kind === "move_payload" && blockId !== command.sourceBlockId) continue;
     const edited = findRow(working, blockId);
     const normalized = edited ? normalizeCoverageV2(edited) : null;
@@ -196,6 +197,9 @@ function applyCommand(
     }
     case "set_on_camera_framing":
       return coverageEdit(document, command.blockId, command.slotId, (row) => setOnCameraFramingV2(row, command.slotId, command.framing));
+    case "set_on_camera_framing_range":
+      return coverageEdit(document, command.blockId, command.blockId, (row) =>
+        setOnCameraFramingRangeV2(row, command.startTokenId, command.endTokenId, command.framing, command.framingBy));
     case "move_visual_to_row": {
       const source = findRow(document, command.blockId);
       const destination = document.activeDraft.blocks.find((row) => row.id === command.destinationBlockId);
