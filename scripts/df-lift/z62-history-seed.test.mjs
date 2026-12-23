@@ -167,6 +167,20 @@ test("seed oracle proves all bounded History continuation pages and their order"
     { ...head, document: { id: projectId } }), { rows: [], nextBeforeCheckpointId: null });
 });
 
+test("seed oracles accept one read of the rest of the opening, and no other page size", async () => {
+  const head = { ...saved, revision: 120, document: { id: projectId } };
+  const sized = (limit, cursor) => url.replace("limit=20", "limit=" + limit) + (cursor ? "&beforeRevision=" + cursor : "");
+  const page = (top, n) => ({ projectId, nextBeforeRevision: top - n + 1, revisions: Array.from({ length: n }, (_, i) => row(top - i)) });
+  const read = pages => historyOracle(pages.map(([limit, cursor, body]) => response(body, 200, sized(limit, cursor))), url, head);
+  const actual = await read([[20, 0, page(120, 20)], [80, 101, page(100, 80)]]);
+  assert.deepEqual([actual.status, actual.rows.length, actual.nextBeforeRevision], ["available", 100, 21]);
+  assert.equal((await read(Array.from({ length: 5 }, (_, i) => [20, i ? 121 - i * 20 : 0, page(120 - i * 20, 20)]))).rows.length, 100);
+  await assert.rejects(read([[100, 0, page(120, 100)]]), /20 rows or the rest/);
+  await assert.rejects(read([[20, 0, page(120, 20)], [100, 101, page(100, 100)]]), /20 rows or the rest/);
+  assert.equal((await read([[20, 0, page(120, 20)], [80, 101, page(100, 79)]])).reason, "Invalid history cursor");
+  await assert.rejects(read([[20, 0, page(120, 20)], [20, 101, page(100, 20)]]), /continuation pages/);
+});
+
 test("disposable History seed passes the actual project creation document gate", () => {
   execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import assert from "node:assert/strict";
