@@ -2,7 +2,7 @@ import { CountdownStore } from "./countdown-store.js";
 import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
 import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import type { Server } from "node:http";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,13 +46,17 @@ export class QaStartupRefusal extends Error {
 
 const REPOSITORY_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
-function protectedCheckoutRoots(): readonly string[] {
+/** A release folder holds one built commit and no Git. Its manifest is written last by the host that built it. */
+export const RELEASE_MANIFEST = ".pilot-release.json";
+
+export function protectedCheckoutRoots(root: string = REPOSITORY_ROOT): readonly string[] {
+  if (existsSync(resolve(root, RELEASE_MANIFEST))) return [root];
   // A detached worktree can live outside the main repository. Secrets must be
   // outside BOTH trees, including paths that enter via parent symlinks.
   const commonGitDir = execFileSync("git", ["rev-parse", "--git-common-dir"], {
-    cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
   }).trim();
-  return [REPOSITORY_ROOT, dirname(realpathSync(resolve(REPOSITORY_ROOT, commonGitDir)))];
+  return [root, dirname(realpathSync(resolve(root, commonGitDir)))];
 }
 
 export interface QaRunningServer {
@@ -164,6 +168,9 @@ export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructu
   readonly verifiedIdentity?: VerifiedCatalogIdentityPort;
   readonly sessions?: BrowserAccountPort;
   readonly countdownRoot: string;
+  /** #287: while this file exists the release is not committed yet. Research closes its
+   * own doors on the same file; here it closes the build agent's, which do not pass Research. */
+  readonly pendingFile?: string;
   /** Independently provisioned host-private fence, never derived from a request. */
   readonly admission: { readonly root: string; readonly identity: AdmissionIdentity };
 }
@@ -177,7 +184,8 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
       infrastructure.admission.identity.database.databaseName !== config.databaseName ||
       infrastructure.admission.identity.database.databaseOid !== config.databaseOid ||
       infrastructure.admission.identity.database.systemIdentifier !== config.systemIdentifier) throw new QaStartupRefusal();
-  const { frontDoorSecretFile, verifiedIdentity, sessions, ...rest } = infrastructure;
+  const { frontDoorSecretFile, verifiedIdentity, sessions, pendingFile, ...rest } = infrastructure;
+  if (pendingFile !== undefined && !isAbsolute(pendingFile)) throw new QaStartupRefusal();
   let frontDoor: FrontDoor | undefined;
   if (frontDoorSecretFile !== undefined) {
     if (verifiedIdentity || sessions || !isAbsolute(frontDoorSecretFile)) throw new QaStartupRefusal();
@@ -189,16 +197,18 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
   // The existing browser gateway consumes a trusted session and forwards only
   // independently verified bearer credentials. Sign-in is front-door-owned.
   return await startServer(config, { ...rest,
-    accountMode: { identity: catalogIdentity(ports.verifiedIdentity), sessions: ports.sessions } }, infrastructure.admission, frontDoor);
+    accountMode: { identity: catalogIdentity(ports.verifiedIdentity), sessions: ports.sessions } }, infrastructure.admission, frontDoor, pendingFile);
 }
 
+/** A header only a proxy adds. Nothing that came through one may use this port. */
+const PROXY_HEADER = /^(?:cf-|cloudflare-|x-forwarded(?:-|$)|x-real-ip$|forwarded(?:-|$)|via$|cdn-loop$|true-client-ip$)/u;
 /** The build agent's own calls: machine credentials only, never a person. */
 const isMachineRoute = (path: string) => path === "/v1/agent-pairing/consume" ||
   /^\/v1\/agent\/projects\/[^/]+\/(?:jobs(?:\/|$)|heartbeat$|queue$)/u.test(path);
 
 async function startServer(config: QaConfig | SharedCatalogConfig,
   infrastructure: QaHostInfrastructure,
-  admission?: SharedCatalogHostInfrastructure["admission"], frontDoor?: FrontDoor): Promise<QaRunningServer> {
+  admission?: SharedCatalogHostInfrastructure["admission"], frontDoor?: FrontDoor, pendingFile?: string): Promise<QaRunningServer> {
   const shared = config.deploymentMode === "shared-catalog";
   if (config.bindHost !== "127.0.0.1" ||
       !Number.isSafeInteger(config.port) || config.port < 1024 || config.port > 65535) {
@@ -450,8 +460,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         ...(drain && gate && admission && { trackUpgrade: (work) => drain.track(work), isAccepting: () => drain.isAccepting,
           withSocketAdmission: (work) => drain.socket(() => gate.admit(admission.identity, "authoring", "socket"), work) }) }),
       canReadLargeBody, drain, frontDoor && ((incoming, kind) => {
+        // The front door copies no proxy header, so one here means a tunnel or proxy reached this port itself.
+        if (Object.keys(incoming.headers).some(name => PROXY_HEADER.test(name))) return undefined;
         const path = (incoming.url ?? "").split("?", 1)[0]!;
-        if (kind === "http" && isMachineRoute(path)) return {};
+        if (kind === "http" && isMachineRoute(path)) return pendingFile !== undefined && existsSync(pendingFile) ? undefined : {};
         return frontDoor.admits(incoming, kind, isPublicAssetRequest(incoming.method, path)) ? frontDoor.answer(incoming) : undefined;
       }));
     if (idleFailed) throw new QaStartupRefusal();
