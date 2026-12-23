@@ -382,6 +382,31 @@ it("stops an Editor who becomes a Viewer, and leaves their words on screen to co
   });
 }, 90_000);
 
+it("keeps unsent words to copy when the role changes twice while reconnecting", async () => {
+  await studio(["one two"], async ({ h, rows, open }) => {
+    const b = await open("editor");
+    const change = (role: "editor" | "producer") =>
+      h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, role);
+    await b.route("**/collaboration-ticket", route => route.abort());
+    await b.evaluate(() => { window.dispatchEvent(new Event("test-cut-sockets")); });
+    await caret(b, rows[0]!, 7);
+    await b.keyboard.type(" offline");
+    await expect.poll(() => status(b)).toBe("Couldn’t save the script. Your unsaved changes are still here.");
+    await change("producer");
+    await b.unroute("**/collaboration-ticket");
+    let changed = false;
+    await b.route("**/collaboration-ticket", async route => {
+      const asked = route.request().postDataJSON() as { membershipVersion: number };
+      if (!changed && asked.membershipVersion === 2) { changed = true; await change("editor"); }
+      await route.continue();
+    });
+    await b.waitForResponse(response => response.url().endsWith("/collaboration-ticket") && response.ok(), { timeout: 40_000 });
+    expect(changed).toBe(true);
+    await expect.poll(() => status(b)).toContain("copy your pending text here: one two offline");
+    expect(await savedTexts(h)).toEqual(["one two"]);
+  });
+}, 90_000);
+
 /** The words between a visual's two brackets, as this page draws them. */
 const bracketed = (page: Page, rowId: string, slot: string) => prose(page, rowId).evaluate((root, id) => {
   const cap = (edge: string) => root.querySelector(`[data-z22-cap="${edge}"][data-z22-slot="${id}"]`);

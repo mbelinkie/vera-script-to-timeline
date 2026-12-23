@@ -217,7 +217,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   const { openLiveAuthoring } = await import("/live-authoring.js");
   const view = document.defaultView;
   const lifetime = new AbortController(), { signal } = lifetime;
-  let binding, writer, ended = false, lease = null, presenceEnded = null, renewing = false;
+  let binding, writer, ended = false, lease = null, presenceEnded = null, endedForGood = false, renewing = false;
   let head = { revision: project.head.revision, digest: project.head.digest };
   let applying = false, connected = false;
   // What the page shows, which can be ahead of the document it was drawn from.
@@ -244,14 +244,20 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   async function connect() {
     const own = await openLiveAuthoring(access, 0, { signal, onAccessEnded: terminal => {
       if (own !== binding && binding !== undefined) return;
-      // The header re-reads the membership and hands it back; only if it cannot is the session over.
-      renewing = !terminal && presenceEnded !== null;
-      if (renewing) view.setTimeout(() => { renewing = false; if (!signal.aborted) writer?.refresh(); }, renewMs);
-      writer?.refresh();
-      presenceEnded?.(terminal);
+      endedForGood = terminal;
+      // Nobody listens while a connection is still being handed over; openPresence reports it then.
+      if (presenceEnded) reportEnded();
+      else writer?.refresh();
     } });
     binding = own;
     binding.subscribe(changed);
+  }
+  // The header re-reads the membership and hands it back; only if it cannot is the session over.
+  function reportEnded() {
+    renewing = !endedForGood;
+    if (renewing) view.setTimeout(() => { renewing = false; if (!signal.aborted) writer?.refresh(); }, renewMs);
+    writer?.refresh();
+    presenceEnded(endedForGood);
   }
   async function openPresence(fresh, _generation, { signal: presenceSignal, onAccessEnded }) {
     if (binding.readState().held || fresh.membershipVersion !== access.membershipVersion ||
@@ -265,6 +271,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       presenceEnded = null;
       own.pause();
     }, { once: true });
+    // The membership changed again before this connection was ready.
+    if (own.readState().held) reportEnded();
     return { readPresence: () => own.readPresence(), subscribe: listener => own.subscribe(listener),
       setPresence: presence => own.setPresence(presence) };
   }
@@ -284,10 +292,11 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     connected = false;
     await connect();
     previous.close();
-    await until(() => ready() && binding.readState().status, firstHeadMs);
+    await until(() => binding.readState().held || ready() && binding.readState().status, firstHeadMs);
     connected = true;
     if (unsentEdits && before) {
-      const now = new Map((binding.readDocument() ?? shown).activeDraft.blocks.map(row => [row.id, row.text]));
+      // Without the shared script yet, nothing shows that these words were saved: keep them all.
+      const now = new Map(binding.readDocument()?.activeDraft.blocks.map(row => [row.id, row.text]));
       for (const id of unsentRows) {
         const words = rowOf(before, id)?.text;
         if (words && now.get(id) !== words) edits.retain(words);
