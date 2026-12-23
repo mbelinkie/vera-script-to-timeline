@@ -1,6 +1,6 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { caret, place, prose, savedTexts, shows, status, studio, texts, undoFocused } from "./next-live-studio.js";
+import { caret, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
 
 it("shows typing in another row, and in the same row keeps both people's words and carets", async () => {
   await studio(["one two three", "four five six"], async ({ h, rows, open }) => {
@@ -404,6 +404,90 @@ it("keeps unsent words to copy when the role changes twice while reconnecting", 
     expect(changed).toBe(true);
     await expect.poll(() => status(b)).toContain("copy your pending text here: one two offline");
     expect(await savedTexts(h)).toEqual(["one two"]);
+  });
+}, 90_000);
+
+/** Type while disconnected, then change the role twice as the page reconnects. The shared script waits for `release`. */
+async function heldThroughTwoChanges(h: Fixture, b: Page, typing: () => Promise<void>, meanwhile = async () => {}) {
+  const change = (role: "editor" | "producer") =>
+    h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, role);
+  await b.route("**/collaboration-ticket", route => route.abort());
+  await b.evaluate(() => { window.dispatchEvent(new Event("test-cut-sockets")); });
+  await typing();
+  await expect.poll(() => status(b)).toBe("Couldn’t save the script. Your unsaved changes are still here.");
+  await meanwhile();
+  await change("producer");
+  await b.unroute("**/collaboration-ticket");
+  let changed = false, waiting = false, release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  await b.route("**/collaboration-ticket", async route => {
+    const { membershipVersion } = route.request().postDataJSON() as { membershipVersion: number };
+    if (!changed && membershipVersion === 2) { changed = true; await change("editor"); }
+    else if (membershipVersion === 3) { waiting = true; await released; }
+    await route.continue();
+  });
+  await expect.poll(() => waiting, { timeout: 40_000 }).toBe(true);
+  expect(changed).toBe(true);
+  return release;
+}
+/** Whether closing the page brings up the browser's own leave warning. The page stays open if it does. */
+async function warnsOnLeaving(page: Page) {
+  const warned = page.waitForEvent("dialog", { timeout: 5_000 });
+  await page.close({ runBeforeUnload: true });
+  const dialog = await warned;
+  const type = dialog.type();
+  await dialog.dismiss();
+  return type === "beforeunload";
+}
+
+it("warns before leaving while unsent words are held, then offers each row on its own line in script order", async () => {
+  await studio(["one", "two"], async ({ h, rows, open }) => {
+    const b = await open("editor");
+    const saves = await b.evaluateHandle(() => {
+      const seen: (string | undefined)[] = [], frame = document.getElementById("next-frame")!;
+      new MutationObserver(() => { seen.push(frame.dataset.save); }).observe(frame, { attributeFilter: ["data-save"] });
+      return seen;
+    });
+    // The later row first: the notice follows the script, not the order of typing.
+    const release = await heldThroughTwoChanges(h, b, async () => {
+      await caret(b, rows[1]!, 3);
+      await b.keyboard.type(" Second line");
+      await caret(b, rows[0]!, 3);
+      await b.keyboard.type(" First line");
+    });
+    // The shared script has not arrived, so nothing can say yet which words it has.
+    await b.waitForTimeout(3_000);
+    expect(await status(b)).toBe("Your access to this script changed. Copy anything you want to keep.");
+    expect(await warnsOnLeaving(b)).toBe(true);
+    release();
+    await expect.poll(() => status(b)).toContain("copy your pending text here: one First line\ntwo Second line");
+    expect(await warnsOnLeaving(b)).toBe(true);
+    // At no moment since the first key did the page count as saved.
+    const seen = await saves.jsonValue();
+    expect(seen.slice(seen.indexOf("failed"), seen.lastIndexOf("failed") + 1)).not.toContain("saved");
+    expect(await savedTexts(h)).toEqual(["one", "two"]);
+  });
+}, 90_000);
+
+it("offers held words unless the shared row is exactly the same, even when a longer row has them", async () => {
+  await studio(["Meet", "Bring"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const release = await heldThroughTwoChanges(h, b, async () => {
+      await caret(b, rows[0]!, 4);
+      await b.keyboard.type(" at noon");
+      await caret(b, rows[1]!, 5);
+      await b.keyboard.type(" lunch");
+    }, async () => {
+      await caret(a, rows[0]!, 4);
+      await a.keyboard.type(" at noon by the entrance");
+      await caret(a, rows[1]!, 5);
+      await a.keyboard.type(" lunch");
+      await expect.poll(() => savedTexts(h)).toEqual(["Meet at noon by the entrance", "Bring lunch"]);
+    });
+    release();
+    // The identical row is not offered; the longer one is, though nothing was lost.
+    await expect.poll(() => status(b)).toMatch(/copy your pending text here: Meet at noon$/u);
+    expect(await savedTexts(h)).toEqual(["Meet at noon by the entrance", "Bring lunch"]);
   });
 }, 90_000);
 

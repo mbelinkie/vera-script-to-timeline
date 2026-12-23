@@ -28,6 +28,8 @@ const betweenRedrawsMs = 700;
 const unsent = "Couldn’t save the script. Your unsaved changes are still here.";
 const unstorable = "Live changes cannot be saved yet";
 const accessEnded = "Your access to this script changed. Copy anything you want to keep, then reload the page.";
+// While words are held for comparison a reload would lose them, so it does not ask for one.
+const accessHeld = "Your access to this script changed. Copy anything you want to keep.";
 const keptDraft = "A checkpoint was restored while you were offline. Your edits were kept as a draft.";
 const unsettled = "Finish saving the script, then try again.";
 const stillMoving = "The script kept changing while that was being saved. Try again.";
@@ -291,14 +293,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     movedTo = null;
     peerRows.clear();
     connected = false;
+    // Held before the new connection takes over: it knows nothing of these words and reads as saved.
+    if (unsentEdits && before) for (const row of before.activeDraft.blocks)
+      if (unsentRows.has(row.id) && row.text) unproven.set(row.id, row.text);
     await connect();
     previous.close();
     await until(() => binding.readState().held || ready() && binding.readState().status, firstHeadMs);
     connected = true;
-    if (unsentEdits && before) for (const id of unsentRows) {
-      const words = rowOf(before, id)?.text;
-      if (words) unproven.set(id, words);
-    }
     unsentRows.clear();
     known = binding.readDocument() ?? known;
     if (shown === mounted()?.head.document && JSON.stringify(shown) === JSON.stringify(known)) shown = sameAsDrawn = known;
@@ -308,13 +309,16 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   }
 
   // Only the shared script shows which of those words were saved, and it can arrive
-  // after another renewal. Ask before anything here is redrawn from it.
+  // after another renewal. Ask before anything here is redrawn from it. Held words are
+  // offered to copy unless the shared row is exactly the same: a longer row that already
+  // has them still offers a copy nobody needed, which loses nothing.
   function keepUnproven() {
     if (!unproven.size) return;
     const now = new Map(binding.readDocument().activeDraft.blocks.map(row => [row.id, row.text]));
     const waiting = [...unproven];
     unproven.clear();
     for (const [id, words] of waiting) if (now.get(id) !== words) edits.retain(words);
+    writer?.refresh();
   }
 
   // A command is prepared by the host under this person's own write session.
@@ -363,6 +367,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const status = { ...head, writable: writable(), save: "saved", message: "",
       settled: at?.revision === head.revision && at.digest === head.digest };
     if (live.keptOfflineRestoreDraft) status.message = keptDraft;
+    if (unproven.size) return { ...status, save: "failed", message: accessHeld };
     if (ended || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
     if (live.failure !== undefined || live.hasUnsyncedChanges && ["offline", "sync failed"].includes(live.state))
       return { ...status, save: "failed", message: unsent };

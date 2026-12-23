@@ -336,7 +336,8 @@ export function createEdits({ document, status, remount }) {
     get openPresence() { return writer?.openPresence; },
     onPaintedText(paint) { paintTyping = paint; },
     paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
-    retain(text) { preserve([{ kind: "text", text }]); },
+    /** A whole row's words, on a line of their own. */
+    retain(text) { preserve([{ kind: "text", text: (retainedInput && "\n") + text }]); },
     /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
     async refresh(restore) {
       if (!writer || writing || composing || redraws) return;
