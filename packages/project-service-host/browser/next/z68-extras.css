@@ -17,6 +17,13 @@
   outline-offset: -2px;
 }
 
+/* #1746: at a whole-pixel position the size control's "Aa" (centred at a half
+   pixel) rounds down and draws 1px lower than TL1107, whose panel sits at .78125
+   of a pixel. Give the panel that same position; nothing inside it moves. */
+[data-df-family="z68-extras"][data-df-variant][data-cmt-stash][data-df-node] {
+  top: -0.21875px;
+}
+
 /* TL1107's accent colour for the size slider; the lift's computed-style list has
    no accent-color, so it would otherwise draw in the browser's blue. */
 [data-df-family="z68-extras"] [data-strel] {
@@ -60,4 +67,38 @@
 [data-df-family="z68-extras"] button[data-z68-unwired]:is(:hover, :focus-visible)::after,
 [data-df-family="z68-extras"] label:has(> [data-z68-unwired]):is(:hover, :focus-within)::after {
   display: block;
+}
+
+/* TL1107 r4 item().thumb: the design's actual no-thumbnail branch. The saved
+   clip snapshot carries no verified thumbnail, so never use the sample art. */
+[data-df-family="z68-extras"][data-df-variant] [data-z68-no-thumbnail][data-df-node] {
+  width: 44px;
+  height: 28px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  border: 1px dashed #8b929e;
+  border-radius: 3px;
+  background: #e4e7eb;
+  box-shadow: none;
+  color: #2b2f36;
+  font: 600 8.5px/1.1 Inter, sans-serif;
+  text-align: center;
+  padding: 0;
+}
+[data-df-family="z68-extras"][data-df-variant] [data-z68-no-thumbnail] > [data-df-node] {
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+}
+
+/* #1984: the approximate-times mark, under the item's own ⋯ as in Stash (z44-stash.css). */
+[data-df-family="z68-extras"] [data-sbox]:has(> [data-approximate-times]) {
+  position: relative;
+}
+[data-df-family="z68-extras"] [data-approximate-times] {
+  position: absolute;
+  top: 26px;
+  left: calc(100% + 5px);
+  margin: 0;
 }

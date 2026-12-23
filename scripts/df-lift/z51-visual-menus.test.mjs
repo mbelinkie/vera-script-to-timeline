@@ -823,6 +823,12 @@ test("one menu owner keeps the detached selection rect and dispatches only guard
   const trigger = { snapshot, rect: { left: 150, right: 220, top: 100, bottom: 130 }, prose, keyboard: true };
   assert.equal(owner.openSelection({ ...trigger, snapshot: { ...snapshot, rowVersion: 999 } }), false);
   assert.equal(frame.children.length, 0);
+  const originalAppend = frame.append.bind(frame);
+  frame.append = (...nodes) => {
+    for (const node of nodes) assert.ok(node.hasAttribute("data-z51-selection-menu"),
+      "selection menu is marked before insertion and its first layout measurement");
+    originalAppend(...nodes);
+  };
   assert.equal(owner.openSelection(trigger), true);
   assert.equal(frame.children.length, 1);
   assert.equal(frame.children[0].style.left, "150px");

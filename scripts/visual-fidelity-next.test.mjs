@@ -12,7 +12,7 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
 import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/library-badge-read.js";
-import { LAUNCH_ARGS, compareCaptures, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
@@ -352,21 +352,43 @@ test("concurrent app pages keep their own clocks", async () => {
   }
 });
 
-test("a capture comparison uses the exception's approved size; the diff image still shows the strip (#1449)", () => {
+test("a capture comparison uses the exception's approved size and masks the strip only in its evidence (#1449, #1465)", () => {
   const flat = (width, height) => ({ width, height, data: new Uint8Array(width * height * 4).fill(255) });
   const capture = (png) => ({ base: { png, structure: [], stable: true }, routes: [] });
+  const pixel = (png, x, y) => [...png.data.subarray((y * png.width + x) * 4, (y * png.width + x + 1) * 4)];
+  const blue = [55, 114, 220, 255];
   const size = { design: { width: 4, height: 2 }, app: { width: 4, height: 3 } };
   const strip = { x: 0, y: 2, width: 4, height: 1 };
   const design = capture(flat(4, 2));
   const app = capture(flat(4, 3));
+
   const accepted = compareCaptures(design, app, { sizes: [size], rectangles: [strip] });
   assert.equal(accepted.pass, true);
   assert.deepEqual(accepted.pixels.acceptedSize, size);
-  assert.deepEqual([...accepted.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "an accepted strip is still shown in the diff image (cut, #1450)");
-  assert.equal(compareCaptures(design, app, { rectangles: [strip] }).pixels.geometryMatch, false, "no size exception: still a size difference");
+  for (let x = 0; x < 4; x += 1) {
+    assert.deepEqual(pixel(accepted.images.diff, x, 2), [246, 247, 248, 255], "an accepted size's masked strip is unchanged in the diff image");
+    assert.deepEqual(pixel(accepted.images.overlay, x, 2), [242, 243, 245, 255], "and in the overlay");
+  }
+
+  const partial = compareCaptures(design, app, { sizes: [size], rectangles: [{ x: 0, y: 2, width: 2, height: 1 }] });
+  assert.equal(partial.pass, false, "an uncovered strip pixel still counts as changed");
+  assert.deepEqual(pixel(partial.images.diff, 1, 2), [246, 247, 248, 255], "the covered part is masked");
+  assert.deepEqual(pixel(partial.images.diff, 3, 2), blue, "the uncovered part is still shown");
+
+  const noSize = compareCaptures(design, app, { rectangles: [strip] });
+  assert.equal(noSize.pixels.geometryMatch, false, "no size exception: still a size difference");
+  assert.deepEqual(pixel(noSize.images.diff, 0, 2), blue, "no accepted size: the strip is shown even under a rectangle");
+
   const wrong = compareCaptures(design, capture(flat(4, 4)), { sizes: [size], rectangles: [strip] });
   assert.equal(wrong.pass, false, "any other size fails");
-  assert.deepEqual([...wrong.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "a rejected size still shows its extra rows");
+  assert.equal(wrong.pixels.acceptedSize, undefined);
+  for (let y = 2; y < 4; y += 1) {
+    assert.deepEqual(pixel(wrong.images.diff, 0, y), blue, "a rejected size still shows its extra rows");
+    assert.deepEqual(pixel(wrong.images.overlay, 0, y), blue, "in the overlay too");
+  }
+
+  assert.deepEqual(pixel(evidenceImages(design.base.png, app.base.png).diff, 0, 2), blue,
+    "the two-argument callers (self-diff, revisions) still paint every one-sided strip");
 });
 
 test("gate selects isolated saved fixture before navigation, without replacing the base app", async () => {
@@ -751,4 +773,90 @@ test("Z33 capture setup shows the row's \u22ef without another card's note, and 
       await page.close();
     }
   } finally { await browser.close(); }
+});
+
+test("Z11 Viewer gate uses the exact header row2 account route and verifies the capture page", async () => {
+  const { captureAccount, viewerCaptureSession } = await import("./visual-fidelity-capture.mjs");
+  const { stateHook } = await import("./df-lift/z11-row2.measure-state.mjs");
+  const { withMeasurementState } = await import("./df-lift/measure-region.mjs");
+  const { regions } = await loadFidelityInputs();
+  const region = regions.regions.find(r => r.id === "s03.dfz-z11-header-row2.role-viewer");
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const account = { origin: "http://127.0.0.1:41235", storageState: { cookies: [] } };
+  const app = { ...seeded, viewer, account };
+  let role = "viewer", mode = "account", head = seeded.saved, closed = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + seeded.projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? seeded.projectId : "119" }),
+      evaluate: async () => ({ project: { projectId: seeded.projectId }, head, headerContext: { mode, role } }),
+      close: async () => closed++,
+    }) };
+  } };
+  const session = r => viewerCaptureSession(browser, app, r);
+  const never = () => assert.fail("must not capture");
+  assert.equal((await captureRegionApp(region, never, [stateHook])).measured, false);
+  assert.equal(await captureAccount(app, region, {}), viewer);
+  await assert.rejects(captureAccount({ ...app, viewer: undefined }, region, {}), /separate/);
+  await assert.rejects(captureAccount({ ...app, viewer: { ...viewer, origin: app.origin } }, region, {}), /separate/);
+  await assert.rejects(captureAccount(app, region, { signedIn: true }), /Producer/);
+  await assert.rejects(captureAccount(app, region, { provisionFixture: never }), /enrolled seed/);
+  for (const wrong of [{ ...region, state: "s03.default" }, { ...region, id: region.id + ".extra.role-viewer" }]) {
+    assert.equal(await session(wrong), undefined);
+    assert.equal(await captureAccount(app, wrong, {}), null);
+    const result = await captureRegionApp(wrong, never, [stateHook], undefined, session);
+    assert.equal(result.measured, false);
+    assert.notEqual(result.captureFailed, true);
+  }
+  const ordinary = regions.regions.find(r => r.id === "s03.dfz-z11-header-row2.default");
+  assert.equal(await captureAccount(app, ordinary, {}), null);
+  assert.equal(await captureAccount(app, ordinary, { signedIn: true }), account);
+  assert.equal(await session(ordinary), undefined);
+  assert.equal(closed, 0);
+  const missingSession = r => viewerCaptureSession(browser, { ...app, viewer: undefined }, r);
+  assert.equal((await captureRegionApp(region, never, [stateHook], undefined, missingSession)).measured, false);
+  for (const viewport of region.viewports) {
+    const measure = async (plan, after = { mode: "account", role: "viewer" }) => {
+      assert.deepEqual(plan.query, {});
+      let receipt = { mode: "account", role: "viewer" };
+      const page = {
+        evaluate: async () => receipt,
+        viewportSize: () => VIEWPORTS[viewport],
+        url: () => viewer.origin + "/next/?project=" + seeded.projectId,
+        locator(selector) {
+          if (selector === "#next-side-panel > [data-fpanel]") return { count: async () => 1 };
+          assert.equal(selector, region.app.selector);
+          return { count: async () => 1, getAttribute: async key =>
+            key === "data-df-lift" ? "z11-row2-role-viewer" : viewport,
+            locator: marker => ({ count: async () => 1,
+              getAttribute: async () => String(marker === "[data-foot-btn]") }) };
+        },
+      };
+      return withMeasurementState(plan, { page, viewport }, () => {
+        receipt = after;
+        return { measured: true, pass: true };
+      });
+    };
+    const before = closed;
+    assert.deepEqual(await captureRegionApp(region, measure, [stateHook], undefined, session),
+      { measured: true, pass: true });
+    for (const [receipt, reason] of [
+      [{ mode: "account", role: "producer" }, /real Viewer receipt/],
+      [{ mode: "local", role: "viewer" }, /account receipt/],
+    ]) {
+      const refused = await captureRegionApp(region, plan => measure(plan, receipt), [stateHook], undefined, session);
+      assert.equal(refused.captureFailed, true);
+      assert.match(refused.reason, reason);
+    }
+    for (const change of [
+      () => { role = "producer"; }, () => { mode = "local"; }, () => { head = { ...seeded.saved, revision: 120 }; },
+    ]) {
+      change();
+      const refused = await captureRegionApp(region, never, [stateHook], undefined, session);
+      assert.equal(refused.captureFailed, true);
+      role = "viewer"; mode = "account"; head = seeded.saved;
+    }
+    assert.equal(closed, before + 12);
+  }
 });

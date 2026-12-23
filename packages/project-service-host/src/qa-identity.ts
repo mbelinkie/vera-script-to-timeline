@@ -125,3 +125,20 @@ export async function loadQaIdentity(
     },
   };
 }
+
+/** Only the trusted front door implements this verification port. No browser
+ * issuer, subject, UUID header or QA token is an authenticated catalog person. */
+export interface VerifiedCatalogIdentityPort {
+  verifyCatalogPerson(request: Request): Promise<{ readonly personId: string }>;
+}
+
+export function catalogIdentity(port: VerifiedCatalogIdentityPort): SuiteIdentityPort {
+  return {
+    async authenticate(request) {
+      const verified = await port.verifyCatalogPerson(request);
+      if (!verified || typeof verified.personId !== "string" ||
+          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(verified.personId)) throw denied();
+      return { issuer: "vera-catalog", subject: verified.personId };
+    },
+  };
+}

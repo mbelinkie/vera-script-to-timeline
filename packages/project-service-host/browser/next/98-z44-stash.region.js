@@ -12,7 +12,10 @@ const mounted = new WeakSet();
 export default {
   id: "z44-stash",
   styleOrder: 144,
+  shouldLoadStyles: ctx => Boolean(selected(ctx)),
   styles: ["z44-stash-base.generated.css", "z44-stash.css"],
+  // Main now mounts the shared Z40 header in Stash, without mounting Library.
+  sharedStyles: ["z40-library-header.generated.css", "z40-library.css"],
   styleStates(ctx) {
     const template = selected(ctx);
     return template ? [template] : [];

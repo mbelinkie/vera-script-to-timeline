@@ -6,6 +6,7 @@ import {
   serializeCommentStateV2,
   type CommentAnchorCaptureV2,
   type CommentOperationV2,
+  type CommentMessageV2,
   type CommentStateV2,
   type CommentThreadV2,
 } from "@vera/contracts/authoring-v2";
@@ -76,7 +77,13 @@ export interface CommentView {
 }
 
 type CommentHistoryEntry = Pick<Extract<CommentOperationV2, { threadId: string }>, "kind" | "actorId">;
-type CommentThreadView = CommentThreadV2 & { history: CommentHistoryEntry[] };
+export type CommentMessageView = CommentMessageV2 & {
+  /** When the server saved it. Taken from its event, so it is never client-supplied. */
+  postedAt?: string;
+};
+export type CommentThreadView = Omit<CommentThreadV2, "messages"> & {
+  messages: CommentMessageView[]; history: CommentHistoryEntry[];
+};
 export interface CommentMutationInput {
   expectedCommentRevision: number;
   clientMutationId: string;
@@ -279,6 +286,13 @@ async function verifySelection(
   }
 }
 
+/** Save times by comment revision: the operation at history index n was saved as revision n + 1. */
+async function eventTimes(db: SqlClient, projectId: string): Promise<Map<number, string>> {
+  const { rows } = await db.query<{ comment_revision: string; created_at: Date | string }>(
+    "SELECT comment_revision::text,created_at FROM stt_comment_events WHERE project_id=$1", [projectId]);
+  return new Map(rows.map(row => [safeInt(row.comment_revision), new Date(row.created_at).toISOString()]));
+}
+
 /** Authenticated, SERIALIZABLE comment reads and mutations; no build-visible state. */
 export class ProjectCommentService {
   constructor(
@@ -297,6 +311,13 @@ export class ProjectCommentService {
           const { state } = await readCommentState(db, projectId, head.document, head.revision, "FOR SHARE");
           const threads: CommentThreadView[] = structuredClone(state.threads)
             .map(thread => ({ ...thread, history: [] }));
+          const savedAt = await eventTimes(db, projectId);
+          const messages = new Map(threads.flatMap(thread => thread.messages.map(message => [message.id, message] as const)));
+          state.history.forEach((operation, index) => {
+            if (operation.kind !== "create" && operation.kind !== "reply") return;
+            const message = messages.get(operation.messageId), at = savedAt.get(index + 1);
+            if (message && at) message.postedAt = at;
+          });
           const historyByThread = new Map(threads.map(thread => [thread.id, thread.history]));
           // Project the replayed log without exposing document edits or selection evidence.
           for (const operation of state.history) {
@@ -333,12 +354,7 @@ export class ProjectCommentService {
     const after = input.afterActorId === undefined ? null : requireUuid(input.afterActorId);
     return await retry(async () => await this.auth.withAuthorizedMutation(
       projectId, principal, "view_comments", async (db) => {
-        const { rows } = await db.query<{ actor_id: string }>(
-          "SELECT m.actor_id FROM vera_project_members m JOIN vera_identity_actors a ON a.id=m.actor_id " +
-            "WHERE m.project_id=$1 AND m.active=true AND a.disabled_at IS NULL " +
-            "AND ($2::uuid IS NULL OR m.actor_id>$2) ORDER BY m.actor_id LIMIT $3",
-          [projectId, after, limit + 1],
-        );
+        const rows = await this.auth.mentionTargetRows(db, projectId, after, limit + 1);
         const targets = rows.slice(0, limit).map(({ actor_id }) => ({ actorId: actor_id }));
         return { targets, nextAfterActorId: rows.length > limit ? targets.at(-1)!.actorId : null };
       },
@@ -416,7 +432,7 @@ export class ProjectCommentService {
               throw new ProjectDocumentInputError("Only stale threads can be reattached.");
             }
           }
-          if (operation.kind === "create" || operation.kind === "reply") {
+          if (!this.auth.sharedCatalog && (operation.kind === "create" || operation.kind === "reply")) {
             await verifyMentions(db, projectId, operation.mentionActorIds);
           }
           const result = applyCommentOperationV2(state, expected, operation);
@@ -441,7 +457,7 @@ export class ProjectCommentService {
               pgCode(error) === "40001" || pgCode(error) === "40P01") throw error;
           throw unavailable();
         }
-      }, sessionId,
+      }, sessionId, discussion ? parsed.mentionActorIds : [],
     ));
   }
 }
