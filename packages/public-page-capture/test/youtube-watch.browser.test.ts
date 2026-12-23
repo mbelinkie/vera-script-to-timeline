@@ -250,6 +250,28 @@ it("measures the drawn player in logical pixels without hiding it", async () => 
   expect(hidden.bounds?.playerRect).toBeNull();
 }, 60_000);
 
+it("gives a page clip and the printed PDF the same player", async () => {
+  // YouTube nests the player in a wrapper of the same name, so the two readings
+  // must also agree on which of the two elements they mean.
+  const { transport } = await fixtureSite((html) => `${html}<div id="player"
+    style="position:absolute;left:8px;top:56.5px;width:624px;height:360px"><div id="movie_player"
+    style="position:absolute;left:32px;top:0;width:560px;height:315px"></div></div>`);
+  const pageBox = { x: 0, y: 0, width: 480, height: 1080 };
+  let bounds: YouTubeWatchBounds | undefined;
+  let printed: YouTubeWatchBounds["playerRect"] | undefined;
+  await captureViewport(url, YOUTUBE_WATCH_CAPTURE_PROFILE, resolver, transport,
+    youTubeWatchAdapter(videoId, (found) => { bounds = found; }, {
+      authorizeScope: () => Promise.resolve(true),
+      inspect: ({ playerRect }) => {
+        printed = playerRect;
+        return Promise.resolve({ pageCount: 1, encrypted: false, rotation: 0, userUnit: 1, mediaBox: pageBox,
+          cropBox: pageBox, scopeVerified: true, registrationVerified: true, textLayerVerified: true });
+      },
+    }));
+  expect(printed).toBeDefined();
+  expect(bounds?.playerRect).toEqual(printed);
+}, 60_000);
+
 it("the check records the capture and every request, once, without query strings", async () => {
   await withOutputDirectory(async (outputDirectory) => {
     const { transport } = await fixtureSite((html) =>

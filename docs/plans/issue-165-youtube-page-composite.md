@@ -26,7 +26,7 @@ refresh and correction screen with #1521, and PDF output with #1809 to #1813.
 | Watch-page capture | #1032: 640 × 1440 viewport at 3×, giving 1920 × 4320 |
 | Saved presentation and evaluator | #1511 and #1512, 1280 × 2880 page units |
 | Resolve evidence | #1509, `docs/investigations/issue-1509-moving-page.md` |
-| PDF representation | PR #1883 at `3cbc116c`, read only |
+| PDF representation | PR #1883, merged as #1996 (#1809) |
 
 ## Interfaces
 
@@ -116,7 +116,9 @@ isn't giving the clip at its own size. Either would change only the renderer, no
 
 - Packaging the page bytes and applying the composition in the real Resolve delivery. Until then, a package containing a
   page composite is refused with a reason.
-- The host ports that select and read a production watch-page capture. Capture profile 4 is still qualification only.
+- The host ports that select and read a production watch-page capture. The capture service now
+  accepts profile 4, but only a synthetic worker takes it. That worker saves the measured player with a printed PDF only,
+  not with a page kept as PNG.
 - Calling `prepareYouTubePageComposites` from the production Build.
 - The Resolve check above, and Producer acceptance.
 

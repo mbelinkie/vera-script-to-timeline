@@ -130,7 +130,7 @@ export function youTubeWatchAdapter(
       capturePdf: async (page: Page, raster: Buffer) => {
         await assertPublicWatchPage(page, videoId);
         return await captureQualifiedPdfObservation(page, raster, [
-          "#movie_player, #player", selectors.viewCount, selectors.description, selectors.commentThread,
+          selectors.player, selectors.viewCount, selectors.description, selectors.commentThread,
         ], pdfQualification);
       },
     }),
