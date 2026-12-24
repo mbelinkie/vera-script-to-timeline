@@ -106,11 +106,21 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
         const rect = (selector: string) => n.querySelector(selector)!.getBoundingClientRect();
         return {
           word: rect('[data-word-id="w2"]').left, hold: rect('[data-item-id="hold"]').left,
+          holdEnd: rect('[data-item-id="hold"]').right,
+          inWord: { left: rect('[data-word-id="w1"]').left, width: rect('[data-word-id="w1"]').width },
+          outWord: { left: rect('[data-word-id="w63"]').left, width: rect('[data-word-id="w63"]').width },
           highlight: rect('[data-item-id="h1"]').left, playhead: rect(".youtube-timeline__playhead").left,
           h1: rect('[data-item-id="h1"]').top, h2: rect('[data-item-id="h2"]').top,
         };
       });
-      expect(alignment.hold).toBeCloseTo(alignment.word, 1);
+      // A single camera frame paints the entire used range; its authored
+      // word remains unchanged. Derive the trim positions from measured
+      // word rectangles, rather than the implementation's time mapper.
+      const inFraction = (state.use.startSeconds - w[1]!.startSeconds) / (w[1]!.endSeconds - w[1]!.startSeconds);
+      const outFraction = (state.use.endSeconds - w[63]!.startSeconds) / (w[63]!.endSeconds - w[63]!.startSeconds);
+      expect(alignment.hold).toBeCloseTo(alignment.inWord.left + inFraction * alignment.inWord.width, 0);
+      expect(alignment.holdEnd).toBeCloseTo(alignment.outWord.left + outFraction * alignment.outWord.width, 0);
+      expect(await page.evaluate(() => window.timelineState.holds)).toEqual(state.holds);
       expect(alignment.highlight).toBeCloseTo(alignment.word, 1);
       expect(Math.abs(alignment.playhead - alignment.word)).toBeLessThan(1);
       expect(alignment.h2 - alignment.h1).toBeGreaterThanOrEqual(22);

@@ -159,12 +159,21 @@ jobs:
 
   checks:
     # Every workspace's tests except the service host's, which run in the sharded
-    # jobs below. Workspaces are chosen by exclusion (scripts/ci-workspace-tests.mjs).
-    name: Other TypeScript tests
+    # jobs below. Page capture is about 12 of the 30 minutes, so it runs on its own.
+    # The rest are chosen by exclusion (scripts/ci-workspace-tests.mjs).
+    name: Other TypeScript tests (${{ matrix.share }})
     needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - share: page capture
+            run: npm run test -w @vera/public-page-capture
+          - share: everything else
+            run: npm run test:typescript:others -- --except @vera/public-page-capture
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,8 +183,8 @@ jobs:
           chromium: "true"
       - name: Install Poppler for synthetic PDF qualification tests
         run: sudo apt-get install --yes -q --no-install-recommends -o Acquire::Retries=3 poppler-utils
-      - name: Run every other workspace's tests
-        run: VITEST_MAX_WORKERS=1 npm run test:typescript:others
+      - name: Run this share of the other workspaces' tests
+        run: VITEST_MAX_WORKERS=1 ${{ matrix.run }}
       - name: Lockfiles unchanged
         run: git diff --exit-code -- package-lock.json uv.lock
 
@@ -202,7 +211,7 @@ jobs:
         run: uv run --frozen python scripts/check_media_qualification.py
 
   service-host:
-    name: Service host tests (${{ matrix.shard }}/2)
+    name: Service host tests (${{ matrix.shard }}/3)
     needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.service_host == 'true' }}
     runs-on: ubuntu-24.04
@@ -210,7 +219,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -219,7 +228,7 @@ jobs:
         with:
           chromium: "true"
       - name: Run this share of the service-host tests
-        run: VITEST_MAX_WORKERS=1 npm run test -w @vera/project-service-host -- --shard=${{ matrix.shard }}/2
+        run: VITEST_MAX_WORKERS=1 npm run test -w @vera/project-service-host -- --shard=${{ matrix.shard }}/3
 
   python:
     name: Python tests (${{ matrix.shard }}/6)

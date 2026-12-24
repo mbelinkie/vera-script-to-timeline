@@ -1,6 +1,6 @@
 import { spokenNarrationViewV2 } from "./authoring-v2-stage-directions.js";
 import type { NarrationBlockV2 } from "./generated/contracts-v2.js";
-import { isSentenceEnd, type SentenceText } from "./prompter-export.js";
+import { isSentenceEnd, type SentenceText } from "./sentence-end.js";
 
 /**
  * One shared answer to "which sentence is this?" and "are these the same
