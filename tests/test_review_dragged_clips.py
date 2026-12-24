@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 import pytest
-from test_inbound_cut_preservation import compile_inputs, example
+from test_inbound_cut_preservation import compile_inputs
 from test_inbound_review import case
 from test_inbound_write import bind, expand, uid
 from vera_timeline_agent.inbound_write import reconcile_script
@@ -51,8 +51,8 @@ def quiet(name: str = "C13") -> Json:
 
 
 def test_a_later_row_move_carries_the_dragged_picture_with_its_new_row() -> None:
-    data, history = example("C13")
-    data["observation"] = quiet()["observation"]
+    data = quiet()
+    history: Json = {}
     drag(data, "r6-v2-sensor-opening_0817", 600)
     sources = expand(data, history)
     original = json.dumps(data["currentDocument"]).encode()
@@ -69,11 +69,13 @@ def test_a_later_row_move_carries_the_dragged_picture_with_its_new_row() -> None
             if (e.get("resolveClip") or {}).get("name") == "sensor-opening_0817"
         )
         at = clip["recordRange"]["startFrame"]
-        return next(
-            e["provenance"]["blockId"]
-            for e in events
-            if e["kind"] == "narration"
-            and e["recordRange"]["startFrame"] <= at < e["recordRange"]["endFrame"]
+        return str(
+            next(
+                e["provenance"]["blockId"]
+                for e in events
+                if e["kind"] == "narration"
+                and e["recordRange"]["startFrame"] <= at < e["recordRange"]["endFrame"]
+            )
         )
 
     assert under(script) == uid("r8")

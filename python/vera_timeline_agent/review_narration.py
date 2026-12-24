@@ -118,11 +118,14 @@ def older_read(observation: Mapping[str, Any]) -> Json:
     """A saved read, with what one made before #2067 can't show marked unreadable.
 
     It never recorded whether a clip is turned on, so it can't prove that what is
-    left of a trimmed clip still plays.
+    left of a trimmed clip still plays. ``enabledUnread`` says so for the whole read.
     """
     trims = {"durationFrames", "sourceStartFrame", "sourceEndFrame"}
+    items = [i for row in observation["rows"] for i in row["items"]]
+    unread = any("enabled" not in i and "removed" not in i["status"] for i in items)
     return {
         **observation,
+        **({"enabledUnread": True} if unread else {}),
         "rows": [
             {
                 **row,

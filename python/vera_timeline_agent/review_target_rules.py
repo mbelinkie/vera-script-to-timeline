@@ -19,6 +19,7 @@ from .review_narration import (
 )
 from .review_presenter import PRESENTER_UNCLEAR, on_camera, presenter_visibility
 from .review_transitions import (
+    KEEP_OR_DEFER,
     NEIGHBOR_UNPROVED,
     beside_resolve_transitions,
     boundary_id,
@@ -43,6 +44,14 @@ UNREADABLE_CLIP = "Resolve did not fully report a clip in this row."
 DRAG_UNCLEAR = (
     "A clip was dragged out of its row, and VERA can't tell which row it belongs "
     "to now."
+)
+TURNED_OFF = (
+    "A clip in this row is turned off in Resolve. Turn it on or delete it there, "
+    "then review again."
+)
+ENABLED_UNREAD = (
+    "This read of Resolve doesn't say which clips are turned off. Read Resolve "
+    "again to accept its changes."
 )
 UNBOUNDED = (
     "VERA can't bound the conflict. Review the affected Resolve changes before "
@@ -600,6 +609,23 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         elif blind & {"mediaId", "sourceStartFrame", "sourceEndFrame"}:
             unreadable.add(owner)
             edited.setdefault(owner, set()).add(item["eventId"])
+    # A clip turned off keeps its frames, so nothing above noticed it (#2100).
+    # Narration has its own reason. A read that never recorded it says nothing.
+    turned_off: set[str] = set()
+    states = [
+        (owner, item["eventId"], observed.get(item_id, {}))
+        for item_id, (owner, item) in base_items.items()
+        if kinds.get(item["eventId"]) != "narration"
+    ] + [(e["owner"], e["item"]["resolveItemId"], e["item"]) for e in added]
+    for owner, touched_id, seen_item in states:
+        enabled = seen_item.get("enabled", True)
+        if enabled is True or (
+            enabled is None and fixture["observation"].get("enabledUnread")
+        ):
+            continue  # An older read offers no Accept at all.
+        (unreadable if enabled is None else turned_off).add(owner)
+        if owner in spans:
+            edited.setdefault(owner, set()).add(touched_id)
     for entry in added:
         # A dragged clip was checked above, against what its build recorded.
         if "from" not in entry and any(
@@ -647,6 +673,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "added": added,
         "unplaced": sorted(unplaced + nowhere),
         "unreadable": unreadable,
+        "turnedOff": turned_off,
         "presenter": presenter,
         "sections": sections,
         "transitions": resolve_transitions(
@@ -1020,6 +1047,7 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
     # The last reason wins where a row has several: the words matter most.
     for kind, rows, reason in (
         ("clip-unreadable", resolve["unreadable"], UNREADABLE_CLIP),
+        ("clip-turned-off", resolve["turnedOff"], TURNED_OFF),
         ("presenter-unclear", unclear, PRESENTER_UNCLEAR),
         ("narration-unverified", resolve["unverifiedAudio"], UNVERIFIED_AUDIO),
     ):
@@ -1051,6 +1079,8 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
             )
         else:
             card.update(state="resolve_changed", blocked=False, choices=DECIDE)
+        if not card["blocked"] and fixture["observation"].get("enabledUnread"):
+            card.update(choices=KEEP_OR_DEFER, cannotAccept=ENABLED_UNREAD)
         card["carriedOver"] = bool(deferred & set(rows))
         if card["carriedOver"]:
             card["badge"] = "Deferred last review"
