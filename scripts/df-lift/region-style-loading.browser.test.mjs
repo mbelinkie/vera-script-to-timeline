@@ -55,7 +55,7 @@ async function sheets(next) {
     links: [...document.querySelectorAll('head link[rel="stylesheet"]')].map(node => ({
       path: new URL(node.href).pathname, loaded: Boolean(node.sheet)
     })).filter(node => node.path.startsWith("/next/")),
-    aggregate: document.adoptedStyleSheets.map(sheet => [...sheet.cssRules].map(rule => rule.cssText).join("\n")),
+    aggregate: document.adoptedStyleSheets.map(sheet => [...sheet.cssRules].map(rule => rule.cssText)),
   }));
 }
 
@@ -217,11 +217,36 @@ test("cold region CSS requests, readiness, filter, resize and reopening", { time
               }
             }
             assert.equal(traffic.requests.length, count, "filter did not fetch CSS");
+            const coldSize = size.width === 1280 ? "1280x800" : "1024x768";
+            const otherSize = size.width === 1280 ? "1024x768" : "1280x800";
+            const rowRules = (sheet, variant) => sheet.filter(rule => rule.startsWith('[data-df-lift="z20-row"][data-df-variant="' + variant + '"]'));
+            assert.ok(rowRules(installed.aggregate[0], coldSize).length > 0, "cold mount has active row rules");
+            assert.equal(rowRules(installed.aggregate[0], otherSize).length, 0, "cold mount omits inactive row rules");
             await next.setViewportSize(size.width === 1280 ? {width: 1024, height: 768} : {width: 1280, height: 800});
             await next.locator('#next-side-panel[data-df-variant="' + (size.width === 1280 ? "1024x768" : "1280x800") + '"]').waitFor();
             await receipt(next, saved);
             assert.equal(traffic.requests.length, count, "resize/filter did not fetch CSS");
-            assert.deepEqual(await sheets(next), installed, "resize/filter did not duplicate or reorder CSS");
+            const expanded = await sheets(next);
+            assert.deepEqual(expanded.links, installed.links);
+            assert.equal(expanded.aggregate.length, 1);
+            assert.deepEqual(rowRules(expanded.aggregate[0], coldSize), rowRules(installed.aggregate[0], coldSize));
+            assert.ok(rowRules(expanded.aggregate[0], otherSize).length > 0, "resize restores opposite row rules");
+            // The original cascade must be an ordered subsequence of the full
+            // sheet; only previously inactive scoped rules may have been added.
+            let i = 0;
+            for (const rule of expanded.aggregate[0]) {
+              if (rule === installed.aggregate[0][i]) i++;
+              else {
+                assert.ok(rule.startsWith('[data-df-lift=') || rule.startsWith('[data-df-family='), "resize added only lifted rules");
+                assert.ok(rule.split("{", 1)[0].includes('[data-df-variant="' + otherSize + '"]'), "only inactive variant restored");
+              }
+            }
+            assert.equal(i, installed.aggregate[0].length, "all original CSS survives in order");
+            await next.setViewportSize(size);
+            await next.locator('#next-side-panel[data-df-variant="' + coldSize + '"]').waitFor();
+            await receipt(next, saved);
+            assert.equal(traffic.requests.length, count, "reverse resize did not fetch CSS");
+            assert.deepEqual(await sheets(next), expanded, "reverse resize does not duplicate or reorder CSS");
             stage(`completed cold ${name} ${size.width}x${size.height}`);
           } finally { await context.close(); }
         }
