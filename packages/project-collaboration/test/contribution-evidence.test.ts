@@ -841,4 +841,47 @@ describe("authorized contribution evidence", () => {
     expect(records.at(-1)).toMatchObject({ actorId: h.viewer.principalId, semanticId: threadId, changeKind: "edit",
       evidence: { kind: "comment", message: { id: messageId, body: "Better" } } });
   });
+
+  it("reads nothing of a deleted comment, even from a position captured before it was deleted (#1351)", async () => {
+    const h = await project();
+    const threadId = randomUUID(), messageId = randomUUID(), kept = randomUUID();
+    const apply = async (expectedCommentRevision: number, principal: PrincipalRef, operation: unknown) => await h.comments.applyOperation(
+      h.projectId, principal, { expectedCommentRevision, clientMutationId: randomUUID(), operation });
+    await apply(0, h.viewer, { kind: "create", threadId, messageId, body: "SECRET one", mentionActorIds: [], anchor: { kind: "block", blockId: h.rowIds[0] } });
+    await apply(1, h.viewer, { kind: "edit", threadId, messageId, body: "SECRET two", mentionActorIds: [] });
+    await apply(2, h.owner, { kind: "reply", threadId, messageId: kept, body: "Kept", mentionActorIds: [] });
+    const earlier = await h.reader.capture(h.projectId, h.viewer);
+    expect(JSON.stringify((await allPages(h, earlier)).records)).toContain("SECRET");
+    await apply(3, h.viewer, { kind: "delete", threadId, messageId });
+    for (const boundary of [earlier, await h.reader.capture(h.projectId, h.viewer)]) {
+      const { records, pages, final } = await allPages(h, boundary);
+      expect(JSON.stringify(pages)).not.toContain("SECRET");
+      expect(final).toMatchObject({ coverage: "complete", gaps: [] });
+      expect(records.filter(({ targetKind }) => targetKind === "comment").map(({ changeKind }) => changeKind)).toEqual(["reply"]);
+    }
+  });
+
+  it("still finds the other comments once one is deleted, and never a thread that is gone (#1351)", async () => {
+    const h = await project();
+    const [gone, kept, late] = [randomUUID(), randomUUID(), randomUUID()], first = randomUUID(), message = randomUUID();
+    let revision = 0;
+    const apply = async (operation: Record<string, unknown>) => await h.comments.applyOperation(h.projectId, h.viewer,
+      { expectedCommentRevision: revision++, clientMutationId: randomUUID(), operation });
+    const create = async (threadId: string, messageId: string) => await apply({ kind: "create", threadId, messageId, body: "SECRET",
+      mentionActorIds: [], anchor: { kind: "block", blockId: h.rowIds[0] } });
+    await create(gone, first);
+    await create(kept, message);
+    await apply({ kind: "reply", threadId: kept, messageId: randomUUID(), body: "Stays", mentionActorIds: [] });
+    const earlier = await h.reader.capture(h.projectId, h.viewer);
+    await create(late, randomUUID());
+    const read = async (boundary: { boundaryToken: string }) => await h.reader.readTargets(h.projectId, h.viewer, boundary.boundaryToken,
+      [gone, kept, late].map(semanticId => ({ collection: "comment", semanticId })));
+    const [there, absent] = [(index: number) => ({ state: "present", location: { index } }), { state: "absent" }];
+    expect(await read(earlier)).toMatchObject({ gaps: [], targets: [there(0), there(1), absent] });
+    // The whole first thread goes. The second keeps its reply under a placeholder.
+    await apply({ kind: "delete", threadId: gone, messageId: first });
+    await apply({ kind: "delete", threadId: kept, messageId: message });
+    expect(await read(earlier)).toMatchObject({ gaps: [], targets: [absent, there(0), absent] });
+    expect(await read(await h.reader.capture(h.projectId, h.viewer))).toMatchObject({ gaps: [], targets: [absent, there(0), there(1)] });
+  });
 });
