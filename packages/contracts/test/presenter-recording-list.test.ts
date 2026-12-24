@@ -58,6 +58,14 @@ describe("what History is asked", () => {
     expect(question!.asNow([])).toBe(false);
   });
 
+  it("is not stopped by a damaged row that is left out of the script", () => {
+    const now = docOf(rowOf(1, "a b c d e. f g h."), rowOf(2, "k l m."), rowOf(3, "n o p."));
+    const left = rows(now)[2]!;
+    left.state = "excluded";
+    left.tokens[1]!.spoken = false;
+    expect(presenterEntryQuestionsV2(now, status([entry(now, "never_recorded", "k", "m.", 1)]), recorded)).toHaveLength(1);
+  });
+
   it("asks when a passage was added only if no recorded script had any of its words", () => {
     const now = docOf(rowOf(1, "a b c d e. f g h."), rowOf(2, "k l m."));
     const list = status([entry(now, "never_recorded", "a", "h."), entry(now, "never_recorded", "k", "m.", 1)]);

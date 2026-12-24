@@ -80,8 +80,9 @@ export function presenterEntryQuestionsV2(
   document: ScriptDocumentV2, status: PresenterRecordingStatusV2, recorded: ReadonlyMap<string, { revision: number; document: ScriptDocumentV2 }>,
 ): PresenterEntryQuestionV2[] {
   if (recorded.size === 0 || status.entries.length === 0) return [];
+  // The status reads only these rows, so a damaged one elsewhere has not been checked.
   const unreadable = new Set(status.unreadableRowIds);
-  const here = presenterScript(narration(document).filter((row) => !unreadable.has(row.id)));
+  const here = presenterScript(narration(document).filter((row) => row.state === "active" && !unreadable.has(row.id)));
   const sentences = new Map(status.sentences.map((sentence) => [sentence.startTokenId, sentence]));
   const known = new Set([...recorded.values()].flatMap(({ document: script }) => narration(script).flatMap((row) => row.tokens.map(({ id }) => id))));
   const latest = Math.max(...[...recorded.values()].map(({ revision }) => revision));

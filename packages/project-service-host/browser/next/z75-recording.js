@@ -108,7 +108,7 @@ export function createRecordingList(document, { read, view, retry, select }) {
         if (value === null) delete view.filters[filter.key];
         else view.filters[filter.key] = value;
         closeMenu(false);
-        render(true);
+        render({ filtered: true });
         button.focus({ preventScroll: true });
       });
       element.append(item);
@@ -134,11 +134,19 @@ export function createRecordingList(document, { read, view, retry, select }) {
 
   clear.addEventListener("click", () => {
     view.filters = {};
-    render(true);
+    render({ filtered: true });
     // The button is gone with the filters.
     buttons[0].button.focus({ preventScroll: true });
   });
 
+  list.addEventListener("scroll", () => { view.top = list.scrollTop; });
+  // Moving the list blurs it, and it is drawn again before anything else can happen.
+  let blurred = false;
+  list.addEventListener("focusout", event => {
+    if (event.relatedTarget) return;
+    blurred = true;
+    setTimeout(() => { blurred = false; });
+  });
   const entryNodes = () => [...list.querySelectorAll("[data-z75-entry]")];
   function rove(node) {
     for (const other of list.querySelectorAll('[data-z75-entry][tabindex="0"]')) other.tabIndex = -1;
@@ -184,10 +192,14 @@ export function createRecordingList(document, { read, view, retry, select }) {
     return node;
   }
 
-  /** `filtered`: the reader changed a filter, so the list starts at its top again and its new count is said. */
-  function render(filtered = false) {
+  /**
+   * `filtered`: the reader changed a filter, so the list starts at its top again and its new count
+   * is said. `moved`: the page put the list elsewhere, which took its scroll position and focus.
+   */
+  function render({ filtered = false, moved = false } = {}) {
     // Read before anything changes: each look at the page after a change lays it out again.
-    const width = list.clientWidth - QUOTE_INSET, top = filtered ? 0 : list.scrollTop, hadFocus = list.contains(document.activeElement);
+    const width = list.clientWidth - QUOTE_INSET, top = filtered ? 0 : moved ? view.top ?? 0 : list.scrollTop,
+      hadFocus = list.contains(document.activeElement) || moved && blurred;
     const { status } = read;
     const all = status?.entries ?? [], entries = filterEntries(all, view.filters), on = filtering(view.filters);
     const empty = all.length === 0;
@@ -243,10 +255,8 @@ export function createRecordingList(document, { read, view, retry, select }) {
     const drawn = entryNodes();
     const stop = drawn.find(node => node.getAttribute("data-z75-entry") === view.place) ??
       drawn.find(node => node.getAttribute("aria-current") === "true") ?? drawn[0];
-    if (stop) {
-      stop.tabIndex = 0;
-      if (hadFocus) stop.focus({ preventScroll: true });
-    }
+    if (stop) stop.tabIndex = 0;
+    if (hadFocus) (stop ?? list.querySelector(".z75-retry"))?.focus({ preventScroll: true });
   }
 
   return {

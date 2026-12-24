@@ -3,11 +3,11 @@ import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { startRecordingRead } from "./recording-read.js";
 import { closeExtrasAddress, rememberArrival, row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
+import { cssZoom } from "./z34-connectors.js";
 import { createRecordingList, entryRange, lineBoxes } from "./z75-recording.js";
 
 const showing = ctx => Boolean(ctx.savedProject) &&
   row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "recording";
-const REFRESH_AFTER_SAVE_MS = 400;
 /** How far below the header a row is brought to, as r6.3 draws it. */
 const ROW_TOP = 22;
 
@@ -32,9 +32,9 @@ export default {
     const current = () => ctx.edits?.state?.() ?? { revision: saved.head.revision, save: "saved", document: saved.head.document };
     const follow = () => {
       const { revision, save } = current();
-      if (save !== "saved" || read.revision === null || revision <= read.revision) return;
+      if (save !== "saved" || read.revision === null || revision <= read.revision || read.wait === null) return;
       clearTimeout(timer);
-      timer = setTimeout(() => void read.refresh(request), REFRESH_AFTER_SAVE_MS);
+      timer = setTimeout(() => void read.refresh(request), read.wait);
     };
     // Someone else can publish a shoot without changing the script.
     const visible = () => { if (!document.hidden) void read.refresh(request); };
@@ -61,11 +61,11 @@ export default {
       const cell = found && found.prose.parentElement;
       if (!cell) return;
       if (view.getComputedStyle(cell).position === "static") cell.style.position = "relative";
-      const origin = cell.getBoundingClientRect();
+      const origin = cell.getBoundingClientRect(), zoom = cssZoom(cell, origin);
       boxes.replaceChildren(...lineBoxes(found.range).map(({ left, right, top, bottom }) => {
         const box = document.createElement("span");
-        Object.assign(box.style, { left: `${left - origin.left - cell.clientLeft}px`, top: `${top - origin.top - cell.clientTop}px`,
-          width: `${right - left}px`, height: `${bottom - top}px` });
+        Object.assign(box.style, { left: `${(left - origin.left) / zoom - cell.clientLeft}px`, top: `${(top - origin.top) / zoom - cell.clientTop}px`,
+          width: `${(right - left) / zoom}px`, height: `${(bottom - top) / zoom}px` });
         return box;
       }));
       cell.append(boxes);
@@ -74,7 +74,12 @@ export default {
       mark();
       const scroller = document.getElementById("next-page-scroller");
       const row = document.querySelector(`#z20-script [data-rowband="${CSS.escape(entry.rowId)}"]`);
-      if (!scroller || !row) return;
+      // Sorting hides the script and lists the same rows itself.
+      if (!row?.getClientRects().length) {
+        document.querySelector(`[data-orow="${CSS.escape(entry.rowId)}"]`)?.scrollIntoView({ block: "center" });
+        return;
+      }
+      if (!scroller) return;
       const area = scroller.getBoundingClientRect();
       scroller.scrollTop += row.getBoundingClientRect().top - area.top - ROW_TOP;
       // In a row taller than the window, the words matter more than where the row begins.
@@ -104,7 +109,7 @@ export default {
       panel.setAttribute("data-z75-panel", "");
       ctx.frame.setAttribute("data-z75-open", "");
       panel.append(title, list.root);
-      list.render();
+      list.render({ moved: true });
       mark();
     };
     render();

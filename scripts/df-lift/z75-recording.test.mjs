@@ -124,6 +124,17 @@ test("a failed or older read never replaces a newer list, and one asked for mean
   assert.deepEqual([read.failed, read.count], [true, 3]);
   await Promise.all([read.refresh(), read.refresh()]);
   assert.deepEqual([asked, read.failed, read.count], [5, false, 5]);
+  assert.equal(read.wait, 400);
+  const bad = status => startRecordingRead(async () => ({ ok: false, status }), "p");
+  const busy = bad(503), waits = [];
+  for (let n = 0; n < 8; n += 1) { await busy.refresh(); waits.push(busy.wait); }
+  assert.ok(waits.every((wait, n) => wait >= 2_000 && wait <= 60_000 && (n === 0 || wait >= waits[n - 1])), String(waits));
+  assert.equal(waits.at(-1), 60_000);
+  for (const code of [401, 403]) {
+    const closed = bad(code);
+    await closed.refresh();
+    assert.equal(closed.wait, null, String(code));
+  }
   const refused = startRecordingRead(async () => ({ ok: true, json: async () => ({ entries: 3 }) }), "p");
   await refused.refresh();
   assert.deepEqual([refused.failed, refused.status], [true, null]);

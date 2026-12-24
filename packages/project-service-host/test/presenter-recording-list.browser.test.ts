@@ -220,6 +220,65 @@ it("follows an edit once it is saved, and keeps the reader's filter, selection a
   } finally { await h.stop(); }
 });
 
+it("marks the right words with small text, and stops asking when it is refused", async () => {
+  const page = await open(hosts.some, { query: "&panel=recording&text=small" });
+  await page.locator('[data-z75-kind="video_missing"]').click();
+  const [first, last] = await page.evaluate(() => {
+    const boxes = [...document.querySelectorAll(".z75-words > span")].map(node => node.getBoundingClientRect());
+    const at = (x: number, y: number) => { const caret = document.caretPositionFromPoint(x, y)!; return [caret.offsetNode.textContent!, caret.offset] as const; };
+    const from = at(boxes[0]!.left + 3, (boxes[0]!.top + boxes[0]!.bottom) / 2), to = at(boxes.at(-1)!.right - 3, (boxes.at(-1)!.top + boxes.at(-1)!.bottom) / 2);
+    return [from[0].slice(from[1]).trim(), to[0].slice(0, to[1]).trim()];
+  });
+  expect(first).toMatch(/^and/u);
+  expect(last).toMatch(/below it\.?$/u);
+
+  let asked = 0;
+  await page.route("**/presenter-recordings/status", route => { asked += 1; return route.fulfill({ status: 403, body: "{}" }); });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect.poll(() => asked).toBe(1);
+  // What it last read stays on the page.
+  expect(await entries(page).count()).toBe(11);
+  await page.context().close();
+});
+
+it("in Sorting it finds the row in the Sorting list, and resizing keeps the reader's place", async () => {
+  const sorting = await open(hosts.unshot, { query: "&panel=recording&z56-state=sorting" });
+  await entries(sorting).nth(15).click();
+  const row = sorting.locator('[data-orow="00000000-0000-4000-8000-000000000018"]').first();
+  await row.waitFor();
+  const seen = () => row.evaluate(node => { const { top, bottom } = node.getBoundingClientRect(); return top > 100 && bottom < innerHeight; });
+  await expect.poll(seen).toBe(true);
+  await entries(sorting).nth(15).click();
+  await expect.poll(seen).toBe(true);
+
+  const page = await open(hosts.unshot);
+  await entries(page).nth(12).focus();
+  const list = page.locator("[data-z75-list]"), before = await list.evaluate(node => node.scrollTop);
+  expect(before).toBeGreaterThan(100);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect.poll(() => page.evaluate(() => [...document.querySelectorAll("[data-z75-entry]")].indexOf(document.activeElement!))).toBe(12);
+  expect(await list.evaluate(node => node.scrollTop)).toBe(before);
+  await Promise.all([sorting, page].map(one => one.context().close()));
+});
+
+it("a first read that fails says so, and Try again keeps the keyboard's place until it works", async () => {
+  const page = await open(hosts.some, { query: "" });
+  let works = false;
+  await page.route("**/presenter-recordings/status", route => works ? route.continue() : route.fulfill({ status: 503, body: "{}" }));
+  await page.goto(page.url() + "&panel=recording");
+  const again = page.getByRole("button", { name: "Try again" });
+  await again.focus();
+  const failed = page.waitForResponse(reply => reply.url().endsWith("/status"));
+  await page.keyboard.press("Enter");
+  await failed;
+  await expect.poll(() => again.evaluate(node => node === document.activeElement)).toBe(true);
+  expect(await page.locator(".z75-list").innerText()).toMatch(/^Couldn’t load what still needs recording\./u);
+  works = true;
+  await page.keyboard.press("Enter");
+  await entries(page).nth(10).waitFor();
+  await page.context().close();
+});
+
 it("a list of 100 entries stays quick to scroll and filter", async () => {
   const h = await recordedScript("unshot");
   try {
