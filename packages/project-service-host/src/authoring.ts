@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import {
   applyRowEditV2, roleLessRowAudioRoleV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
@@ -31,6 +31,7 @@ import {
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type YouTubePresentationSave, type ProjectDocumentService } from "@vera/project-documents";
+import { createLocalFileAuthoring, isLocalFileRoute } from "./local-file-authoring.js";
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
@@ -501,18 +502,23 @@ function researchStashRequest(value: unknown) {
 
 const VISUAL_KINDS = new Set([
   "add_visual_on_selection", "change_visual_type", "delete_visual",
-  "set_visual_range", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
+  "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
   "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
-  "edit_table_highlights",
+  "edit_table_highlights", "edit_presenter_choices",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
 function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
-  if (!record(value) || !VISUAL_KINDS.has(String(value.kind)) || !id(value.blockId) ||
-      value.kind !== "set_on_camera_framing_range" && !id(value.slotId)) return null;
+  if (!record(value) || !VISUAL_KINDS.has(String(value.kind)) || !id(value.blockId)) return null;
+  if (value.kind === "swap_ranges") {
+    if (!exact(value, ["kind", "blockId", "firstSlotId", "secondSlotId"]) ||
+        !id(value.firstSlotId) || !id(value.secondSlotId) || value.firstSlotId === value.secondSlotId) return null;
+    return { kind: "swap_ranges", blockId: value.blockId, firstSlotId: value.firstSlotId, secondSlotId: value.secondSlotId };
+  }
+  if (value.kind !== "set_on_camera_framing_range" && !id(value.slotId)) return null;
   switch (value.kind) {
     case "move_visual_to_row": {
       const keys = ["kind", "blockId", "slotId", "destinationBlockId"];
@@ -590,6 +596,9 @@ function usesProjectVisualHold(row: ScriptDocumentV2["activeDraft"]["blocks"][nu
 function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
   if (!record(value) || !REVISIONED_ROW_KINDS.has(String(value.kind))) return null;
   switch (value.kind) {
+    case "edit_presenter_choices":
+      if (!isPresenterChoicesCommandV2(value)) return null;
+      break;
     case "edit_table_highlights":
       if (!validTableHighlightCommandV2(value) || !uuid(value.rowId) || !uuid(value.overlayId) ||
           (value.edit.kind === "set_word" && !uuid(value.edit.tokenId))) return null;
@@ -866,6 +875,7 @@ export function createAuthoringHandler(
   readSavedHead: (request: Request) => Promise<Response> = projects,
   youtubePresentation?: YouTubePresentationHostPort,
   scriptPreview?: ScriptPreviewPort,
+  localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
 ) {
   // #84: a signed-in session has only the changed-range Undo, not the older whole-clip replacement.
   const replaceFootage = trustedAccountBrowser ? undefined : saveFootageReplacement;
@@ -1067,12 +1077,13 @@ export function createAuthoringHandler(
     const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
+    const localFileRoute = !trustedAccountBrowser && isLocalFileRoute(path, request.method);
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const allowed = isDictionaryBrowserRoute(path, request.method) || countdownRoute || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
-      visualHoldDefault || (musicWarnings && request.method === "GET") ||
+      visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
       (PRESENTER_RECORDINGS.test(path) && request.method === "GET" && request.body === null) ||
       ((BUILD_DISPLAY.test(path) || RESOLVE_INVENTORY.test(path)) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
@@ -1098,6 +1109,7 @@ export function createAuthoringHandler(
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
     }
+    if (localFileRoute) return await localFiles(request, path);
     if (restoreRoute && !trustedAccountBrowser) {
       // Local enrollment is not a live write session. Do not accept a browser
       // supplied live basis or session; the API applies the durable room guard.
@@ -2424,6 +2436,14 @@ export function createAuthoringHandler(
           if (!validation.valid && !(clearingMatch && validation.diagnostics.every((item) =>
               item.severity === "warning" || item.code === "MUSIC_MATCH_INVALID"))) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
+          }
+          if (rowCommand.kind === "edit_presenter_choices") {
+            // Saving is refused to a Viewer anyway; refuse the choice itself, before the page shows it.
+            try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
+            catch (error) {
+              if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
+              throw error;
+            }
           }
           let needsProjectHold = false;
           const blocks = document.activeDraft.blocks;

@@ -15,14 +15,19 @@ import {
 } from "@vera/project-authorization";
 import {
   applyProjectCommentsMigration,
+  applyProjectContributionReviewMigration,
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
   applyProjectPresenterRecordingsMigration,
   applyProjectSubtitleCopiesMigration,
+  PROJECT_COMMENT_DELETION_MIGRATION,
+  PROJECT_COMMENT_DELETION_MIGRATION_DIGEST,
   applyProjectDictionaryMigration,
   PROJECT_COMMENTS_MIGRATION,
   PROJECT_COMMENTS_MIGRATION_DIGEST,
+  PROJECT_CONTRIBUTION_REVIEW_MIGRATION,
+  PROJECT_CONTRIBUTION_REVIEW_MIGRATION_DIGEST,
   PROJECT_DOCUMENTS_MIGRATION,
   PROJECT_DOCUMENTS_MIGRATION_DIGEST,
   PROJECT_HISTORY_MIGRATION,
@@ -33,6 +38,8 @@ import {
   PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST,
   PROJECT_SUBTITLE_COPIES_MIGRATION,
   PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
+  PROJECT_VERSION_STORAGE_MIGRATION,
+  PROJECT_VERSION_STORAGE_MIGRATION_DIGEST,
   PROJECT_DICTIONARY_MIGRATION,
   PROJECT_DICTIONARY_MIGRATION_DIGEST,
 } from "@vera/project-documents";
@@ -86,6 +93,8 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_ideas_mutation_receipts",
   "stt_subtitle_copy_heads",
   "stt_subtitle_copy_revisions",
+  "stt_contribution_review",
+  "stt_contribution_review_requests",
   "stt_presenter_recordings",
   "stt_presenter_analyses",
   "stt_presenter_analysis_recordings",
@@ -115,10 +124,13 @@ export const EXPECTED_MIGRATIONS = [
   { name: MIGRATION_NAME, version: 1, checksum: MIGRATION_DIGEST },
   { name: RESEARCHER_ROLE_MIGRATION, version: 2, checksum: RESEARCHER_ROLE_MIGRATION_DIGEST },
   { name: PROJECT_DOCUMENTS_MIGRATION, version: 1, checksum: PROJECT_DOCUMENTS_MIGRATION_DIGEST },
+  { name: PROJECT_VERSION_STORAGE_MIGRATION, version: 9, checksum: PROJECT_VERSION_STORAGE_MIGRATION_DIGEST },
   { name: PROJECT_COMMENTS_MIGRATION, version: 2, checksum: PROJECT_COMMENTS_MIGRATION_DIGEST },
+  { name: PROJECT_COMMENT_DELETION_MIGRATION, version: 10, checksum: PROJECT_COMMENT_DELETION_MIGRATION_DIGEST },
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
   { name: PROJECT_IDEAS_MIGRATION, version: 4, checksum: PROJECT_IDEAS_MIGRATION_DIGEST },
   { name: PROJECT_SUBTITLE_COPIES_MIGRATION, version: 5, checksum: PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST },
+  { name: PROJECT_CONTRIBUTION_REVIEW_MIGRATION, version: 6, checksum: PROJECT_CONTRIBUTION_REVIEW_MIGRATION_DIGEST },
   { name: PROJECT_PRESENTER_RECORDINGS_MIGRATION, version: 7, checksum: PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST },
   { name: PROJECT_DICTIONARY_MIGRATION, version: 8, checksum: PROJECT_DICTIONARY_MIGRATION_DIGEST },
   { name: PROJECT_BUILDS_MIGRATION, version: 1, checksum: PROJECT_BUILDS_MIGRATION_DIGEST },
@@ -191,6 +203,7 @@ export async function applyQaMigrations(
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectContributionReviewMigration(db);
     await applyProjectPresenterRecordingsMigration(db);
     await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
@@ -221,7 +234,9 @@ export const SHARED_ALLOWED_TABLES: ReadonlySet<string> = new Set([
 const READ = ["SELECT"] as const;
 const APPEND = ["SELECT", "INSERT"] as const;
 const HEAD = ["SELECT", "INSERT", "UPDATE"] as const;
-type RuntimeGrant = readonly ("SELECT" | "INSERT" | "UPDATE" | "DELETE")[];
+/** Deleting a comment removes its words from the log (#1351): that column only, and only as its trigger allows. */
+const COMMENT_LOG = ["SELECT", "INSERT", "UPDATE(operation_json)"] as const;
+type RuntimeGrant = readonly ("SELECT" | "INSERT" | "UPDATE" | "UPDATE(operation_json)" | "DELETE")[];
 
 /** Everything the restricted Authoring login may do, table by table. A table
  * missing here gets nothing, and startup refuses any difference. */
@@ -240,7 +255,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_settings_revisions: APPEND,
   stt_project_title_mutations: APPEND,
   stt_comment_heads: HEAD,
-  stt_comment_events: APPEND,
+  stt_comment_events: COMMENT_LOG,
   stt_document_checkpoints: APPEND,
   stt_checkpoint_approvals: APPEND,
   stt_document_restores: APPEND,
@@ -249,6 +264,8 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_ideas_mutation_receipts: APPEND,
   stt_subtitle_copy_heads: HEAD,
   stt_subtitle_copy_revisions: APPEND,
+  stt_contribution_review: HEAD,
+  stt_contribution_review_requests: APPEND,
   stt_presenter_recordings: APPEND,
   stt_presenter_analyses: APPEND,
   stt_presenter_analysis_recordings: APPEND,
@@ -352,9 +369,11 @@ export async function assertSharedDatabaseTarget(db: SqlClient, config: SharedCa
     expectedRead.delete(name);
   }
   if (expectedRead.size) throw new SharedDatabaseRefusal();
-  const { rows: localGrants } = await db.query<{ table_name: string; readable: boolean; insertable: boolean; updatable: boolean; deletable: boolean; extra: boolean }>(
+  const { rows: localGrants } = await db.query<{ table_name: string; readable: boolean; insertable: boolean; updatable: string | null; deletable: boolean; extra: boolean }>(
     "SELECT c.relname AS table_name,has_table_privilege(c.oid,'SELECT') AS readable," +
-    "has_any_column_privilege(c.oid,'INSERT') AS insertable,has_any_column_privilege(c.oid,'UPDATE') AS updatable," +
+    "has_any_column_privilege(c.oid,'INSERT') AS insertable,CASE WHEN has_table_privilege(c.oid,'UPDATE') THEN 'UPDATE' " +
+    "ELSE 'UPDATE('||(SELECT string_agg(a.attname,',' ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 " +
+    "AND NOT a.attisdropped AND has_column_privilege(c.oid,a.attnum,'UPDATE'))||')' END AS updatable," +
     "has_table_privilege(c.oid,'DELETE') AS deletable," +
     "has_table_privilege(c.oid,'TRUNCATE,TRIGGER') OR has_any_column_privilege(c.oid,'REFERENCES') AS extra " +
     "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='stt_authoring' AND c.relkind='r'",
@@ -362,7 +381,7 @@ export async function assertSharedDatabaseTarget(db: SqlClient, config: SharedCa
   if (localGrants.length !== SHARED_ALLOWED_TABLES.size || localGrants.some(g => {
     const allowed: RuntimeGrant = SHARED_RUNTIME_GRANTS[g.table_name] ?? [];
     return g.extra || g.readable !== allowed.includes("SELECT") || g.insertable !== allowed.includes("INSERT") ||
-      g.updatable !== allowed.includes("UPDATE") || g.deletable !== allowed.includes("DELETE");
+      g.updatable !== (allowed.find(grant => grant.startsWith("UPDATE")) ?? null) || g.deletable !== allowed.includes("DELETE");
   })) throw new SharedDatabaseRefusal();
   const { rows: lockFunctions } = await db.query<{ name: string; safe: boolean }>(
     "SELECT p.proname AS name,(pg_get_userbyid(p.proowner)='vera_catalog_lock_owner' AND p.prosecdef " +
@@ -407,6 +426,7 @@ export async function applySharedAuthoringMigrations(db: SqlClient): Promise<rea
   await applyProjectHistoryMigration(db);
   await applyProjectIdeasMigration(db);
   await applyProjectSubtitleCopiesMigration(db);
+  await applyProjectContributionReviewMigration(db);
   await applyProjectPresenterRecordingsMigration(db);
   await applyProjectDictionaryMigration(db);
   await applyProjectBuildsMigration(db);

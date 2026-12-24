@@ -7,7 +7,7 @@ import { row2Bindings, row2OmittedBadges, row2State, row2Tab } from "./z11-row2-
 
 const templates = new Map([
   ["default", editor], ["role-producer", producer], ["role-viewer", viewer],
-  ["stash", stash], ["comments", comments], ["viewer-comments", viewer],
+  ["stash", stash], ["comments", comments], ["viewer-comments", viewer], ["closed", stash],
 ]);
 const tabMarkers = { "data-foot-btn": "library", "data-stash-btn": "stash", "data-cmt-view-btn": "comments" };
 
@@ -25,13 +25,14 @@ export function renderRow2(document, viewport, state, counts) {
   const open = row2Tab(selected);
   for (const button of root.querySelectorAll("button")) {
     const tab = Object.keys(tabMarkers).find((marker) => button.hasAttribute(marker));
-    // Viewer Comments reuses the Library-selected Viewer template; reflect the actual panel.
-    if (tab && selected === "viewer-comments") button.setAttribute("aria-pressed", String(tabMarkers[tab] === open));
+    // Viewer Comments and closed reuse selected templates; reflect the actual panel.
+    if (tab && (selected === "viewer-comments" || selected === "closed")) button.setAttribute("aria-pressed", String(tabMarkers[tab] === open));
     // Viewer panels follow the real role only (row2Selected), so a Viewer's tabs wait.
     if (tab && tabMarkers[tab] !== open && selected !== "role-viewer" && (selected !== "viewer-comments" || tabMarkers[tab] === "library")) button.setAttribute("data-z11-tab", tabMarkers[tab]);
     else if (!button.hasAttribute("data-r32hist-btn")) button.setAttribute("data-z11-unwired", "");
   }
   if (selected === "viewer-comments") root.setAttribute("data-z11-viewer-comments", "");
+  if (selected === "closed") root.setAttribute("data-z11-sidebar-closed", "");
   return root;
 }
 
@@ -63,8 +64,10 @@ export function mountRow2(host, state, counts, media, openTab, openHistory, deco
       current = { ...current, library };
       // Reuse the exact template and label bindings, but only transplant the
       // badge. Keep the live button, Undo menu and all other controls intact.
-      const fresh = renderRow2(host.ownerDocument, renderedViewport, state, current);
       const button = host.children[0].querySelectorAll("[data-foot-btn]")[0];
+      // Sorting deliberately has no Library tab, even when the sidebar is closed.
+      if (!button) return;
+      const fresh = renderRow2(host.ownerDocument, renderedViewport, state, current);
       const next = fresh.querySelectorAll("[data-foot-btn]")[0];
       button.setAttribute("aria-label", next.getAttribute("aria-label"));
       for (const badge of button.querySelectorAll("[data-fpcount]")) badge.remove();

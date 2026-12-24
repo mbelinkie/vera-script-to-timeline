@@ -6,6 +6,8 @@ import {
 /** outboundReviewInput from three_way_compare_cli --outbound. */
 export interface OutboundComparison extends OutboundReviewInput {
   readonly resolveChangedRows: readonly string[];
+  /** Rows whose "Keep current script" no longer matches Resolve. They need a new inbound review. */
+  readonly staleCorrections?: readonly string[];
   readonly offlineSourceIds: readonly string[];
 }
 
@@ -17,6 +19,8 @@ export function buildOutboundReview(
   input: OutboundComparison,
   context: Pick<OutboundPlan, "source" | "target" | "baseline">,
   selection: readonly string[] | "safe" | "clear" = "safe",
+  /** Rows skipped in the last finished update, from outbound-review-memory. */
+  skippedLastUpdate: readonly string[] = [],
 ) {
   const conflicts = new Set(input.resolveChangedRows);
   const missing = new Set(input.offlineSourceIds);
@@ -39,15 +43,19 @@ export function buildOutboundReview(
   }
 
   const grouped = buildOutboundReviewCards(input).cards;
-  const changes = grouped.map(({ rows, kinds }, order): OutboundChange => {
+  const changes = grouped.map(({ rows, kinds, cannotUpdate }, order): OutboundChange => {
     const blocked = rows.some(row => conflicts.has(row)) ? resolveFirst
-      : rows.some(row => offlineRows.has(row)) ? offline : null;
+      : rows.some(row => offlineRows.has(row)) ? offline : cannotUpdate ?? null;
     const kind = kinds.length > 1 ? "structural"
       : kinds[0] === "music" ? "spanning-audio"
       : kinds[0] === "row-edited" ? "cut" : "structural";
     return {
       id: outboundHash({ rows, kinds }), order, kind, blocked,
-      edits: rows.map(rowId => ({ rowId, kinds: kinds.join(",") })),
+      edits: rows.map(rowId => {
+        const items = (input.resolveCorrections ?? []).filter(item => item.rows.includes(rowId))
+          .flatMap(item => item.resolveItemIds);
+        return { rowId, kinds: kinds.join(","), ...(items.length ? { resolveItemIds: items.join(",") } : {}) };
+      }),
     };
   });
   const chosen = selectOutbound(changes, selection);
@@ -59,7 +67,10 @@ export function buildOutboundReview(
     const disposition: OutboundPlan["changes"][number]["disposition"] =
       plan?.changes[index]?.disposition ?? (blocked ? "blocked" : "skipped");
     counts[disposition]++;
-    return { id, rows, kinds, disposition, blockedReason: blocked };
+    return {
+      id, rows, kinds, disposition, blockedReason: blocked,
+      ...(rows.some(row => skippedLastUpdate.includes(row)) ? { skippedLastUpdate: true as const } : {}),
+    };
   });
   return { cards, counts, plan };
 }

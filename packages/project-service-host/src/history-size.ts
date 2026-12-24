@@ -14,14 +14,15 @@ const SAMPLES = 40;
 
 /** Numbered rows, so a project's row count and week-old position come from the primary key alone. */
 const NUMBERED = [
-  { table: "stt_document_revisions", sequence: "revision", body: "document_json" },
   { table: "stt_live_updates", sequence: "live_sequence", body: "update_base64" },
   { table: "stt_idea_revisions", sequence: "revision", body: "ideas_json" },
   { table: "stt_comment_events", sequence: "comment_revision", body: "operation_json" },
   { table: "stt_settings_revisions", sequence: "settings_revision", body: "settings_json" },
 ] as const;
-/** Made one at a time by a person, so there are few enough rows to add up. */
+/** Added up row by row. Most saved versions are small differences and about one in 50 is a full copy (#2031), so
+ * samples would be far off; reading stored sizes does not unpack any script. The rest are few, made by hand. */
 const COUNTED = [
+  { table: "stt_document_revisions", bytes: "coalesce(pg_column_size(document_json),0)+coalesce(pg_column_size(document_delta),0)" },
   { table: "stt_document_checkpoints", bytes: "pg_column_size(document_json)" },
   { table: "stt_subtitle_copy_revisions", bytes: "pg_column_size(source_json)+pg_column_size(track_json)" },
 ] as const;
@@ -71,7 +72,7 @@ function numberedSql({ table, sequence, body }: (typeof NUMBERED)[number]): stri
 
 function countedSql({ table, bytes }: (typeof COUNTED)[number]): string {
   return `SELECT project_id AS id, sum(${bytes}+200)::text AS bytes,` +
-    ` coalesce(sum(${bytes}+200) FILTER (WHERE created_at>=$1),0)::text AS recent, '0' AS versions` +
+    ` coalesce(sum(${bytes}+200) FILTER (WHERE created_at>=$1),0)::text AS recent, count(*)::text AS versions` +
     ` FROM ${table} GROUP BY project_id`;
 }
 

@@ -56,6 +56,45 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>) {
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
+it("explains Library search and filter misses and clears them at both viewports (#2068)", async () => {
+  await footage(true, async ({ open }) => {
+    const page = await open("owner", "&panel=library");
+    const search = page.locator("[data-fp-q]");
+    const none = page.locator("[data-fp-none]");
+    const clear = none.getByRole("button", { name: "Clear search and filters" });
+    const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    await card.waitFor({ state: "visible", timeout: 20_000 });
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      await page.locator('[data-fpanel][data-df-variant="' + viewport.width + "x" + viewport.height + '"]').waitFor();
+      await page.locator('[data-q30kind="all"]').click();
+      await search.click();
+      await page.keyboard.type("zzzz");
+      await none.waitFor({ state: "visible" });
+      expect(await none.locator("span").innerText()).toBe("Nothing in the Library matches “zzzz”. Search looks at clip titles and transcripts, quote text, speakers and source titles.");
+      expect(await card.isVisible()).toBe(false);
+      await clear.click();
+      await none.waitFor({ state: "hidden" });
+      await card.waitFor({ state: "visible" });
+      expect(await search.inputValue()).toBe("");
+      expect(await search.evaluate(node => node === document.activeElement)).toBe(true);
+
+      await page.locator('[data-q30kind="quotes"]').click();
+      await page.locator('[data-fp-use="used"]').click();
+      await none.waitFor({ state: "visible" });
+      expect(await none.locator("span").innerText()).toBe("Nothing matches these filters.");
+      expect(await card.isVisible()).toBe(false);
+      await clear.focus();
+      await page.keyboard.press(viewport.width === 1280 ? "Enter" : "Space");
+      await none.waitFor({ state: "hidden" });
+      await card.waitFor({ state: "visible" });
+      expect(await page.locator('[data-fp-use="all"]').getAttribute("aria-checked")).toBe("true");
+      expect(await page.locator('[data-q30kind="quotes"]').getAttribute("aria-checked")).toBe("true");
+      expect(await search.evaluate(node => node === document.activeElement)).toBe(true);
+    }
+  });
+}, 120_000);
+
 it("trims footage while the other person types, shows it to them, and undoes only the trim", async () => {
   await footage(true, async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
