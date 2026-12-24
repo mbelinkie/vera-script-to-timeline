@@ -10,10 +10,10 @@ import "../src/contracts.js";
 
 const url = "https://fixture.example/long";
 const request = { url, widthPoints: 1440 };
-const inspect: PdfObservationQualification["inspect"] = async ({ viewport }) => {
+const inspect: PdfObservationQualification["inspect"] = ({ viewport }) => {
   const box = { x: 0, y: 0, width: viewport.width * .75, height: viewport.height * .75 };
-  return { pageCount: 1, rotation: 0, userUnit: 1, encrypted: false, mediaBox: box, cropBox: box,
-    scopeVerified: true, registrationVerified: true, textLayerVerified: true };
+  return Promise.resolve({ pageCount: 1, rotation: 0, userUnit: 1, encrypted: false, mediaBox: box, cropBox: box,
+    scopeVerified: true, registrationVerified: true, textLayerVerified: true });
 };
 const qualify = () => Promise.resolve(true);
 

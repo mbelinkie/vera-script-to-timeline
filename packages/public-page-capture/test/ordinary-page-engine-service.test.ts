@@ -10,10 +10,10 @@ import { pageCaptureFixtures } from "./fixtures/page-capture/pages.js";
 import { pinRevision, PRINCIPAL, PROJECT_ID, watchService, watchWorker } from "./support/watch-service.js";
 
 const url = "https://fixture.example/full-height";
-const inspect: PdfObservationQualification["inspect"] = async ({ viewport }) => {
+const inspect: PdfObservationQualification["inspect"] = ({ viewport }) => {
   const box = { x: 0, y: 0, width: viewport.width * .75, height: viewport.height * .75 };
-  return { pageCount: 1, rotation: 0, userUnit: 1, encrypted: false, mediaBox: box, cropBox: box,
-    scopeVerified: true, registrationVerified: true, textLayerVerified: true };
+  return Promise.resolve({ pageCount: 1, rotation: 0, userUnit: 1, encrypted: false, mediaBox: box, cropBox: box,
+    scopeVerified: true, registrationVerified: true, textLayerVerified: true });
 };
 function create(service: CaptureService) {
   return service.createCapture({
@@ -46,7 +46,7 @@ describe("ordinary engine leased worker and immutable representation", () => {
             peerCertificateSha256: null, unavailableReason: "Synthetic fixture opened no socket." },
         }),
       }, undefined, undefined, {
-        engine: { ...engine, capture: vi.fn(engine.capture) },
+        engine: { ...engine, capture: vi.fn(engine.capture.bind(engine)) },
         authorizeScope: () => Promise.resolve(true), inspect,
       }).runOnce();
       if (result.kind !== "committed") throw new Error("Capture failed: " + result.denial.code);

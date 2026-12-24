@@ -187,50 +187,52 @@ export function fakePageCaptureEngine(): PageCaptureEngine {
     name: "fixture",
     version: "1",
     available: () => true,
-    async capture(request) {
-      const name = new URL(request.url).pathname.slice(
-        1,
-      ) as PageCaptureFixtureName;
-      if (name === "blocked-frame" || name === "blocked-redirect")
-        return { status: "refused", reason: "blocked_address" };
-      const fixture = fixtureWords[name];
-      if (!fixture) return { status: "refused", reason: "page_refused" };
-      const target = request.quote?.text;
-      const quoteWord =
-        target === "Middle marker"
-          ? { x: 0, y: 8988, width: 600, height: 12 }
-          : target === "element" &&
-              request.quote?.surroundingWords?.before === "Deep"
-            ? { x: 0, y: 15994, width: 600, height: 12 }
-            : undefined;
-      const extent = pageCaptureExtent(request, fixture.height, quoteWord);
-      return {
-        status: "captured",
-        observation: {
-          finalUrl: request.url,
-          title: "Capture fixture",
-          capturedAt: "2026-12-24T00:00:00Z",
-          documentHeightPoints: fixture.height,
-          hidden: name === "cookie-wall" ? ["cookie_wall"] : [],
-          warnings: [],
-          top: makePiece(
-            request,
-            0,
-            paddedPageCapturePoints(extent.topHeight),
-            fixture,
-          ),
-          ...(extent.passage
-            ? {
-                passage: makePiece(
-                  request,
-                  extent.passage.top,
-                  paddedPageCapturePoints(extent.passage.height),
-                  fixture,
-                ),
-              }
-            : {}),
-        },
-      };
+    capture(request) {
+      return Promise.resolve().then<Awaited<ReturnType<PageCaptureEngine["capture"]>>>(() => {
+        const name = new URL(request.url).pathname.slice(
+          1,
+        ) as PageCaptureFixtureName;
+        if (name === "blocked-frame" || name === "blocked-redirect")
+          return { status: "refused", reason: "blocked_address" };
+        const fixture = fixtureWords[name];
+        if (!fixture) return { status: "refused", reason: "page_refused" };
+        const target = request.quote?.text;
+        const quoteWord =
+          target === "Middle marker"
+            ? { x: 0, y: 8988, width: 600, height: 12 }
+            : target === "element" &&
+                request.quote?.surroundingWords?.before === "Deep"
+              ? { x: 0, y: 15994, width: 600, height: 12 }
+              : undefined;
+        const extent = pageCaptureExtent(request, fixture.height, quoteWord);
+        return {
+          status: "captured",
+          observation: {
+            finalUrl: request.url,
+            title: "Capture fixture",
+            capturedAt: "2026-12-24T00:00:00Z",
+            documentHeightPoints: fixture.height,
+            hidden: name === "cookie-wall" ? ["cookie_wall"] : [],
+            warnings: [],
+            top: makePiece(
+              request,
+              0,
+              paddedPageCapturePoints(extent.topHeight),
+              fixture,
+            ),
+            ...(extent.passage
+              ? {
+                  passage: makePiece(
+                    request,
+                    extent.passage.top,
+                    paddedPageCapturePoints(extent.passage.height),
+                    fixture,
+                  ),
+                }
+              : {}),
+          },
+        };
+      });
     },
   };
 }
