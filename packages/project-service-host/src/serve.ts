@@ -18,7 +18,7 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   ProjectBuildSubmissionService, ProjectBuildStatusService, ProjectResolveInventoryService } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
-import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
+import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
   type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, PresenterRecordingsService, type PresenterAvailabilityPort, SubtitleCopyService,
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
@@ -40,6 +40,7 @@ import { createAuthoringHandler, DEFAULT_AUTHORING_PORT, isPublicAssetRequest, i
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
+import { createContributionApi } from "./contribution-api.js";
 
 export class QaStartupRefusal extends Error {
   override readonly name = "QaStartupRefusal";
@@ -69,6 +70,8 @@ export interface QaRunningServer {
 
 /** Injectable infrastructure for isolated host tests; production uses real Postgres. */
 export interface QaHostInfrastructure {
+  /** Explicit opt-in by the trusted host. Without a key no contribution API is mounted. */
+  contributionSigningKey?: Uint8Array;
   accountMode?: AccountMode;
   createPool?: (config: QaConfig, onError: () => void) => QaPgPool;
   migrate?: typeof applyQaMigrations;
@@ -131,7 +134,7 @@ export function createProjectApiWiring(
     const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(pathname)?.[1];
     // Comments use the accepted live head inside their own transaction. A
     // discussion request does not materialize or revalidate the script.
-    if (!projectId || PROJECT_COMMENTS_PATH.test(pathname) ||
+    if (!projectId || PROJECT_COMMENTS_PATH.test(pathname) || PROJECT_CONTRIBUTIONS_PATH.test(pathname) ||
         isDictionaryBrowserRoute(pathname.slice("/v1".length), request.method)) return await route(request);
     // Guarded writes must observe pending state inside their transaction.
     // Document consumers retain flush-before-read. The authorization-only
@@ -368,6 +371,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       ? new ResearchChoiceReadService(documents, researchChoicePort) : undefined;
     const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
+      ...(infrastructure.contributionSigningKey && { contributions: createContributionApi(auth, infrastructure.contributionSigningKey) }),
       ...(researchChoices && { researchChoices }),
       ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
