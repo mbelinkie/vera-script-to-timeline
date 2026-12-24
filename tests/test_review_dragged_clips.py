@@ -6,11 +6,12 @@ from typing import Any
 import pytest
 from test_inbound_cut_preservation import compile_inputs
 from test_inbound_review import case
-from test_inbound_write import bind, expand, uid
+from test_inbound_write import bind, expand, quiet_edges, uid
 from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.review_corrections import corrections_for
 from vera_timeline_agent.review_target_rules import (
     DRAG_UNCLEAR,
+    GAP_BEFORE_WORDS,
     MERGE_MOVED,
     inbound_review,
     outbound_resolve_rows,
@@ -364,3 +365,46 @@ def test_joining_rows_that_also_moved_is_blocked() -> None:
     add(data, 1550, 300, 2)
     card = next(c for c in inbound_review(data)["cards"] if "merge" in c["kinds"])
     assert card["blockedReason"] == MERGE_MOVED
+
+
+def test_a_dragged_clip_is_placed_from_the_words_not_an_early_graphic() -> None:
+    """r8's graphic was built starting 30 frames before its words."""
+    data = quiet()
+    for row in data["baselineMap"]["rows"]:
+        for item in row["items"]:
+            if item["eventId"] == "r8-v2-gfx-wake-timing":
+                item["startFrame"] = 2070
+    drag(data, CUTAWAY, 610, trackIndex=3)
+    script = accept(data)
+    # The compiler starts the row at its words, so offsets count from there.
+    assert clips(data, script, "r8")["sensor-opening_0817"] == 10
+    assert clips(data, script, "r8")["gfx-wake-timing"] == -30
+
+
+@pytest.mark.parametrize("row", ["r1", "r6", "r8"])
+def test_words_trimmed_to_start_after_their_pictures_are_blocked(row: str) -> None:
+    """A script starts each row at its words, so it can't hold that gap."""
+    data = quiet()
+    quiet_edges(data)
+    drag(data, f"{row}-a1-vo-{row}", 12, durationFrames=288, sourceStartFrame=12)
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == [row] and card["blockedReason"] == GAP_BEFORE_WORDS
+
+
+def test_the_same_trim_with_the_gap_closed_is_accepted() -> None:
+    data = quiet()
+    quiet_edges(data)
+    ripple(data, 2101, -12)
+    drag(data, "r8-a1-vo-r8", 0, durationFrames=288, sourceStartFrame=12)
+    drag(data, "r8-v1-western-pier_0819", 0, durationFrames=88, sourceStartFrame=12)
+    (card,) = inbound_review(data)["cards"]
+    assert not card["blocked"]
+    saved = clips(data, accept(data), "r8")
+    assert (saved["western-pier_0819"], saved["buoy-current_0820"]) == (0, 88)
+
+
+def test_a_picture_parked_after_the_last_row_is_blocked() -> None:
+    data = quiet()
+    drag(data, "r22-v1-closing-wide_0827", 400)
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r22"] and card["blockedReason"] == DRAG_UNCLEAR

@@ -49,13 +49,13 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 - **T13. Changes that touch the same row are one card.** For example, I01's trimmed footage and its crossing visual are one Blocked card.
   - Two rows that each took a clip the other gave up are one card (C13), whether the media was replaced in place or the clips were dragged. An example's `cards` in `design.json` lists the rows one decision covers, so the check fails if they split.
   - A clip dragged clear of its row and over one other row belongs to that row now, as if it were added there (#2100). Both rows are one card. A row is where its words are, not where its pictures reach, so an L cut doesn't change whose clip it is.
-  - It is Blocked when no single row holds the clip: it lies over several rows, or in a gap, which a script can't hold. So is a whole row laid over others, and a new visual joining rows when one of them also moved or traded a clip this way.
+  - It is Blocked when no single row holds the clip: it lies over several rows, or in a gap, which a script can't hold. A clip parked after the last row counts as in a gap. So does the space left when a row's words now start later than its pictures. So is a whole row laid over others, and a new visual joining rows when one of them also moved or traded a clip this way.
 
 - **T24. A transition belongs to the divider between two rows** and has its own card, named after both ("r14|r15"). This is the accepted [#137 addendum](https://github.com/mbelinkie/vera-script-to-timeline/issues/137#issuecomment-7385479670), T1 to T8.
   - Only a built-in Cross Dissolve can be accepted. Any other effect, or one Resolve won't describe, offers Keep or Defer and says why.
   - When its two rows part, the old transition goes with the row's card and is kept for review. The new divider starts as Cut.
   - Outbound, adding or removing one is Selected. Changing one, one that doesn't fit, and any change to a row beside one are Blocked until they are proved.
-  - The same holds beside a transition only Resolve has (#2100). A script change to a row it joins, a row added or moved to that cut, a merge across it, and another transition on that cut are Blocked.
+  - The same holds beside a transition only Resolve has (#2100). A script change to a row it joins, a row added or moved to that cut, a merge across it, and another transition on that cut are Blocked. A row that shares a join or split with a Blocked row, and a transition beside a new row that has to wait, are Blocked too.
   - An Edge Wipe's angle can't be read from the timeline, so the review lists it under `notChecked`.
 
 - **T27. Cut words come only from the narration clip** (C02). A word is cut when its recorded timing falls in the part of the recording that is gone, within two frames. The card lists them in `cutWords`, and accepting takes them out with the script page's own text edit, ending the sentence where it now ends. The row then needs a new recording.

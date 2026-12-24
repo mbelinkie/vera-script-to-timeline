@@ -207,3 +207,45 @@ def test_a_row_added_before_an_opening_fade_is_blocked() -> None:
         at(data, "r1"), {**deepcopy(rows_of(data)[at(data, "r1")]), "id": "new"}
     )
     assert shown(data)["new"] == BLOCKED
+
+
+def words(data: Json, row: str) -> str:
+    return str(rows_of(data)[at(data, row)]["text"])
+
+
+@pytest.mark.parametrize("built", [False, True])
+def test_joining_a_row_to_the_next_one_is_blocked_on_both_rows(built: bool) -> None:
+    data = case(built=[plan()] if built else None, script=[], seen=[native()])
+    gone = rows_of(data).pop(at(data, "r14"))
+    after = rows_of(data)[at(data, "r15")]
+    after["text"] = gone["text"] + " " + after["text"]
+    assert shown(data) == {"r14": BLOCKED, "r15": BLOCKED}
+
+
+@pytest.mark.parametrize("built", [False, True])
+def test_splitting_a_joined_row_is_blocked_on_both_rows(built: bool) -> None:
+    data = case(built=[plan()] if built else None, script=[plan()] if built else [])
+    data["observation"]["transitions"] = [native()]
+    whole = words(data, "r14")
+    first, _, rest = whole.partition(" ")
+    add_after(data, "r14")
+    rows_of(data)[at(data, "r14")]["text"] = first
+    rows_of(data)[at(data, "new")]["text"] = rest
+    for event in data["currentManifest"]["events"]:
+        if event["provenance"].get("blockId") == "r14":
+            event["recordRange"]["endFrame"] -= 100
+    cards = shown(data)
+    assert cards["r14"] == BLOCKED and cards["new"] == BLOCKED
+
+
+@pytest.mark.parametrize("built", [False, True])
+def test_a_transition_between_two_blocked_new_rows_is_blocked(built: bool) -> None:
+    data = case(
+        built=[plan()] if built else None,
+        script=[plan(fromRowId="one", toRowId="two")],
+        seen=[native()],
+    )
+    add_after(data, "r13", "two")
+    add_after(data, "r13", "one")
+    cards = shown(data)
+    assert cards["one+two"] == BLOCKED and cards["one|two"] == BLOCKED

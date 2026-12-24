@@ -85,6 +85,8 @@ export interface OutboundReviewResult {
   counts: { selected: number; skipped: number; blocked: number };
 }
 
+const neighborUnproved = "Changing a row next to a transition is not proved yet.";
+
 function rowIds(document: DocumentSnapshot): string[] {
   return document.activeDraft.blocks.filter((block) => block.type !== "section").map((block) => block.id);
 }
@@ -194,6 +196,26 @@ function clipTrades(rows: readonly string[], before: Map<string, ReviewEvent[]>,
   });
   return moves.flatMap((a, index) => moves.slice(index + 1).flatMap((b) =>
     a.lost.some((item) => b.gained.has(item)) && b.lost.some((item) => a.gained.has(item)) ? [[a.row, b.row]] : []));
+}
+
+/**
+ * Rows one script edit changed together: a join, or a split, either way. Sending one half without
+ * the other would lose or repeat words, so a refusal of one refuses both. It groups no cards.
+ */
+function sharedWords(before: readonly string[], after: readonly string[],
+  old: ReadonlyMap<string, string | null>, now: ReadonlyMap<string, string | null>): [string, string][] {
+  const beside = (row: string, rows: readonly string[]) => {
+    const kept = rows.filter((id) => id === row || (before.includes(id) && after.includes(id)));
+    const at = kept.indexOf(row);
+    return [...kept.slice(Math.max(0, at - 1), at), ...kept.slice(at + 1, at + 2)];
+  };
+  const pairs = (rows: readonly string[], others: readonly string[], has: typeof old, had: typeof old, words: typeof old) =>
+    rows.filter((row) => !others.includes(row)).flatMap((row) => {
+      const text = words.get(row);
+      return text ? beside(row, rows).filter((id) => (has.get(id) ?? "").includes(text) && !(had.get(id) ?? "").includes(text))
+        .map((id): [string, string] => [row, id]) : [];
+    });
+  return [...pairs(before, after, now, old, old), ...pairs(after, before, old, now, now)];
 }
 
 function card(rows: string[], kind: string): OutboundReviewCard {
@@ -400,9 +422,20 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   cards = mergeCards([...cards, ...corrections.map(({ rows, cannotUpdate }) =>
     ({ ...card([...rows], "resolve-correction"), ...(cannotUpdate ? { cannotUpdate } : {}) }))]);
   const refused = new Map([
-    ...[...transitions.unprovedRows].map((row) => [row, "Changing a row next to a transition is not proved yet."] as const),
+    ...[...transitions.unprovedRows].map((row) => [row, neighborUnproved] as const),
     ...Object.entries(input.cannotUpdateRows ?? {}),
   ]);
+  for (const [row, other] of sharedWords(before, after, beforeText, afterText)) {
+    const reason = refused.get(row) ?? refused.get(other);
+    if (reason) for (const id of [row, other]) if (!refused.has(id)) refused.set(id, reason);
+  }
+  // A transition can't go beside a new or moved row that has to wait.
+  for (const { boundary, kind } of transitions.changes) {
+    if (kind !== "transition-removed" && !refused.has(boundary) &&
+        boundary.split("|").some((id) => refused.has(id) && (added.has(id) || moved.has(id)))) {
+      refused.set(boundary, neighborUnproved);
+    }
+  }
   for (const entry of cards) {
     const row = entry.rows.find((id) => refused.has(id));
     if (row !== undefined && entry.kinds.some((kind) => kind !== "marker" && kind !== "music")) {

@@ -82,6 +82,23 @@ describe("#2067 outbound transition cards", () => {
     ]);
   });
 
+  it.each([[plan()], []])("blocks both rows of a join, and a transition between two new rows there", (...built) => {
+    const saved = input("O01b", built, [plan({ fromRowId: "one", toRowId: "two" })]);
+    const old = saved.currentDocument.activeDraft.blocks;
+    const gone = old.find(({ id }) => id === "r14")!;
+    const review = (blocks: typeof old, script: TransitionPlanSnapshot[]) => buildOutboundReview({
+      ...saved, currentDocument: { ...saved.currentDocument, activeDraft: { blocks } },
+      currentManifest: { ...saved.currentManifest, transitions: script },
+      ...(built.length ? {} : { cannotUpdateRows: { r13: neighbor, r14: neighbor, one: neighbor, two: neighbor } }),
+    }, context).cards.map(({ rows, blockedReason }) => [rows.join("+"), blockedReason]);
+    expect(review(old.filter((block) => block !== gone)
+      .map((block) => block.id === "r15" ? { ...block, text: `${gone.text} ${block.text}` } : block), []))
+      .toEqual([["r14", neighbor], ["r15", neighbor]]);
+    const added = ["one", "two"].map((id) => ({ ...gone, id, text: `New words ${id}.` }));
+    expect(review(old.flatMap((block) => block === gone ? [...added, block] : [block]), [plan({ fromRowId: "one", toRowId: "two" })]))
+      .toEqual([["one+two", neighbor], ["one|two", neighbor]]);
+  });
+
   it("puts a transition just before its second row and flags a newer choice", () => {
     const review = input("CR-O", [], [plan({ fromRowId: "r17", toRowId: "r18" })]);
     const latest = { ...review.currentDocument, rowTransitions: [{ fromRowId: "r17", toRowId: "r18" }] };
