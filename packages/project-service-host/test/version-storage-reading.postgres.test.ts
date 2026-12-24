@@ -345,7 +345,7 @@ describe.skipIf(!hasPostgres)("the upgrade and a backup", () => {
     await createDatabase(postgres, "versions_upgrade");
     const h = await openVersions(postgres, "versions_upgrade");
     try {
-      // The tables as the release before this one made them: migration 001 and nothing from 008.
+      // The tables as the release before this one made them: migration 001 and nothing from 009.
       const db = await h.pool.connect();
       try {
         await applyProjectAuthorizationMigration(db);

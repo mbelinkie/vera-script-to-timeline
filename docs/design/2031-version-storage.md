@@ -35,7 +35,7 @@ packing and unpacking time only.
 
 ## What is stored
 
-Migration `stt_version_storage_008` changes only the table definition of `stt_document_revisions`. It writes to no
+Migration `stt_version_storage_009` changes only the table definition of `stt_document_revisions`. It writes to no
 existing row.
 
 - `document_json` may now be empty.
@@ -86,7 +86,7 @@ merge did not check it, and an empty starting point there would delete live word
 | Presenter recordings, contribution evidence | same; damage in evidence is reported as a gap, as today |
 | The four searches of old versions | full rows are still filtered in SQL; differences are opened and filtered in Node |
 | Builds and Release | read the head and keep their own full copy; unchanged. #2027 reads a checkpoint: see below |
-| `history:size` | adds up the stored size of every version. Samples would be badly wrong when one row in 50 is far larger |
+| `history:size` | adds up the stored size of every version. Samples would be badly wrong when one row in 50 is far larger. For the shared database, set `VERA_STT_SHARED_DATABASE_URL` to the address the shared service uses, and not `VERA_STT_QA_DATABASE_URL`; it only reads |
 | Backup, restore, archive move | whole rows; unchanged |
 
 ## What can go wrong
@@ -137,6 +137,6 @@ needs no change for this.
 | zstd rarely reports damage; no size limit; NULL in the check; search paging | Digest always checked, 32 MB limit, `IS NOT NULL` spelled out, paging counts the rows SQL returned |
 | A search for an ID never used opens every version | Measured on the ticket. Opened one row at a time, about 16 ms between database reads, stopping at the first match |
 | "Two releases" were two commits | Two pull requests, from the two commits named on the ticket |
-| Hosts that apply only some migrations | 008 runs inside `applyProjectDocumentsMigration` |
+| Hosts that apply only some migrations | 009 runs inside `applyProjectDocumentsMigration` |
 | Saves to different projects often conflict and retry | Already so today, not made worse; left for its own ticket |
 | The foreign key marks the full copy's row header as locked | True of every foreign key; the saved content does not change |

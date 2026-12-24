@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 import type { PrincipalRef } from "@vera/contracts";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
-import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
-import { ProjectCollaborationService, ContributionEvidenceReader } from "@vera/project-collaboration";
-import { checkedDocument, packVersion, ProjectDocumentService } from "@vera/project-documents";
+import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
+import { applyProjectBuildsMigration } from "@vera/project-builds";
+import { applyProjectCollaborationMigration, ProjectCollaborationService, ContributionEvidenceReader } from "@vera/project-collaboration";
+import { applyProjectCommentsMigration, applyProjectHistoryMigration, applyProjectIdeasMigration, applyProjectPresenterRecordingsMigration,
+  applyProjectSubtitleCopiesMigration, checkedDocument, packVersion, PROJECT_DOCUMENTS_MIGRATION, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
+  ProjectDocumentService } from "@vera/project-documents";
 import pg from "pg";
 
 import { applyQaMigrations } from "../src/migrate.js";
@@ -96,6 +100,23 @@ export async function createDatabase(postgres: DisposablePostgres, database: str
     await admin.query(`DO $$ BEGIN CREATE ROLE ${OWNER} LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$`);
     await admin.query(`CREATE DATABASE ${database} OWNER ${OWNER}` + (template ? ` TEMPLATE ${template}` : ""));
   } finally { await admin.end(); }
+}
+
+const DOCUMENTS_SQL = readFileSync(new URL("../../project-documents/migrations/001_stt_projects_documents.sql", import.meta.url), "utf8");
+/** Every migration before #2031's, in the order the previous release ran them. The documents migration is written out
+ * because this release's own function also adds the new columns. */
+export async function migrateAsBefore(db: SqlClient): Promise<void> {
+  await applyProjectAuthorizationMigration(db);
+  await db.query(DOCUMENTS_SQL);
+  await db.query("INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,1,decode($2,'hex'))",
+    [PROJECT_DOCUMENTS_MIGRATION, PROJECT_DOCUMENTS_MIGRATION_DIGEST]);
+  await applyProjectCommentsMigration(db);
+  await applyProjectHistoryMigration(db);
+  await applyProjectIdeasMigration(db);
+  await applyProjectSubtitleCopiesMigration(db);
+  await applyProjectPresenterRecordingsMigration(db);
+  await applyProjectBuildsMigration(db);
+  await applyProjectCollaborationMigration(db);
 }
 
 /** Save exactly as VERA did before #2031: the whole text, in the revision and in the head. */

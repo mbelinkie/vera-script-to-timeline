@@ -32,8 +32,8 @@ export const PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST = createHash("sha256"
   .update(PRESENTER_RECORDINGS_SQL).digest("hex");
 
 /** Part of applyProjectDocumentsMigration, so no host can have the table without these columns. */
-export const PROJECT_VERSION_STORAGE_MIGRATION = "stt_version_storage_008";
-const VERSION_STORAGE_SQL = readFileSync(new URL("../migrations/008_stt_version_storage.sql", import.meta.url), "utf8");
+export const PROJECT_VERSION_STORAGE_MIGRATION = "stt_version_storage_009";
+const VERSION_STORAGE_SQL = readFileSync(new URL("../migrations/009_stt_version_storage.sql", import.meta.url), "utf8");
 export const PROJECT_VERSION_STORAGE_MIGRATION_DIGEST = createHash("sha256")
   .update(VERSION_STORAGE_SQL).digest("hex");
 
@@ -65,14 +65,14 @@ export async function applyProjectDocumentsMigration(db: SqlClient): Promise<voi
     );
     if (stored.rows.length) {
       if (stored.rows[0]?.checksum !== PROJECT_VERSION_STORAGE_MIGRATION_DIGEST ||
-          Number(stored.rows[0]?.schema_version) !== 8) {
+          Number(stored.rows[0]?.schema_version) !== 9) {
         throw new Error("project version storage migration checksum mismatch");
       }
     } else {
       if (db.exec) await db.exec(VERSION_STORAGE_SQL);
       else await db.query(VERSION_STORAGE_SQL);
       await db.query(
-        "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,8,decode($2,'hex'))",
+        "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,9,decode($2,'hex'))",
         [PROJECT_VERSION_STORAGE_MIGRATION, PROJECT_VERSION_STORAGE_MIGRATION_DIGEST],
       );
     }
