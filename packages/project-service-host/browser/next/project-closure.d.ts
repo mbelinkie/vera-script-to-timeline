@@ -2,7 +2,7 @@ export type ClosureKind = "archive" | "delete";
 export type ProjectNow = { name: string; version: number; state: "active" | "archived"; role: string };
 export type ProjectClosure = {
   read(): Promise<ProjectNow | "gone">;
-  change(kind: ClosureKind, expectedVersion: number, idempotencyKey: string): Promise<"done" | "changed" | "refused" | "unknown">;
+  change(kind: ClosureKind, expectedVersion: number, idempotencyKey: string): Promise<"done" | "changed" | "refused" | "gone" | "busy" | "unknown">;
 };
 export function mayClose(kind: ClosureKind, role: string): boolean;
 export function createProjectClosure(options: { projectId: string; actorId: string | undefined; request?: typeof fetch }): ProjectClosure;

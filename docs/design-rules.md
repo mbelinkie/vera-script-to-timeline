@@ -192,6 +192,7 @@ An exception needs a reason about the situation, not about taste. If the same on
 | Black behind video and pictures | 4 | Anything lighter changes how the picture looks | Both |
 | Controls 17 to 22 px high inside a visual card | 10 | The card is one line high. Keep a 24 px click area | S03 r36 |
 | “Delete row” asks, although Undo works | 19 | The menu says “Asks first” in the approved design | S03 r36 |
+| “You have no open projects”, in place of the approved “You haven’t been added to a project yet” <br><img src="design-rules/pictures/r-noopen.webp" width="300" alt="You have no open projects. New project"> | 22 | Only when all of someone’s projects are archived. The approved words would be untrue. The Archived link is under it | [Research #286](https://github.com/mbelinkie/vera-research-video-clips/issues/286) |
 
 **About #21’s 15 exceptions.** The numbered table stayed in the Claude Design audit and isn’t in either repository. The #21 rows above come from the records that were kept: [the style file’s manifest](prototypes/issue-122/source/issue32-shared-system-v1.0.0.manifest.json) and [the #32 checkpoint](https://github.com/mbelinkie/vera-script-to-timeline/blob/fd83066/docs/issue-32-checkpoint.md). They can’t be matched to the original 15 one by one.
 

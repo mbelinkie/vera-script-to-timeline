@@ -36,15 +36,20 @@ export function createProjectClosure({ projectId, actorId, request = fetch }) {
     return { name: project.name, version: project.version, state: project.state, role: membership.role };
   }
   /**
-   * "done", "changed" (the project is not as the page showed it), "refused" or "unknown". A repeated
-   * request gets the first answer again, so an archive counts only once the project shows it.
+   * "done", "changed" (the project is not as the page showed it), "refused", "gone" (closed to this
+   * person now), "busy" (it gave way, but the same request sent before may still be running) or
+   * "unknown". A repeated request gets the first answer again, so an archive counts only once the
+   * project shows it.
    */
   async function change(kind, expectedVersion, idempotencyKey) {
     try {
       const { status, value } = await ask("/state/" + kind, { expectedVersion, idempotencyKey });
-      if (status === 409) return "changed";
-      if (status === 401) return "unknown";
-      if (status >= 400 && status < 500) return "refused";
+      if (status === 409) return value?.error?.code === "project_busy" ? "busy" : "changed";
+      if (status === 403) {
+        // Research refuses a stranger and a member with too small a role alike.
+        const now = await read();
+        return now === "gone" ? "gone" : mayClose(kind, now.role) ? "unknown" : "refused";
+      }
       if (status !== 200 || value?.id !== projectId) return "unknown";
       if (kind === "delete") return value.state === "closed" ? "done" : "unknown";
       const now = await read();
@@ -71,6 +76,7 @@ export function leaveForProjects(view, { actorId, kind, name, interrupted = fals
   view.location.assign("/");
 }
 
+const closed = "You no longer have access to this project.";
 const words = {
   archive: { title: "Archive this project?", body: "It leaves everyone’s project list. You can restore it at any time.",
     confirm: "Archive", busy: "Archiving…", not: "It wasn’t archived.", refused: "Only Producers can archive a project." },
@@ -84,7 +90,7 @@ const words = {
  */
 export function createClosureQuestion(h, { kind, closure, onCancel, onDone, id = () => crypto.randomUUID() }) {
   const text = words[kind], remove = kind === "delete";
-  let now = null, busy = false, over = false, sent = null;
+  let now = null, busy = false, over = false, sent = null, unclear = false;
   const name = h("strong", "ps-closure-name");
   const field = h("input", "ps-text", { type: "text", "data-closure-name": "1", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
   const problemText = h("span"), problem = h("div", "ps-failed", { role: "alert" }, problemText);
@@ -112,7 +118,7 @@ export function createClosureQuestion(h, { kind, closure, onCancel, onDone, id =
     let next = null, message = "";
     try {
       next = await closure.read();
-      if (next === "gone") { next = null; message = "You no longer have access to this project."; }
+      if (next === "gone") { next = null; message = closed; }
       else if (!mayClose(kind, next.role)) message = text.refused;
       else if (!remove && next.state === "archived") message = "This project is already archived.";
     } catch { message = failure; }
@@ -134,11 +140,15 @@ export function createClosureQuestion(h, { kind, closure, onCancel, onDone, id =
     if (outcome === "done") { onDone({ kind: remove ? "deleted" : "archived", name: title }); return; }
     draw();
     cancelButton.focus();
-    if (outcome === "unknown") {
+    if (outcome === "busy" && !unclear) { say(text.not + " The project is in use. Try again."); return; }
+    if (outcome === "unknown" || outcome === "busy") {
+      unclear = true;
       say("VERA didn’t confirm this. The project may or may not be " + kind + "d. Try again to find out.");
       return;
     }
     sent = null;
+    unclear = false;
+    if (outcome === "gone") { now = null; draw(); say(closed); return; }
     if (outcome === "refused") { say(text.not + " " + text.refused); return; }
     say(text.not + " The project was in use or had just changed. Check it and try again.");
     await read(text.not + " The project couldn’t be read again.");

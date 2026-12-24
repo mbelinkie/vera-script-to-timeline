@@ -175,11 +175,24 @@ describe.skipIf(!hasPostgres)("closing a catalog project from Authoring", () => 
     await stays("VERA didn’t confirm this. The project may or may not be archived. Try again to find out.");
     expect(await focused(page)).toBe("closureCancel");
     await keep(page, "archive-unconfirmed");
+    // "Busy" may be that same request still running, so it proves nothing now.
+    const busy = (route: Route) => route.fulfill({ status: 409, json: { error: { code: "project_busy" } } });
+    over.reply = busy;
+    await confirm.click();
+    await expect.poll(() => sent.length).toBe(2);
+    await expect.poll(() => confirm.isEnabled()).toBe(true);
+    await stays("VERA didn’t confirm this. The project may or may not be archived. Try again to find out.");
     // The server repeats an old "archived", although the project is active again.
     over.reply = route => route.fulfill({ json: { id, state: "archived" } });
     await confirm.click();
     await stays("It wasn’t archived. The project was in use or had just changed. Check it and try again.");
     expect(new Set(sent.map(s => s.idempotencyKey)).size).toBe(1);
+    await page.keyboard.press("Escape");
+    // Busy at the first try: this one certainly changed nothing.
+    over.reply = busy;
+    await page.locator('[data-closure-open="archive"]').click();
+    await page.locator("[data-closure-confirm]:enabled").click();
+    await stays("It wasn’t archived. The project is in use. Try again.");
     await page.keyboard.press("Escape");
     // Renamed after the question opened.
     over.reply = undefined;
@@ -203,6 +216,31 @@ describe.skipIf(!hasPostgres)("closing a catalog project from Authoring", () => 
     release();
     await arrived(page);
     expect(sent).toHaveLength(1);
+    await page.context().close();
+    expect(h.errors).toEqual([]);
+  }, 60_000);
+
+  it("tells nobody that a project wasn’t deleted after it was", async () => {
+    const id = await create("Deleted in another tab");
+    const { page, over } = await open("owner", id);
+    await general(page);
+    await page.locator('[data-closure-open="delete"]').click();
+    await page.locator("[data-closure-name]").fill("Deleted in another tab");
+    await page.locator("[data-closure-confirm]:enabled").waitFor();
+    const said = page.locator("[data-closure] [role=alert]");
+    await page.evaluate(() => {
+      new MutationObserver(() => {
+        const text = document.querySelector("[data-closure] [role=alert]")?.textContent;
+        if (text) sessionStorage.setItem("said", (sessionStorage.getItem("said") ?? "") + text);
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+    over.reply = async route => { await close(id, "closed"); await route.fulfill({ status: 403, json: { error: { code: "project_access_denied" } } }); };
+    await page.locator("[data-closure-confirm]").click();
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem("said"))).toContain("You no longer have access to this project.");
+    expect(await page.evaluate(() => sessionStorage.getItem("said"))).not.toContain("wasn’t deleted");
+    await arrived(page);
+    expect(await said.count()).toBe(0);
+    expect(await note(page)).toMatchObject({ kind: "gone" });
     await page.context().close();
     expect(h.errors).toEqual([]);
   }, 60_000);

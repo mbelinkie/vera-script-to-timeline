@@ -37,7 +37,16 @@ describe("archiving and deleting from Authoring (Research #286)", () => {
       ["delete", [receipt("archived")], "unknown"],
       ["delete", [receipt("closed", randomUUID())], "unknown"],
       ["delete", [refused(409, "conflict")], "changed"],
-      ["delete", [refused(403, "action_not_allowed")], "refused"],
+      // Research answers a stranger and too small a role alike, so the role decides.
+      ["delete", [refused(403, "project_access_denied"), Response.json(own("active", { role: "administrator" }))], "refused"],
+      ["archive", [refused(403, "project_access_denied"), Response.json(own("active", { role: "editor" }))], "refused"],
+      // Deleted in another tab, or this person was removed.
+      ["delete", [refused(403, "project_access_denied"), refused(403, "project_access_denied")], "gone"],
+      ["delete", [refused(403, "forbidden"), Response.json(own("active"))], "unknown"],
+      ["delete", [refused(403, "forbidden"), new TypeError("offline")], "unknown"],
+      ["archive", [refused(429, "x")], "unknown"],
+      // Perhaps this very request, sent before and still running.
+      ["delete", [refused(409, "project_busy")], "busy"],
       ["delete", [refused(503, "unavailable")], "unknown"],
       ["delete", [new TypeError("offline")], "unknown"],
     ];
