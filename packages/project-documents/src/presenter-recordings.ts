@@ -25,7 +25,7 @@ import * as formatsModule from "ajv-formats";
 import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.json" with { type: "json" };
 
 import { fingerprint, ProjectDocumentError, requireUuid, sha256 } from "./model.js";
-import { SavedVersions, STORED_VERSION_COLUMNS, type StoredVersion } from "./version-storage.js";
+import { SavedVersions, STORED_VERSION_COLUMNS, type OpenedVersion, type StoredVersion } from "./version-storage.js";
 
 /** A whole shoot day of word times; far larger than an ordinary request. */
 export const MAX_PRESENTER_ANALYSIS_BODY_BYTES = 16 * 1024 * 1024;
@@ -406,17 +406,17 @@ export class PresenterRecordingsService {
         "SELECT document_id,revision::text,document_json,content_digest FROM stt_document_heads WHERE project_id=$1", [projectId],
       )).rows[0];
       if (!head) throw missing();
-      const scripts = await db.query<{ analysis_id: string; revision: string; document_json: string; content_digest: string }>(
-        "SELECT a.analysis_id,r.revision::text,r.document_json,r.content_digest FROM stt_presenter_analyses a " +
+      const scripts = await db.query<StoredVersion & { analysis_id: string; revision: string }>(
+        "SELECT a.analysis_id,r.revision::text AS revision," + STORED_VERSION_COLUMNS + " FROM stt_presenter_analyses a " +
           "JOIN stt_document_revisions r ON r.project_id=a.project_id AND r.revision=a.script_revision " +
           "WHERE a.project_id=$1 AND EXISTS (SELECT 1 FROM stt_presenter_readings x " +
-          "WHERE x.project_id=a.project_id AND x.first_analysis_id=a.analysis_id)",
+          "WHERE x.project_id=a.project_id AND x.first_analysis_id=a.analysis_id) ORDER BY r.revision",
         [projectId],
       );
       const readings = await db.query<{ record_json: string }>(
         "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 ORDER BY reading_id", [projectId],
       );
-      return { head, scripts: scripts.rows, readings: readings.rows, recordings: await this.recordings(db, projectId) };
+      return { head, scripts: await this.opened(db, projectId, scripts.rows), readings: readings.rows, recordings: await this.recordings(db, projectId) };
     });
     const { head, recordings } = saved;
     const readings = saved.readings.map((row) => JSON.parse(row.record_json) as PresenterReadingRecordV1);
@@ -493,6 +493,12 @@ export class PresenterRecordingsService {
     });
   }
 
+  private async opened<R extends StoredVersion>(db: SqlClient, projectId: string, rows: readonly R[]): Promise<OpenedVersion<R>[]> {
+    const versions = new SavedVersions(db, projectId), opened: OpenedVersion<R>[] = [];
+    for (const row of rows) opened.push(await versions.open(row));
+    return opened;
+  }
+
   /** All of them: leaving some out could bring back a sentence whose offline recording must wait. */
   private async earlierScripts(
     projectId: string, principal: PrincipalRef, after: number, before: number,
@@ -501,13 +507,13 @@ export class PresenterRecordingsService {
     // Most rows stay the same from one save to the next, so each version is kept once.
     const versions = new Map<string, NarrationBlockV2>();
     for (let from = after; ;) {
-      const page = await this.authorized(projectId, principal, "view_document", async (db) => (await db.query<{
-        revision: string; document_json: string; content_digest: string;
-      }>(
-        "SELECT revision::text,document_json,content_digest FROM stt_document_revisions " +
-          "WHERE project_id=$1 AND revision>$2 AND revision<$3 ORDER BY stt_document_revisions.revision LIMIT $4",
+      const page = await this.authorized(projectId, principal, "view_document", async (db) => this.opened(db, projectId, (await db.query<
+        StoredVersion & { revision: string }
+      >(
+        "SELECT r.revision::text AS revision," + STORED_VERSION_COLUMNS + " FROM stt_document_revisions r " +
+          "WHERE r.project_id=$1 AND r.revision>$2 AND r.revision<$3 ORDER BY r.revision LIMIT $4",
         [projectId, from, before, EARLIER_SCRIPTS_PAGE],
-      )).rows);
+      )).rows));
       for (const row of page) {
         const { activeDraft } = verified<ScriptDocumentV2>(row.document_json, row.content_digest);
         scripts.push({ revision: Number(row.revision), rows: activeDraft.blocks.flatMap((block) => {

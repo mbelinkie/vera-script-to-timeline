@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createProjectApiHandler } from "../src/api.js";
 import { applyProjectPresenterRecordingsMigration } from "../src/migration.js";
 import { type PresenterAvailabilityPort, PresenterRecordingsService } from "../src/presenter-recordings.js";
+import { packVersion } from "../src/version-storage.js";
 import { harness, initialProject } from "./helpers.js";
 
 vi.setConfig({ testTimeout: 120_000 });
@@ -78,6 +79,60 @@ describe("recording status of the saved script", () => {
     expect(await h.states()).toEqual(["recorded", "changed", "recorded", "recorded"]);
     state = "available";
     expect(await h.states()).toEqual(["recorded", "recorded", "recorded", "recorded"]);
+  });
+
+  it("reads scripts stored as differences, both the recorded one and those saved since", async () => {
+    let state: "available" | "offline" = "available";
+    const h = await setup((_project, ids) => Promise.resolve(new Map(ids.map((id) => [id, state]))));
+    await h.save({ ...example().script, title: "Harbor gate, shoot day" });
+    const { document, revision, digest } = await h.head();
+    await h.recordings.publish(PROJECT, h.owner, { ...h.submission, script: { documentId: document.id, revision, digest } });
+    /** Stores every version but the first as its difference from the first. */
+    const pack = async () => {
+      const { rows: [base, ...later] } = await h.db.query<{ revision: number; document_json: string | null; content_digest: string }>(
+        "SELECT revision,document_json,content_digest FROM stt_document_revisions ORDER BY revision");
+      await h.db.query("ALTER TABLE stt_document_revisions DISABLE TRIGGER USER");
+      for (const row of later) {
+        if (row.document_json === null) continue;
+        const delta = packVersion(row.document_json, base!.document_json!, row.content_digest);
+        expect(delta).toBeDefined();
+        await h.db.query("UPDATE stt_document_revisions SET document_json=NULL,document_delta=$2,base_revision=$3 WHERE revision=$1",
+          [row.revision, delta, base!.revision]);
+      }
+      await h.db.query("ALTER TABLE stt_document_revisions ENABLE TRIGGER USER");
+    };
+    await pack();
+    expect(await h.states()).toEqual(["recorded", "recorded", "recorded", "recorded"]);
+    state = "offline";
+    await h.euros();
+    await h.dollars();
+    await pack();
+    expect(await h.states()).toEqual(["recorded", "changed", "recorded", "recorded"]);
+    // A damaged difference is never read as something else.
+    await h.db.query("ALTER TABLE stt_document_revisions DISABLE TRIGGER USER");
+    await h.db.query("UPDATE stt_document_revisions SET document_delta='\\x00' WHERE revision=$1", [revision]);
+    await expect(h.recordings.status(PROJECT, h.viewer)).rejects.toMatchObject({ status: 503, metadata: { operationCode: "SAVED_VERSION_DAMAGED" } });
+  });
+
+  it("dates a changed sentence by the save that gave it its words, reading only a few of many saves", async () => {
+    const h = await setup();
+    await h.recordings.publish(PROJECT, h.owner, h.submission);
+    const other = (n: number) => h.save({ ...example().script, title: `Harbor gate ${n}` });
+    for (let n = 0; n < 20; n += 1) await other(n);
+    await h.euros();
+    const { revision } = await h.head();
+    for (let n = 0; n < 40; n += 1) await h.save({ ...example().rewordedScript, title: `Harbor gate, in euros ${n}` });
+    await h.db.exec("ALTER TABLE stt_document_revisions DISABLE TRIGGER USER;" +
+      "UPDATE stt_document_revisions SET created_at='2026-12-01'::timestamptz + revision * interval '1 hour';" +
+      "ALTER TABLE stt_document_revisions ENABLE TRIGGER USER;");
+    const query = vi.spyOn(h.db, "query");
+    const { entries } = await h.recordings.status(PROJECT, h.viewer);
+    expect(entries.map(({ kind, changedAt, addedAt }) => [kind, changedAt, addedAt]))
+      .toEqual([["changed", new Date(Date.parse("2026-12-01T00:00:00Z") + revision * 3_600_000).toISOString(), null]]);
+    expect(entries[0]!.changed.map(([from, to]) => entries[0]!.quote.slice(from, to))).toEqual(["euros"]);
+    const opened = query.mock.calls.filter(([sql]) => sql.includes("document_delta") && sql.includes("r.revision=$2"));
+    expect(opened.length).toBeGreaterThan(0);
+    expect(opened.length).toBeLessThanOrEqual(8);
   });
 
   it("answers 'unknown' when asking for the files fails", async () => {

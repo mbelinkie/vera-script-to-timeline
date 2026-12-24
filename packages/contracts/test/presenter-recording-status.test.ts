@@ -300,6 +300,60 @@ describe("the states", () => {
     expect(states(change(base, use(rowAt(base), "a", "e", T1, 0, 4)), [falseStart])).toEqual(["recorded"]);
   });
 
+  /** T1 read all of `ONE`; one half was split off and reworded, and T3 read the new wording. */
+  const rewordedHalf = (from: string, to: string, first: string, last: string, said?: Heard["said"]) => {
+    const base = docOf(rowOf(1, ONE));
+    const halves = retype(retype(base, "e f", "e. F"), from, to);
+    return { base, halves, rejoined: retype(halves, "e. F", "e, f"),
+      readings: [heard(rowAt(base), "a", "j", T1, said && { said }), heard(rowAt(halves), first, last, T3, { recordingId: DAY_TWO })] };
+  };
+
+  it("joining halves again keeps the part of a longer take that is still valid", () => {
+    const first = rewordedHalf(" b ", " x ", "a", "e");
+    expect(told(first.halves, first.readings)).toEqual(["recorded none: T3 0-4", "recorded none: T1 5-9"]);
+    expect(told(first.rejoined, first.readings)).toEqual(["recorded none: T3 0-4 + T1 5-9"]);
+    const second = rewordedHalf(" h ", " x ", "f", "j");
+    expect(told(second.halves, second.readings)).toEqual(["recorded none: T1 0-4", "recorded none: T3 0-4"]);
+    expect(told(second.rejoined, second.readings)).toEqual(["recorded none: T1 0-4 + T3 0-4"]);
+    // Also around a middle sentence, and beside a choice.
+    const base = docOf(rowOf(1, ONE));
+    const three = retype(retype(retype(base, "c d", "c. D"), "g h", "g. H"), " e ", " x ");
+    const readings = [heard(rowAt(base), "a", "j", T1), heard(rowAt(three), "d", "g", T3)];
+    const joined = (document: ScriptDocumentV2) => retype(retype(document, "c. D", "c, d"), "g. H", "g, h");
+    expect(told(joined(three), readings)).toEqual(["recorded none: T1 0-2 + T3 0-3 + T1 7-9"]);
+    expect(told(joined(change(three, use(rowAt(three), "d", "g", T3, 0, 3))), readings)).toEqual(["recorded partly: T1 0-2 + T3 0-3 + T1 7-9"]);
+  });
+
+  it("part of a longer take does not stand in for words it lacks, said badly, or lost", () => {
+    // The other half's new wording was never read.
+    const { rejoined, readings } = rewordedHalf(" b ", " x ", "a", "e");
+    expect(states(rejoined, readings.slice(0, 1))).toEqual(["changed"]);
+    expect(states(retype(rejoined, " h ", " y "), readings)).toEqual(["changed"]);
+    expect(states(retype(rejoined, " h ", " "), readings)).toEqual(["changed"]);
+    expect(states(retype(rejoined, "e, f", "e, z f"), readings)).toEqual(["changed"]);
+    // Take 1 left out the end of the half that is needed, whether or not its other half is chosen.
+    const skipped = rewordedHalf(" b ", " x ", "a", "e", { 8: "", 9: "" });
+    expect(states(skipped.rejoined, skipped.readings)).toEqual(["changed"]);
+    const base = docOf(rowOf(1, ONE));
+    const chosen = change(base, use(rowAt(base), "a", "e", T1, 0, 4));
+    expect(states(chosen, [heard(rowAt(base), "a", "j", T1, { said: { 8: "", 9: "" } }), heard(rowAt(base), "a", "e", T2)])).toEqual(["changed"]);
+    // A take that stopped inside a sentence is no place to cut another one.
+    const changed = retype(base, " b ", " x ");
+    const falseStart = heard(rowAt(changed), "a", "j", T3, { said: Object.fromEntries([3, 4, 5, 6, 7, 8, 9].map((at) => [at, ""])) });
+    expect(states(changed, [heard(rowAt(base), "a", "j", T1), falseStart])).toEqual(["changed"]);
+    // A deleted word is not skipped by using one take twice.
+    const lost = retype(base, " e f", " f");
+    expect(states(lost, [heard(rowAt(base), "a", "j", T1), heard(rowAt(base), "a", "d", T2)])).toEqual(["changed"]);
+  });
+
+  it("finds the valid halves among many takes of an old wording", () => {
+    const { base, rejoined, readings } = rewordedHalf(" b ", " x ", "a", "e");
+    // Each old take differs, is newer than Take 1, and lost a word of the second half.
+    const old = Array.from({ length: 9 }, (_, index) => heard(rowAt(base), "a", "j", fresh(), { recordingId: DAY_TWO,
+      said: { 8: "", 9: `wrong${index}` } }));
+    expect(told(rejoined, [...old, ...readings])).toEqual(["recorded none: T3 0-4 + T1 5-9"]);
+  });
+
   it("a take that skipped a sentence split off since has not recorded it", () => {
     const base = docOf(rowOf(1, ONE));
     const readings = [heard(rowAt(base), "a", "j", T1, { said: { 4: "", 5: "" } })];
@@ -343,6 +397,22 @@ describe("the states", () => {
     expect(states(retype(base, " b ", " bat "), readings)).toEqual(["changed"]);
   });
 
+  it("extra words said before the first one keep their order", () => {
+    const base = docOf(rowOf(1, "a b c."));
+    const reading = heard(rowAt(base), "a", "c", T1);
+    const { said, words, differences } = reading.reading;
+    said.words.unshift("well", "now");
+    for (const { heard: place } of words) if (place) { place.first += 2; place.last += 2; }
+    differences.push({ kind: "added", scriptFrom: 0, scriptTo: 0, saidFrom: 0, saidTo: 2 });
+    expect(status(base, [reading]).sentences[0]!.readings[0]!.saidText).toBe("well now a b c");
+    expect(states(retype(base, "a b", "Well now a b"), [reading])).toEqual(["recorded"]);
+    expect(states(retype(base, "a b", "Now well a b"), [reading])).toEqual(["changed"]);
+    // Also when the first word itself was said differently.
+    said.words[2] = "ay";
+    differences.push({ kind: "changed", scriptFrom: 0, scriptTo: 1, saidFrom: 2, saidTo: 3 });
+    expect(status(change(base, use(rowAt(base), "a", "c", T1, 0, 2)), [reading]).sentences[0]!.readings[0]!.saidText).toBe("well now ay b c");
+  });
+
   it("meaningful number punctuation counts, using the script as it was recorded", () => {
     const base = docOf(rowOf(1, "It cost $3.5 today."));
     const row = rowAt(base);
@@ -361,6 +431,24 @@ describe("the states", () => {
     const newer = heard(rowAt(changed), "a", "j", T2, { recordingId: DAY_TWO });
     expect(told(changed, [...readings, newer])).toEqual(["recorded suspended: T2 0-9"]);
     expect(status(changed, [...readings, newer]).sentences[0]!.suspended).toMatchObject([{ readingId: T1 }]);
+  });
+
+  it("a word inside the chosen words makes the choice wait; one beside them does not", () => {
+    const base = docOf(rowOf(1, "a b c d e."));
+    const chosen = change(base, use(rowAt(base), "a", "e", T1, 0, 4));
+    const read = (document: ScriptDocumentV2, last: string, availability?: PresenterRecordingStatusInputV2["availability"],
+      earlier: PresenterRecordingStatusInputV2["earlier"] = []) =>
+      status(document, [heard(rowAt(base), "a", "e", T1), heard(rowAt(document), "a", last, T2, { recordingId: DAY_TWO })],
+        { earlier, ...(availability && { availability }) }).sentences[0]!;
+    const inside = read(retype(chosen, " b ", " b z "), "e");
+    expect(inside).toMatchObject({ state: "recorded", choice: "suspended", readings: [{ readingId: T2 }], suspended: [{ readingId: T1, from: 0, to: 4 }] });
+    const beside = retype(chosen, "e.", "e z.");
+    expect(read(beside, "z")).toMatchObject({ state: "recorded", choice: "partly", readings: [{ readingId: T2 }], suspended: [] });
+    // It also waits when its recording is offline and its words were changed and typed back.
+    const offline = new Map([[CAMERA, "offline" as const]]);
+    expect(read(beside, "z", offline)).toMatchObject({ state: "recorded", choice: "partly", suspended: [] });
+    expect(read(beside, "z", offline, [saved(1, retype(chosen, " b ", " x "))]))
+      .toMatchObject({ state: "recorded", choice: "suspended", suspended: [{ readingId: T1 }] });
   });
 
   it("a choice whose reading the catalogue does not have is changed, never recorded or a crash", () => {
@@ -562,6 +650,31 @@ describe("whether the recording's file is there", () => {
       expect(states(base, readings, { ...offline, earlier: [saved(1, retype(base, from, to))] })).toEqual(["changed", "never_recorded"]);
     }
     expect(states(base, readings, { ...offline, earlier: [saved(1, retype(base, "a b", "a x b"))] })).toEqual(["changed", "never_recorded"]);
+  });
+
+  it("joining a waiting sentence to a newer recording does not end the wait", () => {
+    const base = docOf(rowOf(1, TWO));
+    const changed = retype(base, " b ", " x ");
+    const back = retype(changed, " x ", " b ");
+    const later = id(72_002);
+    const newer = { ...heard(rowAt(base), "f", "j", T2, { recordingId: DAY_TWO }), analysisId: later };
+    const readings = [heard(rowAt(base), "a", "e", T1), newer];
+    const recordedScripts = new Map([[ANALYSIS, { revision: 1, document: base }], [later, { revision: 10, document: back }]]);
+    const joined = retype(back, "e. F", "e, f");
+    const read = (document: ScriptDocumentV2, earlier: PresenterRecordingStatusInputV2["earlier"] & object, chosen = false) => {
+      const row = rowAt(document);
+      return status(chosen ? change(document, use(row, "a", "e", T1, 0, 4), use(row, "f", "j", T2, 0, 4)) : document,
+        readings, { earlier, recordedScripts, availability: availability("offline") }).sentences.map(({ state, waitingForRecording }) => `${state} ${waitingForRecording}`);
+    };
+    const earlier = [saved(5, changed), saved(8, back), saved(10, back), saved(11, back)];
+    expect(read(back, earlier)).toEqual(["changed true", "recorded false"]);
+    for (const chosen of [false, true]) {
+      expect(read(joined, earlier, chosen)).toEqual(["changed true"]);
+      // The newer recording's own words may have changed before it was made.
+      expect(read(joined, [saved(5, retype(base, " h ", " x ")), saved(10, back)], chosen)).toEqual(["recorded false"]);
+      // Words lost and typed back where the two meet count for the offline one.
+      expect(read(retype(retype(joined, " e, f", " f"), " f", " e, f"), [saved(11, retype(joined, " e, f", " f"))], chosen)).toEqual(["changed true"]);
+    }
   });
 
   it("another usable take that is there restores it", () => {
