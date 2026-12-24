@@ -83,8 +83,9 @@ it("#690 compares two immutable checkpoints in rebuilt History for all three rol
           const rowSelector = '[data-z20-block="' + rows[1]!.id + '"]';
           await expect.poll(() => before.locator(rowSelector).count()).toBe(1);
           await expect.poll(() => after.locator(rowSelector).count()).toBe(1);
-          await expect.poll(() => before.locator(rowSelector + ' [data-review-mark="words"]').count()).toBeGreaterThan(0);
-          expect(await after.locator(rowSelector + ' [data-review-mark="words"]').count()).toBe(0);
+          await expect.poll(() => before.locator(rowSelector + ' [data-review-mark="changed-words"]').count()).toBe(1);
+          await expect.poll(() => after.locator(rowSelector + ' [data-review-mark="words"]').count()).toBe(1);
+          expect(await before.locator(rowSelector + ' :is([data-review-mark="words"], del)').count()).toBe(0);
           const pairedGeometry = () => compare.locator(".history-visual-pair").evaluate(el => {
             const [oldSide, newSide] = Array.from(el.querySelectorAll(".history-visual-canvas"));
             if (!oldSide || !newSide) return false;
@@ -124,5 +125,91 @@ it("#690 compares two immutable checkpoints in rebuilt History for all three rol
     } finally { await browser.close(); }
     expect(await h.documents.getDocument(h.projectId, owner)).toEqual(head);
     for (const cp of frozen) expect(await h.documents.getCheckpoint(h.projectId, owner, cp.checkpointId)).toEqual(cp);
+  } finally { await h.stop(); }
+}, 120_000);
+
+it("#690 marks what is new on the current side and what has gone on the checkpoint side", async () => {
+  const h = await accountFixture();
+  try {
+    const owner = h.actors.owner!;
+    const original = await h.documents.getDocument(h.projectId, owner);
+    const row = narration("One two three four five six");
+    row.orderKey = "100";
+    const slots = row.primaryVisualSequence!.slots;
+    const picture = (text: string, i: number): (typeof slots)[number] => ({
+      id: randomUUID(), kind: "content", relation: { kind: "sequential" },
+      boundaryBefore: { kind: "spoken_word", anchor: { blockId: row.id, tokenId: row.tokens[i]!.id,
+        affinity: "before", quotedWord: row.tokens[i]!.value, anchorVersion: 1 } },
+      payload: { kind: "visual", payloadId: randomUUID(), pictureKind: "intentional_placeholder",
+        source: { kind: "intentional_placeholder", text }, sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" },
+      playoutPolicy: "match_structural_interval", version: 1,
+    });
+    const gone = picture("Old harbor map", 4), fresh = picture("New tide chart", 3);
+    // One word and one card go; one word and one card arrive.
+    const later = structuredClone(row);
+    later.version = 2;
+    slots.push(gone);
+    later.primaryVisualSequence!.slots.push(fresh);
+    later.text = "One three quickly four five six";
+    const kept = row.tokens.filter(token => token.value !== "two");
+    const words = [...kept.slice(0, 2), { ...kept[0]!, id: randomUUID(), value: "quickly" }, ...kept.slice(2)];
+    let offset = 0;
+    later.tokens = words.map(token => {
+      const placed = { ...token, startOffset: offset, endOffset: offset + token.value.length };
+      offset = placed.endOffset + 1;
+      return placed;
+    });
+    const save = (expectedRevision: number, blocks: NarrationBlockV2[]) => {
+      const document = structuredClone(original.document);
+      document.activeDraft.blocks = blocks;
+      return h.documents.putDocument(h.projectId, owner, { expectedRevision, clientMutationId: randomUUID(), document });
+    };
+    const first = await save(original.revision, [row]);
+    const cut = await h.documents.createCheckpoint(h.projectId, owner,
+      { checkpointId: randomUUID(), clientMutationId: randomUUID(), name: "Earlier cut", sourceRevision: first.revision });
+    await save(first.revision, [later]);
+    const browser = await chromium.launch();
+    try {
+      for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+        const context = await browser.newContext({ viewport });
+        await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11),
+          url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+        const page = await context.newPage();
+        await page.goto(h.origin + "/next/?project=" + h.projectId + "&float=history");
+        await page.locator('[data-r32cp-compare="' + cut.checkpointId + '"]').click();
+        const checkpoint = page.locator('[data-history-visual-side="before"]');
+        const current = page.locator('[data-history-visual-side="after"]');
+        const card = (side: typeof current, slot: { id: string }) => side.locator('[data-next-card-slot="' + slot.id + '"][data-slot]');
+        const badges = (side: typeof current) => side.locator(".review-new").allInnerTexts();
+
+        await expect.poll(() => card(current, fresh).getAttribute("data-review-mark")).toBe("card");
+        expect((await badges(current)).map(text => text.toLowerCase())).toEqual(["new"]);
+        expect(await card(current, fresh).getAttribute("aria-label")).toMatch(/^New\. /u);
+        expect(await current.locator('[data-review-mark="words"]').allInnerTexts()).toEqual(["quickly"]);
+        expect((await current.locator("del").allInnerTexts()).map(text => text.trim())).toEqual(["two"]);
+        expect(await card(current, gone).count()).toBe(0);
+
+        await expect.poll(() => card(checkpoint, gone).getAttribute("data-review-mark")).toBe("gone-card");
+        expect((await badges(checkpoint)).map(text => text.toLowerCase())).toEqual(["removed"]);
+        expect(await card(checkpoint, gone).getAttribute("aria-label")).toMatch(/^Removed since this checkpoint\. /u);
+        expect(await checkpoint.locator('[data-review-mark="gone-words"]').allInnerTexts()).toEqual(["two"]);
+        // The checkpoint shows its own words only, and nothing there is green or called new.
+        expect(await checkpoint.locator("[data-prose]").innerText()).not.toContain("quickly");
+        expect(await checkpoint.locator('del, [data-review-mark="card"], [data-review-mark="words"], [data-review-mark="edge"]').count()).toBe(0);
+        expect(await card(checkpoint, gone).evaluate(el => getComputedStyle(el).outlineColor)).toBe("rgb(163, 38, 29)");
+        expect(await card(current, fresh).evaluate(el => getComputedStyle(el).outlineColor)).toBe("rgb(45, 106, 69)");
+
+        // The drawn rows are hidden from a screen reader, so the same facts are a named list.
+        const said = (name: string) => page.getByRole("list", { name }).getByRole("listitem").allInnerTexts();
+        const old = await said("Removed or changed since this checkpoint"), now = await said("New or changed since the checkpoint");
+        expect(old).toContain("Visual removed since: Onscreen Placeholder 1, Old harbor map");
+        expect(old).toContain("Words removed since: “two”");
+        expect(old.join(" ")).not.toMatch(/new|quickly/iu);
+        expect(now).toContain("New visual: Onscreen Placeholder 1, New tide chart");
+        expect(now).toContain("New words: “quickly”");
+        expect(now).toContain("Words cut, shown struck through: “two”");
+        await context.close();
+      }
+    } finally { await browser.close(); }
   } finally { await h.stop(); }
 }, 120_000);

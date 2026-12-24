@@ -92,14 +92,15 @@ export function mountMarks(root, marks, { overlays = false } = {}) {
       const block = one(root, `[data-z20-block="${item.rowId}"]`);
       if (overlays) {
         for (const { slotId, side } of item.overlayEdges ?? []) {
-          mark(one(block, `[data-z34-cap="${slotId}"][data-overlay-cap="${side === "start" ? "open" : "close"}"]`), "overlay-edge");
+          mark(one(block, `[data-z34-cap="${slotId}"][data-overlay-cap="${side === "start" ? "open" : "close"}"]`),
+            item.kind === "gone" ? "gone-overlay-edge" : "overlay-edge");
         }
         continue;
       }
       const time = slotId => one(block, `[data-z31-placement="${slotId}"] [data-df-node="0.1.1.1"]`);
-      const cap = (slotId, side) => {
+      const cap = (slotId, side, value = "edge") => {
         const node = one(block, `[data-z22-slot="${slotId}"][data-z22-cap="${side}"]`);
-        mark(node, "edge");
+        mark(node, value);
         // The Viewer page leaves a cutaway's opening bracket blank. A review must show where
         // the picture starts, so the glyph comes back from the bracket's own number.
         const glyph = node.getAttribute("data-z22-glyph");
@@ -108,10 +109,31 @@ export function mountMarks(root, marks, { overlays = false } = {}) {
           undo.push(() => node.setAttribute("data-z22-glyph", glyph ?? ""));
         }
       };
+      const strip = slotId => one(block, `[data-z35-return][data-z35-slot="${slotId}"]`).children[1];
+      if (item.kind === "gone") {
+        for (const { slotId, change, transparent } of item.cards) {
+          const card = one(block, `[data-next-card-slot="${slotId}"][data-slot]`);
+          mark(card, transparent ? "gone-clear-card" : "gone-card");
+          card.setAttribute("data-review-gone", change);
+          undo.push(() => card.removeAttribute("data-review-gone"));
+          tag(card, change === "changed" ? "Changed" : "Removed");
+          rename(card, (change === "changed" ? "Changed" : "Removed") + " since this checkpoint. ");
+        }
+        for (const { slotId, side } of item.edges) cap(slotId, side, "gone-edge");
+        for (const slotId of item.retimed) mark(time(slotId), "gone-time");
+        for (const slotId of item.returns) mark(strip(slotId), "gone-chip");
+        for (const slotId of item.frames) mark(one(block, `[data-z30-card^="${slotId}:"] [data-r32framing]`), "gone-frame");
+        const { removed, changed } = item.words;
+        if (!removed.length && !changed.length) continue;
+        const prose = one(block, "[data-prose]");
+        for (const run of removed) boxWords(prose, run, run, undo, { className: "review-gone-words", mark: "gone-words" });
+        for (const run of changed) boxWords(prose, run, run, undo, { className: "review-changed-words", mark: "changed-words" });
+        continue;
+      }
       if (item.kind === "boundary") {
         for (const { slotId, side } of item.edges) cap(slotId, side);
         for (const slotId of item.retimed) mark(time(slotId), "time");
-        for (const slotId of item.returns ?? []) mark(one(block, `[data-z35-return][data-z35-slot="${slotId}"]`).children[1], "chip");
+        for (const slotId of item.returns ?? []) mark(strip(slotId), "chip");
         continue;
       }
       if (item.kind === "frame") {
@@ -132,7 +154,7 @@ export function mountMarks(root, marks, { overlays = false } = {}) {
         if (item.timed) mark(time(item.slotId), "time");
         continue;
       }
-      const chip = one(block, `[data-z35-return][data-z35-slot="${item.parentId}"]`).children[1];
+      const chip = strip(item.parentId);
       mark(chip, "chip");
       tag(chip);
       for (const side of ["start", "end"]) cap(item.slotId, side);
@@ -160,51 +182,61 @@ function offset(root, node, end = false) {
   return range.toString().length;
 }
 
+function markedWord(prose, id, undo) {
+  const node = wordElement(prose, id, undo);
+  if (!node) throw new Error("Review mark word missing");
+  return node;
+}
+
+// One box around a phrase that is already on the page.
+function boxWords(prose, run, changed, undo, { className, mark }) {
+  const document = prose.ownerDocument;
+  const words = run.map(id => markedWord(prose, id, undo)), last = words.at(-1);
+  const wrap = (first, end) => {
+    const box = document.createElement("span");
+    box.className = className;
+    box.setAttribute("data-review-mark", mark);
+    first.before(box);
+    for (let node = first; node;) {
+      const next = node === end ? null : node.nextSibling;
+      box.append(node);
+      node = next;
+    }
+    undo.push(() => box.replaceWith(...box.childNodes));
+  };
+  // The script page may wrap part of a phrase, so the box goes around whole pieces of the line,
+  // unless those hold unchanged words too. Then each part of the phrase gets its own box.
+  let line = words[0].parentNode;
+  while (line !== prose && !line.contains(last)) line = line.parentNode;
+  const piece = node => { while (node.parentNode !== line) node = node.parentNode; return node; };
+  const from = piece(words[0]), to = piece(last), plain = text => text.replace(/\s+/gu, "");
+  let held = "";
+  for (let node = from; node; node = node === to ? null : node.nextSibling) held += node.textContent;
+  if (plain(held) === plain(words.map(node => node.textContent).join(""))) { wrap(from, to); return; }
+  let start = 0;
+  words.forEach((node, index) => {
+    if (words[index + 1]?.parentNode === node.parentNode) return;
+    if (run.slice(start, index + 1).some(id => changed.includes(id))) wrap(words[start], node);
+    start = index + 1;
+  });
+}
+
 // A changed phrase gets one box. Words only the older side has are put back, struck out, where they were.
 function mountWords(prose, { added, changed, cut }, undo) {
   const document = prose.ownerDocument;
-  const word = id => {
-    const node = wordElement(prose, id, undo);
-    if (!node) throw new Error("Review mark word missing");
-    return node;
-  };
-  for (const run of added) {
-    const words = run.map(word), last = words.at(-1);
-    const wrap = (first, end) => {
-      const box = document.createElement("span");
-      box.className = "review-words";
-      box.setAttribute("data-review-mark", "words");
-      first.before(box);
-      for (let node = first; node;) {
-        const next = node === end ? null : node.nextSibling;
-        box.append(node);
-        node = next;
-      }
-      undo.push(() => box.replaceWith(...box.childNodes));
-    };
-    // The script page may wrap part of a phrase, so the box goes around whole pieces of the line,
-    // unless those hold unchanged words too. Then each part of the phrase gets its own box.
-    let line = words[0].parentNode;
-    while (line !== prose && !line.contains(last)) line = line.parentNode;
-    const piece = node => { while (node.parentNode !== line) node = node.parentNode; return node; };
-    const from = piece(words[0]), to = piece(last), plain = text => text.replace(/\s+/gu, "");
-    let held = "";
-    for (let node = from; node; node = node === to ? null : node.nextSibling) held += node.textContent;
-    if (plain(held) === plain(words.map(node => node.textContent).join(""))) { wrap(from, to); continue; }
-    let start = 0;
-    words.forEach((node, index) => {
-      if (words[index + 1]?.parentNode === node.parentNode) return;
-      if (run.slice(start, index + 1).some(id => changed.includes(id))) wrap(words[start], node);
-      start = index + 1;
-    });
-  }
-  for (const { afterTokenId, text } of cut) {
+  for (const run of added) boxWords(prose, run, changed, undo, { className: "review-words", mark: "words" });
+  for (const { afterTokenId, beforeTokenId, text } of cut) {
     const node = document.createElement("del");
     node.className = "review-cut";
     node.setAttribute("data-review-mark", "cut");
-    node.textContent = " " + text;
+    node.textContent = beforeTokenId ? text + " " : " " + text;
+    if (beforeTokenId) {
+      markedWord(prose, beforeTokenId, undo).before(node);
+      undo.push(() => node.remove());
+      continue;
+    }
     // After the bracket that now closes on the word before, as r14 draws it.
-    let place = word(afterTokenId);
+    let place = markedWord(prose, afterTokenId, undo);
     const closing = [...prose.querySelectorAll('[data-z22-cap="end"]')].find(cap => place.compareDocumentPosition(cap) & 4 &&
       !prose.textContent.slice(offset(prose, place, true), offset(prose, cap)).trim());
     if (closing) place = closing;
@@ -290,34 +322,41 @@ function spans(row, blocks) {
   return result;
 }
 
+// Words not kept, in unbroken runs. `after` is the kept word each run follows, or null at the start.
+function wordRuns(tokens, kept) {
+  const found = [];
+  let after = null, run = null;
+  for (const token of tokens) {
+    if (kept(token)) { after = token.id; run = null; }
+    else if (run) run.tokens.push(token);
+    else found.push(run = { after, tokens: [token] });
+  }
+  return found;
+}
+const keptWord = (old, row) => {
+  const had = new Map(old.tokens.map(token => [token.id, token.value])), has = new Map(row.tokens.map(token => [token.id, token.value]));
+  return token => had.get(token.id) === token.value && has.get(token.id) === token.value;
+};
+const bare = token => token.value.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+// Cutting the end of a sentence moves its full stop onto the word before, so that word looks
+// new. It is the same word: only the ones after it were taken out.
+const onlyEndCut = (gone, fresh) => gone.length > fresh.length && fresh.every((token, i) => bare(token) === bare(gone[i]));
+
 // Changed words, by saved word identity. Words replaced by others are only boxed; words that
 // were simply taken out are listed so they can be shown struck out.
-function wordChanges(old, row) {
+function wordChanges(old, row, { cutAtStart = false } = {}) {
   const refuse = () => { throw new Error("A change in this row is not built yet: " + row.id); };
-  const had = new Map(old.tokens.map(token => [token.id, token.value])), has = new Map(row.tokens.map(token => [token.id, token.value]));
-  const kept = token => had.get(token.id) === token.value && has.get(token.id) === token.value;
+  const kept = keptWord(old, row);
   // Words that stayed must keep their order and everything else saved about them (spoken or not):
   // only new, changed and cut words are marked.
   const same = tokens => JSON.stringify(tokens.filter(kept).map(token => ({ ...token, startOffset: 0, endOffset: 0 })));
   if (same(old.tokens) !== same(row.tokens)) refuse();
-  const runs = tokens => {
-    const found = [];
-    let after = null, run = null;
-    for (const token of tokens) {
-      if (kept(token)) { after = token.id; run = null; }
-      else if (run) run.tokens.push(token);
-      else found.push(run = { after, tokens: [token] });
-    }
-    return found;
-  };
-  const bare = token => token.value.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+  const runs = tokens => wordRuns(tokens, kept);
   const cut = [], replaced = new Set();
   const added = runs(row.tokens).flatMap(run => {
     const other = runs(old.tokens).find(item => item.after === run.after);
     if (other) replaced.add(run.after);
-    // Cutting the end of a sentence moves its full stop onto the word before, so that word looks
-    // new. It is the same word: only the ones after it were taken out.
-    if (other && other.tokens.length > run.tokens.length && run.tokens.every((token, i) => bare(token) === bare(other.tokens[i]))) {
+    if (other && onlyEndCut(other.tokens, run.tokens)) {
       const left = other.tokens.slice(run.tokens.length);
       cut.push({ afterTokenId: run.tokens.at(-1).id, text: old.text.slice(left[0].startOffset, left.at(-1).endOffset).replace(/[.,;:!?]+$/u, "") });
       return [];
@@ -326,8 +365,9 @@ function wordChanges(old, row) {
   });
   for (const run of runs(old.tokens)) {
     if (replaced.has(run.after)) continue;
-    if (run.after === null) refuse();
-    cut.push({ afterTokenId: run.after, text: old.text.slice(run.tokens[0].startOffset, run.tokens.at(-1).endOffset) });
+    if (run.after === null && !(cutAtStart && row.tokens.length)) refuse();
+    cut.push({ ...(run.after === null ? { beforeTokenId: row.tokens[0].id } : { afterTokenId: run.after }),
+      text: old.text.slice(run.tokens[0].startOffset, run.tokens.at(-1).endOffset) });
   }
   if (!added.length && !cut.length) return null;
   // Two changed words with one unchanged word between them read as one changed phrase.
@@ -340,7 +380,7 @@ function wordChanges(old, row) {
 }
 
 // Every mark inside one row that both sides have.
-function rowMarks(olds, row, older, newer, cutaway) {
+function rowMarks(olds, row, older, newer, cutaway, options) {
   const refuse = () => { throw new Error("A change in this row is not built yet: " + row.id); };
   const old = olds[0], marks = [];
   if (row.type !== "narration" || old.type !== "narration") {
@@ -357,7 +397,7 @@ function rowMarks(olds, row, older, newer, cutaway) {
   const settings = item => JSON.stringify(item.overlay ? { ...item.overlay, version: 0, payload: 0, timing: { ...item.overlay.timing, start: 0, end: 0 } } : 0);
   if (rest(old) !== rest(row) || now.some(item => kept(item) && settings(had.get(item.id)) !== settings(item))) refuse();
   const joined = { text: olds.map(item => item.text).join(" "), tokens: olds.flatMap(item => item.tokens) };
-  const words = wordChanges(joined, row);
+  const words = wordChanges(joined, row, options);
   if (!words && joined.text !== row.text) refuse();
 
   const strips = new Set(compactReturns(row).map(item => item.slotId));
@@ -410,14 +450,58 @@ function rowMarks(olds, row, older, newer, cutaway) {
   return marks;
 }
 
-// History compares exact saved rows, not a whole reconciliation scenario.
-// A removed-card copy belongs to the checkpoint side, not a synthetic ghost.
+// What the older side of a History comparison had that the newer one no longer has, or has
+// differently. Only things the older row really holds are listed, so nothing is ever called new.
+function goneMarks(old, row, older, newer) {
+  if (old.type !== "narration" || row.type !== "narration") return [];
+  const has = new Map(visuals(row).map(item => [item.id, item]));
+  const was = spans(old, older.activeDraft.blocks), is = spans(row, newer.activeDraft.blocks);
+  const strips = new Set(compactReturns(old).map(item => item.slotId)), cameras = new Set(fullCameraCards(old).map(card => card.slotId));
+  const gone = { kind: "gone", rowId: old.id, cards: [], edges: [], overlayEdges: [], retimed: [], frames: [], returns: [],
+    words: { removed: [], changed: [] } };
+  let undrawn = false;
+  for (const item of visuals(old)) {
+    const now = has.get(item.id), footage = !item.overlay && item.payload.pictureKind === "clip";
+    const edges = item.overlay ? gone.overlayEdges : gone.edges;
+    if (now && picture(now.payload) === picture(item.payload)) {
+      if (isCamera(item.payload) && (item.payload.framing ?? "wide") !== (now.payload.framing ?? "wide")) gone.frames.push(item.id);
+      if (!was.has(item.id) || !is.has(item.id)) continue;
+      for (const side of ["start", "end"]) if (was.get(item.id)[side] !== is.get(item.id)[side]) edges.push({ slotId: item.id, side });
+      if (footage && !item.payload.selectedSourceRange && was.get(item.id).words !== is.get(item.id).words) gone.retimed.push(item.id);
+    } else if (isCamera(item.payload) && !cameras.has(item.id)) {
+      if (strips.has(item.id)) gone.returns.push(item.id); else undrawn = true; // It has no card of its own to mark.
+    } else {
+      gone.cards.push({ slotId: item.id, change: now ? "changed" : "removed", transparent: !!item.overlay });
+      if (footage) gone.retimed.push(item.id);
+      const bracketed = !item.overlay || [item.overlay.timing?.start, item.overlay.timing?.end].every(onWord);
+      if (was.has(item.id) && bracketed) for (const side of ["start", "end"]) edges.push({ slotId: item.id, side });
+    }
+  }
+  const back = item => new Map((item.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "return").map(slot => [slot.parentSlotId, slot.inpoint?.tokenId]));
+  const stays = back(row);
+  for (const [parent, token] of back(old)) if (stays.get(parent) !== token && strips.has(parent)) gone.returns.push(parent);
+  const kept = keptWord(old, row), fresh = new Map(wordRuns(row.tokens, kept).map(run => [run.after, run.tokens]));
+  for (const { after, tokens } of wordRuns(old.tokens, kept)) {
+    const ids = tokens.map(token => token.id), other = fresh.get(after);
+    if (!other) gone.words.removed.push(ids);
+    else if (onlyEndCut(tokens, other)) gone.words.removed.push(ids.slice(other.length));
+    else gone.words.changed.push(ids);
+  }
+  const { words, kind: _kind, rowId: _rowId, ...lists } = gone;
+  const marked = [...Object.values(lists), words.removed, words.changed].some(list => list.length);
+  return [...(marked ? [gone] : []), ...(undrawn ? [{ kind: "undrawn", rowId: old.id }] : [])];
+}
+
+// History compares exact saved rows, not a whole reconciliation scenario. Changes always read
+// from the checkpoint to now: `newer` marks what is new or different, and `older` marks what has
+// since been removed or changed. The removed cards themselves are marked on the older side.
 export function reviewPassageMarks(older, newer, rowId) {
   const old = older.activeDraft.blocks.find(row => row.id === rowId);
   const row = newer.activeDraft.blocks.find(row => row.id === rowId);
-  if (!old || !row || row.type === "section" || old.type === "section") return [];
+  if (!old || !row || row.type === "section" || old.type === "section") return { older: [], newer: [] };
   const cutaway = cutawayMarks(older, newer, rowId)[0];
-  return [...(cutaway ? [cutaway] : []), ...rowMarks([old], row, older, newer, cutaway)];
+  const found = [...(cutaway ? [cutaway] : []), ...rowMarks([old], row, older, newer, cutaway, { cutAtStart: true })];
+  return { older: goneMarks(old, row, older, newer), newer: found.filter(mark => mark.kind !== "removed-cards") };
 }
 
 // A section heading that was removed, renamed or moved to a different row.

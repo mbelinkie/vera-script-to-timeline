@@ -10,9 +10,10 @@
 .history-visual-controls button:disabled { opacity: .55; }
 .history-visual-content { display: grid; gap: 8px; min-width: 0; }
 .history-visual-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
-.history-visual-side { display: grid; grid-row: span 5; grid-template-rows: subgrid; min-width: 0; }
+.history-visual-side { display: grid; grid-row: span 6; grid-template-rows: subgrid; min-width: 0; }
 .history-visual-side-heading { display: grid; align-content: start; gap: 5px; min-width: 0; }
 .history-visual-side-heading h4 { margin: 0; color: #f2efe8; }
+.history-visual-marks { margin: 0; padding-left: 18px; overflow-wrap: anywhere; }
 .history-visual-canvas { min-width: 0; }
 .history-visual-stage { min-width: 0; overflow: auto; }
 .history-visual-facts { display: grid; gap: 8px; min-width: 0; }

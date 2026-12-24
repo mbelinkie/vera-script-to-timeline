@@ -2,6 +2,8 @@
 // owns picker/Back/scope invalidation; this stage owns no requests or edits.
 import { reviewWindow } from "./review-rows.js";
 import { mountMarks, mountOverlayMarks, reviewPassageMarks } from "./review-marks.js";
+import { isFootage, visualOrdinals, z32Kind } from "./z20-card-order.js";
+import { z32CardData } from "./z32-card-model.js";
 import { createRegionRuntime } from "./region-runtime.js";
 import { instantiate as page } from "./dfz-page-shell.generated.js";
 import { instantiate as body } from "./dfz-doc-body-shell.generated.js";
@@ -10,6 +12,9 @@ const MAX_MOUNT_ROWS = 12;
 const sides = ["before", "after"];
 const labels = { before: "Checkpoint", after: "Current saved revision" };
 const kinds = { added: "Added", removed: "Removed", moved: "Moved", edited: "Edited" };
+const markTitles = { before: "Removed or changed since this checkpoint", after: "New or changed since the checkpoint" };
+const visualLabels = new Map([["still", "Still Image"], ["web-capture", "Web Capture"], ["placeholder", "Onscreen Placeholder"],
+  ["need-to-find", "Need to Find"], ["undefined", "Visual Undefined"]]);
 const surfaces = { row: "Row", section: "Section", visual: "Visual", overlay: "Graphic overlay",
   supporting_item: "Supporting item", transition: "Transition", audio_cue: "Audio cue",
   reference: "Reference", stash_item: "Stash item", document: "Document" };
@@ -100,14 +105,64 @@ export function passageView(comparison, passage, side, rowId, context) {
   const rowChange = passage.changes.find(change => change.surface === "row" && change.entityId === selected?.id);
   const frame = rowChange?.kinds.find(kind => ["moved", "added", "removed"].includes(kind)) ?? null;
   let marks = [], markFallback = false;
-  if (side === "before" && selected && block?.type !== "section" && view) {
+  if (selected && block && block.type !== "section" && view) {
     try {
-      const found = reviewPassageMarks(comparison.after, comparison.before, id);
-      marks = found.filter(mark => mark.kind !== "removed-cards");
-      markFallback = found.length !== marks.length || (!marks.length && passage.changes.some(c => c.kinds.includes("edited")));
+      const found = reviewPassageMarks(comparison.before, comparison.after, id);
+      marks = found[side === "before" ? "older" : "newer"].filter(mark => mark.kind !== "undrawn");
+      markFallback = (side === "before" && found.older.some(mark => mark.kind === "undrawn")) ||
+        (!found.older.length && !found.newer.length && passage.changes.some(c => c.kinds.includes("edited")));
     } catch { markFallback = true; }
   }
   return { selected, rows, absent, view, marks, markFallback, frame, stashContext, contextOnly: absent && !!view };
+}
+
+const shorten = text => text.length > 120 ? text.slice(0, 120).replace(/\s+\S*$/u, "") + "…" : text;
+const quote = text => "“" + shorten(text) + "”";
+
+// The drawn rows are a picture to a screen reader, so every mark is also said in words above them.
+// The checkpoint only says what has gone or changed since; the current side only what is new to it.
+export function markNotes(model, side, snapshot) {
+  const old = side === "before", row = model.selected?.row, notes = [];
+  if (model.frame === "removed") notes.push("Whole row removed since");
+  if (model.frame === "added") notes.push("Whole row is new");
+  if (model.frame === "moved") notes.push(old ? "Row moved from here since" : "Row moved here");
+  if (!model.marks.length) return notes;
+  const slots = new Map([...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content"), ...(row.overlayEvents ?? [])]
+    .map(item => [item.id, item]));
+  const ordinals = visualOrdinals(row, snapshot);
+  const name = slotId => {
+    const payload = slots.get(slotId)?.payload, detail = z32CardData(payload)?.detail;
+    const type = payload?.kind === "on_camera" ? "On Camera" : payload?.pictureKind === "graphic" ? "Graphic" :
+      isFootage(payload) ? "Footage" : visualLabels.get(z32Kind(payload)) ?? "Visual";
+    return type + (ordinals.has(slotId) ? " " + ordinals.get(slotId) : "") + (detail ? ", " + shorten(detail) : "");
+  };
+  const values = new Map(row.tokens.map(token => [token.id, token.value]));
+  const say = ids => quote(ids.map(tokenId => values.get(tokenId)).join(" "));
+  const each = (label, items) => { if (items.length) notes.push(label + ": " + [...new Set(items)].join(", ")); };
+  const of = kind => model.marks.filter(mark => mark.kind === kind);
+  if (old) {
+    const [gone] = of("gone");
+    const cards = change => gone.cards.filter(card => card.change === change).map(card => card.slotId);
+    each("Visual removed since", cards("removed").map(name));
+    each("Visual changed since", cards("changed").map(name));
+    each("Words removed since", gone.words.removed.map(say));
+    each("Words changed since", gone.words.changed.map(say));
+    const marked = new Set(gone.cards.map(card => card.slotId));
+    each("Start, end or length changed since", [...gone.edges, ...gone.overlayEdges].map(edge => edge.slotId)
+      .concat(gone.retimed, gone.returns).filter(slotId => !marked.has(slotId)).map(name));
+    each("Framing changed since", gone.frames.map(name));
+    return notes;
+  }
+  // A cutaway mark has no kind of its own: it is a new picture inside one that carries on.
+  each("New visual", model.marks.filter(mark => mark.kind === "card" || mark.parentId).map(mark => name(mark.slotId)));
+  for (const words of of("words")) {
+    each("New words", words.added.map(say));
+    each("Words cut, shown struck through", words.cut.map(item => quote(item.text)));
+  }
+  each("New start, end or length", [...of("boundary").flatMap(mark => [...mark.edges, ...(mark.overlayEdges ?? [])].map(edge => edge.slotId)
+    .concat(mark.retimed, mark.returns ?? [])), ...model.marks.flatMap(mark => mark.parentId ?? [])].map(name));
+  each("New framing", of("frame").map(mark => name(mark.slotId)));
+  return notes;
 }
 
 // Explicit saved anchor facts, including anchors the shared review layer cannot
@@ -178,7 +233,7 @@ async function mountSavedRows({ document, host, view, marks, revision, current, 
         if (row) {
           row.setAttribute("data-review-moved", "only");
           row.setAttribute("data-review-top", "");
-          row.setAttribute("data-review-tone", frame === "added" ? "added" : "neutral");
+          row.setAttribute("data-review-tone", frame === "moved" ? "neutral" : frame);
           ctx.defer(() => {
             for (const name of ["data-review-moved", "data-review-top", "data-review-tone"]) row.removeAttribute(name);
           });
@@ -293,7 +348,7 @@ export function mountHistoryVisualCompare({ document, host, comparison, checkpoi
   const context = node(document, "button", "Show surrounding rows", { "aria-pressed": "false", "data-history-visual-control": "context" });
   controls.append(previous, picker, next, context);
   const content = node(document, "div", null, { class: "history-visual-content" });
-  root.append(controls, node(document, "p", "Inline marks on the checkpoint are relative to the current saved revision."), content);
+  root.append(controls, node(document, "p", "Red marks in the checkpoint show what has been removed or changed since. Green marks in the current saved revision show what is new."), content);
   let pending = Promise.resolve();
   const changePassage = key => { state.key = key; state.rowIds = {}; draw(); };
   previous.addEventListener("click", () => changePassage(passageSelection(passages, state.key, -1).key));
@@ -345,6 +400,13 @@ export function mountHistoryVisualCompare({ document, host, comparison, checkpoi
         if (contextList.children.length) surrounding.append(contextList);
       }
       column.append(surrounding);
+      const marked = node(document, "div"), notes = markNotes(model, side, comparison[side]);
+      if (notes.length) {
+        const list = node(document, "ul", null, { class: "history-visual-marks", "aria-label": markTitles[side] });
+        for (const note of notes) list.append(node(document, "li", note));
+        marked.append(list);
+      }
+      column.append(marked);
       const notice = node(document, "p", model.markFallback ? "Some changes use exact saved details instead of inline marks." :
         !model.view && !model.absent ? "Shared row view unavailable for this passage; exact saved details below." : "");
       column.append(notice);
