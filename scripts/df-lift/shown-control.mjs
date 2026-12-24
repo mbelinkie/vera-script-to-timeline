@@ -6,12 +6,13 @@ export function controlFindings({ width, height, opacity, visible, samples }) {
   const findings = [];
   if (!(width > 0 && height > 0)) findings.push("no-layout");
   if (!visible || !(opacity > 0)) findings.push("not-painted");
-  if (samples.length !== 5 || samples.some(hit => !hit)) findings.push("not-fully-reachable");
+  if (samples.length !== 9 || samples.some(hit => !hit)) findings.push("not-fully-reachable");
   return findings;
 }
 
 // Runs in the page. Opacity multiplies through every ancestor, so an invisible
-// parent counts. The five points are the middle and near each corner.
+// parent counts. The nine points are the middle, and 1 px inside each side and each
+// corner. A corner point follows the rounding, since nothing outside the curve is the control.
 export function observeControl(element) {
   const rect = element.getBoundingClientRect();
   let opacity = 1;
@@ -22,9 +23,23 @@ export function observeControl(element) {
     opacity *= Number(style.opacity);
     if (style.display === "none" || style.visibility !== "visible") visible = false;
   }
-  const points = [[.5, .5], [.15, .15], [.85, .15], [.15, .85], [.85, .85]];
+  const { width, height } = rect;
+  const corners = view.getComputedStyle(element);
+  const corner = (name, right, bottom) => {
+    const [across, down = across] = (corners["border" + name + "Radius"] || "0px").split(" ");
+    const inset = (radius, side) =>
+      1 + (1 - Math.SQRT1_2) * Math.min(parseFloat(radius) * (radius.endsWith("%") ? side / 100 : 1), side / 2);
+    const x = inset(across, width), y = inset(down, height);
+    return [right ? width - x : x, bottom ? height - y : y];
+  };
+  const points = [
+    [width / 2, height / 2],
+    [1, height / 2], [width - 1, height / 2], [width / 2, 1], [width / 2, height - 1],
+    corner("TopLeft", false, false), corner("TopRight", true, false),
+    corner("BottomLeft", false, true), corner("BottomRight", true, true),
+  ];
   const samples = points.map(([x, y]) => {
-    const hit = element.ownerDocument.elementFromPoint(rect.left + x * rect.width, rect.top + y * rect.height);
+    const hit = element.ownerDocument.elementFromPoint(rect.left + x, rect.top + y);
     return hit !== null && (hit === element || element.contains(hit));
   });
   return { width: rect.width, height: rect.height, opacity, visible, samples };
@@ -44,10 +59,11 @@ export async function proveShownNegativeControl(control, name) {
   for (const [property, value, finding] of [
     ["opacity", "0", "not-painted"],
     ["clip-path", "inset(0 70% 0 0)", "not-fully-reachable"],
+    ["clip-path", "inset(0 3px 0 0)", "not-fully-reachable"],
   ]) {
     try {
       await control.evaluate((node, [key, text]) => node.style.setProperty(key, text, "important"), [property, value]);
-      assert.deepEqual(await findingsOf(control), [finding], name + ": " + property + " fault caught");
+      assert.deepEqual(await findingsOf(control), [finding], name + ": " + property + " " + value + " fault caught");
     } finally {
       await control.evaluate((node, style) => {
         if (style === null) node.removeAttribute("style");
