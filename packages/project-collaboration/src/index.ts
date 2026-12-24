@@ -7,4 +7,5 @@ export * from "./migration.js";
 export * from "./websocket.js";
 export * from "./browser-socket.js";
 export * from "./contribution-evidence.js";
+export * from "./contribution-projection.js";
 export { liveCommentAnchorResolver } from "./comment-anchors.js";
