@@ -429,6 +429,40 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(never).not.toHaveBeenCalled();
   });
 
+  it("takes a Resolve check from a paired Mac under the restricted login and shows it to every member", async () => {
+    const offered = await call("owner", `/projects/${projectId}/agent-pairing-offers`, "POST",
+      { agentLabel: "Resolve Mac", protocolVersion: AGENT_PROTOCOL_VERSION });
+    expect(offered.status).toBe(201);
+    const { offerToken } = await offered.json() as { offerToken: string };
+    const { agentToken } = await (await fetch(origin + "/v1/agent-pairing/consume", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId, offerToken,
+        protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["free_package_v1"] }) })).json() as { agentToken: string };
+    const list = (reason: string | null = null) => ({ status: reason ? "partial" : "complete", reason });
+    const preset = { id: "resolve/render-preset/web-master", kind: "render_preset", name: "Web Master",
+      fingerprint: "sha256:" + "a".repeat(64), unsupported: null, test: null };
+    const send = async (minutesAgo: number, items: unknown[], token = agentToken) => await fetch(
+      `${origin}/v1/agent/projects/${projectId}/resolve-inventory`, { method: "POST",
+        headers: { authorization: "Bearer " + token, "x-agent-credential-version": "1", "content-type": "application/json" },
+        body: JSON.stringify({ schemaVersion: "vera-resolve-inventory/v1", checkId: randomUUID(),
+          checkedAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(), outcome: "checked",
+          resolve: { edition: "studio", version: "21.2.0.6" }, items, lists: { builtin_transition: list("no_enumeration"),
+            fusion_transition: list(), title_template: list(), render_preset: list() } }) });
+    // Insert, then update, then mark gone: every kind of write the restricted login needs.
+    for (const [minutesAgo, items] of [[3, [preset]], [2, [preset]], [1, []]] as const) {
+      const sent = await send(minutesAgo, [...items]);
+      expect(sent.status).toBe(200);
+      expect(await sent.json()).toMatchObject({ recorded: true });
+    }
+    expect((await send(0, [], agentToken.slice(0, -4) + "AAAA")).status).toBe(401);
+    for (const who of ["owner", "editor", "researcher", "viewer"] as const) {
+      const response = await call(who, `/projects/${projectId}/resolve-inventory`);
+      expect(response.status, who).toBe(200);
+      expect(await response.json(), who).toMatchObject({ computers: [{ name: "Resolve Mac",
+        lastCheck: { version: "21.2.0.6" }, items: [{ name: "Web Master", selectable: false, reason: { code: "missing" } }] }] });
+    }
+    expect((await call("outsider", `/projects/${projectId}/resolve-inventory`)).status).toBe(403);
+  });
+
   it("kills a removed Producer's pairing offer and build agent, even after they return", async () => {
     const consume = async (offerToken: string) => await fetch(origin + "/v1/agent-pairing/consume", { method: "POST",
       headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId, offerToken,

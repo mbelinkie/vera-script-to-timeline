@@ -94,6 +94,24 @@ it("fails closed when account mode has no provider, without falling back to QA",
 }, 90_000);
 
 
+it("serves the Resolve inventory to members only and routes the agent's report to its own login", async () => {
+  const h = await accountFixture();
+  try {
+    const path = `/authoring/projects/${h.projectId}/resolve-inventory`;
+    const response = await h.request(path, "viewer");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ computers: [] });
+    expect((await h.request(path, "outsider")).status).toBe(403);
+    expect((await h.request(path, "owner", { method: "POST" })).status).toBe(403);
+    // Being signed in as a person is not a way to report for a computer.
+    const agent = `/v1/agent/projects/${h.projectId}/resolve-inventory`;
+    const body = JSON.stringify({ schemaVersion: "vera-resolve-inventory/v1", checkId: randomUUID(),
+      checkedAt: "2026-12-01T16:00:00.000Z", outcome: "not_running", resolve: null, lists: null, items: null });
+    expect((await h.request(agent, "owner", { method: "POST", body,
+      headers: { "content-type": "application/json" } })).status).toBe(401);
+  } finally { await h.stop(); }
+}, 90_000);
+
 it("checks current account membership on every passive build display read", async () => {
   const h = await accountFixture();
   try {
