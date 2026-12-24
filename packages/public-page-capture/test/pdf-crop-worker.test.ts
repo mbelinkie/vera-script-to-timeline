@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import { sha256 } from "../src/crypto.js";
 import { LinuxPdfCropSandbox, PDF_CROP_LIMITS, PdfCropRefusal, type PdfCropCommand,
   type PdfCropSandbox, type PdfCropSession, type PdfCropUsage } from "../src/pdf-crop-sandbox.js";
 import { materializePinnedPdfCrop, planPdfCrop, type MaterializePdfCropOptions } from "../src/pdf-crop-worker.js";
+import { laneExists, laneProcesses, linuxSandbox, QUALIFY, record } from "./support/pdf-crop-qualification.js";
 
 /* eslint-disable @typescript-eslint/require-await -- Asynchronous fakes mirror the real worker and authorization ports. */
 
@@ -20,11 +22,13 @@ const PROFILE = "00000000-0000-4000-8000-000000000006";
 const VERSION = sha256("current draft");
 
 /** Small genuine PDF: no browser, network, user data or third-party fonts. */
-function fixturePdf(): Buffer {
-  const content = "1 1 1 rg 0 0 480 1080 re f\n0 0 1 rg 0 700 480 180 re f\n0 0 0 rg BT /F1 12 Tf 16 1040 Td (VERIFIED TEXT) Tj ET\n";
+function fixturePdf(content = "1 1 1 rg 0 0 480 1080 re f\n0 0 1 rg 0 700 480 180 re f\n0 0 0 rg BT /F1 12 Tf 16 1040 Td (VERIFIED TEXT) Tj ET\n",
+  forms: readonly string[] = [], pageEntries = "/MediaBox [0 0 480 1080] /CropBox [0 0 480 1080]"): Buffer {
+  const names = forms.map((_, i) => `/X${i} ${i + 6} 0 R`).join(" ");
   const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 480 1080] /CropBox [0 0 480 1080] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}endstream`];
+    `<< /Type /Page /Parent 2 0 R ${pageEntries} /Resources << /Font << /F1 4 0 R >> /XObject << ${names} >> >> /Contents 5 0 R >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}endstream`,
+    ...forms.map(form => `<< /Type /XObject /Subtype /Form /BBox [0 0 480 1080] /Group << /S /Transparency /I true >> /Resources << /ExtGState << /G << /ca 0.5 >> >> /XObject << ${names} >> >> /Length ${Buffer.byteLength(form)} >>\nstream\n${form}\nendstream`)];
   let file = "%PDF-1.4\n";
   const offsets = ["0000000000 65535 f \n"];
   objects.forEach((object, i) => {
@@ -215,22 +219,24 @@ describe("bounded PDF crop Build entry point", () => {
     await expect(unavailable.run(operation)).rejects.toMatchObject({ code: "sandbox_unavailable" });
     expect(operation).not.toHaveBeenCalled();
   });
+});
 
-  // Explicit deployment qualification only: the ordinary suite does not
-  // install Poppler, provision cgroups, or count this skip as acceptance.
-  it.skipIf(process.env.VERA_PDF_CROP_QUALIFY !== "1")("renders actual Poppler tight/wide crops and replays in fresh sandboxes", async () => {
-    const required = (name: string) => {
-      const value = process.env[name];
-      if (!value) throw new Error(`Missing qualification setting ${name}`);
-      return value;
-    };
-    const settings = { runtimeRoot: required("VERA_PDF_CROP_RUNTIME_ROOT"), runtimeDigest: required("VERA_PDF_CROP_RUNTIME_DIGEST"),
-      bubblewrapPath: required("VERA_PDF_CROP_BWRAP"), delegatedCgroup: required("VERA_PDF_CROP_CGROUP") };
+/** Ten uses of the form below, nine deep: 10^9 fills and little memory. */
+const slowPdf = () => fixturePdf("/X0 Do\n", Array.from({ length: 10 }, (_, i) =>
+  i === 9 ? "/G gs 0 0 1 rg 0 0 480 1080 re f" : `/X${i + 1} Do\n`.repeat(10)));
+/** Each open transparency group holds its own full-size bitmap. */
+const largePdf = () => fixturePdf("/X0 Do\n", Array.from({ length: 90 }, (_, i) =>
+  `/G gs 0 0 1 rg 0 0 480 1080 re f${i === 89 ? "" : `\n/X${i + 1} Do`}`));
+
+// Explicit deployment qualification only: the ordinary suite does not install
+// Poppler or provision cgroups, and must not count these skips as acceptance.
+describe.skipIf(!QUALIFY)("the qualified Linux renderer", () => {
+  it("renders actual Poppler tight/wide crops and replays in fresh sandboxes", async () => {
     const f = await setup(), reopened = await setup();
     for (const request of [tight, wide]) {
-      const first = await materializePinnedPdfCrop({ ...f.options, ...request, sandbox: new LinuxPdfCropSandbox(settings) });
-      const replay = await materializePinnedPdfCrop({ ...reopened.options, ...request, sandbox: new LinuxPdfCropSandbox(settings) });
-      expect(first.verified.digest).toBe(replay.verified.digest);
+      const first = await materializePinnedPdfCrop({ ...f.options, ...request, sandbox: linuxSandbox() });
+      const replay = await materializePinnedPdfCrop({ ...reopened.options, ...request, sandbox: linuxSandbox() });
+      expect((await readFile(first.path)).equals(await readFile(replay.path))).toBe(true);
       expect(first.reused).toBe(false); expect(replay.reused).toBe(false);
       const png = PNG.sync.read(await readFile(first.path));
       const pixel = (x: number, y: number) => [...png.data.subarray((y * png.width + x) * 4, (y * png.width + x) * 4 + 4)];
@@ -238,7 +244,112 @@ describe("bounded PDF crop Build entry point", () => {
         expect(pixel(500, 500)).toEqual([255, 255, 255, 255]);
         expect(pixel(500, 600)).toEqual([0, 0, 255, 255]);
       } else expect(png.data.some((value, i) => i % 4 !== 3 && value < 64)).toBe(true);
-      process.stdout.write(`${JSON.stringify({ crop: request.crop, digest: first.verified.digest, usage: first.usage, replay: replay.usage })}\n`);
+      const cached = await materializePinnedPdfCrop({ ...f.options, ...request, sandbox: linuxSandbox() });
+      expect(cached).toMatchObject({ reused: true, usage: null, verified: { digest: first.verified.digest } });
+      await record({ replay: "synthetic", crop: request.crop, digest: first.verified.digest });
+      await record({ usage: "synthetic", crop: request.crop, first: first.usage, replay: replay.usage });
     }
   }, 60_000);
+
+  const blank = "1 1 1 rg 0 0 480 1080 re f\n";
+  it.each<{ name: string; bytes: () => Buffer; code: string; abortAfter?: number }>([
+    { name: "a malformed file", bytes: () => Buffer.from("%PDF-1.7\ninvalid"), code: "renderer_failed" },
+    { name: "a rotated page", bytes: () => fixturePdf(blank, [], "/MediaBox [0 0 480 1080] /Rotate 90"), code: "unsupported_pdf_geometry" },
+    { name: "a page of another size", bytes: () => fixturePdf(blank, [], "/MediaBox [0 0 612 792]"), code: "unsupported_pdf_geometry" },
+    { name: "a smaller crop box", bytes: () => fixturePdf(blank, [], "/MediaBox [0 0 480 1080] /CropBox [0 0 480 1000]"), code: "unsupported_pdf_geometry" },
+    { name: "a page that never finishes", bytes: slowPdf, code: "timeout" },
+    { name: "a page that needs too much memory", bytes: largePdf, code: "resource_limit" },
+    { name: "a cancelled render", bytes: slowPdf, code: "cancelled", abortAfter: 2_000 },
+  ])("refuses $name, publishes nothing and leaves nothing running", async ({ name, bytes, code, abortAfter }) => {
+    const f = await setup(bytes());
+    const sandbox = linuxSandbox();
+    const abort = new AbortController();
+    let running: string[] = [];
+    const timer = abortAfter === undefined ? undefined : setTimeout(() => { running = laneProcesses(); abort.abort(); }, abortAfter);
+    const start = performance.now();
+    try {
+      await expect(materializePinnedPdfCrop({ ...f.options, ...wide, sandbox, signal: abort.signal })).rejects.toMatchObject({ code });
+    } finally { clearTimeout(timer); }
+    const refusedMs = Math.round(performance.now() - start);
+    if (abortAfter !== undefined) expect(running.length).toBeGreaterThan(1);
+    for (const pid of running) expect(existsSync(`/proc/${pid}`)).toBe(false);
+    expect(laneExists()).toBe(false);
+    await f.noPublication();
+    // The same worker is ready for the next crop.
+    const next = await setup();
+    await expect(materializePinnedPdfCrop({ ...next.options, sandbox })).resolves.toMatchObject({ reused: false });
+    await record({ refusal: name, code, refusedMs });
+  }, 60_000);
+
+  it("runs one crop at a time and bounds renderer output", async () => {
+    const f = await setup(slowPdf());
+    const abort = new AbortController();
+    const slow = materializePinnedPdfCrop({ ...f.options, ...wide, sandbox: linuxSandbox(), signal: abort.signal });
+    const settled = expect(slow).rejects.toMatchObject({ code: "cancelled" });
+    await vi.waitFor(() => { expect(laneProcesses().length).toBeGreaterThan(1); }, { timeout: 5_000 });
+    const other = await setup();
+    await expect(materializePinnedPdfCrop({ ...other.options, sandbox: linuxSandbox() })).rejects.toMatchObject({ code: "renderer_busy" });
+    abort.abort();
+    await settled;
+    await expect(linuxSandbox().run(session => session.execute({ tool: "pdftoppm", input: pdf, outputLimit: 1000,
+      args: ["-r", "288", "-singlefile", "-png", "-"] }))).rejects.toMatchObject({ code: "resource_limit" });
+    expect(laneExists()).toBe(false);
+  }, 60_000);
+
+  it("leaves no process behind across repeated short runs", async () => {
+    const sandbox = linuxSandbox();
+    for (let run = 0; run < 25; run++)
+      await sandbox.run(async session => {
+        for (let call = 0; call < 4; call++) await session.execute({ tool: "pdfinfo", args: ["-box", "-"], input: pdf, outputLimit: 8192 });
+      });
+    expect(laneExists()).toBe(false);
+  }, 120_000);
+
+  // The probe tree has a shell where Poppler would be, to show what a
+  // compromised parser could reach and whether its children survive it.
+  const probe = (script: string, sandbox: LinuxPdfCropSandbox, signal?: AbortSignal) => sandbox.run(session => session.execute({
+    tool: "pdfinfo", args: ["sh", "-c", script], input: Buffer.alloc(0), outputLimit: 65_536 }), signal);
+  const probeSandbox = () => linuxSandbox({ runtimeRoot: process.env.VERA_PDF_CROP_PROBE_ROOT! });
+
+  it("gives a compromised parser no host files, network, environment or privileges", async () => {
+    const { result } = await probe(`
+      echo "root: $(ls / | tr '\n' ' ')"; echo "env: $(env | sort | tr '\n' ' ')"
+      echo "interfaces: $(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ' | tr '\n' ' ')"
+      grep -E '^(CapEff|CapBnd|NoNewPrivs):' /proc/self/status | tr '\t' ' '
+      echo "processes: $(ls /proc | grep -c '^[0-9]')"
+      touch /usr/written 2>/dev/null && echo "root is writable"
+      unshare -U true 2>/dev/null && echo "nested namespace allowed"
+      ls /sys /home /etc 2>/dev/null; true`, probeSandbox());
+    const seen = result.stdout.toString("utf8");
+    await record({ isolation: seen.split("\n") });
+    expect(seen).toContain("root: dev proc tmp usr \n");
+    expect(seen).toMatch(/^env: HOME=\/tmp LANG=C PWD=\/tmp (SHLVL=\d+ )?$/mu);
+    expect(seen).toMatch(/^interfaces: lo $/mu);
+    expect(seen).toMatch(/^CapEff: 0+$/mu);
+    expect(seen).toMatch(/^CapBnd: 0+$/mu);
+    expect(seen).toMatch(/^NoNewPrivs: 1$/mu);
+    expect(Number(/^processes: (\d+)$/mu.exec(seen)?.[1])).toBeLessThan(10);
+    expect(seen).not.toMatch(/writable|allowed/u);
+  }, 30_000);
+
+  it.each([{ name: "exits", wait: "true", code: null }, { name: "is cancelled", wait: "sleep 86311", code: "cancelled" }])(
+    "ends detached children that ignore signals when the parser $name", async ({ wait, code }) => {
+      const abort = new AbortController();
+      const sandbox = probeSandbox();
+      const started = probe(`for i in 1 2 3; do setsid sh -c 'trap "" HUP INT TERM; sleep 86311; sleep 86311' >/dev/null 2>&1 </dev/null & done; sleep 0.3; ${wait}`,
+        sandbox, abort.signal);
+      const settled = code ? expect(started).rejects.toMatchObject({ code }) : expect(started).resolves.toBeDefined();
+      let running: string[] = [];
+      // timeout, bubblewrap's two processes, the shell and three children.
+      await vi.waitFor(() => { running = laneProcesses(); expect(running.length).toBeGreaterThan(6); }, { timeout: 5_000, interval: 10 });
+      if (code) abort.abort();
+      await settled;
+      for (const pid of running) expect(existsSync(`/proc/${pid}`)).toBe(false);
+      expect(laneExists()).toBe(false);
+    }, 30_000);
+
+  it("holds a parser that forks without end inside its process limit", async () => {
+    await expect(probe("f() { f | f & }; f; sleep 1; false", probeSandbox())).rejects.toBeInstanceOf(PdfCropRefusal);
+    expect(laneExists()).toBe(false);
+  }, 30_000);
 });

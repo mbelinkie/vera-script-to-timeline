@@ -1,0 +1,51 @@
+name: PDF crop qualification
+
+# Runs the real pinned Poppler in its real sandbox (#1810). It needs bubblewrap
+# and a delegated cgroup, which neither the Mac nor the ordinary test jobs have.
+# Only changes to the crop worker's own files start it. Not a required check.
+on:
+  push:
+    branches: [claude/1810-takeover]
+  pull_request:
+    paths:
+      - packages/public-page-capture/src/pdf-crop-*.ts
+      - packages/public-page-capture/runtime/**
+      - packages/public-page-capture/test/pdf-crop-*.ts
+      - packages/public-page-capture/test/support/pdf-crop-*.ts
+      - .github/workflows/pdf-crop-qualification.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pdf-crop-qualification-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qualify:
+    name: Pinned Poppler in its sandbox
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      # poppler-utils serves only the capture's own PDF inspector, not the crop.
+      - name: Install bubblewrap and the probe shell
+        run: |
+          sudo apt-get install --yes -q --no-install-recommends -o Acquire::Retries=3 bubblewrap busybox-static poppler-utils
+          # Ubuntu restricts user namespaces. Allow them to bubblewrap alone.
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile vera-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' \
+            | sudo tee /etc/apparmor.d/vera-bwrap >/dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/vera-bwrap
+          bwrap --version && uname -r && nproc
+      - name: Qualify
+        run: packages/public-page-capture/runtime/qualify.sh "$RUNNER_TEMP/pdf-crop"
+      - name: Show the measurements
+        if: ${{ !cancelled() }}
+        run: cat "$RUNNER_TEMP/pdf-crop/evidence.jsonl"
