@@ -249,3 +249,81 @@ def test_a_transition_between_two_blocked_new_rows_is_blocked(built: bool) -> No
     add_after(data, "r13", "one")
     cards = shown(data)
     assert cards["one+two"] == BLOCKED and cards["one|two"] == BLOCKED
+
+
+def split(
+    data: Json, row: str, *, new_first: bool = False, capital: bool = False
+) -> None:
+    """Split a row after three words, as the script page does."""
+    whole = words(data, row).split(" ")
+    halves = [" ".join(whole[:3]), " ".join(whole[3:])]
+    if capital:
+        halves = [halves[0] + ".", halves[1][0].upper() + halves[1][1:]]
+    place = at(data, row)
+    old = rows_of(data)[place]
+    new = {**deepcopy(old), "id": f"{row}-half"}
+    old["text"], new["text"] = reversed(halves) if new_first else halves
+    rows_of(data).insert(place + (not new_first), new)
+
+
+def test_two_splits_sharing_a_card_wait_together() -> None:
+    data = case(seen=[native()])
+    split(data, "r14")
+    split(data, "r15", new_first=True)
+    assert set(shown(data).values()) == {BLOCKED}
+
+
+def test_a_split_that_adds_a_capital_is_still_one_edit() -> None:
+    data = case(seen=[native()])
+    split(data, "r14", capital=True)
+    assert shown(data) == {"r14": BLOCKED, "r14-half": BLOCKED}
+
+
+def test_a_row_moved_away_then_joined_waits_with_the_row_it_joined() -> None:
+    data = case(seen=[native()])
+    gone = rows_of(data).pop(at(data, "r14"))
+    rows_of(data)[at(data, "r17")]["text"] += " " + gone["text"]
+    assert shown(data) == {"r14": BLOCKED, "r17": BLOCKED}
+
+
+def test_a_transition_beside_a_moved_passage_that_waits_is_blocked() -> None:
+    data = case(
+        script=[plan(fromRowId="r16", toRowId="r19")], seen=[native(4194, 4206)]
+    )
+    move_after(data, "r15", "r18")
+    move_after(data, "r16", "r15")
+    cards = shown(data)
+    assert cards["r15+r16"] == BLOCKED and cards["r16|r19"] == BLOCKED
+
+
+def slip(data: Json, row: str) -> None:
+    items = next(r for r in data["observation"]["rows"] if r["rowId"] == row)["items"]
+    clip = next(i for i in items if "-v1-" in i["eventId"])
+    clip["status"] = ["cannot tell"]
+    clip["changes"] = {
+        "sourceStartFrame": {"before": 0, "after": 10},
+        "sourceEndFrame": {"before": 300, "after": 310},
+    }
+
+
+def test_a_join_never_overwrites_an_edit_resolve_made_to_the_row_that_went() -> None:
+    data = case()
+    slip(data, "r15")
+    merge_up(data, "r15")
+    assert shown(data) == {"r14": ("blocked", RESOLVE_FIRST)}
+
+
+def test_half_a_split_never_goes_without_the_half_resolve_changed() -> None:
+    data = case()
+    slip(data, "r14")
+    split(data, "r14")
+    assert set(shown(data).values()) == {("blocked", RESOLVE_FIRST)}
+
+
+def test_an_unrelated_edit_still_goes() -> None:
+    data = case(seen=[native()])
+    split(data, "r14")
+    reword(data, "r17")
+    split(data, "r19")
+    cards = shown(data)
+    assert cards["r17"] == cards["r19"] == cards["r19-half"] == SELECTED

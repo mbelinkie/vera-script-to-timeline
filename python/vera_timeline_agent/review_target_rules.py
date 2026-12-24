@@ -53,9 +53,9 @@ ENABLED_UNREAD = (
     "This read of Resolve doesn't say which clips are turned off. Read Resolve "
     "again to accept its changes."
 )
-GAP_BEFORE_WORDS = (
-    "This row's words now start later than its pictures, and a script can't hold "
-    "that gap. Close the gap in Resolve, then review again."
+CLIP_IN_GAP = (
+    "A clip in this row lies in a gap between words, and a script can't hold that "
+    "gap. Close the gap in Resolve, then review again."
 )
 MERGE_MOVED = (
     "A new visual joins rows that were also moved in Resolve. Accepting both at "
@@ -245,6 +245,13 @@ def _sources(events: Sequence[Mapping[str, Any]]) -> set[str]:
     }
 
 
+def _plain_words(text: str | None) -> str:
+    """The words alone, so a changed capital or full stop doesn't hide a split."""
+    marks = ".,;:!?\"'()\u201c\u201d\u2018\u2019\u2026\u2013\u2014-"
+    words = (w.strip(marks) for w in (text or "").lower().split())
+    return f" {' '.join(w for w in words if w)} "
+
+
 def _shared_words(
     before: Sequence[str],
     after: Sequence[str],
@@ -253,27 +260,31 @@ def _shared_words(
 ) -> list[tuple[str, str]]:
     """Rows one script edit changed together: a join, or a split, either way.
 
-    Sending one half without the other would lose or repeat words, so a refusal
-    of one refuses both. It groups no cards.
+    One or two words can turn up anywhere, so those only count beside the row.
     """
+    was = {r: _plain_words(old.get(r)) for r in before}
+    now = {r: _plain_words(new.get(r)) for r in after}
 
-    def beside(row: str, rows: Sequence[str]) -> list[str]:
-        kept = [r for r in rows if r == row or (r in before and r in after)]
-        at = kept.index(row)
-        return [*kept[max(0, at - 1) : at], *kept[at + 1 : at + 2]]
+    def pairs(
+        rows: Sequence[str],
+        others: Mapping[str, str],
+        text: Mapping[str, str],
+        has: Mapping[str, str],
+        had: Mapping[str, str],
+    ) -> list[tuple[str, str]]:
+        found = []
+        for row in rows:
+            words = text[row]
+            if row in others or not words.strip():
+                continue
+            kept = [r for r in rows if r == row or r in others]
+            at = kept.index(row)
+            beside = [*kept[max(0, at - 1) : at], *kept[at + 1 : at + 2]]
+            near = beside if len(words.split()) < 3 else [r for r in kept if r != row]
+            found += [(row, r) for r in near if words in has[r] and words not in had[r]]
+        return found
 
-    pairs = []
-    for row in before:
-        words = "" if row in after else old.get(row) or ""
-        for other in beside(row, before) if words else []:
-            if words in (new.get(other) or "") and words not in (old.get(other) or ""):
-                pairs.append((row, other))
-    for row in after:
-        words = "" if row in before else new.get(row) or ""
-        for other in beside(row, after) if words else []:
-            if words in (old.get(other) or "") and words not in (new.get(other) or ""):
-                pairs.append((row, other))
-    return pairs
+    return [*pairs(before, now, was, now, was), *pairs(after, was, now, was, now)]
 
 
 def script_changes(fixture: Mapping[str, Any]) -> Json:
@@ -471,9 +482,6 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
     in_place = [r for r in order if r in spans]
     now_order = sorted(in_place, key=lambda r: spans[r][0])
     own = _own_places(saved, now, kinds, spans, now_order)
-    gaps = _gaps_before_words(saved, now, kinds, own, now_order)
-    for row_id in gaps:
-        edited.setdefault(row_id, set()).add(f"{row_id}:row")
     # A row whose words were deleted has no place, only pictures left somewhere.
     # It must not make its neighbours look moved.
     spoken = [
@@ -553,7 +561,13 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         ):
             music[item["eventId"]] = owner
 
-    # T3, T5, T6, T10-T12: clips the editor added.
+    # T3, T5, T6, T10-T12: clips the editor added. What a row says decides which
+    # row a clip is over, not a picture that runs past its words.
+    said = {
+        row["rowId"]: _said(row, now, kinds) or spans[row["rowId"]]
+        for row in saved
+        if row["rowId"] in spans
+    }
     added: list[Json] = []
     unplaced: list[str] = []
     for row in observation:
@@ -564,10 +578,8 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
                 unplaced.append(item["resolveItemId"])
                 continue
             start, end = item["startFrame"], item["startFrame"] + item["durationFrames"]
-            covered = [
-                r for r in now_order if spans[r][0] < end and start < spans[r][1]
-            ]
-            earlier = [r for r in now_order if spans[r][1] <= start]
+            covered = [r for r in now_order if said[r][0] < end and start < said[r][1]]
+            earlier = [r for r in now_order if said[r][1] <= start]
             entry = {
                 "item": item,
                 "row": row["rowId"],
@@ -644,6 +656,10 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
             entry["owner"] = stem + letters
         occupied.add(entry["owner"])
         named.append([base, end, entry["owner"]])
+
+    gaps = _clips_in_gaps(saved, now, kinds, said, own, added, given)
+    for row_id in gaps & edited.keys():
+        edited[row_id].add(f"{row_id}:row")
 
     # C02: which words an edit to the narration took out, or that nobody can tell.
     narration = narration_changes(fixture, observed, list(spans))
@@ -724,7 +740,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         },
         # The compiler starts a row at its words, whatever its pictures overhang.
         "starts": {key: place[0] for key, place in own.items()},
-        "gapBeforeWords": gaps,
+        "inGap": gaps & (edited.keys() | {e["owner"] for e in added}),
         "slides": slides,
         "narration": narration,
         "unverifiedAudio": unverified,
@@ -814,38 +830,71 @@ def _own_places(
     return own
 
 
-def _gaps_before_words(
+def _said(
+    row: Mapping[str, Any],
+    now: Callable[[str], tuple[int, int] | None],
+    kinds: Mapping[str, str],
+) -> tuple[int, int] | None:
+    """Where a row's words are now, or None if it has none."""
+    places = [
+        place
+        for i in row["items"]
+        if kinds.get(i["eventId"]) == "narration" and (place := now(i["resolveItemId"]))
+    ]
+    if not places:
+        return None
+    return min(p[0] for p in places), max(p[0] + p[1] for p in places)
+
+
+def _clips_in_gaps(
     saved: Sequence[Mapping[str, Any]],
     now: Callable[[str], tuple[int, int] | None],
     kinds: Mapping[str, str],
+    said: Mapping[str, tuple[int, int]],
     own: Mapping[str, tuple[int, int]],
-    now_order: Sequence[str],
-) -> list[str]:
-    """Rows whose words were moved or trimmed to start later than their pictures.
+    added: Sequence[Mapping[str, Any]],
+    given: Mapping[str, Any],
+) -> set[str]:
+    """Rows with a clip lying in a gap no row fills (#2100).
 
-    The next build closes the gap before the words, which would pull the pictures
-    over the row before. A picture starting early over other words (a J cut)
-    leaves no gap.
+    A build puts every row straight after the one before, so it closes the gap and
+    the clip ends up over other words. New rows fill a gap. Nothing follows the
+    last row, so the space after it is not one. A row's own clip may still run on
+    where its words were cut short, if it ends before the next words.
     """
-    out = []
-    first = min((int(row["startFrame"]) for row in saved), default=0)
-    for row in saved:
-        key = row["rowId"]
-        if key not in own:
-            continue
-        deltas: dict[bool, list[int]] = {True: [], False: []}
-        for i in row["items"]:
-            kind, place = kinds.get(i["eventId"]), now(i["resolveItemId"])
-            if place and kind != "music":
-                deltas[kind == "narration"].append(place[0] - i["startFrame"])
-        if not deltas[True] or not deltas[False]:
-            continue
-        at = now_order.index(key)
-        end = own[now_order[at - 1]][1] if at else first
-        pictures = Counter(deltas[False]).most_common(1)[0][0]
-        if deltas[True][0] > pictures and own[key][0] > end:
-            out.append(key)
-    return out
+    filled = [
+        *said.values(),
+        *(
+            (e["item"]["startFrame"], _end(e["item"]))
+            for e in added
+            if e["kind"] == "new-row"
+        ),
+    ]
+    reached = min((int(row["startFrame"]) for row in saved), default=0)
+    gaps = []
+    for start, end in sorted(filled):
+        if start > reached:
+            gaps.append((reached, start))
+        reached = max(reached, end)
+    clips = [
+        (row["rowId"], (place[0], place[0] + place[1]))
+        for row in saved
+        for i in row["items"]
+        if kinds.get(i["eventId"]) not in ("music", "narration")
+        and i["resolveItemId"] not in given
+        and (place := now(i["resolveItemId"]))
+    ] + [
+        (e["owner"], (e["item"]["startFrame"], _end(e["item"])))
+        for e in added
+        if e["kind"] not in ("new-row", "music")
+    ]
+
+    def in_gap(row: str, clip: tuple[int, int], gap: tuple[int, int]) -> bool:
+        start, end = own.get(row, (0, 0))
+        own_tail = end if start < gap[0] and clip[1] <= gap[1] else 0
+        return _overlap(clip, (max(gap[0], own_tail), gap[1])) > 0
+
+    return {row for row, clip in clips if any(in_gap(row, clip, g) for g in gaps)}
 
 
 def _dragged_away(
@@ -1186,18 +1235,18 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
                     fulfils=entry.get("fulfils", False),
                 )
             )
-    for rows in resolve["unsettled"]:
-        raw.append(
-            _card("inbound", rows, kinds=["clip-dragged"], blockedReason=DRAG_UNCLEAR)
-        )
-    for row in resolve["gapBeforeWords"]:
+    for row in sorted(resolve["inGap"]):
         raw.append(
             _card(
                 "inbound",
                 [row],
-                kinds=["gap-before-words"],
-                blockedReason=GAP_BEFORE_WORDS,
+                kinds=["clip-in-gap"],
+                blockedReason=CLIP_IN_GAP,
             )
+        )
+    for rows in resolve["unsettled"]:
+        raw.append(
+            _card("inbound", rows, kinds=["clip-dragged"], blockedReason=DRAG_UNCLEAR)
         )
     unclear = [row for row, shown in resolve["presenter"].items() if shown is None]
     # The last reason wins where a row has several: the words matter most.
@@ -1347,27 +1396,50 @@ def outbound_resolve_rows(fixture: Mapping[str, Any]) -> set[str]:
 def outbound_refused_rows(fixture: Mapping[str, Any]) -> dict[str, str]:
     """Rows and dividers beside a transition only Resolve has, and why they wait."""
     changes = script_changes(fixture)
-    refused = beside_resolve_transitions(
+    return beside_resolve_transitions(
         fixture,
         resolve_changes(fixture, {}),
         changes["currentRows"],
         [*changes["added"], *changes["moved"]],
     )
-    # A row merged away is shown on the card of the row that took its words.
-    for row, owner in changes["merged"].items():
-        if row in refused:
-            refused.setdefault(owner, refused[row])
-    return _refuse_together(refused, changes["shared"])
 
 
-def _refuse_together(
-    refused: dict[str, str], shared: Sequence[tuple[str, str]]
-) -> dict[str, str]:
-    for pair in shared:
-        reason = refused.get(pair[0]) or refused.get(pair[1])
-        if reason:
-            refused = {**dict.fromkeys(pair, reason), **refused}
-    return refused
+def _send_together(
+    cards: Sequence[Json],
+    pairs: Iterable[tuple[str, str]],
+    seeds: Mapping[str, str],
+    placed: set[str],
+) -> None:
+    """Block what can't be sent without a Blocked change (#2100).
+
+    One script edit can change several rows: a join, a split or a moved passage.
+    Sending part of it would lose or repeat words, so if any part waits, all of it
+    does. ``seeds`` are rows that wait, with or without a card of their own.
+    """
+    rowed = [c for c in cards if set(c["kinds"]) - {"marker", "music"}]
+    links = [set(c["rows"]) for c in rowed] + [set(p) for p in pairs]
+    groups: list[set[str]] = []
+    for link in links:
+        joined = [g for g in groups if g & link]
+        groups = [g for g in groups if not g & link] + [link.union(*joined)]
+    reasons = [*seeds.items()] + [
+        (row, c["blockedReason"]) for c in rowed for row in c["rows"]
+    ]
+    waits: dict[str, str] = {}
+    for group in groups:
+        found = {reason for row, reason in reasons if row in group and reason}
+        if found:
+            first = min(found, key=lambda r: (r != RESOLVE_FIRST, r != OFFLINE, r))
+            waits.update(dict.fromkeys(group, first))
+    for card in rowed:
+        near = card["rows"]
+        if set(card["kinds"]) & {"transition-added", "transition-changed"}:
+            # Nor can a transition go beside a new or moved row that waits.
+            ends = near[0].split("|")
+            near = [*near, *(row for row in ends if row in placed)]
+        reason = next((waits[row] for row in near if row in waits), None)
+        if reason and card["disposition"] == "selected":
+            card.update(disposition="blocked", blockedReason=reason)
 
 
 def outbound_cards(
@@ -1411,20 +1483,9 @@ def outbound_cards(
     unproved, parted = unproved_neighbors(
         fixture, order, [*changes["added"], *changes["moved"]]
     )
-    unproved |= {o for row, o in changes["merged"].items() if row in unproved}
     refused = {
         **dict.fromkeys(unproved, NEIGHBOR_UNPROVED),
         **outbound_refused_rows(fixture),
-    }
-    refused = _refuse_together(refused, changes["shared"])
-    # A transition can't go beside a new or moved row that has to wait.
-    waiting = refused.keys() & {*changes["added"], *changes["moved"]}
-    refused |= {
-        key: NEIGHBOR_UNPROVED
-        for key, (_, new) in script_transition_changes(
-            fixture["baselineManifest"], fixture["currentManifest"]
-        ).items()
-        if new and key not in refused and waiting.intersection(key.split("|"))
     }
     cards.extend(outbound_transition_cards(fixture, order, parted))
     # Kept over Resolve's edit: the row goes back to the script on Update.
@@ -1472,6 +1533,16 @@ def outbound_cards(
             card.update(disposition="blocked", blockedReason=reasons[0])
         else:
             card.update(disposition="selected", blockedReason=None)
+    _send_together(
+        cards,
+        [*changes["shared"], *changes["merged"].items()],
+        {
+            **refused,
+            **dict.fromkeys(source_rows, OFFLINE),
+            **dict.fromkeys(resolve_rows, RESOLVE_FIRST),
+        },
+        {*changes["added"], *changes["moved"]},
+    )
     skipped = set(future.get("skipped", []))
     for card in cards:
         if skipped & set(card["rows"]):

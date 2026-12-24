@@ -99,6 +99,16 @@ describe("#2067 outbound transition cards", () => {
       .toEqual([["one+two", neighbor], ["one|two", neighbor]]);
   });
 
+  it("keeps a join with the row Resolve changed, which has no card of its own", () => {
+    const saved = input("O01b", [], []);
+    const old = saved.currentDocument.activeDraft.blocks, gone = old.find(({ id }) => id === "r15")!;
+    const blocks = old.filter((block) => block !== gone).map((block) => block.id === "r14" ? { ...block, text: `${block.text} ${gone.text}` } : block);
+    const review = (resolveChangedRows: string[]) => buildOutboundReview({ ...saved, resolveChangedRows,
+      currentDocument: { ...saved.currentDocument, activeDraft: { blocks } } }, context).cards.map(({ rows, blockedReason }) => [rows[0], blockedReason]);
+    expect(review(["r15"])).toEqual([["r14", "Resolve changed this row too. Review Resolve changes first."]]);
+    expect(review([])).toEqual([["r14", null]]);
+  });
+
   it("puts a transition just before its second row and flags a newer choice", () => {
     const review = input("CR-O", [], [plan({ fromRowId: "r17", toRowId: "r18" })]);
     const latest = { ...review.currentDocument, rowTransitions: [{ fromRowId: "r17", toRowId: "r18" }] };

@@ -10,8 +10,8 @@ from test_inbound_write import bind, expand, quiet_edges, uid
 from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.review_corrections import corrections_for
 from vera_timeline_agent.review_target_rules import (
+    CLIP_IN_GAP,
     DRAG_UNCLEAR,
-    GAP_BEFORE_WORDS,
     MERGE_MOVED,
     inbound_review,
     outbound_resolve_rows,
@@ -388,7 +388,7 @@ def test_words_trimmed_to_start_after_their_pictures_are_blocked(row: str) -> No
     quiet_edges(data)
     drag(data, f"{row}-a1-vo-{row}", 12, durationFrames=288, sourceStartFrame=12)
     (card,) = inbound_review(data)["cards"]
-    assert card["rows"] == [row] and card["blockedReason"] == GAP_BEFORE_WORDS
+    assert card["rows"] == [row] and card["blockedReason"] == CLIP_IN_GAP
 
 
 def test_the_same_trim_with_the_gap_closed_is_accepted() -> None:
@@ -408,3 +408,105 @@ def test_a_picture_parked_after_the_last_row_is_blocked() -> None:
     drag(data, "r22-v1-closing-wide_0827", 400)
     (card,) = inbound_review(data)["cards"]
     assert card["rows"] == ["r22"] and card["blockedReason"] == DRAG_UNCLEAR
+
+
+def test_a_clip_added_over_one_rows_words_is_not_a_merge() -> None:
+    """r7's picture is an L cut over r8, where the new clip starts."""
+    data = quiet()
+    drag(data, "r7-v1-oc-dock-2", 0, durationFrames=312, sourceEndFrame=312)
+    add(data, 2100, 100, 3)
+    cards = inbound_review(data)["cards"]
+    assert [(c["rows"], c["blocked"]) for c in cards] == [
+        (["r7"], False),
+        (["r8"], False),
+    ]
+
+
+R7 = ("r7-a1-vo-r7", "r7-v1-oc-dock-2", "r7-v2-channel-light_0818")
+R5 = ("r5-a1-vo-r5", "r5-v1-piling-housing_0815", "r5-v1-probe-response_0816")
+
+
+def inserted_with_a_tail(data: Json) -> None:
+    ripple(data, 2400, 80)
+    add(data, 2400, 92, 1)
+
+
+def head_trim_after_a_shorter_row(data: Json) -> None:
+    quiet_edges(data)
+    ripple(data, 2400, -50)
+    drag(data, "r8-a1-vo-r8", 0, durationFrames=250, sourceEndFrame=250)
+    drag(data, "r8-v1-harbor-wake_0821", 0, durationFrames=50, sourceEndFrame=50)
+    drag(data, "r9-a1-vo-r9", -26, durationFrames=276, sourceStartFrame=24)
+
+
+def head_trim_under_an_l_cut(data: Json) -> None:
+    quiet_edges(data)
+    drag(data, "r5-v1-probe-response_0816", 0, durationFrames=160, sourceEndFrame=160)
+    drag(data, "r6-v1-oc-dock", 40, durationFrames=260, sourceStartFrame=40)
+    drag(data, "r6-a1-vo-r6", 24, durationFrames=276, sourceStartFrame=24)
+
+
+def dragged_half_into_a_hole(data: Json) -> None:
+    delete(data, *R5)
+    drag(data, "r7-v2-channel-light_0818", -350)
+
+
+def nudged_into_a_hole(data: Json) -> None:
+    delete(data, *R7)
+    drag(data, "r8-v2-gfx-wake-timing", -100)
+
+
+def stretched_forward_over_a_hole(data: Json) -> None:
+    delete(data, *R7)
+    drag(data, "r6-v1-oc-dock", 0, durationFrames=600, sourceEndFrame=600)
+
+
+def joined_across_trimmed_words(data: Json) -> None:
+    quiet_edges(data)
+    drag(data, "r7-a1-vo-r7", 0, durationFrames=276, sourceEndFrame=276)
+    add(data, 1850, 300, 1)
+
+
+def stretched_back_over_a_hole(data: Json) -> None:
+    delete(data, *R7)
+    drag(data, "r8-v1-western-pier_0819", -300, durationFrames=400)
+
+
+@pytest.mark.parametrize(
+    ("edit", "row"),
+    [
+        (inserted_with_a_tail, "r9"),
+        (head_trim_after_a_shorter_row, "r9"),
+        (head_trim_under_an_l_cut, "r6"),
+        (dragged_half_into_a_hole, "r6"),
+        (nudged_into_a_hole, "r8"),
+        (stretched_forward_over_a_hole, "r6"),
+        (stretched_back_over_a_hole, "r8"),
+        (joined_across_trimmed_words, "r7"),
+    ],
+)
+def test_a_clip_lying_in_a_gap_between_words_is_blocked(edit: Any, row: str) -> None:
+    """The next build closes the gap, and the clip would land on other words."""
+    data = quiet()
+    edit(data)
+    cards = inbound_review(data)["cards"]
+    card = next(c for c in cards if row in c["rows"])
+    assert card["blocked"] and card["blockedReason"] == CLIP_IN_GAP
+
+
+def test_a_new_row_fills_its_gap_so_a_j_cut_over_it_is_accepted() -> None:
+    data = quiet()
+    ripple(data, 2400, 80)
+    add(data, 2400, 80, 1)
+    drag(data, "r9-v1-narrow-opening_0822", 68, durationFrames=312, trackIndex=2)
+    cards = inbound_review(data)["cards"]
+    assert sorted(c["rows"] for c in cards) == [["r8b"], ["r9"]]
+    assert not any(c["blocked"] for c in cards)
+
+
+def test_a_picture_may_finish_after_its_own_words_were_cut_short() -> None:
+    data = quiet()
+    quiet_edges(data)
+    drag(data, "r7-a1-vo-r7", 0, durationFrames=276, sourceEndFrame=276)
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r7"] and not card["blocked"]

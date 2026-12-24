@@ -49,13 +49,14 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 - **T13. Changes that touch the same row are one card.** For example, I01's trimmed footage and its crossing visual are one Blocked card.
   - Two rows that each took a clip the other gave up are one card (C13), whether the media was replaced in place or the clips were dragged. An example's `cards` in `design.json` lists the rows one decision covers, so the check fails if they split.
   - A clip dragged clear of its row and over one other row belongs to that row now, as if it were added there (#2100). Both rows are one card. A row is where its words are, not where its pictures reach, so an L cut doesn't change whose clip it is.
-  - It is Blocked when no single row holds the clip: it lies over several rows, or in a gap, which a script can't hold. A clip parked after the last row counts as in a gap. So does the space left when a row's words now start later than its pictures. So is a whole row laid over others, and a new visual joining rows when one of them also moved or traded a clip this way.
+  - It is Blocked when no single row holds the clip: it lies over several rows, or in a gap, which a script can't hold. A clip parked after the last row counts as in a gap.
+  - An edited row with any clip lying in a gap between words is Blocked, because the next build closes the gap and the clip would land on other words. New rows fill a gap. A row's own picture may still finish where its words were cut short. So is a whole row laid over others, and a new visual joining rows when one of them also moved or traded a clip this way.
 
 - **T24. A transition belongs to the divider between two rows** and has its own card, named after both ("r14|r15"). This is the accepted [#137 addendum](https://github.com/mbelinkie/vera-script-to-timeline/issues/137#issuecomment-7385479670), T1 to T8.
   - Only a built-in Cross Dissolve can be accepted. Any other effect, or one Resolve won't describe, offers Keep or Defer and says why.
   - When its two rows part, the old transition goes with the row's card and is kept for review. The new divider starts as Cut.
   - Outbound, adding or removing one is Selected. Changing one, one that doesn't fit, and any change to a row beside one are Blocked until they are proved.
-  - The same holds beside a transition only Resolve has (#2100). A script change to a row it joins, a row added or moved to that cut, a merge across it, and another transition on that cut are Blocked. A row that shares a join or split with a Blocked row, and a transition beside a new row that has to wait, are Blocked too.
+  - The same holds beside a transition only Resolve has (#2100). A script change to a row it joins, a row added or moved to that cut, a merge across it, and another transition on that cut are Blocked. A transition beside a new or moved row that has to wait is Blocked too.
   - An Edge Wipe's angle can't be read from the timeline, so the review lists it under `notChecked`.
 
 - **T27. Cut words come only from the narration clip** (C02). A word is cut when its recorded timing falls in the part of the recording that is gone, within two frames. The card lists them in `cutWords`, and accepting takes them out with the script page's own text edit, ending the sentence where it now ends. The row then needs a new recording.
@@ -89,6 +90,7 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
   - a new narrated row, whose narration is generated on Update (O05).
 - **T19. Blocked if Resolve changed the row too.** The reason is "Review Resolve changes first" (C17a).
 - **T20. Blocked if the change's media is offline** (C16 inside CR-O and O09).
+- **T33. The parts of one script edit wait together** (#2100). A join, a split or a moved passage changes several rows. If any of them is Blocked, for whatever reason, all of them are, because sending part would lose or repeat words.
 - **T21. Summaries count cards, not rows.** C05's three removed rows are "1 selected".
 - **T26. Skipped last update.** A row skipped in the last finished update and still different is marked `skippedLastUpdate` (O02). Blocked rows were never skipped, and an unfinished update changes nothing. See `outbound-review-memory.ts`.
 - **T22. Newer script version.** If the script changed after the review was opened, the review says "Newer script version available" (O03).

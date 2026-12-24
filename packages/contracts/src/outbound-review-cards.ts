@@ -198,24 +198,31 @@ function clipTrades(rows: readonly string[], before: Map<string, ReviewEvent[]>,
     a.lost.some((item) => b.gained.has(item)) && b.lost.some((item) => a.gained.has(item)) ? [[a.row, b.row]] : []));
 }
 
+/** The words alone, so a changed capital or full stop doesn't hide a split. */
+function plainWords(text: string | null | undefined): string {
+  const words = (text ?? "").toLowerCase().split(/\s+/u).map((word) => word.replace(/^[.,;:!?"'()“”‘’…–—-]+|[.,;:!?"'()“”‘’…–—-]+$/gu, ""));
+  return ` ${words.filter(Boolean).join(" ")} `;
+}
+
 /**
- * Rows one script edit changed together: a join, or a split, either way. Sending one half without
- * the other would lose or repeat words, so a refusal of one refuses both. It groups no cards.
+ * Rows one script edit changed together: a join, or a split, either way.
+ * One or two words can turn up anywhere, so those only count beside the row.
  */
 function sharedWords(before: readonly string[], after: readonly string[],
-  old: ReadonlyMap<string, string | null>, now: ReadonlyMap<string, string | null>): [string, string][] {
-  const beside = (row: string, rows: readonly string[]) => {
-    const kept = rows.filter((id) => id === row || (before.includes(id) && after.includes(id)));
-    const at = kept.indexOf(row);
-    return [...kept.slice(Math.max(0, at - 1), at), ...kept.slice(at + 1, at + 2)];
-  };
-  const pairs = (rows: readonly string[], others: readonly string[], has: typeof old, had: typeof old, words: typeof old) =>
-    rows.filter((row) => !others.includes(row)).flatMap((row) => {
-      const text = words.get(row);
-      return text ? beside(row, rows).filter((id) => (has.get(id) ?? "").includes(text) && !(had.get(id) ?? "").includes(text))
-        .map((id): [string, string] => [row, id]) : [];
+  old: ReadonlyMap<string, string | null>, current: ReadonlyMap<string, string | null>): [string, string][] {
+  const was = new Map(before.map((row) => [row, plainWords(old.get(row))]));
+  const now = new Map(after.map((row) => [row, plainWords(current.get(row))]));
+  type Words = ReadonlyMap<string, string>;
+  const pairs = (rows: readonly string[], others: Words, text: Words, has: Words, had: Words) =>
+    rows.flatMap((row) => {
+      const words = text.get(row)!;
+      if (others.has(row) || !words.trim()) return [];
+      const kept = rows.filter((id) => id === row || others.has(id)), at = kept.indexOf(row);
+      const near = words.trim().split(" ").length < 3
+        ? [...kept.slice(Math.max(0, at - 1), at), ...kept.slice(at + 1, at + 2)] : kept.filter((id) => id !== row);
+      return near.filter((id) => has.get(id)!.includes(words) && !had.get(id)!.includes(words)).map((id): [string, string] => [row, id]);
     });
-  return [...pairs(before, after, now, old, old), ...pairs(after, before, old, now, now)];
+  return [...pairs(before, now, was, now, was), ...pairs(after, was, now, was, now)];
 }
 
 function card(rows: string[], kind: string): OutboundReviewCard {
@@ -350,7 +357,22 @@ export function flagNewerScriptRows<T extends { readonly rows: readonly string[]
   });
 }
 
+/** What outbound-review.ts needs to keep the parts of one script edit together. */
+export interface OutboundEdits {
+  /** Rows a join or split changed together. A row merged away has no card of its own. */
+  readonly together: readonly (readonly [string, string])[];
+  /** Rows the script added or moved. */
+  readonly placed: ReadonlySet<string>;
+  /** Rows that wait whatever Resolve holds, and why. */
+  readonly refused: ReadonlyMap<string, string>;
+}
+
 export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: DocumentSnapshot): OutboundReviewResult {
+  const { cards, counts } = outboundCardsAndEdits(input, latest);
+  return { cards, counts };
+}
+
+export function outboundCardsAndEdits(input: OutboundReviewInput, latest?: DocumentSnapshot): OutboundReviewResult & { edits: OutboundEdits } {
   const { baselineDocument, currentDocument, baselineManifest, currentManifest } = input;
   const before = rowIds(baselineDocument);
   const after = rowIds(currentDocument);
@@ -411,9 +433,8 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   for (const id of [...new Set([...oldHeadings.keys(), ...newHeadings.keys()])].sort()) {
     if (oldHeadings.get(id) !== newHeadings.get(id)) cards.push(card([id], "marker"));
   }
-  const transitions = transitionChanges(baselineManifest, currentManifest, after, new Set([...added, ...moved]));
-  // A row merged away is shown on the card of the row that took its words.
-  for (const [row, owner] of merged) if (transitions.unprovedRows.has(row)) transitions.unprovedRows.add(owner);
+  const placed = new Set([...added, ...moved]);
+  const transitions = transitionChanges(baselineManifest, currentManifest, after, placed);
   for (const { boundary, kind, reason } of transitions.changes) {
     cards.push({ ...card([boundary], kind), ...(reason ? { cannotUpdate: reason } : {}) });
   }
@@ -425,17 +446,6 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
     ...[...transitions.unprovedRows].map((row) => [row, neighborUnproved] as const),
     ...Object.entries(input.cannotUpdateRows ?? {}),
   ]);
-  for (const [row, other] of sharedWords(before, after, beforeText, afterText)) {
-    const reason = refused.get(row) ?? refused.get(other);
-    if (reason) for (const id of [row, other]) if (!refused.has(id)) refused.set(id, reason);
-  }
-  // A transition can't go beside a new or moved row that has to wait.
-  for (const { boundary, kind } of transitions.changes) {
-    if (kind !== "transition-removed" && !refused.has(boundary) &&
-        boundary.split("|").some((id) => refused.has(id) && (added.has(id) || moved.has(id)))) {
-      refused.set(boundary, neighborUnproved);
-    }
-  }
   for (const entry of cards) {
     const row = entry.rows.find((id) => refused.has(id));
     if (row !== undefined && entry.kinds.some((kind) => kind !== "marker" && kind !== "music")) {
@@ -455,5 +465,6 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   return {
     cards: latest ? flagNewerScriptRows(cards, currentDocument, latest) : cards,
     counts: { selected: cards.length, skipped: 0, blocked: 0 },
+    edits: { together: [...sharedWords(before, after, beforeText, afterText), ...merged], placed, refused },
   };
 }
