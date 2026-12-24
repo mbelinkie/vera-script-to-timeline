@@ -35,7 +35,10 @@ export interface PresenterTakes {
   recordings: readonly CatalogueRecording[];
   /** At least every recording's latest analysis. */
   analyses: readonly PresenterAnalysisV1[];
-  /** Chosen readings that are no longer in a latest analysis. */
+  /**
+   * Chosen readings as first published. Needed for those no longer in a latest
+   * analysis; giving every chosen one also shows which of them were read in one go.
+   */
   records?: readonly PresenterReadingRecordV1[];
 }
 
@@ -160,7 +163,7 @@ export interface PresenterSentenceResult {
   sentence: number;
   startTokenId: string;
   endTokenId: string;
-  /** changed: there is a choice, but the words differ now, so temp narration plays. */
+  /** changed: there is a choice, but it no longer says these words, so temp narration plays. */
   state: "plays" | "changed" | "none";
   choices: { id: string; readingId: string; chosenBy: PresenterReadingChoiceV2["chosenBy"] }[];
   /** Earliest first. */
@@ -265,11 +268,14 @@ export interface PresenterEditResult {
 const TOLERANCE = 0.75;
 /** ...and miss or change fewer than this many at either end. Both are the take finder's own limits. */
 const EDGE_WORDS = 2;
+/** The pause that separates two reads, also the finder's. */
+const MAX_PAUSE_MS = 1400;
 const EPSILON_MS = 1e-3;
 
 interface Reading {
   id: string;
-  analysisId: string;
+  /** What was heard, by analysis. Places among the heard words compare only within one. */
+  heardIn: Map<string, PublishedReading["said"]>;
   takeId: string;
   takeNumber: number | null;
   recordingId: string;
@@ -351,7 +357,9 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
     if (!recording) throw new RangeError(`Recording ${recordingId} is not in the catalogue that was passed in.`);
     const [numerator, denominator] = recording.frameRate.split("/").map(Number) as [number, number];
     const reading: Reading = {
-      id: evidence.readingId, analysisId, takeId, takeNumber: numbers.get(takeId) ?? null, recordingId,
+      id: evidence.readingId, takeId,
+      heardIn: new Map(readings.get(evidence.readingId)?.heardIn).set(analysisId, evidence.said),
+      takeNumber: numbers.get(takeId) ?? null, recordingId,
       hasPicture: recording.hasPicture, frameMs: denominator * 1000 / numerator, evidence, ...readingWords(sentence, evidence),
     };
     readings.set(reading.id, reading);
@@ -429,17 +437,23 @@ function edgeWordNotPlaced(span: Span, side: "start" | "end"): boolean {
   return word !== undefined && word.timing !== "measured";
 }
 
-/** Does the footage run on from one span to the next, with nothing else said between? */
-function runsOn(left: Span & { rowId: string }, right: Span & { rowId: string }): boolean {
+/**
+ * Does the footage run on from one span to the next, with nothing else said
+ * between? Takes belong to rows, so one unbroken read of two rows is two takes.
+ * Two takes with a long pause between them, or one nobody can measure, are two reads.
+ */
+function runsOn(left: Span, right: Span): boolean {
   if (left.reading.id === right.reading.id) {
     return right.from > left.to && heardIn({ reading: left.reading, from: left.to + 1, to: right.from - 1 }).length === 0;
   }
-  // Takes belong to rows, so one unbroken read of two rows is two takes. In one row, two takes are two attempts.
-  if (left.reading.recordingId !== right.reading.recordingId || left.reading.analysisId !== right.reading.analysisId ||
-      (left.reading.takeId !== right.reading.takeId && left.rowId === right.rowId) ||
-      saidBeyond(left, "end") || saidBeyond(right, "start")) return false;
-  const { firstHeard, words } = left.reading.evidence.said;
-  return firstHeard + words.length === right.reading.evidence.said.firstHeard;
+  if (left.reading.recordingId !== right.reading.recordingId || saidBeyond(left, "end") || saidBeyond(right, "start")) return false;
+  if (left.reading.takeId !== right.reading.takeId) {
+    const stops = left.reading.evidence.words[heardIn(left).at(-1) ?? -1]?.endMs ?? null;
+    const starts = right.reading.evidence.words[heardIn(right)[0] ?? -1]?.startMs ?? null;
+    if (stops === null || starts === null || starts - stops > MAX_PAUSE_MS) return false;
+  }
+  return [...left.reading.heardIn].some(([analysisId, said]) =>
+    said.firstHeard + said.words.length === right.reading.heardIn.get(analysisId)?.firstHeard);
 }
 
 // ---- the script ------------------------------------------------------------
@@ -534,21 +548,40 @@ function chosenUses(row: NarrationBlockV2, script: PresenterScript, catalogue: C
   });
 }
 
+/**
+ * Where in the sentence each span's words start. A word typed back has a new
+ * ID and no link of its own, so it goes with the span that lost a word there.
+ */
+function spanStarts(sentence: PresenterSentence, spans: readonly { from: number; to: number; tokenAt: readonly (string | null)[] }[]): number[] {
+  const { words } = sentence;
+  const linked = new Set(spans.flatMap(({ from, to, tokenAt }) => tokenAt.slice(from, to + 1)));
+  return spans.map(({ from, to, tokenAt }, index) => {
+    if (index === 0) return 0;
+    const mine = tokenAt.slice(from, to + 1);
+    let start = words.findIndex((word) => mine.includes(word.wordId));
+    for (let lost = mine.indexOf(words[start]!.wordId); lost > 0 && start > 0 && !linked.has(words[start - 1]!.wordId); lost -= 1) start -= 1;
+    return start;
+  });
+}
+
 function piecesOf(
   script: PresenterScript, sentence: PresenterSentence, number: number, uses: ReturnType<typeof chosenUses>, catalogue: Catalogue,
 ): Piece[] | null {
-  const match = matchPresenterSentence(script, sentence, uses.map(({ use }) => use));
+  // One reading can be chosen for two copies of a line, so uses are told apart by the words they stand on.
+  const placed = uses.flatMap((source) => {
+    const { from, to } = source.use;
+    const at = sentence.words.findIndex((word) => source.tokenAt.slice(from, to + 1).includes(word.wordId));
+    return at < 0 ? [] : [{ source, at }];
+  }).sort((left, right) => left.at - right.at);
+  const match = matchPresenterSentence(script, sentence, placed.map(({ source }) => source.use));
   if (match.kind !== "matches") return null;
-  const found = match.pieces.map((piece) => ({ piece, source: uses.find(({ use }) =>
-    use.readingId === piece.readingId && use.from <= piece.from && use.to >= piece.to)! }));
-  // Each piece has the words up to the next one's first; words typed back have no link of their own.
-  const starts = found.map(({ piece, source }, index) => index === 0 ? 0 : sentence.words.findIndex((word) => {
-    const position = source.tokenAt.indexOf(word.wordId);
-    return position >= piece.from && position <= piece.to;
-  }));
-  return found.map(({ piece, source }, index): Piece => ({
-    reading: catalogue.readings.get(piece.readingId)!, from: piece.from, to: piece.to, choice: source.choice,
-    rowId: sentence.rowId, sentence: number,
+  // The match has one piece for each use, in the same order.
+  const found = match.pieces.map((piece, index) => ({ ...piece, ...placed[index]!.source, reading: catalogue.readings.get(piece.readingId)! }));
+  // Words the presenter left out can't be played by themselves.
+  if (found.some((piece) => heardIn(piece).length === 0)) return null;
+  const starts = spanStarts(sentence, found);
+  return found.map(({ reading, from, to, choice }, index): Piece => ({
+    reading, from, to, choice, rowId: sentence.rowId, sentence: number,
     startTokenId: sentence.words[starts[index]!]!.wordId,
     endTokenId: sentence.words[(starts[index + 1] ?? sentence.words.length) - 1]!.wordId,
   }));
@@ -562,6 +595,7 @@ function readOf(script: PresenterScript, sentence: PresenterSentence, take: Take
     ({ readingId: reading.id, words: reading.words, from: 0, to: reading.words.length - 1 })));
   if (match.kind !== "matches") return null;
   const spans = match.pieces.map(({ readingId, from, to }): Span => ({ reading: linked.find((reading) => reading.id === readingId)!, from, to }));
+  if (spans.some((span) => heardIn(span).length === 0)) return null;
   const words = spans.flatMap(({ reading, from, to }) => reading.words.slice(from, to + 1)
     .map((word, offset) => ({ ...word, asWritten: reading.asWritten[from + offset]! })));
   const text = (parts: (string | undefined)[]) => parts.join(" ");
@@ -621,9 +655,20 @@ const withPicture = (reads: readonly Read[], onCamera: boolean): readonly Read[]
   return pictured.length > 0 ? pictured : reads;
 };
 
-const edgesOf = (first: Read, last: Read): [PresenterEdge, PresenterEdge] => [edgeOf(first.spans[0]!, "start"), edgeOf(last.spans.at(-1)!, "end")];
 const isClean = (edges: readonly PresenterEdge[]): boolean => edges.every((edge) => edge.uncertain === null);
 const canCut = (edges: readonly PresenterEdge[]): boolean => edges.every((edge) => !edge.cannotCut);
+
+/** The sides of these spans that would really be cut, given what plays before and after them. */
+function cutEdges(spans: readonly Span[], before: Span | undefined, after: Span | undefined): PresenterEdge[] {
+  return spans.flatMap((span, index) => {
+    const previous = spans[index - 1] ?? before;
+    const following = spans[index + 1] ?? after;
+    return [
+      ...previous && runsOn(previous, span) ? [] : [edgeOf(span, "start")],
+      ...following && runsOn(span, following) ? [] : [edgeOf(span, "end")],
+    ];
+  });
+}
 
 /**
  * VERA's suggestion for a row's undecided sentences, by the take finder's own
@@ -633,32 +678,55 @@ const canCut = (edges: readonly PresenterEdge[]): boolean => edges.every((edge) 
  * change would show on camera.
  */
 function suggestRow(lines: readonly Line[], pictures: ReadonlyMap<string, WordPicture>): (Suggested | null)[] {
-  const result = lines.map((): Suggested | null => null);
   const undecided = (index: number) => lines[index]?.choices.length === 0;
-  if (!lines.some((_line, index) => undecided(index))) return result;
+  if (!lines.some((_line, index) => undecided(index))) return lines.map(() => null);
   const readsBy = (take: Take, from: number, to: number): Read[] | null => {
     const reads = lines.slice(from, to + 1).map((line) => line.reads.find((read) => read.take === take));
     return reads.every((read) => read !== undefined) ? reads : null;
   };
+  /** What would play for a sentence: the editor's choice, or else the suggestion. */
+  const spansAt = (result: readonly (Suggested | null)[], index: number): readonly Span[] =>
+    (undecided(index) ? result[index]?.read.spans : lines[index]?.pieces) ?? [];
+  const impossible = (result: readonly (Suggested | null)[]): number[] => result.flatMap((item, index) =>
+    item && !canCut(cutEdges(item.read.spans, spansAt(result, index - 1).at(-1), spansAt(result, index + 1)[0])) ? [index] : []);
 
   const onCamera = lines.some((line) => line.onCamera);
   const whole = lines[0]!.reads.flatMap(({ take }) => {
     const reads = onCamera && !take.hasPicture ? null : readsBy(take, 0, lines.length - 1);
     if (!reads) return [];
-    const edges = edgesOf(reads[0]!, reads.at(-1)!);
-    return canCut(edges) ? [{ reads, clean: isClean(edges), exact: reads[0]!.exactStart && reads.at(-1)!.exactEnd }] : [];
+    const result = reads.map((read, index): Suggested | null => undecided(index) ? { read, whole: true } : null);
+    return impossible(result).length > 0 ? [] : [{
+      result, exact: reads[0]!.exactStart && reads.at(-1)!.exactEnd,
+      clean: isClean([edgeOf(reads[0]!.spans[0]!, "start"), edgeOf(reads.at(-1)!.spans.at(-1)!, "end")]),
+    }];
   });
   const exact = whole.some((read) => read.exact) ? whole.filter((read) => read.exact) : whole;
   const best = exact.findLast((read) => read.clean) ?? exact.at(-1);
-  if (best) return result.map((_none, index) => undecided(index) ? { read: best.reads[index]!, whole: true } : null);
+  if (best) return best.result;
 
+  // A read that would need a cut nobody can make is set aside, and the row worked out again without it.
+  const setAside = new Set<Read>();
+  for (;;) {
+    const result = suggestSentences(lines, pictures, setAside, undecided, readsBy, spansAt);
+    const failed = impossible(result);
+    if (failed.length === 0) return result;
+    for (const index of failed) setAside.add(result[index]!.read);
+  }
+}
+
+function suggestSentences(
+  lines: readonly Line[], pictures: ReadonlyMap<string, WordPicture>, setAside: ReadonlySet<Read>, undecided: (index: number) => boolean,
+  readsBy: (take: Take, from: number, to: number) => Read[] | null,
+  spansAt: (result: readonly (Suggested | null)[], index: number) => readonly Span[],
+): (Suggested | null)[] {
+  const result = lines.map((): Suggested | null => null);
   let inHand: string | null = null;
   lines.forEach((line, index) => {
     if (!undecided(index)) {
       inHand = line.pieces?.at(-1)!.reading.takeId ?? null;
       return;
     }
-    const pool = withPicture(line.reads, line.onCamera);
+    const pool = withPicture(line.reads.filter((read) => !setAside.has(read)), line.onCamera);
     let pick = pool.findLast((read) => read.exactStart && read.exactEnd) ?? pool.at(-1);
     if (inHand !== null) {
       const sides = [lastToken(lines[index - 1]!), firstToken(line)].map((token) => (pictures.get(token) ?? UNKNOWN).shows);
@@ -674,22 +742,17 @@ function suggestRow(lines: readonly Line[], pictures: ReadonlyMap<string, WordPi
     if (!take) continue;
     let to = from;
     while (result[to + 1]?.read.take === take) to += 1;
-    const chosenBeside = (index: number, piece: 0 | -1) => lines[index]?.pieces?.at(piece)?.reading.takeId === take.takeId;
-    const joined = { start: chosenBeside(from - 1, -1), end: chosenBeside(to + 1, 0) };
-    const edges = (reads: readonly Read[]) => {
-      const [start, end] = edgesOf(reads[0]!, reads.at(-1)!);
-      return [...joined.start ? [] : [start], ...joined.end ? [] : [end]];
-    };
-    const now = edges(result.slice(from, to + 1).map((item) => item!.read));
-    if (!isClean(now)) {
-      const others = joined.start || joined.end ? [] : withPicture(lines[from]!.reads, lines.slice(from, to + 1).some((line) => line.onCamera))
-        .flatMap((read) => read.take === take ? [] : [readsBy(read.take, from, to)]).filter((reads) => reads !== null);
-      const other = others.findLast((reads) => isClean(edges(reads))) ??
-        (canCut(now) ? undefined : others.findLast((reads) => canCut(edges(reads))));
-      for (let index = from; index <= to; index += 1) {
-        if (other) result[index] = { read: other[index - from]!, whole: false };
-        else if (!canCut(now)) result[index] = null;
-      }
+    const first = result[from]!.read.spans[0]!;
+    const last = result[to]!.read.spans.at(-1)!;
+    const before = spansAt(result, from - 1).at(-1);
+    const after = spansAt(result, to + 1)[0];
+    const joined = (before !== undefined && runsOn(before, first)) || (after !== undefined && runsOn(last, after));
+    if (!joined && !isClean([edgeOf(first, "start"), edgeOf(last, "end")])) {
+      const other = withPicture(lines[from]!.reads, lines.slice(from, to + 1).some((line) => line.onCamera)).flatMap((read) => {
+        const reads = read.take === take ? null : readsBy(read.take, from, to);
+        return reads && !reads.some((item) => setAside.has(item)) ? [reads] : [];
+      }).findLast((reads) => isClean([edgeOf(reads[0]!.spans[0]!, "start"), edgeOf(reads.at(-1)!.spans.at(-1)!, "end")]));
+      other?.forEach((read, offset) => { result[from + offset] = { read, whole: false }; });
     }
     from = to;
   }
@@ -699,13 +762,12 @@ function suggestRow(lines: readonly Line[], pictures: ReadonlyMap<string, WordPi
 function suggestedUses(line: Line, { read }: Suggested): PresenterSuggestedUse[] {
   const { words } = line.sentence;
   const here = new Set(words.map((word) => word.wordId));
-  const spans = read.spans.map((span) => ({
-    ...span, wordIds: span.reading.words.slice(span.from, span.to + 1).map((word) => here.has(word.wordId) ? word.wordId : null),
-  }));
-  const starts = spans.map(({ wordIds }, index) => index === 0 ? 0 : words.findIndex((word) => wordIds.includes(word.wordId)));
-  return spans.map(({ reading, from, to, wordIds }, index) => ({
+  const spans = read.spans.map((span) => ({ ...span, tokenAt: span.reading.words.map((word) => here.has(word.wordId) ? word.wordId : null) }));
+  const starts = spanStarts(line.sentence, spans);
+  return spans.map(({ reading, from, to, tokenAt }, index) => ({
     sentence: line.number, takeId: read.take.takeId, takeNumber: read.take.number, readingId: reading.id, from, to,
-    startTokenId: words[starts[index]!]!.wordId, endTokenId: words[(starts[index + 1] ?? words.length) - 1]!.wordId, wordIds,
+    startTokenId: words[starts[index]!]!.wordId, endTokenId: words[(starts[index + 1] ?? words.length) - 1]!.wordId,
+    wordIds: tokenAt.slice(from, to + 1),
   }));
 }
 
@@ -903,7 +965,7 @@ function stripOf(lines: readonly Line[], gaps: ReadonlyMap<Line, Gap>, cuts: rea
     }
     const takes = [...new Set(line.pieces.map((piece) => piece.reading.takeNumber))];
     const cut = cuts.some((item) => item.into.sentence === from);
-    if (last?.kind === "takes" && !cut && last.takes.length === 1 && takes.length === 1) last.to = from;
+    if (last?.kind === "takes" && !cut && last.takes.length === 1 && takes.length === 1 && last.takes[0] === takes[0]) last.to = from;
     else cells.push({ kind: "takes", from, to: from, takes });
   }
   return cells;

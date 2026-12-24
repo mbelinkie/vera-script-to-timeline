@@ -528,6 +528,14 @@ describe("cuts", () => {
     expect(result.toFix).toEqual([]);
   });
 
+  it("cuts out a long silence between two takes, though nothing was said in it", () => {
+    const start = rowsOf(2);
+    for (const [pauseMs, count] of [[1000, 0], [4000, 1]] as const) {
+      const takes = madeTakes(start, [{ row: 0, reads: "R" }, { row: 1, reads: "R", carriesOn: true, pauseMs }]);
+      expect(check(choose(choose(start, takes, [1]), takes, [1], 1), takes).cuts).toHaveLength(count);
+    }
+  });
+
   it("footage in a row of its own between them hides the join", () => {
     const start = rowsOf(2);
     const takes = madeTakes(start, [{ row: 0, reads: "R" }, { row: 1, reads: "R" }]);
@@ -637,6 +645,109 @@ describe("suggestions", () => {
     const result = check(changed, takes);
     expect(result.suggestions).toEqual([]);
     expect(result.rows[0]!.sentences[1]).toMatchObject({ state: "changed", choices: [{ readingId: readingOf(takes, rowAt(start), 1, 2).readingId }] });
+  });
+});
+
+// ---- found in review -------------------------------------------------------
+
+describe("found in review", () => {
+  const S2 = "One two three. Four five six.";
+  const S3 = "One two three. Four five six. Seven eight nine.";
+  const suggested = (result: PresenterEditResult) => result.suggestions.flatMap((row) => row.uses).map((use) => `${use.sentence}:${use.takeNumber}`).join(" ");
+  /** Choose exactly what VERA suggests. */
+  const accept = (document: ScriptDocumentV2, takes: PresenterTakes) => change(document, ...check(document, takes).suggestions.flatMap(({ rowId, uses }) =>
+    uses.map((use): PresenterChoiceChangeV2 => ({ kind: "use_reading", rowId, id: fresh(), words: { startTokenId: use.startTokenId, endTokenId: use.endTokenId },
+      readingId: use.readingId, from: use.from, to: use.to, wordIds: use.wordIds, chosenBy: "suggestion" }))));
+
+  describe("one reading chosen for two copies of a line", () => {
+    const start = docOf(rowOf(1, "One two three. One two three."));
+    const takes = madeTakes(start, [{ reads: "RE", readings: { 1: { noCut: "no_quiet_gap" } } }]);
+    const { readingId } = readingOf(takes, rowAt(start), 1, 1);
+    const { sentences } = presenterEdit(start, takes).rows[0]!;
+    const document = change(start, ...sentences.map(({ startTokenId, endTokenId }): PresenterChoiceChangeV2 =>
+      ({ kind: "use_reading", rowId: rowAt(start).id, id: fresh(), words: { startTokenId, endTokenId }, readingId, from: 0, to: 2, chosenBy: "editor" })));
+
+    it("each keeps its own choice, so settling one leaves the other", () => {
+      const [first, second] = rowAt(document).presenterReadings!;
+      const before = check(document, takes);
+      expect(before.timing.map((issue) => issue.choiceIds)).toEqual([[first.id], [second!.id]]);
+      const settled = change(document, { kind: "accept_timing", rowId: rowAt(document).id, id: second!.id, accepted: true });
+      expect(check(settled, takes).timing.map((issue) => issue.settled)).toEqual([null, "accepted"]);
+    });
+    it("plays twice, with a cut, when the sentences are joined", () => {
+      const joined = retype(document, "three. One", "three, one");
+      const result = check(joined, takes);
+      expect(plays(joined, result)).toEqual(["T1 one two three", "T1 one two three"]);
+      expect(result.cuts).toMatchObject([{ withinTake: true, insideSentence: true }]);
+    });
+  });
+
+  it("a sentence made of words the take left out does not play", () => {
+    const start = docOf(rowOf(1, "It was a long quiet night there, right."));
+    const takes = madeTakes(start, [{ reads: "R", readings: { 1: { said: { 7: "" } } } }]);
+    const split = retype(accept(start, takes), "there, right", "there. Right");
+    const result = check(split, takes);
+    expect(plays(split, result)).toEqual(["T1 it was a long quiet night there", "temp right"]);
+    expect(toFix(result)).toContain("missing 2");
+    expect(result.rows[0]).toMatchObject({ mark: "warning", allChosen: false });
+  });
+
+  it("joining two rows read in one unbroken stretch changes nothing", () => {
+    const start = docOf(rowOf(1, "One two three."), rowOf(2, "Four five six."));
+    const takes = madeTakes(start, [{ row: 0, reads: "R", readings: { 1: { noCut: "runs_on_after" } } },
+      { row: 1, reads: "R", number: 7, carriesOn: true, readings: { 1: { noCut: "runs_on_before" } } }]);
+    const result = check(rejoinRows(choose(choose(start, takes, [1]), takes, [7], 1)), takes);
+    expect([result.plays.length, result.cuts, result.toFix]).toEqual([1, [], []]);
+    expect(result.rows[0]!.strip).toEqual([{ kind: "takes", from: 1, to: 1, takes: [1] }, { kind: "takes", from: 2, to: 2, takes: [7] }]);
+  });
+
+  it("never suggests a take that would need a cut nobody can make", () => {
+    const three = docOf(rowOf(1, S3));
+    const unplaced = { noCut: "word_not_placed" as const, untimed: [0] };
+    const between = madeTakes(three, [{ reads: "RRR" }, { reads: "RRR", readings: { 1: { noCut: "runs_on_after" }, 2: unplaced, 3: { noCut: "runs_on_before" } } }]);
+    expect(suggested(check(choose(three, between, [1, null, 1]), between))).toBe("2:1");
+
+    const two = docOf(rowOf(1, S2));
+    const stray = madeTakes(two, [{ reads: "RR", strayBefore: { 2: 3 }, readings: { 2: unplaced } }]);
+    expect(suggested(check(two, stray))).toBe("1:1");
+    expect(suggested(check(choose(two, stray, [1, null]), stray))).toBe("");
+    for (const [document, takes] of [[three, between], [two, stray]] as const) expect(check(accept(document, takes), takes).cannotCut).toEqual([]);
+  });
+
+  it("a take that can't be cut at one sentence does not cost the others their suggestion", () => {
+    const start = docOf(rowOf(1, S3));
+    const takes = madeTakes(start, [{ reads: "REE" }, { reads: "ERE" }, { reads: "RRE", readings: { 1: { noCut: "word_not_placed", untimed: [0] } } }]);
+    expect(suggested(check(start, takes))).toBe("1:1 2:3");
+    expect(check(accept(start, takes), takes).cannotCut).toEqual([]);
+  });
+
+  it("a word typed back at a join stays on its own side of the cut", () => {
+    const start = docOf(rowOf(1, S2));
+    const takes = madeTakes(start, [{ reads: "RR" }, { reads: "RR" }]);
+    const joined = retype(choose(start, takes, [1, 2]), "three. Four", "three, four");
+    const row = rowAt(joined);
+    const covered = cover(joined, word(row, "one"), word(row, "three"));
+    expect(check(covered, takes).toFix).toEqual([]);
+    const back = retype(retype(covered, " four", ""), "three,", "three, four");
+    const result = check(back, takes);
+    expect(plays(back, result)).toEqual(["T1 one two three", "T2 four five six"]);
+    expect(result.cuts).toMatchObject([{ at: { tokenId: word(rowAt(back), "four") } }]);
+  });
+
+  it("a take stays in one piece when a later analysis keeps only some of its readings", () => {
+    const start = docOf(rowOf(1, S2));
+    const takes = madeTakes(start, [{ reads: "RR" }]);
+    const document = choose(start, takes, [1, 1]);
+    const old = takes.analyses[0]!;
+    const take = old.takes[0]!;
+    const newer = { ...old, analysisId: id(400_001), sequence: 2, takes: [{ ...take, readings: [take.readings[0]!] }] };
+    const recordings = takes.recordings.map((recording) => ({ ...recording, latestAnalysisId: newer.analysisId }));
+    const records = take.readings.map((reading) => ({ analysisId: old.analysisId, recordingId: take.recordingId, takeId: take.takeId,
+      sentence: old.sentences[reading.sentenceIndex]!, reading }));
+    for (const found of [{ recordings, analyses: [old, newer] }, { recordings, analyses: [newer], records }]) {
+      const result = check(document, found);
+      expect([result.plays.length, result.cuts]).toEqual([1, []]);
+    }
   });
 });
 

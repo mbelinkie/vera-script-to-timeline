@@ -41,6 +41,8 @@ export interface MadeTake {
   strayBefore?: Record<number, number>;
   /** Carries straight on from the take before it, with nothing said between. */
   carriesOn?: boolean;
+  /** Milliseconds of silence before it, when it carries on. */
+  pauseMs?: number;
 }
 
 /** What the catalogue would hold after these takes were found in this script. Takes are in the order they were made. */
@@ -62,6 +64,7 @@ export function madeTakes(document: ScriptDocumentV2, takes: MadeTake[], recordi
     numbers.set(row, number);
     const clock = clocks[made.recording ?? 0]!;
     if (!made.carriesOn) { clock.heard += 5; clock.ms += 5000; }
+    clock.ms += made.pauseMs ?? 0;
     clock.order += 1;
     const from = clock.ms;
     const readings: PublishedReading[] = [];
