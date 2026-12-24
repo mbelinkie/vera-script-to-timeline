@@ -210,6 +210,25 @@ describe("moved, split, merged, deleted", () => {
     });
   });
 
+  it("clearing a row down to its pictures leaves its recordings with the nearest row, and lists nothing", () => {
+    const { document, readings } = twoTakes();
+    const target = structuredClone(rowAt(document));
+    const [first, second] = [still(60_000, "one"), still(60_010, "two")];
+    second.relation = { kind: "sequential" };
+    second.boundaryBefore = { kind: "spoken_word", anchor: { blockId: target.id, tokenId: word(target, "c"), affinity: "before", quotedWord: "c", anchorVersion: 1 } };
+    target.primaryVisualSequence!.slots = [first, second];
+    const pictures = docOf(rowOf(2, "k l m."), target);
+    const before = status(pictures, readings);
+    expect(before.sentences.map(({ state }) => state)).toEqual(["never_recorded", "recorded", "recorded"]);
+    const cleared = edit(pictures, { kind: "edit_narration_text", rowId: target.id, startOffset: 0, endOffset: target.text.length, insertedText: "", editId: fresh() });
+    expect(cleared.activeDraft.blocks[1]).toMatchObject({ type: "visual_only", id: target.id });
+    const after = status(cleared, readings);
+    expect(after.sentences.map(({ state }) => state)).toEqual(["never_recorded"]);
+    expect(after.entries).toEqual(before.entries);
+    expect(after.removed.map(({ rowId, text, readings: kept }) => [rowId, text, kept.map(({ readingId }) => readingId)]))
+      .toEqual([[rowAt(cleared).id, "a b c d e.", [T1]], [rowAt(cleared).id, "F g h i j.", [T2]]]);
+  });
+
   it("a sentence typed again after it was deleted is never recorded; undo brings it back", () => {
     const { document, readings } = twoTakes();
     const deleted = retype(document, "a b c d e. ", "");
