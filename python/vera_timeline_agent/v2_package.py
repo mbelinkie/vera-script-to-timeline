@@ -892,7 +892,7 @@ def _check_still_background(
     expected = (
         setting
         if isinstance(setting, dict)
-        and setting.get("mode") == "solid"
+        and setting.get("mode") in ("solid", "blurred_copy")
         and isinstance(treatment, dict)
         and treatment.get("kind") == "still_frame"
         and treatment.get("framingPolicy") == "contain"
@@ -2494,11 +2494,14 @@ def _validate_still_preparation(
     ):
         raise _error(f"prep {requirement_key} selected Page evidence differs")
 
-    solid_version = "one_solid_contain_png_frame_held_at_timeline_rate/v1"
-    if version != solid_version and any(
+    background_label = {
+        "one_solid_contain_png_frame_held_at_timeline_rate/v1": "solid",
+        "one_blurred_contain_png_frame_held_at_timeline_rate/v1": "blurred",
+    }.get(version if isinstance(version, str) else "")
+    if background_label is None and any(
         "stillBackground" in item for item in (inputs, binding, evidence)
     ):
-        raise _error(f"prep {requirement_key} legacy receipt has solid background")
+        raise _error(f"prep {requirement_key} legacy receipt has a still background")
     if version == "one_png_frame_held_at_timeline_rate/v1":
         if binding.get("mode") != "verified_reuse" or source != delivered:
             raise _error(f"prep {requirement_key} lacks verified PNG reuse evidence")
@@ -2514,16 +2517,23 @@ def _validate_still_preparation(
             raise _error(f"prep {requirement_key} has invalid still normalization")
         if orientation >= 5:
             width, height = height, width
-    elif version == solid_version:
+    elif background_label is not None:
+        blurred = background_label == "blurred"
         background = binding.get("stillBackground")
         orientation = evidence.get("orientation")
         normalizer = inputs.get("normalizerVersion")
         if (
             not isinstance(background, dict)
-            or set(background) != {"mode", "color", "width", "height"}
-            or background.get("mode") != "solid"
-            or not isinstance(background.get("color"), str)
-            or re.fullmatch(r"#[0-9a-f]{6}", background["color"]) is None
+            or set(background)
+            != {"mode", "width", "height", *(() if blurred else ("color",))}
+            or background.get("mode") != ("blurred_copy" if blurred else "solid")
+            or (
+                not blurred
+                and (
+                    not isinstance(background.get("color"), str)
+                    or re.fullmatch(r"#[0-9a-f]{6}", background["color"]) is None
+                )
+            )
             or type(background.get("width")) is not int
             or type(background.get("height")) is not int
             or not 1 <= background["width"] <= native_image_motion.MAX_STILL_EDGE
@@ -2542,7 +2552,9 @@ def _validate_still_preparation(
             != binding.get("authorizationReference")
             or identity_hash(inputs) != requirement_key
         ):
-            raise _error(f"prep {requirement_key} has invalid solid still receipt")
+            raise _error(
+                f"prep {requirement_key} has invalid {background_label} still receipt"
+            )
         width, height = background["width"], background["height"]
         if record.get("commands") != [
             [
@@ -2551,13 +2563,22 @@ def _validate_still_preparation(
                 "EXIF transpose",
                 "RGB to sRGB if profiled",
                 "RGB PNG",
-                "solid contain LANCZOS centered/v1",
-                background["color"],
+                *(
+                    [
+                        "blurred contain LANCZOS centered never enlarged/v1",
+                        "sigma 3% of short side",
+                        "brightness 60%",
+                    ]
+                    if blurred
+                    else ["solid contain LANCZOS centered/v1", background["color"]]
+                ),
                 str(width),
                 str(height),
             ]
         ]:
-            raise _error(f"prep {requirement_key} has invalid solid still recipe")
+            raise _error(
+                f"prep {requirement_key} has invalid {background_label} still recipe"
+            )
     else:
         raise _error(f"prep {requirement_key} has an unsupported still receipt")
 
@@ -2725,12 +2746,12 @@ def _validate_preparations(
             )
         elif "stillBackground" in binding or "stillBackground" in inputs:
             raise _error(
-                f"prep {requirement_key} solid background requires image probes"
+                f"prep {requirement_key} still background requires image probes"
             )
         if "stillBackground" in binding:
             timeline = manifest.get("timeline")
             if not isinstance(timeline, dict):
-                raise _error("solid still receipt requires timeline geometry")
+                raise _error("still background receipt requires timeline geometry")
             source_ids = {
                 item["id"]
                 for item in manifest.get("sources", [])
@@ -2743,7 +2764,7 @@ def _validate_preparations(
                 and event.get("provenance", {}).get("sourceId") in source_ids
             ]
             if not visual_events:
-                raise _error("solid still receipt has no referencing visual event")
+                raise _error("still background receipt has no referencing visual event")
             for event in visual_events:
                 _check_still_background(
                     event.get("pictureTreatment"),
@@ -3071,7 +3092,7 @@ def _still_credit_artifact(event: JsonObject, timeline: JsonObject) -> _InputArt
     )
 
 
-def _verify_solid_asset(
+def _verify_background_asset(
     path: Path, expected_hash: str, preparation: _Preparation
 ) -> None:
     background = preparation.record["binding"].get("stillBackground")
@@ -3081,7 +3102,7 @@ def _verify_solid_asset(
         path, expected_hash, preparation.record["deliveredProbe"]
     )
     if dimensions != (background["width"], background["height"]):
-        raise _error("solid still delivered bytes are not the verified RGB canvas")
+        raise _error("still background bytes are not the verified RGB canvas")
 
 
 def _media_artifacts(
@@ -3288,7 +3309,7 @@ def _media_artifacts(
             identity = _id_component(key.removeprefix("source:"), "source id")
             prep = prepared.get(sources[identity].get("preparationRequirementKey", ""))
             if prep is not None:
-                _verify_solid_asset(source_path, expected_hash, prep)
+                _verify_background_asset(source_path, expected_hash, prep)
             # Studio 21.1.1.10 parses numeric runs anywhere in PNG filenames
             # as image sequences, even when followed by "-still". Give new
             # authored-motion stills a reversible alphabet-only UUID basename.
@@ -3874,7 +3895,7 @@ def _validate_delivery_view(
     }
     if set(sources) != expected_source_ids:
         raise _error("delivery view source set differs from its media events")
-    solid_still_source_ids = {
+    background_still_source_ids = {
         cast(str, event["provenance"]["sourceId"])
         for event in manifest["events"]
         if event["kind"] in {"primary_visual", "overlay_visual"}
@@ -3910,7 +3931,7 @@ def _validate_delivery_view(
                 relative.name
                 == f"{native_image_motion.native_still_stem(source_id)}.png"
             )
-        elif source_id in solid_still_source_ids:
+        elif source_id in background_still_source_ids:
             named_as_expected = (
                 source.get("kind") == "still"
                 and relative.name
@@ -5659,7 +5680,9 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             raise _error(f"manifest source {source_id} is absent from delivery view")
         prep = prepared.get(source.get("preparationRequirementKey", ""))
         if prep is not None:
-            _verify_solid_asset(project_root / view_source["path"], content_hash, prep)
+            _verify_background_asset(
+                project_root / view_source["path"], content_hash, prep
+            )
         artifacts[artifact_key] = _InputArtifact(
             artifact_key,
             project_root / view_source["path"],
@@ -5817,7 +5840,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             and not original_path.name.startswith(f"{source_id}.original.")
         ):
             raise _error(
-                f"solid still original {source_id} has a mismatched archive name"
+                f"still background original {source_id} has a mismatched archive name"
             )
         if _file_hash(original_path) != source["originalHash"]:
             raise _error(
