@@ -5,14 +5,14 @@ import { isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
 // Never use this state as an authorization role.
 export const row2States = Object.freeze(["default", "role-producer", "role-viewer", "stash", "comments"]);
 export function row2State(value) {
-  return value === "viewer-comments" || row2States.includes(value) ? value : "default";
+  return value === "viewer-comments" || value === "closed" || row2States.includes(value) ? value : "default";
 }
 
-// Only the real sidebar panels can be selected by address. Role templates are
+// The address selects a real panel or explicit closure. Role templates are
 // never URL-selectable.
 export function sidebarPanel(params) {
   const requested = params?.get("panel");
-  if (requested === "stash" || requested === "comments") return requested;
+  if (requested === "stash" || requested === "comments" || requested === "closed") return requested;
   // r36's srtStart: Sorting opens with Stash where the Library was. Sorting has no Library tab.
   return params?.get("z56-state") === "sorting" ? "stash" : "library";
 }
@@ -23,7 +23,7 @@ export function row2Selected(role, requested) {
   if (isAuthoringReadOnly(role)) {
     return isAuthoringRole(role) && requested === "comments" ? "viewer-comments" : "role-viewer";
   }
-  if (requested === "stash" || requested === "comments") return requested;
+  if (requested === "stash" || requested === "comments" || requested === "closed") return requested;
   return role === "producer" ? "role-producer" : "default";
 }
 
@@ -34,6 +34,7 @@ export const row2Markers = Object.freeze(["data-otosort", "data-oback", "data-un
 
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
+  if (state === "closed") return null;
   return state === "viewer-comments" ? "comments" : state === "stash" || state === "comments" ? state : "library";
 }
 
@@ -46,9 +47,21 @@ export function tabAddress(href, tab) {
   return url.href;
 }
 
+// Only Extras wires this close action. Keep its picker selection in the address
+// so opening Stash again returns to the same view, not to Notes.
+export function closeExtrasAddress(href) {
+  const url = new URL(href);
+  url.searchParams.set("panel", "closed");
+  return url.href;
+}
+
+export function sidebarClosed(role, params) {
+  return row2Selected(role, sidebarPanel(params)) === "closed";
+}
+
 export function shouldMountLibrary(ctx) {
   const selected = row2Tab(row2Selected(ctx.savedProject?.headerContext?.role, sidebarPanel(ctx.params)));
-  return Boolean(ctx.savedProject) && selected !== "stash" && selected !== "comments";
+  return Boolean(ctx.savedProject) && selected === "library";
 }
 
 /** Show another view of this project: in place (#1982) when the page can, else by loading it. */

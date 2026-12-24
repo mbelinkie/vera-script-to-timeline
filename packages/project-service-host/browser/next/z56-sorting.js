@@ -32,6 +32,8 @@ export const z56Templates = [headOpen, headCollapsed, rowSplit, rowLater, rowFoo
 export const sortingRequested = params => params.get("z56-state") === "sorting";
 export function sortingAddress(href) {
   const url = new URL(href);
+  // Entering Sorting opens Stash if the author explicitly closed the sidebar.
+  if (url.searchParams.get("panel") === "closed") url.searchParams.set("panel", "stash");
   url.searchParams.set("z56-state", "sorting");
   return url.href;
 }
