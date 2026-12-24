@@ -8,9 +8,12 @@ import {
   compactCommentStateV2,
   createCommentStateV2,
   deserializeCommentStateV2,
+  isRedactedCommentOperationV2,
+  redactCommentOperationV2,
   serializeCommentStateV2,
   type CommentAnchorCaptureV2,
   type CommentOperationV2,
+  type CommentRecordV2,
   type CommentMessageV2,
   type CommentStateV2,
   type CommentThreadV2,
@@ -37,6 +40,8 @@ import {
 } from "./model.js";
 
 export const MAX_COMMENT_OPERATIONS = 5_000;
+/** Deletions do not count towards the limit, so deleting always stays possible: at most one for each message. */
+export const MAX_SAVED_COMMENT_OPERATIONS = 2 * MAX_COMMENT_OPERATIONS;
 const MAX_STATE_BYTES = 8 * 1024 * 1024;
 
 interface DocumentRow {
@@ -186,6 +191,12 @@ async function readCommentState(
       state.document.projectId !== projectId || state.document.id !== document.id ||
       fingerprint(state.document) !== fingerprint(document)) throw unavailable();
   return { state, row };
+}
+
+/** Folded comment operations keep the revision they made; the rest follow on from the fold. */
+function savedOperations(state: CommentStateV2): { revision: number; operation: CommentRecordV2 }[] {
+  return [...state.compacted?.operations ?? [],
+    ...state.history.map((operation, index) => ({ operation, revision: (state.compacted?.revision ?? 0) + index + 1 }))];
 }
 
 /** The digest of the state each comment operation in `history` was saved in, by revision. */
@@ -372,6 +383,7 @@ async function eventTimes(db: SqlClient, projectId: string): Promise<Map<number,
 }
 
 function messageView({ versions, ...message }: CommentMessageV2, times: (string | undefined)[]): CommentMessageView {
+  if (message.deleted) return message;
   const at = (key: "postedAt" | "editedAt", value: string | undefined) => value === undefined ? {} : { [key]: value };
   return { ...message, ...at("postedAt", times[0]), ...(versions && { ...at("editedAt", times[versions.length]),
     versions: versions.map(({ body }, index) => ({ body, ...at("postedAt", times[index]) })).reverse() }) };
@@ -396,9 +408,7 @@ export class ProjectCommentService {
           const savedAt = await eventTimes(db, projectId);
           // Each message's save times in order: posted, then every edit.
           const times = new Map<string, (string | undefined)[]>();
-          // Folded comment operations keep the revision they made; the rest follow on from the fold.
-          const saved = [...state.compacted?.operations ?? [],
-            ...state.history.map((operation, index) => ({ operation, revision: (state.compacted?.revision ?? 0) + index + 1 }))];
+          const saved = savedOperations(state);
           for (const { operation, revision } of saved) {
             if (!("messageId" in operation)) continue;
             const list = times.get(operation.messageId) ?? [];
@@ -409,9 +419,11 @@ export class ProjectCommentService {
             messages: thread.messages.map(message => messageView(message, times.get(message.id) ?? [])) }));
           const historyByThread = new Map(threads.map(thread => [thread.id, thread.history]));
           // Project the replayed log without exposing document edits or selection evidence.
+          const present = new Set(threads.flatMap(thread => thread.messages.map(({ id }) => id)));
           for (const { operation } of saved) {
-            // An edit is shown with its message, as its earlier versions.
-            if ("threadId" in operation && operation.kind !== "edit") {
+            // An edit is shown with its message, as its earlier versions. A deleted reply leaves no trace.
+            if ("threadId" in operation && operation.kind !== "edit" && operation.kind !== "delete" &&
+                !(operation.kind === "reply" && !present.has(operation.messageId))) {
               historyByThread.get(operation.threadId)?.push({ kind: operation.kind, actorId: operation.actorId });
             }
           }
@@ -461,7 +473,7 @@ export class ProjectCommentService {
     // Snapshot the normalized input before selecting the permission and awaiting the transaction.
     const parsed = trustedCommentOperation(principal.principalId, mutationId, input.operation);
     // Every role may write and change its own words. Whose words they are is checked below, under the lock.
-    const discussion = parsed.kind === "create" || parsed.kind === "reply" || parsed.kind === "edit";
+    const discussion = ["create", "reply", "edit", "delete"].includes(parsed.kind);
     if (!discussion && this.resolveAnchors && input.writeSessionId === undefined) {
       throw new ProjectAuthError("action_not_allowed", 403);
     }
@@ -493,14 +505,16 @@ export class ProjectCommentService {
             const original = folded?.operation ?? state.history[revision - (state.compacted?.revision ?? 0) - 1];
             if (revision === 0 || safeInt(event.expected_comment_revision) !== expected ||
                 safeInt(event.document_revision) > doc.revision ||
-                JSON.stringify(original) !== event.operation_json ||
-                JSON.stringify(original) !== JSON.stringify(operation)) throw unavailable();
+                JSON.stringify(original) !== event.operation_json || JSON.stringify(original) !== JSON.stringify(
+                original && isRedactedCommentOperationV2(original) && "body" in operation
+                  ? redactCommentOperationV2(operation) : operation)) throw unavailable();
             // Reconstitute the exact original saved-state digest, not the
-            // possibly newer comment head digest.
+            // possibly newer comment head digest. Deleting a message changes
+            // the digest of what follows it, except where history is folded.
             return { projectId, clientMutationId: mutationId, commentRevision: revision,
               digest: receiptDigest(state, revision), duplicateDelivery: true };
           }
-          const own = operation.kind === "edit" ? state.threads.find(({ id }) => id === operation.threadId)
+          const own = operation.kind === "edit" || operation.kind === "delete" ? state.threads.find(({ id }) => id === operation.threadId)
             ?.messages.find(({ id }) => id === operation.messageId) : undefined;
           // No role, Producer included, changes someone else's words.
           if (own && own.actorId !== actor) throw new ProjectAuthError("action_not_allowed", 403);
@@ -542,6 +556,17 @@ export class ProjectCommentService {
           const stored = await persistCommentState(
             db, projectId, doc.document.id, doc.revision, row, result.state, actor,
           );
+          if (operation.kind === "delete") {
+            // The log holds its own copy of every text: remove it in the same transaction as the state's.
+            const before = new Map(savedOperations(state).map(({ revision, operation }) => [revision, operation]));
+            for (const { revision, operation: record } of savedOperations(result.state)) {
+              if (record === before.get(revision) || !isRedactedCommentOperationV2(record)) continue;
+              const erased = await db.query<{ project_id: string }>(
+                "UPDATE stt_comment_events SET operation_json=$3 WHERE project_id=$1 AND comment_revision=$2 RETURNING project_id",
+                [projectId, revision, JSON.stringify(record)]);
+              if (!erased.rows[0]) throw unavailable();
+            }
+          }
           await db.query(
             "INSERT INTO stt_comment_events(project_id,comment_revision,expected_comment_revision," +
               "document_revision,actor_id,client_mutation_id,request_digest,operation_json) " +

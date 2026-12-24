@@ -8,9 +8,9 @@ import type { NarrationBlockV2 } from "@vera/contracts/v2";
 import { accountFixture, holdCommentRefresh, isPresenceTicket } from "./account-fixture.js";
 
 // Everything here is posted within the minute, so each message's time reads "Just now", and your own
-// messages have Edit (r2). Both have their own checks in next-comment-types and next-comment-edit.
+// messages have Edit and Delete (r2). These have their own checks in next-comment-types, -edit and -delete.
 const lines = async (locator: { innerText(): Promise<string> }) =>
-  (await locator.innerText()).split("\n").filter(line => line && !["Just now", "Edit"].includes(line));
+  (await locator.innerText()).split("\n").filter(line => line && !["Just now", "Edit", "Delete"].includes(line));
 
 // #1562: a request-start event alone cannot distinguish a rejected mutation,
 // a failed/stale readback, or a saved reply that never reaches the discussion.

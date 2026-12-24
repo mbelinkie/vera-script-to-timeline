@@ -412,6 +412,30 @@ it("replays an edit with its earlier versions, and only the author's (#1075)", (
   }
 });
 
+it("replays a deletion without the deleted words, and refuses a history that kept or lost them (#1351)", () => {
+  const { document, anchors } = fixture();
+  const ops: CommentOperationV2[] = [
+    { id: "d1", actorId, kind: "create", threadId: "t", messageId: "m1", body: "SECRET one", mentionActorIds: ["a"], anchor: anchors[0]! },
+    { id: "d2", actorId, kind: "edit", threadId: "t", messageId: "m1", body: "SECRET two", mentionActorIds: [] },
+    { id: "d3", actorId: "other", kind: "reply", threadId: "t", messageId: "m2", body: "Kept", mentionActorIds: [] },
+  ];
+  const before = ops.reduce(apply, createCommentStateV2(document));
+  const deletion: CommentOperationV2 = { id: "d4", actorId, kind: "delete", threadId: "t", messageId: "m1" };
+  expect(applyCommentOperationV2(before, 3, { ...deletion, actorId: "other" })).toMatchObject({ ok: false, state: before });
+  const state = apply(before, deletion);
+  expect(state.threads[0]!.messages).toEqual([{ id: "m1", actorId, body: "", mentionActorIds: [], deleted: true },
+    { id: "m2", actorId: "other", body: "Kept", mentionActorIds: [] }]);
+  const json = serializeCommentStateV2(state);
+  expect(json).not.toContain("SECRET");
+  expect(deserializeCommentStateV2(json)).toEqual(state);
+  const saved = JSON.parse(json) as { operations: Record<string, unknown>[] };
+  const withOperations = (operations: Record<string, unknown>[]) => JSON.stringify({ ...saved, operations });
+  expect(() => deserializeCommentStateV2(withOperations([...ops, deletion]))).toThrow("still saved");
+  expect(() => deserializeCommentStateV2(withOperations(saved.operations.slice(0, 3)))).toThrow("no deletion");
+  expect(applyCommentOperationV2(createCommentStateV2(document), 0, saved.operations[0] as unknown as CommentOperationV2)).toMatchObject({ ok: false });
+  expect(apply(state, { ...deletion, id: "d5", actorId: "other", messageId: "m2" }).threads).toEqual([]);
+});
+
 it("folds edited comments, and keeps the revision every comment operation made (#2033)", () => {
   const { document, anchors } = fixture();
   let state = apply(createCommentStateV2(document), create(anchors[0]!, 1));
@@ -438,4 +462,45 @@ it("folds edited comments, and keeps the revision every comment operation made (
     tampered.threads[0]!.messages[0]!.versions[1]!.body = "Changed";
     expect(() => deserializeCommentStateV2(JSON.stringify({ ...JSON.parse(serializeCommentStateV2(reloaded)) as object, compacted: tampered }))).toThrow("do not match");
   }
+});
+
+it("deletes a comment whose history is folded, before, across and after the fold (#1351, #2033)", () => {
+  const { document, anchors } = fixture();
+  const save = (n: number): CommentOperationV2 =>
+    ({ id: "save-" + n, actorId, kind: "replace_document", document: { ...document, title: "Save " + n, rowEditRevision: n } });
+  const deletion: CommentOperationV2 = { id: "gone", actorId, kind: "delete", threadId: "t", messageId: "m1" };
+  const written: CommentOperationV2[] = [
+    { id: "c1", actorId, kind: "create", threadId: "t", messageId: "m1", body: "SECRET one", mentionActorIds: ["a"], anchor: anchors[0]! },
+    { id: "c2", actorId, kind: "edit", threadId: "t", messageId: "m1", body: "SECRET two", mentionActorIds: [] },
+    { id: "c3", actorId: "other", kind: "reply", threadId: "t", messageId: "m2", body: "Kept", mentionActorIds: [] },
+  ];
+  const digests = new Map(Array.from({ length: 9 }, (_, n) => [n + 1, "digest-" + (n + 1)]));
+  const fold = (state: ReturnType<typeof apply>, keepLatestEdit: boolean) => compactCommentStateV2(state, keepLatestEdit, digests);
+  const start = [...written, save(1)].reduce(apply, createCommentStateV2(document));
+  const states = {
+    before: fold(apply(apply(start, deletion), save(2)), true),
+    // The words are folded, and the deletion follows the fold.
+    across: fold(apply(start, deletion), true),
+    after: apply(fold(start, false), deletion),
+    twice: fold(apply(apply(fold(start, false), deletion), save(2)), false),
+  };
+  for (const [name, state] of Object.entries(states)) {
+    const json = serializeCommentStateV2(state);
+    expect(json, name).not.toContain("SECRET");
+    expect(deserializeCommentStateV2(json), name).toEqual(state);
+    expect(state.threads[0]!.messages, name).toEqual([{ id: "m1", actorId, body: "", mentionActorIds: [], deleted: true },
+      { id: "m2", actorId: "other", body: "Kept", mentionActorIds: [] }]);
+    expect(state.compacted!.operations[0], name).toMatchObject({ revision: 1, digest: "digest-1", operation: { id: "c1", redacted: true } });
+    // Neither the message nor, once it is gone, the thread gives its ID back.
+    const reply: CommentOperationV2 = { id: "r", actorId, kind: "reply", threadId: "t", messageId: "m1", body: "Back", mentionActorIds: [] };
+    expect(applyCommentOperationV2(state, state.revision, reply), name).toMatchObject({ ok: false, error: "Duplicate message ID." });
+    const empty = apply(state, { id: "gone-2", actorId: "other", kind: "delete", threadId: "t", messageId: "m2" });
+    expect(deserializeCommentStateV2(serializeCommentStateV2(empty)).threads, name).toEqual([]);
+    expect(applyCommentOperationV2(empty, empty.revision, { ...written[0]!, id: "c9", messageId: "m9" } as CommentOperationV2), name)
+      .toMatchObject({ ok: false, error: "Duplicate thread ID." });
+  }
+  // A fold that kept the words of a message deleted later, or lost them without a deletion, is refused.
+  const saved = JSON.parse(serializeCommentStateV2(states.after)) as { compacted: unknown; operations: unknown[] };
+  expect(() => deserializeCommentStateV2(JSON.stringify({ ...saved, compacted: fold(start, false).compacted }))).toThrow("still saved");
+  expect(() => deserializeCommentStateV2(JSON.stringify({ ...saved, operations: [] }))).toThrow("no deletion");
 });
