@@ -229,8 +229,26 @@ it("the classic editor follows the lock too, and keeps refused words to copy", a
     expect(await savedTexts(h)).toEqual(["Classic row typed"]);
     await expect.poll(() => notice.innerText()).toBe("Locked by a Producer. You can read and comment.");
     await expect.poll(() => row.count()).toBe(0);
+    // Naming a saved version changes no words, so it still works here too.
+    const history = alex.locator("#history-sidebar"), named = history.locator('[data-history-focus="name"]');
+    await alex.locator("#open-history").click();
+    await named.fill("Before the build");
+    await named.press("Enter");
+    await expect.poll(() => history.innerText()).toContain("Before the build");
+    expect((await h.documents.listCheckpoints(h.projectId, h.actors.owner!)).checkpoints.map(({ name }) => name)).toEqual(["Before the build"]);
+    // A write refused by the lock is not lost access: the page stays connected and goes on reading.
+    await alex.route("**/checkpoints", (route) => route.request().method() === "POST"
+      ? route.fulfill({ status: 403, json: { error: "script_locked" } }) : route.fallback());
+    await named.fill("Refused");
+    const refused = alex.waitForResponse((response) => response.status() === 403);
+    await named.press("Enter");
+    await refused;
+    await alex.unroute("**/checkpoints");
+    expect(await alex.locator("#account-notice").isVisible()).toBe(false);
+    await alex.locator("#close-history").click();
     await lock(s, false);
     await expect.poll(() => row.count()).toBe(1);
+    await synced();
     await cutNetwork(alex);
     await expect.poll(() => alex.locator(".collaboration-panel__sync").innerText()).toBe("Offline");
     await row.click();

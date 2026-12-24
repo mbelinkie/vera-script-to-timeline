@@ -499,9 +499,9 @@ function observeLiveAuthoring(binding) {
   }
   comments?.sync();
 }
-const canEditAccount = () => !accountPanel.accountMode() ||
-  !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor") &&
-  !liveAuthoring?.readState().lockedOut;
+const mayEditAccount = () => !accountPanel.accountMode() ||
+  !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
+const canEditAccount = () => mayEditAccount() && (!accountPanel.accountMode() || !liveAuthoring?.readState().lockedOut);
 const canRename = () => !accountPanel.accountMode() || accountRole === "producer" && !accountPanel.catalogManaged();
 const accountPanel = mountAccountPanel({
   root: element("account-panel"), request: api,
@@ -574,10 +574,12 @@ element("account-discard").addEventListener("click", async () => {
 async function accountFetch(path, options = {}) {
   // Discussion actions have their own server-side role and lease checks.
   const commentOperation = /^\/authoring\/projects\/[a-f0-9-]{36}\/comments\/operations$/iu.test(path);
+  // Naming a saved version changes no words, so it goes on while the script is locked (#2046).
+  const namesVersion = options.method === "POST" && /^\/authoring\/projects\/[a-f0-9-]{36}\/checkpoints$/iu.test(path);
   if (accountPanel.accountMode() && options.method && options.method !== "GET" &&
       !path.endsWith("/projection") && !path.endsWith("/prompter-export") &&
       !path.endsWith("/visual-preview") && !path.endsWith("/write-session") && path !== "/authoring/projects" &&
-      !commentOperation && !canEditAccount()) {
+      !commentOperation && !(namesVersion ? mayEditAccount() : canEditAccount())) {
     throw new ApiError(403, { error: "action_not_allowed" });
   }
   const generation = accountGeneration;
@@ -587,7 +589,9 @@ async function accountFetch(path, options = {}) {
   if (accountPanel.accountMode() && generation !== accountGeneration) {
     throw new ApiError(409, { error: "access_changed" });
   }
-  if (accountPanel.accountMode() && !path.endsWith("/access") && [401, 403].includes(response.status)) {
+  if (accountPanel.accountMode() && !path.endsWith("/access") && [401, 403].includes(response.status) &&
+      // A lock refuses the edit, not the person: their access and connection stay as they are.
+      (await response.clone().json().catch(() => null))?.error !== "script_locked") {
     if (!commentOperation && options.method && options.method !== "GET") {
       updateAccountAccess({ role: accountRole, unavailable: true });
     }
