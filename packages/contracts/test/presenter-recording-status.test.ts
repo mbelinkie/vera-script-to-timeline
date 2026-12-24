@@ -371,7 +371,8 @@ describe("the states", () => {
       expect(states(retype(base, "c d", "c. D"), readings), JSON.stringify(said)).toEqual(["recorded", "recorded"]);
       expect(states(retype(retype(base, "c d", "c. D"), " b ", " y "), readings)).toEqual(["changed", "recorded"]);
     }
-    // Two of its three words wrong, or its only word, is not a recording of it.
+    // One of two words is half the sentence. Two of its three words wrong, or its only word, is no better.
+    expect(states(retype(base, "b c", "b. C"), [heard(rowAt(base), "a", "j", T1, { said: { 0: "" } })])).toEqual(["never_recorded", "recorded"]);
     expect(states(retype(base, "c d", "c. D"), [heard(rowAt(base), "a", "j", T1, { said: { 1: "x", 2: "x" } })])).toEqual(["never_recorded", "recorded"]);
     expect(states(retype(base, "a b", "a. B"), [heard(rowAt(base), "a", "j", T1, { said: { 0: "" } })])).toEqual(["never_recorded", "recorded"]);
     // Nor is part of a take that was no good as a whole.
@@ -502,16 +503,26 @@ describe("the states", () => {
       const others = marked(document);
       expect(others[0]).toBe("x");
       expect(marked(retype(retype(document, " c d", " d"), " d", " c d"))).toEqual(others);
-      // At the start, at the end, two at once, and as the take said it.
+      // At the start, at the end, and two at once.
       expect(marked(retype(retype(document, "a b", "b"), "b", "a b"))).toEqual(others);
       expect(marked(retype(retype(document, " i j.", "."), ".", " i j."))).toEqual(others);
-      expect(marked(retype(retype(document, " c d e", " e"), " e", " c dee e"))).toEqual(others);
-      // Another word, one too many, the wrong order, or a word from elsewhere still counts.
+      expect(marked(retype(retype(document, " c d e", " e"), " e", " c d e"))).toEqual(others);
+      // The take's own word for it, which differs from the script it was read from, or another word, one too many, the wrong order, or a word from elsewhere still counts.
+      expect(marked(retype(retype(document, " c d e", " e"), " e", " c dee e"))).toEqual(["dee", ...others]);
       expect(marked(retype(retype(document, " c d e", " e"), " e", " c zz e"))).toEqual(["zz", ...others]);
       expect(marked(retype(retype(document, " c d", " d"), " d", " c c d"))).toEqual(["c", ...others]);
       expect(marked(retype(retype(document, " c d e", " e"), " e", " d c e"))).toHaveLength(others.length + 1);
       expect(marked(retype(document, " c d", " c g d"))).toEqual(["g", ...others]);
     }
+  });
+
+  it("marks a word that moved, and only one of two copies of a word that was there once", () => {
+    const base = docOf(rowOf(1, "a b c d e."));
+    const readings = [heard(rowAt(base), "a", "e", T1)];
+    const marked = (document: ScriptDocumentV2) => status(document, readings).sentences.map(({ changedTokenIds }) =>
+      changedTokenIds.map((tokenId) => rowAt(document).tokens.find((token) => token.id === tokenId)!.value));
+    expect(marked(retype(retype(base, "a b", "b"), "c d", "c. A d"))).toEqual([[], ["A"]]);
+    expect(marked(retype(retype(base, " c d", " d"), "b d", "b c. C d"))).toEqual([[], ["C"]]);
   });
 
   it("stage directions are not sentences and never count", () => {

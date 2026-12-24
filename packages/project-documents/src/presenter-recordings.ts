@@ -450,7 +450,8 @@ export class PresenterRecordingsService {
   /**
    * The save that first had each entry as it is now. It looks halfway each
    * time, so a long History costs a few reads. Words changed there and back
-   * more than once can get the date of an earlier change.
+   * more than once can get the date of an earlier change. Without a version it
+   * needs, because that one is damaged, an entry has no date.
    */
   private async entryDates(
     projectId: string, principal: PrincipalRef, questions: readonly PresenterEntryQuestionV2[], headRevision: number,
@@ -465,26 +466,35 @@ export class PresenterRecordingsService {
         [projectId, Math.min(...questions.map(({ after }) => after)), headRevision],
       )).rows;
       const versions = new SavedVersions(db, projectId);
-      const read = new Map<number, NarrationBlockV2[]>();
+      const read = new Map<number, NarrationBlockV2[] | null>();
       const rowsAt = async (index: number) => {
         const known = read.get(index);
-        if (known) return known;
+        if (known !== undefined) return known;
         const saved = (await db.query<StoredVersion>(
           "SELECT " + STORED_VERSION_COLUMNS + " FROM stt_document_revisions r WHERE r.project_id=$1 AND r.revision=$2",
           [projectId, saves[index]!.revision],
         )).rows[0]!;
-        const { activeDraft } = verified<ScriptDocumentV2>((await versions.open(saved)).document_json, saved.content_digest);
-        const rows = activeDraft.blocks.flatMap((block) => block.type === "narration" ? [block] : []);
+        let rows: NarrationBlockV2[] | null = null;
+        try {
+          const { activeDraft } = verified<ScriptDocumentV2>((await versions.open(saved)).document_json, saved.content_digest);
+          rows = activeDraft.blocks.flatMap((block) => block.type === "narration" ? [block] : []);
+        } catch (error) {
+          if (!(error instanceof ProjectDocumentError)) throw error;
+        }
         read.set(index, rows);
         return rows;
       };
-      for (const { entry, after, asNow } of questions) {
+      questions: for (const { entry, after, asNow } of questions) {
         let before = saves.findIndex(({ revision }) => Number(revision) === after);
         let since = saves.length - 1;
-        if (before < 0 || before >= since || asNow(await rowsAt(before))) continue;
+        if (before < 0 || before >= since) continue;
+        const first = await rowsAt(before);
+        if (first === null || asNow(first)) continue;
         while (since - before > 1) {
           const middle = Math.floor((before + since) / 2);
-          if (asNow(await rowsAt(middle))) since = middle;
+          const rows = await rowsAt(middle);
+          if (rows === null) continue questions;
+          if (asNow(rows)) since = middle;
           else before = middle;
         }
         dates.set(entry, new Date(saves[since]!.created_at).toISOString());

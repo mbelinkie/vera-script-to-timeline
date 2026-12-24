@@ -31,8 +31,14 @@ export default {
     let timer;
     const current = () => ctx.edits?.state?.() ?? { revision: saved.head.revision, save: "saved", document: saved.head.document };
     const follow = () => {
+      if (read.revision === null) {
+        // No answer yet. After a failure it asks again by itself, or the tab would have no count until the page is reloaded.
+        clearTimeout(timer);
+        if (read.failed && read.wait !== null) timer = setTimeout(() => void read.refresh(request), read.wait);
+        return;
+      }
       const { revision, save } = current();
-      if (save !== "saved" || read.revision === null || revision <= read.revision || read.wait === null) return;
+      if (save !== "saved" || revision <= read.revision || read.wait === null) return;
       clearTimeout(timer);
       timer = setTimeout(() => void read.refresh(request), read.wait);
     };

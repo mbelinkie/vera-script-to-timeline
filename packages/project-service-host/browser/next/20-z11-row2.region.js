@@ -73,7 +73,7 @@ export default {
       },
       root => {
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
-        if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role) && saved.commentAccount?.active && selected(ctx) === "role-viewer") {
+        if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role) && saved.commentAccount?.active && ["role-viewer", "viewer-recording"].includes(selected(ctx))) {
           const button = root.querySelector("[data-cmt-view-btn]");
           button?.removeAttribute("data-z11-unwired");
           button?.setAttribute("data-z11-tab", "comments");

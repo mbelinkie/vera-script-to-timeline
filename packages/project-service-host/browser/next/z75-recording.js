@@ -1,4 +1,5 @@
 // TL#1929: the Recording list in the side panel, matching S03 Recording Status r6.3, F1 to F5.
+import { cssZoom } from "./z34-connectors.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import {
   bySection, chosenOption, entryKey, entryNote, FILTERS, filterEntries, filtering, KINDS, pictureName, plural, quoteParts,
@@ -125,6 +126,9 @@ export function createRecordingList(document, { read, view, retry, select }) {
       event.stopPropagation();
     });
     holder.append(element);
+    // The panel cuts off what does not fit in it, so a menu near its right edge moves left.
+    const box = element.getBoundingClientRect(), over = box.right - filters.getBoundingClientRect().right;
+    if (over > 0) element.style.left = -over / cssZoom(element, box) + "px";
     menu = { element, button };
     button.setAttribute("aria-expanded", "true");
     (fromEnd ? items.at(-1) : items.find(item => item.getAttribute("aria-checked") === "true")).focus({ preventScroll: true });

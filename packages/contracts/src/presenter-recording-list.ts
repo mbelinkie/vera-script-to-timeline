@@ -24,8 +24,8 @@ export interface PresenterRecordingListEntryV2 extends PresenterRecordingEntryV2
 
 export type PresenterEntryWordsV2 = Pick<PresenterRecordingListEntryV2, "quote" | "changed" | "availability">;
 
-/** The outer marks of a changed word, such as a full stop, did not change with it. */
-const OUTER_MARKS = /^[^\p{L}\p{N}$€£%]+|[^\p{L}\p{N}$€£%]+$/gu;
+/** The punctuation round a changed word did not change with it. Any other sign, such as ¥ or °, may be the change. */
+const OUTER_MARKS = /^[\s.,;:!?…"'“”‘’()[\]{}«»—–]+|[\s.,;:!?…"'“”‘’()[\]{}«»—–]+$/gu;
 
 export function presenterEntryWordsV2(document: ScriptDocumentV2, status: PresenterRecordingStatusV2): PresenterEntryWordsV2[] {
   const rows = new Map(document.activeDraft.blocks.flatMap((block) => block.type === "narration" ? [[block.id, block] as const] : []));

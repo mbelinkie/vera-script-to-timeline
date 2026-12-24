@@ -187,6 +187,9 @@ it("a Viewer sees the same list", async () => {
   expect(await shown(viewer)).toEqual(await shown(owner));
   expect(await viewer.locator("[data-rec-btn]").getAttribute("aria-pressed")).toBe("true");
   expect(await viewer.locator("[data-foot-btn]").getAttribute("aria-pressed")).toBe("false");
+  // Comments opens from here as it does from the Library.
+  await viewer.locator("[data-cmt-view-btn]").click();
+  await viewer.waitForURL(/panel=comments/u, { timeout: 10_000 });
   await Promise.all([viewer, owner].map(page => page.context().close()));
 });
 
@@ -276,6 +279,36 @@ it("a first read that fails says so, and Try again keeps the keyboard's place un
   works = true;
   await page.keyboard.press("Enter");
   await entries(page).nth(10).waitFor();
+  await page.context().close();
+});
+
+it("a first read that fails while another tab is open is asked again by itself", async () => {
+  const page = await open(hosts.some, { query: "&panel=library", dated: false });
+  let failures = 0;
+  await page.route("**/presenter-recordings/status", route => failures ? route.continue() : (failures += 1, route.fulfill({ status: 503, body: "{}" })));
+  await page.reload();
+  await expect.poll(() => page.locator("[data-rec-btn]").innerText(), { timeout: 10_000 }).toMatch(/11/u);
+  expect(failures).toBe(1);
+  await page.context().close();
+});
+
+it.each([1400, 1024])("every filter menu is whole at %i wide, also with the longest names chosen", async width => {
+  const page = await open(hosts.some, { width });
+  await entries(page).nth(10).waitFor();
+  const inside = async (filter: string) => {
+    await page.locator(`[data-z75-filter="${filter}"]`).click();
+    const edges = await page.evaluate(() => {
+      const menu = document.querySelector(".z75-menu")!.getBoundingClientRect(), panel = document.querySelector(".z75-recording")!.getBoundingClientRect();
+      return { left: menu.left - panel.left, right: panel.right - menu.right };
+    });
+    await page.keyboard.press("Escape");
+    expect(Math.min(edges.left, edges.right), filter + JSON.stringify(edges)).toBeGreaterThanOrEqual(-0.5);
+  };
+  for (const filter of ["picture", "needs", "more"]) await inside(filter);
+  await pick(page, "picture", "undecided");
+  await pick(page, "needs", "video_missing");
+  await pick(page, "more", "offline");
+  for (const filter of ["picture", "needs", "more"]) await inside(filter);
   await page.context().close();
 });
 

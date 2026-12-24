@@ -34,6 +34,15 @@ describe("the words of a Recording list entry", () => {
   });
 });
 
+it("marks a changed sign or accent, not only the letters and figures beside it", () => {
+  for (const value of ["¥7", "-5", "5°", "C++", "@3", "cafe\u0301"]) {
+    const document = docOf(rowOf(1, `a (${value}), b.`));
+    const changedTokenIds = [token(document, "(")];
+    const [words] = presenterEntryWordsV2(document, status([entry(document, "changed", "a", "b.")], { changedTokenIds }));
+    expect(words!.changed.map(([from, to]) => words!.quote.slice(from, to))).toEqual([value]);
+  }
+});
+
 describe("what History is asked", () => {
   const then = docOf(rowOf(1, "a b c d e. f g h."));
   const recorded = new Map([[id(72_001), { revision: 4, document: then }]]);

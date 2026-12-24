@@ -135,6 +135,19 @@ describe("recording status of the saved script", () => {
     expect(opened.length).toBeLessThanOrEqual(8);
   });
 
+  it("a damaged version in History costs only the date, never the list", async () => {
+    const h = await setup();
+    await h.recordings.publish(PROJECT, h.owner, h.submission);
+    await h.euros();
+    for (let n = 0; n < 6; n += 1) await h.save({ ...example().rewordedScript, title: `Harbor gate ${n}` });
+    const { revision } = await h.head();
+    const intact = await h.recordings.status(PROJECT, h.viewer);
+    expect(intact.entries).toMatchObject([{ kind: "changed", changedAt: expect.any(String) as string }]);
+    await h.db.query("ALTER TABLE stt_document_revisions DISABLE TRIGGER USER");
+    await h.db.query("UPDATE stt_document_revisions SET content_digest=$2 WHERE revision>1 AND revision<$1", [revision, `sha256:${"0".repeat(64)}`]);
+    expect(await h.recordings.status(PROJECT, h.viewer)).toEqual({ ...intact, entries: [{ ...intact.entries[0], changedAt: null }] });
+  });
+
   it("answers 'unknown' when asking for the files fails", async () => {
     const h = await setup(() => Promise.reject(new Error("no Mac")));
     await h.recordings.publish(PROJECT, h.owner, h.submission);
