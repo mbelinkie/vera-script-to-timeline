@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import json
-import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -33,19 +31,13 @@ from .build_timeline_once import (
 from .observe_timeline_cli import observe_current
 from .package_cache import default_cache_root
 from .presenter_warning_validation import narration_trim_warnings
-from .row_timeline_map import (
-    make_row_timeline_map,
-    observe_item_details,
-)
-from .three_way_compare import compare_three_way_rows
+from .three_way_compare import _document_rows, compare_three_way_rows
 from .timeline_baseline import (
-    RECORD_NAME,
-    RECORD_SCHEMA,
-    Baseline,
-    compose,
     finished_row_audio_treatment,
     load_baseline,
 )
+from .timeline_mixed import project_mixed
+from .timeline_update_baseline import discard_baseline, publish, write_baseline
 from .transition_delivery_v2 import is_edge_wipe
 from .workflow_v2 import (
     VerifiedPackageV2,
@@ -87,82 +79,6 @@ def prepare_current(options: UpdateOptions, timings: StageTimings) -> VerifiedPa
     return checked
 
 
-def _publish(path: Path, value: Any) -> None:
-    """Replace a record atomically so a crash never leaves half a file."""
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
-    os.replace(temporary, path)
-
-
-def _write_new_baseline(
-    output: Path,
-    baseline: Baseline,
-    current: VerifiedPackageV2,
-    updated_rows: Sequence[str],
-    edits: Sequence[Mapping[str, Any]],
-    items: Mapping[str, tuple[str, int, Any]],
-    archive_name: str,
-) -> None:
-    """Record the timeline as the earlier baseline with the updated rows swapped in.
-
-    The folder is then loaded back exactly as the next command will load it.
-    """
-    saved = baseline.saved
-    manifest, view = compose(
-        baseline.manifest, baseline.view, current.manifest, current.view, updated_rows
-    )
-    uid_by_event = {
-        item["eventId"]: item["resolveItemId"]
-        for row in saved["rows"]
-        for item in row["items"]
-    }
-    for edit in edits:
-        uid_by_event.pop(edit["previousEventId"], None)
-        uid_by_event[edit["eventId"]] = edit["resolveItemId"]
-    observed = []
-    for event in view["events"]:
-        uid = uid_by_event.get(event["id"])
-        if uid is None or uid not in items:
-            raise ValueError("a clip of the updated timeline has no Resolve item")
-        kind, index, item = items[uid]
-        observed.append(
-            {
-                "eventId": event["id"],
-                "resolveItemId": uid,
-                "trackId": event["trackId"],
-                "trackKind": kind,
-                "trackIndex": index,
-                "startFrame": item.GetStart(False),
-                "durationFrames": item.GetDuration(False),
-                **observe_item_details(item),
-            }
-        )
-    row_map = make_row_timeline_map(
-        manifest,
-        view,
-        observed,
-        project_name=saved["projectName"],
-        resolve_project_id=saved["resolveProjectId"],
-        timeline_name=saved["timelineName"],
-        timeline_id=saved["timelineId"],
-        version=2,
-    )
-    _publish(output / "row-timeline-map.json", row_map)
-    _publish(
-        output / RECORD_NAME,
-        {
-            "schemaVersion": RECORD_SCHEMA,
-            "buildId": current.manifest["buildId"],
-            "previousBaseline": str(baseline.root),
-            "updatedRows": list(updated_rows),
-            "timelineName": saved["timelineName"],
-            "timelineId": saved["timelineId"],
-            "archiveTimeline": archive_name,
-        },
-    )
-    load_baseline(output)
-
-
 def _batch(
     edits: Sequence[Mapping[str, Any]], timeline: Any
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -186,60 +102,6 @@ def _batch(
                 }
             )
     return ops, transition_edits
-
-
-def _write_full_baseline(
-    output: Path,
-    baseline: Baseline,
-    current: VerifiedPackageV2,
-    uid_by_event: Mapping[str, str],
-    items: Mapping[str, tuple[str, int, Any]],
-    archive_name: str,
-) -> None:
-    """After a length change the whole timeline matches the current build."""
-    saved = baseline.saved
-    observed = []
-    for event in current.view["events"]:
-        uid = uid_by_event.get(event["id"])
-        if uid is None or uid not in items:
-            raise ValueError("a clip of the updated timeline has no Resolve item")
-        kind, index, item = items[uid]
-        observed.append(
-            {
-                "eventId": event["id"],
-                "resolveItemId": uid,
-                "trackId": event["trackId"],
-                "trackKind": kind,
-                "trackIndex": index,
-                "startFrame": item.GetStart(False),
-                "durationFrames": item.GetDuration(False),
-                **observe_item_details(item),
-            }
-        )
-    row_map = make_row_timeline_map(
-        current.manifest,
-        current.view,
-        observed,
-        project_name=saved["projectName"],
-        resolve_project_id=saved["resolveProjectId"],
-        timeline_name=saved["timelineName"],
-        timeline_id=saved["timelineId"],
-        version=2,
-    )
-    _publish(output / "row-timeline-map.json", row_map)
-    _publish(
-        output / RECORD_NAME,
-        {
-            "schemaVersion": RECORD_SCHEMA,
-            "buildId": current.manifest["buildId"],
-            "mode": "full",
-            "previousBaseline": str(baseline.root),
-            "timelineName": saved["timelineName"],
-            "timelineId": saved["timelineId"],
-            "archiveTimeline": archive_name,
-        },
-    )
-    load_baseline(output)
 
 
 def update_once(
@@ -425,7 +287,7 @@ def update_once(
                 ),
                 status=status,
             )
-            _publish(output / "update-report.json", report)
+            publish(output / "update-report.json", report)
             emit(planning.render_report(report))
             return report
 
@@ -451,8 +313,8 @@ def update_once(
             baseline=native.fingerprint(before),
         )
         attempt = planning.start_attempt(frozen)
-        _publish(output / "update-plan.json", frozen)
-        _publish(output / "update-attempt.json", attempt)
+        publish(output / "update-plan.json", frozen)
+        publish(output / "update-attempt.json", attempt)
         edits = [
             edit
             for plan in plans
@@ -478,6 +340,7 @@ def update_once(
         transition_edits: list[dict[str, Any]] = []
         editor: dict[str, int] = {}
         checked: dict[str, Any] = {"expect": {}, "bonds": [], "end": 0}
+
         if retiming:
             ops, transition_edits = _batch(edits, timeline)
             editor = planning.editor_moves(observation, comparison)[0]
@@ -522,6 +385,53 @@ def update_once(
                 "before working on or running the update again"
             ) from error
 
+        uid_by_event = {
+            item["eventId"]: item["resolveItemId"]
+            for row in saved["rows"]
+            for item in row["items"]
+        }
+        renamed = [edit for edit in edits if "previousEventId" in edit]
+        for edit in renamed:
+            uid_by_event.pop(edit["previousEventId"], None)
+        for edit in renamed:
+            uid_by_event[edit["eventId"]] = edit["resolveItemId"]
+
+        def record_baseline(updated_rows: Sequence[str] | None) -> None:
+            """Keep the updated timeline as the next baseline. None means all of it."""
+            try:
+                manifest, view = (
+                    (current.manifest, current.view)
+                    if updated_rows is None
+                    else project_mixed(
+                        baseline.manifest,
+                        baseline.view,
+                        current.manifest,
+                        current.view,
+                        updated_rows,
+                        _document_rows(baseline_document),
+                        current_order=_document_rows(current_document),
+                    )
+                )
+                write_baseline(
+                    output,
+                    baseline,
+                    current.manifest["buildId"],
+                    manifest,
+                    view,
+                    updated_rows=updated_rows,
+                    uid_by_event=uid_by_event,
+                    changed_events={e["eventId"] for e in edits if "eventId" in e},
+                    items=native.live_items(timeline),
+                    archive_name=archive_name,
+                )
+            except Exception as error:
+                discard_baseline(output)
+                gaps.append(
+                    "The rows were updated, but the new baseline could not be "
+                    f"written ({error}). Build the timeline afresh before the "
+                    "next update."
+                )
+
         if retiming:
             window = current.view["timeline"]
             # A clip he added may run past the script's last frame.
@@ -529,19 +439,11 @@ def update_once(
                 window["startFrame"],
                 max(window["startFrame"] + window["durationFrames"], checked["end"]),
             ]
-            uid_by_event = {
-                item["eventId"]: item["resolveItemId"]
-                for row in saved["rows"]
-                for item in row["items"]
-            }
-            for op in ops:
-                uid_by_event.pop(op["previousEventId"], None)
-                uid_by_event[op["eventId"]] = op["resolveItemId"]
             try:
                 attempt = planning.record_outcome(
                     attempt, planning.LENGTH_CHANGE, "uncertain"
                 )
-                _publish(output / "update-attempt.json", attempt)
+                publish(output / "update-attempt.json", attempt)
                 made = retime.apply(
                     project,
                     timeline,
@@ -610,7 +512,7 @@ def update_once(
                 attempt = planning.record_outcome(
                     attempt, planning.LENGTH_CHANGE, "verified", after=final_print
                 )
-                _publish(output / "update-attempt.json", attempt)
+                publish(output / "update-attempt.json", attempt)
             except Exception as error:
                 # The stop itself must still be reported if the report cannot be saved.
                 with contextlib.suppress(Exception):
@@ -619,23 +521,7 @@ def update_once(
                     "a change to Resolve could not be confirmed; do not run the "
                     f"update again; the archive copy is {archive_name!r} ({error})"
                 ) from error
-            try:
-                _write_full_baseline(
-                    output,
-                    baseline,
-                    current,
-                    uid_by_event,
-                    native.live_items(timeline),
-                    archive_name,
-                )
-            except Exception as error:
-                for name in ("row-timeline-map.json", RECORD_NAME):
-                    (output / name).unlink(missing_ok=True)
-                gaps.append(
-                    "The rows were updated, but the new baseline could not be "
-                    f"written ({error}). Build the timeline afresh before the "
-                    "next update."
-                )
+            record_baseline(None)
             return finish(attempt, archive_name, "updated")
 
         replaced: dict[str, bool] = {}
@@ -643,7 +529,7 @@ def update_once(
         try:
             for position, row_id in enumerate(selected):
                 attempt = planning.record_outcome(attempt, row_id, "uncertain")
-                _publish(output / "update-attempt.json", attempt)
+                publish(output / "update-attempt.json", attempt)
                 items = native.live_items(timeline)
                 for edit in next(p for p in plans if p["rowId"] == row_id)["edits"]:
                     item = items[edit["resolveItemId"]][2]
@@ -667,7 +553,7 @@ def update_once(
                     attempt = planning.record_outcome(
                         attempt, row_id, "verified", after=native.fingerprint(after)
                     )
-                    _publish(output / "update-attempt.json", attempt)
+                    publish(output / "update-attempt.json", attempt)
 
             project = native.save_close_reopen(
                 manager, project, saved["projectName"], saved["resolveProjectId"]
@@ -705,7 +591,7 @@ def update_once(
             attempt = planning.record_outcome(
                 attempt, final[0], "verified", after=final[1]
             )
-            _publish(output / "update-attempt.json", attempt)
+            publish(output / "update-attempt.json", attempt)
         except Exception as error:
             # The stop itself must still be reported if the report cannot be saved.
             with contextlib.suppress(Exception):
@@ -715,23 +601,7 @@ def update_once(
                 f"update again; the archive copy is {archive_name!r} ({error})"
             ) from error
 
-        try:
-            _write_new_baseline(
-                output,
-                baseline,
-                current,
-                selected,
-                edits,
-                native.live_items(timeline),
-                archive_name,
-            )
-        except Exception as error:
-            for name in ("row-timeline-map.json", RECORD_NAME):
-                (output / name).unlink(missing_ok=True)
-            gaps.append(
-                "The rows were updated, but the new baseline could not be "
-                f"written ({error}). Build the timeline afresh before the next update."
-            )
+        record_baseline(selected)
         return finish(attempt, archive_name, "updated")
 
 
