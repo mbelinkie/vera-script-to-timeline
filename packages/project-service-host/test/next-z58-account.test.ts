@@ -5,12 +5,12 @@ import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
-import { accountFixture, isPresenceTicket } from "./account-fixture.js";
+import { accountFixture, holdCommentRefresh, isPresenceTicket } from "./account-fixture.js";
 
-// Everything here is posted within the minute, so each message's time reads "Just now" (r2).
-// The times have their own checks in next-comment-types.test.ts.
+// Everything here is posted within the minute, so each message's time reads "Just now", and your own
+// messages have Edit (r2). Both have their own checks in next-comment-types and next-comment-edit.
 const lines = async (locator: { innerText(): Promise<string> }) =>
-  (await locator.innerText()).split("\n").filter(line => line && line !== "Just now");
+  (await locator.innerText()).split("\n").filter(line => line && !["Just now", "Edit"].includes(line));
 
 // #1562: a request-start event alone cannot distinguish a rejected mutation,
 // a failed/stale readback, or a saved reply that never reaches the discussion.
@@ -69,6 +69,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
     const browser = await chromium.launch();
     try {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await holdCommentRefresh(context);
       await context.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await context.newPage();
@@ -216,7 +217,8 @@ async function replyLoop(fault?: "failed" | "rejected") {
             expect(response.status).toBe(200);
             const view = await response.json() as CommentPayload;
             expect(view).toMatchObject({ commentRevision: 7, documentRevision: before.revision });
-            await route.fulfill({ status: 200, json: { ...view, documentRevision: before.revision + 1 } });
+            // A read from before the reply cannot confirm it.
+            await route.fulfill({ status: 200, json: { ...view, commentRevision: 6 } });
           }, { times: 1 });
         }
         await composer.fill(sent);
@@ -332,6 +334,7 @@ async function withDiscussion(run: (page: Page,
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await holdCommentRefresh(page.context());
       await page.context().addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { proposedCrop } from "../browser/next/youtube-camera-crop.js";
+import { cropProposal, proposedCrop } from "../browser/next/youtube-camera-crop.js";
 import type { CameraCrop, CameraDragRole } from "../browser/next/youtube-camera-crop.js";
 
 const crop = Object.freeze({ x: 480, y: 1200, width: 320 });
@@ -142,5 +142,57 @@ describe("camera drag proposals", () => {
       expect(proposedCrop(crop, "body", invalid, point(80))).toBeNull();
       expect(proposedCrop(crop, "nw", start, invalid)).toBeNull();
     }
+  });
+});
+
+describe("camera catch and modifier gestures", () => {
+  it.each([.15, .5, 1, 4])("catches within nine CSS pixels at scale %s, unless Command is held", scale => {
+    const original = { x: 100, y: 600, width: 320 };
+    for (const side of [-1, 1]) {
+      const near = point(380 + side * 8 / scale, 23);
+      const far = point(380 + side * 10 / scale, 23);
+      expect(cropProposal(original, "body", start, near, { scale })).toEqual({
+        crop: { x: 480, y: 623, width: 320 }, guideX: 640,
+      });
+      expect(cropProposal(original, "body", start, far, { scale }).guideX).toBeNull();
+      const bypass = cropProposal(original, "body", start, near, { scale, metaKey: true });
+      expect(bypass.guideX).toBeNull();
+      expect(bypass.crop?.x).toBeCloseTo(480 + side * 8 / scale);
+      expect(bypass.crop?.y).toBe(623);
+    }
+  });
+
+  it("can show a catch without a changed crop, never snaps an idle or malformed sample", () => {
+    expect(cropProposal(crop, "body", start, point(2), { scale: 4 })).toEqual({ crop: null, guideX: 640 });
+    expect(cropProposal(crop, "body", start, start, { scale: 4 })).toEqual({ crop: null, guideX: null });
+    for (const scale of [0, NaN, Infinity, -1]) {
+      expect(cropProposal(crop, "body", start, point(2), { scale })).toEqual({
+        crop: { x: 482, y: 1200, width: 320 }, guideX: null,
+      });
+    }
+    expect(cropProposal({ ...crop, width: 0 }, "body", start, point(2), { scale: 4 }))
+      .toEqual({ crop: null, guideX: null });
+  });
+
+  it.each(roles)("Option resizes %s around the original center and recomputes when released", role => {
+    const original = Object.freeze({ x: 320, y: 600, width: 640 });
+    const dx = role.endsWith("e") ? 40 : -40;
+    const centered = { x: 280, y: 577.5, width: 720 };
+    const p = point(dx, 50);
+    expect(proposedCrop(original, role, start, p, { altKey: true })).toEqual(centered);
+    expect(proposedCrop(original, role, start, p, { altKey: false })?.width).toBe(680);
+    expect(proposedCrop(original, role, start, p, { altKey: true })).toEqual(centered);
+    expect(proposedCrop(original, role, start, point(-dx * 100), { altKey: true }))
+      .toEqual({ x: 560, y: 735, width: 160 });
+    expect(proposedCrop(original, role, start, start, { altKey: true })).toBeNull();
+  });
+
+  it.each(roles)("clamps centered %s to the nearer page edge without shifting its center", role => {
+    const dx = role.endsWith("e") ? 9000 : -9000;
+    expect(proposedCrop({ x: 100, y: 600, width: 320 }, role, start, point(dx), { altKey: true }))
+      .toEqual({ x: 0, y: 543.75, width: 520 });
+    expect(proposedCrop({ x: 480, y: 90, width: 320 }, role, start, point(dx), { altKey: true }))
+      .toEqual({ x: 320, y: 0, width: 640 });
+    expect(proposedCrop({ x: 0, y: 0, width: 320 }, role, start, point(dx), { altKey: true })).toBeNull();
   });
 });

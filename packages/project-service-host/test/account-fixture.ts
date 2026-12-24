@@ -7,7 +7,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
-  applyProjectIdeasMigration, applyProjectPresenterRecordingsMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService,
+  applyProjectIdeasMigration, applyProjectPresenterRecordingsMigration, applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration, ProjectDocumentService,
   type ResearchAuthorizedReadPort } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import type { PrincipalRef } from "@vera/contracts";
@@ -19,6 +19,7 @@ import type { AuthoringResearchCatalog } from "../src/authoring.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import type { PageAuthoringInfrastructure } from "../src/page-authoring.js";
 import type { ResearchReaders } from "../src/research-readers.js";
+import type { LocalFilesConfig } from "../src/local-file-authoring.js";
 import type { ProblemReportConfig } from "../src/problem-reports.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
@@ -34,7 +35,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
   database?: { db: PGlite; pool: QaPgPool },
   accountResearch?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture">,
-  seed?: ScriptDocumentV2) {
+  seed?: ScriptDocumentV2, localFiles?: LocalFilesConfig) {
   const localMode = qaAuthoring !== undefined || localIdentity;
   // A measurement may bring its own disposable database and real connection pool.
   const db = database?.db ?? new PGlite(); await db.waitReady;
@@ -105,6 +106,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(problemReports && { problemReports }),
       ...(pageAuthoring && { pageAuthoring }),
       ...(countdownRoot && { countdownRoot }),
+      ...(localFiles && { localFiles }),
       ...accountResearch,
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
@@ -113,6 +115,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       await applyProjectCommentsMigration(db); await applyProjectHistoryMigration(db);
       await applyProjectIdeasMigration(db); await applyProjectSubtitleCopiesMigration(db);
       await applyProjectPresenterRecordingsMigration(db);
+      await applyProjectDictionaryMigration(db);
       await applyProjectBuildsMigration(db); await applyProjectCollaborationMigration(db); return [];
     } });
     let host = await startHost(true);
@@ -147,6 +150,12 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     finally { try { await pool.close(); } finally { await rm(directory, { recursive: true, force: true }); } }
     throw error;
   }
+}
+
+/** /next/ reads the saved comments again every few seconds while it is visible (#1075). A test that
+ * counts or replaces one particular read holds that off; next-comment-edit.test.ts covers it. */
+export async function holdCommentRefresh(context: import("playwright").BrowserContext) {
+  await context.addInitScript(() => { Object.defineProperty(document, "hidden", { get: () => true }); });
 }
 
 // A presence handshake issues an ephemeral ticket without changing the saved script.

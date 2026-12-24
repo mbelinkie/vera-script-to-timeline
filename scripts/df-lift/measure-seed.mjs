@@ -48,6 +48,13 @@ export function isNextLibraryRead(request, origin) {
   } catch { return false; }
 }
 
+// A signed-in page reads new comments every 2.5 s while it is visible (#1075). That read has its
+// own clock, so it can land during any click. A check that counts requests holds it, as a hidden page
+// does: then every request it counts, a comment read included, was caused by what the check did.
+export const holdCommentRefresh = page => page.addInitScript(() => {
+  Object.defineProperty(globalThis.document, "hidden", { get: () => true });
+});
+
 const recorders = new WeakMap();
 
 // Records /next/ traffic. The two exact read-only media exceptions are tracked
@@ -238,9 +245,14 @@ export function needsViewer(region) {
   );
 }
 
-/** The one Editor capture (#1170): the seed's own Editor member, through a real account session. */
+/**
+ * The Editor captures: the seed's own Editor member, through a real account session.
+ * The settings card (#1170), and History, whose locked design is drawn for an Editor.
+ * The enrolled Producer rightly also has Approve there (#896).
+ */
 export const needsEditor = region =>
-  region.id === "tl1106.image-background.role-editor" && region.state === region.id;
+  (region.id === "tl1106.image-background.role-editor" && region.state === region.id) ||
+  (region.id === "s03.dfz-z62-history.history" && region.state === "s03.history");
 
 
 /** The real account a region must be captured from, or null for the enrolled Producer. */

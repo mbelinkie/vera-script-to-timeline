@@ -19,7 +19,7 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
     "0.0.0.0.0:text": graphic.number === null ? "" : String(graphic.number),
     "0.0.1.0.0:text": "Graphic",
     "0.1.0:aria-label": graphic.title,
-    "0.1.0.0.0.0:text": graphic.title,
+    "0.1.0.0.0.0:text": graphic.pictureText,
     "0.1.1.0.0.0:text": graphic.title,
   };
   if (template === defaultTemplate) Object.assign(values, {

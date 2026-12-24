@@ -238,6 +238,16 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
     await expect(comments.applyOperation(projectId,researcher,{expectedCommentRevision:1,clientMutationId:randomUUID(),operation:{
       kind:"reply",threadId,messageId:randomUUID(),body:"Stale mention",mentionActorIds:[ids.viewer],
     }})).rejects.toMatchObject({status:403});
+    // An edit keeps a mention of someone who has since left, but adds only current catalog members.
+    // The saved title change above is comment revision 2.
+    const mentioned = async () => (await comments.getComments(projectId,researcher)).threads[0]!.messages[0]!;
+    const { id: messageId } = await mentioned();
+    const edit = async (expectedCommentRevision: number, body: string, mentionActorIds: string[]) => await comments.applyOperation(projectId,researcher,
+      {expectedCommentRevision,clientMutationId:randomUUID(),operation:{kind:"edit",threadId,messageId,body,mentionActorIds}});
+    await expect(edit(2,"Edited, viewer has left",[ids.viewer])).resolves.toMatchObject({commentRevision:3});
+    await expect(edit(3,"Adds a member",[ids.viewer,ids.editor])).resolves.toMatchObject({commentRevision:4});
+    await expect(edit(4,"Adds a stranger",[ids.viewer,randomUUID()])).rejects.toMatchObject({status:403});
+    expect(await mentioned()).toMatchObject({body:"Adds a member",mentionActorIds:[ids.viewer,ids.editor]});
     expect((await docs.getDocument(projectId,editor)).document.title).toBe(changed.title);
     await auth.closeWriteSession(oldLease);
     await expect(db.query("UPDATE stt_projects SET title='rewritten' WHERE id=$1",[archive.projectId])).rejects.toThrow();

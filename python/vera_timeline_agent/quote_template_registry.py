@@ -47,6 +47,16 @@ def _positive_int(value: object) -> bool:
     return type(value) is int and 0 < value <= 2**53 - 1
 
 
+_QUOTE_FIELDS = frozenset({"quote", "citation", "italicStart", "italicEnd"})
+
+
+def required_quote_fields(fields: Mapping[str, Any]) -> frozenset[str]:
+    """Fields a quote title must expose, given how it carries the speaker."""
+    if "speaker" in fields:
+        return _QUOTE_FIELDS | {"speaker"}
+    return _QUOTE_FIELDS | {"speakerName", "speakerTitle"}
+
+
 def validate_profile(profile: Mapping[str, Any]) -> frozenset[str]:
     """Mirror the strict version-one semantic ABI, returning writable IDs."""
     if (
@@ -58,14 +68,13 @@ def validate_profile(profile: Mapping[str, Any]) -> frozenset[str]:
     ):
         raise QuoteRegistryError("Invalid quote profile version or setting SHA")
     fields = profile["fields"]
-    required = {"quote", "citation", "italicStart", "italicEnd"}
     if not isinstance(fields, dict):
         raise QuoteRegistryError("Invalid quote field map")
     combined = "speaker" in fields
     separate = "speakerName" in fields or "speakerTitle" in fields
     if combined == separate:
         raise QuoteRegistryError("Require combined speaker or separate name/title")
-    required |= {"speaker"} if combined else {"speakerName", "speakerTitle"}
+    required = required_quote_fields(fields)
     for field in sorted(required):
         if not _native_id(fields.get(field)):
             raise QuoteRegistryError(
@@ -500,6 +509,27 @@ class LocalQuoteTemplateRegistry(QuoteTemplateRegistry):
             display_name=display_name,
             revision_label=revision_label,
         )
+
+    def installed_profiles(
+        self, project_id: str | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """Validated titles on this Mac by exact setting SHA, for one project or all."""
+        if not self._root.exists() and not self._root.is_symlink():
+            return {}
+        self._check_root()
+        found: dict[str, dict[str, Any]] = {}
+        for path in sorted(self._root.glob("revision_*.json")):
+            try:
+                record = self._read_record(path)
+                if path != self._record_path(record.identity) or (
+                    project_id is not None and record.identity.project_id != project_id
+                ):
+                    continue
+                self._setting(record.identity)
+            except QuoteRegistryError:
+                continue
+            found[record.identity.setting_sha256] = record.profile
+        return found
 
     def choices(self, project_id: str) -> list[dict[str, str]]:
         if not _project_uuid(project_id):
