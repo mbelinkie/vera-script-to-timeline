@@ -5,7 +5,7 @@ import type {
   CatalogueRecording, NarrationBlockV2, PresenterAnalysisV1, PresenterCutV2, PresenterReadingChoiceV2,
   PresenterReadingRecordV1, PublishedReading, ScriptDocumentV2, ScriptSentence,
 } from "./generated/contracts-v2.js";
-import { presenterRunTokenIdsV2, presenterWordChoicesV2 } from "./presenter-choices.js";
+import { presenterCutAppliesV2, presenterRunTokenIdsV2, presenterWordChoicesV2 } from "./presenter-choices.js";
 import {
   matchPresenterSentence, presenterScript, sameSpokenWords, spokenWords,
   type PresenterReadingUse, type PresenterReadingWord, type PresenterScript, type PresenterSentence,
@@ -111,6 +111,11 @@ export interface PresenterCut {
   rowId: string;
   /** What `set_cut` needs to flag, keep or cover this cut. */
   at: PresenterCutV2["at"];
+  /**
+   * False where one saved reading runs across the cut and only changed words
+   * put temp narration there. `set_cut` refuses that place.
+   */
+  canFlag: boolean;
   after: { rowId: string; sentence: number };
   into: { rowId: string; sentence: number };
   from: PresenterCutSide | null;
@@ -749,9 +754,12 @@ function savedReadings(rows: readonly NarrationBlockV2[]) {
       .map((token) => ({ tokenId: token.id, readingId: chosen.get(token.id)?.choice.readingId ?? null }));
   });
   const places = new Map(words.map((word, index) => [word.tokenId, index]));
-  return (tokenId: string): PresenterCutV2["at"] => {
-    const index = places.get(tokenId)!;
-    return { tokenId, fromReadingId: words[index - 1]?.readingId ?? null, toReadingId: words[index]!.readingId };
+  /** At the first of these words that says something. */
+  return (tokenIds: readonly string[]): PresenterCutV2["at"] => {
+    const tokenId = tokenIds.find((id) => places.has(id)) ?? tokenIds[0]!;
+    const index = places.get(tokenId);
+    return index === undefined ? { tokenId, fromReadingId: null, toReadingId: null }
+      : { tokenId, fromReadingId: words[index - 1]?.readingId ?? null, toReadingId: words[index]!.readingId };
   };
 }
 
@@ -793,7 +801,7 @@ function cutsOf(
     const betweenRows = after.rowId !== into.rowId;
     const spoken = right.line.sentence.words;
     const startsAt = spoken.findIndex((word) => word.wordId === (first?.startTokenId ?? spoken[0]!.wordId));
-    const at = atWord(spoken.slice(startsAt).find((word) => says(word.text))?.wordId ?? spoken.find((word) => says(word.text))!.wordId);
+    const at = atWord(spoken.slice(startsAt).map((word) => word.wordId));
     const before = pictureAt(last?.endTokenId ?? lastToken(left.line));
     const next = pictureAt(spoken[startsAt]!.wordId);
     const from = side(last, before);
@@ -806,7 +814,9 @@ function cutsOf(
       .toReversed().reduce<Partial<PresenterCutV2>>((all, cut) => ({ ...all, ...cut }), {});
     const covering = record.coverPayloadId;
     return {
-      rowId: into.rowId, at, after, into, from, to, betweenRows, picture,
+      rowId: into.rowId, at, after, into,
+      canFlag: at.fromReadingId !== at.toReadingId || presenterCutAppliesV2(document, { id: at.tokenId, at }),
+      from, to, betweenRows, picture,
       withinTake: from !== null && from.takeId === to?.takeId,
       insideSentence: !betweenRows && after.sentence === into.sentence,
       jumpCut: !jumps ? null : record.flag ? "flagged" : record.keptJumpCut ? "kept" : "warns",
@@ -840,8 +850,7 @@ function timingOf(stretches: readonly Stretch[], cuts: readonly (PresenterCut | 
       ].flatMap(({ piece, reason }) => reason === null ? [] : [{ piece, reason }]);
       if (found.length === 0) return [];
       const { piece } = found[0]!;
-      const leading = cuts[index] ?? null;
-      const trailing = cuts[index + 1] ?? null;
+      const [leading, trailing] = [cuts[index], cuts[index + 1]].map((item) => item?.canFlag ? item : null);
       const cut = opens || !closes ? leading ?? trailing : trailing ?? leading;
       return [{
         rowId: piece.rowId, sentence: piece.sentence, takeNumber: piece.reading.takeNumber, readingId: piece.reading.id,

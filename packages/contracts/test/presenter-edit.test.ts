@@ -59,6 +59,12 @@ const playsOnce = (document: ScriptDocumentV2, result: PresenterEditResult) =>
 const check = (document: ScriptDocumentV2, takes: PresenterTakes, options: PresenterEditOptions = {}): PresenterEditResult => {
   const result = presenterEdit(document, takes, options);
   playsOnce(document, result);
+  // The place given for a cut is one the saved-choice command accepts, exactly when it says so.
+  for (const cut of result.cuts) {
+    const flagged = applyRowEditV2(document, document.rowEditRevision ?? 0, { kind: "edit_presenter_choices",
+      changes: [{ kind: "set_cut", rowId: cut.rowId, id: fresh(), at: cut.at, flag: { note: "can it be flagged?", clearedTiming: false } }] });
+    expect(flagged.ok, JSON.stringify([cut.at, flagged.diagnostics])).toBe(cut.canFlag);
+  }
   return result;
 };
 
@@ -188,6 +194,9 @@ describe("section 3's worked examples play what their row says", () => {
     expect(plays(changed, result)).toEqual(["T1 a b c d e", "temp f g hat i j"]);
     expect(result.rows[0]!.sentences.map((sentence) => sentence.state)).toEqual(["plays", "changed"]);
     expect(toFix(result)).toEqual([...warned, "missing 2"]);
+    // One saved reading runs across this cut, so there is nothing to hang a flag on.
+    expect(result.cuts).toMatchObject([{ to: null, jumpCut: null, canFlag: false }]);
+    expect(result.timing.map((issue) => issue.cut)).toEqual(warned.map(() => null));
     const back = retype(changed, " hat ", " h ");
     expect(plays(back, check(back, takes))).toEqual(["T1 a b c d e f g h i j"]);
   });
