@@ -2,17 +2,18 @@
 
 The stable [Timezone checkpoint](../.github/workflows/timezones.yml) workflow
 (`timezones.yml`, job `timezones`) runs the unchanged `npm run test:timezones`
-matrix in UTC, America/New_York and Pacific/Chatham. Its audited inventory,
+matrix in UTC, America/New_York and Pacific/Chatham. Its
 assertions, report validation and failure exit status are unchanged. It runs
 only on manual dispatch or daily at **08:17 UTC** (`17 8 * * *`); GitHub may
 delay scheduled runs. Do not dispatch ordinary `Validate` just to obtain
 timezone evidence. Required `TypeScript and Python`, review and ordinary
 main CI remain unchanged.
 
-The inventory itself is checked in required CI (`npm run test:ci`), without
-running the matrix: a PR that adds a test file must list it in
-`scripts/test-timezones-inventory.json`, after checking whether it launches a
-browser (then also exclude it in `scripts/test-timezones-plan.mjs`).
+`scripts/test-timezones-inventory.json` lists the test files someone has
+checked for browser use. It never blocks a merge or stops the nightly run. A
+test file missing from it runs anyway, with a warning, unless its name contains
+`.browser.`, which skips it with a warning. To clear a warning, list the file; if
+it launches a browser, also exclude it in `scripts/test-timezones-plan.mjs`.
 
 After the last PR of a dependency chain merges, identify its final merged
 main SHA (not the PR head). Run one checkpoint on that SHA when exact-head

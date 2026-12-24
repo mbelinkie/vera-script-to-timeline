@@ -10,14 +10,14 @@ import { pdfInspectionRefusal, type PdfObservation, type PdfObservationQualifica
 
 type PdfCandidate = Extract<PdfObservation, { outcome: "pdf" }>;
 type RasterOnly = Extract<PdfObservation, { outcome: "raster_only" }>;
-function fallback(reason: PdfFallbackReason, failureCode?: string): RasterOnly {
-  return { outcome: "raster_only", reason, ...(failureCode && { failureCode }) };
+function fallback(reason: PdfFallbackReason): RasterOnly {
+  return { outcome: "raster_only", reason };
 }
 
 /** What one optional PDF attempt used, kept beside the manifest. */
 export type PdfResourceEnvelope = Readonly<{
   rasterByteLength: number;
-  /** The printed PDF's size, also when it could not be stored. */
+  /** The printed PDF's size, also when it was refused or could not be stored. */
   pdfByteLength: number | null;
   printMilliseconds: number | null;
   /** Why no PDF was kept. A safe code, never a message, path or URL. */
@@ -37,11 +37,13 @@ export async function verifyOptionalPdf(
   inspect: PdfObservationQualification["inspect"],
 ): Promise<PdfObservation> {
   if (observation.outcome === "raster_only") return observation;
+  const refuse = (reason: PdfFallbackReason): RasterOnly => ({ ...fallback(reason), printed: {
+    byteLength: observation.bytes.length, printMilliseconds: observation.printMilliseconds } });
   const { viewportWidth: width, viewportHeight: height, deviceScaleFactor } = profile.render;
   const viewport = { width, height };
   const playerRect = observation.playerRect;
-  if (!Buffer.isBuffer(observation.bytes) || observation.bytes.length <= 0 ||
-      observation.bytes.length > PDF_PAGE_MAX_BYTES) return fallback("resource_limit");
+  if (!Buffer.isBuffer(observation.bytes)) return fallback("resource_limit");
+  if (observation.bytes.length <= 0 || observation.bytes.length > PDF_PAGE_MAX_BYTES) return refuse("resource_limit");
   const bytes = Buffer.from(observation.bytes);
   if (observation.digest !== sha256(bytes) || observation.byteLength !== bytes.length ||
       observation.rasterDigest !== sha256(raster) ||
@@ -51,15 +53,15 @@ export async function verifyOptionalPdf(
       ![playerRect.x, playerRect.y, playerRect.width, playerRect.height].every(Number.isFinite) ||
       playerRect.x < 0 || playerRect.y < 0 || playerRect.width <= 0 || playerRect.height <= 0 ||
       playerRect.x + playerRect.width > width || playerRect.y + playerRect.height > height)
-    return fallback("unsupported_geometry");
+    return refuse("unsupported_geometry");
   try {
     const verified = await inspect({ bytes: Buffer.from(bytes), raster: Buffer.from(raster),
       viewport, deviceScaleFactor, playerRect, words: observation.words });
     const refusal = pdfInspectionRefusal(verified, viewport);
-    if (refusal) return fallback(refusal);
+    if (refusal) return refuse(refusal);
     return { ...observation, bytes, pageBox: { ...verified.cropBox }, viewport, playerRect: { ...playerRect } };
   } catch {
-    return fallback("verification_unavailable");
+    return refuse("verification_unavailable");
   }
 }
 
@@ -129,10 +131,11 @@ export async function insertPdfRepresentation(
     manifest = manifestFor(scope, observation);
   }
   const digest = pdfPageManifestDigest(manifest);
+  const printed = observation.outcome === "pdf" ? observation : observation.printed;
   const resources: PdfResourceEnvelope = {
     rasterByteLength: scope.raster.byteLength,
-    pdfByteLength: observation.outcome === "pdf" ? observation.byteLength : null,
-    printMilliseconds: observation.outcome === "pdf" ? observation.printMilliseconds : null,
+    pdfByteLength: printed?.byteLength ?? null,
+    printMilliseconds: printed?.printMilliseconds ?? null,
     failureCode,
   };
   await client.query(

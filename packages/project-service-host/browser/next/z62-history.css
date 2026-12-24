@@ -26,12 +26,32 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  border: 1px solid #d8d2c8;
+  border: 1px solid #c49b50;
   border-radius: 6px;
   padding: 10px;
+  background: #fbf3e2;
 }
 [data-z62-restore-confirmation] > [role="status"] {
   flex-basis: 100%;
+  font: 400 12px/1.45 Inter, sans-serif;
+  color: #2b2f36;
+}
+[data-z62-restore-confirmation] > button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #8b929e;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #16181c;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+[data-z62-restore-confirmation] > [data-z62-restore-confirm] {
+  border-color: #b8933f;
+  background: #c49b50;
+  color: #17120a;
+  font-weight: 700;
 }
 
 /* Constrain the intrinsic grid tracks so a long name cannot widen the panel. */
@@ -72,4 +92,12 @@
 }
 [data-z62-history][data-df-lift="z62-history"] [data-z62-approved="false"] [data-df-node="0.4.2.0"] {
   color: #2b2f36;
+}
+/* A finished action's message, as the design styles it. */
+[data-z62-history][data-df-lift="z62-history"] [data-r32hmsg] {
+  font: 400 12px/1.45 Inter, sans-serif;
+  color: #1f5a33;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: #eaf5ed;
 }

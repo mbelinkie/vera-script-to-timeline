@@ -1,6 +1,8 @@
 # #137 Shared S03 Review Foundation: revision record
 
-None of these revisions is Producer-accepted. #137 is open.
+**r14 is the approved design** (Producer, December 10, 2026). The earlier revisions were
+never accepted. [closeout.md](closeout.md) lists what is proved about r14 and why #137
+is still open.
 
 ## Provenance
 
@@ -69,5 +71,7 @@ These are recorded on #137 for r12 onward. Fixing them here would break the byte
 | `Issue 137 r13 build note.md` | 6377 | `db7144ea73370b4a7aceb43dd2103ad0bc3b8b8d1a3f32c667144194cfa66859` |
 | `Shared S03 Review Foundation - issue 137 r14.dc.html` | 3718588 | `e9242e5d8668e45068550852cdef88a00ab665b6c19966fe924aa6e2f63171a0` |
 | `Issue 137 r14 build note.md` | 1035 | `5626f65aaa27a41a691dce1827b3cb07c31e32b06af6ad058c03e49ea5fc8f03` |
+
+`derive_r14.py` rebuilds r14 from r29 using `r14-from-r29.json`, and `check_r14.mjs` checks it in a browser.
 
 The transition addendum accepted on December 3 is recorded at https://github.com/mbelinkie/vera-script-to-timeline/issues/137#issuecomment-7385479670.

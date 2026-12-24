@@ -670,6 +670,31 @@ def test_standalone_build_with_music_warnings_remains_successful(
     assert "saved and independently verified" in output.out
 
 
+def test_build_says_when_an_accepted_narration_trim_was_left_out(
+    tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    options = _inputs(tmp_path / "inputs")
+
+    def delivered(_options: BuildOptions, *, timings: StageTimings) -> DeliveryResult:
+        return DeliveryResult(
+            "Studio Project",
+            "New Timeline",
+            25,
+            25,
+            1,
+            narration_trim_warnings=("row row-2: It plays in full.",),
+        )
+
+    monkeypatch.setattr(build_timeline_cli, "build_once", delivered)
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    code = build_timeline_cli.main(
+        ["--script", str(options.script), "--output", str(options.output)]
+    )
+    assert code == 0
+    said = capsys.readouterr().out
+    assert "Narration trim not used: row row-2: It plays in full." in said
+
+
 def test_cli_publishes_latest_report_when_local_authoring_is_configured(
     tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

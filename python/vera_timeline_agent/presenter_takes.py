@@ -46,6 +46,7 @@ import sys
 import time
 import wave
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -55,8 +56,8 @@ from xml.etree import ElementTree
 import numpy as np
 from vera_word_timing.adapters.local_engines import EngineConfig, ParakeetRecognizer
 from vera_word_timing.artifacts import AudioRef, file_hash
-from vera_word_timing.ports import PortRefusal, ProjectPolicy
-from vera_word_timing.profiles import script_to_timeline
+from vera_word_timing.ports import PortRefusal, ProjectPolicy, RecognizerPort
+from vera_word_timing.profiles import StageOutputs, script_to_timeline
 from vera_word_timing.script_reconcile import (
     load_dictionary_words,
     parse_prompter,
@@ -82,12 +83,11 @@ from vera_timeline_agent.recorded_word_evidence import (
 Json = dict[str, Any]
 RATE = 16000  # the engines' sample rate; all audio work happens at it
 MARKER = re.compile(r"\((on|off|oc|vo)\)", re.IGNORECASE)
-# #37's canonical export puts state and navigation cues on separate lines.
-# Those lines must never become synthetic spoken passages / shift row-N IDs.
-PROMPTER_CUE = re.compile(
-    r"^\[(?:SECTION:|BEAT\s+\d+\]|PERFORMANCE:|PRONUNCIATION:|PHONEME:)",
-    re.IGNORECASE,
-)
+# VERA's prompter export writes camera labels as [OC] and [VO], and everything
+# else that isn't spoken (directions, notes, sections, beats) in other square
+# brackets. None of it may become spoken words or shift row-N IDs.
+EXPORT_CAMERA = re.compile(r"\[(OC|VO)\]")
+BRACKETED = re.compile(r"\[(?:\\.|[^\]\\])*\]")
 TOLERANCE = 0.75  # share of a stretch's script words a read must say as written
 EDGE_WORDS = 2  # ... and fewer than this many words may be missing at either end
 MAX_STRAY_WORDS = 2  # unmatched words allowed inside one continuous read
@@ -263,20 +263,32 @@ def _spoken(text: str, dictionary: set[str]) -> str:
     return " ".join(pieces) + "." if pieces else ""
 
 
+def engine_script(script_text: str) -> str:
+    """The script for the speech engines, which read `[...]` as a pronunciation.
+
+    VERA's own export has directions and labels in brackets, never bare guides.
+    Hand-written scripts have no [OC] or [VO] and are passed on as they are.
+    """
+    if not EXPORT_CAMERA.search(script_text):
+        return script_text
+    marked = EXPORT_CAMERA.sub(
+        lambda label: "(on)" if label[1] == "OC" else "(off)", script_text
+    )
+    return BRACKETED.sub(" ", marked)
+
+
 def script_passages(script_text: str, dictionary: set[str]) -> list[Passage]:
     """The script rows. Each line is a row and each row is one passage.
 
-    `(on)`/`(OC)` and `(off)`/`(VO)` inside a row mark the camera state;
-    standalone export navigation/annotation cues are not spoken rows. State
-    markers may be on separate lines in the #37 prompter export. They
-    voiceover covered by footage. That is recorded per word. It never splits a
-    row: a change of picture is not a cut in the presenter's take.
+    `(on)`/`(OC)`/`[OC]` and `(off)`/`(VO)`/`[VO]` mark the camera state, in a
+    row or on their own line; a line with only bracketed cues is not a row.
+    Voiceover is covered by footage. That is recorded per word. It never splits
+    a row: a change of picture is not a cut in the presenter's take.
     """
     passages: list[Passage] = []
     camera = "unknown"
-    for line in script_text.splitlines():
-        if PROMPTER_CUE.match(line.strip()):
-            continue
+    for written in script_text.splitlines():
+        line = BRACKETED.sub(" ", EXPORT_CAMERA.sub(r"(\1)", written))
         cameras: list[str] = []
         for index, part in enumerate(MARKER.split(line)):
             if index % 2:
@@ -297,7 +309,7 @@ def script_passages(script_text: str, dictionary: set[str]) -> list[Passage]:
                 number,
                 states.pop() if len(states) == 1 else "mixed",
                 tuple(cameras),
-                " ".join(re.sub(r"\[[^\]]*\]", "", line).split()),
+                " ".join(line.split()),
                 text,
             )
         )
@@ -310,7 +322,7 @@ def script_passages(script_text: str, dictionary: set[str]) -> list[Passage]:
 # Media
 
 
-def _run(command: list[str]) -> bytes:
+def run_tool(command: list[str]) -> bytes:
     try:
         done = subprocess.run(command, capture_output=True, check=False)
     except OSError as error:
@@ -323,7 +335,7 @@ def _run(command: list[str]) -> bytes:
 
 def probe_video(path: Path) -> tuple[float, list[int]]:
     """(duration in seconds, [fps numerator, denominator]) of the picture."""
-    raw = _run(
+    raw = run_tool(
         [
             "ffprobe",
             "-v",
@@ -351,7 +363,7 @@ def probe_video(path: Path) -> tuple[float, list[int]]:
 
 def decode_audio(path: Path, track: int = 0) -> Samples:
     """One of the file's audio streams (the first) as mono float samples at RATE."""
-    raw = _run(
+    raw = run_tool(
         [
             "ffmpeg",
             "-v",
@@ -519,7 +531,7 @@ def take_packet(
     }
 
 
-def _cut(
+def quiet_cut(
     words: list[Json],
     word_range: list[int],
     quiet: list[list[float]],
@@ -611,7 +623,38 @@ def _really_matches(candidate: Json) -> bool:
     return ops.count("equal") > ops.count("substitute")
 
 
-def _deliveries(takes: list[Json], words: list[Json]) -> list[Json]:
+def matched_attempts(
+    report: Json, passages: list[Passage]
+) -> Iterator[tuple[Json, list[tuple[int, int]] | None]]:
+    """Every stretch of speech the take rules found, in recording order.
+
+    With it come its (script word, heard word) pairs in its passage, or None
+    when it is off-script.
+    """
+    words = report["words"]
+    row_tokens = {p.id: tokens(p.text) for p in passages}
+    for c in report["candidates"]:
+        if "members" in c:  # a delivery run made of takes already listed
+            continue
+        if not c["row"] or not _really_matches(c):
+            yield c, None
+            continue
+        start = c["word_range"][0]
+        spoken = [w["token"] for w in words[slice(*c["word_range"])]]
+        blocks = difflib.SequenceMatcher(
+            None, row_tokens[c["row"]], spoken, autojunk=False
+        ).get_matching_blocks()
+        yield (
+            c,
+            [
+                (block.a + k, start + block.b + k)
+                for block in blocks
+                for k in range(block.size)
+            ],
+        )
+
+
+def deliveries(takes: list[Json], words: list[Json]) -> list[Json]:
     """Takes of one passage, with a read that was split in two put back together.
 
     The take rules split a continuous read at a word they could not match
@@ -784,24 +827,17 @@ def build_takes(
 
     def located(spoken: list[int]) -> Json:
         return {
-            **_cut(words, spoken, quiet, duration_s, fps),
+            **quiet_cut(words, spoken, quiet, duration_s, fps),
             "said": _said(words, spoken, units, recognition),
             "unplacedWords": sum(w["start"] is None for w in words[slice(*spoken)]),
         }
 
-    for c in report["candidates"]:
-        if "members" in c:  # a delivery run made of takes already listed
-            continue
-        if not c["row"] or not _really_matches(c):
+    for c, pairs in matched_attempts(report, passages):
+        if pairs is None:
             off_script.append(located(c["word_range"]))
             continue
         expected = row_tokens[c["row"]]
         takes = by_passage[c["row"]]
-        start = c["word_range"][0]
-        spoken = [w["token"] for w in words[slice(*c["word_range"])]]
-        blocks = difflib.SequenceMatcher(
-            None, expected, spoken, autojunk=False
-        ).get_matching_blocks()
         takes.append(
             {
                 "id": f"{c['row']}-take-{len(takes) + 1}",
@@ -809,7 +845,7 @@ def build_takes(
                 "complete": bool(c["complete"]),
                 "wholePassage": False,
                 "alternate": False,
-                "scriptWordsCovered": sum(block.size for block in blocks),
+                "scriptWordsCovered": len(pairs),
                 "scriptWords": len(expected),
                 "couldAlsoBePassages": [
                     number_of[r] for r in c["row_options"] if r != c["row"]
@@ -817,11 +853,7 @@ def build_takes(
                 **located(c["word_range"]),
                 "differences": differences([c], expected, words, None),
                 "_range": list(c["word_range"]),
-                "_pairs": [
-                    (block.a + k, start + block.b + k)
-                    for block in blocks
-                    for k in range(block.size)
-                ],
+                "_pairs": pairs,
             }
         )
     out_passages = []
@@ -830,11 +862,11 @@ def build_takes(
     for number, passage in enumerate(passages, 1):
         takes = by_passage[passage.id]
         expected = row_tokens[passage.id]
-        deliveries = _deliveries(takes, words)
+        delivered = deliveries(takes, words)
 
         def reads(a: int, b: int) -> list[Json]:
             out = []
-            for delivery in deliveries:  # noqa: B023
+            for delivery in delivered:  # noqa: B023
                 read = _read(delivery, a, b, expected, words)  # noqa: B023
                 if read:
                     read.update(located(read["spoken"]))
@@ -854,8 +886,7 @@ def build_takes(
                     "script": passage.script,
                     "scriptWords": expected,
                     "fullReads": [
-                        full_read_evidence(r, deliveries, words, expected)
-                        for r in whole
+                        full_read_evidence(r, delivered, words, expected) for r in whole
                     ],
                 }
             )
@@ -1273,6 +1304,46 @@ def _dictionary_path(config: EngineConfig) -> Path:
     return root / "pretrained_models/dictionary/english_us_arpa.dict"
 
 
+def load_dictionary(config: EngineConfig) -> str:
+    path = _dictionary_path(config)
+    if not path.is_file():
+        raise TakesError(
+            "The aligner's pronunciation dictionary was not found. "
+            "Set the VERA engine settings (see docs/presenter-takes.md)."
+        )
+    return path.read_text(encoding="utf-8")
+
+
+def hear(
+    sound: Samples,
+    script_text: str,
+    dictionary_text: str,
+    config: EngineConfig,
+    recognizer: RecognizerPort,
+    work: Path,
+) -> StageOutputs:
+    """Transcribe and time every word; the engines' own files stay in `work`."""
+    work.mkdir(parents=True, exist_ok=True)
+    wav = work / "sound-16k.wav"
+    write_wav(wav, sound)
+    stages = script_to_timeline(
+        AudioRef(wav, file_hash(wav), RATE, len(sound)),
+        recognizer,
+        config,
+        script_text=script_text,
+        dictionary_text=dictionary_text,
+        policy=ProjectPolicy(),
+        guides_out=work / "guides.dict",
+    )
+    for name, artifact in (
+        ("recognition", stages.recognition),
+        ("reconciliation", stages.reconciliation),
+        ("alignment", stages.alignment),
+    ):
+        (work / f"{name}.json").write_text(json.dumps(artifact, indent=1))
+    return stages
+
+
 def sync_line(sync: SyncResult, fps: list[int]) -> str:
     frames = sync.offset_s * fps[0] / fps[1]
     order = "before" if sync.offset_s >= 0 else "after"
@@ -1314,13 +1385,7 @@ def find_takes(
     last_take = allow_jump_cuts and jump_cut_choice == LAST_TAKE
     started = time.monotonic()
     config = EngineConfig.from_env()
-    dictionary_path = _dictionary_path(config)
-    if not dictionary_path.is_file():
-        raise TakesError(
-            "The aligner's pronunciation dictionary was not found. "
-            "Set the VERA engine settings (see docs/presenter-takes.md)."
-        )
-    dictionary_text = dictionary_path.read_text(encoding="utf-8")
+    dictionary_text = load_dictionary(config)
     script_text = read_script(script)
     passages = script_passages(script_text, load_dictionary_words(dictionary_text))
     duration_s, fps = probe_video(video)
@@ -1334,26 +1399,14 @@ def find_takes(
         sound, uncovered = shift_to_video(separate, sync.offset_s, sound)
         print(sync_line(sync, fps), flush=True)
     duration_s = min(duration_s, len(sound) / RATE)
-    work = out / "work"
-    work.mkdir(parents=True, exist_ok=True)
-    wav = work / "sound-16k.wav"
-    write_wav(wav, sound)
-    audio = AudioRef(wav, file_hash(wav), RATE, len(sound))
-    stages = script_to_timeline(
-        audio,
-        ParakeetRecognizer(config),
+    stages = hear(
+        sound,
+        engine_script(script_text),
+        dictionary_text,
         config,
-        script_text=script_text,
-        dictionary_text=dictionary_text,
-        policy=ProjectPolicy(),
-        guides_out=work / "guides.dict",
+        ParakeetRecognizer(config),
+        out / "work",
     )
-    for name, artifact in (
-        ("recognition", stages.recognition),
-        ("reconciliation", stages.reconciliation),
-        ("alignment", stages.alignment),
-    ):
-        (work / f"{name}.json").write_text(json.dumps(artifact, indent=1))
     words = timed_words(stages.recognition, stages.alignment)
     report = refine(
         discover(take_packet(words, stages.alignment, passages, duration_s, fps))
