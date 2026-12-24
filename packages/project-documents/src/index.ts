@@ -11,3 +11,4 @@ export * from "./secondary-timing.js";
 export * from "./subtitle-copy.js";
 export * from "./presenter-recordings.js";
 export * from "./page-authoring.js";
+export * from "./contribution-review.js";
