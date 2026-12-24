@@ -116,20 +116,22 @@ const wanted = new WeakMap<Page, Map<string, (route: Route) => void>>();
 export async function interceptable(page: Page) {
   const next = new Map<string, (route: Route) => void>();
   wanted.set(page, next);
-  await page.route(/\/(?:checkpoints|document)$/u, async route => {
+  await page.route(/\/(?:checkpoints|document|extras-operations|command)$/u, async route => {
     const path = new URL(route.request().url()).pathname.split("/").at(-1)!, take = next.get(path);
     if (!take) return route.continue();
     next.delete(path);
     take(route);
   });
 }
-/** Press Enter and hold the next request to `path` that follows. The caller lets it go on, or ends it. */
-export async function enterAndHold(page: Page, path: "checkpoints" | "document", what: string) {
+/** Do `act` and hold the next request to `path` that follows. The caller lets it go on, or ends it. */
+export async function actAndHold(page: Page, path: "checkpoints" | "document" | "extras-operations" | "command", what: string, act: () => Promise<unknown>, action = "acting") {
   const held = new Promise<Route>(resolve => { wanted.get(page)!.set(path, resolve); });
-  await page.keyboard.press("Enter");
+  await act();
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => { reject(new Error(`Waited 10 s after Enter, and the page never sent ${what} (…/${path}).`)); }, 10_000);
+    timer = setTimeout(() => { reject(new Error(`Waited 10 s after ${action}, and the page never sent ${what} (…/${path}).`)); }, 10_000);
   });
   try { return await Promise.race([held, late]); } finally { clearTimeout(timer); }
 }
+export const enterAndHold = (page: Page, path: "checkpoints" | "document", what: string) =>
+  actAndHold(page, path, what, () => page.keyboard.press("Enter"), "Enter");
