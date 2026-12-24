@@ -125,6 +125,11 @@ export interface PresenterCut {
   to: PresenterCutSide | null;
   withinTake: boolean;
   betweenRows: boolean;
+  /**
+   * The footage plays straight on, so nothing jumps. The edit between two rows
+   * is still a cut there: it can be flagged, and the framing can change at it.
+   */
+  playsOn: boolean;
   /** Two takes feed one sentence, such as after two sentences were joined. */
   insideSentence: boolean;
   /** Hidden when a visual covers either side. Unknown when the row's pictures can't be worked out. */
@@ -799,22 +804,38 @@ function suggestedUses(line: Line, { read }: Suggested): PresenterSuggestedUse[]
 
 // ---- what plays ------------------------------------------------------------
 
-type Stretch = { pieces: Piece[]; line: Line } | { pieces: null; line: Line };
+/** Footage without a cut in it. `playsOn`: it follows the one before without a break. */
+interface Stretch { pieces: Piece[] | null; line: Line; playsOn: boolean }
 
-function stretchesOf(lines: readonly Line[]): Stretch[] {
+/**
+ * A cut is a change of take, a jump inside one, or the edit between two rows,
+ * even where the recording runs on there. Only one take split by a row break
+ * plays straight across it, unless a row of footage comes between.
+ */
+function stretchesOf(lines: readonly Line[], apart: ReadonlySet<string>): Stretch[] {
   const stretches: Stretch[] = [];
   for (const line of lines) {
-    if (!line.pieces) {
-      stretches.push({ pieces: null, line });
-      continue;
-    }
-    for (const piece of line.pieces) {
+    if (!line.pieces) stretches.push({ pieces: null, line, playsOn: false });
+    for (const piece of line.pieces ?? []) {
       const last = stretches.at(-1);
-      if (last?.pieces && runsOn(last.pieces.at(-1)!, piece)) last.pieces.push(piece);
-      else stretches.push({ pieces: [piece], line });
+      const before = last?.pieces?.at(-1);
+      const newRow = before !== undefined && before.rowId !== piece.rowId;
+      const playsOn = before !== undefined && !(newRow && apart.has(piece.rowId)) && runsOn(before, piece);
+      if (playsOn && !(newRow && before.reading.takeId !== piece.reading.takeId)) last!.pieces!.push(piece);
+      else stretches.push({ pieces: [piece], line, playsOn });
     }
   }
   return stretches;
+}
+
+/** What plays in one go, across the cuts where the footage runs on. */
+function unbroken(stretches: readonly Stretch[]): Stretch[] {
+  const result: Stretch[] = [];
+  for (const { pieces, line, playsOn } of stretches) {
+    if (playsOn) result.at(-1)!.pieces!.push(...pieces!);
+    else result.push({ pieces: pieces && [...pieces], line, playsOn });
+  }
+  return result;
 }
 
 function playOf(stretch: Stretch): PresenterPlay {
@@ -868,10 +889,10 @@ function rowsSetApart(document: ScriptDocumentV2): Set<string> {
 }
 
 function cutsOf(
-  document: ScriptDocumentV2, rows: readonly NarrationBlockV2[], stretches: readonly Stretch[], pictures: ReadonlyMap<string, WordPicture>,
+  document: ScriptDocumentV2, rows: readonly NarrationBlockV2[], stretches: readonly Stretch[],
+  pictures: ReadonlyMap<string, WordPicture>, apart: ReadonlySet<string>,
 ): (PresenterCut | null)[] {
   const atWord = savedReadings(rows);
-  const apart = rowsSetApart(document);
   const unfilled = unfilledPayloads(document);
   const pictureAt = (tokenId: string) => pictures.get(tokenId) ?? UNKNOWN;
   const side = (piece: Piece | undefined, picture: WordPicture): PresenterCutSide | null => piece ? {
@@ -896,7 +917,7 @@ function cutsOf(
     const to = side(first, next);
     const shown = [before.shows, next.shows];
     const picture = shown.includes("visual") || (betweenRows && apart.has(into.rowId)) ? "hidden" : shown.includes("unknown") ? "unknown" : "visible";
-    const jumps = picture === "visible" && from?.hasPicture === true && to?.hasPicture === true && from.framing === to.framing;
+    const jumps = !right.playsOn && picture === "visible" && from?.hasPicture === true && to?.hasPicture === true && from.framing === to.framing;
     // Two people can decide about one cut at the same instant; `set_cut` puts the records together the same way.
     const record = (right.line.row.presenterCuts ?? []).filter((cut) => sameCut(cut.at, at))
       .toReversed().reduce<Partial<PresenterCutV2>>((all, cut) => ({ ...all, ...cut }), {});
@@ -904,7 +925,7 @@ function cutsOf(
     return {
       rowId: into.rowId, at, after, into,
       canFlag: at.fromReadingId !== at.toReadingId || presenterCutAppliesV2(document, { id: at.tokenId, at }),
-      from, to, betweenRows, picture,
+      from, to, betweenRows, playsOn: right.playsOn, picture,
       withinTake: from !== null && from.takeId === to?.takeId,
       insideSentence: !betweenRows && after.sentence === into.sentence,
       jumpCut: !jumps ? null : record.flag ? "flagged" : record.keptJumpCut ? "kept" : "warns",
@@ -1024,11 +1045,14 @@ export function presenterEdit(document: ScriptDocumentV2, takes: PresenterTakes,
   const wanted = options.rowIds && new Set(options.rowIds);
   const include = (rowId: string) => wanted === undefined || wanted.has(rowId);
 
-  const stretches = stretchesOf(lines);
-  const cutsByStretch = cutsOf(document, activeRows(document), stretches, pictures);
-  const cuts = cutsByStretch.filter((cut) => cut !== null && include(cut.rowId)) as PresenterCut[];
-  const timing = timingOf(stretches, cutsByStretch).filter((issue) => include(issue.rowId));
-  const plays = stretches.filter(({ pieces, line }) => pieces ? pieces.some((piece) => include(piece.rowId)) : include(line.row.id)).map(playOf);
+  const apart = rowsSetApart(document);
+  const stretches = stretchesOf(lines, apart);
+  const allCuts = cutsOf(document, activeRows(document), stretches, pictures, apart);
+  const cuts = allCuts.filter((cut) => cut !== null && include(cut.rowId)) as PresenterCut[];
+  const played = unbroken(stretches);
+  // Where the footage runs on, no word can be clipped, however unclean a cut there would be.
+  const timing = timingOf(played, allCuts.filter((_cut, index) => !stretches[index]!.playsOn)).filter((issue) => include(issue.rowId));
+  const plays = played.filter(({ pieces, line }) => pieces ? pieces.some((piece) => include(piece.rowId)) : include(line.row.id)).map(playOf);
   const cannotCut = plays.flatMap((play) => play.kind === "take" ? (["start", "end"] as const).flatMap((side) => {
     const piece = play.pieces.at(side === "start" ? 0 : -1)!;
     return play[side].cannotCut && include(piece.rowId)

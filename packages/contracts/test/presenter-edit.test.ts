@@ -519,30 +519,66 @@ describe("cuts", () => {
     expect(check(flagged, takes).flags).toHaveLength(1);
   });
 
-  it("does not cut where the recording runs on from one row into the next", () => {
+  /** Two rows read without stopping, each row's take in use. */
+  const straightThrough = (pauseMs = 0, noCut = true) => {
     const start = rowsOf(2);
-    const takes = madeTakes(start, [{ row: 0, reads: "R", readings: { 1: { noCut: "runs_on_after" } } },
-      { row: 1, reads: "R", carriesOn: true, readings: { 1: { noCut: "runs_on_before" } } }]);
-    const result = check(choose(choose(start, takes, [1]), takes, [1], 1), takes);
-    expect(result.cuts).toEqual([]);
-    expect(result.toFix).toEqual([]);
+    const readings = (reason: "runs_on_after" | "runs_on_before") => noCut ? { readings: { 1: { noCut: reason } } } : {};
+    const takes = madeTakes(start, [{ row: 0, reads: "R", ...readings("runs_on_after") },
+      { row: 1, reads: "R", carriesOn: true, pauseMs, ...readings("runs_on_before") }]);
+    return { takes, document: choose(choose(start, takes, [1]), takes, [1], 1) };
+  };
+  const withFootageBetween = (document: ScriptDocumentV2) => {
+    const between = structuredClone(document);
+    between.activeDraft.blocks.splice(1, 0, { type: "visual_only", id: id(77), orderKey: "m" } as never);
+    return between;
+  };
+
+  it("the edit between two rows is a cut that can be flagged even where the recording runs on, but nothing jumps", () => {
+    const { document, takes } = straightThrough();
+    const result = check(document, takes);
+    expect(result.cuts).toMatchObject([{ betweenRows: true, playsOn: true, withinTake: false, canFlag: true, jumpCut: null }]);
+    expect([result.plays.length, result.timing, result.toFix]).toEqual([1, [], []]);
+    const flagged = change(document, { kind: "set_cut", rowId: rowAt(document, 1).id, id: fresh(), at: result.cuts[0]!.at, flag: { note: "breath", clearedTiming: false } });
+    expect(check(flagged, takes).flags).toMatchObject([{ playsOn: true, flag: { note: "breath" } }]);
+    // The framing can change there too.
+    const tight = check(frame(document, "tight", 1, 1, undefined, 1), takes);
+    expect(tight.cuts).toMatchObject([{ playsOn: true, jumpCut: null, from: { framing: "wide" }, to: { framing: "tight" } }]);
+    expect(tight.plays).toHaveLength(1);
   });
 
   it("cuts out a long silence between two takes, though nothing was said in it", () => {
-    const start = rowsOf(2);
-    for (const [pauseMs, count] of [[1000, 0], [4000, 1]] as const) {
-      const takes = madeTakes(start, [{ row: 0, reads: "R" }, { row: 1, reads: "R", carriesOn: true, pauseMs }]);
-      expect(check(choose(choose(start, takes, [1]), takes, [1], 1), takes).cuts).toHaveLength(count);
+    for (const [pauseMs, playsOn] of [[1000, true], [4000, false]] as const) {
+      const { document, takes } = straightThrough(pauseMs, false);
+      const result = check(document, takes);
+      expect(result.cuts).toMatchObject([{ playsOn, jumpCut: playsOn ? null : "warns" }]);
+      expect(result.plays).toHaveLength(playsOn ? 1 : 2);
     }
+  });
+
+  it("a row of footage between two rows breaks the take, even one read straight through", () => {
+    const clean = straightThrough(1000, false);
+    const document = withFootageBetween(clean.document);
+    const result = presenterEdit(document, clean.takes);
+    expect(result.plays.map((play) => play.kind === "take" && play.pieces.map((piece) => piece.rowId)))
+      .toEqual([[rowAt(document).id], [rowAt(document, 1).id]]);
+    expect(result.cuts).toMatchObject([{ betweenRows: true, playsOn: false, picture: "hidden", jumpCut: null }]);
+    // Now it really is cut there, so an unclean place says so.
+    const tightly = straightThrough();
+    expect(presenterEdit(tightly.document, tightly.takes).timing).toEqual([]);
+    expect(presenterEdit(withFootageBetween(tightly.document), tightly.takes).timing.length).toBeGreaterThan(0);
+    // One reading split by a row break, too.
+    const start = docOf(rowOf(1, "One two three four five six."));
+    const takes = madeTakes(start, [{ reads: "R" }]);
+    const broken = splitAt(choose(start, takes, [1]), "four");
+    expect([presenterEdit(broken, takes).plays.length, presenterEdit(broken, takes).cuts]).toEqual([1, []]);
+    expect(presenterEdit(withFootageBetween(broken), takes)).toMatchObject({ plays: [{}, {}], cuts: [{ withinTake: true, playsOn: false, picture: "hidden" }] });
   });
 
   it("footage in a row of its own between them hides the join", () => {
     const start = rowsOf(2);
     const takes = madeTakes(start, [{ row: 0, reads: "R" }, { row: 1, reads: "R" }]);
     const document = choose(choose(start, takes, [1]), takes, [1], 1);
-    const between = structuredClone(document);
-    between.activeDraft.blocks.splice(1, 0, { type: "visual_only", id: id(77), orderKey: "m" } as never);
-    expect(presenterEdit(between, takes).cuts).toMatchObject([{ picture: "hidden", jumpCut: null }]);
+    expect(presenterEdit(withFootageBetween(document), takes).cuts).toMatchObject([{ picture: "hidden", jumpCut: null }]);
   });
 
   it("a sound-only reading has no picture to jump", () => {
@@ -769,12 +805,12 @@ describe("found in review", () => {
       expect(result.cuts).toMatchObject([{ withinTake: true, jumpCut: "warns" }]);
     });
 
-    it("at the end of a row don't cut a recording that runs on, or doubt a clean cut", () => {
+    it("at the end of a row raise no doubt about a recording that runs on, or a clean cut", () => {
       const two = docOf(rowOf(1, "The band was kind of."), rowOf(2, "Four five six."));
       const ending = { reworded: { from: 3, to: 4, said: ["kinda"] } };
       const on = madeTakes(two, [{ row: 0, reads: "R", readings: { 1: { ...ending, noCut: "runs_on_after" } } },
         { row: 1, reads: "R", carriesOn: true, readings: { 1: { noCut: "runs_on_before" } } }]);
-      expect(check(choose(choose(two, on, [1]), on, [1], 1), on).cuts).toEqual([]);
+      expect(check(choose(choose(two, on, [1]), on, [1], 1), on).cuts).toMatchObject([{ playsOn: true, jumpCut: null }]);
       const clean = madeTakes(two, [{ row: 0, reads: "R", readings: { 1: ending } }]);
       expect(check(choose(two, clean, [1]), clean).timing).toEqual([]);
     });
