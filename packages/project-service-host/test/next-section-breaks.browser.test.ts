@@ -18,12 +18,12 @@ type Block = ScriptDocumentV2["activeDraft"]["blocks"][number];
 const sizes = [{ width: 1280, height: 800 }, { width: 1024, height: 768 }] as const;
 const words = ["Morning at the harbor", "The ferry leaves early", "A bell on the pier", "Fog over the channel"];
 
-async function open(size: { width: number; height: number }) {
+async function open(size: { width: number; height: number }, texts = words) {
   const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
   try {
     const first = h.document.activeDraft.blocks.find(block => block.type === "narration");
     if (first?.type !== "narration") throw new Error("Expected saved narration");
-    const rows = words.map((text): Block => ({ type: "narration", id: randomUUID(), orderKey: "row-" + text.length + text, text,
+    const rows = texts.map((text): Block => ({ type: "narration", id: randomUUID(), orderKey: "row-" + text.length + text, text,
       tokens: [...text.matchAll(/\S+/gu)].map(match => ({ id: randomUUID(), value: match[0], startOffset: match.index,
         endOffset: match.index + match[0].length })),
       primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{ id: randomUUID(), kind: "content", relation: { kind: "base" },
@@ -519,4 +519,146 @@ it("shows a second writer and a Viewer the saved headings, and gives the Viewer 
       await context.close();
     }
   } finally { try { await gateway.stop(); } finally { await stop(); await rm(directory, { recursive: true, force: true }); } }
+}, 120_000);
+
+// #1768: a status message lies over the script instead of pushing it down, so it must stay
+// off the line being typed, wherever that line is, and must never move the text itself.
+it.each(sizes)("a status message never covers the line being typed at $width", async size => {
+  const { page, errors, rowIds, stop } = await open(size, Array.from({ length: 24 }, (_, index) => `Row ${index} ` + "keeps talking about the harbor ".repeat(6)));
+  const say = (text: string) => page.locator("#next-status").evaluate((node, value) => { node.textContent = value; }, text);
+  const place = () => page.evaluate(async () => {
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const active = document.activeElement as HTMLElement;
+    const line = (active.isContentEditable ? getSelection()!.getRangeAt(0).getClientRects()[0] : undefined) ?? active.getBoundingClientRect();
+    const node = document.getElementById("next-status")!;
+    const message = node.getBoundingClientRect();
+    // Clicks go through a short message; make it catch this one look to prove nothing is drawn over it.
+    node.style.pointerEvents = "auto";
+    const onTop = document.elementFromPoint(message.left + 30, message.top + message.height / 2)?.id;
+    node.style.pointerEvents = "";
+    const scroller = document.getElementById("next-page-scroller")!;
+    const page = scroller.getBoundingClientRect();
+    return { line: line.top, covered: message.height > 0 && line.top < message.bottom && line.bottom > message.top,
+      inPage: message.height === 32 && message.top >= page.top - 1 && message.bottom <= page.bottom + 1,
+      edge: message.top < page.top + page.height / 2 ? "top" : "bottom", scroll: scroller.scrollTop, onTop };
+  });
+  /** The message appears and clears: always readable, never on the line, and the text stays put. */
+  const check = async (label: string, edge: string) => {
+    const before = await place();
+    for (const text of ["Your unsaved changes are still here.", "A much longer message. ".repeat(30)]) {
+      await say(text);
+      expect(await place(), label).toEqual({ ...before, covered: false, inPage: true, edge, onTop: "next-status" });
+    }
+    return before;
+  };
+  try {
+    // The very top of the page: the first section's title is the first thing anyone can type in.
+    await more(page, "Opening").focus();
+    await page.keyboard.press("Enter");
+    await page.locator("[data-secmenu]").getByRole("menuitem", { name: /^Rename/u }).click();
+    await focused(field(page));
+    expect((await check("section title at the very top", "bottom")).scroll).toBe(0);
+    await page.keyboard.type("Dawn");
+    expect(await place()).toMatchObject({ covered: false, scroll: 0, edge: "bottom" });
+    await page.keyboard.press("Escape");
+    await say("");
+
+    // A line scrolled up to the page's top edge, then typing on it, then moving away from it.
+    const prose = page.locator(`[data-prose="${rowIds[8]!}"]`);
+    await prose.click({ position: { x: 20, y: 10 } });
+    for (const above of [0, 14, 28]) {
+      await page.evaluate(gap => {
+        const scroller = document.getElementById("next-page-scroller")!;
+        const line = getSelection()!.getRangeAt(0).getClientRects()[0]!;
+        scroller.scrollTop += line.top - scroller.getBoundingClientRect().top - gap;
+      }, above);
+      const before = await check(`script line ${above} px below the top edge`, "bottom");
+      if (above === 14) {
+        await page.keyboard.type("x");
+        expect(await place(), "typing under a message").toMatchObject({ covered: false, line: before.line, scroll: before.scroll });
+      }
+      await say("");
+    }
+    await say("Your unsaved changes are still here.");
+    expect((await place()).edge).toBe("bottom");
+    // Down the page and past its end: the message goes back to the top and never meets the line.
+    for (let press = 0; press < 30; press += 1) {
+      await page.keyboard.press("ArrowDown");
+      expect((await place()).covered, `after ${press + 1} lines down`).toBe(false);
+    }
+    expect((await place()).edge).toBe("top");
+    // Scrolling the line under a message that is already showing moves the message, too.
+    await page.evaluate(() => {
+      const scroller = document.getElementById("next-page-scroller")!;
+      scroller.scrollTop += getSelection()!.getRangeAt(0).getClientRects()[0]!.top - scroller.getBoundingClientRect().top - 4;
+    });
+    expect(await place()).toMatchObject({ covered: false, edge: "bottom" });
+    await page.setViewportSize({ width: size.width, height: size.height - 100 });
+    expect(await place()).toMatchObject({ covered: false, inPage: true });
+    expect(errors).toEqual([]);
+  } finally { await stop(); }
+}, 120_000);
+
+// #1768: a message that stays up, such as a failed save, must not block the row scrolled under it.
+it.each(sizes)("a click goes through a message that stays up at $width", async size => {
+  const { page, errors, rowIds, stop } = await open(size, Array.from({ length: 24 }, (_, index) => `Row ${index} ` + "keeps talking about the harbor ".repeat(6)));
+  const message = page.locator("#next-status");
+  /** Puts a line of row 8 in the middle of the strip the message covers, and returns that point. */
+  const under = () => page.evaluate(async id => {
+    const scroller = document.getElementById("next-page-scroller")!;
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector(`[data-prose="${id}"]`)!);
+    const top = scroller.getBoundingClientRect().top;
+    scroller.scrollTop += range.getClientRects()[0]!.top - top - 6;
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const line = range.getClientRects()[0]!;
+    const strip = document.getElementById("next-status")!.getBoundingClientRect();
+    const point = { x: line.left + 40, y: line.top + line.height / 2 };
+    return { ...point, covered: strip.top <= point.y && strip.bottom >= point.y && strip.left <= point.x && strip.right >= point.x,
+      hit: document.elementFromPoint(point.x, point.y)?.closest("#next-status, [data-prose]")?.getAttribute("data-prose") ?? "next-status" };
+  }, rowIds[8]!);
+  try {
+    // A real failed save, retried once and refused again, so its message stays.
+    await page.route("**/authoring/projects/*/document", route => route.request().method() === "PUT"
+      ? route.fulfill({ status: 503, contentType: "application/json", body: "{}" }) : route.continue());
+    await page.locator(`[data-prose="${rowIds[0]!}"]`).click();
+    await page.keyboard.type("x");
+    await expect.poll(() => message.innerText()).toContain("Your unsaved changes are still here.");
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    const at = await under();
+    expect(at).toMatchObject({ covered: true, hit: rowIds[8] });
+    await page.mouse.click(at.x, at.y);
+    await focused(page.locator(`[data-prose="${rowIds[8]!}"]`));
+    // The line is being typed now, so the message has moved off it, and it still says the save failed.
+    await expect.poll(() => message.evaluate(node => node.hasAttribute("data-low"))).toBe(true);
+    expect(await message.innerText()).toContain("Your unsaved changes are still here.");
+
+    // A message too long for its strip keeps the pointer, so it can still be scrolled.
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await message.evaluate(node => { node.textContent = "A much longer message. ".repeat(30); });
+    const long = await under();
+    expect(long).toMatchObject({ covered: true, hit: "next-status" });
+    await page.mouse.move(long.x, long.y);
+    await page.mouse.wheel(0, 20);
+    await expect.poll(() => message.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+  } finally { await stop(); }
+}, 120_000);
+
+it.each(sizes)("a short message that offers words to copy can still be selected at $width", async size => {
+  const { page, errors, rowIds, stop } = await open(size);
+  const message = page.locator("#next-status");
+  try {
+    await page.route("**/authoring/command", route => route.fulfill({ status: 422, contentType: "application/json",
+      body: JSON.stringify({ ok: false, diagnostics: [{ message: "Refused." }] }) }));
+    await page.locator(`[data-prose="${rowIds[0]!}"]`).click();
+    await page.keyboard.type("x");
+    await expect.poll(() => message.innerText()).toContain("copy your pending text here: ");
+    const seen = await message.evaluate(node => {
+      const { left, top, height } = node.getBoundingClientRect();
+      return { short: node.scrollHeight <= node.clientHeight, hit: document.elementFromPoint(left + 30, top + height / 2) === node };
+    });
+    expect(seen).toEqual({ short: true, hit: true });
+    expect(errors).toEqual([]);
+  } finally { await stop(); }
 }, 120_000);

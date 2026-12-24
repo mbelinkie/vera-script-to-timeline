@@ -23,7 +23,13 @@ export function savedBasis(saved, state) {
   return comparisonBasis(saved, state);
 }
 
-/** Restore also works in a signed-in session's shared script (#1979); `live` is its edit controller. */
+/** Who may type a checkpoint name, including while a newer save is still being read. */
+export function mayNameCheckpoint(saved, state, live) {
+  return ["producer", "editor"].includes(saved?.headerContext?.role) && state?.writable === true &&
+    (saved.headerContext.mode === "account" ? !!live : saved.headerContext.mode === "local");
+}
+
+/** Naming a checkpoint and Restore also work in a signed-in session's shared script (#1979); `live` is its edit controller. */
 export function restoreBasis(saved, state, live) {
   if (saved?.headerContext?.mode !== "account") return savedBasis(saved, state);
   return live && ["producer", "editor"].includes(saved.headerContext.role) && state?.writable === true
@@ -56,8 +62,10 @@ export function matchesCheckpointReceipt(saved, attempt, receipt) {
   return matchesCheckpointDetail(saved, receipt, receipt);
 }
 
-// Retain the immutable mutation across resize, close and remount. A stale or
-// uncertain completion cannot acknowledge a write; retry replays the same body.
+// Retain the immutable mutation across resize, close and remount. An uncertain
+// completion cannot acknowledge a write; retry replays the same body. `current`
+// is whether this panel is still the owner: the checkpoint keeps its own
+// revision, so a newer save while its answer travels does not make it uncertain.
 export function createCheckpointSession() {
   let pending = null, busy = false, error = "";
   const listeners = new Set();
@@ -65,14 +73,13 @@ export function createCheckpointSession() {
   return {
     snapshot: () => ({ pending, busy, error }),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    async submit({ saved, state, name, request, signal, current, makeId, refresh }) {
-      const basis = savedBasis(saved, state());
+    async submit({ saved, state, live = false, name, request, signal, current, makeId, refresh }) {
+      const basis = restoreBasis(saved, state(), live);
       if (busy || !basis || !current() || signal.aborted) return false;
       if (pending && (pending.basis.projectId !== basis.projectId || pending.basis.documentId !== basis.documentId ||
           pending.basis.revision > basis.revision ||
           (pending.basis.revision === basis.revision && pending.basis.digest !== basis.digest))) return false;
-      const get = historyTransport(saved, request, saved.requestHeaders, signal,
-        () => current() && !!savedBasis(saved, state()));
+      const get = historyTransport(saved, request, saved.requestHeaders, signal, current);
       if (!get) return false;
       if (!pending) {
         const body = checkpointIntent(basis, name, makeId);
@@ -83,7 +90,7 @@ export function createCheckpointSession() {
       busy = true; error = ""; notify();
       try {
         const receipt = await get("/checkpoints", attempt.body);
-        if (!current() || !savedBasis(saved, state()) || !matchesCheckpointReceipt(saved, attempt, receipt))
+        if (!current() || !matchesCheckpointReceipt(saved, attempt, receipt))
           throw Error("Unexpected or stale checkpoint receipt");
         pending = null;
         // The creation receipt is real, but only the authoritative list can
@@ -92,13 +99,62 @@ export function createCheckpointSession() {
         if (!refreshed) error = "Checkpoint saved; History could not be refreshed. Reopen History to see it.";
         return true;
       } catch (failure) {
-        if (current() && savedBasis(saved, state()) && [400, 401, 403, 404, 409, 422].includes(failure?.status)) {
+        if (current() && [400, 401, 403, 404, 409, 422].includes(failure?.status)) {
           pending = null;
           error = "Checkpoint rejected (HTTP " + failure.status + "). Review the saved revision and try again.";
         } else {
           error = pending ? "Checkpoint delivery is uncertain. Retry the same checkpoint." :
             "Checkpoint saved; History could not be refreshed. Reopen History to see it.";
         }
+        return false;
+      } finally { busy = false; notify(); }
+    },
+  };
+}
+
+/** Only a Producer approves, and only a checkpoint that nobody has approved. */
+export function canApproveCheckpoint(saved, state, checkpoint) {
+  return saved?.headerContext?.role === "producer" && checkpoint?.approval === null &&
+    selectedCheckpoint(comparisonBasis(saved, state), checkpoint);
+}
+
+export function matchesApprovalReceipt(checkpoint, clientMutationId, receipt) {
+  return receipt?.projectId === checkpoint.projectId && receipt.checkpointId === checkpoint.checkpointId &&
+    receipt.clientMutationId === clientMutationId && typeof receipt.approvedBy === "string" && !!receipt.approvedBy.trim() &&
+    typeof receipt.approvedAt === "string" && Number.isFinite(Date.parse(receipt.approvedAt)) &&
+    typeof receipt.duplicateDelivery === "boolean";
+}
+
+// Approval changes no script, so it holds nothing else. An uncertain answer
+// keeps its ID: approving that checkpoint again repeats the same request.
+export function createApprovalSession() {
+  let busy = false, error = "";
+  const uncertain = new Map(), listeners = new Set();
+  const notify = () => { for (const fn of listeners) fn(); };
+  return {
+    snapshot: () => ({ busy, error }),
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    async submit({ saved, state, checkpoint, request, signal, current, makeId = () => crypto.randomUUID(), refresh }) {
+      if (busy || !current() || signal.aborted || !canApproveCheckpoint(saved, state(), checkpoint)) return false;
+      const get = historyTransport(saved, request, saved.requestHeaders, signal, current);
+      const { checkpointId } = checkpoint, clientMutationId = uncertain.get(checkpointId) ?? makeId();
+      if (!get || !uuid.test(clientMutationId)) return false;
+      uncertain.set(checkpointId, clientMutationId);
+      busy = true; error = ""; notify();
+      try {
+        const receipt = await get("/checkpoints/" + checkpointId + "/approve", { clientMutationId });
+        if (!matchesApprovalReceipt(checkpoint, clientMutationId, receipt)) throw Error("Unexpected approval receipt");
+        uncertain.delete(checkpointId);
+        // Only the authoritative list shows who approved what.
+        if (!await refresh()) error = "Checkpoint approved; History could not be refreshed. Reopen History to see it.";
+        return true;
+      } catch (failure) {
+        if ([400, 401, 403, 404, 409, 422].includes(failure?.status)) {
+          uncertain.delete(checkpointId);
+          error = "Approval rejected (HTTP " + failure.status + "). Review the checkpoint and try again.";
+          // Someone else approved it first: show their approval.
+          if (failure.status === 409 && current()) await refresh();
+        } else error = "Approval delivery is uncertain. Approve the same checkpoint again.";
         return false;
       } finally { busy = false; notify(); }
     },

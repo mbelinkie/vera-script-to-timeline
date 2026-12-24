@@ -612,9 +612,24 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   const commentsPath = `/authoring/projects/${access.projectId}/comments`;
   const reading = async (path, options) => {
     const response = await get(path, options);
-    if (path === commentsPath) comments = response.ok ? await response.clone().json().catch(() => null) : null;
+    if (path === commentsPath) {
+      const fresh = response.ok ? await response.clone().json().catch(() => null) : null;
+      if (fresh) keepComments(fresh);
+      else comments = null;
+    }
     return response;
   };
+  /** Reads can be answered out of order, and other regions make their own: the newest one counts. */
+  function keepComments(fresh) {
+    const newer = fresh.commentRevision - (comments?.commentRevision ?? -1);
+    if (newer > 0 || newer === 0 && fresh.documentRevision >= comments.documentRevision) comments = fresh;
+  }
+  /** Whether `document` is, word for word, what is saved as `revision`. */
+  function savedAs(revision, document) {
+    const { status, acknowledged } = binding.readState();
+    return ready() && acknowledged && status?.materialization === "current" && status.documentRevision === revision &&
+      [document, document === mounted()?.head.document ? sameAsDrawn : null].includes(binding.readDocument());
+  }
   function takeSavedHead() {
     const { status } = binding.readState();
     if (taking || !connected || status?.materialization !== "current" || typeof status.documentDigest !== "string" ||
@@ -635,11 +650,14 @@ export async function openLiveScript({ document, frame, edits, access, project, 
    * the old rows are removed next, and a click into one meanwhile would be lost.
    */
   async function withComments(next) {
-    const kept = () => Promise.resolve({ ok: comments !== null, json: () => Promise.resolve(comments) });
+    // The page can be drawn from a script that has since been saved, unchanged, under a newer revision.
+    const read = comments !== null && savedAs(comments.documentRevision, next.head.document)
+      ? { ...comments, documentRevision: next.head.revision } : comments;
+    const kept = () => Promise.resolve({ ok: read !== null, json: () => Promise.resolve(read) });
     const mode = next.headerContext?.mode, scope = new Map();
     const showing = row2Tab(row2Selected(next.headerContext?.role, sidebarPanel(params))) === "comments";
-    next.commentView = matchingCommentView(comments, next.head);
-    next.commentPanelView = commentPanelView(comments, next.head, showing);
+    next.commentView = matchingCommentView(read, next.head);
+    next.commentPanelView = commentPanelView(read, next.head, showing);
     if (showing) next.commentDiscussions = await readDiscussions(kept, next.head, mode, scope);
     await footage.read({ savedProject: next, params }, kept, scope);
   }
@@ -860,7 +878,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   }
   drawnWritable = writable();
   const page = {
-    writer, reading, withComments,
+    writer, reading, withComments, keepComments,
+    showsRevision: revision => savedAs(revision, mounted()?.head.document),
     /** The same chosen words in the script as it is saved now, or null if they have changed. */
     async freshComment(capture, account) {
       const { blockId, startTokenId, endTokenId } = capture.anchor;

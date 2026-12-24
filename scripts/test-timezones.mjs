@@ -111,6 +111,7 @@ export function runTimezones({ root, plan = buildTimezonePlan(root), env = proce
     cwd: root, env: zoneEnvironment(env, zone), encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
   });
   try {
+    for (const warning of plan.warnings ?? []) write("::warning title=Time zone test inventory::" + warning);
     write("Audited browser exclusions (" + plan.skipped.length + " entries):");
     for (const { file, test, reason } of plan.skipped) write("  SKIP " + file + (test ? " :: " + test : "") + " — " + reason);
     for (const zone of TIMEZONES) {

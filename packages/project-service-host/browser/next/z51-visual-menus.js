@@ -262,6 +262,9 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     claimOverlay(document, close);
     if (!trigger.snapshot) onOpen?.();
     const node = renderMenu(document, viewport(), menu);
+    // Mark the selection variant before insertion and measurement: no descendant
+    // :has() query is needed to distinguish its hint geometry.
+    if (trigger.snapshot) node.setAttribute("data-z51-selection-menu", "");
     node.style.visibility = "hidden";
     frame.append(node);
     const scroller = document.getElementById("next-page-scroller")?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
@@ -278,7 +281,6 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     node.style.maxHeight = place.maxHeight + "px";
     node.style.visibility = "visible";
     if (trigger.expands) trigger.button.setAttribute("aria-expanded", "true");
-    if (trigger.snapshot) node.setAttribute("data-z51-selection-menu", "");
     const at = trigger.rect ?? trigger.button.getBoundingClientRect();
     open = { trigger, node, at: { left: at.left, top: at.top } };
     if (keyboard) node.querySelector("[role=menuitem]")?.focus({ preventScroll: true });

@@ -122,7 +122,8 @@ export function runPrompterExportCli(
     io.stdout(
       "PASS Prompter export written\n" +
         `text=${parsed.textPath} ${result.sidecar.textSha256}\n` +
-        `sidecar=${parsed.sidecarPath} ${result.sidecarSha256}\n`,
+        `sidecar=${parsed.sidecarPath} ${result.sidecarSha256}\n` +
+        result.warnings.map((warning) => `WARN ${warning.code} | ${warning.jsonPath} | ${warning.message}\n`).join(""),
     );
     return PROMPTER_EXPORT_EXIT.ok;
   } catch (error: unknown) {
