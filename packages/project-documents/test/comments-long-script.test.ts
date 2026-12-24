@@ -164,3 +164,68 @@ it("keeps an edited, resolved comment and its times when older history is folded
     { body: "Keep me too", postedAt: first.editedAt }, { body: "Keep me", postedAt: first.postedAt }] });
   await expect(s.put(revision, { ...s.document, title: "After", rowEditRevision: revision + 1 })).resolves.toMatchObject({ revision: revision + 1 });
 }, 100_000);
+
+/** Every comment text with the time its own saved event carries, read past the service. */
+async function eventTimes(s: Awaited<ReturnType<typeof setup>>) {
+  const { rows } = await s.h.db.query<{ at: Date | string; operation_json: string }>(
+    "SELECT created_at AS at,operation_json FROM stt_comment_events WHERE project_id=$1 ORDER BY comment_revision", [s.projectId]);
+  return rows.map(row => ({ at: new Date(row.at).toISOString(), ...JSON.parse(row.operation_json) as { messageId?: string; body?: string } }))
+    .filter(({ messageId }) => messageId).map(({ at, messageId, body }) => [messageId, body, at]);
+}
+/** The same list as the comment view gives it, from a service that has just started. */
+async function shownTimes(s: Awaited<ReturnType<typeof setup>>) {
+  const { threads } = await new ProjectCommentService(s.h.pool, s.h.auth).getComments(s.projectId, s.h.owner);
+  return threads.flatMap(thread => thread.messages.flatMap(message => [
+    ...[...message.versions ?? []].reverse().map(version => [message.id, version.body, version.postedAt]),
+    [message.id, message.body, message.versions ? message.editedAt : message.postedAt],
+  ]));
+}
+/** Posts one comment operation, a little later than the last so no two share a time. */
+async function post(s: Awaited<ReturnType<typeof setup>>, operation: Record<string, unknown>) {
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const input = { expectedCommentRevision: Number((await s.stored()).revision), clientMutationId: id(),
+    operation: { threadId: s.threadId, ...operation } };
+  return { input, receipt: await s.comments.applyOperation(s.projectId, s.h.owner, input) };
+}
+const words = (body: string) => ({ kind: "reply", messageId: id(), body, mentionActorIds: [] });
+const byText = (rows: unknown[][]) => rows.map(row => row.join(" ")).sort();
+const compacted = async (s: Awaited<ReturnType<typeof setup>>) => deserializeCommentStateV2((await s.stored()).state_json).compacted;
+
+it("shows every comment and reply at the time it was posted, before and after its history folds", async () => {
+  const s = await setup(20_000);
+  let saves = 0;
+  const save = () => s.put(saves, { ...s.document, title: "Save " + saves, rowEditRevision: ++saves });
+  await save();
+  await post(s, words("Before the fold"));
+  await save();
+  const before = await shownTimes(s);
+  expect(await compacted(s)).toBeUndefined();
+  expect(new Set(before.map(([, , at]) => at)).size).toBe(2);
+  expect(byText(before)).toEqual(byText(await eventTimes(s)));
+
+  while (!await compacted(s)) await save();
+  expect(await shownTimes(s)).toEqual(before);
+  await post(s, words("After the fold"));
+  await save();
+  await post(s, words("After another save"));
+  const after = await shownTimes(s);
+  expect(after.slice(0, 2)).toEqual(before);
+  expect(new Set(after.map(([, , at]) => at)).size).toBe(4);
+  expect(byText(after)).toEqual(byText(await eventTimes(s)));
+
+  // Fold a second time, with comments on both sides of the first fold.
+  const first = (await compacted(s))!.revision;
+  while ((await compacted(s))!.revision === first) await save();
+  expect(await shownTimes(s)).toEqual(after);
+}, 100_000);
+
+it("reads a history saved before folding existed the same after it folds", async () => {
+  const s = await stuck();
+  expect(JSON.parse((await s.stored()).state_json)).toMatchObject({ schemaVersion: "authoring-comments/v1" });
+  const read = async () => (await new ProjectCommentService(s.h.pool, s.h.auth).getComments(s.projectId, s.h.owner)).threads;
+  const before = await read();
+  expect(byText(await shownTimes(s))).toEqual(byText(await eventTimes(s)));
+  await s.put(s.revision, { ...s.document, title: "Unstuck" });
+  expect(await compacted(s)).toBeDefined();
+  expect(await read()).toEqual(before);
+}, 100_000);

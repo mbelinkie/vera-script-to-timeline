@@ -790,6 +790,8 @@ async function verifyLongScriptKeepsSaving({ next, page, origin, saved: seed, pe
   await comments("/operations", { expectedCommentRevision: 0, clientMutationId: randomUUID(), operation: { kind: "create",
     threadId: randomUUID(), messageId: randomUUID(), body: "Still here", mentionActorIds: [], anchor,
     anchorCapture: { projectId: copyId, documentRevision: 0, anchor } } });
+  const { postedAt } = (await comments("")).threads[0].messages[0];
+  assert.ok(postedAt);
 
   await next.setViewportSize({ width: 1280, height: 800 });
   await next.goto(origin + "/next/?project=" + copyId);
@@ -819,7 +821,8 @@ async function verifyLongScriptKeepsSaving({ next, page, origin, saved: seed, pe
   await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
   assert.deepEqual(await words(), written, "every word is there after a reload");
   assert.ok((await headOf(page, copyId)).revision >= longScriptSaves);
-  assert.equal((await comments("")).threads[0].messages[0].body, "Still here");
+  const kept = (await comments("")).threads[0].messages[0];
+  assert.deepEqual([kept.body, kept.postedAt], ["Still here", postedAt]);
 }
 
 export default {

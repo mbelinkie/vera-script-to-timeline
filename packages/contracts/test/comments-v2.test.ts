@@ -411,3 +411,31 @@ it("replays an edit with its earlier versions, and only the author's (#1075)", (
     expect(applyCommentOperationV2(state, state.revision, refused)).toMatchObject({ ok: false, state });
   }
 });
+
+it("folds edited comments, and keeps the revision every comment operation made (#2033)", () => {
+  const { document, anchors } = fixture();
+  let state = apply(createCommentStateV2(document), create(anchors[0]!, 1));
+  const save = (n: number) => { state = apply(state, { id: "save-" + n, actorId, kind: "replace_document", document: { ...document, title: "Save " + n, rowEditRevision: n } }); };
+  const edit = (opId: string, body: string): CommentOperationV2 =>
+    ({ id: opId, actorId, kind: "edit", threadId: "thread-1", messageId: state.threads[0]!.messages[0]!.id, body, mentionActorIds: [] });
+  save(1);
+  state = apply(state, edit("e1", "Two"));
+  state = apply(state, { id: "done", actorId, kind: "resolve", threadId: "thread-1" });
+  state = apply(state, edit("e2", "Three"));
+  save(2);
+  state = apply(state, edit("e3", "Four"));
+  const made = [1, 3, 4, 5, 7];
+  for (const keepLatestEdit of [true, false]) {
+    const folded = compactCommentStateV2(state, keepLatestEdit, new Map(made.map((revision) => [revision, "digest-" + revision])));
+    const reloaded = deserializeCommentStateV2(serializeCommentStateV2(folded));
+    expect(reloaded.threads).toEqual(state.threads);
+    expect(reloaded.threads[0]).toMatchObject({ resolved: true, messages: [{ body: "Four", versions: [{}, { body: "Two" }, { body: "Three" }] }] });
+    const kept = made.filter((revision) => revision <= reloaded.compacted!.revision);
+    expect(kept).toHaveLength(keepLatestEdit ? 4 : 5);
+    expect(reloaded.compacted!.operations).toEqual(kept.map((revision) =>
+      ({ revision, digest: "digest-" + revision, operation: state.history[revision - 1] })));
+    const tampered = JSON.parse(JSON.stringify(reloaded.compacted)) as { threads: { messages: { versions: { body: string }[] }[] }[] };
+    tampered.threads[0]!.messages[0]!.versions[1]!.body = "Changed";
+    expect(() => deserializeCommentStateV2(JSON.stringify({ ...JSON.parse(serializeCommentStateV2(reloaded)) as object, compacted: tampered }))).toThrow("do not match");
+  }
+});
