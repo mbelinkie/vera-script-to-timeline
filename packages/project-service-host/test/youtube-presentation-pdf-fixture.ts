@@ -8,10 +8,11 @@ import type { PresentationCaptureSelection, PresentationCaptureSelectionPort,
 import { researchId } from "../../contracts/test/issue-367-fixture.js";
 import type { captureFixture } from "./youtube-presentation-capture-fixture.js";
 
-/** Byte-port fixture, not a live PDF capture or parser qualification. */
+/** Synthetic capture-service ports; callers may supply real Chromium PDF bytes.
+ * The default bytes exercise the host transport, not parser qualification. */
 export function presentationPdfFixture(document: ScriptDocumentV2, payloadId: string,
-  raster: ReturnType<typeof captureFixture>) {
-  const bytes = Buffer.from("%PDF-1.7\nsynthetic selected PDF byte-port fixture\n%%EOF");
+  raster: ReturnType<typeof captureFixture>,
+  bytes: Buffer = Buffer.from("%PDF-1.7\nsynthetic selected PDF byte-port fixture\n%%EOF")) {
   const sha = "sha256:" + createHash("sha256").update(bytes).digest("hex");
   const selection: PresentationCaptureSelection = {
     reference: { kind: "draft_occurrence", projectId: document.projectId, resourceId: document.id,

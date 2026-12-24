@@ -1,4 +1,6 @@
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
+import { presentationPdfFixture } from "./youtube-presentation-pdf-fixture.js";
+import type { CaptureService } from "@vera/public-page-capture";
 import { pins as presentationPins } from "./youtube-presentation-fixture.js";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -40,12 +42,41 @@ import { unusedLoopbackPort } from "./loopback-port.js";
 import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { prepareTransitionFixture, transitionEvidenceFixture } from "./transition-evidence-fixture.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
-import type { CaptureRaster, PresentationPins, YouTubePresentationProjection } from "../src/youtube-presentation-projection.js";
+import type { CaptureRaster, PresentationCaptureSelectionPort, PresentationPins, YouTubePresentationProjection } from "../src/youtube-presentation-projection.js";
 import { makeResearchBindingProofMedia, writeLoggedClipAudioWorker } from "./research-binding-proof-media.js";
 import { pasteParagraphBlocks } from "../browser/narration-editor.js";
 
 const execFile = promisify(execFileCallback);
 const REPOSITORY_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+// One synthetic watch page, captured and printed by the same Chromium layout.
+// The source DOM supplies independent expected rectangles, not PDF.js spans.
+async function syntheticWatchPage(browser: Browser) {
+  const context = await browser.newContext({ viewport: { width: 640, height: 1440 }, deviceScaleFactor: 2 });
+  try {
+    const source = await context.newPage();
+    await source.setContent(`<!doctype html><meta charset="utf-8"><style>
+      @page { size: 640px 1440px; margin: 0; }
+      html,body { margin:0; width:640px; height:1440px; }
+      body { font: 18px/24px Arial,sans-serif; background:white; color:#151515; }
+      main { padding:32px 0 0 220px; } p { margin:0; }
+      .thumbnail { margin-top:20px; width:120px; height:66px; background:#ddd; }
+      </style><main><p data-line>Title field notes</p><p data-line>Views 1250</p>
+      <p data-line>Description first line</p><p data-line>Second line here</p>
+      <p data-line>Comment from viewer</p><p data-line><a href="https://example.invalid/watch-link">Fixture link</a></p>
+      <div class="thumbnail"></div></main>`);
+    await source.evaluate(() => document.fonts.ready.then(() => undefined));
+    const rects = await source.locator("[data-line]").evaluateAll(nodes => nodes.map(node => {
+      const text = node.querySelector("a")?.firstChild ?? node.firstChild!;
+      const word = document.createRange(); word.setStart(text, 0); word.setEnd(text, text.textContent!.indexOf(" "));
+      const line = document.createRange(); line.selectNodeContents(node);
+      const rect = (r: Range) => { const { x, y, width, height } = r.getBoundingClientRect(); return { x, y, width, height }; };
+      return { word: rect(word), line: rect(line) };
+    }));
+    const png = Buffer.from(await source.screenshot());
+    const pdf = Buffer.from(await source.pdf({ width: "640px", height: "1440px", printBackground: true, preferCSSPageSize: true }));
+    return { png, pdf, rects };
+  } finally { await context.close(); }
+}
 const DOCUMENT_FIXTURE = new URL(
   "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json",
   import.meta.url,
@@ -629,7 +660,8 @@ describe("browser authoring over the local project service", () => {
   let researchMedia: ResearchMediaConfig | undefined;
   let musicFixture: { selection: ResearchMusicSelectionV2; wav: Buffer<ArrayBuffer>; stale: boolean } | undefined;
   let transcriptWorkspace: unknown;
-  let presentationFixture: { projectId: string; rowId: string; payloadId: string; pins: PresentationPins; raster: CaptureRaster } | undefined;
+  let presentationFixture: { projectId: string; rowId: string; payloadId: string; pins: PresentationPins; raster: CaptureRaster;
+    pdf?: ReturnType<typeof presentationPdfFixture> } | undefined;
   let directory: string;
   let databaseDirectory: string;
   let browser: Browser;
@@ -644,9 +676,21 @@ describe("browser authoring over the local project service", () => {
     database = new PGlite({ dataDir: databaseDirectory });
     await database.waitReady;
     const pool = pglitePool(database);
+    const readPdfSelection: PresentationCaptureSelectionPort = (principal, doc, rowId, payloadId, pin, signal) => {
+      const fixture = presentationFixture;
+      if (!fixture?.pdf || !researchVisible || fixture.projectId !== doc.projectId ||
+          fixture.rowId !== rowId || fixture.payloadId !== payloadId ||
+          pin.captureId !== fixture.raster.pin.captureId || pin.revisionId !== fixture.raster.pin.revisionId ||
+          pin.rasterDigest !== fixture.raster.pin.rasterDigest) return Promise.resolve(undefined);
+      return fixture.pdf.select(principal, doc, rowId, payloadId, pin, signal);
+    };
     host = await startQaServer(config, { createPool: () => pool, migrate: migratePGlite,
       quoteTemplates: { listSelectableQuoteTemplates: (_actor, projectId) => ({ ok: true, value: quoteTemplateChoices.get(projectId) ?? [] }) },
       ...(researchMedia ? { researchMedia } : {}),
+      ...(presentationFixture?.pdf ? {
+        pageAuthoring: { capture: presentationFixture.pdf.service as unknown as CaptureService },
+        youtubePresentationPdfSelection: readPdfSelection,
+      } : {}),
       youtubePresentationSelection: (doc, rowId, payloadId) => {
         const fixture = presentationFixture;
         return Promise.resolve(fixture && researchVisible && fixture.projectId === doc.projectId &&
@@ -3180,8 +3224,9 @@ describe("browser authoring over the local project service", () => {
       await page.close();
     }
   }, 240_000);
-  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
-    "#1517 mounted authorized highlights at $width x $height", async (size) => {
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }].flatMap(size =>
+    [false, true].map(pdf => ({ ...size, pdf }))))(
+    "#1517 mounted authorized highlights at $width x $height PDF=$pdf", async ({ pdf, ...size }) => {
       const origin = `http://127.0.0.1:${config.port}`;
       const page = await context.newPage();
       const originalCatalog = researchClips;
@@ -3238,12 +3283,14 @@ describe("browser authoring over the local project service", () => {
         };
         const image = new PNG({ width: 1280, height: 2880 });
         image.data.fill(255);
-        const png = PNG.sync.write(image);
+        const watch = pdf ? await syntheticWatchPage(browser) : undefined;
+        const png = watch?.png ?? PNG.sync.write(image);
         const pin = { captureId: randomUUID(), revisionId: randomUUID(),
           rasterDigest: "sha256:" + createHash("sha256").update(png).digest("hex") };
         const pins = { capture: pin, template: { projectRevisionId: "revision_" + "a".repeat(24),
           packageDigest: "sha256:" + "b".repeat(64) } };
-        presentationFixture = { projectId, rowId, payloadId, pins, raster: { pin, png } };
+        presentationFixture = { projectId, rowId, payloadId, pins, raster: { pin, png },
+          ...(watch ? { pdf: presentationPdfFixture(model, payloadId, { pin, png }, watch.pdf) } : {}) };
         await restartHostAndDatabase();
         await page.setViewportSize(size);
         const read = async () => {
@@ -3285,7 +3332,124 @@ describe("browser authoring over the local project service", () => {
           const box = (await canvas.boundingBox())!;
           return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
         };
+        if (watch) {
+          const selectWords = editor.getByRole("button", { name: "Select words", exact: true });
+          const undo = editor.getByRole("button", { name: "Undo", exact: true });
+          const chooseText = async () => {
+            await add.click(); await word.click();
+            await expect.poll(() => selectWords.isEnabled(), { timeout: 30_000 }).toBe(true);
+            await selectWords.click();
+            await expect.poll(() => canvas.getAttribute("data-mode")).toBe("text");
+          };
+          const at = async (x: number, y: number) => {
+            const image = (await editor.getByAltText("Captured YouTube page").boundingBox())!;
+            const point = { x: image.x + x * image.width / 640, y: image.y + y * image.height / 1440 };
+            const visible = (await canvas.boundingBox())!;
+            expect(point.x).toBeGreaterThan(visible.x); expect(point.x).toBeLessThan(visible.x + visible.width);
+            expect(point.y).toBeGreaterThan(visible.y); expect(point.y).toBeLessThan(visible.y + visible.height);
+            return point;
+          };
+          const clickWord = async (index: number) => {
+            const r = watch.rects[index]!.word;
+            const p = await at(r.x + r.width / 2, r.y + r.height / 2);
+            await page.mouse.click(p.x, p.y);
+          };
+          const assertRect = (actual: { x: number; y: number; width: number; height: number },
+            expected: { x: number; y: number; width: number; height: number }) => {
+            for (const key of ["x", "y", "width", "height"] as const)
+              expect(Math.abs(actual[key] - 2 * expected[key]), key).toBeLessThanOrEqual(12);
+          };
+          const added = async (before: Awaited<ReturnType<typeof read>>, boxes: number) => {
+            await expect.poll(async () => (await read()).saved?.groups.length, { timeout: 30_000 })
+              .toBe(before.saved!.groups.length + 1);
+            const after = await read();
+            expect(after.revision).toBe(before.revision + 1);
+            const group = after.saved!.groups.at(-1)!;
+            expect(group.boxes).toHaveLength(boxes);
+            expect(group.on.ref.tokenId).toBe(tokens[1]!.id);
+            await expect.poll(() => undo.getAttribute("aria-disabled")).toBe("false");
+            return group;
+          };
+          await chooseText();
+          const initial = await read();
+          const blank = await at(205, 40);
+          await page.mouse.click(blank.x, blank.y);
+          expect(await read()).toEqual(initial);
+          await page.keyboard.press("Escape");
+          await expect.poll(() => canvas.getAttribute("data-mode")).toBe("select");
+          expect(await read()).toEqual(initial);
+          // All real watch-page text targets, including the inert link, at fit width.
+          for (const index of [0, 1, 2, 4, 5]) {
+            await editor.getByRole("button", { name: "Fit page width" }).click();
+            await chooseText();
+            const before = await read();
+            expect(await selectWords.getAttribute("aria-pressed")).toBe("true");
+            expect(await editor.locator(".capture-pdf-text-layer a, .capture-pdf-text-layer .annotationLayer").count()).toBe(0);
+            const url = page.url();
+            await clickWord(index);
+            const group = await added(before, 1);
+            assertRect(group.boxes[0], watch.rects[index]!.word);
+            expect(page.url()).toBe(url);
+          }
+          for (const shape of ["Follow lines", "One box"] as const) {
+            await editor.getByRole("button", { name: "Fit page width" }).click();
+            await chooseText();
+            await editor.getByRole("button", { name: shape, exact: true }).click();
+            const before = await read();
+            const first = watch.rects[2]!.line, last = watch.rects[3]!.line;
+            const from = await at(first.x + 0.5, first.y + first.height / 2);
+            const to = await at(last.x + last.width - 0.5, last.y + last.height / 2);
+            await page.mouse.move(from.x, from.y); await page.mouse.down();
+            await page.mouse.move(to.x, to.y, { steps: 12 }); await page.mouse.up();
+            const group = await added(before, shape === "Follow lines" ? 2 : 1);
+            if (shape === "Follow lines") {
+              assertRect(group.boxes[0], first); assertRect(group.boxes[1]!, last);
+            } else {
+              const left = Math.min(first.x, last.x), top = first.y;
+              assertRect(group.boxes[0], { x: left - 1, y: top - 1,
+                width: Math.max(first.x + first.width, last.x + last.width) - left + 2,
+                height: last.y + last.height - top + 2 });
+            }
+            await undo.click();
+            await expect.poll(async () => (await read()).saved, { timeout: 30_000 }).toEqual(before.saved);
+          }
+          // Zoom about the saved comment. A second selection must save the same
+          // page-space geometry, not coordinates multiplied by screen zoom.
+          const comment = (await read()).saved!.groups[3]!;
+          await editor.getByLabel("Highlight lane").locator(`[data-item-id="${comment.id}"]`).click();
+          const zoom = editor.getByLabel("Source zoom");
+          for (let i = 0; i < 30 && (await zoom.textContent()) !== "400%"; i++) {
+            const previous = await zoom.textContent();
+            await editor.getByRole("button", { name: "Zoom in" }).click();
+            await expect.poll(() => zoom.textContent()).not.toBe(previous);
+          }
+          expect(await zoom.textContent()).toBe("400%");
+          await chooseText();
+          const beforeZoom = await read();
+          await clickWord(4);
+          const zoomed = await added(beforeZoom, 1);
+          assertRect(zoomed.boxes[0], watch.rects[4]!.word);
+          await chooseText();
+          await editor.getByRole("button", { name: "Draw box", exact: true }).click();
+          await expect.poll(() => canvas.getAttribute("data-mode")).toBe("draw");
+          const beforeDraw = await read();
+          const p = await center();
+          await drag(p.x + 12, p.y + 12, 40, 40);
+          await added(beforeDraw, 1);
+          const retained = await read();
+          await editor.getByRole("button", { name: "Done", exact: true }).click();
+          await page.reload(); await card.click();
+          await entry.getByRole("button", { name: "Edit presentation" }).click();
+          await expect.poll(() => add.isEnabled(), { timeout: 30_000 }).toBe(true);
+          expect(await read()).toEqual(retained);
+          expect(presentationFixture.pdf!.service.readPinnedPdfArtifact).toHaveBeenCalled();
+          expect(writes).toEqual([]);
+          return;
+        }
         await choose();
+        expect(await editor.getByRole("button", { name: "Select words", exact: true }).isDisabled()).toBe(true);
+        await expect.poll(() => editor.getByLabel("Presentation inspector").textContent(), { timeout: 30_000 })
+          .toContain("Text can't be selected on this capture");
         const initial = await read();
         await page.keyboard.press("Escape");
         await expect.poll(() => canvas.getAttribute("data-mode")).toBe("select");
