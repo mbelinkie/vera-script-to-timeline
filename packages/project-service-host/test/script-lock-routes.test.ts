@@ -167,6 +167,40 @@ it("refuses every script edit an Editor sends to a locked script and stores noth
   } finally { await h.stop(); }
 }, 90_000);
 
+// These need verified outside evidence to succeed, so each is asked where it would store its edit. Unlocked,
+// the same call gets past the lock and is refused for its missing evidence instead.
+it("refuses the edits that carry outside evidence in the transaction that would store them", async () => {
+  const h = await accountFixture();
+  try {
+    const { documents, projectId } = h, editor = h.actors.editor!, id = randomUUID;
+    const digest = "sha256:" + "a".repeat(64), at = () => ({ expectedRevision: 0, expectedDigest: digest, clientMutationId: id() });
+    const clip = { researchProjectId: id(), clipId: id(), clipVersion: 2 };
+    const none = {} as never;
+    const edits: Record<string, () => Promise<unknown>> = {
+      "secondary timing": () => documents.applySecondaryTimingOperation(projectId, editor, { ...at(), operation: {} } as never, none),
+      "a repeated secondary timing": () => documents.getSecondaryTimingReplay(projectId, editor, { ...at(), operation: {} } as never),
+      "Update from Research": () => documents.applyResearchChoice(projectId, editor, { choice: "update", occurrenceId: id(),
+        researchProjectId: clip.researchProjectId, clipId: clip.clipId, expectedClipVersion: 1, expectedLatestVersion: 2, ...at() }, clip as never),
+      "Keep the Research version": () => documents.applyResearchChoice(projectId, editor, { choice: "keep", occurrenceId: id(),
+        researchProjectId: clip.researchProjectId, clipId: clip.clipId, expectedClipVersion: 1, expectedLatestVersion: 2, expectedRevision: 0 }, clip as never),
+      "relinking a moved file": () => documents.relinkLocalFile(projectId, editor, { ...at(),
+        edit: { kind: "relink", relink: { mediaReferenceId: id() } } } as never),
+      "a web page": () => documents.applyPageOperation(projectId, editor, at() as never, none),
+      "replaced footage": () => documents.saveFootageReplacement(projectId, editor, at() as never),
+      "a YouTube page": () => documents.saveYouTubePresentation(projectId, editor, { ...at(), expectedRowEditRevision: 0,
+        command: { kind: "edit_youtube_presentation", rowId: id(), payloadId: id(), expectedRowVersion: 1, expectedSequenceVersion: null,
+          expectedSlotVersion: null, edit: { kind: "set_enabled", enabled: true } } }),
+    };
+    const outcome = (edit: () => Promise<unknown>) => edit().then(() => "accepted", (error: { code?: string }) => error.code ?? "other");
+    expect((await lock(h, "owner", true)).status).toBe(200);
+    const before = await scriptTables(h);
+    for (const [name, edit] of Object.entries(edits)) expect(await outcome(edit), name).toBe("script_locked");
+    expect(await scriptTables(h)).toEqual(before);
+    expect((await lock(h, "owner", false)).status).toBe(200);
+    for (const [name, edit] of Object.entries(edits)) expect(await outcome(edit), name).not.toBe("script_locked");
+  } finally { await h.stop(); }
+}, 90_000);
+
 it("lets everyone go on reading and commenting while it is locked, for every role", async () => {
   const h = await accountFixture();
   try {
