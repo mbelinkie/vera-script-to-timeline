@@ -101,5 +101,8 @@
   "test/youtube-timeline.browser.test.ts": 2.2,
   "test/youtube-trim-impact.test.ts": 0.0,
   "test/youtube-viewport-model.test.ts": 0.0,
-  "test/youtube-viewport.browser.test.ts": 6.8
+  "test/youtube-viewport.browser.test.ts": 6.8,
+  "test/serve-shared.postgres.test.ts": 78.8,
+  "test/shared-front-door.postgres.test.ts": 15.4,
+  "test/shared-server.postgres.test.ts": 6.6
 }
