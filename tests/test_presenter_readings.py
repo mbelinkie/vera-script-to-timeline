@@ -177,6 +177,22 @@ def test_full_repeat_has_separate_definite_readings() -> None:
     assert notes["takesThatFitOtherSentences"] == []
 
 
+@pytest.mark.parametrize(
+    "second",
+    ["The ferry left um empty.", "The ferry left vacant."],
+)
+def test_full_repeat_with_a_slip_has_separate_definite_readings(second: str) -> None:
+    (take,), notes = _find(_script([REPEAT, REPEAT]), _said(f"{REPEAT} {second}", 2.0))
+    a, b = take["readings"]
+    assert [a["sentenceIndex"], b["sentenceIndex"]] == [0, 1]
+    assert [a["said"]["firstHeard"], b["said"]["firstHeard"]] == [0, 4]
+    assert a["said"]["words"] == ["the", "ferry", "left", "empty"]
+    assert b["said"]["words"] == second.rstrip(".").lower().split()
+    assert a["differences"] == [] and b["differences"]
+    assert notes["sentencesNotRead"] == []
+    assert notes["takesThatFitOtherSentences"] == []
+
+
 def test_normalized_repeats_use_global_indices_for_each_pickup() -> None:
     takes, notes = _find(
         _script([FIRST], [REPEAT, "THE ferry left empty!"]),

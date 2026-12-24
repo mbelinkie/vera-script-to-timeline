@@ -459,8 +459,9 @@ How to read the result:
   any of, as long as more words were the script's than were replaced. An
   abandoned start or a late pickup counts from two words, whatever came next.
   When sentences in one row have identical normalized spoken words, a take
-  retains definite readings for those sentences only if every occurrence is
-  read in full, in order, at separate nonoverlapping heard ranges in that take.
+  retains definite readings for those sentences only if every occurrence has
+  its own reading, in order, at separate nonoverlapping heard ranges in that
+  take. The readings need not match the script word for word.
   Otherwise the ambiguous readings are withheld; the take and its source span
   remain, as do any distinct sentence readings. Independent pickups do not
   establish which occurrence was intended.

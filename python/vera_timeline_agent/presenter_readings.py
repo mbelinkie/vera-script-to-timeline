@@ -509,7 +509,7 @@ def _withhold_repeated_sentences(
     by_index = {r["sentenceIndex"]: r for r in readings}
     withheld: set[int] = set()
     notes: list[Json] = []
-    for signature, indices in groups.items():
+    for indices in groups.values():
         if len(indices) < 2:
             continue
         present = [by_index[i] for i in indices if i in by_index]
@@ -522,12 +522,10 @@ def _withhold_repeated_sentences(
             ]
             for r in present
         ]
-        # Only distinct full reads of every occurrence in this delivery can
-        # establish identity. A later pickup might repeat the same occurrence.
-        complete = (
-            len(present) == len(indices)
-            and all(tuple(r["said"]["words"]) == signature for r in present)
-            and all(a[1] <= b[0] for a, b in itertools.pairwise(ranges))
+        # Ordered, separate readings of every occurrence establish identity,
+        # even with differences from the script. A pickup alone does not.
+        complete = len(present) == len(indices) and all(
+            a[1] <= b[0] for a, b in itertools.pairwise(ranges)
         )
         if complete:
             continue
