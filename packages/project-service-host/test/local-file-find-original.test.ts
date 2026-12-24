@@ -15,6 +15,10 @@ import { accountFixture } from "./account-fixture.js";
 /** #592: a Stash clip with a trim, its file moved, through the running local service. */
 const RESEARCH = "22222222-2222-4222-8222-222222222222";
 const TRIM = { startFrame: 12, durationFrames: 20 };
+// Nothing here waits on time. Starting the host and its database, encoding two videos and starting the host
+// again are slow by themselves: on a busy machine the start alone took 8 of the default 10 seconds.
+// The same limit as the test in local-files.test.ts that starts this host.
+const SLOW = 30_000;
 const picks: (string | null)[] = [];
 let temp: string, whileChoosing: () => Promise<unknown>;
 let h: Awaited<ReturnType<typeof accountFixture>>;
@@ -72,7 +76,7 @@ beforeEach(async () => {
   const enrolled = await fetch(h.origin + "/authoring/session", { method: "POST", headers: { Origin: h.origin,
     "Sec-Fetch-Site": "same-origin", "X-VERA-Authoring": "1", "X-VERA-Launch": h.host.authoringLaunchCode! } });
   proof = ((await enrolled.json()) as { sessionProof: string }).sessionProof;
-});
+}, SLOW);
 afterEach(async () => {
   await h.stop();
   await rm(temp, { recursive: true, force: true });
@@ -138,7 +142,7 @@ it("restores a moved Stash clip with its identity and trim as one Undo, across r
   expect(await original()).toBe("available");
   expect(await script()).toEqual(saved);
   expect(await sha(moved)).toBe(before);
-});
+}, SLOW);
 
 it("lets only someone who may edit find a file or undo it, and takes no path", async () => {
   const { moved, relink } = await movedClip();
@@ -163,7 +167,7 @@ it("lets only someone who may edit find a file or undo it, and takes no path", a
   }
   expect(await call(relink + "/undo", { undo: randomUUID() })).toMatchObject({ status: 409, body: { error: "undo_expired" } });
   expect(await original()).toBe("available");
-});
+}, SLOW);
 
 it("undoes only the latest find", async () => {
   const { moved, relink } = await movedClip();
@@ -177,4 +181,4 @@ it("undoes only the latest find", async () => {
   expect(await original()).toBe("available");
   expect((await call(relink + "/undo", { undo: latest })).body.file!.name).toBe("ferry.mov");
   expect(await original()).toBe("missing");
-});
+}, SLOW);

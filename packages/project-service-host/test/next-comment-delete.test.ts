@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { approvedDesign, commentDesignFixture, differences, look, openThread, ready, SIZES,
@@ -156,3 +157,75 @@ it("deletes a first message, a reply and a whole thread for good, live for every
     expect(errors).toEqual([]);
   } finally { await design.close(); await Promise.all([editor.context().close(), viewer.context().close()]); }
 }, 100_000);
+
+it("offers a Researcher Delete on their own comments only, and does what it says", async () => {
+  const row = f.rows.s05!, [from, to] = [row.tokens[0]!.id, row.tokens[1]!.id];
+  const say = async (who: "researcher" | "viewer", operation: Record<string, unknown>) => {
+    const messageId = randomUUID();
+    await f.service.applyOperation(f.h.projectId, f.h.actors[who]!, { expectedCommentRevision: (await f.read()).commentRevision,
+      clientMutationId: randomUUID(), operation: { messageId, mentionActorIds: [], ...operation } });
+    return messageId;
+  };
+  const start = async (body: string) => {
+    const threadId = randomUUID();
+    return { threadId, first: await say("researcher", { kind: "create", threadId, body,
+      anchor: { kind: "text", blockId: row.id, startTokenId: from, endTokenId: to } }) };
+  };
+  // Their reply under the Producer's note, a thread of theirs the Viewer answered, and one nobody did.
+  const theirs = f.threads.t3!, note = f.messages.t3![0]!;
+  const reply = await say("researcher", { kind: "reply", threadId: theirs, body: "I can check the year." });
+  const answered = await start("Is this the right morning?"), alone = await start("Check the ferry times.");
+  const answer = await say("viewer", { kind: "reply", threadId: answered.threadId, body: "Yes, the first one." });
+  const page = await f.open(browser, "researcher");
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    const offered = () => page.locator("[data-cmt-delbtn]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-cmt-delbtn")));
+    const shown = () => page.locator("[data-cmt-panel] [data-cmt-msg]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-cmt-msg")));
+    const asks = page.locator("[data-cmt-delconfirm] > span:nth-child(2)"), forGood = "This can’t be undone. Earlier versions are deleted too.";
+    const ask = async (messageId: string, words: string) => {
+      await page.locator(`[data-cmt-delbtn="${messageId}"]`).click();
+      expect(await asks.innerText()).toBe(words);
+      expect(await focused(page)).toBe("data-cmt-delcancel");
+    };
+
+    // A reply: Delete is on theirs, not on the Producer's, and Esc changes nothing.
+    await openThread(page, theirs);
+    expect(await shown()).toEqual([note, reply]);
+    expect(await offered()).toEqual([reply]);
+    await ask(reply, forGood);
+    await page.keyboard.press("Escape");
+    expect(await page.locator("[data-cmt-delconfirm]").count()).toBe(0);
+    expect(await offered()).toEqual([reply]);
+    await ask(reply, forGood);
+    await page.locator("[data-cmt-delok]").click();
+    await page.locator(`[data-cmt-msg="${reply}"]`).waitFor({ state: "detached" });
+    expect(await shown()).toEqual([note]);
+    expect(await offered()).toEqual([]);
+    await page.locator("[data-cmt-close]").click();
+
+    // A first message with a reply: the thread stays, and the Viewer's answer never has Delete.
+    await openThread(page, answered.threadId);
+    expect(await offered()).toEqual([answered.first]);
+    await ask(answered.first, forGood + " The replies stay.");
+    await page.locator("[data-cmt-delok]").click();
+    expect(await page.locator(`[data-cmt-deleted="${answered.first}"]`).innerText()).toBe("Comment deleted");
+    expect(await shown()).toEqual([answered.first, answer]);
+    expect(await offered()).toEqual([]);
+    await page.locator("[data-cmt-close]").click();
+
+    // A thread nobody answered goes with its only message.
+    await openThread(page, alone.threadId);
+    await ask(alone.first, forGood + " The thread has no replies, so it goes too.");
+    await page.locator("[data-cmt-delok]").click();
+    await page.locator("[data-cmt-toast]", { hasText: "Comment deleted." }).waitFor();
+    expect(await page.locator(`[data-cmt-item="${alone.threadId}"], [data-cmt-hl~="${alone.threadId}"]`).count()).toBe(0);
+
+    // The server says the same as the page.
+    expect((await f.post("researcher", { kind: "delete", threadId: theirs, messageId: note })).status).toBe(403);
+    const saved = (await f.read("researcher")).threads;
+    expect(saved.find(item => item.id === theirs)!.messages.map(message => message.id)).toEqual([note]);
+    expect(saved.some(item => item.id === alone.threadId)).toBe(false);
+    expect(errors).toEqual([]);
+  } finally { await page.context().close(); }
+}, 60_000);

@@ -13,7 +13,8 @@ main CI remain unchanged.
 checked for browser use. It never blocks a merge or stops the nightly run. A
 test file missing from it runs anyway, with a warning, unless its name contains
 `.browser.`, which skips it with a warning. To clear a warning, list the file; if
-it launches a browser, also exclude it in `scripts/test-timezones-plan.mjs`.
+it launches a browser, also exclude it in `scripts/test-timezones-plan.mjs`. A
+listed `.browser.` file without that exclusion is still skipped, with a warning.
 
 After the last PR of a dependency chain merges, identify its final merged
 main SHA (not the PR head). Run one checkpoint on that SHA when exact-head
