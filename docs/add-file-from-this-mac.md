@@ -23,7 +23,11 @@ deletes it.
 4. **Place.** The script stores a `media_reference` with the file's ID, in a row
    of its own. A video keeps its whole frame range.
 5. **Find original.** After a move, the picked file must have the same SHA-256
-   and size (the #945 rule). The script does not change, so there is no Undo.
+   and size (the #945 rule). The script does not change: every clip that uses
+   the file, in Stash or the script, keeps its identity and trim. The answer
+   carries an `undo` ID. Sending it to `.../relink/undo` puts the previous
+   location back as one step, also after a restart, and answers the ID that
+   redoes it. No screen calls this yet (#592).
 
 It is on only when the host runs on macOS with `VERA_RESEARCH_BEARER` set. The
 account pilot never offers it. `FFMPEG_PATH` and `FFPROBE_PATH` override the
