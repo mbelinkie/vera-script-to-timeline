@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   repeat:
-    name: live-authoring at 2x, runs ${{ matrix.first }} to ${{ matrix.first + 4 }}
+    name: live-authoring at 2x, five runs from ${{ matrix.first }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
