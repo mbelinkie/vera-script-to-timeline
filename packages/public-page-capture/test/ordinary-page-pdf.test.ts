@@ -36,7 +36,7 @@ function browserPort(scope: boolean) {
   const page = {
     evaluate, pdf,
     context: () => ({ newCDPSession: () => Promise.resolve({
-      send: () => Promise.resolve({ root: { children: [] } }), detach: () => Promise.resolve() }) }),
+      send: () => Promise.resolve({ root: { children: [] }, documents: [] }), detach: () => Promise.resolve() }) }),
     addStyleTag: vi.fn().mockResolvedValue({ evaluate: vi.fn().mockResolvedValue(undefined) }),
     emulateMedia: vi.fn().mockResolvedValue(undefined),
   } as unknown as Page;

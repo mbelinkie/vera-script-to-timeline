@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import { captureQualifiedPdfObservation, type PdfObservationQualification } from "./pdf-observation.js";
+import { everyPaintedImageIsWhole } from "./whole-images.js";
 import type { CapturePageAdapter } from "./worker.js";
 
 /**
@@ -22,7 +23,8 @@ export function ordinaryPagePdfAdapter(
     captureQualifiedPdfObservation(page, raster, ["html"], {
       authorizeScope: async (candidate) =>
         await qualification.authorizeScope(candidate) && await boundedOrdinaryViewport(candidate) &&
-        await everythingPrintedIsShown(candidate) && !await hasShadowTree(candidate),
+        await everythingPrintedIsShown(candidate) && !await hasShadowTree(candidate) &&
+        await everyPaintedImageIsWhole(candidate),
       inspect: qualification.inspect,
     });
   return {

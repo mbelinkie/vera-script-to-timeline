@@ -27,6 +27,13 @@ function fixture(extra = "", css = "", script = ""): string {
     <p id="passage">A short public passage.</p>${extra}<script>${script}</script></body></html>`;
 }
 
+/** A 300 by 200 box showing the whole picture as its CSS background. */
+function painted(css = "", after = "", inside = ""): string {
+  return fixture(`<div id="photo">${inside}</div>${after}`,
+    `#photo {position:absolute;left:300px;top:300px;width:300px;height:200px;background:url(${picture}) 0 0/100% 100%} ${css}`);
+}
+const panel = '<div style="position:absolute;left:280px;top:280px;width:200px;height:300px;background:white"></div>';
+
 function transport(html: string): PinnedTransport {
   return { request: ({ url: requested, method, pinnedAddress }) => {
     expect(method).toBe("GET");
@@ -123,6 +130,98 @@ describe("ordinary guarded browser PDF qualification", () => {
     expect(result.pdfObservation).toEqual({ outcome: "raster_only", reason: "scope_unproven" });
     expect(inspect).not.toHaveBeenCalled();
     expect(result.receipt.output.digest).toBe(sha256(result.raster));
+  }, 60_000);
+
+  // Chromium embeds the whole image for each of these as well, whichever
+  // property paints it, so part of it could be read from the PDF alone.
+  it.each([
+    { name: "a background photo partly under a panel", html: painted("", panel) },
+    { name: "a background photo under its own ::after panel",
+      html: painted("#photo::after {content:'';position:absolute;inset:100px 0 0;background:white}") },
+    { name: "a background photo under the box's own words", html: painted("#photo {font-size:90px;line-height:90px}", "", "Words") },
+    { name: "a background photo under a narrow strip", html: painted("",
+      '<div style="position:absolute;left:300px;top:329px;width:300px;height:2px;background:white"></div>') },
+    { name: "a background photo under a neighbour's shadow", html: painted("",
+      '<div style="position:absolute;left:300px;top:510px;width:300px;height:20px;box-shadow:0 0 0 60px white"></div>') },
+    { name: "a background photo behind its parent", html: painted("#photo {z-index:-1}")
+      .replace('<div id="photo">', '<div style="position:relative;top:300px;height:300px;background:white"><div id="photo" style="top:0">')
+      .replace("<script>", "</div><script>") },
+    { name: "a covered photo on a pseudo-element", html: painted(
+      `#photo {background:none} #photo::before {content:"";position:absolute;inset:0;background:url(${picture}) 0 0/100% 100%}`, panel) },
+    { name: "a border image", html: painted(`#photo {background:none;border:20px solid;border-image:url(${picture}) 8}`) },
+    { name: "a list marker image", html: painted(
+      `#photo {background:none} li {list-style:url(${picture}) inside}`,
+      '<div style="position:absolute;left:280px;top:280px;width:100px;height:300px;background:white"></div>', "<ul><li>Item</li></ul>") },
+    { name: "a mask image", html: painted(`#photo {background:red;mask-image:url(${picture})}`) },
+    { name: "a mask image on a pseudo-element", html: painted(
+      `#photo {background:none} #photo::before {content:"";position:absolute;inset:0;background:red;mask-image:url(${picture})}`) },
+    { name: "a photo under an opaque gradient layer", html: painted(
+      `#photo {background:linear-gradient(white,white) 0 0/50% 100% no-repeat,url(${picture}) 0 0/100% 100%}`) },
+    { name: "a photo under another photo", html: painted(
+      `#photo {background:url(${picture}) 0 0/50% 100% no-repeat,url(${colorTile([20, 90, 160], 32)}) 0 0/100% 100%}`) },
+    { name: "a background cropped by its size", html: painted("#photo {background-size:cover}") },
+    { name: "a background cropped by its position", html: painted("#photo {background-position:-90px 0;background-size:300px 200px;background-repeat:no-repeat}") },
+    { name: "a background cut by round corners", html: painted("#photo {border-radius:50%}") },
+    { name: "a background that runs past the capture region",
+      html: fixture("", `body {background:url(${picture}) 1880px 400px no-repeat}`) },
+    { name: "a photo on a slider's thumb", html: fixture(`<input type="range" style="position:absolute;left:300px;top:300px;appearance:none">`,
+      `input::-webkit-slider-thumb {appearance:none;width:10px;height:10px;background:url(${picture})}`) },
+    { name: "an image button under a narrow strip", html: fixture(`<input type="image" src="${picture}" style="position:absolute;left:300px;top:300px;width:300px;height:200px">
+      <div style="position:absolute;left:300px;top:329px;width:300px;height:2px;background:white"></div>`) },
+    { name: "a photo cropped by object-fit", html: fixture(
+      `<img src="${picture}" style="position:absolute;left:300px;top:300px;width:300px;height:100px;object-fit:cover">`) },
+    { name: "a photo under its frame's border", html: fixture(`<div style="position:absolute;left:300px;top:300px;width:300px;height:200px;border:4px solid black;overflow:hidden">
+      <img src="${picture}" style="position:absolute;left:-4px;top:0;width:300px;height:200px"></div>`) },
+    { name: "a photo inside an SVG pattern", html: fixture(`<svg style="position:absolute;left:300px;top:300px" width="100" height="100">
+      <pattern id="p" width="20" height="20" patternUnits="userSpaceOnUse"><image href="${picture}" width="64" height="64"/></pattern>
+      <rect width="100" height="100" fill="url(#p)"/></svg>`) },
+  ])("refuses $name before print, not the PNG", async ({ html }) => {
+    const { adapter, inspect } = qualified();
+    const result = await capture(html, undefined, adapter);
+    expect(result.pdfObservation).toEqual({ outcome: "raster_only", reason: "scope_unproven" });
+    expect(inspect).not.toHaveBeenCalled();
+    expect(result.receipt.output.digest).toBe(sha256(result.raster));
+  }, 60_000);
+
+  it.each([
+    { name: "a plain colour under a panel", html: painted("#photo {background:#336699}", panel) },
+    { name: "a gradient under a panel", html: painted("#photo {background:linear-gradient(#336699,#99ccee)}", panel) },
+    { name: "a stretched background photo", html: painted() },
+    { name: "a background photo at its own size", html: painted("#photo {background-size:auto;background-repeat:no-repeat}") },
+    { name: "a contained, centred background photo", html: painted("#photo {background-position:50% 50%;background-size:contain;background-repeat:no-repeat}") },
+    { name: "a covering background photo of the same shape", html: painted("#photo {width:200px;background-size:cover}") },
+    { name: "a repeated background with a whole copy", html: painted("#photo {background-size:auto}") },
+    { name: "a background photo over a gradient", html: painted(
+      `#photo {background:url(${picture}) 0 0/100px 100px no-repeat,linear-gradient(#336699,#99ccee)}`) },
+    { name: "a background icon beside words", html: painted(
+      "#photo {line-height:64px;padding-left:80px;background-size:64px 64px;background-repeat:no-repeat}", "", "Words beside it") },
+    { name: "a whole photo on a pseudo-element", html: painted(
+      `#photo {background:none} #photo::before {content:"";position:absolute;inset:0;background:url(${picture}) 0 0/100% 100%}`) },
+    { name: "whole pictures and controls", html: fixture(`<div style="position:absolute;left:300px;top:300px">
+      <img src="${picture}" style="width:200px;height:200px;object-fit:cover"> <a href="#x"><img src="${picture}"></a>
+      <input type="image" src="${picture}"> <input type="checkbox"></div>`) },
+    { name: "a photo nothing paints under a panel", html: painted("#photo {visibility:hidden}", panel) },
+  ])("still prints $name", async ({ html }) => {
+    const { adapter } = qualified();
+    const result = await capture(html, undefined, adapter);
+    expect(result.pdfObservation).toMatchObject({ outcome: "pdf", rasterDigest: sha256(result.raster) });
+  }, 60_000);
+
+  it("measures a photo from the network without asking for it again", async () => {
+    const { adapter } = qualified();
+    const requested: string[] = [];
+    const html = fixture('<div id="photo"></div>',
+      "#photo {position:absolute;left:300px;top:300px;width:300px;height:200px;background:url(/photo.png) no-repeat}");
+    const served: PinnedTransport = { request: async (request) => {
+      requested.push(request.url.pathname);
+      if (request.url.pathname !== "/photo.png") return await transport(html).request(request);
+      return { ...await transport(html).request({ ...request, url: new URL(url) }),
+        headers: { "content-type": "image/png", "cache-control": "no-store" },
+        body: Buffer.from(picture.split(",")[1]!, "base64") };
+    } };
+    const result = await captureViewport(url, CAPTURE_PROFILE_V2, resolver, served, adapter);
+    expect(result.pdfObservation).toMatchObject({ outcome: "pdf", rasterDigest: sha256(result.raster) });
+    expect(requested).toEqual(["/ordinary", "/photo.png"]);
   }, 60_000);
 
   it("rejects a print-only font change even when screen geometry is restored", async () => {
