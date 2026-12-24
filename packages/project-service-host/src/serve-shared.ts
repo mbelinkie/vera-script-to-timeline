@@ -26,10 +26,11 @@ export class SharedStartRefusal extends Error {
 }
 
 const PASSWORD = /^[\x21-\x7e]{16,256}$/u;
+const INTAKE_TOKEN = /^[A-Za-z0-9_]{20,255}$/u;
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/u, "");
 const ALLOWED = new Set(["MODE", "SHARED_HOST", "SHARED_PORT", "SOURCE_SHA", "SHARED_CONTRACT", "SHARED_DATABASE_PORT",
   "SHARED_PASSWORD_FILE", "SHARED_FRONT_DOOR_SECRET_FILE", "SHARED_COUNTDOWN_ROOT", "SHARED_ADMISSION_ROOT",
-  "SHARED_IDENTITY", "SHARED_PENDING_FILE"].map(name => "VERA_STT_" + name));
+  "SHARED_IDENTITY", "SHARED_PENDING_FILE", "SHARED_INTAKE_TOKEN_FILE"].map(name => "VERA_STT_" + name));
 
 /** What this build is, from its own files and never from the host's word for it. */
 export function builtRelease(root: string = ROOT): { commit: string; contract: number } {
@@ -115,6 +116,14 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
     return read;
   });
   await secret(secretFile, "the front-door secret file", () => readFrontDoorSecret(secretFile, roots));
+  // Optional: without it "Report a problem" says it is not set up. Named but unusable is a refusal.
+  const intakeFile = env.VERA_STT_SHARED_INTAKE_TOKEN_FILE;
+  if (intakeFile !== undefined && !isAbsolute(intakeFile)) problems.push("VERA_STT_SHARED_INTAKE_TOKEN_FILE must be an absolute path");
+  const intakeToken = intakeFile === undefined ? "" : await secret(intakeFile, "the problem report token file", async () => {
+    const read = (await readPrivateFile(intakeFile, roots)).replace(/\r?\n$/u, "");
+    if (!INTAKE_TOKEN.test(read)) throw new Error();
+    return read;
+  });
   if (countdownRoot) try {
     const info = lstatSync(countdownRoot);
     if (!info.isDirectory() || (info.mode & 0o777) !== 0o700 || realpathSync(countdownRoot) !== countdownRoot) throw new Error();
@@ -155,7 +164,8 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
   } finally { await pool.close(); }
   const pendingFile = env.VERA_STT_SHARED_PENDING_FILE;
   return { config, infrastructure: { countdownRoot, frontDoorSecretFile: secretFile,
-    admission: { root: admissionRoot, identity }, ...(pendingFile !== undefined && { pendingFile }) } };
+    admission: { root: admissionRoot, identity }, ...(pendingFile !== undefined && { pendingFile }),
+    ...(intakeToken && { problemReports: { token: intakeToken } }) } };
 }
 
 async function main(): Promise<void> {

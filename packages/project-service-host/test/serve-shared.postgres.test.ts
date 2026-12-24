@@ -13,7 +13,7 @@ import { builtRelease, nodeProblem } from "../src/serve-shared.js";
 import { SharedAdmissionGate, type AdmissionIdentity } from "../src/shared-admission-fence.js";
 import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from "./disposable-postgres.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
-import { migrateShared, ownAuthoringSchema, provisionCatalog } from "./shared-postgres-fixture.js";
+import { migrateShared, ownAuthoringSchema, provisionCatalog, seedPerson } from "./shared-postgres-fixture.js";
 
 vi.setConfig({ testTimeout: 40_000, hookTimeout: 120_000 });
 const command = fileURLToPath(new URL("../src/serve-shared.ts", import.meta.url));
@@ -114,6 +114,36 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
     expect(await run.exited, run.output()).toBe(0);
     expect(await readdir(join(root, "gate", "leases"))).toEqual([]);
     expect(run.output()).not.toContain(password);
+  });
+
+  it("files a problem report with the token from its private file, and says so when there is none", async () => {
+    const token = "synthetic_" + randomBytes(24).toString("hex"), projectId = randomUUID();
+    const personId = await seedPerson(admin, "reporter");
+    await admin.query("INSERT INTO public.projects(id,name) VALUES($1,'Synthetic')", [projectId]);
+    await admin.query("INSERT INTO public.project_members VALUES($1,$2,'viewer',1)", [projectId, personId]);
+    // GitHub's stand-in, inside the real process: created only for exactly this token.
+    const github = `globalThis.fetch = async (url, init) => new Response("{}", { status:
+      String(url) === "https://api.github.com/repos/mbelinkie/vera-intake/issues" && init.headers.authorization === "Bearer ${token}" ? 201 : 401 });`;
+    const NODE_OPTIONS = "--import=data:text/javascript;base64," + Buffer.from(github).toString("base64");
+    const report = async (change: Record<string, string>) => {
+      const run = start({ NODE_OPTIONS, ...change });
+      await vi.waitFor(() => { expect(run.output()).toContain("listening"); }, 30_000);
+      const session = { sessionId: "s".repeat(43), csrfToken: "c".repeat(43) }, path = "/api/problem-reports";
+      const answer = await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { origin: `http://127.0.0.1:${port}`,
+        "sec-fetch-site": "same-origin", "x-vera-authoring": "1", "x-vera-csrf": session.csrfToken, "content-type": "application/json",
+        [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method: "POST", path, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, personId, ...session }) },
+      body: JSON.stringify({ projectId, description: "The page is blank.", context: { mode: "authoring", page: "/next/", appVersion: "1" } }) });
+      run.child.kill("SIGTERM");
+      expect(await run.exited, run.output()).toBe(0);
+      expect(run.output()).not.toContain(token);
+      return { status: answer.status, body: await answer.json() as { error?: string } };
+    };
+    expect(await report({})).toMatchObject({ status: 503, body: { error: "problem_reports_unavailable" } });
+    await writeFile(at("intake.token"), token + "\n", { mode: 0o600 });
+    expect(await report({ VERA_STT_SHARED_INTAKE_TOKEN_FILE: at("intake.token") })).toMatchObject({ status: 201 });
+    await chmod(at("intake.token"), 0o644);
+    await refused({ VERA_STT_SHARED_INTAKE_TOKEN_FILE: at("intake.token") }, "problem report token file can be read by other people");
+    await refused({ VERA_STT_SHARED_INTAKE_TOKEN_FILE: at("absent") }, "problem report token file is missing");
   });
 
   it("names every missing setting at once", async () => {

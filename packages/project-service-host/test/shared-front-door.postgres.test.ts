@@ -182,6 +182,25 @@ describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
     for (const path of ["", "/document", "/access", "/comments"]) expect((await call("researcher", project() + path)).status, path).toBe(403);
   });
 
+  it("lets the owner, and nobody below, revoke a pairing offer and a paired agent", async () => {
+    const offers = project() + "/agent-pairing-offers";
+    const offer = async () => await (await call("owner", offers, "POST", { agentLabel: "Synthetic Mac", protocolVersion: AGENT_PROTOCOL_VERSION })).json() as
+      { offerId: string; offerToken: string };
+    const consume = (offerToken: string) => fetch(origin + "/v1/agent-pairing/consume", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ projectId: host.projectId, offerToken, protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["free_package_v1"] }) });
+    const withdrawn = await offer();
+    expect((await call("viewer", `${offers}/${withdrawn.offerId}`, "DELETE")).status).toBe(403);
+    expect((await call("owner", `${offers}/${withdrawn.offerId}`, "DELETE")).status).toBe(200);
+    expect((await consume(withdrawn.offerToken)).ok).toBe(false);
+    const { agentId, agentToken } = await (await consume((await offer()).offerToken)).json() as { agentId: string; agentToken: string };
+    const beat = async () => (await fetch(`${origin}/v1/agent/projects/${host.projectId}/heartbeat`, { method: "POST",
+      headers: { authorization: "Bearer " + agentToken, "x-agent-credential-version": "1" } })).status;
+    expect(await beat()).toBe(200);
+    expect((await call("viewer", `${project()}/agents/${agentId}`, "DELETE")).status).toBe(403);
+    expect((await call("owner", `${project()}/agents/${agentId}`, "DELETE")).status).toBe(200);
+    expect(await beat()).toBe(401);
+  });
+
   it("leaves the build agent's own calls alone, and gives them no person", async () => {
     const offer = await call("owner", project() + "/agent-pairing-offers", "POST", { agentLabel: "Synthetic Mac", protocolVersion: AGENT_PROTOCOL_VERSION });
     expect(offer.status).toBe(201);

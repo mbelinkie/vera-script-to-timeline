@@ -98,6 +98,9 @@ macOS Keychain:
 export VERA_INTAKE_GITHUB_TOKEN="$(security find-generic-password -s vera-intake-github-token -w)"
 ```
 
+Shared mode (Research #287) reads the same token from a private file instead; see
+Research's shared catalog runbook.
+
 Reports are accepted from the project's Authoring members (Viewer and up). A
 person who is only a Research member gets 403 for now; that is cut to #1411.
 
