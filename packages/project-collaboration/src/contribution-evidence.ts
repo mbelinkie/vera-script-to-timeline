@@ -141,6 +141,13 @@ export class ContributionCursorError extends Error {
   }
 }
 
+/** Internal: the read starts past one transaction's replay budget. */
+class ReplayBehind extends Error {
+  constructor(readonly position: number) { super("Contribution replay is behind."); }
+}
+
+interface ReplayBase { position: number; update: Uint8Array }
+
 function number(value: string): number {
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed < 0) throw unavailable();
@@ -423,7 +430,7 @@ export class ContributionEvidenceReader {
   private readonly key: Buffer;
   // A bounded process cache of replay bases. Losing it affects replay cost
   // only. Every access still rechecks current project authority.
-  private readonly bases = new Map<string, { position: number; update: Uint8Array }>();
+  private readonly bases = new Map<string, ReplayBase>();
 
   constructor(private readonly auth: ProjectAuthorizationService, signingKey: Uint8Array) {
     if (signingKey.byteLength < 32) throw new Error("A contribution cursor key requires at least 32 bytes.");
@@ -475,6 +482,69 @@ export class ContributionEvidenceReader {
     }
   }
 
+  private keepBase(projectId: string, base: ReplayBase): void {
+    this.bases.delete(projectId);
+    this.bases.set(projectId, base);
+    if (this.bases.size > maxCachedBases) this.bases.delete(this.bases.keys().next().value!);
+  }
+
+  /** Runs a read again from a caught-up base when its start is past one
+   * transaction's replay budget: a first visit to a long script, a restart, or
+   * another read that moved the shared cache. */
+  private async withReplay<T>(projectId: string, principal: PrincipalRef, boundaryToken: string,
+    read: (base?: ReplayBase) => Promise<T>): Promise<T> {
+    try {
+      return await read();
+    } catch (error) {
+      if (!(error instanceof ReplayBehind)) throw error;
+      return await read(await this.catchUp(projectId, principal, boundaryToken, error.position));
+    }
+  }
+
+  /** Replays up to `target` in bounded transactions, so a long log never holds one
+   * open. Each batch rechecks authority and the boundary. It stops early at a row
+   * it cannot verify; the read then reports that gap itself. */
+  private async catchUp(projectId: string, principal: PrincipalRef, boundaryToken: string, target: number): Promise<ReplayBase> {
+    const doc = new Y.Doc();
+    let position = 0;
+    try {
+      const cached = this.bases.get(projectId);
+      if (cached && cached.position <= target) {
+        Y.applyUpdate(doc, cached.update);
+        position = cached.position;
+      }
+      for (let ended = false; !ended && position < target;) {
+        const start = position;
+        const rows = await this.authorized(projectId, principal, async (db, actor) => {
+          this.boundary(projectId, actor, boundaryToken);
+          return await liveRows(db, projectId, start, target, maxReplayRows, maxReplayBytes);
+        });
+        try {
+          for (const row of rows) {
+            // The batch's byte budget ran out; the next one starts at this row.
+            if (row.payload === null && !row.limited && position > start) break;
+            if (number(row.position) !== position + 1 ||
+                (position === 0 ? row.origin !== "seed" : row.origin !== "client" && row.origin !== "document_save")) {
+              ended = true;
+              break;
+            }
+            applyLive(doc, row);
+            position++;
+          }
+        } catch (error) {
+          if (!(error instanceof EvidenceLimitError) && !(error instanceof ProjectDocumentError)) throw error;
+          ended = true;
+        }
+        ended ||= position === start;
+      }
+      const base = { position, update: Y.encodeStateAsUpdate(doc) };
+      if (base.update.byteLength <= maxBasisBytes) this.keepBase(projectId, base);
+      return base;
+    } finally {
+      doc.destroy();
+    }
+  }
+
   async capture(projectIdInput: string, principal: PrincipalRef): Promise<ContributionBoundary> {
     const projectId = requireUuid(projectIdInput);
     return await this.authorized(projectId, principal, async (db, actor) => {
@@ -508,6 +578,12 @@ export class ContributionEvidenceReader {
     requested: readonly ContributionTargetRequest[]): Promise<ContributionTargetView> {
     const projectId = requireUuid(projectIdInput);
     if (requested.length > 8192) throw invalidCursor();
+    return await this.withReplay(projectId, principal, boundaryToken, base =>
+      this.targets(projectId, principal, boundaryToken, requested, base));
+  }
+
+  private async targets(projectId: string, principal: PrincipalRef, boundaryToken: string,
+    requested: readonly ContributionTargetRequest[], base?: ReplayBase): Promise<ContributionTargetView> {
     return await this.authorized(projectId, principal, async (db, actor) => {
       const frozen = this.boundary(projectId, actor, boundaryToken);
       const { cutoff, documentId } = frozen;
@@ -541,7 +617,7 @@ export class ContributionEvidenceReader {
           const doc = new Y.Doc();
           let position = 0;
           try {
-            const cached = this.bases.get(projectId);
+            const cached = base ?? this.bases.get(projectId);
             if (cached && cached.position <= cutoff.liveSequence) {
               Y.applyUpdate(doc, cached.update);
               position = cached.position;
@@ -558,6 +634,7 @@ export class ContributionEvidenceReader {
             else if (hasPending(doc)) unknown(entities, "live", position, "unresolved_live_dependencies");
             else targets.push(...documentContributionTargets(liveDocument(doc, projectId, documentId), entities));
           } catch (error) {
+            if (!base && error instanceof EvidenceLimitError) throw new ReplayBehind(cutoff.liveSequence);
             unknown(entities, "live", position + 1, error instanceof EvidenceLimitError ? "replay_limit" : "invalid_history");
           } finally { doc.destroy(); }
         }
@@ -611,13 +688,13 @@ export class ContributionEvidenceReader {
 
   private async readLive(
     db: SqlClient, projectId: string, documentId: string, page: PageData, upper: number, documentUpper: number, limit: number,
-    records: ContributionRecord[],
+    records: ContributionRecord[], base?: ReplayBase,
   ): Promise<number> {
     const doc = new Y.Doc();
     const start = page.position.live;
     let replaying = true;
     try {
-      const cached = this.bases.get(projectId);
+      const cached = base ?? this.bases.get(projectId);
       let basis = 0;
       if (cached && cached.position <= start) {
         Y.applyUpdate(doc, cached.update);
@@ -702,14 +779,13 @@ export class ContributionEvidenceReader {
       if (scanned > 0) {
         const update = Y.encodeStateAsUpdate(doc);
         if (update.byteLength <= maxBasisBytes) {
-          this.bases.delete(projectId);
-          this.bases.set(projectId, { position: page.position.live, update });
-          if (this.bases.size > maxCachedBases) this.bases.delete(this.bases.keys().next().value!);
+          this.keepBase(projectId, { position: page.position.live, update });
         }
       }
       return scanned;
     } catch (error) {
       if (!(error instanceof EvidenceLimitError) && !(error instanceof ProjectDocumentError)) throw error;
+      if (replaying && !base && error instanceof EvidenceLimitError) throw new ReplayBehind(start);
       const limitReason = replaying ? "replay_limit" : "payload_limit";
       gap(page, "live", page.position.live + 1, error instanceof EvidenceLimitError ? limitReason : "invalid_history");
       const scanned = page.position.live - start;
@@ -847,6 +923,12 @@ export class ContributionEvidenceReader {
     const projectId = requireUuid(projectIdInput);
     const limit = request.limit ?? maxPageRows;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > maxPageRows) throw invalidCursor();
+    return await this.withReplay(projectId, principal, request.boundaryToken, base =>
+      this.page(projectId, principal, request, limit, base));
+  }
+
+  private async page(projectId: string, principal: PrincipalRef, request: ContributionPageRequest, limit: number,
+    base?: ReplayBase): Promise<ContributionPage> {
     return await this.authorized(projectId, principal, async (db, actor) => {
       const { cutoff, documentId } = this.boundary(projectId, actor, request.boundaryToken);
       const upper = positions(cutoff);
@@ -865,7 +947,7 @@ export class ContributionEvidenceReader {
       const records: ContributionRecord[] = [];
       let remaining = limit;
       if (page.position.live < upper.live) {
-        remaining -= await this.readLive(db, projectId, documentId, page, upper.live, upper.document, remaining, records);
+        remaining -= await this.readLive(db, projectId, documentId, page, upper.live, upper.document, remaining, records, base);
       }
       if (remaining > 0 && page.position.document < upper.document) {
         remaining -= await this.readDocuments(db, projectId, documentId, page, upper.document, upper.live, remaining, records);

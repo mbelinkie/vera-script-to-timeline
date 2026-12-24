@@ -11,6 +11,9 @@ interface View {
   boundaryToken: string;
   priorVisit: ContributionCutoff;
   capturedAt: number;
+  // The reviewed position this response was built on. The next page must use it
+  // too: marking all reviewed in another tab would drop the row it continues from.
+  reviewed: ContributionCutoff;
 }
 
 const maxViewToken = 8192;
@@ -79,6 +82,10 @@ export function createContributionApi(auth: ProjectAuthorizationService, signing
       // Read and authorize the reviewed state afresh; do not record a visit.
       reviewed = await review.readReviewed(projectId, principal, view.boundaryToken);
       // The reader, not the browser, verifies and recovers the frozen cutoff.
+      if (query.afterReferenceId === undefined) {
+        view = { ...view, reviewed };
+        viewToken = sign(view);
+      } else reviewed = view.reviewed;
       cutoff = await auth.withAuthorizedMutation(projectId, principal, "view_document", async db =>
         await reader.verifyBoundaryInTransaction(db, projectId, principal, view.boundaryToken));
     } else {
@@ -86,7 +93,7 @@ export function createContributionApi(auth: ProjectAuthorizationService, signing
       const visit = await review.recordVisit(projectId, principal, captured.boundaryToken);
       cutoff = captured.cutoff;
       reviewed = visit.reviewed;
-      view = { type: "contribution-visit/v1", boundaryToken: captured.boundaryToken, priorVisit: visit.priorVisit, capturedAt: Date.now() };
+      view = { type: "contribution-visit/v1", boundaryToken: captured.boundaryToken, priorVisit: visit.priorVisit, capturedAt: Date.now(), reviewed };
       viewToken = sign(view);
     }
     const windowAfter = filter.range === "rev" ? reviewed : filter.range === "visit" ? view.priorVisit : undefined;

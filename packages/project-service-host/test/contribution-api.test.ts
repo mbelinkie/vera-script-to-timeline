@@ -59,6 +59,35 @@ it("keeps the view cutoff and prior visit frozen, rechecks review and isolates a
 }, 90_000);
 
 
+it("keeps the next page valid after the same person marks all reviewed elsewhere", async () => {
+  const h = await harness();
+  await applyProjectContributionReviewMigration(h.db);
+  const api = createContributionApi(h.auth, new Uint8Array(32).fill(7));
+  const comments = new ProjectCommentService(h.pool, h.auth);
+  type View = Record<"viewToken" | "boundaryToken", string> & { pendingCount: number; nextReferenceId: string | null;
+    visibleReferences: { semanticId: string }[] };
+  const read = async (query: Record<string, string>) => await api.read(h.projectId, h.editor, query) as View;
+  try {
+    await read({});
+    for (const revision of [0, 1]) await comments.applyOperation(h.projectId, h.owner, {
+      expectedCommentRevision: revision, clientMutationId: randomUUID(),
+      operation: { kind: "create", threadId: randomUUID(), messageId: randomUUID(), body: "Generated comment",
+        mentionActorIds: [], anchor: { kind: "block", blockId: h.rowIds[0] } },
+    });
+    const { viewToken } = await read({});
+    const first = await read({ viewToken, range: "rev", limit: "1" });
+    expect(first.pendingCount).toBe(2);
+    expect(first.nextReferenceId).not.toBeNull();
+    await api.review(h.projectId, h.editor, { boundaryToken: first.boundaryToken, clientMutationId: randomUUID() });
+    const next = await read({ viewToken: first.viewToken, range: "rev", limit: "1", afterReferenceId: first.nextReferenceId! });
+    expect(next.visibleReferences).toHaveLength(1);
+    expect(next.visibleReferences[0]!.semanticId).not.toBe(first.visibleReferences[0]!.semanticId);
+    // Starting over still sees the new reviewed position.
+    expect((await read({ viewToken: first.viewToken, range: "rev", limit: "1" })).pendingCount).toBe(0);
+  } finally { await h.collaboration.close(); }
+}, 90_000);
+
+
 it("does not lose recent or pending edits after the first 64 evidence pages", async () => {
   const h = await harness();
   await applyProjectContributionReviewMigration(h.db);

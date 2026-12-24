@@ -177,6 +177,35 @@ describe("authorized contribution evidence", () => {
     });
   }, 90_000);
 
+  it("reads the newest live edit after a long log that nothing has replayed yet", async () => {
+    const h = await project();
+    await h.collaboration.open(h.projectId, h.owner);
+    const doc = new Y.Doc();
+    documents.push(doc);
+    Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId));
+    const empty = new Y.Doc();
+    const update = Buffer.from(Y.encodeStateAsUpdate(empty)).toString("base64");
+    empty.destroy();
+    const { rows } = await h.db.query<{ head: string }>(
+      "SELECT live_sequence::text AS head FROM stt_live_heads WHERE project_id=$1", [h.projectId]);
+    await h.db.query("INSERT INTO stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64,document_basis) " +
+      "SELECT $1,n,$2,'client',$3,0 FROM generate_series($4::int,1100) n", [h.projectId, h.owner.principalId, update, Number(rows[0]!.head) + 1]);
+    const before = Y.encodeStateVector(doc);
+    doc.transact(() => { findDraftRowText(doc, h.rowIds[0]!)!.insert(6, "wet "); });
+    await h.db.query("INSERT INTO stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64,document_basis) " +
+      "VALUES($1,1101,$2,'client',$3,0)", [h.projectId, h.owner.principalId, Buffer.from(Y.encodeStateAsUpdate(doc, before)).toString("base64")]);
+    await h.db.query("UPDATE stt_live_heads SET live_sequence=1101 WHERE project_id=$1", [h.projectId]);
+    const boundary = await h.reader.capture(h.projectId, h.viewer);
+    const request = [{ collection: "row", semanticId: h.rowIds[0]! }];
+    // Each reader starts with no replay base, as after a restart.
+    const page = await new ContributionEvidenceReader(h.auth, key).readPage(h.projectId, h.viewer, { ...boundary,
+      after: { ...boundary.cutoff, liveSequence: 1100 } });
+    expect(page.gaps).toEqual([]);
+    expect(page.records).toMatchObject([{ origin: "user", semanticId: h.rowIds[0], sourceCursor: { stream: "live", position: 1101 } }]);
+    expect(await new ContributionEvidenceReader(h.auth, key).readTargets(h.projectId, h.viewer, boundary.boundaryToken, request))
+      .toMatchObject({ targets: [{ state: "present", text: { value: "hello wet world" } }], gaps: [] });
+  }, 90_000);
+
   it("locates folded comment threads at earlier and current frozen cutoffs", async () => {
     const h = await project();
     const first = randomUUID(), second = randomUUID();
