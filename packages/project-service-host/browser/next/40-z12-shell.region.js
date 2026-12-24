@@ -1,6 +1,7 @@
 import { createPageScroller } from "./page-scroller.js";
 import { createBodyRow } from "./body-row.js";
 import { createFooter, readRuntimePace, runtimeText } from "./footer.js";
+import { sidebarClosed } from "./sidebar-navigation.js";
 
 export default {
   id: "z12-shell",
@@ -39,7 +40,8 @@ export default {
     const render = () => {
       const viewport = ctx.viewport();
       const { root, rowMount } = createPageScroller(ctx.document, viewport, saved, ctx.params);
-      const { row, splitter, panel } = createBodyRow(ctx.document, viewport);
+      const { row, splitter, panel } = createBodyRow(ctx.document, viewport,
+        sidebarClosed(saved.headerContext?.role, ctx.params));
       row.append(root, splitter, panel);
       const footer = newFooter(viewport);
       if (mounted) {
