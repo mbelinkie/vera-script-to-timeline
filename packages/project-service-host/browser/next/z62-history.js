@@ -484,9 +484,10 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     const submit = async () => {
       if (!canAct() || restore.snapshot().pending || !restoreBasis(saved, state(), ctx.edits?.live)) return;
       notice = "";
-      const intended = session.snapshot().pending?.body ?? { name: name.trim(), sourceRevision: saved.head.revision };
-      const ok = await session.submit({ saved, state, live: ctx.edits?.live, name, request, signal: controller.signal, current, refresh: refreshAfterWrite });
+      const live = ctx.edits?.live;
+      const ok = await session.submit({ saved, state, live, settle: live ? () => ctx.edits.settledHead() : undefined, name, request, signal: controller.signal, current, refresh: refreshAfterWrite });
       if (ok && current()) {
+        const intended = session.named();
         name = "";
         notice = "Named checkpoint “" + intended.name + "” (revision " + intended.sourceRevision + ").";
         render();
@@ -619,6 +620,9 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       const next = Array.from(root.querySelectorAll("button, input, select"));
       const usable = node => !!node && !node.disabled && !node.hasAttribute?.("disabled");
       const busy = mutation.busy || approvalState.busy || restoreState.busy || !!pendingPage || !!comparison?.loading || drainingComparison;
+      // Naming in a shared script can first wait for its words to be saved. A second
+      // Enter must not land on Close then and drop the name (#2060).
+      const ownBusy = busy && !(mutation.busy && ctx.edits?.live);
       const closeControl = root.querySelector("[data-r32hist-close]");
       // A control that is closed for a moment gets focus back when it opens again.
       // Until then this person's own action waits on Close, as before. Someone else's
@@ -627,8 +631,8 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       // A withdrawn Restore question goes back to the Restore button that asked it.
       const asked = withdrawn && ["data-z62-restore-confirm", "data-z62-restore-cancel"].includes(focusKey);
       const wanted = parked ? returnFocus : !focusKey ? null : asked
-        ? { key: "data-r32cp-restore", value: withdrawn.checkpointId, selection: [], own: busy }
-        : { key: focusKey, value: focusValue, selection, own: busy };
+        ? { key: "data-r32cp-restore", value: withdrawn.checkpointId, selection: [], own: ownBusy }
+        : { key: focusKey, value: focusValue, selection, own: ownBusy };
       const target = wanted ? next.find(control => control.getAttribute?.(wanted.key) === wanted.value)
         : focusIndex < 0 ? root : next[focusIndex];
       returnFocus = wanted && !usable(target) && (busy || refreshing) ? wanted : undefined;

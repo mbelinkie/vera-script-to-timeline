@@ -1,6 +1,6 @@
 // Saved-only History operations. The server remains the authorization and
 // immutable source of truth; these checks prevent misleading client actions.
-import { currentProjectId, historyTransport, matchesCheckpointDetail } from "./z62-history-data.js";
+import { acknowledgedHistoryBasis, currentProjectId, historyTransport, matchesCheckpointDetail } from "./z62-history-data.js";
 import { loadHistoryComparison } from "../history-compare.js";
 import { verifyStructuredComparison, projectVisualPassages, sameSavedContent } from "./z62-history-visual-data.js";
 
@@ -37,10 +37,14 @@ export function restoreBasis(saved, state, live) {
     ? comparisonBasis(saved, state) : null;
 }
 
+function checkpointName(rawName) {
+  const name = typeof rawName === "string" ? rawName.trim() : "";
+  return !name || name.length > 120 || /\p{Cc}/u.test(name) ? null : name;
+}
+
 export function checkpointIntent(basis, rawName, makeId = () => crypto.randomUUID()) {
-  if (!basis || typeof rawName !== "string") return null;
-  const name = rawName.trim();
-  if (!name || name.length > 120 || /\p{Cc}/u.test(name)) return null;
+  const name = checkpointName(rawName);
+  if (!basis || !name) return null;
   const checkpointId = makeId(), clientMutationId = makeId();
   if (!uuid.test(checkpointId) || !uuid.test(clientMutationId)) return null;
   return Object.freeze({ checkpointId, clientMutationId, name, sourceRevision: basis.revision });
@@ -67,15 +71,21 @@ export function matchesCheckpointReceipt(saved, attempt, receipt) {
 // completion cannot acknowledge a write; retry replays the same body. `current`
 // is whether this panel is still the owner: the checkpoint keeps its own
 // revision, so a newer save while its answer travels does not make it uncertain.
+//
+// A shared script reads as saved a moment before the host writes a revision of it.
+// `settle` has the host do that and answers with the exact saved head, so that a
+// checkpoint named right after typing holds the words on screen (#2060).
 export function createCheckpointSession() {
-  let pending = null, busy = false, error = "";
+  let pending = null, busy = false, error = "", named = null;
   const listeners = new Set();
   const notify = () => { for (const fn of listeners) fn(); };
   return {
     snapshot: () => ({ pending, busy, error }),
+    /** What the last checkpoint made here was asked for as. */
+    named: () => named,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    async submit({ saved, state, live = false, name, request, signal, current, makeId, refresh }) {
-      const basis = restoreBasis(saved, state(), live);
+    async submit({ saved, state, live = false, settle, name, request, signal, current, makeId, refresh }) {
+      let basis = restoreBasis(saved, state(), live);
       if (busy || !basis || !current() || signal.aborted) return false;
       if (pending && (pending.basis.projectId !== basis.projectId || pending.basis.documentId !== basis.documentId ||
           pending.basis.revision > basis.revision ||
@@ -83,8 +93,24 @@ export function createCheckpointSession() {
       const get = historyTransport(saved, request, saved.requestHeaders, signal, current);
       if (!get) return false;
       if (!pending) {
+        if (!checkpointName(name)) { error = "Use a checkpoint name of 1–120 non-control characters."; notify(); return false; }
+        if (settle) {
+          busy = true; error = ""; notify();
+          const at = await Promise.resolve().then(settle).catch(() => null);
+          busy = false;
+          const open = current() && !signal.aborted;
+          const settled = open && at ? acknowledgedHistoryBasis(saved, { ...at, save: "saved" }) : null;
+          // Access can also have ended meanwhile.
+          if (!settled || !mayNameCheckpoint(settled, state(), live)) {
+            if (open) error = "The latest words are not saved yet, so no checkpoint was made. Try again.";
+            notify();
+            return false;
+          }
+          saved = settled;
+          basis = comparisonBasis(saved);
+        }
         const body = checkpointIntent(basis, name, makeId);
-        if (!body) { error = "Use a checkpoint name of 1–120 non-control characters."; notify(); return false; }
+        if (!body) { notify(); return false; }
         pending = Object.freeze({ basis, body });
       }
       const attempt = pending;
@@ -94,6 +120,7 @@ export function createCheckpointSession() {
         if (!current() || !matchesCheckpointReceipt(saved, attempt, receipt))
           throw Error("Unexpected or stale checkpoint receipt");
         pending = null;
+        named = attempt.body;
         // The creation receipt is real, but only the authoritative list can
         // reflect concurrent approvals and paging.
         const refreshed = await refresh();

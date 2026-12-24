@@ -8,7 +8,7 @@ import type { FootageReplacementSave, ProjectDocumentService } from "@vera/proje
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
-import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
+import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
@@ -293,7 +293,10 @@ export function createAccountAuthoringHandler(
       const settingsPatch = request.method === "PATCH" &&
         /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/settings)?$/u.test(url.pathname);
       const countdownRoute = isCountdownBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-      if (request.method !== "GET" && !settingsPatch && !countdownRoute && url.pathname !== "/authoring/projects" &&
+      // The dictionary service checks the current role in its own transaction;
+      // it does not acquire or require a script write session.
+      const dictionaryRoute = isDictionaryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
+      if (request.method !== "GET" && !settingsPatch && !countdownRoute && !dictionaryRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {

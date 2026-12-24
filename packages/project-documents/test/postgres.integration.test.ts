@@ -14,7 +14,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ProjectCommentService } from "../src/comments.js";
 import {
   applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
-  applyProjectPresenterRecordingsMigration,
+  applyProjectPresenterRecordingsMigration, applyProjectDictionaryMigration,
 } from "../src/migration.js";
 import { PresenterRecordingsService } from "../src/presenter-recordings.js";
 import { ProjectDocumentService } from "../src/service.js";
@@ -70,6 +70,79 @@ postgres("independent PostgreSQL connections", () => {
       const list = await recordings.list(projectId, owner);
       expect(list.analyses.map(({ sequence }) => sequence)).toEqual([1, 2, 3]);
       expect(list.recordings.map(({ importOrder }) => importOrder)).toEqual([1, 2]);
+    } finally { await server.end(); }
+  });
+
+  it("serializes independent dictionary writers, duplicate adds and the final capacity slot", async () => {
+    const server = new pg.Pool({ connectionString: scratchUrl, max: 8 });
+    const pool: SqlPool = { connect: async (): Promise<SqlClient> => {
+      const client = await server.connect();
+      return {
+        query: async <R>(sql: string, params?: readonly unknown[]) => {
+          const result = await client.query(sql, params ? [...params] : []);
+          return { rows: result.rows as R[] };
+        },
+        release: () => { client.release(); },
+      };
+    } };
+    try {
+      const db = await pool.connect();
+      try {
+        await applyProjectAuthorizationMigration(db);
+        await applyProjectDocumentsMigration(db);
+        await applyProjectDictionaryMigration(db);
+      } finally { db.release?.(); }
+      const auth = new ProjectAuthorizationService(pool);
+      const service = new ProjectDocumentService(pool, auth);
+      const owner = await auth.resolveActor({ issuer: "https://dictionary-races.test", subject: randomUUID() });
+      const writer = await auth.resolveActor({ issuer: "https://dictionary-races.test", subject: randomUUID() });
+      const initial = initialProject();
+      const id = initial.projectId;
+      await service.createProject(owner, initial);
+      await auth.changeMembership(id, owner, writer.principalId, "editor");
+      const before = await service.getDocument(id, owner);
+      const both = await Promise.all([
+        service.addDictionaryWord(id, owner, "Ada"),
+        service.addDictionaryWord(id, writer, "Grace"),
+      ]);
+      expect(both.map(result => result.changed)).toEqual([true, true]);
+      expect((await service.getDictionary(id, owner)).words).toEqual(["Ada", "Grace"]);
+      // A whole team at the same instant, one of them removing, in a second project too.
+      const team = initialProject();
+      await service.createProject(owner, team);
+      await service.addDictionaryWord(team.projectId, owner, "Zed");
+      const names = ["Anna", "Bela", "Carl", "Dora", "Emil", "Fritz", "Gina", "Hugo"];
+      const everyone = await Promise.all([
+        service.removeDictionaryWord(team.projectId, owner, "Zed"),
+        ...names.map(name => service.addDictionaryWord(team.projectId, owner, name)),
+      ]);
+      expect(everyone.every(result => result.changed)).toBe(true);
+      expect((await service.getDictionary(team.projectId, owner)).words).toEqual(names);
+      expect((await service.getDictionary(id, owner)).words).toEqual(["Ada", "Grace"]);
+      const duplicate = await Promise.all([
+        service.addDictionaryWord(id, owner, "José"),
+        service.addDictionaryWord(id, writer, "JOSE\u0301"),
+      ]);
+      expect(duplicate.map(result => result.changed).sort()).toEqual([false, true]);
+      expect(duplicate[0]?.word).toBe(duplicate[1]?.word);
+      await server.query("INSERT INTO stt_project_dictionary_words(project_id,word_key,word) " +
+        "SELECT $1, 'seed' || chr(97+i/676) || chr(97+(i/26)%26) || chr(97+i%26), " +
+        "'seed' || chr(97+i/676) || chr(97+(i/26)%26) || chr(97+i%26) FROM generate_series(0,4995) i", [id]);
+      expect((await service.getDictionary(id, owner)).words).toHaveLength(4999);
+      const final = await Promise.allSettled([
+        service.addDictionaryWord(id, owner, "Final"),
+        service.addDictionaryWord(id, writer, "Last"),
+      ]);
+      expect(final.filter(result => result.status === "fulfilled"))
+        .toMatchObject([{ value: { changed: true } }]);
+      expect(final.filter(result => result.status === "rejected"))
+        .toMatchObject([{ reason: { code: "dictionary_limit_reached", status: 409 } }]);
+      const persisted = await new ProjectDocumentService(pool, auth).getDictionary(id, owner);
+      expect(persisted.words).toHaveLength(5000);
+      expect(persisted.words.includes("Final")).not.toBe(persisted.words.includes("Last"));
+      expect(await service.addDictionaryWord(id, writer, "ADA")).toEqual({ projectId: id, word: "Ada", changed: false });
+      expect(await service.getDocument(id, owner)).toEqual(before);
+      expect((await service.getSettings(id, owner)).settingsRevision).toBe(0);
     } finally { await server.end(); }
   });
 
