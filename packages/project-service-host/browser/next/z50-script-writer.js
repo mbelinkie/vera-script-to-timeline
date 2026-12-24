@@ -9,7 +9,7 @@
 // an older action follow r36's undoThrough and redo.
 
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
-import { captureSavedPlacement, savedPlacementCommand } from "../stash-actions.js";
+import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
@@ -56,6 +56,7 @@ function presentationOf(doc, card) {
 }
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
+import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
 
 const typingWindowMs = 1000;
@@ -222,6 +223,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
+  // A reviewed choice belongs to this exact writer and opening.
+  let reselectOpening = null;
+  const reselectReviews = new WeakMap();
+  const staleReselect = "The narration or visual range changed; start Reselect again.";
+
   const send = (path, method, body, signal, timeout = 12_000) => request(path, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
     headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -285,6 +291,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     to.push({ document, label: entry.label, focus: reverseFocus, reverseFocus: entry.focus });
     document = preservePresentation(entry.document, document);
     group = null;
+    // As in a signed-in session: what was said about the last action no longer applies.
+    refusal = "";
     dirty = true;
     void save();
     return { ok: true, document, focus: entry.focus };
@@ -436,6 +444,55 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (saving) await saving;
     if (!failure && (dirty || pending)) await save();
     return !failure && !saving && !dirty && !pending;
+  }
+  const currentReselect = opening => !!opening && opening === reselectOpening &&
+    opening.document === read().document && opening.draft === read().document.activeDraft && read().writable;
+  function captureReselect(rowId, slotId) {
+    reselectOpening = null;
+    const basis = captureReselectHead(read(), rowId, slotId);
+    if (basis) {
+      const current = read().document;
+      reselectOpening = { basis, document: current, draft: current.activeDraft, review: 0 };
+    }
+    return basis;
+  }
+  function cancelReselect(basis) {
+    if (reselectOpening?.basis === basis) reselectOpening = null;
+  }
+  async function previewReselect(basis, snapshot, signal) {
+    const opening = reselectOpening;
+    if (!currentReselect(opening) || opening.basis !== basis || read().save !== "saved")
+      return { ok: false, reason: staleReselect };
+    const generation = ++opening.review;
+    const selection = snapshot && Object.freeze({ ...snapshot, selection: Object.freeze({ ...snapshot.selection }) });
+    const plan = planReselect(read(), basis, selection);
+    if (!plan.ok) return plan;
+    const live = () => currentReselect(opening) && opening.review === generation &&
+      read().save === "saved" && !signal?.aborted;
+    async function preview(command) {
+      if (!command || !live()) return null;
+      try {
+        const response = await send("/authoring/visual-preview", "POST", {
+          document: opening.document, command, expectedSequenceVersion: basis.sequenceVersion,
+        }, signal);
+        const result = await response.json();
+        if (!live()) return null;
+        if (!response.ok || !result?.ok || result.document?.projectId !== projectId ||
+            result.document?.id !== basis.documentId || !Array.isArray(result.projection?.rows)) {
+          return { ok: false, reason: result?.diagnostics?.[0]?.message || "The visual range could not be previewed." };
+        }
+        const intent = Object.freeze({ kind: "reselect_words_visual" });
+        reselectReviews.set(intent, { opening, generation, selection, signal, command: Object.freeze(command) });
+        return { ok: true, intent, projection: result.projection };
+      } catch {
+        return { ok: false, reason: "The visual range could not be previewed." };
+      }
+    }
+    const set = await preview(plan.setCommand);
+    const swap = await preview(plan.swapCommand);
+    if (!live() || !planReselect(read(), basis, selection).ok) return { ok: false, reason: staleReselect };
+    if (!set?.ok && !swap?.ok) return { ok: false, reason: swap?.reason || set?.reason || staleReselect };
+    return { ok: true, wordCount: plan.wordCount, set, swap };
   }
   async function projectPresentation(card, signal, head = headNow(), onRefused = () => {}) {
     const body = presentationReadBody(projectId, head, card);
@@ -806,6 +863,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       replay: direction => live.saveExtras(() => ({ kind: "extras_history", direction, originalMutationId, originalOperation })) });
     historyChanged();
     document = latest();
+    refusal = savedNotice(saved);
     return { ok: true, document, focus: redoFocus };
   }
 
@@ -1102,6 +1160,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * changes. Never form an actionable menu from uncommitted token identities.
      */
     captureSelection(target) { return captureQueuedTarget(target, captureSelection); },
+    captureReselect, previewReselect, cancelReselect,
     captureQuoteTarget(target) {
       if (target?.kind === "gap") {
         return Promise.resolve(!blocked() && !restoreLock && !sortingOwner ? captureQuoteTarget(document, target) : null);
@@ -1338,6 +1397,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           document = saved.document;
           revision = saved.revision;
           digest = saved.digest;
+          // Saved, but the person should read what the copy left out. The next action clears it.
+          refusal = savedNotice(receipt);
           return { ok: true, document, focus: redoFocus };
         } catch {
           return uncertain();
@@ -1417,6 +1478,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     visual(rowId, command, label, focus) {
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
+      const reselect = command?.kind === "reselect_words_visual";
+      const reviewed = reselect ? reselectReviews.get(command) : null;
       const selected = command?.kind === "selected_words_visual";
       const type = selected ? command.type : null;
       const snapshot = selected && command.snapshot ? { ...command.snapshot, selection: { ...command.snapshot.selection } } : null;
@@ -1424,6 +1487,31 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
+        if (reselect) {
+          // Never implicitly retry a failed preceding PUT or retarget after
+          // an intervening queued document edit.
+          while (saving) await saving;
+          if (!reviewed || reviewed.signal?.aborted || failure || dirty || pending || trustedPending || placementPending ||
+              !currentReselect(reviewed.opening) || reviewed.opening.review !== reviewed.generation ||
+              rowId !== reviewed.opening.basis.rowId) return refuse(staleReselect);
+          const { basis } = reviewed.opening;
+          const plan = planReselect(read(), basis, reviewed.selection);
+          const choice = reviewed.command.kind === "swap_ranges" ? plan.swapCommand : plan.setCommand;
+          if (!plan.ok || !choice || !same(choice, reviewed.command)) return refuse(staleReselect);
+          // Consume before dispatch. After dispatch the save queue owns the
+          // outcome, even if the interaction has closed.
+          reselectOpening = null;
+          let next;
+          try {
+            next = await apply(document, choice, { expectedSequenceVersion: basis.sequenceVersion });
+          } catch (error) {
+            return refuse(error.message || "The visual range could not be saved.");
+          }
+          const action = choice.kind === "swap_ranges" ? "Swap ranges" : "Reselect visual range";
+          commit({ document, label: action, focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, undoToken: undoEpoch };
+        }
         if (selected || command?.kind === "add_visual_on_selection") {
           const picked = selected && snapshot?.rowId === rowId ? selectionAction(type, document, snapshot, newId) : null;
           if (!picked) {

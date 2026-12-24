@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import {
   applyRowEditV2, roleLessRowAudioRoleV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
@@ -502,18 +502,23 @@ function researchStashRequest(value: unknown) {
 
 const VISUAL_KINDS = new Set([
   "add_visual_on_selection", "change_visual_type", "delete_visual",
-  "set_visual_range", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
+  "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
   "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
-  "edit_table_highlights",
+  "edit_table_highlights", "edit_presenter_choices",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
 function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
-  if (!record(value) || !VISUAL_KINDS.has(String(value.kind)) || !id(value.blockId) ||
-      value.kind !== "set_on_camera_framing_range" && !id(value.slotId)) return null;
+  if (!record(value) || !VISUAL_KINDS.has(String(value.kind)) || !id(value.blockId)) return null;
+  if (value.kind === "swap_ranges") {
+    if (!exact(value, ["kind", "blockId", "firstSlotId", "secondSlotId"]) ||
+        !id(value.firstSlotId) || !id(value.secondSlotId) || value.firstSlotId === value.secondSlotId) return null;
+    return { kind: "swap_ranges", blockId: value.blockId, firstSlotId: value.firstSlotId, secondSlotId: value.secondSlotId };
+  }
+  if (value.kind !== "set_on_camera_framing_range" && !id(value.slotId)) return null;
   switch (value.kind) {
     case "move_visual_to_row": {
       const keys = ["kind", "blockId", "slotId", "destinationBlockId"];
@@ -591,6 +596,9 @@ function usesProjectVisualHold(row: ScriptDocumentV2["activeDraft"]["blocks"][nu
 function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
   if (!record(value) || !REVISIONED_ROW_KINDS.has(String(value.kind))) return null;
   switch (value.kind) {
+    case "edit_presenter_choices":
+      if (!isPresenterChoicesCommandV2(value)) return null;
+      break;
     case "edit_table_highlights":
       if (!validTableHighlightCommandV2(value) || !uuid(value.rowId) || !uuid(value.overlayId) ||
           (value.edit.kind === "set_word" && !uuid(value.edit.tokenId))) return null;
@@ -2428,6 +2436,14 @@ export function createAuthoringHandler(
           if (!validation.valid && !(clearingMatch && validation.diagnostics.every((item) =>
               item.severity === "warning" || item.code === "MUSIC_MATCH_INVALID"))) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
+          }
+          if (rowCommand.kind === "edit_presenter_choices") {
+            // Saving is refused to a Viewer anyway; refuse the choice itself, before the page shows it.
+            try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
+            catch (error) {
+              if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
+              throw error;
+            }
           }
           let needsProjectHold = false;
           const blocks = document.activeDraft.blocks;

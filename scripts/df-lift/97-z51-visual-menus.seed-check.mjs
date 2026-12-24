@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { selectText } from "./select-text.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { waitForAsync } from "./wait-async.mjs";
 import { assertNamedFocus } from "./z81-focus-order.mjs";
 
@@ -164,6 +165,28 @@ async function firstClickAfterTyping(next, row, trigger, head, { label, timing, 
     }, row.id, { timeout: 15_000 });
     assert.deepEqual((await head()).document, before.document);
     assert.equal(await undoTitle(next), "Nothing to undo in this session");
+  } catch (error) {
+    // A saved revision can precede the asynchronous region remount. Keep
+    // enough synthetic state to distinguish lost focus/input from a save
+    // refusal or a stale mounted receipt without dumping a document.
+    const diagnostic = await next.evaluate(async ({ id, expected, original }) => {
+      const app = await import("/next/app.js");
+      const state = app.currentEdits();
+      const mounted = document.querySelector(`[data-prose="${id}"]`);
+      const savedRow = state?.document.activeDraft.blocks.find(b => b.id === id);
+      const active = document.activeElement;
+      return { revision: state?.revision, save: state?.save, message: state?.message,
+        mountedRevision: app.currentProject()?.head.revision,
+        mountedCurrent: app.currentProject()?.head.document === state?.document,
+        frameState: document.querySelector("#next-frame")?.getAttribute("data-state"),
+        reselectActive: !!document.querySelector("[data-z51-reselect-active]"),
+        focusIsProse: active === mounted, focusTag: active?.tagName,
+        editable: mounted?.isContentEditable,
+        domOriginal: mounted?.textContent === original, domExpected: mounted?.textContent === expected,
+        savedOriginal: savedRow?.text === original, savedExpected: savedRow?.text === expected };
+    }, { id: row.id, original: row.text, expected: row.text + suffix }).catch(() => ({ unavailable: true }));
+    console.error("Z51 typing-to-menu failure:", JSON.stringify({ label, timing, close, beforeRevision: before.revision, diagnostic }));
+    throw error;
   } finally {
     allowSave();
     if (down) await next.mouse.up();
@@ -465,6 +488,205 @@ function projectedCards(document, rowId) {
   return rows.find(row => row.blockId === rowId).cards;
 }
 
+// Dedicated disposable row with known parent, child, return and camera gap.
+function nativeReselectFixture(payload) {
+  const text = "mountains sunlight riverside woodland afternoon horizon evergreen coastline waterfall countryside meadowland cloudscape starlight shoreline wildflowers sandstone hilltops rainwater moonlight nightfall seascape daylight countryside woodland";
+  const row = { id: randomUUID(), type: "narration", orderKey: "row-" + randomUUID(),
+    version: 1, text, tokens: [...text.matchAll(/\S+/gu)].map(match => ({
+      id: randomUUID(), value: match[0], startOffset: match.index, endOffset: match.index + match[0].length,
+    })), overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [] };
+  const anchor = index => ({ blockId: row.id, tokenId: row.tokens[index].id, affinity: "before",
+    quotedWord: row.tokens[index].value, anchorVersion: 1 });
+  const content = (picture, index, relation) => ({ id: randomUUID(), version: 1, kind: "content",
+    payload: picture, relation, boundaryBefore: index === 0 ? { kind: "row_start" } :
+      { kind: "spoken_word", anchor: anchor(index) }, playoutPolicy: "match_structural_interval" });
+  // Reuse only the seeded image reference and rendering policies, not
+  // another row's optional cue/annotation identities.
+  const picture = () => ({ kind: "visual", payloadId: randomUUID(), pictureKind: "image",
+    source: payload.source, sourceUsage: null, audioPolicy: payload.audioPolicy, ...(payload.framingPolicy != null ? { framingPolicy: payload.framingPolicy } : {}) });
+  const parent = content(picture(), 0, { kind: "base" });
+  const child = content(picture(), 14, { kind: "cutaway", parentSlotId: parent.id });
+  const resumed = { id: randomUUID(), version: 1, kind: "return", parentSlotId: parent.id, inpoint: anchor(16) };
+  const camera = content({ kind: "on_camera", presenterChoiceId: null }, 20, { kind: "sequential" });
+  row.primaryVisualSequence = { id: randomUUID(), version: 1, slots: [parent, child, resumed, camera] };
+  return { row, parent, child };
+}
+
+async function assertNativeCoverage(next, saved, scenario, start, end) {
+  const { row, parent, child, swap } = scenario;
+  const savedRow = saved.document.activeDraft.blocks.find(b => b.id === row.id);
+  const slots = savedRow.primaryVisualSequence.slots;
+  assert.equal(slots.length, 4);
+  const [first, cutaway, resumed, gap] = slots;
+  assert.equal(first.id, parent.id);
+  assert.deepEqual(first.boundaryBefore, { kind: "row_start" });
+  assert.equal(cutaway.id, child.id);
+  assert.deepEqual(cutaway.relation, { kind: "cutaway", parentSlotId: parent.id });
+  assert.equal(cutaway.boundaryBefore.anchor.tokenId, row.tokens[start].id);
+  assert.equal(cutaway.boundaryBefore.anchor.affinity, "before");
+  assert.equal(cutaway.boundaryBefore.anchor.quotedWord, row.tokens[start].value);
+  assert.equal(resumed.kind, "return");
+  assert.equal(resumed.parentSlotId, parent.id);
+  assert.equal(resumed.inpoint.tokenId, row.tokens[end].id);
+  assert.equal(resumed.inpoint.affinity, "before");
+  assert.equal(resumed.inpoint.quotedWord, row.tokens[end].value);
+  assert.equal(gap.payload.kind, "on_camera");
+  assert.equal(gap.boundaryBefore.anchor.tokenId, row.tokens[20].id);
+  assert.equal(gap.boundaryBefore.anchor.affinity, "before");
+  assert.equal(gap.boundaryBefore.anchor.quotedWord, row.tokens[20].value);
+  assert.deepEqual(first.payload, swap ? child.payload : parent.payload);
+  assert.deepEqual(cutaway.payload, swap ? parent.payload : child.payload);
+  assert.deepEqual(savedRow.unattachedVisuals ?? [], []);
+  const cards = projectedCards(saved.document, row.id);
+  assert.deepEqual(cards.map(c => [c.kind, c.slotId, c.compact, c.startTokenIndex, c.endTokenIndexExclusive]), [
+    ["visual", parent.id, false, 0, start], ["visual", child.id, false, start, end],
+    ["visual", parent.id, true, end, 20], ["on_camera", gap.id, false, 20, row.tokens.length],
+  ], "exact parent, cutaway, return and camera gap coverage");
+  const right = next.locator(`#z20-script [data-rowid="${row.id}"]`);
+  const mounted = await right.evaluate(el => [...el.children].filter(node => node.hasAttribute("data-next-card-slot"))
+    .map(node => [node.getAttribute("data-next-card-slot"), node.getAttribute("data-next-card-start"),
+      node.getAttribute("data-z35-slot")]));
+  assert.deepEqual(mounted, [[parent.id, "0", null], [child.id, String(start), null],
+    [resumed.id, String(end), parent.id], [gap.id, "20", null]], "exact mounted card order and return identity");
+  console.log("Z51 native coverage:", JSON.stringify({ slots, cards, mounted }));
+}
+
+// Real input and the authoritative saved head, never synthetic browser state.
+async function reselectRange(next, origin, head, row, slot, size, evidence, entry, scenario = null) {
+  const panel = next.locator("[data-z51-reselect-panel]");
+  const card = next.locator(`#z20-script [data-rowid="${row.id}"] [data-slot="${slot.id}"]`);
+  const trigger = card.locator("[data-vmore]");
+  const hover = card.locator("[data-reselect]");
+  const prose = proseOf(next, row);
+  const before = await head();
+  const oldCards = projectedCards(before.document, row.id);
+  const old = oldCards.find(c => c.slotId === slot.id && !c.compact);
+  const words = spoken(row);
+  const index = scenario?.start ?? words.findIndex((w, i) => i > 0 && i < words.length - 1 && w.value.length >= 3 &&
+    (i !== old.startTokenIndex || i + 1 !== old.endTokenIndexExclusive));
+  assert.ok(index >= 0, "synthetic row has a different interior spoken word");
+  const word = words[index], last = words[scenario?.last ?? index];
+  const confirm = panel.locator(scenario?.swap ? "[data-z51-reselect-swap]" : "[data-z51-reselect-set]");
+  const writes = [];
+  const track = req => {
+    if (req.method() === "POST" && req.url() === origin + "/authoring/command") writes.push(req.postDataJSON());
+    if (req.method() === "PUT" && req.url().endsWith("/document")) writes.push("PUT");
+  };
+  const open = async () => {
+    await trigger.scrollIntoViewIfNeeded();
+    await next.mouse.move(0, 0);
+    await next.evaluate(() => document.activeElement?.blur());
+    const geometry = await trigger.boundingBox();
+    await card.focus();
+    await hover.waitFor({ state: "visible" });
+    assert.deepEqual(await trigger.boundingBox(), geometry, "Reselect does not move overflow header");
+    if (entry === "hover") await hover.click();
+    else {
+      await trigger.click();
+      await next.locator(menu + ' [data-z51-action="reselect"]').click();
+    }
+    await hover.waitFor({ state: "visible" });
+    assert.equal(await hover.getAttribute("aria-pressed"), "true");
+    await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, row.id);
+  };
+  const select = async () => {
+    if (scenario?.keyboard) {
+      const from = word.startOffset + 1, to = last.endOffset - 1;
+      // A pointer establishes only the caret; native keys extend the range.
+      await selectText(next, prose, from, from);
+      for (let i = from; i < to; i++) await next.keyboard.press("Shift+ArrowRight");
+      const selection = await prose.evaluate(el => {
+        const selected = el.ownerDocument.getSelection();
+        return { text: selected.toString(), lines: new Set([...selected.getRangeAt(0).getClientRects()]
+          .filter(rect => rect.width > 0).map(rect => Math.round(rect.top))).size };
+      });
+      assert.equal(selection.text, row.text.slice(from, to));
+      assert.ok(selection.lines > 1, "native keyboard selection crosses a real line wrap");
+      assert.equal(await confirm.isVisible(), false, "review waits for Enter");
+      await next.keyboard.press("Enter");
+    } else await selectText(next, prose, word.startOffset + 1, last.endOffset - 1);
+    await confirm.waitFor({ state: "visible" });
+    const count = (scenario?.last ?? index) - index + 1;
+    assert.match(await panel.innerText(), new RegExp("New range highlighted in the script · " + count + (count === 1 ? " word" : " words"), "u"));
+    if (scenario?.swap) assert.equal(await confirm.evaluate(el => el === el.ownerDocument.activeElement), true,
+      "exact match defaults focus to Swap");
+    assert.equal(await next.locator(toolbar).count(), 0);
+    assert.ok(await next.locator("[data-z51-reselect-highlight]").count() > 0);
+    const box = await panel.boundingBox();
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height,
+      "review panel stays within the actual viewport");
+    assert.deepEqual(await head(), before, "preview leaves exact saved head unchanged");
+    assert.deepEqual(writes, [], "review does not dispatch a mutation");
+  };
+  next.on("request", track);
+  try {
+    await open();
+    await select();
+    if (evidence) await next.screenshot({ path: path.join(evidence, `z51-reselect-${scenario?.name ?? entry}-${size.width}.png`) });
+    await next.keyboard.press("Escape");
+    await panel.waitFor({ state: "detached" });
+    const opener = entry === "hover" ? hover : trigger;
+    assert.equal(await opener.evaluate(el => document.activeElement === el), true, "Escape restores exact opener");
+    assert.deepEqual(await head(), before);
+    assert.deepEqual(writes, []);
+    assert.equal(await undoTitle(next), "Nothing to undo in this session");
+    await open();
+    await select();
+    await act(next, () => confirm.click());
+    await panel.waitFor({ state: "detached" });
+    assert.equal(writes.length, 2, "one command and one saved PUT");
+    assert.deepEqual(writes[0].command, scenario?.swap ?
+      { kind: "swap_ranges", blockId: row.id, firstSlotId: slot.id, secondSlotId: scenario.child.id } :
+      { kind: "set_visual_range", blockId: row.id, slotId: slot.id, startTokenId: word.id, endTokenId: last.id });
+    assert.equal(writes[0].expectedSequenceVersion, row.primaryVisualSequence.version);
+    assert.equal(writes[1], "PUT");
+    const saved = await head();
+    const savedRow = saved.document.activeDraft.blocks.find(b => b.id === row.id);
+    const target = savedRow.primaryVisualSequence.slots.find(s => s.id === slot.id);
+    const cards = projectedCards(saved.document, row.id);
+    if (scenario) {
+      await assertNativeCoverage(next, saved, scenario, index, (scenario.last ?? index) + 1);
+      if (evidence) await next.screenshot({ path: path.join(evidence, `z51-reselect-${scenario.name}-saved-${size.width}.png`) });
+    } else {
+      assert.deepEqual(target.payload, slot.payload, "range edit preserves source, trim and exact payload");
+      assert.equal(target.boundaryBefore.anchor?.tokenId, word.id);
+      const current = cards.find(c => c.slotId === slot.id && !c.compact);
+      assert.deepEqual([current.startTokenIndex, current.endTokenIndexExclusive], [index, index + 1]);
+      assert.ok(cards.every(c => c.kind === "unattached_visual" || c.endTokenIndexExclusive > c.startTokenIndex),
+        "no empty return or gap card");
+    }
+    assert.equal(await undoTitle(next), scenario?.swap ? "Undo Swap ranges (Cmd/Ctrl+Z)" : "Undo Reselect visual range (Cmd/Ctrl+Z)");
+    const reopened = await next.context().newPage();
+    try {
+      await reopened.setViewportSize(size);
+      await reopened.goto(next.url());
+      await reopened.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+      assert.deepEqual(await reopened.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
+      await reopened.locator(`[data-rowid="${row.id}"] [data-slot="${slot.id}"]`).waitFor();
+      if (scenario) await assertNativeCoverage(reopened, saved, scenario, index, (scenario.last ?? index) + 1);
+    } finally { await reopened.close(); }
+    await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+    assert.deepEqual((await head()).document, before.document, "Undo restores the entire saved document");
+    // act() observes the writer's save, not completion of its region remount.
+    // Wait for the authoritative restored DOM before starting another native
+    // gesture (particularly ordinary typing after the last Reselect).
+    await waitForAsync(next, async ({ rowId, slotId, text, start, payloadId }) => {
+      const app = await import("/next/app.js");
+      const state = app.currentEdits();
+      const mounted = document.querySelector(`[data-rowid="${rowId}"] [data-slot="${slotId}"]`);
+      return app.currentProject()?.head.document === state.document &&
+        document.querySelector(`[data-prose="${rowId}"]`)?.textContent === text &&
+        mounted?.getAttribute("data-next-card-start") === String(start) &&
+        mounted?.getAttribute("data-next-card-payload") === payloadId &&
+        !document.querySelector("[data-z51-reselect-active], [data-z51-reselect-panel], [data-z51-reselect-overlay]");
+    }, { rowId: row.id, slotId: slot.id, text: row.text, start: old.startTokenIndex,
+      payloadId: slot.payload.payloadId }, { timeout: 15_000 });
+    assert.equal(await undoTitle(next), "Nothing to undo in this session");
+    console.log("Z51 native reselect:", JSON.stringify({ entry, size, rowId: row.id, slotId: slot.id,
+      selected: word.id, oldCards, cards, revision: saved.revision }));
+  } finally { next.off("request", track); }
+}
+
 export default {
   id: "z51-visual-menus",
   async afterLoad({ next, saved }) {
@@ -527,7 +749,7 @@ export default {
 
     // A pinned Research clip can be deleted but not changed in place by a plain save.
     await next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore]`).nth(1).click();
-    assert.deepEqual((await shown(next)).items, [["Rename…", "unwired"], ["Reselect range", "unwired"], ["Trim", "trim"],
+    assert.deepEqual((await shown(next)).items, [["Rename…", "unwired"], ["Reselect range", "reselect"], ["Trim", "trim"],
       ["Change type…", "unwired"], ["Stash", "unwired"], ["Comment", "unwired"], ["Delete", "delete"]]);
     await next.keyboard.press("Escape");
 
@@ -624,12 +846,14 @@ export default {
     await next.evaluate(() => document.getElementById("next-page-scroller").scrollTo(0, 0));
   },
   // Changing and deleting write, so they run on a copy of the seeded script.
-  async afterStates({ next, page, origin, saved: seed }) {
+  async afterStates({ next, page, origin, saved: seed, evidence }) {
     const copyId = randomUUID();
     const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
     copy.id = randomUUID();
     // A valid source-free waiting occurrence, added only to this disposable copy.
     const waitingRow = stillRow({ document: copy });
+    const nativeScenario = nativeReselectFixture(waitingRow.primaryVisualSequence.slots[0].payload);
+    copy.activeDraft.blocks.push(nativeScenario.row);
     const waitingId = randomUUID();
     waitingRow.unattachedVisuals = [...(waitingRow.unattachedVisuals ?? []), {
       slotId: waitingId, version: 1, payload: { kind: "visual", payloadId: randomUUID(),
@@ -679,6 +903,21 @@ export default {
     await excludedMenus(next, original, excludedId, head);
     await occurrenceMenus(next, original, row.id, waitingId, head);
     await next.evaluate(async () => { globalThis.z51Edits = (await import("/next/app.js")).currentEdits; });
+    const reselectCamera = cameraRow(original);
+    const reselectClip = reselectCamera.primaryVisualSequence.slots.find(slot => slot.payload?.researchClip);
+    for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await next.setViewportSize(size);
+      await reselectRange(next, origin, head, row, still, size, evidence, "hover");
+      await reselectRange(next, origin, head, reselectCamera, reselectClip, size, evidence, "menu");
+      const { row: nativeRow, parent, child } = nativeScenario;
+      await reselectRange(next, origin, head, nativeRow, child, size, evidence, "hover",
+        { ...nativeScenario, name: "wrapped-keyboard", start: 3, last: 11, keyboard: true });
+      await reselectRange(next, origin, head, nativeRow, child, size, evidence, "menu",
+        { ...nativeScenario, name: "one-word-return", start: 5 });
+      await reselectRange(next, origin, head, nativeRow, parent, size, evidence, "menu",
+        { ...nativeScenario, name: "exact-swap", start: 14, last: 15, swap: true });
+      assert.deepEqual((await head()).document, original.document);
+    }
     const wordlessRow = original.document.activeDraft.blocks.find(block => block.type === "visual_only" && block.state !== "excluded");
     assert.ok(wordlessRow, "seed contains a wordless add zone");
     const wordlessAdd = next.locator(`#z20-script [data-addvisual="${wordlessRow.id}"]`);

@@ -9,6 +9,7 @@ import * as few from "../../packages/project-service-host/browser/next/z68-extra
 import * as empty from "../../packages/project-service-host/browser/next/z68-extras-empty.generated.js";
 import { projectZ68, extrasBreakdown, extrasCountLine, OPEN } from "../../packages/project-service-host/browser/next/z68-extras-model.js";
 import { renderZ68, viewAddress, z68Template, z68View } from "../../packages/project-service-host/browser/next/z68-extras.js";
+import region from "../../packages/project-service-host/browser/next/98-z68-extras.region.js";
 
 class Element {
   constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.listeners = {}; }
@@ -30,6 +31,7 @@ class Element {
     const match = node => selector.startsWith("[") ? node.hasAttribute(selector.slice(1, -1)) : node.tag === selector;
     return this.nodes.flatMap(node => [...(match(node) ? [node] : []), ...node.querySelectorAll(selector)]);
   }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   one(selector) {
     const found = this.querySelectorAll(selector);
     assert.equal(found.length, 1, selector);
@@ -81,6 +83,61 @@ function sample() {
 const blank = role => ({ headerContext: { role }, head: { document: { schemaVersion: "script-document/v2",
   activeDraft: { blocks: [] }, stash: [{ id: "b", rows: [row("n", "A note.")] }],
   stashOutline: [{ rowId: "n", kind: "note", sectionId: null, parentRowId: null }] } } });
+
+test("Extras owns one shared Stash header, native close, arrival focus and resize cleanup", () => {
+  for (const savedProject of [sample(), blank("editor")]) {
+    const slot = new Element("div"), receipts = new Map(), navigations = [];
+    const href = "https://example.test/next/?project=p&panel=stash&stash-view=script&other=kept";
+    const view = { location: { href, assign: destination => navigations.push(destination) },
+      sessionStorage: { setItem: (key, value) => receipts.set(key, value) } };
+    const document = { ...dom, defaultView: view };
+    const params = new URL(href).searchParams;
+    let viewport = sizes[0], resize, dispose;
+    const ctx = { document, params, savedProject, viewport: () => viewport,
+      requireSlot: name => { assert.equal(name, "sidePanel"); return slot; },
+      defer: fn => { dispose = fn; }, onResize: fn => { resize = fn; } };
+    assert.equal(region.shouldLoadStyles(ctx), true);
+    assert.deepEqual(region.sharedStyles, ["z40-library-header.generated.css", "z40-library.css"]);
+    const before = globalThis.structuredClone(savedProject);
+    region.mount(ctx);
+    for (const size of sizes) {
+      viewport = size;
+      resize();
+      assert.equal(slot.nodes.length, 2);
+      const [title, body] = slot.nodes;
+      assert.equal(title.getAttribute("data-df-lift"), "z40-library-header");
+      assert.equal(title.getAttribute("data-df-variant"), size);
+      assert.match(title.textContent, /Stash/);
+      assert.equal(body.getAttribute("data-df-variant"), size);
+      const close = title.one("[data-cmt-side-close]");
+      assert.equal(close.localName, "button");
+      assert.equal(close.getAttribute("aria-label"), "Close the sidebar. Drafts are kept.");
+      assert.equal(close.hasAttribute("data-z40-unwired"), false);
+      close.fire("click");
+    }
+    const destination = href.replace("panel=stash", "panel=closed");
+    assert.deepEqual(navigations, [destination, destination]);
+    assert.equal(receipts.get("vera.next.arrival-focus.stash"), destination);
+    // A busy Sorting trial must not navigate or replace the receipt.
+    params.set("z56-state", "sorting");
+    savedProject.sortTrial = { read: () => ({ busy: true }) };
+    slot.nodes[0].one("[data-cmt-side-close]").fire("click");
+    assert.equal(navigations.length, 2);
+    delete savedProject.sortTrial;
+    assert.deepEqual(savedProject, before);
+    dispose();
+    assert.equal(slot.nodes.length, 0);
+    params.set("panel", "closed");
+    assert.equal(region.shouldLoadStyles(ctx), false);
+    region.mount(ctx);
+    assert.equal(slot.nodes.length, 0);
+    params.set("panel", "stash");
+    ctx.savedProject = { ...savedProject, headerContext: { role: "viewer" } };
+    assert.equal(region.shouldLoadStyles(ctx), false);
+    region.mount(ctx);
+    assert.equal(slot.nodes.length, 0);
+  }
+});
 
 test("TL1107's OPEN, breakdown and counts come from the saved Stash", () => {
   assert.equal(OPEN("one two three four five six", 5), "one two three four five…");

@@ -17,6 +17,8 @@ export interface LocalFileRecord extends LocalFileFacts {
   path: string;
   statKey: string;
   addedAt: string;
+  /** Where the file was before the last Find original, for its one Undo. As private as `path`. */
+  previous?: { undo: string; path: string; statKey: string; name: string };
 }
 
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
