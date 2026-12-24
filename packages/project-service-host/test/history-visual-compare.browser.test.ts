@@ -81,7 +81,7 @@ it("#690 compares two immutable checkpoints in rebuilt History for all three rol
           const passage = compare.getByRole("combobox", { name: "Changed passage" });
           const moved = passage.locator("option").filter({ hasText: "Moved" });
           expect(await moved.count()).toBeGreaterThan(0);
-          await passage.selectOption((await moved.first().getAttribute("value"))!);
+          await passage.selectOption(await moved.first().getAttribute("value"));
           await expect.poll(() => compare.locator(".history-visual-fact").first().innerText()).toContain("Moved");
           const surrounding = compare.getByRole("button", { name: "Show surrounding rows" });
           await surrounding.click();
