@@ -2,13 +2,14 @@ import { Buffer } from "node:buffer";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import type { PrincipalRef } from "@vera/contracts";
-import { deserializeAuthoringDocumentV2, type CommentOperationV2 } from "@vera/contracts/authoring-v2";
+import { deserializeAuthoringDocumentV2, deserializeCommentStateV2, type CommentOperationV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectSerializationConflictError, type ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import { fingerprint, MAX_COMMENT_OPERATIONS, ProjectDocumentError, requireUuid, sha256 } from "@vera/project-documents";
 import * as Y from "yjs";
 
-import { documentContributionFacts, EvidenceLimitError, type ContributionFact } from "./contribution-evidence-normalize.js";
+import { documentContributionFacts, documentContributionTargets, EvidenceLimitError, type ContributionFact } from "./contribution-evidence-normalize.js";
+import type { CurrentContributionTarget } from "./contribution-projection.js";
 import { findDraftRowText, readRoot } from "./tree.js";
 
 export type {
@@ -62,6 +63,12 @@ export interface ContributionPageRequest {
   limit?: number;
 }
 
+export type ContributionTargetRequest = Pick<CurrentContributionTarget, "collection" | "semanticId">;
+export interface ContributionTargetView {
+  targets: CurrentContributionTarget[];
+  gaps: ContributionGap[];
+}
+
 type Position = Record<ContributionStream, number>;
 interface BoundaryData {
   type: "contribution-boundary/v1";
@@ -70,6 +77,8 @@ interface BoundaryData {
   actorId: string;
   membershipVersion: number;
   cutoff: ContributionCutoff;
+  /** The saved revision incorporated in the live room at capture. */
+  liveDocumentRevision?: number | null;
 }
 type ActorScope = Pick<BoundaryData, "actorId" | "membershipVersion">;
 interface PageData {
@@ -302,15 +311,16 @@ function hasPending(doc: Y.Doc): boolean {
   return doc.store.pendingStructs !== null || doc.store.pendingDs !== null;
 }
 
-async function readCutoff(db: SqlClient, projectId: string): Promise<Pick<BoundaryData, "documentId" | "cutoff">> {
-  const { rows } = await db.query<{ document_id: string; live: string | null; document: string; comment: string | null }>(
-    "SELECT d.document_id,l.live_sequence::text AS live,d.revision::text AS document,c.comment_revision::text AS comment " +
+async function readCutoff(db: SqlClient, projectId: string): Promise<Pick<BoundaryData, "documentId" | "cutoff" | "liveDocumentRevision">> {
+  const { rows } = await db.query<{ document_id: string; live: string | null; document: string; comment: string | null; live_document: string | null }>(
+    "SELECT d.document_id,l.live_sequence::text AS live,d.revision::text AS document,c.comment_revision::text AS comment," +
+    " l.document_revision::text AS live_document " +
     "FROM stt_document_heads d LEFT JOIN stt_live_heads l ON l.project_id=d.project_id " +
     "LEFT JOIN stt_comment_heads c ON c.project_id=d.project_id WHERE d.project_id=$1", [projectId],
   );
   const row = rows[0];
   if (!row) throw new ProjectDocumentError("not_found", 404);
-  return { documentId: row.document_id, cutoff: {
+  return { documentId: row.document_id, liveDocumentRevision: row.live_document === null ? null : number(row.live_document), cutoff: {
     liveSequence: row.live === null ? null : number(row.live), documentRevision: number(row.document),
     commentRevision: row.comment === null ? null : number(row.comment),
   } };
@@ -470,6 +480,93 @@ export class ContributionEvidenceReader {
       throw invalidCursor();
     }
     return frozen.cutoff;
+  }
+
+  /** Reconstruct only the requested semantic targets at the signed cutoff. A
+   * missing or divergent source is unknown, never proof of removal. No latest
+   * document or live room is substituted for a historic view. */
+  async readTargets(projectIdInput: string, principal: PrincipalRef, boundaryToken: string,
+    requested: readonly ContributionTargetRequest[]): Promise<ContributionTargetView> {
+    const projectId = requireUuid(projectIdInput);
+    if (requested.length > 8192) throw invalidCursor();
+    return await this.authorized(projectId, principal, async (db, actor) => {
+      const frozen = this.boundary(projectId, actor, boundaryToken);
+      const { cutoff, documentId } = frozen;
+      const head = await readCutoff(db, projectId);
+      if (head.documentId !== documentId || streams.some(stream => positions(cutoff)[stream] > positions(head.cutoff)[stream])) {
+        throw invalidCursor();
+      }
+      const gaps: ContributionGap[] = [];
+      const targets: CurrentContributionTarget[] = [];
+      const unknown = (items: readonly ContributionTargetRequest[], stream: ContributionStream,
+        position: number, reason: ContributionGap["reason"]) => {
+        gaps.push({ stream, position, reason });
+        targets.push(...items.map(item => ({ ...item, state: "unknown" as const, location: null })));
+      };
+      const entities = requested.filter(item => item.collection !== "comment");
+      const comments = requested.filter(item => item.collection === "comment");
+      if (entities.length) {
+        const saved = await documentRow(db, projectId, cutoff.documentRevision - 1, cutoff.documentRevision);
+        const document = saved && number(saved.position) === cutoff.documentRevision && savedDocument(saved, projectId, documentId);
+        if (!document) {
+          unknown(entities, "document", cutoff.documentRevision, !saved ? "missing_history" :
+            saved.payload === null ? "payload_limit" : "invalid_history");
+        } else if (cutoff.liveSequence === null) {
+          try { targets.push(...documentContributionTargets(document, entities)); }
+          catch (error) { unknown(entities, "document", cutoff.documentRevision,
+            error instanceof EvidenceLimitError ? "payload_limit" : "invalid_history"); }
+        } else if (frozen.liveDocumentRevision !== cutoff.documentRevision) {
+          // A saved head not yet folded into live state is not a unified view.
+          unknown(entities, "live", cutoff.liveSequence, "unlinked_reconciliation");
+        } else {
+          const doc = new Y.Doc();
+          let position = 0;
+          try {
+            if (cutoff.liveSequence > maxReplayRows) throw new EvidenceLimitError();
+            const rows = await liveRows(db, projectId, 0, cutoff.liveSequence, maxReplayRows, maxReplayBytes);
+            for (const row of rows) {
+              if (number(row.position) !== position + 1) break;
+              if (position === 0 ? row.origin !== "seed" : row.origin !== "client" && row.origin !== "document_save") throw unavailable();
+              applyLive(doc, row);
+              position++;
+            }
+            if (position !== cutoff.liveSequence) unknown(entities, "live", position + 1, "missing_history");
+            else if (hasPending(doc)) unknown(entities, "live", position, "unresolved_live_dependencies");
+            else targets.push(...documentContributionTargets(liveDocument(doc, projectId, documentId), entities));
+          } catch (error) {
+            unknown(entities, "live", position + 1, error instanceof EvidenceLimitError ? "replay_limit" : "invalid_history");
+          } finally { doc.destroy(); }
+        }
+      }
+      if (comments.length) {
+        if (cutoff.commentRevision === null) {
+          targets.push(...comments.map(item => ({ ...item, state: "absent" as const, location: null })));
+        } else {
+          const { rows } = await db.query<{ payload: string | null; state_digest: string; revision: string; document_id: string }>(
+            "SELECT document_id,comment_revision::text AS revision,state_digest," +
+            " CASE WHEN octet_length(state_json)<=$2 THEN state_json END AS payload FROM stt_comment_heads WHERE project_id=$1",
+            [projectId, maxCommentStateBytes]);
+          const row = rows[0];
+          if (!row || row.payload === null) unknown(comments, "comment", cutoff.commentRevision, row ? "payload_limit" : "missing_history");
+          else try {
+            if (row.document_id !== documentId || sha256(row.payload) !== row.state_digest) throw unavailable();
+            const value = JSON.parse(row.payload) as { operations: unknown[] };
+            if (!Array.isArray(value.operations) || value.operations.length !== number(row.revision) ||
+                value.operations.length > MAX_COMMENT_OPERATIONS || value.operations.length < cutoff.commentRevision) throw unavailable();
+            const state = deserializeCommentStateV2(JSON.stringify({ ...value, operations: value.operations.slice(0, cutoff.commentRevision) }));
+            if (state.document.id !== documentId || state.document.projectId !== projectId || state.revision !== cutoff.commentRevision) throw unavailable();
+            const threads = new Map(state.threads.map((thread, index) => [thread.id, index]));
+            for (const item of comments) {
+              const index = threads.get(item.semanticId);
+              // The Comments panel navigates by thread ID, independently of a stale Script anchor.
+              targets.push(index === undefined ? { ...item, state: "absent", location: null } :
+                { ...item, state: "present", location: { surface: "script", collection: "comment", parentId: null, sectionId: null, index } });
+            }
+          } catch { unknown(comments, "comment", cutoff.commentRevision, "invalid_history"); }
+        }
+      }
+      return { targets, gaps };
+    });
   }
 
   private async readLive(

@@ -34,6 +34,7 @@ const migrationFiles = [
   ["stt_project_history_003", 3, "packages/project-documents/migrations/003_stt_project_history.sql"],
   ["stt_project_ideas_004", 4, "packages/project-documents/migrations/002_stt_ideas.sql"],
   ["stt_subtitle_copies_005", 5, "packages/project-documents/migrations/005_stt_subtitle_copies.sql"],
+  ["stt_contribution_review_006", 6, "packages/project-documents/migrations/006_stt_contribution_review.sql"],
   ["stt_presenter_recordings_007", 7, "packages/project-documents/migrations/007_stt_presenter_recordings.sql"],
   ["stt_project_builds_001", 1, "packages/project-builds/migrations/001_project_builds.sql"],
   ["stt_project_builds_002_preflight_refusals", 1, "packages/project-builds/migrations/002_preflight_refusals.sql"],

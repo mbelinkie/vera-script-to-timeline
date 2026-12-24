@@ -136,6 +136,21 @@ describe("authorized contribution evidence", () => {
     expect(resumed.records).toEqual([records[2]]);
   });
 
+  it("resolves requested targets at the signed live cutoff, not the later room head", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change(text => { text.insert(6, "wet "); });
+    const frozen = await h.reader.capture(h.projectId, h.viewer);
+    await a.change(text => { text.delete(6, 4); text.insert(6, "dry "); });
+    const requested = [{ collection: "row", semanticId: h.rowIds[0]! },
+      { collection: "row", semanticId: randomUUID() }, { collection: "unknown", semanticId: randomUUID() }];
+    const result = await h.reader.readTargets(h.projectId, h.viewer, frozen.boundaryToken, requested);
+    expect(result.gaps).toEqual([]);
+    expect(result.targets).toMatchObject([{ state: "present", text: { value: "hello wet world" } },
+      { state: "absent" }, { state: "unknown" }]);
+    await expect(h.reader.readTargets(h.projectId, h.editor, frozen.boundaryToken, requested)).rejects.toThrow();
+  });
+
   it("counts direct saved Script and Stash changes exactly once and flags ambiguous reconciliations", async () => {
     const h = await project();
     const rowId = h.rowIds[0]!;
@@ -301,6 +316,12 @@ describe("authorized contribution evidence", () => {
     const h = await project();
     const baseline = await h.reader.capture(h.projectId, h.viewer);
     expect(baseline.cutoff).toEqual({ liveSequence: null, documentRevision: 0, commentRevision: null });
+    const rowTarget = { collection: "row", semanticId: h.rowIds[0]! };
+    const firstThread = randomUUID();
+    const secondThread = randomUUID();
+    const commentTargets = [firstThread, secondThread].map(semanticId => ({ collection: "comment", semanticId }));
+    expect((await h.reader.readTargets(h.projectId, h.viewer, baseline.boundaryToken, commentTargets)).targets)
+      .toMatchObject([{ state: "absent" }, { state: "absent" }]);
     expect(await h.reader.readPage(h.projectId, h.viewer, baseline)).toMatchObject({
       records: [], coverage: "complete", nextPageToken: null,
     });
@@ -311,6 +332,8 @@ describe("authorized contribution evidence", () => {
       expectedRevision: 0, clientMutationId: randomUUID(), document,
     });
     const saved = await h.reader.capture(h.projectId, h.viewer);
+    expect((await h.reader.readTargets(h.projectId, h.viewer, baseline.boundaryToken, [rowTarget])).targets)
+      .toMatchObject([{ state: "present", text: { value: "hello world" } }]);
     expect((await allPages(h, saved, baseline.cutoff)).records).toMatchObject([{
       actorId: h.editor.principalId, origin: "user", sourceCursor: { stream: "document", position: 1 },
       evidence: { beforeText: { value: "hello world" }, afterText: { value: "direct saved prose" } },
@@ -318,6 +341,20 @@ describe("authorized contribution evidence", () => {
 
     // A save with no live stamp carries no live basis.
     expect((await allPages(h, saved, baseline.cutoff)).records[0]).not.toHaveProperty("liveBasis");
+
+    const comment = await h.comments.applyOperation(h.projectId, h.viewer, {
+      expectedCommentRevision: 0, clientMutationId: randomUUID(),
+      operation: { kind: "create", threadId: firstThread, messageId: randomUUID(), body: "First",
+        mentionActorIds: [], anchor: { kind: "block", blockId: h.rowIds[0] } },
+    });
+    const commentBoundary = await h.reader.capture(h.projectId, h.viewer);
+    await h.comments.applyOperation(h.projectId, h.viewer, {
+      expectedCommentRevision: comment.commentRevision, clientMutationId: randomUUID(),
+      operation: { kind: "create", threadId: secondThread, messageId: randomUUID(), body: "Second",
+        mentionActorIds: [], anchor: { kind: "block", blockId: h.rowIds[0] } },
+    });
+    expect((await h.reader.readTargets(h.projectId, h.viewer, commentBoundary.boundaryToken, commentTargets)).targets)
+      .toMatchObject([{ state: "present" }, { state: "absent" }]);
 
     // Model unavailable history on the disposable fixture, preserving the captured head.
     await h.db.exec("ALTER TABLE stt_document_revisions DISABLE TRIGGER tr_stt_document_revision_immutable");
@@ -329,6 +366,9 @@ describe("authorized contribution evidence", () => {
     expect(await h.reader.readPage(h.projectId, h.viewer, saved)).toMatchObject({
       records: [], coverage: "unavailable", nextPageToken: null,
       gaps: [{ stream: "document", position: 1, reason: "missing_history" }],
+    });
+    expect(await h.reader.readTargets(h.projectId, h.viewer, baseline.boundaryToken, [rowTarget])).toMatchObject({
+      targets: [{ state: "unknown" }], gaps: [{ stream: "document", position: 0, reason: "missing_history" }],
     });
   });
 
