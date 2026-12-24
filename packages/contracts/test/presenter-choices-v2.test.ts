@@ -634,6 +634,11 @@ describe("no row edit drops a choice", () => {
     // Nowhere to keep them, or a shortlist, which no other row can keep: refused with a reason, nothing changed.
     const alone = docOf(target);
     expect(refused(alone, clear(alone))).toBe("PRESENTER_CHOICES_WOULD_BE_LOST");
+    const pickupOnly = structuredClone(alone);
+    delete rowAt(pickupOnly).presenterReadings;
+    delete rowAt(pickupOnly).presenterCuts;
+    expect(rowAt(pickupOnly).presenterPickups).toEqual(target.presenterPickups);
+    expect(refused(pickupOnly, clear(pickupOnly))).toBe("PRESENTER_CHOICES_WOULD_BE_LOST");
     const listed = change(pictures, { kind: "set_shortlist", rowId: target.id, takeId: id(71_050), shortlisted: true });
     expect(refused(listed, clear(listed))).toBe("PRESENTER_CHOICES_WOULD_BE_LOST");
   });
