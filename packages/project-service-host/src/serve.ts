@@ -121,8 +121,8 @@ export interface QaHostInfrastructure {
  * source and save for themselves, and numbered revisions and checkpoints never change. What is
  * recorded (`presenter-recordings/status`) is worked out from the current script, so it is not one. */
 const NEEDS_NO_SAVE = new RegExp("^/v1/projects/[^/]+(?:/(?:builds|agent-pairing-offers|agent-readiness|agents|members|" +
-  "write-session|settings|quote-template-options|countdown|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
-const READS_NEEDING_NO_SAVE = /^\/v1\/projects\/[^/]+\/(?:access|checkpoints|music-warnings)$/u;
+  "write-session|quote-template-options|countdown|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
+const READS_NEEDING_NO_SAVE = /^\/v1\/projects\/[^/]+\/(?:access|checkpoints|music-warnings|settings)$/u;
 
 /**
  * The production routing seam: `handleApi` flushes a pending live edit into a saved revision before
