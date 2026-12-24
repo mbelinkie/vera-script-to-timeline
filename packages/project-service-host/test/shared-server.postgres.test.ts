@@ -262,6 +262,37 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     }
   });
 
+  it("lets catalog Editors add dictionary words, only Producers remove them, and keeps projects and the archive apart", async () => {
+    const words = async (who: Person, project: string = projectId) => {
+      const response = await call(who, `/projects/${project}/dictionary`);
+      return response.status === 200 ? (await response.json() as { words: string[] }).words : response.status;
+    };
+    const add = (who: Person, word: string, project: string = projectId) => call(who, `/projects/${project}/dictionary/words`, "POST", { word });
+    const drop = (who: Person, word: string) => call(who, `/projects/${projectId}/dictionary/words/${encodeURIComponent(word)}`, "DELETE");
+    const typed = ["José", "हिन्दी", "முருகன்", "東京"];
+    // Four adds at once, from two people, through the restricted login.
+    const added = await Promise.all(typed.map((word, index) => add(index % 2 ? "second" : "editor", word)));
+    expect(added.map(({ status }) => status)).toEqual([200, 200, 200, 200]);
+    const repeat = await add("administrator", "JOSE\u0301");
+    expect(await repeat.json()).toEqual({ projectId, word: "José", changed: false });
+    for (const who of ["owner", "administrator", "editor", "researcher", "viewer"] as const) {
+      expect([...await words(who) as string[]].sort(), who).toEqual([...typed].sort());
+    }
+    expect(await words("outsider")).toBe(403);
+    for (const who of ["researcher", "viewer", "outsider"] as const) expect((await add(who, "Grace")).status, who).toBe(403);
+    for (const who of ["editor", "researcher", "viewer", "outsider"] as const) expect((await drop(who, "José")).status, who).toBe(403);
+    expect(await words("outsider", otherId)).toEqual([]);
+    expect(await (await drop("administrator", "JOSÉ")).json()).toEqual({ projectId, word: "José", changed: true });
+    expect(await (await drop("owner", "東京")).json()).toEqual({ projectId, word: "東京", changed: true });
+    expect(await (await drop("owner", "東京")).json()).toEqual({ projectId, word: "東京", changed: false });
+    expect([...await words("viewer") as string[]].sort()).toEqual(["हिन्दी", "முருகன்"].sort());
+    // Archived projects stay read only, whoever writes to the table.
+    expect((await add("editor", "Ada", legacyProject)).status).toBe(403);
+    await expect(admin.query("INSERT INTO stt_authoring.stt_project_dictionary_words VALUES($1,'ada','Ada')", [legacyProject]))
+      .rejects.toThrow("Archived project is read only");
+    await expect(admin.query("TRUNCATE stt_authoring.stt_project_dictionary_words")).rejects.toThrow("Authoring archive is immutable");
+  });
+
   it("asks the catalog, not the old local members, who may upload a presenter analysis", async () => {
     const target = (project: string) => `${origin}/v1/projects/${project}/presenter-recordings/analyses`;
     const body = JSON.stringify({ padding: "x".repeat(MAX_PROJECT_API_BODY_BYTES) });
@@ -626,6 +657,24 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       expect(archived).toBeGreaterThan(20);
     } finally { await legacy.end(); }
     await expect(admin.query("UPDATE stt_authoring.stt_document_heads SET revision=9 WHERE project_id=$1", [legacyProject])).rejects.toThrow();
+  });
+
+  it("adds the dictionary to a shared database that was migrated before it existed", async () => {
+    // Put the database back to the release before this table: no table, no receipts.
+    await admin.query("DROP TABLE stt_authoring.stt_project_dictionary_words");
+    await admin.query("DELETE FROM stt_authoring.vera_schema_migrations WHERE migration_name IN " +
+      "('stt_project_dictionary_008','vera_shared_project_dictionary_004')");
+    const check = async () => {
+      const db = await runtime.connect();
+      try { await assertSharedDatabaseTarget(db, config); } finally { db.release?.(); }
+    };
+    await expect(check()).rejects.toThrow();
+    await migrateShared(postgres, config);
+    await check();
+    expect((await call("editor", `/projects/${projectId}/dictionary/words`, "POST", { word: "Ada" })).status).toBe(200);
+    await expect(admin.query("INSERT INTO stt_authoring.stt_project_dictionary_words VALUES($1,'ada','Ada')", [legacyProject]))
+      .rejects.toThrow("Archived project is read only");
+    await expect(admin.query("TRUNCATE stt_authoring.stt_project_dictionary_words")).rejects.toThrow("Authoring archive is immutable");
   });
 
   it("refuses to start when any privilege differs from the reviewed list", async () => {

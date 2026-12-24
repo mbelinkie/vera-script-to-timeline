@@ -10,7 +10,8 @@ import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
-import type { AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import { isProjectDictionaryWord, projectDictionaryWordKey, PROJECT_DICTIONARY_LIMIT } from "@vera/contracts/project-dictionary";
+import type { AuthoringProjectDictionaryV1, ProjectDictionaryMutationV1, AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
   ProjectAuthorizationService,
@@ -490,16 +491,23 @@ function pgCode(error: unknown): string | undefined {
   return undefined;
 }
 
+// Adding a word counts the project's words, so every pair of simultaneous adds
+// conflicts and one retries. Each round lets one through; three rounds are too
+// few for a small team, and the random pause stops the rest colliding again.
+const DICTIONARY_WRITE_ATTEMPTS = 12;
+const DICTIONARY_RETRY_PAUSE_MS = 15;
+
 /** Retry *whole* SERIALIZABLE operations only; never retry a genuine stale CAS. */
-async function retryTransaction<T>(operation: () => Promise<T>): Promise<T> {
-  for (let attempt = 0; attempt < 3; attempt++) {
+async function retryTransaction<T>(operation: () => Promise<T>, attempts = 3, pauseMs = 0): Promise<T> {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt > 0 && pauseMs > 0) await new Promise(resolve => setTimeout(resolve, Math.random() * pauseMs * attempt));
     try {
       return await operation();
     } catch (error) {
       if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError) throw error;
       if (error instanceof ProjectSerializationConflictError ||
           pgCode(error) === "40001" || pgCode(error) === "40P01") {
-        if (attempt < 2) continue;
+        if (attempt < attempts - 1) continue;
         throw unavailable();
       }
       if (pgCode(error) === "23505") {
@@ -863,6 +871,12 @@ export class ProjectDocumentService {
   ): Promise<T> {
     return await retryTransaction(async () =>
       await this.auth.withAuthorizedMutation(projectId, principal, action, operation, writeSessionId));
+  }
+
+  private async authorizedDictionaryWrite<T>(projectId: string, principal: PrincipalRef,
+    action: "edit_document" | "manage_settings", operation: (db: SqlClient) => Promise<T>): Promise<T> {
+    return await retryTransaction(async () => await this.auth.withAuthorizedMutation(projectId, principal, action, operation),
+      DICTIONARY_WRITE_ATTEMPTS, DICTIONARY_RETRY_PAUSE_MS);
   }
 
   private async selectProject(db: SqlClient, projectId: string): Promise<ProjectRow> {
@@ -1598,6 +1612,53 @@ export class ProjectDocumentService {
     const projectId = requireUuid(projectIdInput);
     return await this.authorized(projectId, principal, "view_document", async (db) =>
       viewProject(await this.selectProject(db, projectId)));
+  }
+
+  async getDictionary(projectIdInput: string, principal: PrincipalRef): Promise<AuthoringProjectDictionaryV1> {
+    const projectId = requireUuid(projectIdInput);
+    return await this.authorized(projectId, principal, "view_document", async (db) => {
+      await this.selectProject(db, projectId);
+      const result = await db.query<{ word: string }>(
+        "SELECT word FROM stt_project_dictionary_words WHERE project_id=$1 ORDER BY word_key", [projectId]);
+      return { schemaVersion: "authoring-project-dictionary/v1", projectId, words: result.rows.map(row => row.word) };
+    });
+  }
+
+  async addDictionaryWord(projectIdInput: string, principal: PrincipalRef, word: unknown): Promise<ProjectDictionaryMutationV1> {
+    const projectId = requireUuid(projectIdInput);
+    if (!isProjectDictionaryWord(word)) throw new ProjectDocumentInputError("Invalid dictionary word.");
+    const key = projectDictionaryWordKey(word);
+    return await this.authorizedDictionaryWrite(projectId, principal, "edit_document", async (db) => {
+      await this.selectProject(db, projectId);
+      const prior = await db.query<{ word: string }>(
+        "SELECT word FROM stt_project_dictionary_words WHERE project_id=$1 AND word_key=$2", [projectId, key]);
+      if (prior.rows[0]) return { projectId, word: prior.rows[0].word, changed: false };
+      // The predicate read and insert must share the SERIALIZABLE transaction.
+      // The existing whole-transaction retry handles concurrent inserts at the cap.
+      const count = await db.query<{ n: number }>(
+        "SELECT count(*)::integer AS n FROM stt_project_dictionary_words WHERE project_id=$1", [projectId]);
+      if (count.rows[0]!.n >= PROJECT_DICTIONARY_LIMIT) {
+        throw new ProjectDocumentError("dictionary_limit_reached", 409, { limit: PROJECT_DICTIONARY_LIMIT });
+      }
+      const inserted = await db.query<{ word: string }>(
+        "INSERT INTO stt_project_dictionary_words(project_id,word_key,word) VALUES($1,$2,$3) " +
+          "ON CONFLICT (project_id,word_key) DO NOTHING RETURNING word", [projectId, key, word]);
+      // A concurrent insert invisible to this SERIALIZABLE snapshot must retry.
+      if (!inserted.rows[0]) throw new ProjectSerializationConflictError();
+      return { projectId, word: inserted.rows[0].word, changed: true };
+    });
+  }
+
+  async removeDictionaryWord(projectIdInput: string, principal: PrincipalRef, word: unknown): Promise<ProjectDictionaryMutationV1> {
+    const projectId = requireUuid(projectIdInput);
+    if (!isProjectDictionaryWord(word)) throw new ProjectDocumentInputError("Invalid dictionary word.");
+    const key = projectDictionaryWordKey(word);
+    return await this.authorizedDictionaryWrite(projectId, principal, "manage_settings", async (db) => {
+      await this.selectProject(db, projectId);
+      const removed = await db.query<{ word: string }>(
+        "DELETE FROM stt_project_dictionary_words WHERE project_id=$1 AND word_key=$2 RETURNING word", [projectId, key]);
+      return { projectId, word: removed.rows[0]?.word ?? word, changed: removed.rows.length !== 0 };
+    });
   }
 
   async getDocument(projectIdInput: string, principal: PrincipalRef): Promise<DocumentView> {
