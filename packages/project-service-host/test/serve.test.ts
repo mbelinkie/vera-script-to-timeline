@@ -4421,10 +4421,13 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       ...(injected && { pin: pdf.pin, manifest: pdf.manifest, base64: pdf.bytes.toString("base64") }),
     });
     if (injected) {
-      expect(pdf.select).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ principalKind: "user", principalId: expect.any(String) }),
-        f.head.document, row.id, row.payload.payloadId, raster.pin, expect.any(AbortSignal));
+      expect(pdf.select).toHaveBeenCalledTimes(1);
       const principal = pdf.select.mock.calls[0]![0];
+      expect(principal.principalKind).toBe("user");
+      expect(typeof principal.principalId).toBe("string");
+      expect(pdf.select).toHaveBeenCalledExactlyOnceWith(
+        principal,
+        f.head.document, row.id, row.payload.payloadId, raster.pin, expect.any(AbortSignal));
       expect(pdf.service.readPinnedPdfArtifact).toHaveBeenCalledExactlyOnceWith(pdf.pin, pdf.selection.reference, principal);
     } else expect(pdf.select).not.toHaveBeenCalled();
     active = false;

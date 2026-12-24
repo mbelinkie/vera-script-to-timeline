@@ -415,7 +415,7 @@ describe("guarded presentation read and immutable capture", () => {
     service.readPinnedPdfArtifact.mockRejectedValueOnce(new CaptureServiceError("resource_not_found", "Refused"));
     await expect(read()).rejects.toMatchObject({ status: 404 });
     const abort = new AbortController();
-    select.mockImplementationOnce(async () => { abort.abort(); return selection; });
+    select.mockImplementationOnce(() => { abort.abort(); return Promise.resolve(selection); });
     await expect(readSelectedPresentationPdf(service, select, principal, head.document,
       row.id, card.payloadId, raster, abort.signal)).rejects.toMatchObject({ name: "AbortError" });
   });
@@ -484,17 +484,17 @@ describe("guarded presentation read and immutable capture", () => {
     expect(readyPdf.headers.get("cache-control")).toBe("no-store");
     expect(await readyPdf.json()).toMatchObject({ status: "ready", pin: pdf.pin, manifest: pdf.manifest,
       base64: pdf.bytes.toString("base64"), identity: { rowId: row.id, payloadId: row.payload.payloadId, revision: 4 } });
-    pdf.service.readPinnedPdfArtifact.mockImplementationOnce(async () => {
+    pdf.service.readPinnedPdfArtifact.mockImplementationOnce(() => {
       latest = { ...head, revision: 5 };
-      return { manifest: pdf.manifest, bytes: pdf.bytes };
+      return Promise.resolve({ manifest: pdf.manifest, bytes: pdf.bytes });
     });
     const stalePdf = await post(pdfBody, pdfPort);
     expect(stalePdf.status).toBe(409);
     expect(await stalePdf.json()).not.toHaveProperty("base64");
     latest = head;
-    pdf.service.readPinnedPdfArtifact.mockImplementationOnce(async () => {
+    pdf.service.readPinnedPdfArtifact.mockImplementationOnce(() => {
       authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
-      return { manifest: pdf.manifest, bytes: pdf.bytes };
+      return Promise.resolve({ manifest: pdf.manifest, bytes: pdf.bytes });
     });
     await expect(post(pdfBody, pdfPort)).rejects.toMatchObject({ status: 403 });
     pdf.service.readPageRepresentationManifest.mockRejectedValueOnce(new CaptureServiceError("action_not_allowed", "Refused"));

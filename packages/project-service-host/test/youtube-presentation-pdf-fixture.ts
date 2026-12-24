@@ -51,10 +51,10 @@ export function presentationPdfFixture(document: ScriptDocumentV2, payloadId: st
       manifest, manifestDigest: pin.manifestDigest, resources: { rasterByteLength: raster.png.length,
         pdfByteLength: bytes.length, printMilliseconds: 1, failureCode: null },
     }),
-    readPinnedPdfArtifact: vi.fn<Service["readPinnedPdfArtifact"]>().mockImplementation(async (expected) => {
+    readPinnedPdfArtifact: vi.fn<Service["readPinnedPdfArtifact"]>().mockImplementation((expected) => Promise.resolve().then(() => {
       verifyPdfPagePin(manifest, expected, bytes);
       return { manifest, bytes };
-    }),
+    })),
   } satisfies Service;
   const select = vi.fn<PresentationCaptureSelectionPort>().mockResolvedValue(selection);
   return { bytes, manifest, pin, selection, service, select };
