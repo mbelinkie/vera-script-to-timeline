@@ -447,14 +447,24 @@ It prints one JSON object a line: `progress` (`stage`, `step`, `steps`), then
 - `presenter-analysis.json`: a `presenter-analysis-submission/v1`, checked
   against the contract before it is written.
 - `analysis-notes.json`: what that format has no place for. Sentences nobody
-  read, takes that fit another row equally well, sentences skipped because most
-  words were different, script words with nothing to say, and off-script speech.
+  read, takes that fit another row equally well, ambiguous repeated sentences,
+  sentences skipped because most words were different, script words with nothing
+  to say, and off-script speech. `takesThatFitOtherSentences` lists the take's
+  `order`, `rowId`, possible global `sentenceIndices` (zero-based), and
+  `heardRanges` (half-open recording word-index ranges of the withheld readings).
 
 How to read the result:
 
 - A **take** is one attempt at a row. It has a reading for each sentence it said
   any of, as long as more words were the script's than were replaced. An
   abandoned start or a late pickup counts from two words, whatever came next.
+  When sentences in one row have identical normalized spoken words, a take
+  retains definite readings for those sentences only if every occurrence has
+  its own reading, in order, at separate nonoverlapping heard ranges in that
+  take. The readings need not match the script word for word.
+  Otherwise the ambiguous readings are withheld; the take and its source span
+  remain, as do any distinct sentence readings. Independent pickups do not
+  establish which occurrence was intended.
 - **Times** come only from the engines: `measured` from the aligner, `estimated`
   where only the recogniser placed the word, `missing` otherwise. When several
   changed words cannot be told apart ("kinda" for "kind of"), none gets a time.

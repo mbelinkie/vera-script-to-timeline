@@ -4443,6 +4443,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     const pins = { capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
       template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
     const measured = { revisionId: pins.capture.revisionId, x: 0, y: 112, width: 1280, height: 960 };
+    const measuredComment = { revisionId: pins.capture.revisionId, x: 32, y: 1750, width: 1200, height: 324, textRight: 968 };
     const save: YouTubePresentationHostPort["save"] = (_projectId, input) => {
       const result = applyRowEditV2(f.head.document, input.expectedRowEditRevision, input.command,
         undefined, undefined, [], undefined, undefined, undefined, input.evidence);
@@ -4454,7 +4455,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       return Promise.resolve({ ...f.head, clientMutationId: input.clientMutationId, duplicateDelivery: false });
     };
     const h = await researchBrowserRequests(cut.config, undefined, false, false,
-      { save, selectedPins: () => Promise.resolve({ ...pins, measuredPlayer: measured }) });
+      { save, selectedPins: () => Promise.resolve({ ...pins, measuredPlayer: measured, measuredComment }) });
     h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
     h.fake.state.clipExtras = { version: OLD_VERSION };
     confirmTranscript(h);
@@ -4491,7 +4492,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     const enabled = await readPresentation();
     expect(enabled.status).toBe(200);
     expect(await enabled.json()).toMatchObject({
-      saved: { enabled: true, ...pins, player: { measured }, frames: [], groups: [] }, canDisable: true, canEnable: false,
+      saved: { enabled: true, ...pins, player: { measured }, topComment: measuredComment, frames: [], groups: [] }, canDisable: true, canEnable: false,
       captureStatus: "unavailable", resolution: { status: "ready" },
     });
     const word = { ref: { transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId,
@@ -4501,6 +4502,15 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(f.head.document.activeDraft.blocks[0]).toMatchObject({
       payload: { youtubePresentation: { ...pins, enabled: true, frames: [frame], groups: [] } },
     });
+    // A page saved before its comment was measured gets it by being turned off and on, and loses nothing else.
+    const older = (f.head.document.activeDraft.blocks[0] as typeof row).payload.youtubePresentation!;
+    delete older.topComment;
+    f.head.digest = checkedDocument(f.head.document, TIMELINE_PROJECT).digest;
+    expect((await post({ kind: "set_enabled", enabled: false })).status).toBe(200);
+    expect(f.head.document.activeDraft.blocks[0]).not.toHaveProperty("payload.youtubePresentation.topComment");
+    expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
+    expect(f.head.document.activeDraft.blocks[0]).toMatchObject({ payload: { youtubePresentation: {
+      enabled: true, player: { measured }, topComment: measuredComment, frames: [frame] } } });
     const rect = { x: 0, y: 130, width: 1280, height: 720 };
     expect((await post({ kind: "set_player", rect: { ...rect, revisionId: researchId(990009) } })).status).toBe(400);
     expect((await post({ kind: "set_player", rect })).status).toBe(200);

@@ -26,14 +26,14 @@ export function cameraLayout(saved, base) {
   }));
   return { holds, ...layout(holds) };
 }
-export function addCameraFrame(projection, wordId, id) {
+export function addCameraFrame(projection, wordId, id, preset) {
   if (!projection.saved?.enabled || projection.resolution?.status !== "ready" ||
       projection.timing.status !== "word" ||
       !wordAction(projection.timeline, wordId, "camera", true)) return null;
   const base = projection.timing.sourceBasis;
   const i = base.holds.findIndex(w => w.ref.tokenId === wordId);
   const first = anchorAt(base, i);
-  const crop = Object.hasOwn(projection.cameraSamples, wordId) ? projection.cameraSamples[wordId] : null;
+  const crop = preset?.crop ?? (Object.hasOwn(projection.cameraSamples, wordId) ? projection.cameraSamples[wordId] : null);
   if (!first || !crop || base.holds.filter(w => w.ref.tokenId === wordId).length !== 1 ||
       first.text !== projection.timeline.words.find(w => w.id === wordId)?.text) return null;
   const saved = projection.saved;
@@ -42,7 +42,8 @@ export function addCameraFrame(projection, wordId, id) {
       saved.frames.length >= 500 || saved.frames.some(f => sameId(f.id)) ||
       saved.groups.some(g => sameId(g.id) || g.boxes.some(b => sameId(b.id)))) return null;
   return [...structuredClone(saved.frames), { id, first, last: structuredClone(first),
-    crop: { ...crop }, outgoing: "ease" }];
+    crop: { ...crop }, outgoing: "ease",
+    ...(preset?.crop ? { preset: preset.key } : {}) }];
 }
 export function changeCameraEdge(saved, base, id, edge, position) {
   const { holds } = cameraLayout(saved, base);
@@ -56,9 +57,9 @@ export function changeCameraEdge(saved, base, id, edge, position) {
 }
 export function cameraCropProposal(saved, id, sample) {
   const frame = saved.frames.find(f => f.id === id);
-  if (!frame || sample.hit?.kind !== "frame" || sample.hit.id !== id) return { frames: null, guideX: null };
-  const { crop, guideX } = cropProposal(frame.crop, sample.hit.role, sample.start, sample.point, sample);
-  return { frames: crop ? structuredClone(saved.frames).map(f => f.id === id ? { ...f, crop } : f) : null, guideX };
+  if (!frame || sample.hit?.kind !== "frame" || sample.hit.id !== id) return { frames: null, guideX: null, guideY: null };
+  const { crop, ...guides } = cropProposal(frame.crop, sample.hit.role, sample.start, sample.point, sample);
+  return { frames: crop ? structuredClone(saved.frames).map(f => f.id === id ? { ...f, crop } : f) : null, ...guides };
 }
 export function changeCameraCrop(saved, id, sample) {
   return cameraCropProposal(saved, id, sample).frames;

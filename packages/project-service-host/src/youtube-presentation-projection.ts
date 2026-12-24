@@ -7,12 +7,16 @@ import { findYouTubePresentationOwnerV2, resolveYouTubePresentationV2, evaluateY
   DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT, validateScriptDocumentV2, type YouTubePresentationResolutionV2 } from "@vera/contracts/authoring-v2";
 import type { ResearchPresentationTiming, PresentationTime } from "@vera/contracts/research-presentation-timing";
 import type { ScriptDocumentV2, YouTubePresentationV2 } from "@vera/contracts/v2";
+import { youTubeCameraPresets, type YouTubeCameraPreset } from "@vera/contracts/youtube-camera-presets";
+import { resolveYouTubePlayer } from "@vera/contracts/youtube-page-composite";
 import { evaluateYouTubeCamera } from "@vera/contracts/youtube-presentation-evaluator";
 import { validateTimeline, wordAction, type SourceSpan, type TimelineInput } from "../browser/next/youtube-timeline-model.js";
 
 export type PresentationPins = Pick<YouTubePresentationV2, "capture" | "template"> & {
   /** Player measured on this capture, in page units; saved when the page is turned on. */
   measuredPlayer?: NonNullable<YouTubePresentationV2["player"]>["measured"];
+  /** The first comment on this capture; absent when none was measured. */
+  measuredComment?: YouTubePresentationV2["topComment"];
 };
 export type PresentationHead = { revision: number; digest: string; document: ScriptDocumentV2 };
 export type PresentationEvidence = { timing: ResearchPresentationTiming; footage: SourceSpan | null; durationSeconds?: number };
@@ -158,6 +162,9 @@ export type YouTubePresentationProjection = {
   staticPreview: ReturnType<typeof evaluateYouTubePresentation> | null;
   pageWidth: number;
   pageHeight: number;
+  /** The four framings for this page (#2004), and the middle of its video. */
+  framings: YouTubeCameraPreset[];
+  videoCenterY: number | null;
   outputRaster?: { width: number; height: number };
   capture: ReturnType<typeof verifiedCapture>;
   captureStatus: "ready" | "unavailable" | "selection_unavailable";
@@ -225,11 +232,14 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
     start: range.startFrame, end: range.startFrame + range.durationFrames,
     mediaReferenceId: binding.mediaReferenceId,
   } : null;
+  const player = candidate && validCandidate ? resolveYouTubePlayer(candidate) : null;
   const capture = validCandidate ? verifiedCapture(pins?.capture, raster) : null;
   return {
     identity: presentationIdentity(head, rowId, payloadId, owner),
     saved, timing, resolution, timeline, cameraSamples, staticPreview, trimRange,
     pageWidth: PAGE_WIDTH, pageHeight: PAGE_HEIGHT, capture,
+    framings: candidate && player ? youTubeCameraPresets(candidate) : [],
+    videoCenterY: player ? player.y + player.height / 2 : null,
     captureStatus: capture ? "ready" as const : pins ? "unavailable" as const : "selection_unavailable" as const,
     canEnable: !saved?.enabled && owner.payload.pictureKind === "clip" && !!owner.frameBinding &&
       !!owner.selectedSourceRange && resolution?.status === "ready" && !!timeline,

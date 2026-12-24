@@ -131,7 +131,7 @@ export function isDictionaryBrowserRoute(path: string, method: string): boolean 
 const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document|\/settings|\/quote-template-options)?$/u;
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 // Read only: recordings are published by the local import, never by the page.
-const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
+const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/status|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
 const LIBRARY_COUNTS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/library-counts$/iu;
@@ -1280,6 +1280,11 @@ export function createAuthoringHandler(
           const existing = owner.payload.youtubePresentation;
           const pins: import("./youtube-presentation-projection.js").PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
           if (!pins) return researchResponse(422, { error: "youtube_presentation_selection_unavailable" });
+          // Turning a page back on measures it again, for one saved before VERA measured its player or comment.
+          const measured = existing && command.edit.kind === "set_enabled"
+            ? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId) : pins;
+          const measurements = measured?.capture.revisionId === pins.capture.revisionId &&
+            measured.capture.rasterDigest === pins.capture.rasterDigest ? measured : undefined;
           const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
             command.rowId, command.payloadId, request.signal);
           evidence = { documentId: head.document.id, rowEditRevision: body.expectedRowEditRevision,
@@ -1287,7 +1292,8 @@ export function createAuthoringHandler(
             sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
             researchClip: owner.researchClip, frameBinding: owner.frameBinding,
             selectedSourceRange: owner.selectedSourceRange, capture: pins.capture, template: pins.template,
-            ...(pins.measuredPlayer ? { measuredPlayer: pins.measuredPlayer } : {}), timing };
+            ...(measurements?.measuredPlayer ? { measuredPlayer: measurements.measuredPlayer } : {}),
+            ...(measurements?.measuredComment ? { measuredComment: measurements.measuredComment } : {}), timing };
         }
         await authorizeTimelineProject(projectId, "edit_document");
         const latest = await read();

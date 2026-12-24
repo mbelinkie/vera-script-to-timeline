@@ -1,3 +1,4 @@
+import { PNG } from "pngjs";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { serveNextAsset } from "../src/next-assets.js";
@@ -293,7 +294,8 @@ it("Chromium: draws the center guide only while a camera frame drag is caught", 
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await mount(page);
     await fitAndCheck(page);
-    const guide = page.locator(".yt-viewport__camera-guide");
+    const guide = page.locator('.yt-viewport__camera-guide[data-axis="x"]');
+    const across = page.locator('.yt-viewport__camera-guide[data-axis="y"]');
     await update(page, { cameraGuideX: 640 });
     expect(await guide.isVisible()).toBe(false);
     const start = await screenPoint(page, 700, 1935);
@@ -303,8 +305,13 @@ it("Chromium: draws the center guide only while a camera frame drag is caught", 
     // The editor answers each move with new props; the guide is drawn from those.
     await update(page, { cameraGuideX: 640 });
     expect(await guide.isVisible()).toBe(true);
-    const line = await rect(page, ".yt-viewport__camera-guide");
+    const line = await rect(page, '.yt-viewport__camera-guide[data-axis="x"]');
     expect(Math.abs(line.x + line.width / 2 - (await screenPoint(page, 640, 0)).x)).toBeLessThanOrEqual(1);
+    expect(await across.isVisible()).toBe(false);
+    await update(page, { cameraGuideX: null, cameraGuideY: 1935 });
+    expect([await guide.isVisible(), await across.isVisible()]).toEqual([false, true]);
+    const level = await rect(page, '.yt-viewport__camera-guide[data-axis="y"]');
+    expect(Math.abs(level.y + level.height / 2 - (await screenPoint(page, 0, 1935)).y)).toBeLessThanOrEqual(1);
     await update(page, { cameraGuideX: null });
     expect(await guide.isVisible()).toBe(false);
     await update(page, { cameraGuideX: 640 });
@@ -312,6 +319,31 @@ it("Chromium: draws the center guide only while a camera frame drag is caught", 
     await page.mouse.up();
     await update(page, { cameraGuideX: 640 });
     expect(await guide.isVisible()).toBe(false);
+  } finally { await browser.close(); }
+});
+
+it("Chromium: draws a frame past the page over white, without hiding the page", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await mount(page);
+    const past = { x: -300, y: -100, width: 1880, height: 1057.5 };
+    await update(page, { frames: [{ id: "past", rect: past, label: "A", trimStatus: "active" }], selectedFrameId: "past", liveRect: past });
+    await page.getByRole("button", { name: "Show all frames" }).click();
+    await settle(page);
+    const outline = await rect(page, overlay("outline", "past"));
+    const mats = page.locator(".yt-viewport__mat");
+    expect(await mats.count()).toBe(2); // the frame, and the live view that is the same frame
+    expect(await mats.first().evaluate(node => getComputedStyle(node).backgroundColor)).toBe("rgb(255, 255, 255)");
+    expect(await mats.first().boundingBox()).toEqual(outline);
+    // Beside the page the white shows; on the page its own picture does (the capture is #ddd).
+    const picture = await rect(page, image);
+    expect(picture.x).toBeGreaterThan(outline.x + 20);
+    const colorAt = async (x: number, y: number) => [...PNG.sync.read(await page.screenshot({ clip: { x, y, width: 1, height: 1 } })).data.subarray(0, 3)];
+    expect(await colorAt(outline.x + 10, outline.y + outline.height / 2)).toEqual([255, 255, 255]);
+    expect(await colorAt(picture.x + 10, picture.y + 10)).toEqual([221, 221, 221]);
+    await update(page, { frames: [], liveRect: null, selectedFrameId: null });
+    expect(await mats.count()).toBe(0);
   } finally { await browser.close(); }
 });
 

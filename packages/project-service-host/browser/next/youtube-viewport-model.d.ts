@@ -15,6 +15,7 @@ export function textPageScale(logical: Page | null | undefined, page: Page | nul
 export function stackedHighlightLabels(boxes: readonly (Rect & { id: string })[]): Set<string>;
 export function validRect(rect: Rect | null | undefined): rect is Rect;
 export function rectOnPage(rect: Rect | null | undefined, page: Page | null | undefined): rect is Rect;
+export function rectReachesPage(rect: Rect | null | undefined, page: Page | null | undefined): rect is Rect;
 export function validTransform(transform: Transform | null | undefined): transform is Transform;
 export function safeBounds(width: number, height: number, top?: number): Bounds | null;
 export function project(t: Transform | null, p: Point | null): Point | null;

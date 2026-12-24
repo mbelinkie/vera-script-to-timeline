@@ -269,13 +269,13 @@ export function mountCommentsPanel({ root, ...initial }) {
       if (open) {
         if (!list.length) group.append(node("p", "No open discussions."));
         for (const thread of list) {
-          const last = thread.messages.at(-1);
+          const last = thread.messages.at(-1), count = thread.messages.filter(message => !message.deleted).length;
           const item = button(summaryTitle(thread), () => openThread(thread.id));
           item.className = "comments-panel__thread";
           item.dataset.commentThread = thread.id;
           item.append(...typePill(thread), node("span", statusFor(thread), "comments-panel__status"),
             node("span", thread.attachment.quotedText || last?.body || "No comments yet"),
-            node("span", thread.messages.length + (thread.messages.length === 1 ? " comment" : " comments") +
+            node("span", count + (count === 1 ? " comment" : " comments") +
               (last ? " · last " + labelForActor(last.actorId) : "") +
               (drafts.get(threadKey(thread.id))?.trim() || props.hasReplyDraft?.(thread.id) ? " · Draft" : ""), "comments-panel__status"));
           group.append(item);
@@ -357,6 +357,7 @@ export function mountCommentsPanel({ root, ...initial }) {
     const messages = node("ol", undefined, "comments-panel__messages");
     for (const message of thread.messages) {
       const entry = node("li");
+      if (message.deleted) { entry.append(node("em", "Comment deleted")); messages.append(entry); continue; }
       entry.append(node("strong", labelForActor(message.actorId)), node("p", message.body));
       if (message.mentionActorIds.length) entry.append(node("span",
         "Mentions: " + message.mentionActorIds.map(labelForActor).join(", "), "comments-panel__status"));

@@ -47,6 +47,19 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 - **T11. A full-row picture added on top hides what's beneath, and keeps it.** If a new opaque picture covers a whole row above its visuals, the hidden visuals are kept as dormant alternatives (I02). Transparent Graphics and cutaways that don't cover the whole row are ordinary added clips (C09, C10).
 - **T12. A picture placed over a Need to Find fulfils it.** If the only thing hidden is a Need to Find placeholder, the card offers to fulfil it rather than keep it dormant (I03).
 - **T13. Changes that touch the same row are one card.** For example, I01's trimmed footage and its crossing visual are one Blocked card.
+  - Two rows that each took a clip the other gave up are one card (C13), whether the media was replaced in place or the clips were dragged. An example's `cards` in `design.json` lists the rows one decision covers, so the check fails if they split.
+
+- **T24. A transition belongs to the divider between two rows** and has its own card, named after both ("r14|r15"). This is the accepted [#137 addendum](https://github.com/mbelinkie/vera-script-to-timeline/issues/137#issuecomment-7385479670), T1 to T8.
+  - Only a built-in Cross Dissolve can be accepted. Any other effect, or one Resolve won't describe, offers Keep or Defer and says why.
+  - When its two rows part, the old transition goes with the row's card and is kept for review. The new divider starts as Cut.
+  - Outbound, adding or removing one is Selected. Changing one, one that doesn't fit, and any change to a row beside one are Blocked until they are proved.
+  - An Edge Wipe's angle can't be read from the timeline, so the review lists it under `notChecked`.
+
+- **T27. Cut words come only from the narration clip** (C02). A word is cut when its recorded timing falls in the part of the recording that is gone, within two frames. The card lists them in `cutWords`, and accepting takes them out with the script page's own text edit, ending the sentence where it now ends. The row then needs a new recording.
+- **T28. Unverified program audio is Blocked.** That covers narration that was deleted, replaced, sped up, cut partway through a word, unreadable or untimed, and new sound on the narration track that isn't a new picture's own sound.
+
+- **T29. Unclear presenter visibility is Blocked** (C14). It applies when a narrated row's whole main picture is replaced by new clips, or the presenter's own clip gets other media or is covered. VERA knows the answer for media the build used, or once somebody says (`--presenter-visible MEDIA_ID` or `--presenter-not-visible MEDIA_ID`). It remembers that answer.
+- **T30. A conflict VERA can't bound stops the review.** A clip or transition with no readable place could affect any row, so nothing can be reconciled or updated (`unbounded`, `cannotTell`). A clip read only in part blocks just its own row.
 
 ### The inbound review (Resolve → script)
 
@@ -55,7 +68,10 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
   - **Compatible** when they changed different clips and neither side added, removed or moved the row. It offers Accept Resolve, Keep current script, Combine both changes, Defer (C17a).
   - **Conflict** otherwise. It offers Accept Resolve, Keep current script, Defer (C17b).
 - **T16. A Blocked card has no choices** and says why.
+- **T31. Resolve changed again.** A second read just before reconciling (`--latest-observation`) is compared with the one under review. Any difference refuses the reconcile and names the rows. Without that second read the review says `not checked`.
 - **T17. Deferred last review.** A row that was deferred in the last review and still differs is marked "Deferred last review" (I08). This needs VERA to remember Defers between reviews.
+
+- **T25. Keep current script queues a correction.** The next outbound review gives those rows one Selected card that puts them back to the script, sharing the card with any script change there. The correction remembers what Resolve held. If Resolve changes the row again, it lapses and the row is Blocked until it is reviewed. Correcting an unreadable transition, or a row beside a transition, stays Blocked.
 
 ### The outbound review (script → Resolve)
 
@@ -69,6 +85,7 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 - **T19. Blocked if Resolve changed the row too.** The reason is "Review Resolve changes first" (C17a).
 - **T20. Blocked if the change's media is offline** (C16 inside CR-O and O09).
 - **T21. Summaries count cards, not rows.** C05's three removed rows are "1 selected".
+- **T26. Skipped last update.** A row skipped in the last finished update and still different is marked `skippedLastUpdate` (O02). Blocked rows were never skipped, and an unfinished update changes nothing. See `outbound-review-memory.ts`.
 - **T22. Newer script version.** If the script changed after the review was opened, the review says "Newer script version available" (O03).
 
 ## Where the design needs a decision or a fix

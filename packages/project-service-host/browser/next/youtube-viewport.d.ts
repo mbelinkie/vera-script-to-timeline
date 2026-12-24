@@ -5,6 +5,7 @@ import type { Point, Rect, Transform, Page } from "./youtube-viewport-model.js";
 
 export interface YouTubeViewportOverlay {
   readonly id: string;
+  /** A camera frame may reach past the page; a highlight box may not. */
   readonly rect: Rect;
   readonly label?: string;
   readonly hideLabel?: boolean;
@@ -27,6 +28,8 @@ export interface YouTubeViewportProps {
   readonly draftRect?: Rect | null;
   /** Ephemeral horizontal camera catch, expressed in logical page units. */
   readonly cameraGuideX?: number | null;
+  /** The same up and down, at the middle of the video. */
+  readonly cameraGuideY?: number | null;
   readonly editable?: boolean;
   /** Draw uses page interiors; explicit badge and corner hits still work. */
   readonly mode?: "select" | "draw" | "text";

@@ -1,12 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { chromium, type Page } from "playwright";
+import { chromium, type Locator, type Page } from "playwright";
 import { expect, it } from "vitest";
 import type { mountYouTubePresentationEditor } from "../browser/next/youtube-presentation-editor.js";
 import type { PresentationEvidence } from "../src/youtube-presentation-projection.js";
 import { projectYouTubePresentation } from "../src/youtube-presentation-projection.js";
-import { anchor, captureFixture, evidence, fixture, full, state, trimmedEvidence } from "./youtube-presentation-fixture.js";
+import { anchor, captureFixture, evidence, fixture, full, state, trimmedEvidence, twelveWords } from "./youtube-presentation-fixture.js";
 
 type Mount = typeof mountYouTubePresentationEditor;
 type Commit = NonNullable<Parameters<Mount>[0]["commit"]>;
@@ -23,7 +23,9 @@ declare global {
 }
 
 async function mount(page: Page, size: "full" | "bounded" | "short" = "full", trim?: { start: number; end: number; extendFirst?: boolean },
-  options: { cropWidth?: number; outputRaster?: { width: number; height: number }; captureWidth?: number; captureHeight?: number; throughEnd?: boolean } = {}) {
+  options: { cropWidth?: number; outputRaster?: { width: number; height: number }; captureWidth?: number; captureHeight?: number; throughEnd?: boolean;
+    /** A blank presentation over twelve words, on a page measured with this player and comment. */
+    blank?: { playerHeight: number; comment?: { y: number; height: number; textRight?: number } } } = {}) {
   const { head, row, card } = fixture();
   const raster = captureFixture(options.captureWidth, options.captureHeight);
   const initial = state();
@@ -34,13 +36,18 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
   if (options.cropWidth !== undefined && initial.frames[0]) {
     initial.frames[0] = { ...initial.frames[0], crop: { x: 0, y: 0, width: options.cropWidth } };
   }
+  if (options.blank) {
+    const { revisionId } = raster.pin, { playerHeight, comment } = options.blank;
+    Object.assign(initial, { frames: [], groups: [], player: { measured: { revisionId, x: 0, y: 112, width: 1280, height: playerHeight } },
+      ...(comment && { topComment: { revisionId, x: 32, width: 1216, ...comment } }) });
+  }
   if (options.throughEnd) delete initial.groups[0]!.off;
   if (trim) {
     row.visualOnlyTiming.selectedSourceRange = { startFrame: trim.start, durationFrames: trim.end - trim.start };
     if (trim.extendFirst) initial.frames[0]!.last = anchor(2);
   }
   row.payload.youtubePresentation = { ...initial, capture: raster.pin };
-  const fullEvidence: PresentationEvidence = trim ? trimmedEvidence(trim.start, trim.end) : size === "short" ? evidence : { ...evidence, timing: {
+  const fullEvidence: PresentationEvidence = options.blank ? twelveWords : trim ? trimmedEvidence(trim.start, trim.end) : size === "short" ? evidence : { ...evidence, timing: {
     status: "word", sourceTrackRole: "english_only", sourceBasis: full,
   } };
   const project = () => {
@@ -513,9 +520,12 @@ it("keeps the keyboard in the editor when a save blocks or removes the focused c
 
     // Adding a frame from the menu or the toolbar, then undoing it while its block has focus.
     for (const from of ["menu", "toolbar"]) {
-      if (from === "toolbar") await button("Add camera frame").first().click();
+      if (from === "toolbar") {
+        await button("Add camera frame").first().click();
+        await page.getByRole("group", { name: "Choose a framing" }).getByRole("button", { name: "Details" }).click();
+      }
       await word.click();
-      if (from === "menu") await button("Add camera frame").last().click();
+      if (from === "menu") await page.getByRole("group", { name: "Word actions" }).getByRole("button", { name: "Details" }).click();
       await staysInside(`add from ${from}`);
       const added = authored().frames.find(frame => frame.id !== a!.id && frame.id !== b!.id)!;
       await camera.locator(`[data-item-id="${added.id}"]`).focus();
@@ -824,5 +834,151 @@ it("pins a clipped first camera start without rewriting its authored anchor", as
     expect(await lane.getByRole("button", { name: "Frame A end edge" }).count()).toBe(1);
     expect(calls).toHaveLength(0);
     expect(row.payload.youtubePresentation!.frames[0]).toEqual(a);
+  } finally { await browser.close(); }
+});
+
+// Player and comment sizes of the two captures in the approved design (#2004).
+const pages = { "16:9": { playerHeight: 720, comment: { y: 1510, height: 270, textRight: 460 } },
+  "4:3": { playerHeight: 960, comment: { y: 1750, height: 324, textRight: 968 } } };
+const framed = {
+  "16:9": { whole_player: [-579.05, 0, 2438.1], video: [0, 112, 1280], details: [0, 650, 1280], top_comment: [-102.86, 1414.86, 731.43] },
+  "4:3": { whole_player: [-579.05, 0, 2438.1], video: [-213.33, 112, 1706.67], details: [0, 890, 1280], top_comment: [-102.86, 1654.86, 1118.86] },
+};
+const names = { whole_player: "Whole player", video: "Video", details: "Details", top_comment: "Top comment" };
+for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) for (const shape of ["16:9", "4:3"] as const) {
+  it(`sets a framing on the first word and another on the tenth of a ${shape} page at ${viewport.width}×${viewport.height}`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage({ viewport });
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      const { calls, authored, historyDepth } = await mount(page, "full", undefined, { blank: pages[shape] });
+      const settled = () => page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+      const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const word = (n: number) => page.getByLabel("Words", { exact: true }).getByRole("button", { name: "word" + n, exact: true });
+      const menu = page.getByRole("group", { name: "Word actions" }), bar = page.getByRole("group", { name: "Choose a framing" });
+      const near = (crop: { x: number; y: number; width: number }, key: keyof typeof names) =>
+        [crop.x, crop.y, crop.width].forEach((value, i) => { expect(value, key).toBeCloseTo(framed[shape][key][i]!, 2); });
+      const onScreen = async (node: Locator) => {
+        const box = (await node.boundingBox())!;
+        expect(Math.min(box.x, box.y)).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+        expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+      };
+
+      // One click on the word and one on the framing.
+      await word(1).click();
+      expect(await menu.getByRole("button").allTextContents()).toEqual(["Whole player", "Video", "Details", "Top comment", "Add highlight"]);
+      await onScreen(menu);
+      if (process.env.VERA_2004_SCREENSHOTS) await page.screenshot({ path: `${process.env.VERA_2004_SCREENSHOTS}/menu-${shape.replace(":", "x")}-${viewport.width}.png` });
+      await menu.getByRole("button", { name: "Whole player" }).click();
+      await settled();
+      // From the toolbar the framing comes first, then the word; Escape and Cancel leave.
+      const add = page.locator(".youtube-timeline__toolbar").getByRole("button", { name: "Add camera frame" });
+      await add.click();
+      await onScreen(bar);
+      await page.keyboard.press("Escape");
+      expect(await bar.isVisible()).toBe(false);
+      expect(await add.evaluate(node => node === document.activeElement)).toBe(true);
+      await add.click();
+      await bar.getByRole("button", { name: "Video" }).click();
+      expect(await page.locator(".youtube-timeline__guidance").textContent()).toBe("Choose a word for Video.");
+      await page.getByRole("button", { name: "Cancel" }).click();
+      expect(await page.locator(".youtube-timeline__guidance").isVisible()).toBe(false);
+      await add.click();
+      await bar.getByRole("button", { name: "Top comment" }).click();
+      await word(10).click();
+      await settled();
+
+      expect(calls.map(([, , , label]) => label)).toEqual(["Add camera frame", "Add camera frame"]);
+      expect(historyDepth()).toEqual({ undo: 2, redo: 0 });
+      const [first, second] = authored().frames;
+      near(first!.crop, "whole_player"); near(second!.crop, "top_comment");
+      expect([first!.preset, first!.first.ordinal, first!.outgoing]).toEqual(["whole_player", 0, "ease"]);
+      expect([second!.preset, second!.first.ordinal]).toEqual(["top_comment", 9]);
+      const pair = page.getByLabel("Camera lane", { exact: true }).locator("[data-from]");
+      expect(await pair.getAttribute("data-type")).toBe("ease");
+      // The last frame holds to the end: its block reaches Out.
+      const block = (await page.locator(`[data-item-id="${second!.id}"]`).boundingBox())!, out = (await page.locator(".youtube-timeline__trim.is-out").boundingBox())!;
+      expect(Math.abs(block.x + block.width - out.x - out.width)).toBeLessThanOrEqual(2);
+
+      // The word already has a frame, so it offers none and says why.
+      await word(10).click();
+      for (const name of Object.values(names)) expect(await menu.getByRole("button", { name }).isDisabled()).toBe(true);
+      expect(await menu.textContent()).toContain("Camera frame overlaps an existing hold");
+      await page.keyboard.press("Escape");
+
+      // Every framing can be swapped in from the inspector, each one saved step, with white where it passes the page.
+      const inspector = page.getByLabel("Presentation inspector");
+      await page.locator(`[data-item-id="${second!.id}"]`).click();
+      for (const key of ["video", "details", "whole_player", "top_comment"] as const) {
+        const depth = historyDepth().undo;
+        await page.getByRole("button", { name: "Zoom in" }).click();
+        const choice = inspector.getByRole("button", { name: names[key], exact: true });
+        await choice.click();
+        await settled();
+        expect(historyDepth().undo).toBe(depth + 1);
+        near(authored().frames[1]!.crop, key);
+        expect(authored().frames[1]!.preset).toBe(key);
+        expect(await choice.getAttribute("aria-pressed")).toBe("true");
+        expect(await choice.evaluate(node => node === document.activeElement), "Cmd+Z stays in the editor").toBe(true);
+        // It comes back into view on the source page.
+        await painted();
+        const canvas = (await page.getByLabel("YouTube source page").boundingBox())!;
+        const outline = (await page.locator(`.yt-viewport__outline[data-overlay-id="${second!.id}"]`).boundingBox())!;
+        expect(outline.x).toBeGreaterThanOrEqual(canvas.x);
+        expect(outline.y).toBeGreaterThanOrEqual(canvas.y);
+        expect(outline.x + outline.width).toBeLessThanOrEqual(canvas.x + canvas.width);
+        expect(outline.y + outline.height).toBeLessThanOrEqual(canvas.y + canvas.height);
+        // The preview is the same framing over the same white.
+        const preview = page.locator(".yt-editor__preview");
+        expect(await preview.evaluate(node => getComputedStyle(node).backgroundColor)).toBe("rgb(255, 255, 255)");
+        const box = (await preview.boundingBox())!, shot = (await page.locator(".yt-editor__shot").boundingBox())!;
+        const [x, , width] = framed[shape][key];
+        expect(shot.x - box.x).toBeCloseTo(-x! / width! * box.width, 0);
+        expect(shot.width).toBeCloseTo(1280 / width! * box.width, 0);
+      }
+      if (process.env.VERA_2004_SCREENSHOTS) await page.screenshot({ path: `${process.env.VERA_2004_SCREENSHOTS}/inspector-${shape.replace(":", "x")}-${viewport.width}.png` });
+
+      // Adjust by hand, reset to the framing, then undo everything.
+      await page.getByRole("button", { name: "Show all frames" }).click();
+      await painted();
+      const outline = (await page.locator(`.yt-viewport__outline[data-overlay-id="${second!.id}"]`).boundingBox())!;
+      await page.mouse.move(outline.x + outline.width / 2, outline.y + outline.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(outline.x + outline.width / 2 + 30, outline.y + outline.height / 2 + 25, { steps: 3 });
+      await page.mouse.up();
+      await settled();
+      expect(authored().frames[1]!.preset).toBe("top_comment");
+      expect(await inspector.textContent()).toContain("Framing · Top comment (adjusted)");
+      await inspector.getByRole("button", { name: "Reset to Top comment" }).click();
+      await settled();
+      near(authored().frames[1]!.crop, "top_comment");
+      expect(await inspector.getByRole("button", { name: /^Reset/ }).count()).toBe(0);
+      const steps = historyDepth().undo;
+      expect(steps).toBe(2 + 4 + 2);
+      for (let i = steps; i > 0; i--) { await page.keyboard.press("Meta+z"); await settled(); expect(historyDepth().undo).toBe(i - 1); }
+      expect(authored().frames).toEqual([]);
+      expect(errors).toEqual([]);
+    } finally { await browser.close(); }
+  }, 60_000);
+}
+
+it("keeps Top comment unavailable, with the reason, on a page where none was measured", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+    const { calls } = await mount(page, "full", undefined, { blank: { playerHeight: 720 } });
+    const reason = "Top comment isn’t available. No comment was measured on this page.";
+    await page.getByLabel("Words", { exact: true }).getByRole("button", { name: "word1", exact: true }).click();
+    const menu = page.getByRole("group", { name: "Word actions" });
+    expect(await menu.getByRole("button", { name: "Top comment" }).isDisabled()).toBe(true);
+    expect(await menu.getByText(reason).isVisible()).toBe(true);
+    await menu.getByRole("button", { name: "Video" }).click();
+    await expect.poll(() => calls.length).toBe(1);
+    const inspector = page.getByLabel("Presentation inspector");
+    await expect.poll(() => inspector.getByRole("button", { name: "Top comment" }).count()).toBe(1);
+    expect(await inspector.getByRole("button", { name: "Top comment" }).isDisabled()).toBe(true);
+    expect(await inspector.getByText(reason).isVisible()).toBe(true);
   } finally { await browser.close(); }
 });

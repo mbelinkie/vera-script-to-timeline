@@ -1,5 +1,5 @@
 import {
-  MIN_SCALE, MAX_SCALE, validPage, rectOnPage, safeBounds, center, rectCenter,
+  MIN_SCALE, MAX_SCALE, validPage, rectReachesPage, rectOnPage, safeBounds, center, rectCenter,
   clientPoint, project, unproject, anchorAt, zoomAt, panBy, resizeView,
   fitHorizontal, fitRects, revealRect, wheelPixels, pinchMetrics, overlayAppearance, textPageScale,
 } from "./youtube-viewport-model.js";
@@ -39,6 +39,9 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   canvas.setAttribute("aria-label", "YouTube source page");
   const image = make("img", "yt-viewport__image", canvas);
   image.alt = "Captured YouTube page";
+  // White behind any camera frame that reaches past the page.
+  const mats = make("div", "yt-viewport__mats", canvas);
+  canvas.insertBefore(mats, image);
   image.draggable = false;
   const textHost = make("div", "yt-viewport__text-page", canvas);
   textHost.hidden = true;
@@ -46,9 +49,13 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   const textDraft = make("div", "yt-viewport__text-draft", layer);
   const live = make("div", "yt-viewport__live", layer);
   const draft = make("div", "yt-viewport__draft", layer);
-  const cameraGuide = make("div", "yt-viewport__camera-guide", layer);
-  cameraGuide.hidden = true;
-  cameraGuide.setAttribute("aria-hidden", "true");
+  const cameraGuides = ["x", "y"].map(axis => {
+    const guide = make("div", "yt-viewport__camera-guide", layer);
+    guide.dataset.axis = axis;
+    guide.hidden = true;
+    guide.setAttribute("aria-hidden", "true");
+    return guide;
+  });
   const toolbar = make("div", "yt-viewport__toolbar", shell);
   toolbar.setAttribute("role", "group");
   toolbar.setAttribute("aria-label", "Source page navigation");
@@ -116,11 +123,12 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   const sourceIdentity = p => p.sourceId ?? p.imageSrc;
   const selected = o => o.kind === "frame" ? props.selectedFrameId === o.id : props.selectedHighlightId === o.id;
   const visible = o => overlayAppearance(o, selected(o), hideInactive).visible;
+  const drawable = (rect, kind) => kind === "frame" ? rectReachesPage(rect, page) : rectOnPage(rect, page);
   const overlays = () => {
     const result = new Map();
     for (const [kind, list] of [["frame", props.frames], ["highlight", props.highlights]]) {
       for (const o of list ?? []) {
-        if (!o || typeof o.id !== "string" || !o.id || !rectOnPage(o.rect, page)) continue;
+        if (!o || typeof o.id !== "string" || !o.id || !drawable(o.rect, kind)) continue;
         const key = keyOf(kind, o.id);
         if (!result.has(key)) result.set(key, { ...o, kind, key });
       }
@@ -207,11 +215,12 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     hide.setAttribute("aria-pressed", String(hideInactive));
     syncText();
     image.hidden = !ready || !props.imageSrc;
-    layer.hidden = !ready;
+    layer.hidden = mats.hidden = !ready;
     if (!ready) return;
     image.style.width = px(page.width);
     image.style.height = px(page.height);
     image.style.transform = `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`;
+<<<<<<< HEAD
     if (textLogical) {
       const ratio = textPageScale(textLogical, page);
       if (ratio !== null) textHost.style.transform = `translate(${view.tx}px, ${view.ty}px) scale(${view.scale * ratio})`;
@@ -222,19 +231,26 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
       for (const rect of boxes) if (rectOnPage(rect, page)) position(make("div", "yt-viewport__draft", textDraft), rect);
     }
     live.hidden = !rectOnPage(props.liveRect, page);
+=======
+    live.hidden = !rectReachesPage(props.liveRect, page);
+>>>>>>> origin/main
     if (!live.hidden) position(live, props.liveRect);
     draft.hidden = !rectOnPage(props.draftRect, page);
     if (!draft.hidden) position(draft, props.draftRect);
-    const guideX = props.cameraGuideX;
-    cameraGuide.hidden = !props.editable || gesture?.type !== "edit" || gesture.paused ||
-      gesture.hit?.kind !== "frame" || !Number.isFinite(guideX) || guideX < 0 || guideX > page.width;
-    if (!cameraGuide.hidden) {
-      const p = project(view, { x: guideX, y: 0 });
-      cameraGuide.style.left = px(p.x);
-      cameraGuide.style.top = px(p.y);
-      cameraGuide.style.height = px(page.height * view.scale);
+    const dragging = props.editable && gesture?.type === "edit" && !gesture.paused && gesture.hit?.kind === "frame";
+    for (const guide of cameraGuides) {
+      const across = guide.dataset.axis === "x";
+      const at = across ? props.cameraGuideX : props.cameraGuideY;
+      guide.hidden = !dragging || !Number.isFinite(at) || at < 0 || at > (across ? page.width : page.height);
+      if (!guide.hidden) guide.style[across ? "left" : "top"] =
+        px(project(view, { x: across ? at : 0, y: across ? 0 : at })[across ? "x" : "y"] - 1);
     }
     const current = overlays();
+    const white = [...current.values()].filter(o => o.kind === "frame" && visible(o)).map(o => o.rect);
+    if (!live.hidden) white.push(props.liveRect);
+    while (mats.children.length > white.length) mats.lastChild.remove();
+    while (mats.children.length < white.length) make("div", "yt-viewport__mat", mats);
+    white.forEach((rect, i) => position(mats.children[i], rect));
     for (const [key, entry] of nodes) {
       if (!current.has(key)) {
         removeOverlay(entry);

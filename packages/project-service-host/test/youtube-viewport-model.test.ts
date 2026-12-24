@@ -191,7 +191,11 @@ describe("YouTube source viewport framing", () => {
     const lower = revealRect(high, second, page, bounds)!;
     expect(lower.scale).toBeLessThan(4);
     expectInside(lower, second, bounds);
-    expect(revealRect(high, { ...second, x: -1 }, page, bounds)).toBeNull();
+    // A frame past the page edge is revealed whole; one wholly off the page is not a frame.
+    const past = { x: -300, y: -100, width: 1880, height: 1057.5 };
+    expectInside(revealRect(high, past, page, bounds)!, past, bounds);
+    expectInside(fitRects([past], page, bounds)!, past, bounds);
+    expect(revealRect(high, { ...second, x: -second.width }, page, bounds)).toBeNull();
   });
 
   it("centers an oversized frame at minimum scale and remains reachable even in a tiny viewport", () => {

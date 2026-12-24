@@ -11,7 +11,7 @@
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
 import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
-import { presentationReadBody, matchesPresentationProjection, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
+import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
 import { rangeChoiceBody, rangeFailure, rangeRefusal, savedRangeUse } from "./z36-range-model.js";
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
@@ -575,7 +575,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           !state?.capture || !state.template || !Array.isArray(state.frames) || !Array.isArray(state.groups) ||
           (authored ? !same(live ? savedContent(expected) : expected, live ? savedContent(next) : next) :
             state.enabled !== edit.enabled ||
-            (prior ? !same({ ...prior, enabled: edit.enabled }, state) : state.frames.length !== 0 || state.groups.length !== 0))) {
+            (prior ? !same({ ...prior, enabled: edit.enabled }, edit.enabled ? remeasured(prior, state) : state) : state.frames.length !== 0 || state.groups.length !== 0))) {
         return refuse("Presentation save could not be confirmed. Reload the saved script.", true);
       }
       // Already committed by the dedicated endpoint. Never PUT the receipt.
