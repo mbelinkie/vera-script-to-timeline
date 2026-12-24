@@ -9,7 +9,7 @@ import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
 // The transient selected-words controls have their own blur deferral.
-export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu]");
+export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu], [data-z51-reselect-panel]");
 const historyControl = target => target?.closest?.("[data-z62-history]");
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
@@ -392,6 +392,11 @@ export function createEdits({ document, status, remount }) {
       return owner.retry();
     },
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
+    captureReselect: (rowId, slotId) => writer?.captureReselect(rowId, slotId) ?? null,
+    previewReselect: (basis, snapshot, signal) => writer?.previewReselect(basis, snapshot, signal) ??
+      Promise.resolve({ ok: false, reason: "The script editor has closed." }),
+    cancelReselect: basis => writer?.cancelReselect(basis),
+
     captureQuoteTarget: target => writer?.captureQuoteTarget(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
@@ -760,7 +765,7 @@ export function mountTyping(root, edits, footer) {
   const beforeinput = (event) => {
     const prose = editableProse(event.target);
     if (!prose) return;
-    if (!edits.writable) { event.preventDefault(); return; }
+    if (!edits.writable || root.hasAttribute("data-z51-reselect-active")) { event.preventDefault(); return; }
     if (!typed.size && !composing) {
       const walker = document.createTreeWalker(prose, 4 /* SHOW_TEXT */);
       const texts = [];
@@ -794,18 +799,18 @@ export function mountTyping(root, edits, footer) {
   };
   const input = (event) => {
     const prose = editableProse(event.target);
-    if (prose && !composing && !event.isComposing && edits.writable) flush(prose);
+    if (prose && !composing && !event.isComposing && edits.writable && !root.hasAttribute("data-z51-reselect-active")) flush(prose);
   };
-  const compositionstart = () => { composing = true; edits.composition(true); };
+  const compositionstart = () => { if (root.hasAttribute("data-z51-reselect-active")) return; composing = true; edits.composition(true); };
   const compositionend = (event) => {
     composing = false;
     edits.composition(false);
     const prose = editableProse(event.target);
-    if (prose && edits.writable) flush(prose);
+    if (prose && edits.writable && !root.hasAttribute("data-z51-reselect-active")) flush(prose);
   };
   const keydown = (event) => {
     const prose = editableProse(event.target);
-    if (event.defaultPrevented || event.isComposing || composing) return;
+    if (event.defaultPrevented || event.isComposing || composing || root.hasAttribute("data-z51-reselect-active")) return;
     if (prose && event.key === "Escape") { event.preventDefault(); leaveForVisual(prose, edits); return; }
     if (prose && !edits.writable && ["Tab", "Backspace", "Delete", "Enter"].includes(event.key)) { event.preventDefault(); return; }
     const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.isComposing && !composing;
@@ -919,6 +924,7 @@ export function mountUndoKeys(document, edits) {
     // The hidden input that holds typing during a remount is the controller's own, not another field.
     if (field && !edits.writingTarget(target)) return;
     event.preventDefault();
+    if (document.querySelector?.("[data-z51-reselect-active]")) return;
     // r36: Cmd/Ctrl+Shift+Z is Redo. Ctrl+Y is swallowed so the browser's own redo can't desynchronise a row.
     if (/^[yY]$/u.test(event.key)) return;
     void (event.shiftKey ? edits.redo() : edits.undo("keyboard"));

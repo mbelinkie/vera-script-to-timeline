@@ -94,6 +94,23 @@ export function noneText(filters) {
     : "Nothing matches these filters.";
 }
 
+// Only show a no-match state for a known catalog scope. A failed/pending
+// read is not evidence of no results, nor is a wholly empty Library.
+export function noMatch(filters, plan, footage, quotes) {
+  if (plan.footageShown.size || plan.quotesShown.size) return false;
+  if (filters.kind !== "quotes" && footage === null) return false;
+  if (filters.kind !== "footage" && quotes === null) return false;
+  return Boolean(footage?.length || quotes?.length);
+}
+
+// r30 clears search and usage, keeping Show and the stored sort. If Show
+// itself excludes every item, return to All so Clear can restore the list.
+export function clearMatchFilters(filters, footage, quotes) {
+  const emptyKind = (filters.kind === "footage" && footage?.length === 0) ||
+    (filters.kind === "quotes" && quotes?.length === 0);
+  return { query: "", use: "all", kind: emptyKind ? "all" : filters.kind };
+}
+
 // Roving radio keys (q30KindKey, fpUseKey).
 export function radioKey(values, current, key) {
   const index = values.indexOf(current), count = values.length;

@@ -677,7 +677,8 @@ function sentencesOf(row: Row): Sentence[] {
  * a copy of them, are new words with no take: text alone cannot tell the two
  * apart (#2023). Undo brings the original words back, and their choices.
  *
- * A deleted script row hands them to the nearest narration row that is left.
+ * A deleted script row, or one cleared down to its pictures, hands them to the
+ * nearest narration row that is left.
  * Deleting a row from Stash is final, as it is for the rest of that row.
  */
 export function settlePresenterChoicesV2(before: ScriptDocumentV2, after: ScriptDocumentV2): void {

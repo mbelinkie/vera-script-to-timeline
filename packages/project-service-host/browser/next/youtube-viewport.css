@@ -125,3 +125,11 @@
 .yt-viewport__zoom { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; }
 
 .yt-viewport__draft { position: absolute; box-sizing: border-box; z-index: 6; border: 2px dashed #b78aff; pointer-events: none; }
+.yt-viewport__camera-guide {
+  position: absolute;
+  z-index: 6;
+  width: 0;
+  border-left: 1px solid #f5c451;
+  filter: drop-shadow(0 0 1px #171717);
+  pointer-events: none;
+}

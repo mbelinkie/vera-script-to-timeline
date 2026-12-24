@@ -487,7 +487,8 @@ export type PreparedMediaBindingV1 = {
   authorizationReference: string;
   artifactLocator: string;
   derivation?: PreparationDerivationV1;
-  stillBackground?: PreparedStillBackgroundV1;
+  stillBackground?:
+    PreparedSolidStillBackgroundV1 | PreparedBlurredCopyStillBackgroundV1;
 };
 export type BoundaryTokenEvidenceV1 = (
   | {
@@ -858,6 +859,9 @@ export interface VeraContractsV2 {
   presenterAnalysis: PresenterAnalysisV1;
   presenterAnalysisSubmission: PresenterAnalysisSubmissionV1;
   presenterReadingRecord: PresenterReadingRecordV1;
+  authoringProjectDictionary: AuthoringProjectDictionaryV1;
+  addProjectDictionaryWord: AddProjectDictionaryWordV1;
+  projectDictionaryMutation: ProjectDictionaryMutationV1;
 }
 /**
  * Editor-independent ScriptDocument with structural primary visuals and independent overlay timing.
@@ -2475,9 +2479,14 @@ export interface PreparationDerivationV1 {
   profileHash: string;
   commandHash: string;
 }
-export interface PreparedStillBackgroundV1 {
+export interface PreparedSolidStillBackgroundV1 {
   mode: "solid";
   color: string;
+  width: number;
+  height: number;
+}
+export interface PreparedBlurredCopyStillBackgroundV1 {
+  mode: "blurred_copy";
   width: number;
   height: number;
 }
@@ -2891,11 +2900,14 @@ export interface StillFramePictureTreatmentV2 {
         end: ImageMotionFrameV1;
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
-  background?: SolidStillBackgroundV1;
+  background?: SolidStillBackgroundV1 | BlurredCopyStillBackgroundV1;
 }
 export interface SolidStillBackgroundV1 {
   mode: "solid";
   color: string;
+}
+export interface BlurredCopyStillBackgroundV1 {
+  mode: "blurred_copy";
 }
 export interface ScriptMarkerTreatmentV2 {
   supportingItemId: string;
@@ -3850,4 +3862,20 @@ export interface PresenterReadingRecordV1 {
   takeId: string;
   sentence: ScriptSentence;
   reading: PublishedReading;
+}
+export interface AuthoringProjectDictionaryV1 {
+  schemaVersion: "authoring-project-dictionary/v1";
+  projectId: string;
+  /**
+   * @maxItems 5000
+   */
+  words: string[];
+}
+export interface AddProjectDictionaryWordV1 {
+  word: string;
+}
+export interface ProjectDictionaryMutationV1 {
+  projectId: string;
+  word: string;
+  changed: boolean;
 }
