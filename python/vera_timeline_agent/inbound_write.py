@@ -1,10 +1,12 @@
 """Apply one completed inbound review to a frozen script, in card order."""
 
 import json
+import subprocess
 from collections.abc import Mapping
 from copy import deepcopy
 from fractions import Fraction
 from math import ceil
+from pathlib import Path
 from typing import Any, NamedTuple
 from uuid import NAMESPACE_URL, uuid5
 
@@ -20,6 +22,10 @@ from .review_transitions import settle_transitions, write_transition
 from .v2_package import _compiler_hash
 
 Json = dict[str, Any]
+_WORD_CUTS = (
+    Path(__file__).resolve().parents[2]
+    / "packages/contracts/src/review-word-cuts-cli.ts"
+)
 _BOUNDS = ("narrationSourceStartFrame", "narrationFrames", "narrationAudioHash")
 
 
@@ -551,6 +557,47 @@ def _retarget_active_references(
                 _retarget_row_links(item[field], replacements)
 
 
+def _cut_words(document: Json, cards: list[Json]) -> Json:
+    """Take the words Resolve no longer plays out of the accepted rows.
+
+    The script page's own text edit does it, so every highlight, cue and picture
+    held by a word is settled or refused by the same rules as an ordinary edit.
+    """
+    cuts = [
+        {
+            # A merge has already put every covered row's words in the survivor.
+            "rowId": card["rows"][0] if "merge" in card["kinds"] else cut["rowId"],
+            "tokenIds": cut["tokenIds"],
+            "editId": str(uuid5(NAMESPACE_URL, ":".join(["cut", *cut["tokenIds"]]))),
+        }
+        for card in cards
+        for cut in card.get("cutWords", [])
+    ]
+    if not cuts:
+        return document
+    for block in document["activeDraft"]["blocks"]:
+        if block["id"] in {cut["rowId"] for cut in cuts}:
+            # The words are gone, so the row needs a new recording. A trim of
+            # the old one would only say what the text now says.
+            for bound in _BOUNDS:
+                block.get("resolveCut", {}).pop(bound, None)
+    done = subprocess.run(
+        ["node", str(_WORD_CUTS)],
+        input=json.dumps({"document": document, "cuts": cuts}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise ValueError("Cannot take the cut words out: the script editor stopped")
+    result = json.loads(done.stdout)
+    if not result["ok"]:
+        raise ValueError(f"Cannot take the cut words out: {result['message']}")
+    edited: Json = result["document"]
+    return edited
+
+
 def reconcile_script(
     original: bytes, case: Json, answers: Mapping[str, str], history: Json | None = None
 ) -> bytes:
@@ -780,6 +827,7 @@ def reconcile_script(
     if structural:
         for index, block in enumerate(blocks):
             block["orderKey"] = f"a{index:08d}"
+    document = _cut_words(document, writes)
     if "liveContentHash" in document:
         del document["liveContentHash"]
         document["liveContentHash"] = _compiler_hash(document)

@@ -144,7 +144,28 @@ def expand(case: Json, history: Json) -> tuple[Json, Json]:
             cut = block.get("resolveCut", {})
             if "narrationAudioHash" in cut:
                 cut["narrationAudioHash"] = digest(cut["narrationAudioHash"])
+    case["baselineWordTiming"] = {
+        timing["blockId"]: timing
+        for timing in base["dependencies"]["narrationTimingMaps"]
+    }
     return frozen["dependencies"], base["dependencies"]
+
+
+def quiet_edges(case: Json) -> None:
+    """Every word is spoken in frames 30 to 60, so these trims only take silence."""
+    case["baselineWordTiming"] = {
+        row["rowId"]: {
+            "tokens": [
+                {
+                    "tokenId": f"{row['rowId']}-word",
+                    "quotedText": "word",
+                    "startTime": {"numerator": 30, "denominator": 24},
+                    "audibleEnd": {"numerator": 60, "denominator": 24},
+                }
+            ]
+        }
+        for row in case["baselineMap"]["rows"]
+    }
 
 
 def bind(script: bytes, sources: tuple[Json, Json]) -> Json:
@@ -817,6 +838,7 @@ def test_blocked_only_review_reconciles_unchanged() -> None:
 
 def test_narration_head_trim_keeps_source_in_point() -> None:
     case, history, original = _raw("C02")
+    quiet_edges(case)
     item = next(i for i in _row(case, "r8")["items"] if i["eventId"] == "r8-a1-vo-r8")
     item["changes"] = {
         "sourceStartFrame": {"before": 0, "after": 12},
@@ -908,7 +930,7 @@ def test_remove_row_with_its_music_bed() -> None:
 
 def test_accept_resolve_restores_row_the_script_deleted() -> None:
     case, history, _ = _raw("C02")
-    case = deepcopy(case)
+    quiet_edges(case)
     blocks = case["currentDocument"]["activeDraft"]["blocks"]
     blocks[:] = [b for b in blocks if b["id"] != "r8"]
     original = json.dumps(case["currentDocument"]).encode()

@@ -55,6 +55,9 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
   - Outbound, adding or removing one is Selected. Changing one, one that doesn't fit, and any change to a row beside one are Blocked until they are proved.
   - An Edge Wipe's angle can't be read from the timeline, so the review lists it under `notChecked`.
 
+- **T27. Cut words come only from the narration clip** (C02). A word is cut when its recorded timing falls in the part of the recording that is gone, within two frames. The card lists them in `cutWords`, and accepting takes them out with the script page's own text edit, ending the sentence where it now ends. The row then needs a new recording.
+- **T28. Unverified program audio is Blocked.** That covers narration that was deleted, replaced, sped up, cut partway through a word, unreadable or untimed, and new sound on the narration track that isn't a new picture's own sound.
+
 ### The inbound review (Resolve → script)
 
 - **T14. A row only Resolve changed:** Accept Resolve, Keep current script, Defer. It starts Undecided.

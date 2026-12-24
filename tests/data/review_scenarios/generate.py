@@ -10,6 +10,8 @@ Every example becomes the existing formats, unchanged:
   keys of ``tests/data/three_way_compare/example.json`` (baselineDocument,
   baselineManifest, baselineMap, currentDocument, currentManifest,
   observation).
+  C02 also has ``baselineWordTiming``: when each narrated word is spoken, as
+  the build's own package records it.
 * ``outbound.delivery.json``: the #104 delivery views (baselineView,
   currentView) and take counts that ``timeline_update.plan_rows`` reads.
 * ``design.json``: what the hand-decided #137 design shows for the example.
@@ -1040,10 +1042,11 @@ def define() -> None:
             [script_C02],
             [resolve_C02],
             {
+                "cutWords": "beneath the surface.",
                 "notExpressible": [
                     "Visual offline and unverified-audio Blocked states: "
                     "media availability is not in the #101 read-back."
-                ]
+                ],
             },
         ),
         "C03a": ("Footage 1 ends earlier", ["r6"], [script_C03a], [resolve_C03a], {}),
@@ -1160,7 +1163,11 @@ def define() -> None:
         together = {"cards": extra["cards"]} if "cards" in extra else {}
         design = _design(
             story,
-            inbound=in_row(rows, **together),
+            inbound=in_row(
+                rows,
+                **together,
+                **({"cutWords": extra["cutWords"]} if "cutWords" in extra else {}),
+            ),
             outbound=out_rows(rows, **together),
             not_expressible=extra.get("notExpressible"),
             note=extra.get("inboundNote"),
@@ -1467,6 +1474,8 @@ def main() -> None:
         if spec["inbound"]:
             script, resolve = spec["inbound"]
             fixture, _ = three_way(script, resolve, base_hook=hook)
+            if eid == "C02":
+                fixture["baselineWordTiming"] = {"r8": r8_words(fixture)}
             write(folder / "inbound.json", fixture)
         if spec["outbound"]:
             script, resolve = spec["outbound"]
@@ -1488,6 +1497,25 @@ def main() -> None:
         if eid in FUTURE:
             write(folder / "future.json", FUTURE[eid])
     write(HERE / "index.json", index)
+
+
+def r8_words(fixture: Json) -> Json:
+    """r8's words as recorded: the last three start where C02 cuts, frame 267."""
+    blocks = fixture["baselineDocument"]["activeDraft"]["blocks"]
+    words = next(b["text"] for b in blocks if b["id"] == "r8").split()
+    kept = len(words) - 3
+    starts = [i * 267 // kept for i in range(kept)] + [267, 278, 289]
+    return {
+        "blockId": "r8",
+        "tokens": [
+            {
+                "tokenId": f"r8-word-{i}",
+                "quotedText": word,
+                "startTime": {"numerator": start, "denominator": 24},
+            }
+            for i, (word, start) in enumerate(zip(words, starts, strict=True), 1)
+        ],
+    }
 
 
 def write(path: Path, value: Any) -> None:

@@ -11,6 +11,11 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from .review_narration import (
+    UNVERIFIED_AUDIO,
+    narration_changes,
+    unexplained_speech,
+)
 from .review_transitions import (
     NEIGHBOR_UNPROVED,
     boundary_id,
@@ -511,6 +516,17 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         occupied.add(entry["owner"])
         named.append([base, end, entry["owner"]])
 
+    # C02: which words an edit to the narration took out, or that nobody can tell.
+    narration = narration_changes(fixture, observed, list(spans))
+    speech = {e["owner"] for e in unexplained_speech(fixture, added)}
+    unverified = {r for r, c in narration.items() if not c["verified"]} | speech
+    for row_id in unverified & spans.keys():
+        edited.setdefault(row_id, set()).add(f"{row_id}:text")
+    for row_id, change in narration.items():
+        if change["verified"] and change["tokenIds"]:
+            # Both sides changing one row's words can't be combined.
+            edited.setdefault(row_id, set()).add(f"{row_id}:text")
+
     for item_id in future.get("framing", {}):
         owner, item = base_items[item_id]
         edited.setdefault(owner, set()).add(item["eventId"])
@@ -521,6 +537,8 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "nowOrder": now_order,
         "starts": {key: span[0] for key, span in spans.items()},
         "slides": slides,
+        "narration": narration,
+        "unverifiedAudio": unverified,
         "moved": sorted(moved, key=now_order.index),
         "edited": edited,
         "trades": _trades(lost, gained, order),
@@ -793,6 +811,15 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
                     fulfils=entry.get("fulfils", False),
                 )
             )
+    for row in sorted(resolve["unverifiedAudio"]):
+        raw.append(
+            _card(
+                "inbound",
+                [row],
+                kinds=["narration-unverified"],
+                blockedReason=UNVERIFIED_AUDIO,
+            )
+        )
     cards = _merge_cards(raw)
     deferred = set(future.get("deferred", []))
     for card in cards:
@@ -826,6 +853,13 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
             # sole card key so the UI and decision map still show one choice.
             card["coveredRows"] = sorted(rows, key=resolve["nowOrder"].index)
             card["rows"] = [card["coveredRows"][0]]
+        cut = [
+            {"rowId": row, "tokenIds": change["tokenIds"], "text": change["text"]}
+            for row in card.get("coveredRows", card["rows"])
+            if (change := resolve["narration"].get(row, {})).get("tokenIds")
+        ]
+        if cut and not card["blocked"]:
+            card["cutWords"] = cut
         parted = [
             key
             for key in resolve["transitions"]["parted"]

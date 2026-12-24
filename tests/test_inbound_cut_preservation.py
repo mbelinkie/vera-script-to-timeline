@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from test_inbound_decisions import example
-from test_inbound_write import ROOT, bind, digest, expand, uid
+from test_inbound_write import ROOT, bind, digest, expand, quiet_edges, uid
 from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.presenter_warning_validation import (
     OutputConsistencyError,
@@ -250,6 +250,7 @@ def test_c03a_repeat_trim_on_the_next_build(tmp_path: Path) -> None:
         },
     )
     sources = expand(case, history)
+    quiet_edges(case)
     row = uid("r6")
     original = json.dumps(case["currentDocument"]).encode()
     first = save_and_reload(
@@ -308,6 +309,7 @@ def test_c03a_repeat_trim_on_the_next_build(tmp_path: Path) -> None:
 
 def test_narration_tail_trim_keeps_the_accepted_in_point() -> None:
     case, history = example("C03a")
+    quiet_edges(case)
     narration_cut_already_built(case)
     seen_item(case, "r6-a1-vo-r6").update(
         status=["trimmed"],
@@ -706,7 +708,7 @@ def review_of(baseline: Json, built: Json, current: Json, after: Json) -> Json:
     """A finished build of ``baseline``, untouched in Resolve so far."""
     row = baseline["document"]["activeDraft"]["blocks"][0]["id"]
     items = native_items(built)
-    return {
+    case = {
         "baselineDocument": baseline["document"],
         "currentDocument": current["document"],
         "baselineManifest": built,
@@ -714,6 +716,8 @@ def review_of(baseline: Json, built: Json, current: Json, after: Json) -> Json:
         "baselineMap": {"rows": [{"rowId": row, "startFrame": 0, "items": items}]},
         "observation": {"rows": [{"rowId": row, "items": unchanged(items)}]},
     }
+    quiet_edges(case)
+    return case
 
 
 def spoken(manifest: Json) -> tuple[int, int]:

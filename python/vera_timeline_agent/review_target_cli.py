@@ -88,6 +88,9 @@ def judge_inbound(want: Mapping[str, Any], cards: Sequence[Json]) -> list[str]:
             wanted = want.get("rowFlags", {}).get(row, {}).get(flag, want.get(flag))
             if bool(wanted) != bool(card.get(flag)):
                 notes.append(f"{row}: design {flag}={bool(wanted)}")
+    cut = " ".join(w["text"] for c in cards for w in c.get("cutWords", []))
+    if cut != want.get("cutWords", ""):
+        notes.append(f"design cuts {want.get('cutWords', '')!r}, rules {cut!r}")
     if "summary" in want:
         counts = _summary_counts(want["summary"])
         decide = sum(1 for c in cards if not c["blocked"])

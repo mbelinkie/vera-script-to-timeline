@@ -157,6 +157,7 @@
     ],
     "project-collaboration": [
       "test/browser-socket.test.ts",
+      "test/accept-review.test.ts",
       "test/collaboration-persistence.test.ts",
       "test/collaboration.test.ts",
       "test/comment-anchors.test.ts",

@@ -14,19 +14,19 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
-from math import ceil
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from .build_jobs import NeedsAction
 from .build_timeline_once import _external_resolve, exclusive_resolve_build
 from .observe_timeline_cli import _source_length, observe_current
+from .review_narration import EDGE, word_frames
 from .review_target_rules import _is_bed, resolve_changes
 from .timeline_baseline import Baseline, load_baseline, word_timing
 
 Json = dict[str, Any]
 # Frames a hand cut may miss a word's edge by and still count as that word.
-_EDGE = 2
+_EDGE = EDGE
 _SOURCE = {"sourceStartFrame", "sourceEndFrame"}
 _GEOMETRY = {"startFrame", "durationFrames"} | _SOURCE
 NOT_UNDERSTOOD = "edit not understood"
@@ -135,23 +135,18 @@ def _joined(pieces: list[Piece], hold: bool) -> list[Piece]:
 
 def _words(timing: Mapping[str, Any] | None, event: Json, rate: Fraction) -> list[Any]:
     """Each spoken word's frames on the built timeline, or none if any is untimed."""
-    marks = [
-        (t["quotedText"], t.get("startTime") or t.get("onset"), t.get("audibleEnd"))
-        for t in (timing or {}).get("tokens", [])
-    ]
-    if any(onset is None for _, onset, _ in marks):
-        return []
+    marks = word_frames(timing, rate)
     head = (event.get("sourceRange") or {"startFrame": 0})["startFrame"]
     zero: int = event["recordRange"]["startFrame"] - head
-
-    def frame(at: Mapping[str, int]) -> int:
-        return zero + ceil(Fraction(at["numerator"], at["denominator"]) * rate)
-
-    starts = [frame(onset) for _, onset, _ in marks]
+    starts = [zero + start for _, _, start, _ in marks]
     nexts = [*starts[1:], event["recordRange"]["endFrame"]]
     spoken = [
-        (f"“{word}” (word {number})", start, frame(end) if end else following)
-        for number, ((word, _, end), start, following) in enumerate(
+        (
+            f"“{word}” (word {number})",
+            start,
+            following if end is None else zero + end,
+        )
+        for number, ((_, word, _, end), start, following) in enumerate(
             zip(marks, starts, nexts, strict=True), 1
         )
     ]

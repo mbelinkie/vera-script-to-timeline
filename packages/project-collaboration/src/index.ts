@@ -8,3 +8,4 @@ export * from "./websocket.js";
 export * from "./browser-socket.js";
 export * from "./contribution-evidence.js";
 export { liveCommentAnchorResolver } from "./comment-anchors.js";
+export { acceptReviewedScript, ReviewAcceptError } from "./accept-review.js";

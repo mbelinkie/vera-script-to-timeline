@@ -26,9 +26,11 @@ from .review_target_rules import inbound_review, outbound_resolve_rows
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import compare_three_way_rows
 from .timeline_baseline import (
+    Baseline,
     finished_row_audio_treatment,
     load_baseline,
     read_record,
+    word_timing,
 )
 from .v2_package import _compiler_hash
 from .workflow_v2 import _read_regular, _regular_absolute, _strict_object
@@ -164,6 +166,15 @@ def compare_offline(
             / "script-document.json",
             "attested original script",
         )
+        baseline = Baseline(
+            root,
+            baseline_manifest,
+            package.view,
+            saved,
+            baseline_document,
+            False,
+            package,
+        )
     observed = _json_file(observation, "saved #101 observation")
     if "status" in observed or observed.get("rows") is None:
         raise ValueError(
@@ -237,7 +248,12 @@ def compare_offline(
         "currentManifest": manifest,
         "currentDocument": current,
     }
-    review = {**snapshots, "baselineMap": saved, "observation": observed}
+    review = {
+        **snapshots,
+        "baselineMap": saved,
+        "observation": observed,
+        "baselineWordTiming": word_timing(baseline),
+    }
     memory = memory_path(current, saved)
     history = last_review(memory)
     if inbound:
