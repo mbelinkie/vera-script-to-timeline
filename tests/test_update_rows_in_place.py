@@ -1189,3 +1189,35 @@ def test_a_clip_he_laid_past_the_end_never_ends_up_over_a_new_last_row(
         with_own_spans({"rows": rows}, old_manifest, new_manifest),
     )
     assert bool(problems) == stopped, problems
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "texts", "alone", "other"),
+    [
+        # b is joined to c, the row after it.
+        ([A, B, C], [A, ("c", "c", 20)], ("Two", "Two. Three"), "was2", "Row 2"),
+        # The end of b is split off as d.
+        ([A, B], [A, ("b", "b", 6), ("d", "d", 4)], ("Two now", "now"), "d", "Row 2"),
+    ],
+)
+def test_half_of_a_join_or_a_split_is_never_applied(
+    old: list[tuple[str, str, int]],
+    new: list[tuple[str, str, int]],
+    texts: tuple[str, str],
+    alone: str,
+    other: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before, after = _script("build-1", old), _script("build-2", new)
+    says = {"b": texts[0], "c": "Three"}, {"b": "Two", new[-1][0]: texts[1]}
+    for (document, _, _), said in zip((before, after), says, strict=True):
+        for block in document["activeDraft"]["blocks"]:
+            block["text"] = said.get(block["id"], block["text"])
+    case = Finished(tmp_path, monkeypatch, before, after)
+    with pytest.raises(NeedsAction, match=f"together.*Also name: {other}"):
+        case.run([alone])
+    assert len(case.project.timelines) == 1
+    case.output = tmp_path / "both"
+    assert case.run("safe")["baselineComplete"], case.said
+    _holds(case.timeline, case.view)
