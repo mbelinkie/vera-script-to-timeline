@@ -240,6 +240,16 @@ def test_frozen_still_preparation_and_recovery(
                         image.crop((944, 528, 976, 552)).tobytes()
                         == original_image.convert("RGB").tobytes()
                     )
+                    # Everything around it is the blurred copy, never black padding.
+                    surround = prep_media_inputs._blurred_cover(
+                        original_image.convert("RGB"), 1920, 1080
+                    )
+                    delivered_surround = image.copy()
+                    for picture in (surround, delivered_surround):
+                        picture.paste((0, 0, 0), (944, 528, 976, 552))
+                    assert delivered_surround.tobytes() == surround.tobytes()
+                    for corner in ((0, 0), (1919, 0), (0, 1079), (1919, 1079)):
+                        assert image.getpixel(corner) != (0, 0, 0)
                 else:
                     assert image.getpixel((0, 0)) == (51, 102, 153)
                     assert image.getpixel((960, 540)) != (51, 102, 153)
@@ -385,3 +395,63 @@ def test_background_preflight_conflicts_and_independent_sources(
         preflight(needs, deps, [(whole, source), (filled, other)])
     deps["authoringDefaults"]["imageBackground"] = {"mode": "black"}
     assert preflight(needs, deps, [(whole, source), (filled, source)]) == {}
+
+
+@pytest.mark.parametrize(
+    "background", [{"mode": "solid", "color": "#336699"}, {"mode": "blurred_copy"}]
+)
+def test_refused_background_build_leaves_no_records(
+    tmp_path: Path, background: dict[str, str]
+) -> None:
+    fixture = json.loads(
+        (ROOT / "visual-only-image-still-25fps-default.input.golden.json").read_bytes()
+    )
+    deps = fixture["dependencies"]
+    deps["authoringDefaults"]["imageBackground"] = background
+    document, dependencies = tmp_path / "document.json", tmp_path / "dependencies.json"
+    document.write_text(json.dumps(fixture["document"]))
+    dependencies.write_text(json.dumps(deps))
+    timing = tmp_path / "job" / "generating_speech" / "timing-maps.json"
+    timing.parent.mkdir(parents=True)
+    timing.write_text("[]")
+    snapshot = FrozenBuildSnapshot(
+        "snap",
+        b"",
+        "project",
+        "studio",
+        deps["build"]["buildId"],
+        "test",
+        "rev",
+        0,
+        "head",
+        "settings",
+        # The picture's own file is missing, which someone can correct and retry.
+        {"document": document, "dependencies": dependencies},
+        {},
+        {},
+        tmp_path,
+    )
+    context = StageContext(
+        "project",
+        "job",
+        "snap",
+        "resolving_media",
+        "stage",
+        tmp_path,
+        1,
+        1,
+        lambda _: None,
+        lambda: None,
+    )
+    port = MediaStagePort(
+        MediaStageAuthorization(
+            "project",
+            "snap",
+            PreparationAuthorization("frozen", (tmp_path,), tmp_path, "unused"),
+            {},
+        )
+    )
+    with pytest.raises(NeedsAction, match="frozen snapshot lacks source:"):
+        port.execute(context, snapshot)
+    assert not any(path.exists() for path in port.paths(context, snapshot).values())
+    assert port.inspect(context, snapshot).state == EffectState.ABSENT
