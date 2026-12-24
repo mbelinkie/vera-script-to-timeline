@@ -347,6 +347,7 @@ function commentFact(row: CommentRow): ContributionFact | null {
   switch (operation.kind) {
     case "create":
     case "reply":
+    case "edit":
       evidence.message = { id: operation.messageId, body: operation.body, mentionActorIds: operation.mentionActorIds };
       break;
     case "reattach":

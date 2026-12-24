@@ -609,7 +609,8 @@ representative sample/default values only while D-P004 remains pending.
 D-0004's 24000/1001 rate, 1920x1080 dimensions, and 48 kHz sample rate are
 schema defaults, not constants; explicit positive alternatives are valid.
 
-Create the narration-only prompter text and canonical beat sidecar with:
+Create the prompter text (spoken words, with stage directions in square brackets)
+and canonical beat sidecar with:
 
 ```sh
 npm run export:prompter -- script.json \
@@ -619,10 +620,11 @@ npm run export:prompter -- script.json \
   --include-beat-numbers
 ```
 
-The two inclusion flags are optional and default off. Validation failures write
-neither artifact; success reports the SHA-256 of the exact text and sidecar
-bytes. Output paths must be new, distinct files in existing directories; the
-CLI refuses to overwrite an existing output. See the
+The two inclusion flags are optional and default off. An unreadable script writes
+neither artifact; an unfinished one is exported with warnings. Success reports
+the SHA-256 of the exact text and sidecar bytes. Output paths must be new,
+distinct files in existing directories; the CLI refuses to overwrite an existing
+output. See the
 [bounded prompter plan](docs/plans/issue-37-prompter-export.md) for compatibility,
 default beat segmentation, mixed-state recording semantics, and verification.
 

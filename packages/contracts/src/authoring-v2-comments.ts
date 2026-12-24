@@ -51,8 +51,11 @@ export function commentTextRangeV2(
     tokens: tokens.map(({ id, value }) => ({ id, value })) };
 }
 
+export interface CommentVersionV2 { body: string; mentionActorIds: string[] }
 export interface CommentMessageV2 {
   id: string; actorId: string; body: string; mentionActorIds: string[];
+  /** Every earlier text, oldest first. Absent until the author edits the message. */
+  versions?: CommentVersionV2[];
 }
 export interface CommentAttachmentV2 {
   anchor: CommentAnchorV2;
@@ -81,6 +84,8 @@ export type CommentOperationV2 = Attribution & (
   /** An omitted type is ordinary, which is how every comment saved before types existed reads. */
   | ({ kind: "create"; threadId: string; type?: CommentTypeV2 } & Anchored & MessageInput)
   | ({ kind: "reply"; threadId: string } & MessageInput)
+  /** Only the message's own author, in any thread state. The earlier text is kept as a version. */
+  | ({ kind: "edit"; threadId: string } & MessageInput)
   | { kind: "resolve"; threadId: string }
   | { kind: "reopen"; threadId: string }
   | ({ kind: "reattach"; threadId: string } & Anchored)
@@ -156,7 +161,7 @@ export function validateCommentAnchorCaptureV2(value: unknown, anchor: CommentAn
 function operationInput(value: unknown): CommentOperationV2 {
   const op = record(value);
   const names = op.kind === "create" ? "id actorId kind threadId anchor messageId body mentionActorIds"
-    : op.kind === "reply" ? "id actorId kind threadId messageId body mentionActorIds"
+    : op.kind === "reply" || op.kind === "edit" ? "id actorId kind threadId messageId body mentionActorIds"
       : op.kind === "resolve" || op.kind === "reopen" ? "id actorId kind threadId"
         : op.kind === "reattach" ? "id actorId kind threadId anchor"
           : op.kind === "replace_document" ? "id actorId kind document"
@@ -247,6 +252,17 @@ export function createCommentStateV2(document: ScriptDocumentV2): CommentStateV2
   return { initialDocument: structuredClone(parsed.document), document: parsed.document, revision: 0, threads: [], history: [] };
 }
 
+/** The author's own new text; the earlier one is kept as a version. */
+function editMessage(messages: CommentMessageV2[], op: Extract<CommentOperationV2, { kind: "edit" }>) {
+  const message = messages.find((message) => message.id === op.messageId);
+  if (!message) throw new Error("Missing comment message.");
+  if (message.actorId !== op.actorId) throw new Error("Only the author can edit a comment.");
+  if (message.body === op.body) throw new Error("Comment edit has no change.");
+  message.versions = [...message.versions ?? [], { body: message.body, mentionActorIds: message.mentionActorIds }];
+  message.body = op.body;
+  message.mentionActorIds = [...op.mentionActorIds];
+}
+
 /** A sequential local transaction; refusal returns the original state, including its history. */
 export function applyCommentOperationV2(state: CommentStateV2, expectedRevision: number, input: CommentOperationV2): CommentResultV2 {
   try {
@@ -333,6 +349,8 @@ export function applyCommentOperationV2(state: CommentStateV2, expectedRevision:
       if (op.kind === "create" || op.kind === "reply") {
         if (next.threads.some((item) => item.messages.some((message) => message.id === op.messageId))) throw new Error("Duplicate message ID.");
         thread.messages.push({ id: op.messageId, actorId: op.actorId, body: op.body, mentionActorIds: [...op.mentionActorIds] });
+      } else if (op.kind === "edit") {
+        editMessage(thread.messages, op);
       } else if (op.kind === "resolve" || op.kind === "reopen") {
         const resolved = op.kind === "resolve";
         if (thread.resolved === resolved) throw new Error("Thread already has that resolution state.");
@@ -426,7 +444,8 @@ function compactedInput(value: unknown): CompactedCommentsV2 {
     if (op.kind === "create") threads.push(thread = { id: op.threadId, type: op.type ?? "ordinary", resolved: false, messages: [] });
     if (op.kind === "create" || op.kind === "reply") {
       thread!.messages.push({ id: op.messageId, actorId: op.actorId, body: op.body, mentionActorIds: op.mentionActorIds });
-    } else if (op.kind !== "reattach") thread!.resolved = op.kind === "resolve";
+    } else if (op.kind === "edit") editMessage(thread!.messages, op);
+    else if (op.kind !== "reattach") thread!.resolved = op.kind === "resolve";
   }
   const kept = (saved.threads as unknown[]).map((item) => {
     const { attachment: target, ...thread } = record(item);

@@ -23,7 +23,7 @@ const browserFiles = {
     "research-still-panel.browser", "review-examples.browser", "review-pilot.browser", "review-rows.browser", "youtube-presentation-camera.browser", "youtube-timeline.browser", "youtube-viewport.browser",
     "research-range.browser",
     "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",
-    "contributions-panel", "next-comment-live.browser", "next-comment-types", "next-section-breaks.browser", "next-z22-account", "next-z45-account", "next-z58-account",
+    "contributions-panel", "next-comment-edit", "next-comment-live.browser", "next-comment-types", "next-section-breaks.browser", "next-z22-account", "next-z45-account", "next-z58-account",
   ],
   [capture]: ["acceptance", "passage.browser", "youtube-watch.browser", "youtube-watch.live", "youtube-watch-pdf.browser"],
 };

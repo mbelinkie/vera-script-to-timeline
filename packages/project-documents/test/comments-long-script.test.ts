@@ -124,3 +124,43 @@ it("accepts comments at the limit too, and repeats every receipt exactly", async
   }
   expect((await s.comments.getComments(s.projectId, s.h.owner)).threads[0]!.messages).toHaveLength(answered.length + 1);
 }, 100_000);
+
+// #1075 lets people edit a comment. Folding keeps that edit, its earlier text and every saved time.
+it("keeps an edited, resolved comment and its times when older history is folded", async () => {
+  const s = await setup(25_000);
+  const messageId = s.create.operation.messageId;
+  const apply = async (operation: Record<string, unknown>) => {
+    const input = { expectedCommentRevision: Number((await s.stored()).revision), clientMutationId: id(), operation };
+    return { input, receipt: await s.comments.applyOperation(s.projectId, s.h.owner, input) };
+  };
+  const edit = (body: string) => apply({ kind: "edit", threadId: s.threadId, messageId, body, mentionActorIds: [] });
+  const thread = async () => (await s.comments.getComments(s.projectId, s.h.owner)).threads[0]!;
+  await s.put(0, { ...s.document, title: "First", rowEditRevision: 1 });
+  await apply({ kind: "resolve", threadId: s.threadId });
+  const edited = await edit("Keep me too");
+  const replied = await apply({ kind: "reply", threadId: s.threadId, messageId: id(), body: "Reply", mentionActorIds: [] });
+  const before = await thread(), first = before.messages[0]!, second = before.messages[1]!;
+  expect(before).toMatchObject({ resolved: true, messages: [
+    { body: "Keep me too", versions: [{ body: "Keep me", postedAt: first.postedAt }] }, { body: "Reply" }] });
+  // Three separate saves, so a time taken from the wrong one would show.
+  const times = [first.postedAt!, first.editedAt!, second.postedAt!];
+  expect(new Set(times).size).toBe(3);
+  expect([...times].sort()).toEqual(times);
+
+  const folded = async () => deserializeCommentStateV2((await s.stored()).state_json).compacted;
+  let revision = 1;
+  while (!await folded()) {
+    expect(revision).toBeLessThan(10);
+    await s.put(revision, { ...s.document, title: "Save " + revision, rowEditRevision: ++revision });
+  }
+  expect((await folded())!.operations.map(entry => entry.operation.kind)).toEqual(["create", "resolve", "edit", "reply"]);
+  const after = await thread();
+  expect({ ...after, attachment: undefined }).toEqual({ ...before, attachment: undefined });
+  for (const { input, receipt } of [edited, replied]) {
+    expect(await s.comments.applyOperation(s.projectId, s.h.owner, input)).toEqual({ ...receipt, duplicateDelivery: true });
+  }
+  await edit("Third");
+  expect((await thread()).messages[0]).toMatchObject({ body: "Third", postedAt: first.postedAt, versions: [
+    { body: "Keep me too", postedAt: first.editedAt }, { body: "Keep me", postedAt: first.postedAt }] });
+  await expect(s.put(revision, { ...s.document, title: "After", rowEditRevision: revision + 1 })).resolves.toMatchObject({ revision: revision + 1 });
+}, 100_000);
