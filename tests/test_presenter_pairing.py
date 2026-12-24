@@ -107,6 +107,72 @@ def test_equal_sound_evidence_never_chooses_first(
     assert use_camera_sound(camera, False) == found
 
 
+def test_unique_best_sound_wins_over_tied_runners_up_and_duplicate_tracks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    samples = np.zeros(1, dtype=np.float32)
+    scores = {"left": 0.8, "right": 0.8, "winner": 0.9, "short": 1.0}
+
+    def compare(track: Samples, name: str, sound: Samples, rate: int) -> SoundCheck:
+        coverage = (0.0, 20.0 if name == "short" else 25.0)
+        return SoundCheck(name, 4.0, coverage, 8.0, scores[name], None, "", 25.0, 31.0)
+
+    monkeypatch.setattr(presenter_pairing, "_compare", compare)
+    found = pair_clip("clip", FPS, [samples, samples], dict.fromkeys(scores, samples))
+    assert found.state == "paired"
+    assert found.chosen is not None and found.chosen.sound == "winner"
+    assert found.offset_s == 4.0
+    assert found.covers == (0.0, 25.0)
+    assert [c.sound for c in found.checks] == ["winner", "left", "right", "short"]
+
+
+def test_equally_refused_files_keep_the_existing_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    samples = np.zeros(1, dtype=np.float32)
+
+    def compare(track: Samples, name: str, sound: Samples, rate: int) -> SoundCheck:
+        return SoundCheck(
+            name, 4.0, None, 2.0, 0.0, "no-clear-match", "No clear match."
+        )
+
+    monkeypatch.setattr(presenter_pairing, "_compare", compare)
+    found = pair_clip("clip", FPS, [samples], {"left": samples, "right": samples})
+    assert found.state == "unsure"
+    assert found.chosen is not None and found.chosen.problem == "no-clear-match"
+    assert describe(found) == "clip: check sync. No clear match."
+
+
+def test_ambiguous_sound_is_unused_unless_another_clip_pairs_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    samples = np.zeros(1, dtype=np.float32)
+    unique = np.ones(1, dtype=np.float32)
+
+    def decode(path: Path, track: int = 0) -> Samples:
+        return unique if path.name == "unique.mov" else samples
+
+    def compare(track: Samples, name: str, sound: Samples, rate: int) -> SoundCheck:
+        score = 0.9 if track is unique and name == "left.wav" else 0.8
+        return SoundCheck(name, 4.0, (0.0, 25.0), 8.0, score, None, "", 25.0, 31.0)
+
+    monkeypatch.setattr(presenter_pairing, "decode_audio", decode)
+    monkeypatch.setattr(
+        presenter_pairing, "_streams", lambda p: (p.suffix == ".mov", 1)
+    )
+    monkeypatch.setattr(presenter_pairing, "probe_video", lambda p: (25.0, [*FPS]))
+    monkeypatch.setattr(presenter_pairing, "_compare", compare)
+    result = pair_files(
+        [Path(p) for p in ("ambiguous.mov", "left.wav", "right.wav", "unique.mov")]
+    )
+    ambiguous, paired = result.clips
+    assert ambiguous.state == "unsure" and ambiguous.chosen is None
+    assert paired.state == "paired"
+    assert paired.chosen is not None and paired.chosen.sound == "left.wav"
+    assert result.unused_sounds == ("right.wav",)
+    assert result.unreadable == ()
+
+
 def test_a_wrong_file_is_check_sync() -> None:
     found = _pair(_performance(20), wrong=_performance(24, seed=9))
     assert found.state == "unsure"

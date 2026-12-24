@@ -25,8 +25,9 @@ uv run --frozen python -m vera_timeline_agent.presenter_takes \
 ```
 
 To find out which sound belongs to which clip, give a shoot's files in any
-order. Each clip is paired, "check sync" or without separate sound; nothing is
-changed or saved:
+order. Each clip is paired, "check sync" or without separate sound. When
+multiple sound files match equally well, it says "check sync" without choosing
+one. Nothing is changed or saved:
 
 ```sh
 uv run --frozen python -m vera_timeline_agent.presenter_pairing /path/to/files/*
