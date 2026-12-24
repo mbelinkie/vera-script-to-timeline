@@ -163,6 +163,8 @@ export interface YouTubeWatchBounds {
   readonly viewCount: OutputRect;
   readonly description: OutputRect;
   readonly topComment: OutputRect;
+  /** Right edge of the first comment's widest line of text, or null. */
+  readonly topCommentTextRight: number | null;
   /** Unlike the bounds above, logical CSS pixels, unrounded. Null when no player
    * is drawn in the picture; the page is still usable with a chosen rectangle. */
   readonly playerRect: OutputRect | null;
@@ -249,7 +251,7 @@ export async function prepareYouTubeWatchPage(
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   });
   await assertPublicWatchPage(page, videoId);
-  const { scale, playerRect, ...bounds } = await page.evaluate(({ viewCount, description, commentThread, commentText, player }) => {
+  const { scale, playerRect, topCommentTextRight, ...bounds } = await page.evaluate(({ viewCount, description, commentThread, commentText, player }) => {
     // Output pixels: CSS pixels times the browser zoom.
     const scale = window.devicePixelRatio;
     function textBounds(element: Element | null) {
@@ -267,6 +269,11 @@ export async function prepareYouTubeWatchPage(
       /^\d[\d,.]*\s*(?:[KMB])?\s+views?$/iu.test(element.textContent?.trim() ?? "") &&
       textBounds(element) !== null);
     const firstThread = document.querySelector(commentThread);
+    const text = firstThread?.querySelector(commentText);
+    const lines = document.createRange();
+    if (text) lines.selectNodeContents(text);
+    // Its block is as wide as the column, so measure the lines themselves.
+    const lineEnds = text ? [...lines.getClientRects()].filter(({ width }) => width > 0).map(({ right }) => right) : [];
     const playerElement = document.querySelector(player);
     const drawn = playerElement?.checkVisibility({ opacityProperty: true, visibilityProperty: true })
       ? playerElement.getBoundingClientRect() : null;
@@ -277,7 +284,8 @@ export async function prepareYouTubeWatchPage(
         ? { x: drawn.x, y: drawn.y, width: drawn.width, height: drawn.height } : null,
       viewCount: textBounds(count ?? null),
       description: textBounds(document.querySelector(description)),
-      topComment: firstThread?.querySelector(commentText) ? textBounds(firstThread) : null,
+      topCommentTextRight: lineEnds.length ? Math.ceil(Math.min(window.innerWidth, Math.max(...lineEnds)) * scale) : null,
+      topComment: text ? textBounds(firstThread) : null,
     };
   }, selectors);
   const missing = Object.entries(bounds).filter(([, rect]) => !rect).map(([key]) => key);
@@ -291,5 +299,5 @@ export async function prepareYouTubeWatchPage(
       rect.y + rect.height > viewport.height * scale))) {
     throw refusal("youtube_profile_violation", "Required content extends outside the approved raster.");
   }
-  return { viewCount: bounds.viewCount, description: bounds.description, topComment: bounds.topComment, playerRect };
+  return { viewCount: bounds.viewCount, description: bounds.description, topComment: bounds.topComment, topCommentTextRight, playerRect };
 }

@@ -1126,6 +1126,7 @@ export interface YouTubePresentationV2 {
   capture: YouTubePresentationCapturePinV2;
   template: YouTubePresentationTemplatePinV2;
   player?: YouTubePresentationPlayerV2;
+  topComment?: YouTubePresentationCommentRectV2;
   /**
    * @minItems 0
    * @maxItems 500
@@ -1163,12 +1164,27 @@ export interface YouTubePresentationPlayerRectV2 {
   width: number;
   height: number;
 }
+/**
+ * The first comment in page units (1280 by 2880), measured on one immutable capture revision. textRight is the right edge of its widest line; older captures do not have it.
+ */
+export interface YouTubePresentationCommentRectV2 {
+  revisionId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  textRight?: number;
+}
 export interface YouTubePresentationFrameV2 {
   id: string;
   first: YouTubePresentationWordV2;
   last: YouTubePresentationWordV2;
   crop: YouTubePresentationCropV2;
   outgoing: "ease" | "linear" | "cut";
+  /**
+   * The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.
+   */
+  preset?: "whole_player" | "video" | "details" | "top_comment";
 }
 export interface YouTubePresentationWordV2 {
   ref: YouTubePresentationWordRefV2;
@@ -1184,6 +1200,9 @@ export interface YouTubePresentationWordRefV2 {
   trackVersion: number;
   tokenId: string;
 }
+/**
+ * Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.
+ */
 export interface YouTubePresentationCropV2 {
   x: number;
   y: number;
@@ -2505,7 +2524,7 @@ export interface PixelSizeV1 {
   height: number;
 }
 /**
- * The one framing held for this use. Absent when the placement moves the camera or lights a highlight.
+ * Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.
  */
 export interface YouTubePresentationCropV21 {
   x: number;
@@ -2846,6 +2865,10 @@ export interface YouTubePageCompositeV1 {
     height: number;
   };
   fill: "#000000";
+  /**
+   * Present when the framing reaches past the page: what shows there.
+   */
+  beyondPage?: "#FFFFFF";
   framing: YouTubePresentationCropV2;
 }
 /**

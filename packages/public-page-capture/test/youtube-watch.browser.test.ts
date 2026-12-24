@@ -100,10 +100,15 @@ it("pictures the closed description and first comment at 300% zoom, without sugg
   const { bounds, raster, receipt, sent, cookies } = await captureFixture();
   // Output pixels: three times the fixture's CSS pixels. The description box is
   // its closed height, and the comment has moved up past the hidden suggestions.
+  const textRight = bounds!.topCommentTextRight!;
+  expect(textRight).toBeGreaterThan(48 + 200);
+  expect(textRight).toBeLessThan(48 + 600);
   expect(bounds).toEqual({
     viewCount: { x: 48, y: 1080, width: 360, height: 48 },
     description: { x: 48, y: 1128, width: 1800, height: 180 },
     topComment: { x: 48, y: 3600, width: 1800, height: 144 },
+    // "Top public comment." is one short line; its block is as wide as the column.
+    topCommentTextRight: textRight,
     // The controlled page has no player, which never costs the page picture.
     playerRect: null,
   });

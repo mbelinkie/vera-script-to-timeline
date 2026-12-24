@@ -178,7 +178,7 @@ describe("YouTube presentation editor placement projection", () => {
     expect(cameraLayout(saved, full).pairs).toEqual([{ from: a.id, to: b.id, gap: 1, canMove: true, effective: "ease" }]);
     const moved = changeCameraCrop(saved, a.id, { hit: { kind: "frame", id: a.id, role: "body" },
       start: { x: 0, y: 0 }, point: { x: 9999, y: 9999 } })!;
-    expect(moved[0]!.crop).toEqual({ x: 640, y: 2520, width: 640 });
+    expect(moved[0]!.crop).toEqual({ x: 1240, y: 2840, width: 640 });
     expect(changeCameraCrop(saved, a.id, { hit: { kind: "frame", id: a.id, role: "body" },
       start: { x: 0, y: 0 }, point: { x: 0, y: 0 } })).toBeNull();
     const touching = { ...saved, frames: changeCameraEdge(saved, full, a.id, "end", 999)! };
@@ -622,7 +622,7 @@ describe("mounted presentation parent controller", () => {
     expect(controller.snapshot().item).toEqual(before);
     edit(sample);
     edit({ ...sample, phase: "move", point: { x: 5000, y: 5000 } });
-    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 640, y: 2520, width: 640, height: 360 });
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 1240, y: 2840, width: 640, height: 360 });
     edit({ ...sample, phase: "cancel" });
     expect(controller.snapshot().item).toEqual(before);
     expect(commit).not.toHaveBeenCalled();

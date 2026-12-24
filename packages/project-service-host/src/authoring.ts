@@ -1287,7 +1287,8 @@ export function createAuthoringHandler(
             sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
             researchClip: owner.researchClip, frameBinding: owner.frameBinding,
             selectedSourceRange: owner.selectedSourceRange, capture: pins.capture, template: pins.template,
-            ...(pins.measuredPlayer ? { measuredPlayer: pins.measuredPlayer } : {}), timing };
+            ...(pins.measuredPlayer ? { measuredPlayer: pins.measuredPlayer } : {}),
+            ...(pins.measuredComment ? { measuredComment: pins.measuredComment } : {}), timing };
         }
         await authorizeTimelineProject(projectId, "edit_document");
         const latest = await read();

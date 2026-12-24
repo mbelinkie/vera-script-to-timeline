@@ -513,9 +513,12 @@ it("keeps the keyboard in the editor when a save blocks or removes the focused c
 
     // Adding a frame from the menu or the toolbar, then undoing it while its block has focus.
     for (const from of ["menu", "toolbar"]) {
-      if (from === "toolbar") await button("Add camera frame").first().click();
+      if (from === "toolbar") {
+        await button("Add camera frame").first().click();
+        await page.getByRole("group", { name: "Choose a framing" }).getByRole("button", { name: "Details" }).click();
+      }
       await word.click();
-      if (from === "menu") await button("Add camera frame").last().click();
+      if (from === "menu") await page.getByRole("group", { name: "Word actions" }).getByRole("button", { name: "Details" }).click();
       await staysInside(`add from ${from}`);
       const added = authored().frames.find(frame => frame.id !== a!.id && frame.id !== b!.id)!;
       await camera.locator(`[data-item-id="${added.id}"]`).focus();
