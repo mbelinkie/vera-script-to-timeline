@@ -15,7 +15,7 @@ other (#593) are built from the same calls but are NOT measured on Resolve.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from .timeline_update_native import (
@@ -25,6 +25,7 @@ from .timeline_update_native import (
     _same_properties,
     live_items,
     restamp,
+    restamp_copies,
     swap_picture,
 )
 from .workflow_v2 import _MARKER_COLORS, _marker_stamp
@@ -54,6 +55,8 @@ def precheck(
     *,
     removed: Sequence[Mapping[str, Any]] = (),
     placed: Sequence[Mapping[str, Any]] = (),
+    copies: Collection[str] = (),
+    rulers: Mapping[int, int] | None = None,
 ) -> dict[str, Any]:
     """Read-only checks before the first write. Returns what to expect after.
 
@@ -62,7 +65,8 @@ def precheck(
     (``restamp``) or removal (``gone``). ``bonds`` are pairs of clips that
     share a transition and must travel in one move. ``end`` is the last frame
     any clip will reach. ``removed`` clips leave and ``placed`` ones arrive;
-    a placed clip's track is given as ``slot``.
+    a placed clip's track is given as ``slot``. ``copies`` are his clips that
+    get a new VERA marker, and ``rulers`` the new frames of his own markers.
     """
     items = live_items(timeline)
     by_uid = {op["resolveItemId"]: op for op in ops}
@@ -95,6 +99,8 @@ def precheck(
         if uid not in items:
             raise RetimePrecheckError("a clip you added is no longer there")
         expect[uid] = {"delta": delta}
+    for uid in copies:
+        expect.setdefault(uid, {})["restamp"] = True
     leaving = {edit["resolveItemId"] for edit in removed}
     if leaving - items.keys():
         raise RetimePrecheckError("a clip the update removes is no longer there")
@@ -207,12 +213,17 @@ def precheck(
     if not isinstance(live_markers, Mapping):
         raise RetimePrecheckError("timeline markers are unreadable")
     ours = {marker["frame"]: _marker_stamp(marker) for marker in old_markers}
+    his = [
+        (rulers or {}).get(int(frame), int(frame))
+        for frame, present in live_markers.items()
+        if isinstance(present, Mapping)
+        and not (int(frame) in ours and present.get("customData") == ours[int(frame)])
+    ]
+    if len(set(his)) != len(his):
+        raise RetimePrecheckError("two of your own markers would land on one frame")
     for marker in new_markers:
         frame = marker["frame"]
-        present = live_markers.get(frame) or live_markers.get(float(frame))
-        if isinstance(present, Mapping) and present.get("customData") != ours.get(
-            frame
-        ):
+        if frame in his:
             raise RetimePrecheckError(
                 f"a script marker would land on your own marker at frame {frame}"
             )
@@ -343,6 +354,8 @@ def apply(
     removed: Sequence[Mapping[str, Any]] = (),
     placed: Sequence[Mapping[str, Any]] = (),
     place: Callable[[Mapping[str, Any]], Any] | None = None,
+    copies: Mapping[str, str | None] | None = None,
+    rulers: Mapping[int, int] | None = None,
 ) -> dict[str, Any]:
     """Carry out a prechecked retime. Returns the new clips it had to create.
 
@@ -522,8 +535,9 @@ def apply(
     # 6. Every clip that changed gets the marker of its new script event.
     for op in ops:
         restamp(items[op["resolveItemId"]], op["eventId"], stamps[op["eventId"]])
+    restamp_copies(items, copies or {}, stamps)
 
-    # 7. The script's own timeline markers follow their rows.
+    # 7. The timeline's markers, his and the script's, follow their rows.
     live = timeline.GetMarkers()
     _require(isinstance(live, Mapping), "timeline markers are unreadable")
     for marker in old_markers:
@@ -535,6 +549,12 @@ def apply(
                 timeline.DeleteMarkerAtFrame(marker["frame"]),
                 "could not remove a script marker",
             )
+    his = {
+        target: live.get(frame) or live.get(float(frame))
+        for frame, target in (rulers or {}).items()
+    }
+    for frame in rulers or {}:
+        _require(timeline.DeleteMarkerAtFrame(frame), "could not move your marker")
     for marker in new_markers:
         _require(
             timeline.AddMarker(
@@ -547,11 +567,29 @@ def apply(
             ),
             "could not add a script marker",
         )
+    for frame, kept in his.items():
+        _require(
+            isinstance(kept, Mapping)
+            and timeline.AddMarker(
+                frame,
+                kept.get("color"),
+                kept.get("name"),
+                kept.get("note"),
+                kept.get("duration"),
+                kept.get("customData", ""),
+            ),
+            "could not put your marker back",
+        )
     return {"created": created, "transitions": restored, "placed": arrived}
 
 
-def _vera_free(markers: Any) -> Any:
-    return _hand_markers(markers)
+def _his_markers(markers: Any, rulers: Mapping[int, int]) -> Any:
+    """His own timeline markers by frame, moved as ``rulers`` says."""
+    kept = _hand_markers(markers)
+    if not isinstance(kept, Mapping):
+        return kept
+    frames = {int(float(frame)): marker for frame, marker in kept.items()}
+    return {rulers.get(frame, frame): marker for frame, marker in frames.items()}
 
 
 def check(
@@ -564,6 +602,7 @@ def check(
     bounds: Sequence[int],
     required_transitions: Sequence[tuple[int, int]] = (),
     placed: Mapping[str, Mapping[str, Any]] | None = None,
+    rulers: Mapping[int, int] | None = None,
 ) -> list[str]:
     """Differences from the expected result. Empty means hand work was kept.
 
@@ -580,7 +619,9 @@ def check(
         problems.append("a transition the script writes is missing")
     if list(after["bounds"]) != list(bounds):
         problems.append("the timeline is not the length the script gives it")
-    if _vera_free(before["markers"]) != _vera_free(after["markers"]):
+    if _his_markers(before["markers"], rulers or {}) != _his_markers(
+        after["markers"], {}
+    ):
         problems.append("your timeline markers changed")
     old = {row["id"]: row for row in before["items"]}
     new = {row["id"]: row for row in after["items"]}

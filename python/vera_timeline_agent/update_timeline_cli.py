@@ -50,6 +50,7 @@ from .timeline_rows import (
     misplaced_hand_moves,
     mixed_document,
     row_changes,
+    stale_copies,
     with_own_spans,
 )
 from .timeline_rows_native import RowPlacer
@@ -58,6 +59,7 @@ from .transition_delivery_v2 import is_edge_wipe
 from .workflow_v2 import (
     VerifiedPackageV2,
     _current_readback_target,
+    _marker_stamp,
     _package_path,
     _stamp,
 )
@@ -193,7 +195,8 @@ def update_once(
             return (
                 manager,
                 timeline,
-                observe_current(resolve, saved, baseline.view),
+                # A clip he cut in two is his work, not a reason to stop.
+                observe_current(resolve, saved, baseline.view, allow_copies=True),
                 native.snapshot(timeline),
             )
 
@@ -221,6 +224,7 @@ def update_once(
                     retime_editor_moves=retime_editor_moves,
                 ),
                 baseline.manifest,
+                manifest,
             )
             plans = planning.plan_rows(
                 baseline_manifest=baseline.manifest,
@@ -238,6 +242,10 @@ def update_once(
             )
             return comparison, plans
 
+        script_stamps = {
+            marker["frame"]: _marker_stamp(marker)
+            for marker in baseline.view.get("markers", [])
+        }
         row_edits = row_changes(baseline_document, current_document)
         comparison, plans = make_plan(
             current.manifest, current.view, current_document, row_edits
@@ -310,11 +318,17 @@ def update_once(
                 "comparison": chosen_comparison,
                 "structural": structural,
                 "editor": {},
+                "rulers": {},
+                "copies": stale_copies(observation, baseline.view, view),
                 "batch": Batch([], [], [], []),
                 "checked": {"expect": {}, "bonds": [], "end": 0},
             }
             if structural:
                 editor, problems = planning.editor_moves(observation, chosen_comparison)
+                rulers, lost = planning.ruler_moves(
+                    before["markers"], script_stamps, chosen_comparison
+                )
+                problems += lost
                 blockers += problems + planning.global_gaps_for_group(chosen_comparison)
                 blockers += misplaced_hand_moves(observation, chosen_comparison)
                 for plan in chosen_plans:
@@ -346,8 +360,10 @@ def update_once(
                             baseline.view.get("markers", []),
                             removed=batch.removed,
                             placed=batch.placed,
+                            copies=extra["copies"],
+                            rulers=rulers,
                         )
-                        extra.update(batch=batch, editor=editor)
+                        extra.update(batch=batch, editor=editor, rulers=rulers)
                     except retime.RetimePrecheckError as error:
                         blockers.append(str(error))
                 if not blockers and editor:
@@ -435,7 +451,8 @@ def update_once(
                     emit(f"Music warning: {diagnostic.get('message')}")
 
         chosen_rows: tuple[str, ...] = ()
-        moved_rows: tuple[str, ...] = ()
+        moved_rows: Sequence[Mapping[str, str]] = ()
+        baseline_saved = True
 
         def finish(
             attempt: Mapping[str, Any] | None, archive: str | None, status: str
@@ -460,6 +477,7 @@ def update_once(
                 status=status,
                 chosen=chosen_rows,
                 moved_along=moved_rows,
+                baseline_saved=baseline_saved,
             )
             publish(output / "update-report.json", report)
             emit(planning.render_report(report))
@@ -487,7 +505,7 @@ def update_once(
             if plan["rowId"] in selected:
                 plan["refusal"] = None  # Refused alone, but these work together.
         chosen_rows = tuple(selected)
-        moved_rows = tuple(item["rowId"] for item in evaluation.moved_along)
+        moved_rows = evaluation.moved_along
         shape = evaluation.extra
         structural = bool(shape["structural"])
         gaps = (
@@ -495,6 +513,9 @@ def update_once(
             if shape["full"]
             else planning.unowned_gaps(comparison)
             + planning.marker_gaps(shape["manifest"], shape["view"], current)
+            + planning.transition_gaps(
+                plans, selected, shape["manifest"], current.manifest
+            )
         )
 
         # He may have kept working while the plan was on screen.
@@ -581,6 +602,7 @@ def update_once(
         }
 
         def record_baseline() -> None:
+            nonlocal baseline_saved
             try:
                 write_baseline(
                     output,
@@ -595,6 +617,7 @@ def update_once(
                     archive_name=archive_name,
                 )
             except Exception as error:
+                baseline_saved = False
                 discard_baseline(output)
                 gaps.append(
                     "The rows were updated, but the new baseline could not be "
@@ -640,6 +663,8 @@ def update_once(
                     ).place
                     if batch.placed
                     else None,
+                    copies=shape["copies"],
+                    rulers=shape["rulers"],
                 )
                 uid_by_event.update(made["placed"])
                 for old_uid, new_uid in made["created"].items():
@@ -664,6 +689,7 @@ def update_once(
                             made["placed"][edit["eventId"]]: edit
                             for edit in batch.placed
                         },
+                        rulers=shape["rulers"],
                     )
                     live = native.live_items(target)
                     for op in (*ops, *batch.placed):
@@ -725,6 +751,12 @@ def update_once(
                 attempt = planning.record_outcome(attempt, row_id, "uncertain")
                 publish(output / "update-attempt.json", attempt)
                 items = native.live_items(timeline)
+                if position == 0:
+                    copied: dict[str, str | None] = shape["copies"]
+                    native.restamp_copies(
+                        {uid: items[uid][2] for uid in copied}, copied, stamps
+                    )
+                    replaced.update(dict.fromkeys(copied, False))
                 for edit in next(p for p in evaluation.plans if p["rowId"] == row_id)[
                     "edits"
                 ]:

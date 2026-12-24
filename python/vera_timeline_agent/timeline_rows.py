@@ -147,15 +147,27 @@ def mixed_document(
 
 
 def with_own_spans(
-    comparison: Mapping[str, Any], baseline_manifest: Mapping[str, Any]
+    comparison: Mapping[str, Any],
+    baseline_manifest: Mapping[str, Any],
+    manifest: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Note where each row's own clips sat. A row's envelope in the comparison
-    also covers a music bed that starts in it, which lies over later rows."""
-    extents = row_extents(baseline_manifest)
+    """Note where each row's own clips sat, and how long they will be.
+
+    A row's envelope in the comparison also covers a music bed that starts in
+    it, which lies over later rows.
+    """
+    old, new = row_extents(baseline_manifest), row_extents(manifest)
     return {
         **comparison,
         "rows": [
-            {**row, "ownSpan": extents.get(row["rowId"])} for row in comparison["rows"]
+            {
+                **row,
+                "ownSpan": old.get(row["rowId"]),
+                "ownLength": new[row["rowId"]][1] - new[row["rowId"]][0]
+                if row["rowId"] in new
+                else None,
+            }
+            for row in comparison["rows"]
         ],
     }
 
@@ -285,6 +297,30 @@ def slides(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
     return old["id"] == new["id"] and local(old) == local(new)
 
 
+def stale_copies(
+    observation: Mapping[str, Any],
+    old_view: Mapping[str, Any],
+    new_view: Mapping[str, Any],
+) -> dict[str, str | None]:
+    """Clips he made by cutting or copying one of VERA's, whose marker goes stale.
+
+    Resolve copies the VERA marker with the clip. Each such clip maps to the
+    event it still shows, or to None when the update takes that clip away or
+    changes what it holds.
+    """
+    old = {event["id"]: event for event in old_view["events"]}
+    new = {event["id"]: event for event in new_view["events"]}
+    result: dict[str, str | None] = {}
+    for row in observation["rows"]:
+        for item in row["items"]:
+            event = item.get("copyOf")
+            if event is None or new.get(event) == old[event]:
+                continue
+            same = event in new and slides(old[event], new[event])
+            result[item["resolveItemId"]] = event if same else None
+    return result
+
+
 def misplaced_hand_moves(
     observation: Mapping[str, Any], comparison: Mapping[str, Any]
 ) -> list[str]:
@@ -319,5 +355,6 @@ __all__ = [
     "resolve_first",
     "row_changes",
     "slides",
+    "stale_copies",
     "with_own_spans",
 ]

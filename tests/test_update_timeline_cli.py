@@ -1468,18 +1468,25 @@ def test_swap_on_a_moving_row_keeps_its_script_transition_without_doubling_it(
     assert dissolves == [dissolve] and dissolve.start == 22
 
 
-def test_clips_he_added_that_would_collide_are_refused_before_any_write(
+def test_two_clips_are_never_put_on_top_of_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP, version=V212)
+    _hand_clip(case, "stays", 6, 4)
+    _hand_clip(case, "moves", 10, 4)
+    with pytest.raises(cli.retime.RetimePrecheckError, match="on top of each other"):
+        cli.retime.precheck(case.timeline, [], {"moves": -4}, [])
+
+
+def test_a_clip_he_added_that_a_shorter_row_cannot_hold_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case = Case(tmp_path, monkeypatch, {"row-1": ("clip-row-1", 6)}, version=V212)
-    _hand_clip(case, "stays", 2, 4)  # Over row 1 only: it does not move.
-    _hand_clip(case, "moves", 10, 4)  # Over row 2: it moves 4 earlier, into "stays".
-    case.clip("row-1").start  # noqa: B018
-    stays = case.timeline.tracks["video", 2][0]
-    stays.start, stays.duration = 6, 4
+    _hand_clip(case, "stays", 6, 4)  # Row 2 would now play under it.
+    _hand_clip(case, "moves", 10, 4)
     report = case.run("safe")
     assert report["status"] == "unchanged"
-    assert any("on top of each other" in r["reason"] for r in report["rowsRefused"])
+    assert any("too short to hold it" in r["reason"] for r in report["rowsRefused"])
     assert case.clip("row-1").duration == 10 and len(case.project.timelines) == 1
 
 

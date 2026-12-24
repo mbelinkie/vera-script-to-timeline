@@ -623,15 +623,18 @@ def test_rows_that_only_work_together_can_be_named_together(
     case = _finished(
         tmp_path, monkeypatch, [A, B, C, D], new, before=heading, after=heading
     )
-    for frame in (16, 24):  # His own markers, where c's heading would land.
-        case.timeline.AddMarker(frame, "Red", "his", "his", 1, "")
-    with pytest.raises(NeedsAction, match="your own marker at frame 24"):
+    # He moved c's picture up over a, so c and a may only travel together.
+    raised = case.item("event-c")
+    case.timeline.tracks["video", 1].remove(raised)
+    case.timeline.tracks["video", 2] = [raised]
+    raised.start = 0
+    with pytest.raises(NeedsAction, match="moves by a different amount"):
         case.run(["a"])
     case.output = tmp_path / "both"
     report = case.run(["a", "b"])
     assert report["status"] == "updated" and not report["rowsRefused"]
-    assert _names(case) == [("a", 0), ("b", 14), ("c", 20), ("d", 30)]
-    assert {20, 16, 24} == case.timeline.markers.keys()
+    assert _names(case) == [("a", 0), ("b", 14), ("d", 30)]
+    assert raised.start == 0 and case.timeline.markers.keys() == {20}
 
 
 def test_safe_rows_that_get_in_each_others_way_leave_only_one_out(
@@ -1001,3 +1004,202 @@ def test_ambience_across_a_cut_refuses_the_change_and_leaves_no_hole(
     assert [row["rowId"] for row in report["rowsUpdated"]] == ["d"]
     assert "ambience" in {r["rowId"]: r["reason"] for r in report["rowsRefused"]}["b"]
     assert _names(case) == [("a", 0), ("b", 10), ("c", 20), ("d", 30)]
+
+
+# Found by the December 24 review: random scripts with random hand work.
+
+
+def _blade(case: Finished, event: str, at: int) -> Item:
+    """Cut a clip in two, as Resolve does: the right half has its own ID and a
+    copy of the left half's markers."""
+    left = case.item(event)
+    right = copy.copy(left)
+    right.uid = f"cut-{left.uid}"
+    right.markers = copy.deepcopy(left.markers)
+    right.properties, right.takes = dict(left.properties), []
+    right.start, right.duration = left.start + at, left.duration - at
+    right.source_start = left.source_start + at
+    left.handle += right.duration
+    left.duration = at
+    slot = next(s for s, members in case.timeline.tracks.items() if left in members)
+    case.timeline.tracks[slot].append(right)
+    return right
+
+
+def test_a_clip_cut_in_two_by_hand_slides_whole_and_stays_his(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One blade cut anywhere used to stop every update of the timeline."""
+    longer = ("a", "a", 14)
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [longer, B, C])
+    right = _blade(case, "event-b", 4)
+    right.color = "Orange"
+    report = case.run("safe")
+    assert report["status"] == "updated" and report["baselineComplete"], case.said
+    left = case.item("event-b")
+    assert [(i.start, i.duration, i.source_start) for i in (left, right)] == [
+        (14, 4, 0),
+        (18, 6, 4),
+    ]
+    assert right.color == "Orange"
+    # The next update still reads both halves, and still knows they are his.
+    saved = timeline_baseline.load_baseline(case.output)
+    seen = observe_current(case.resolve, saved.saved, saved.view, allow_copies=True)
+    half = next(i for r in seen["rows"] for i in r["items"] if i["status"] == ["added"])
+    assert (half["resolveItemId"], half["copyOf"]) == (right.uid, "event-b")
+    case.again(tmp_path / "second")
+    assert case.run("safe")["status"] == "unchanged"
+
+
+def test_a_row_with_a_cut_clip_is_not_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [A, ("c", "c", 14)])
+    _blade(case, "event-b", 4)
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["c"]
+    assert "Review Resolve changes first" in report["rowsRefused"][0]["reason"]
+
+
+@pytest.mark.parametrize(
+    "new", [[A, C], [A, ("b", "other", 10), C]], ids=["removed", "swapped"]
+)
+def test_a_copy_of_a_clip_that_leaves_becomes_his_own_clip(
+    new: list[tuple[str, str, int]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """He pasted b's clip over c. b then goes, but his copy must not block him."""
+    case = _finished(tmp_path, monkeypatch, [A, B, C], new)
+    mine = copy.copy(case.item("event-b"))
+    mine.uid, mine.start = "pasted", 22
+    mine.markers, mine.takes = copy.deepcopy(mine.markers), []
+    mine.duration = 4
+    case.timeline.tracks["video", 2] = [mine]
+    offset = mine.start - case.item("event-c").start
+    assert case.run("safe")["status"] == "updated", case.said
+    assert mine.start - case.item("event-c").start == offset
+    assert mine.media is not None and mine.media.name == "b"
+    case.again(tmp_path / "second")
+    assert case.run("safe")["status"] == "unchanged"
+
+
+def test_his_ruler_markers_stay_on_the_row_he_put_them_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [("a", "a", 14), B, D, C])
+    for frame, note in ((3, "in a"), (12, "in b"), (24, "in c")):
+        case.timeline.AddMarker(frame, "Red", "his", note, 2, "mine")
+    before = {m["note"]: m for m in copy.deepcopy(case.timeline.markers).values()}
+    assert case.run("safe")["status"] == "updated"
+    assert {m["note"]: f for f, m in case.timeline.markers.items()} == {
+        "in a": 3,
+        "in b": 16,
+        "in c": 38,
+    }
+    assert {m["note"]: m for m in case.timeline.markers.values()} == before
+    archive = case.project.timelines[1]
+    assert sorted(archive.markers) == [3, 12, 24]
+
+
+@pytest.mark.parametrize("new", [[A, C], [A, ("b", "b", 5), C]])
+def test_a_row_that_would_lose_his_ruler_marker_is_refused(
+    new: list[tuple[str, str, int]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changed = [*new[:-1], ("c", "c", 14)]
+    case = _finished(tmp_path, monkeypatch, [A, B, C], changed)
+    case.timeline.AddMarker(17, "Red", "his", "his", 1, "")
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["c"]
+    assert "your own marker at frame 17" in report["rowsRefused"][0]["reason"]
+    assert case.timeline.markers.keys() == {17}
+
+
+def test_a_clip_he_laid_over_a_row_never_ends_up_over_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [("a", "a", 5), B, C])
+    his = _hand_clip(case, "his", 5, 4)
+    with pytest.raises(NeedsAction, match="too short to hold it"):
+        case.run(["a"])
+    assert his.start == 5 and len(case.project.timelines) == 1
+
+
+def test_a_moved_passage_can_be_chosen_when_one_row_lands_where_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """c keeps its frames, so it was called a follower and the passage was stuck."""
+    e = ("e", "e", 10)
+    new = [B, D, C, A, e]
+    case = _finished(tmp_path, monkeypatch, [A, B, C, D, e], new)
+    assert row_changes(
+        json.loads((case.baseline / "Builds/build-1/script-document.json").read_text()),
+        case.document,
+    ).moved == {"a", "c"}
+    report = case.run("safe")
+    assert {row["rowId"] for row in report["rowsUpdated"]} == {"a", "c"}, case.said
+    _holds(case.timeline, case.view)
+
+
+def test_a_refused_row_that_slid_is_reported_as_moved_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new = [("a", "a", 14), ("b", "b", 6), C]
+    case = _finished(tmp_path, monkeypatch, [A, B, C], new)
+    trimmed = case.item("event-b")
+    trimmed.duration -= 3
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsRefused"]] == ["b"]
+    assert [row["rowId"] for row in report["rowsMovedAlong"]] == ["b", "c"]
+    assert (trimmed.start, trimmed.duration) == (14, 7)
+
+
+def test_a_transition_left_as_it_was_is_not_reported_as_updated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """c grows, but the script also drops the dissolve before it."""
+
+    def dissolve(script: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
+        script[1]["transitions"] = [
+            {
+                "id": "t1",
+                "fromRowId": "b",
+                "toRowId": "c",
+                "disposition": "apply",
+                "outgoingEventId": "event-b",
+                "incomingEventId": "event-c",
+                "boundaryFrame": 20,
+                "startFrame": 18,
+                "endFrame": 22,
+                "requestedDurationFrames": 4,
+                "alignment": "center",
+                "effectIdentity": {"name": "Cross Dissolve", "category": "video"},
+            }
+        ]
+        return script
+
+    case = Finished(
+        tmp_path,
+        monkeypatch,
+        dissolve(_script("build-1", [A, B, C])),
+        _script("build-2", [B, A, ("c", "c", 14)]),
+    )
+    item = Item("dissolve", 18, 4, None)
+    item.timeline = case.timeline
+    case.timeline.tracks["video", 1].append(item)
+    report = case.run(["c"])
+    assert report["status"] == "updated" and item.start == 18
+    assert "transition on Row 3" in " ".join(report["notUpdated"])
+
+
+def test_a_lost_baseline_is_never_offered_for_the_next_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [("a", "a", 14), B, C])
+
+    def broken(*_: Any, **__: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli, "write_baseline", broken)
+    report = case.run("safe")
+    assert report["status"] == "updated" and not report["baselineComplete"]
+    assert any("disk full" in gap for gap in report["notUpdated"])
+    assert "as the baseline next time" not in case.said[-1]

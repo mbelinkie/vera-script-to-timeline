@@ -472,27 +472,70 @@ def global_gaps_for_group(comparison: Mapping[str, Any]) -> list[str]:
     return []
 
 
+class _Travel:
+    """How far the timeline moves under each frame, from the rows' own moves."""
+
+    def __init__(self, comparison: Mapping[str, Any]) -> None:
+        rows = [r for r in comparison["rows"] if r["baselineStartFrame"] is not None]
+        self.rows = sorted(
+            (*own_span(row), row["shiftFrames"], index)
+            for index, row in enumerate(rows)
+        )
+        self._facts = rows
+        self.old_end = max((last for _, last, _, _ in self.rows), default=0)
+        new_end = max(
+            (row["currentEndFrame"] or 0 for row in comparison["rows"]), default=0
+        )
+        self.end_shift = new_end - self.old_end
+
+    def _leaves(self, index: int) -> bool:
+        return bool(self._facts[index]["scriptChange"] == "removed")
+
+    def shifts(self, start: int, stop: int) -> set[int]:
+        """Every distance the rows under these frames travel."""
+        over = {s for first, last, s, _ in self.rows if first < stop and start < last}
+        if over:
+            return over
+        if start >= self.old_end:
+            return {self.end_shift}  # An end card stays at the end.
+        earlier = [
+            shift
+            for _, last, shift, index in self.rows
+            if last <= start and not self._leaves(index)
+        ]
+        return {earlier[-1] if earlier else 0}
+
+    def leaves(self, start: int, stop: int) -> bool:
+        return any(
+            first < stop and start < last and self._leaves(index)
+            for first, last, _, index in self.rows
+        )
+
+    def falls_off(self, start: int, stop: int) -> bool:
+        """True when a row under these frames gets too short to hold them."""
+        for first, last, _, index in self.rows:
+            length = self._facts[index].get("ownLength")
+            if (
+                first < stop
+                and start < last
+                and length is not None
+                and min(stop, last) - first > max(length, 0)
+                and length < last - first
+            ):
+                return True
+        return False
+
+
 def editor_moves(
     observation: Mapping[str, Any], comparison: Mapping[str, Any]
 ) -> tuple[dict[str, int], list[str]]:
     """How far each clip he added must travel with the rows it sits over.
 
     A clip over rows that all move by the same amount moves with them. One
-    over rows that move differently has no single right place, so it is
-    reported as a problem and nothing is guessed.
+    over rows that move differently, or over a row that becomes too short to
+    hold it, has no right place, so it is reported and nothing is guessed.
     """
-    rows = sorted(
-        (*own_span(row), row["shiftFrames"])
-        for row in comparison["rows"]
-        if row["baselineStartFrame"] is not None
-    )
-    old_end = max((last for _, last, _ in rows), default=0)
-    new_end = max(
-        (row["currentEndFrame"] or 0 for row in comparison["rows"]), default=0
-    )
-    leaving = {
-        own_span(row) for row in comparison["rows"] if row["scriptChange"] == "removed"
-    }
+    travel = _Travel(comparison)
     moves: dict[str, int] = {}
     problems: list[str] = []
     for observed_row in observation["rows"]:
@@ -504,29 +547,56 @@ def editor_moves(
             if start is None or duration is None:
                 problems.append(f"a clip you added on {where} has unreadable timing")
                 continue
-            shifts = {
-                shift
-                for first, last, shift in rows
-                if first < start + duration and start < last
-            }
-            if not shifts and start >= old_end:
-                shifts = {new_end - old_end}  # An end card stays at the end.
-            elif not shifts:
-                earlier = [
-                    shift
-                    for first, last, shift in rows
-                    if last <= start and (first, last) not in leaving
-                ]
-                shifts = {earlier[-1] if earlier else 0}
+            shifts = travel.shifts(start, start + duration)
             if len(shifts) != 1:
                 problems.append(
                     f"a clip you added on {where} at frame {start} sits over "
                     "rows that move by different amounts"
                 )
-                continue
-            delta = shifts.pop()
-            if delta:
+            elif travel.falls_off(start, start + duration):
+                problems.append(
+                    f"a clip you added on {where} at frame {start} sits over a "
+                    "row that becomes too short to hold it"
+                )
+            elif delta := shifts.pop():
                 moves[item["resolveItemId"]] = delta
+    return moves, problems
+
+
+def ruler_moves(
+    markers: Any, ours: Mapping[int, str], comparison: Mapping[str, Any]
+) -> tuple[dict[int, int], list[str]]:
+    """Where his own timeline markers go, so each stays on the row he marked.
+
+    ``markers`` is Resolve's marker inventory and ``ours`` the custom data of
+    the script's markers by frame. Maps an old frame to its new one.
+    """
+    if not isinstance(markers, Mapping):
+        return {}, ["timeline markers are unreadable"]
+    travel = _Travel(comparison)
+    moves: dict[int, int] = {}
+    problems: list[str] = []
+    for key, marker in markers.items():
+        frame = int(float(key))
+        if not isinstance(marker, Mapping) or (
+            marker.get("customData") and marker["customData"] == ours.get(frame)
+        ):
+            continue
+        if travel.leaves(frame, frame + 1):
+            problems.append(
+                f"your own marker at frame {frame} sits on a row this change "
+                "removes. Move or delete the marker first"
+            )
+            continue
+        if travel.falls_off(frame, frame + 1):
+            problems.append(
+                f"your own marker at frame {frame} sits on a row that becomes too "
+                "short to hold it"
+            )
+            continue
+        delta = travel.shifts(frame, frame + 1).pop()
+        if delta:
+            moves[frame] = frame + delta
     return moves, problems
 
 
@@ -784,6 +854,8 @@ def plan_rows(
                     if row["scriptChange"] == "added"
                     else f"removed, {old_length} frames"
                     if row["scriptChange"] == "removed"
+                    else "moved in the script, on the same frames"
+                    if changes.kind(row_id) == "moved" and not row["shiftFrames"]
                     else f"moved in the script, {abs(row['shiftFrames'])} frames "
                     f"{'later' if row['shiftFrames'] > 0 else 'earlier'}"
                     if changes.kind(row_id) == "moved"
@@ -844,6 +916,29 @@ def marker_gaps(
     ):
         return []
     return ["Some script markers are not at the current script yet."]
+
+
+def transition_gaps(
+    plans: Sequence[Mapping[str, Any]],
+    chosen: Collection[str],
+    manifest: Mapping[str, Any],
+    current_manifest: Mapping[str, Any],
+) -> list[str]:
+    """Chosen rows whose script transition is still the earlier one."""
+
+    def cuts(value: Mapping[str, Any], row: str) -> dict[str, Any]:
+        return {
+            plan["id"]: _relative(plan)
+            for plan in value.get("transitions", [])
+            if row in (plan.get("fromRowId"), plan["toRowId"])
+        }
+
+    return [
+        f"The transition on {plan['label']}'s cut is not at the current script yet."
+        for plan in plans
+        if plan["rowId"] in chosen
+        and cuts(manifest, plan["rowId"]) != cuts(current_manifest, plan["rowId"])
+    ]
 
 
 class Evaluation:
@@ -969,7 +1064,11 @@ def analyze_selection(
                 plan["refusal"], plan["edits"] = result.blockers[0], []
             plan["selection"] = {"kind": "refused", "layout": True}
             continue
-        if mine is None or not mine["edits"]:
+        # One row of a moved passage can land where it already was.
+        carried = len(members) > 1 and any(
+            p["rowId"] in members and p["edits"] for p in result.plans
+        )
+        if (mine is None or not mine["edits"]) and not carried:
             if not refused_before:
                 drivers = [
                     other
@@ -982,8 +1081,8 @@ def analyze_selection(
         # Conflicts depend on where the row's neighbours end up, so they are
         # taken from the plan for this row chosen alone.
         for key in ("state", "conflict", "conflictReason", "hazards", "warnings"):
-            plan[key] = mine[key]
-        plan["refusal"], plan["edits"] = None, mine["edits"]
+            plan[key] = (mine or plan)[key]
+        plan["refusal"], plan["edits"] = None, mine["edits"] if mine else []
         moves = [m for m in result.moved_along if m["rowId"] not in members]
         plan["selection"] = (
             {
@@ -1449,7 +1548,8 @@ def build_report(
     not_checked: Sequence[str],
     status: str,
     chosen: Sequence[str] = (),
-    moved_along: Sequence[str] = (),
+    moved_along: Sequence[Mapping[str, str]] = (),
+    baseline_saved: bool = True,
 ) -> dict[str, Any]:
     """What happened, row by row. ``status`` is unchanged, updated or uncertain.
 
@@ -1461,17 +1561,23 @@ def build_report(
         if attempt is not None
         else {}
     )
+    along = {item["rowId"] for item in moved_along}
     updated, moved, out_of_sync, refused, uncertain = [], [], [], [], []
     for plan in plans:
         row = plan["rowId"]
         entry = {"rowId": row, "label": plan["label"]}
-        in_length_change = row in chosen or row in moved_along
+        in_length_change = row in chosen or row in along
         follows = plan.get("selection", {}).get("kind") == "follows"
         outcome = outcomes.get(row)
         if outcome is None and in_length_change:
             outcome = outcomes.get(LENGTH_CHANGE)
         if plan["refusal"] is not None:
             refused.append({**entry, "reason": plan["refusal"]})
+            # Its change was refused, but it still slid with the others.
+            if row in along and status == "updated":
+                moved.append(entry)
+            elif row in along and status == "uncertain":
+                uncertain.append(entry)
         elif outcome == "verified" and status == "updated":
             if row in chosen:
                 updated.append(entry)
@@ -1501,13 +1607,21 @@ def build_report(
                 else "Not chosen for this update."
                 + (
                     " It moved to make room for the rows that were."
-                    if row in moved_along and status == "updated"
+                    if row in along and status == "updated"
                     else ""
                 )
             )
-            if row in moved_along and status == "updated":
+            if row in along and status == "updated":
                 moved.append(entry)  # It moved even though its own change waits.
             out_of_sync.append({**entry, "reason": reason})
+    # A row the whole script leaves in place can still move for this choice.
+    for item in moved_along:
+        if all(plan["rowId"] != item["rowId"] for plan in plans):
+            entry = {"rowId": item["rowId"], "label": item["label"]}
+            if status == "updated":
+                moved.append(entry)
+            elif status == "uncertain":
+                uncertain.append(entry)
     return {
         "schemaVersion": "vera-timeline-update-report/v1",
         "status": status,
@@ -1520,6 +1634,7 @@ def build_report(
         "notUpdated": list(gaps),
         "handWorkKept": list(kept),
         "handWorkNotChecked": list(not_checked),
+        "baselineSaved": status == "updated" and baseline_saved,
         "baselineComplete": status == "updated"
         and not out_of_sync
         and not refused
@@ -1541,7 +1656,7 @@ def render_report(report: Mapping[str, Any]) -> str:
     for title, key in (
         ("Updated", "rowsUpdated"),
         (
-            "Moved or stretched to make room (nothing in the script changed)",
+            "Moved or stretched to make room",
             "rowsMovedAlong",
         ),
         ("Could not be confirmed", "rowsUncertain"),
@@ -1565,6 +1680,9 @@ def render_report(report: Mapping[str, Any]) -> str:
         lines.append(
             "Use this update's folder as the baseline next time."
             if report["baselineComplete"]
+            else "This update's folder has no baseline, so it cannot start the "
+            "next update."
+            if not report["baselineSaved"]
             else "Some rows are still out of sync with the script. Use this "
             "update's folder as the baseline next time; it remembers them."
         )
