@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { chromium, type Page, type Request, type Route } from "playwright";
+import { chromium, type Page, type Request } from "playwright";
 import type { CheckpointCreateReceipt } from "@vera/project-documents";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
-import { caret, narration, savedTexts, shows, studio, type Fixture } from "./next-live-studio.js";
+import { caret, enterAndHold, type Fixture, interceptable, narration, savedTexts, shows, studio } from "./next-live-studio.js";
 
 // #2060: a named checkpoint saved from History on /next/, by a signed-in Producer
 // or Editor and in the local editor, against the real host and its saved documents.
@@ -62,30 +62,6 @@ async function restore(h: Fixture, page: Page, { source, card }: Awaited<ReturnT
   expect((await head(h)).digest).toBe(source.digest);
   await settled(page, before.revision + 1);
   await shows(page, texts);
-}
-// #2108: page.route() can resolve before a busy page's requests really go through it. A route added
-// just before the key that sends the request then never sees it, and its test waits for nothing.
-// So these pages have their route from before they load, and a test only says which request it wants.
-const wanted = new WeakMap<Page, Map<string, (route: Route) => void>>();
-async function interceptable(page: Page) {
-  const next = new Map<string, (route: Route) => void>();
-  wanted.set(page, next);
-  await page.route(/\/(?:checkpoints|document)$/u, async route => {
-    const path = new URL(route.request().url()).pathname.split("/").at(-1)!, take = next.get(path);
-    if (!take) return route.continue();
-    next.delete(path);
-    take(route);
-  });
-}
-/** Press Enter and hold the next request to `path` that follows. The caller lets it go on, or ends it. */
-async function enterAndHold(page: Page, path: "checkpoints" | "document", what: string) {
-  const held = new Promise<Route>(resolve => { wanted.get(page)!.set(path, resolve); });
-  await page.keyboard.press("Enter");
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => { reject(new Error(`Waited 10 s after Enter, and the page never sent ${what} (…/${path}).`)); }, 10_000);
-  });
-  try { return await Promise.race([held, late]); } finally { clearTimeout(timer); }
 }
 /** Enter saves the named checkpoint: the host stores it, and its answer never arrives. `before` runs in between. */
 async function enterAndLoseAnswer(page: Page, before: () => Promise<void> = () => Promise.resolve()) {
