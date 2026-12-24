@@ -227,12 +227,16 @@ it("asks about pending Sorting before Back, a tab or the browser's Back leaves i
     // Asked again the moment the last question closes, it still asks.
     await page.locator(row2 + buttons.back).click();
     await question.waitFor();
-    await page.evaluate(back => {
-      document.querySelector<HTMLElement>("[data-z56-dialog] [data-oreturn]")!.click();
-      document.querySelector<HTMLElement>(back)!.click();
-    }, row2 + buttons.back);
-    await expect.poll(() => question.count()).toBe(1);
-    await question.locator("[data-oreturn]").click();
+    // The new question stands alone and answers at once, not only when the closed one has gone.
+    expect(await page.evaluate(back => {
+      const press = (selector: string) => { document.querySelector<HTMLElement>(selector)!.click(); };
+      press("[data-z56-dialog] [data-oreturn]");
+      press(back);
+      const asked = document.querySelectorAll("[data-z56-dialog]").length;
+      press("[data-z56-dialog][open] [data-oreturn]");
+      return [asked, document.querySelectorAll("[data-z56-dialog][open]").length];
+    }, row2 + buttons.back)).toEqual([1, 0]);
+    await expect.poll(() => question.count()).toBe(0);
     // Accepted from the browser's Back, it goes back.
     await page.evaluate(() => { history.back(); });
     await question.locator("[data-oaccept]").click();
