@@ -203,16 +203,15 @@ it("keeps words that are not saved yet through a switch, and saves them when the
   });
 }, 60_000);
 
-it("draws Sorting's rows only when the fonts that fit them have arrived, not while one is still loading", async () => {
+it("draws Sorting's rows only when the fonts that fit them have arrived, whatever the computer has installed", async () => {
   await studio(["alpha one", "beta two"], async ({ open }) => {
     let release = () => {};
     const held = new Promise<void>(resolve => { release = resolve; });
     const page = await open("owner", "", async page => {
       await page.route(/Inter-MediumItalic\.ttf/u, async route => { await held; await route.continue(); });
+      // What the browser answers for a face it has not loaded, where Inter is also installed.
+      await page.addInitScript(() => { document.fonts.check = () => true; });
     });
-    // Something on the page has already asked for the last font, as the Stash beside Sorting can.
-    await page.evaluate(() => { void document.fonts.load("italic 500 12px Inter"); });
-    expect(await page.evaluate(() => document.fonts.status)).toBe("loading");
     await page.locator(row2 + buttons.sort).click();
     await page.locator(row2 + buttons.back).waitFor();
     await page.waitForTimeout(500);
