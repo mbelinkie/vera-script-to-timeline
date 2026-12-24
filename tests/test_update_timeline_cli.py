@@ -1538,6 +1538,18 @@ def test_music_bed_under_a_lengthened_row_is_extended_in_place(
     )
 
 
+def test_music_bed_changed_to_another_file_is_refused_not_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(
+        tmp_path, monkeypatch, LONGER, version=V212, bed="theme", new_bed="other"
+    )
+    report = case.run("safe")
+    assert report["status"] == "unchanged"
+    assert any("music or source sound" in r["reason"] for r in report["rowsRefused"])
+    assert (_bed(case).media.name, _bed(case).duration) == ("theme", 30)  # type: ignore[union-attr]
+
+
 def test_music_bed_is_left_alone_by_a_same_length_swap_on_either_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
