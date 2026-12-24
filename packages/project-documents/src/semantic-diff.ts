@@ -421,14 +421,23 @@ function summarizePresenterChoices(rows: readonly StructuredChange[], excerpt: (
     const ids = (side: StructuredSide | null) => (content(side)[field] ?? []).map(item => item.id);
     const onlyIn = (one: StructuredSide | null, other: StructuredSide | null) =>
       ids(one).some(id => !ids(other).includes(id));
-    // Clearing part of a choice leaves parts with new IDs, and choosing it again
-    // joins them, so what each word uses decides. IDs decide when no word changed.
-    const used = (side: StructuredSide | null) => field !== "presenterReadings" ? [] :
-      [...presenterWordChoicesV2(content(side) as PresenterRow)].map(([wordId, { choice, position }]) =>
-        [wordId, choice.readingId, position, choice.chosenBy].join(" "));
+    // One rule for takes: a word gained a choice when it now uses another reading,
+    // from an item that was not already saved for that word. So the parts left by
+    // a clear, and a merged choice that applies once the other is cleared, are not
+    // new. IDs decide when no word changed.
+    const used = (row: Partial<PresenterRow>) => field !== "presenterReadings" ? [] :
+      [...presenterWordChoicesV2(row as PresenterRow)].map(([wordId, { choice, position }]) => {
+        const use = [wordId, choice.readingId, position, choice.chosenBy].join(" ");
+        return { use, saved: use + " " + choice.id };
+      });
     const differs = touched.map(({ before, after }) => {
-      const [was, now] = [used(before), used(after)];
-      const words = { gained: now.some(word => !was.includes(word)), lost: was.some(word => !now.includes(word)) };
+      const row = content(before);
+      const [was, now] = [used(row), used(content(after))];
+      const [usedBefore, usedAfter] = [was, now].map(words => new Set(words.map(({ use }) => use)));
+      const savedBefore = new Set((row.presenterReadings ?? [])
+        .flatMap(item => used({ ...row, presenterReadings: [item] })).map(({ saved }) => saved));
+      const words = { gained: now.some(({ use, saved }) => !usedBefore!.has(use) && !savedBefore.has(saved)),
+        lost: was.some(({ use }) => !usedAfter!.has(use)) };
       return words.gained || words.lost ? words : { gained: onlyIn(after, before), lost: onlyIn(before, after) };
     });
     const gained = differs.some(change => change.gained);

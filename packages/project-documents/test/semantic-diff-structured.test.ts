@@ -343,6 +343,47 @@ describe("structured History comparison", () => {
       .toBe("Cleared take choices" + where);
   });
 
+  describe("take choices, by what the person did", () => {
+    const a = row(1);
+    const values = ["One", "two.", "Three", "four.", "Five", "six."];
+    a.text = values.join(" ");
+    let offset = 0;
+    a.tokens = values.map((value, index) => {
+      const token = { id: id(62000 + index), value, startOffset: offset, endOffset: offset + value.length };
+      offset += value.length + 1;
+      return token;
+    });
+    type Change = Extract<RowEditCommandV2, { kind: "edit_presenter_choices" }>["changes"][number];
+    const use = (n: number, readingId: number, from: number, to: number): Change => ({ kind: "use_reading", rowId: a.id, id: id(n),
+      words: { startTokenId: a.tokens[from]!.id, endTokenId: a.tokens[to]!.id }, readingId: id(readingId), from, to, chosenBy: "editor" });
+    const clearWords = (from: number, to: number): Change => ({ kind: "clear_readings", rowId: a.id,
+      words: { startTokenId: a.tokens[from]!.id, endTokenId: a.tokens[to]!.id } });
+    const clearItem = (n: number): Change => ({ kind: "clear_reading", rowId: a.id, id: id(n) });
+    const change = (document: ScriptDocumentV2, ...changes: Change[]) => apply(document, { kind: "edit_presenter_choices", changes });
+    const none = doc(a);
+    const first = change(none, use(62100, 62200, 0, 5));
+    const second = change(none, use(62101, 62201, 0, 5));
+    // A live merge keeps both people's choices for the same words; the last one applies.
+    const merged = structuredClone(first);
+    const readings = (document: ScriptDocumentV2) => (document.activeDraft.blocks[0] as NarrationBlockV2).presenterReadings!;
+    readings(merged).push(...structuredClone(readings(second)));
+
+    it.each<[string, ScriptDocumentV2, Change[], string]>([
+      ["choose", none, [use(62102, 62200, 0, 5)], "Chose takes"],
+      ["replace", first, [use(62102, 62201, 0, 5)], "Chose takes"],
+      ["full clear", first, [clearWords(0, 5)], "Cleared take choices"],
+      ["partial clear that leaves two parts, one with a new ID", first, [clearWords(2, 3)], "Cleared take choices"],
+      ["clear the merged choice in use, so the other applies", merged, [clearItem(62101)], "Cleared take choices"],
+      ["clear the merged choice not in use", merged, [clearItem(62100)], "Cleared take choices"],
+      ["clear part of both merged choices", merged, [clearWords(2, 3)], "Cleared take choices"],
+      ["choose the merged take that was not in use", merged, [use(62102, 62200, 0, 5)], "Chose takes"],
+      ["a new choice and a clear together", first, [clearWords(0, 3), use(62102, 62201, 4, 5)], "Chose takes"],
+      ["clear one merged choice and choose for other words", merged, [clearItem(62101), use(62102, 62202, 4, 5)], "Chose takes"],
+    ])("%s", (_name, before, changes, said) => {
+      expect(summarizeRevisionChange(before, change(before, ...changes))).toBe(said + " in “One two. Three four. Five six.”");
+    });
+  });
+
   it("keeps joined graphemes whole at the existing summary excerpt bound", () => {
     const family = "👨‍👩‍👧‍👦";
     for (const [text, excerpt] of [

@@ -4887,7 +4887,9 @@ projectTitle.addEventListener("keydown", (event) => {
   }
 });
 retrySave.addEventListener("click", () => {
-  if (pendingExtras) void retryExtrasWrite();
+  if (pendingExtras) void retryExtrasWrite().then((saved) => {
+    if (typeof saved === "string") stashPanel.copied(saved);
+  });
   else if (documentSaveFailure) void saveDocument();
   else if (nameSaveFailure) void saveName();
   else liveAuthoring?.retry();
