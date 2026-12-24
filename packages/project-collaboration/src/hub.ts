@@ -53,6 +53,9 @@ export class CollaborationConnection {
   open = true;
   /** Waiting for this page to say it has sent everything (see setScriptLock). */
   private lockWaiters: (() => void)[] = [];
+  private received = 0;
+  private handled = 0;
+  private handledWaiters: { upTo: number; done: () => void }[] = [];
 
   constructor(
     private readonly hub: CollaborationHub,
@@ -68,7 +71,9 @@ export class CollaborationConnection {
     public mayLock = false,
   ) {}
 
-  /** Ask this page to finish, and wait until all it typed is stored. Never longer than `ms`. */
+  /** Ask this page to finish, and wait until all it typed is stored. A page that does not
+   * answer is given `ms`; what it had already sent by then is still stored first, however long
+   * a busy database takes. That is a bounded queue, and later messages are not waited for. */
   async finishEditing(ms: number): Promise<void> {
     if (!this.open || !this.canEdit || this.mayLock) return;
     await new Promise<void>((resolve) => {
@@ -76,6 +81,14 @@ export class CollaborationConnection {
       this.lockWaiters.push(() => { clearTimeout(timer); resolve(); });
       this.send({ type: "lockPending", body: { pending: true } });
     });
+    const upTo = this.received;
+    if (this.open && this.handled < upTo) await new Promise<void>((done) => { this.handledWaiters.push({ upTo, done }); });
+  }
+
+  private wakeHandled(): void {
+    const ready = this.handledWaiters.filter(({ upTo }) => !this.open || this.handled >= upTo);
+    this.handledWaiters = this.handledWaiters.filter((waiter) => !ready.includes(waiter));
+    for (const { done } of ready) done();
   }
 
   private finishedEditing(): void {
@@ -153,6 +166,7 @@ export class CollaborationConnection {
       return;
     }
     this.inbox.push(bytes);
+    this.received += 1;
     this.queuedBytes += bytes.byteLength;
     if (!this.processing) {
       this.processing = this.drain();
@@ -172,6 +186,8 @@ export class CollaborationConnection {
         const bytes = this.inbox.shift()!;
         this.queuedBytes -= bytes.byteLength;
         await this.handle(bytes);
+        this.handled += 1;
+        this.wakeHandled();
       }
     } catch {
       // A failed state read cannot leave this client waiting for its handshake.
@@ -264,6 +280,7 @@ export class CollaborationConnection {
     if (!this.open) return;
     this.open = false;
     this.finishedEditing();
+    this.wakeHandled();
     this.inbox.length = 0;
     this.queuedBytes = 0;
     this.outbox.length = 0;

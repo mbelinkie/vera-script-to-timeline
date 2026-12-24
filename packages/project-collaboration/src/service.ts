@@ -222,13 +222,15 @@ export class ProjectCollaborationService {
   }
 
   /** Retry a whole transaction on a serialization conflict, always from the stored state. */
-  private async retry<T>(projectId: string, work: () => Promise<T>): Promise<T> {
+  private async retry<T>(projectId: string, work: () => Promise<T>, attempts = 3, pauseMs = 0): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
       try {
         return await work();
       } catch (error) {
         this.rooms.delete(projectId);
-        if (attempt >= 3 || !isSerializationConflict(error)) throw error;
+        if (attempt >= attempts || !isSerializationConflict(error)) throw error;
+        // Growing and uneven, so a stream of other writes leaves a gap to fit into.
+        if (pauseMs) await new Promise((resolve) => setTimeout(resolve, Math.random() * pauseMs * Math.min(attempt, 8)));
       }
     }
   }
@@ -786,7 +788,8 @@ export class ProjectCollaborationService {
         if (!this.listeners.has(projectId)) this.rooms.delete(projectId);
       }
       return result.lock;
-    }));
+      // It touches everything an edit does, and an Editor's stream of saves must not be able to refuse it.
+    }, 20, 25));
   }
 
   async closeWriteSession(projectId: string, writeSessionId: string): Promise<void> {

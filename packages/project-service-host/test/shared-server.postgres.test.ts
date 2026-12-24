@@ -476,11 +476,12 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     for (const round of [1, 2, 3]) {
       const editor = await join_("editor");
       let sent = "";
-      const typing = setInterval(() => { if (!editor.client.lockedOut) { sent += "x"; type(editor.client, "x"); } }, 3);
+      // Faster than anyone types, but under the 64 waiting messages at which the host drops a connection.
+      const typing = setInterval(() => { if (!editor.client.lockedOut) { sent += "x"; type(editor.client, "x"); } }, 30);
       type(editor.client, ` round${round}:`);
-      await new Promise(resolve => setTimeout(resolve, 60));
+      await new Promise(resolve => setTimeout(resolve, 300));
       expect((await lock(true)).status).toBe(200);
-      await new Promise(resolve => setTimeout(resolve, 60));
+      await new Promise(resolve => setTimeout(resolve, 300));
       clearInterval(typing);
       expect(sent.length).toBeGreaterThan(5);
       expect([editor.client.failure, editor.client.retainedRestoreDrafts.length]).toEqual([undefined, 0]);

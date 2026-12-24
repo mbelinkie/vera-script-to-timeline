@@ -182,6 +182,39 @@ describe("a script locked for Editors (#2046)", () => {
     expect(await savedText(h)).toBe("hello world typed offline");
   });
 
+  it("stores everything it had already received first, however slow the database is", async () => {
+    const h = await harness(["go:"]);
+    const editor = client(), joined = await link(h.hub, h.projectId, h.editor, editor);
+    await settle(joined);
+    const apply = h.collaboration.applyUpdate.bind(h.collaboration);
+    const slow = vi.spyOn(h.collaboration, "applyUpdate").mockImplementation(async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return await apply(...args);
+    });
+    try {
+      // Thirty separate keys: well over the two seconds a silent page is given.
+      for (let key = 0; key < 30; key += 1) { editRow(editor, h.rowIds[0]!, (text) => text + "x"); await Promise.resolve(); }
+      await h.hub.setScriptLock(h.projectId, h.owner, true);
+      expect(await savedText(h)).toBe("go:" + "x".repeat(30));
+      await settle(joined);
+      expect(editor.retainedRestoreDrafts).toHaveLength(0);
+    } finally { slow.mockRestore(); }
+  }, 20_000);
+
+  it("keeps trying while a stream of saves gets in its way", async () => {
+    const h = await harness();
+    const change = h.auth.changeScriptLock.bind(h.auth);
+    let conflicts = 0;
+    const busy = vi.spyOn(h.auth, "changeScriptLock").mockImplementation(async (...args) => {
+      if (++conflicts <= 8) throw Object.assign(new Error("could not serialize access"), { code: "40001" });
+      await change(...args);
+    });
+    try {
+      expect(await h.hub.setScriptLock(h.projectId, h.owner, true)).toMatchObject({ lockedBy: h.owner.principalId });
+      expect(conflicts).toBe(9);
+    } finally { busy.mockRestore(); }
+  });
+
   it("lets go of the Editors' pages when locking fails", async () => {
     const h = await harness();
     const editor = client(), joined = await link(h.hub, h.projectId, h.editor, editor);
