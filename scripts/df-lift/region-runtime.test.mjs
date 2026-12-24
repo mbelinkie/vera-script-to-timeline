@@ -321,7 +321,7 @@ test("script redraw retains only opted-in owners through state styles and closes
     "script mounted 2", "header resized", "script resized", "script cleaned", "header cleaned", "header released"]);
 });
 
-test("#1982: opening a view replaces only its own kept owners, and readiness waits for its reads", async () => {
+for (const asked of [false, true]) test("#1982: opening a view replaces only its own kept owners, and readiness waits for its " + (asked ? "returned" : "announced") + " reads", async () => {
   const env = fixture(), events = [];
   env.document = styleDocument();
   let arrived;
@@ -329,7 +329,8 @@ test("#1982: opening a view replaces only its own kept owners, and readiness wai
   const owner = (id, order, extra) => ({ ...descriptor(id, order, ctx => {
     events.push(id + " mounted" + (ctx.opensView("panel") ? " open" : ""));
     ctx.defer(() => events.push(id + " cleaned"));
-    if (id === "panel") return ctx.readyAfter(read) ? undefined : Promise.resolve();
+    // Either way of handing over its reads holds back readiness only.
+    if (id === "panel") return asked && ctx.opensView("panel") ? read : ctx.readyAfter(read) ? undefined : Promise.resolve();
   }), ...extra });
   const seen = [];
   const runtime = createRegionRuntime(env, [owner("header", 10, { persistOnScriptRemount: true }), owner("script", 20),

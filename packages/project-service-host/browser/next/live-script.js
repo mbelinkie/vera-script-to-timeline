@@ -180,7 +180,8 @@ function holdScroll(document) {
     if (!next) return;
     for (const { id, box } of seen) {
       const block = next.querySelector(`[data-z20-block="${CSS.escape(id)}"]`);
-      if (!block) continue;
+      // Sorting may have opened meanwhile: a row that is not showing holds no place in its list.
+      if (!block?.getClientRects().length) continue;
       const moved = block.getBoundingClientRect().top - box.top;
       if (Math.abs(moved) >= 1) next.scrollTop += moved;
       return;

@@ -330,7 +330,8 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
           continue;
         }
         disposals.set(region, []);
-        reads.push(region.mount(ctx));
+        // While a view opens, no owner's reads may hold the redraw: it puts scroll, focus and typing back.
+        (views ? late : reads).push(region.mount(ctx));
       }
       mounted = true;
     } catch (error) {

@@ -60,6 +60,34 @@ it.each([undefined, "Enter", "Space"] as const)("switches panels, Sorting and ba
   });
 }, 90_000);
 
+it("keeps the place in the script, and scrolling and typing, while a panel opened for the first time still reads", async () => {
+  await studio(many, async ({ rows, open }) => {
+    const page = await open("owner", "&panel=stash"), seen = navigations(page);
+    await scrollTo(page, 1500);
+    const at = await top(page);
+    // Hold what the Library reads once it is on the page, not what is read before it is shown.
+    let release = () => {}, holding = 0;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(/\/authoring\/research\//u, async route => {
+      if (await page.locator("#next-side-panel [data-fpanel]").count()) { holding++; await held; }
+      await route.continue();
+    });
+    await page.locator(row2 + buttons.library).click();
+    await page.locator(row2 + buttons.library + '[aria-pressed="true"]').waitFor();
+    await expect.poll(() => holding).toBeGreaterThan(0);
+    await expect.poll(() => top(page), { timeout: 3_000 }).toBe(at);
+    // The writer goes on: neither is undone when the reads arrive.
+    await scrollTo(page, 0);
+    await caret(page, rows[0]!, 5);
+    await page.keyboard.type("!");
+    await expect.poll(async () => (await texts(page))[0]).toBe("row 0! with a few words in it");
+    await scrollTo(page, 700);
+    release();
+    await ready(page);
+    expect([await top(page), (await texts(page))[0], seen]).toEqual([700, "row 0! with a few words in it", []]);
+  });
+}, 60_000);
+
 it("closes the side panel and opens it again in place, giving the script its room (#2061)", async () => {
   await studio(many, async ({ open }) => {
     const page = await open("owner", "&panel=stash&stash-view=script"), seen = navigations(page);
