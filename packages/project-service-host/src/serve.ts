@@ -34,6 +34,7 @@ import { catalogIdentity, loadQaIdentity, type VerifiedCatalogIdentityPort } fro
 import { parseQaConfig, type QaConfig, type SharedCatalogConfig } from "./qa-config.js";
 import { applyQaMigrations, verifySharedCatalogStartup } from "./migrate.js";
 import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "./pg-pool.js";
+import { createLocalFileAuthoring, localFilesFromEnvironment, type LocalFilesConfig } from "./local-file-authoring.js";
 import { createAuthoringHandler, DEFAULT_AUTHORING_PORT, isPublicAssetRequest, isDictionaryBrowserRoute,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
@@ -107,6 +108,8 @@ export interface QaHostInfrastructure {
   historySize?: { diskPath: string; write: (line: string) => void };
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
+  /** Add a file from this Mac (#85). Absent everywhere but the Mac install. */
+  localFiles?: LocalFilesConfig;
 }
 
 /**
@@ -417,7 +420,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
         infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts },
         infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
-          readSavedHead, origin, authorization) : undefined);
+          readSavedHead, origin, authorization) : undefined,
+        createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
+          researchProjects: () => research.catalog.projects() }));
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
@@ -566,7 +571,10 @@ export async function serveQaFromEnvironment(
     }
     const cacheRoot = env.VERA_SCRIPT_PREVIEW_CACHE_ROOT;
     if (cacheRoot !== undefined && (!researchMedia || !isAbsolute(cacheRoot))) throw new QaStartupRefusal();
+    const localFiles = researchCatalog &&
+      localFilesFromEnvironment(env, config.identityFile, config.databaseName, protectedCheckoutRoots());
     return await startQaServer({ ...config, authoringToken }, {
+      ...(localFiles ? { localFiles } : {}),
       problemReports,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       historySize,
