@@ -22,6 +22,8 @@ export interface YouTubeViewportProps {
   readonly selectedHighlightId?: string | null;
   readonly liveRect?: Rect | null;
   readonly draftRect?: Rect | null;
+  /** Ephemeral horizontal camera catch, expressed in logical page units. */
+  readonly cameraGuideX?: number | null;
   readonly editable?: boolean;
   /** Draw uses page interiors; explicit badge and corner hits still work. */
   readonly mode?: "select" | "draw";
@@ -46,6 +48,8 @@ export interface YouTubeViewportEditIntent {
   readonly startScreen: Point;
   readonly screenPoint: Point;
   readonly scale: number;
+  readonly altKey?: boolean;
+  readonly metaKey?: boolean;
 }
 export interface YouTubeViewportCallbacks {
   readonly onSelect?: (selection: YouTubeViewportSelection) => void;

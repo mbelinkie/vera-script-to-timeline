@@ -5,7 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import {
   applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlPool, type SuiteIdentityPort,
 } from "@vera/project-authorization";
-import { applyProjectDocumentsMigration } from "@vera/project-documents";
+import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration } from "@vera/project-documents";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProjectAgentAuthenticationService } from "../src/agent-auth.js";
@@ -77,6 +77,8 @@ describe("what Resolve on each paired computer offers (#1317)", () => {
     db = new PGlite();
     await applyProjectAuthorizationMigration(db);
     await applyProjectDocumentsMigration(db);
+    await applyProjectCommentsMigration(db);
+    await applyProjectHistoryMigration(db);
     await applyProjectBuildsMigration(db);
     const pool: SqlPool = { connect: async () => db };
     auth = new ProjectAuthorizationService(pool);

@@ -5,7 +5,8 @@ import { request as nodeRequest } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ProjectAuthorizationService } from "@vera/project-authorization";
-import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
+import { AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService,
+  ProjectBuildStatusService, ProjectBuildSubmissionService } from "@vera/project-builds";
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient, decodeMessage,
   type Message } from "@vera/project-collaboration";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
@@ -261,6 +262,37 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     }
   });
 
+  it("lets catalog Editors add dictionary words, only Producers remove them, and keeps projects and the archive apart", async () => {
+    const words = async (who: Person, project: string = projectId) => {
+      const response = await call(who, `/projects/${project}/dictionary`);
+      return response.status === 200 ? (await response.json() as { words: string[] }).words : response.status;
+    };
+    const add = (who: Person, word: string, project: string = projectId) => call(who, `/projects/${project}/dictionary/words`, "POST", { word });
+    const drop = (who: Person, word: string) => call(who, `/projects/${projectId}/dictionary/words/${encodeURIComponent(word)}`, "DELETE");
+    const typed = ["José", "हिन्दी", "முருகன்", "東京"];
+    // Four adds at once, from two people, through the restricted login.
+    const added = await Promise.all(typed.map((word, index) => add(index % 2 ? "second" : "editor", word)));
+    expect(added.map(({ status }) => status)).toEqual([200, 200, 200, 200]);
+    const repeat = await add("administrator", "JOSE\u0301");
+    expect(await repeat.json()).toEqual({ projectId, word: "José", changed: false });
+    for (const who of ["owner", "administrator", "editor", "researcher", "viewer"] as const) {
+      expect([...await words(who) as string[]].sort(), who).toEqual([...typed].sort());
+    }
+    expect(await words("outsider")).toBe(403);
+    for (const who of ["researcher", "viewer", "outsider"] as const) expect((await add(who, "Grace")).status, who).toBe(403);
+    for (const who of ["editor", "researcher", "viewer", "outsider"] as const) expect((await drop(who, "José")).status, who).toBe(403);
+    expect(await words("outsider", otherId)).toEqual([]);
+    expect(await (await drop("administrator", "JOSÉ")).json()).toEqual({ projectId, word: "José", changed: true });
+    expect(await (await drop("owner", "東京")).json()).toEqual({ projectId, word: "東京", changed: true });
+    expect(await (await drop("owner", "東京")).json()).toEqual({ projectId, word: "東京", changed: false });
+    expect([...await words("viewer") as string[]].sort()).toEqual(["हिन्दी", "முருகன்"].sort());
+    // Archived projects stay read only, whoever writes to the table.
+    expect((await add("editor", "Ada", legacyProject)).status).toBe(403);
+    await expect(admin.query("INSERT INTO stt_authoring.stt_project_dictionary_words VALUES($1,'ada','Ada')", [legacyProject]))
+      .rejects.toThrow("Archived project is read only");
+    await expect(admin.query("TRUNCATE stt_authoring.stt_project_dictionary_words")).rejects.toThrow("Authoring archive is immutable");
+  });
+
   it("asks the catalog, not the old local members, who may upload a presenter analysis", async () => {
     const target = (project: string) => `${origin}/v1/projects/${project}/presenter-recordings/analyses`;
     const body = JSON.stringify({ padding: "x".repeat(MAX_PROJECT_API_BODY_BYTES) });
@@ -496,6 +528,82 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect((await consume(await offer())).status).toBe(201);
   });
 
+  it("releases an approved checkpoint under the restricted login after the script moves on", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, shared);
+    const person = (who: Person) => ({ principalKind: "user" as const, principalId: ids[who] });
+    const project = projectId;
+    const saved = await documents.getDocument(project, person("owner"));
+    await documents.putSettings(project, person("owner"), { expectedSettingsRevision: 0, clientMutationId: randomUUID(),
+      settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(), projectId: project, version: 1,
+        settingsHash: "sha256:" + "a".repeat(64) } });
+    const checkpoint = await documents.createCheckpoint(project, person("owner"), { checkpointId: randomUUID(),
+      clientMutationId: randomUUID(), sourceRevision: saved.revision, name: "Approved" });
+    await documents.putDocument(project, person("owner"), { expectedRevision: saved.revision,
+      clientMutationId: randomUUID(), document: { ...saved.document, title: "Later" },
+      writeSessionId: await shared.openWriteSession(project, person("owner")) });
+    const submissions = new ProjectBuildSubmissionService(runtime, shared, () => Promise.resolve());
+    const intent = { buildClass: "release", mode: "free", checkpointId: checkpoint.checkpointId, expectedRevision: saved.revision,
+      expectedDigest: checkpoint.sourceDigest, idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false };
+    await expect(submissions.submit(project, person("owner"), intent)).rejects.toMatchObject({ code: "checkpoint_unapproved" });
+    await documents.approveCheckpoint(project, person("owner"), checkpoint.checkpointId, { clientMutationId: randomUUID() });
+    await expect(submissions.submit(project, person("editor"), intent)).rejects.toMatchObject({ status: 403 });
+    const built = await submissions.submit(project, person("owner"), intent);
+    const pairing = new ProjectAgentPairingService(runtime, shared);
+    const agents = new ProjectAgentAuthenticationService(runtime, shared);
+    const { offerToken } = await pairing.createOffer(project, person("owner"),
+      { agentLabel: "Synthetic Mac", protocolVersion: AGENT_PROTOCOL_VERSION });
+    const agent = await pairing.consumeOffer({ projectId: project, offerToken,
+      protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["free_package_v1"] });
+    const status = new ProjectBuildStatusService(runtime, shared, agents);
+    const claim = await status.claim(agent, built.jobId);
+    expect(await status.frozenForAgent(agent, built.jobId, claim.leaseEpoch)).toMatchObject({
+      documentDigest: checkpoint.sourceDigest, source: { kind: "approved_checkpoint", checkpointId: checkpoint.checkpointId } });
+  });
+
+  it("starts builds through the front door only for the roles that may, and stores nothing for anyone else", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, shared);
+    const owner = { principalKind: "user" as const, principalId: ids.owner };
+    const { settingsRevision } = await documents.getSettings(rolesId, owner);
+    if (settingsRevision === 0) await documents.putSettings(rolesId, owner, { expectedSettingsRevision: 0,
+      clientMutationId: randomUUID(), settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(),
+        projectId: rolesId, version: 1, settingsHash: "sha256:" + "c".repeat(64) } });
+    // Every person's first request records their catalog actor.
+    for (const who of people) await call(who, `/projects/${rolesId}/access`);
+    const head = await documents.getDocument(rolesId, owner);
+    const checkpoint = await documents.createCheckpoint(rolesId, owner, { checkpointId: randomUUID(),
+      clientMutationId: randomUUID(), sourceRevision: head.revision, name: "Front door" });
+    await documents.approveCheckpoint(rolesId, owner, checkpoint.checkpointId, { clientMutationId: randomUUID() });
+    const preview = () => ({ buildClass: "preview", mode: "free", expectedRevision: head.revision, expectedDigest: head.digest,
+      idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false });
+    const release = () => ({ ...preview(), buildClass: "release", checkpointId: checkpoint.checkpointId });
+    const send = async (who: Person, body: unknown) => {
+      const response = await call(who, `/projects/${rolesId}/builds`, "POST", body);
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    };
+    const stored = async () => JSON.stringify((await admin.query(
+      "SELECT (SELECT count(*) FROM stt_authoring.stt_build_submissions),(SELECT count(*) FROM stt_authoring.stt_build_dispatches)," +
+        "(SELECT count(*) FROM stt_authoring.stt_build_events),(SELECT count(*) FROM stt_authoring.stt_build_preflight_refusals)")).rows);
+    const before = await stored();
+    const forbidden = { status: 403, body: { error: "action_not_allowed" } };
+    for (const who of ["researcher", "viewer", "outsider"] as const) {
+      expect(await send(who, preview()), who + " Preview").toEqual(forbidden);
+      expect(await send(who, release()), who + " Release").toEqual(forbidden);
+    }
+    expect(await send("editor", release()), "editor Release").toEqual(forbidden);
+    // The raw route is not part of the shared server, whoever asks.
+    expect((await fetch(`${origin}/v1/projects/${rolesId}/builds`, { method: "POST", body: JSON.stringify(preview()),
+      headers: { "content-type": "application/json", authorization: sessions.get("s=owner")!.authorization } })).status).toBe(404);
+    expect(await stored()).toBe(before);
+    expect(await send("editor", preview())).toMatchObject({ status: 202, body: { status: "queued" } });
+    const built = await send("owner", release());
+    expect(built).toMatchObject({ status: 202, body: { status: "queued" } });
+    const read = await call("viewer", `/projects/${rolesId}/builds/${built.body.jobId as string}`);
+    expect(await read.json()).toMatchObject({ buildClass: "release",
+      source: { kind: "approved_checkpoint", checkpointId: checkpoint.checkpointId, digest: head.digest } });
+  });
+
   it("lets a catalog Researcher change only their own comment, under the restricted login", async () => {
     const comments = new ProjectCommentService(runtime, new ProjectAuthorizationService(runtime, undefined, "shared-catalog"));
     const by = (who: Person) => ({ principalKind: "user" as const, principalId: ids[who] });
@@ -549,6 +657,24 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       expect(archived).toBeGreaterThan(20);
     } finally { await legacy.end(); }
     await expect(admin.query("UPDATE stt_authoring.stt_document_heads SET revision=9 WHERE project_id=$1", [legacyProject])).rejects.toThrow();
+  });
+
+  it("adds the dictionary to a shared database that was migrated before it existed", async () => {
+    // Put the database back to the release before this table: no table, no receipts.
+    await admin.query("DROP TABLE stt_authoring.stt_project_dictionary_words");
+    await admin.query("DELETE FROM stt_authoring.vera_schema_migrations WHERE migration_name IN " +
+      "('stt_project_dictionary_008','vera_shared_project_dictionary_004')");
+    const check = async () => {
+      const db = await runtime.connect();
+      try { await assertSharedDatabaseTarget(db, config); } finally { db.release?.(); }
+    };
+    await expect(check()).rejects.toThrow();
+    await migrateShared(postgres, config);
+    await check();
+    expect((await call("editor", `/projects/${projectId}/dictionary/words`, "POST", { word: "Ada" })).status).toBe(200);
+    await expect(admin.query("INSERT INTO stt_authoring.stt_project_dictionary_words VALUES($1,'ada','Ada')", [legacyProject]))
+      .rejects.toThrow("Archived project is read only");
+    await expect(admin.query("TRUNCATE stt_authoring.stt_project_dictionary_words")).rejects.toThrow("Authoring archive is immutable");
   });
 
   it("refuses to start when any privilege differs from the reviewed list", async () => {
