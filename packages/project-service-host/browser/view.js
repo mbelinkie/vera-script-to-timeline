@@ -641,6 +641,8 @@ function canPromoteWordless(block) {
       block.tokens.length === 0 && !block.plainDirection && !block.attachedFootage &&
       !block.notes.length && !block.overlayEvents.length && !block.annotations?.length &&
       !block.performanceBeats?.length && !block.unattachedVisuals?.length &&
+      !block.presenterReadings?.length && !block.presenterPickups?.length && !block.presenterCuts?.length &&
+      !block.presenterShortlist?.length && !block.presenterRemoved?.length &&
       block.primaryVisualSequence?.slots.length === 1 &&
       block.primaryVisualSequence.slots[0]?.kind === "content" &&
       block.primaryVisualSequence.slots[0].relation.kind === "base" &&

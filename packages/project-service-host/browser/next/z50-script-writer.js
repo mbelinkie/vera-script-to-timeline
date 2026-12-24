@@ -9,7 +9,7 @@
 // an older action follow r36's undoThrough and redo.
 
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
-import { captureSavedPlacement, savedPlacementCommand } from "../stash-actions.js";
+import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
@@ -291,6 +291,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     to.push({ document, label: entry.label, focus: reverseFocus, reverseFocus: entry.focus });
     document = preservePresentation(entry.document, document);
     group = null;
+    // As in a signed-in session: what was said about the last action no longer applies.
+    refusal = "";
     dirty = true;
     void save();
     return { ok: true, document, focus: entry.focus };
@@ -861,6 +863,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       replay: direction => live.saveExtras(() => ({ kind: "extras_history", direction, originalMutationId, originalOperation })) });
     historyChanged();
     document = latest();
+    refusal = savedNotice(saved);
     return { ok: true, document, focus: redoFocus };
   }
 
@@ -1394,6 +1397,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           document = saved.document;
           revision = saved.revision;
           digest = saved.digest;
+          // Saved, but the person should read what the copy left out. The next action clears it.
+          refusal = savedNotice(receipt);
           return { ok: true, document, focus: redoFocus };
         } catch {
           return uncertain();
