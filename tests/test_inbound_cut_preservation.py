@@ -12,7 +12,8 @@ from typing import Any
 
 import pytest
 from test_inbound_decisions import example
-from test_inbound_write import ROOT, bind, digest, expand, uid
+from test_inbound_review import drag_c13
+from test_inbound_write import ROOT, bind, digest, expand, quiet_edges, uid
 from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.presenter_warning_validation import (
     OutputConsistencyError,
@@ -250,6 +251,7 @@ def test_c03a_repeat_trim_on_the_next_build(tmp_path: Path) -> None:
         },
     )
     sources = expand(case, history)
+    quiet_edges(case)
     row = uid("r6")
     original = json.dumps(case["currentDocument"]).encode()
     first = save_and_reload(
@@ -308,6 +310,7 @@ def test_c03a_repeat_trim_on_the_next_build(tmp_path: Path) -> None:
 
 def test_narration_tail_trim_keeps_the_accepted_in_point() -> None:
     case, history = example("C03a")
+    quiet_edges(case)
     narration_cut_already_built(case)
     seen_item(case, "r6-a1-vo-r6").update(
         status=["trimmed"],
@@ -706,7 +709,7 @@ def review_of(baseline: Json, built: Json, current: Json, after: Json) -> Json:
     """A finished build of ``baseline``, untouched in Resolve so far."""
     row = baseline["document"]["activeDraft"]["blocks"][0]["id"]
     items = native_items(built)
-    return {
+    case = {
         "baselineDocument": baseline["document"],
         "currentDocument": current["document"],
         "baselineManifest": built,
@@ -714,6 +717,8 @@ def review_of(baseline: Json, built: Json, current: Json, after: Json) -> Json:
         "baselineMap": {"rows": [{"rowId": row, "startFrame": 0, "items": items}]},
         "observation": {"rows": [{"rowId": row, "items": unchanged(items)}]},
     }
+    quiet_edges(case)
+    return case
 
 
 def spoken(manifest: Json) -> tuple[int, int]:
@@ -1038,3 +1043,45 @@ def test_packaging_admits_only_the_true_trim_warning(
     # The trim does fit this recording, so the same warning would be false.
     with pytest.raises(OutputConsistencyError, match="narration trim warning"):
         validate_temporary_presenter_report(accepted["document"], built, report)
+
+
+def test_a_dragged_trade_keeps_its_pictures_when_a_row_moves_later() -> None:
+    """C13 made by dragging: the next build and a later row move both follow it."""
+    case, history = example("C13")
+    drag_c13(case)
+    sources = expand(case, history)
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    answers = {card["rows"][0]: "Accept Resolve"}
+    script = reconcile_script(original, case, answers, history)
+
+    def pictures(source: bytes) -> dict[str, list[tuple[str, int]]]:
+        manifest = compile_inputs(bind(source, sources))
+        starts = {
+            e["provenance"]["blockId"]: e["recordRange"]["startFrame"]
+            for e in manifest["events"]
+            if e["kind"] == "narration"
+        }
+        return {
+            key: sorted(
+                (e["resolveClip"]["name"], e["recordRange"]["startFrame"] - starts[row])
+                for e in manifest["events"]
+                if e.get("resolveClip") and e["provenance"]["blockId"] == row
+            )
+            for key, row in (("r6", uid("r6")), ("r7", uid("r7")))
+        }
+
+    want = {
+        "r6": [("channel-light_0818", 0), ("oc-dock", 0)],
+        "r7": [("oc-dock-2", 0), ("sensor-opening_0817", 0)],
+    }
+    assert pictures(script) == want
+    document = json.loads(script)
+    blocks = document["activeDraft"]["blocks"]
+    at = next(i for i, b in enumerate(blocks) if b["id"] == uid("r7"))
+    blocks.insert(at + 1, blocks.pop(at))
+    for index, block in enumerate(blocks):
+        block["orderKey"] = f"a{index:08d}"
+    del document["liveContentHash"]
+    document["liveContentHash"] = _compiler_hash(document)
+    assert pictures(json.dumps(document).encode()) == want
