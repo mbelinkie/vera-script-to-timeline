@@ -39,7 +39,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const wordsIn = document => new Map([...(document?.activeDraft.blocks ?? []),
     ...(document?.extras ?? []).flatMap(bundle => bundle.rows ?? [])].map(row => [row.id, row.text ?? row.title ?? ""]));
   function keepRefusedWords() {
-    if (client.lockRefusals === lockRefusals) return;
+    if (!(client.lockRefusals > lockRefusals)) return;
     lockRefusals = client.lockRefusals;
     const was = wordsIn(settledBasis);
     for (const [rowId, text] of wordsIn(client.retainedRestoreDrafts.at(-1).root.document))
