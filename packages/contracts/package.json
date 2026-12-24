@@ -34,6 +34,7 @@
     "./authoring-v2-local-relink": "./src/authoring-v2-local-relink.ts",
     "./prompter-export": "./src/prompter-export.ts",
     "./presenter-sentences": "./src/presenter-sentences.ts",
+    "./presenter-edit": "./src/presenter-edit.ts",
     "./template-library": "./src/template-library.ts",
     "./quote-template-profile": "./src/quote-template-profile.ts",
     "./ev24-identity": "./src/ev24-identity.ts",
