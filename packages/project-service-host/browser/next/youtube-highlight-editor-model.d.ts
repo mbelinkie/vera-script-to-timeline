@@ -2,6 +2,7 @@ import type { YouTubePresentationV2, YouTubePresentationWordV2, YouTubePresentat
 import type { ResearchPresentationTimeBase } from "@vera/contracts/research-presentation-timing";
 import type { DrawDrag, Drag, Rect, Corner } from "./youtube-highlight-box.js";
 import type { HighlightTiming, EndTarget, FadeField, StepDirection } from "./youtube-highlight-timing.js";
+import type { CapturePageSize, CaptureTextSelection } from "./capture-pdf-selection.js";
 type Saved = YouTubePresentationV2 | null;
 type Proposal = { groups: YouTubePresentationV2["groups"]; selection: { kind: "highlight"; id: string; boxId: string } | null };
 type Target = { kind: "new"; anchor: YouTubePresentationWordV2 } | { kind: "existing"; id: string };
@@ -10,6 +11,8 @@ export type HighlightTimingAction = { kind: "start"; target: number } | { kind: 
   { kind: "fade"; field: FadeField; direction: StepDirection };
 export function anchorAt(base: ResearchPresentationTimeBase, ordinal: number): YouTubePresentationWordV2 | null;
 export function anchorIndex(base: ResearchPresentationTimeBase, anchor: YouTubePresentationWordV2): number | null;
+export function selectionBoxes(selection: CaptureTextSelection, logical: CapturePageSize, page: CapturePageSize, shape: "lines" | "one", margin?: number): Rect[] | null;
+export function selectHighlight(saved: Saved, base: ResearchPresentationTimeBase, target: Target, rects: readonly Rect[], boxIds: readonly string[], groupId?: string): Proposal | null;
 export function drawHighlight(saved: Saved, base: ResearchPresentationTimeBase, target: Target, drag: DrawDrag, boxId: string, groupId?: string): Proposal | null;
 export function highlightGeometry(saved: Saved, groupId: string, boxId: string, drag: GeometryDrag, corner?: Corner): Rect | null;
 export function reviseHighlightBox(saved: Saved, groupId: string, boxId: string, drag: GeometryDrag, corner?: Corner): Proposal | null;

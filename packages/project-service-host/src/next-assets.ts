@@ -1,12 +1,15 @@
 import { lstat, open, readdir, readFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { createRequire } from "node:module";
 import { INTER_FACES, createInterFaceCache } from "./next-font.js";
 
 const nextDirectory = new URL("../browser/next/", import.meta.url);
 const inter = new URL("../../../design/fidelity/fonts/Inter.ttc", import.meta.url);
 const loadInterFace = createInterFaceCache(() => readFile(inter));
+const require = createRequire(import.meta.url);
+const pdfModules = new Set(["pdf.mjs", "pdf.worker.mjs", "pdf.renderer.mjs"]);
 const types = new Map([
   ["js", "text/javascript; charset=utf-8"],
   ["css", "text/css; charset=utf-8"],
@@ -51,6 +54,12 @@ export async function serveNextAsset(request: Request, directory = nextDirectory
       if (!face) return notFound();
       return new Response(await getInterFace(face.index), { headers: { ...headers, "Content-Type": "font/ttf" } });
     }
+    // The PDF runtime is a finite local bundle, not a node_modules route.
+    const pdfName = pathname.slice("/next/".length);
+    if (pdfModules.has(pdfName)) {
+      const file = resolve(dirname(require.resolve("pdfjs-dist")), pdfName);
+      return await regularAsset(file, "text/javascript; charset=utf-8") ?? notFound();
+    }
     const match = /^\/next\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(js|css))$/u.exec(pathname);
     if (pathname !== "/next/" && !match) return notFound();
     const name = match?.[1] ?? "index.html";
@@ -62,13 +71,17 @@ export async function serveNextAsset(request: Request, directory = nextDirectory
       return new Response(await regionIndex(directory), { headers: { ...headers, "Content-Type": mime } });
     }
     const file = new URL(name, directory);
-    if (!(await lstat(file)).isFile()) return notFound();
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      if (!(await handle.stat()).isFile()) return notFound();
-      return new Response(new Uint8Array(await handle.readFile()), { headers: { ...headers, "Content-Type": mime } });
-    } finally { await handle.close(); }
+    return await regularAsset(file, mime) ?? notFound();
   } catch {
     return notFound();
   }
+}
+
+async function regularAsset(file: URL | string, mime: string): Promise<Response | undefined> {
+  if (!(await lstat(file)).isFile()) return undefined;
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!(await handle.stat()).isFile()) return undefined;
+    return new Response(new Uint8Array(await handle.readFile()), { headers: { ...headers, "Content-Type": mime } });
+  } finally { await handle.close(); }
 }

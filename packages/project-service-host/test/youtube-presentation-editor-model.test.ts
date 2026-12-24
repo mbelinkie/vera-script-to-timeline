@@ -17,7 +17,7 @@ import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selec
   viewportSelection, selectionFromTimeline, reconcileSelection, presentationReadBody,
   matchesPresentationProjection, toggleBody, setAuthoredBody } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
-import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight,
+import { anchorAt, anchorIndex, drawHighlight, selectionBoxes, selectHighlight, highlightGeometry, reviseHighlightBox, removeHighlight,
   highlightTiming, reviseHighlightTiming } from "../browser/next/youtube-highlight-editor-model.js";
 import { addCameraFrame, cameraLayout, changeCameraCrop, changeCameraEdge, changeCameraTransition, deleteCameraFrame } from "../browser/next/youtube-camera-editor-model.js";
 import { evaluateYouTubeCamera } from "@vera/contracts/youtube-presentation-evaluator";
@@ -1194,6 +1194,64 @@ describe("placement-local manual highlight proposals", () => {
     expect(appended.groups[1]!.boxes[0]).toBe(created.groups[1]!.boxes[0]);
     expect(appended.groups[1]!.boxes).toHaveLength(2);
     expect(saved).toEqual(before);
+  });
+  it("maps logical text once, preserves separate lines and clips only union margin or floating edges", () => {
+    const logical = { width: 640, height: 1440 }, page = { width: 1280, height: 2880 };
+    const selected = { text: "title and description", rectangles: [
+      { x: 10, y: 30, width: 100, height: 12 }, { x: 10, y: 45, width: 60, height: 12 }] };
+    expect(selectionBoxes(selected, logical, page, "lines")).toEqual([
+      { x: 20, y: 60, width: 200, height: 24 }, { x: 20, y: 90, width: 120, height: 24 }]);
+    expect(selectionBoxes(selected, logical, page, "one")).toEqual([{ x: 18, y: 58, width: 204, height: 58 }]);
+    expect(selectionBoxes(selected, logical, { ...page, height: 1440 }, "lines")).toBeNull();
+    const edge = { ...selected, rectangles: [{ x: 639, y: 1439, width: 1.00000000001, height: 1 }] };
+    expect(selectionBoxes(edge, logical, page, "one")).toEqual([{ x: 1276, y: 2876, width: 4, height: 4 }]);
+    expect(selectionBoxes({ ...selected, rectangles: [{ x: 0, y: 0, width: 1, height: 1 }] }, logical, page, "one"))
+      .toEqual([{ x: 0, y: 0, width: 4, height: 4 }]);
+    for (const rect of [{ x: 630, y: 30, width: 30, height: 10 }, { x: -1, y: 30, width: 10, height: 10 },
+      { x: 0, y: 0, width: 0, height: 10 }, { x: NaN, y: 0, width: 1, height: 1 }])
+      expect(selectionBoxes({ ...selected, rectangles: [rect] }, logical, page, "one")).toBeNull();
+    expect(selectionBoxes({ ...selected, rectangles: [] }, logical, page, "lines")).toBeNull();
+    expect(selectionBoxes({ ...selected, text: " " }, logical, page, "lines")).toBeNull();
+    expect(selectionBoxes(selected, logical, page, "one", -1)).toBeNull();
+  });
+  it("creates or appends one immutable batch, refuses duplicate IDs, stale anchors and every capacity overflow", () => {
+    const saved = state(), before = structuredClone(saved);
+    const target = { kind: "new" as const, anchor: anchor(2) };
+    const rect = { x: 20, y: 40, width: 0.5, height: 0.25 };
+    const rects = [rect, { ...rect, y: 60 }];
+    const ids = ["abcdef01-0000-4000-8000-000000000001", extraBoxId];
+    const created = selectHighlight(saved, base, target, rects, ids, groupId)!;
+    expect(created.groups[0]).toBe(saved.groups[0]);
+    expect(created.groups[1]).toEqual({ id: groupId, on: anchor(2), fadeInSeconds: .3, fadeOutSeconds: .3,
+      boxes: rects.map((r, i) => ({ ...r, id: ids[i] })) });
+    expect(created.selection).toEqual({ kind: "highlight", id: groupId, boxId: ids[0] });
+    const existing = { kind: "existing" as const, id: saved.groups[0]!.id };
+    const appended = selectHighlight(saved, base, existing, rects, ids)!;
+    expect(appended.groups[0]).toEqual({ ...saved.groups[0], boxes: [...saved.groups[0]!.boxes, ...created.groups[1]!.boxes] });
+    expect(appended.groups[0]!.boxes[0]).toBe(saved.groups[0]!.boxes[0]);
+    expect(saved).toEqual(before);
+    expect(selectHighlight(saved, base, target, rects, [ids[0]!, ids[0]!.toUpperCase()], groupId)).toBeNull();
+    expect(selectHighlight(saved, base, target, rects, [saved.frames[0]!.id, ids[1]!], groupId)).toBeNull();
+    expect(selectHighlight(saved, base, target, rects, ids, ids[0])).toBeNull();
+    expect(selectHighlight(saved, base, target, rects, [ids[0]!], groupId)).toBeNull();
+    expect(selectHighlight(saved, base, { ...target, anchor: { ...target.anchor, text: "stale" } }, rects, ids, groupId)).toBeNull();
+    expect(selectHighlight(saved, base, target, [rect, { ...rect, x: 1280 }], ids, groupId)).toBeNull();
+    const group = saved.groups[0]!;
+    const makeGroup = (n: number, count: number) => ({ ...group, id: researchId(500000 + n),
+      boxes: Array.from({ length: count }, (_, i) => ({ ...rect, id: researchId(600000 + n * 100 + i) })) });
+    const near = { ...saved, groups: [makeGroup(0, 98)] };
+    const nearTarget = { kind: "existing" as const, id: near.groups[0]!.id };
+    expect(selectHighlight(near, base, nearTarget, rects, ids)?.groups[0]?.boxes).toHaveLength(100);
+    near.groups[0] = makeGroup(0, 99);
+    expect(selectHighlight(near, base, nearTarget, rects, ids)).toBeNull();
+    const total = { ...saved, groups: Array.from({ length: 20 }, (_, n) => makeGroup(n, n === 19 ? 98 : 100)) };
+    expect(selectHighlight(total, base, target, rects, ids, groupId)?.groups).toHaveLength(21);
+    total.groups[19] = makeGroup(19, 99);
+    expect(selectHighlight(total, base, target, rects, ids, groupId)).toBeNull();
+    const max = { ...saved, groups: Array.from({ length: 500 }, (_, n) => makeGroup(n, 1)) };
+    expect(selectHighlight(max, base, target, rects, ids, groupId)).toBeNull();
+    expect(selectHighlight(saved, base, target, Array.from({length: 101}, () => rect),
+      Array.from({length: 101}, (_, i) => researchId(900000 + i)), groupId)).toBeNull();
   });
   it("uses original geometry at 400%, commits terminal changes only, and distinguishes box from group removal", () => {
     const saved = state();

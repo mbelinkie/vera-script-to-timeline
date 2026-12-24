@@ -34,3 +34,6 @@
   user-select: none;
 }
 .capture-pdf-text-layer.selecting .endOfContent { top: 0; }
+/* The strict caller paints its own dashed proposal, not native blue text. */
+.capture-pdf-text-layer.strict-start { cursor: default; }
+.capture-pdf-text-layer.strict-start ::selection { color: transparent; background: transparent; }

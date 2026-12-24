@@ -61,6 +61,25 @@ const textSpans = layer => [...layer.querySelectorAll("span:not(.markedContent)"
   .filter(span => span.textContent.trim())
   .map(span => ({ span, box: span.getBoundingClientRect() })).filter(({ box }) => validBounds(box));
 
+// Strict mode starts only on a printed word, not the span's whitespace.
+function wordAt(layer, x, y) {
+  const range = layer.ownerDocument.createRange();
+  const words = new Intl.Segmenter(undefined, { granularity: "word" });
+  for (const { span, box } of textSpans(layer)) {
+    if (x < box.left || x > box.right || y < box.top || y > box.bottom) continue;
+    const node = span.firstChild;
+    if (node?.nodeType !== 3) continue;
+    for (const word of words.segment(node.data)) {
+      if (!word.isWordLike) continue;
+      const start = word.index, end = start + word.segment.length;
+      range.setStart(node, start); range.setEnd(node, end);
+      if ([...range.getClientRects()].some(r => validBounds(r) &&
+          x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return { node, start, end };
+    }
+  }
+  return null;
+}
+
 function textLines(layer) {
   const lines = [];
   for (const { span, box } of textSpans(layer).sort((a, b) => a.box.x - b.box.x)) {
@@ -264,6 +283,7 @@ export function mountCapturePdfTextLayer(pageElement, options, onSelection = () 
   const layer = doc.createElement("div");
   layer.className = "capture-pdf-text-layer";
   layer.hidden = true;
+  if (options.strictStart) layer.classList.add("strict-start");
   pageElement.append(layer);
   const abort = new AbortController();
   let loading, textLayer, workerHandle, status = "loading", enabled = false, disposed = false, released = false;
@@ -273,32 +293,82 @@ export function mountCapturePdfTextLayer(pageElement, options, onSelection = () 
     if (selection?.anchorNode && layer.contains(selection.anchorNode)) selection.removeAllRanges();
   };
   const sync = () => { layer.hidden = status === "loading" ? !textLayer : status !== "ready" || !enabled; };
+  let press = null;
+  const strict = options.strictStart === true;
   const selected = () => {
-    if (enabled && status === "ready" && !disposed) onSelection(readCapturePdfSelection(pageElement, layer, options.page));
+    if (enabled && status === "ready" && !disposed && (!strict || press))
+      onSelection(readCapturePdfSelection(pageElement, layer, options.page));
   };
   // PDF.js TextLayerBuilder normally provides an unselectable backing element
   // while dragging, so Chromium resolves margin hits to the nearby text
   // rather than jumping to another absolutely positioned text node.
-  let press = null;
   const onLetters = ({ clientX: x, clientY: y }) => textSpans(layer).some(({ box }) =>
     x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
+  const stopDrag = () => { press = null; layer.classList.remove("selecting"); };
+  const cancelDrag = event => {
+    if (strict && press && event?.pointerId !== undefined && event.pointerId !== press.pointerId) return;
+    stopDrag();
+    if (strict) { clear(); onSelection(null); }
+  };
+  const escape = event => {
+    if (strict && press && event.key === "Escape") cancelDrag();
+  };
   const startDrag = event => {
     if (enabled && status === "ready" && event.button === 0) {
       const page = layer.getBoundingClientRect(); // the page may scroll during a drag
+      const word = strict ? wordAt(layer, event.clientX, event.clientY) : null;
+      if (strict) {
+        if (event.isPrimary === false || press) return;
+        clear();
+        if (!word || event.shiftKey) { event.preventDefault(); return; }
+      }
       press = { x: event.clientX - page.left, y: event.clientY - page.top,
-        onLetters: onLetters(event), extending: event.shiftKey };
+        clientX: event.clientX, clientY: event.clientY, pointerId: event.pointerId,
+        word, onLetters: strict ? true : onLetters(event), extending: event.shiftKey };
       layer.classList.add("selecting");
     }
   };
-  const stopDrag = () => { press = null; layer.classList.remove("selecting"); };
+  const moveDrag = event => {
+    if (press && event.pointerId === press.pointerId &&
+        Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) > 4) press.moved = true;
+  };
   const finishDrag = event => {
-    if (!press) return;
-    const { onLetters: pressedLetters, extending: shift } = press;
+    if (!press || (strict && event.pointerId !== press.pointerId)) return;
+    const { onLetters: pressedLetters, extending: shift, word } = press;
+    const click = strict && !press.moved && Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) <= 4;
     const releasedLetters = onLetters(event);
     const page = layer.getBoundingClientRect();
     let start = { x: page.left + press.x, y: page.top + press.y };
     stopDrag();
     const selection = doc.getSelection();
+    if (strict) {
+      let result = null;
+      if (selection && enabled && status === "ready" && !disposed) {
+        if (click) {
+          const hit = wordAt(layer, event.clientX, event.clientY);
+          if (hit && hit.node === word.node && hit.start === word.start && hit.end === word.end) {
+            selection.setBaseAndExtent(word.node, word.start, word.node, word.end);
+            result = readCapturePdfSelection(pageElement, layer, options.page);
+          }
+        } else if (selection.rangeCount === 1 && layer.contains(selection.anchorNode) &&
+            selection.anchorNode === word.node && selection.anchorOffset >= word.start && selection.anchorOffset <= word.end) {
+          // Use the shared column-aware landing rule for real drags. A native
+          // range that started somewhere other than the pressed word is stale.
+          start.caret = { node: selection.anchorNode, offset: selection.anchorOffset };
+          const release = { x: Math.min(Math.max(event.clientX, page.left), page.right),
+            y: Math.min(Math.max(event.clientY, page.top), page.bottom) };
+          if (releasedLetters && layer.contains(selection.focusNode))
+            release.caret = { node: selection.focusNode, offset: selection.focusOffset };
+          if (finishSelection(selection, layer, start, release))
+            result = readCapturePdfSelection(pageElement, layer, options.page);
+        }
+      }
+      clear();
+      onSelection(null);
+      if (result && enabled && !disposed) options.onTerminal?.(result);
+      return;
+    }
+    if (!selection) return;
     const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
     const anchored = layer.contains(anchorNode) && (shift || pressedLetters);
     if (anchored && shift) { // Shift+click continues from the existing selection.
@@ -316,8 +386,9 @@ export function mountCapturePdfTextLayer(pageElement, options, onSelection = () 
   };
   layer.addEventListener("pointerdown", startDrag);
   doc.addEventListener("pointerup", finishDrag);
-  doc.addEventListener("pointercancel", stopDrag);
-  doc.defaultView.addEventListener("blur", stopDrag);
+  doc.addEventListener("pointercancel", cancelDrag);
+  doc.defaultView.addEventListener("blur", cancelDrag);
+  if (strict) { doc.addEventListener("keydown", escape); doc.addEventListener("pointermove", moveDrag); }
   doc.addEventListener("selectionchange", selected);
   async function release() {
     if (released) return;
@@ -371,14 +442,15 @@ export function mountCapturePdfTextLayer(pageElement, options, onSelection = () 
     } finally { if (!disposed) sync(); }
   })();
   return { ready, getStatus: () => status,
-    setEnabled(value) { if (!disposed) { enabled = !!value; if (!enabled) { stopDrag(); clear(); } sync(); } },
+    setEnabled(value) { if (!disposed) { enabled = !!value; if (!enabled) { if (strict && press) cancelDrag(); else { stopDrag(); clear(); } } sync(); } },
     dispose() {
       if (disposed) return;
       disposed = true; abort.abort(); clear(); doc.removeEventListener("selectionchange", selected);
       layer.removeEventListener("pointerdown", startDrag);
       doc.removeEventListener("pointerup", finishDrag);
-      doc.removeEventListener("pointercancel", stopDrag);
-      doc.defaultView.removeEventListener("blur", stopDrag);
+      doc.removeEventListener("pointercancel", cancelDrag);
+      doc.defaultView.removeEventListener("blur", cancelDrag);
+      if (strict) { doc.removeEventListener("keydown", escape); doc.removeEventListener("pointermove", moveDrag); }
       layer.remove(); void release();
     } };
 }

@@ -215,3 +215,98 @@ describe("capture PDF viewer port contract", () => {
     expect(f.createWorker).not.toHaveBeenCalled(); expect(f.layer.remove).toHaveBeenCalledTimes(1);
   });
 });
+
+// A small Range/Selection fixture with actual per-character bounds. This
+// exercises event ownership without a browser comparison or PDF renderer.
+function gestureViewer() {
+  const f = viewer("one two");
+  const node = { nodeType: 3, data: "one two", textContent: "one two", length: 7 };
+  const box = { x: 20, y: 40, left: 20, right: 90, top: 40, bottom: 50, width: 70, height: 10 };
+  const bounds = { left: 0, right: page.width, top: 0, bottom: page.height };
+  const span = { textContent: node.data, firstChild: node, getBoundingClientRect: () => box, ownerDocument: f.doc };
+  let from = 0, to = 0, anchor: unknown = null, focus: unknown = null;
+  const selection = {
+    get anchorNode() { return anchor; }, get focusNode() { return focus; },
+    get anchorOffset() { return from; }, get focusOffset() { return to; },
+    get rangeCount() { return anchor ? 1 : 0; }, get isCollapsed() { return from === to; },
+    toString: () => node.data.slice(Math.min(from, to), Math.max(from, to)),
+    getRangeAt: () => ({ startContainer: node, endContainer: node, startOffset: Math.min(from, to),
+      endOffset: Math.max(from, to), intersectsNode: (n: unknown) => n === node }),
+    setBaseAndExtent: (a: unknown, x: number, b: unknown, y: number) => { anchor = a; focus = b; from = x; to = y; },
+    removeAllRanges: () => { anchor = focus = null; from = to = 0; },
+  };
+  Object.assign(f.layer, { querySelectorAll: () => [span], getBoundingClientRect: () => bounds,
+    contains: (n: unknown) => n === node });
+  Object.assign(f.root, { getBoundingClientRect: () => bounds });
+  Object.assign(f.doc, { getSelection: () => selection,
+    createTreeWalker: () => { let pending = true; return { nextNode: () => { if (!pending) return null; pending = false; return node; } }; },
+    createRange: () => { let start = 0, end = 0; return {
+      setStart: (_n: unknown, n: number) => { start = n; }, setEnd: (_n: unknown, n: number) => { end = n; },
+      collapse: () => { end = start; }, getBoundingClientRect: () => ({ x: 20 + start * 10, y: 40, height: 10 }),
+      getClientRects: () => [{ left: 20 + start * 10, right: 20 + end * 10, top: 40, bottom: 50 }],
+    }; } });
+  const invoke = (mock: typeof f.doc.addEventListener, type: string, event: object) => {
+    const entries = mock.mock.calls as unknown as [string, (event: object) => void][];
+    entries.find(([name]) => name === type)?.[1](event);
+  };
+  const pointer = (x: number, pointerId = 1) => ({ clientX: x, clientY: 45, pointerId, button: 0,
+    shiftKey: false, isPrimary: true, preventDefault: vi.fn() });
+  return { ...f, node, selection, pointer,
+    down: (event: object) => invoke(f.layer.addEventListener, "pointerdown", event),
+    up: (event: object) => invoke(f.doc.addEventListener, "pointerup", event),
+    move: (event: object) => invoke(f.doc.addEventListener, "pointermove", event),
+    change: () => invoke(f.doc.addEventListener, "selectionchange", {}),
+    cancel: (event: object) => invoke(f.doc.addEventListener, "pointercancel", event),
+    key: (key: string) => invoke(f.doc.addEventListener, "keydown", { key }),
+    blur: () => invoke(f.doc.defaultView.addEventListener, "blur", {}),
+  };
+}
+
+it("strict text mode requires an actual word, emits one word on click and only one terminal result", async () => {
+  const f = gestureViewer(), onTerminal = vi.fn(), preview = vi.fn();
+  const layer = mountCapturePdfTextLayer(f.root, { ...f.options, strictStart: true, onTerminal }, preview);
+  await layer.ready; layer.setEnabled(true);
+  const off = f.pointer(55); // whitespace within the span
+  f.down(off); expect(off.preventDefault).toHaveBeenCalled();
+  f.selection.setBaseAndExtent(f.node, 0, f.node, 7); f.change(); f.up(f.pointer(75));
+  expect(onTerminal).not.toHaveBeenCalled(); expect(preview).not.toHaveBeenCalled();
+  f.down(f.pointer(35)); f.up(f.pointer(35, 2));
+  expect(onTerminal).not.toHaveBeenCalled();
+  f.up(f.pointer(35)); f.up(f.pointer(35)); f.change();
+  expect(onTerminal).toHaveBeenCalledExactlyOnceWith({ text: "one", rectangles: [{ x: 20, y: 40, width: 30, height: 10 }] });
+  expect(f.selection.rangeCount).toBe(0);
+  onTerminal.mockClear();
+  f.down(f.pointer(85)); f.selection.setBaseAndExtent(f.node, 7, f.node, 0); f.change();
+  expect(preview).toHaveBeenLastCalledWith({ text: "one two", rectangles: [{ x: 20, y: 40, width: 70, height: 10 }] });
+  expect(onTerminal).not.toHaveBeenCalled();
+  f.up(f.pointer(25));
+  expect(onTerminal).toHaveBeenCalledExactlyOnceWith({ text: "one two", rectangles: [{ x: 20, y: 40, width: 70, height: 10 }] });
+  layer.dispose();
+});
+
+it("strict cancellation, disable, and a range starting on another word never emit a terminal selection", async () => {
+  const f = gestureViewer(), onTerminal = vi.fn();
+  const layer = mountCapturePdfTextLayer(f.root, { ...f.options, strictStart: true, onTerminal });
+  await layer.ready; layer.setEnabled(true);
+  for (const cancel of [() => f.key("Escape"), () => f.cancel(f.pointer(25)), () => f.blur(),
+    () => { layer.setEnabled(false); layer.setEnabled(true); }]) {
+    f.down(f.pointer(25)); f.selection.setBaseAndExtent(f.node, 0, f.node, 7);
+    cancel(); f.up(f.pointer(85)); expect(onTerminal).not.toHaveBeenCalled();
+  }
+  f.down(f.pointer(25)); f.selection.setBaseAndExtent(f.node, 4, f.node, 7); f.up(f.pointer(85));
+  expect(onTerminal).not.toHaveBeenCalled();
+  f.down(f.pointer(25)); f.up(f.pointer(85)); expect(onTerminal).not.toHaveBeenCalled();
+  f.down(f.pointer(25)); f.move(f.pointer(85)); f.up(f.pointer(25)); expect(onTerminal).not.toHaveBeenCalled();
+  layer.dispose();
+});
+
+it("default quote mode still accepts near-line starts and live range updates without strict commits", async () => {
+  const f = gestureViewer(), onTerminal = vi.fn(), preview = vi.fn();
+  const layer = mountCapturePdfTextLayer(f.root, { ...f.options, onTerminal }, preview);
+  await layer.ready; layer.setEnabled(true);
+  const off = f.pointer(10); f.down(off); expect(off.preventDefault).not.toHaveBeenCalled();
+  f.selection.setBaseAndExtent(f.node, 0, f.node, 7); f.change();
+  expect(preview).toHaveBeenLastCalledWith({ text: "one two", rectangles: [{ x: 20, y: 40, width: 70, height: 10 }] });
+  f.up(f.pointer(85)); expect(onTerminal).not.toHaveBeenCalled();
+  layer.dispose();
+});

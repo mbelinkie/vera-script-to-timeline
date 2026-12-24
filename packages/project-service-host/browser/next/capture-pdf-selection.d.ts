@@ -52,6 +52,10 @@ export function mountCapturePdfTextLayer<W extends CapturePdfWorker, V extends C
   createWorker(): { worker: W; dispose(): void };
   assets?: CapturePdfAssets;
   onStatus?(status: CapturePdfStatus): void;
+  /** Opt in to a word hit at press, single-word click, and one valid release. */
+  strictStart?: boolean;
+  /** Strict mode only; no callback on cancel, invalid gesture or live changes. */
+  onTerminal?(selection: CaptureTextSelection): void;
 }, onSelection?: (selection: CaptureTextSelection | null) => void): {
   ready: Promise<void>;
   getStatus(): CapturePdfStatus;

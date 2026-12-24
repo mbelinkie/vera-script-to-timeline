@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
 import { createAuthoringHandler } from "../src/authoring.js";
@@ -117,4 +118,22 @@ it("builds the region index from the entries present, skipping symlinks", async 
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+it("serves only the three locked PDF.js modules with unchanged same-origin headers", async () => {
+  const build = dirname(createRequire(import.meta.url).resolve("pdfjs-dist"));
+  const shell = await get("/next/");
+  for (const name of ["pdf.mjs", "pdf.worker.mjs", "pdf.renderer.mjs"]) {
+    const asset = await get("/next/" + name);
+    expect(asset?.status).toBe(200);
+    expect(asset?.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    for (const header of ["content-security-policy", "cross-origin-resource-policy", "referrer-policy", "x-content-type-options"])
+      expect(asset?.headers.get(header)).toBe(shell?.headers.get(header));
+    expect(createHash("sha256").update(new Uint8Array(await asset!.arrayBuffer())).digest("hex"))
+      .toBe(createHash("sha256").update(await readFile(join(build, name))).digest("hex"));
+    expect((await get("/next/" + name, "POST"))?.status).toBe(404);
+  }
+  for (const name of ["pdf.sandbox.mjs", "pdf.mjs.map", "%70df.mjs", "build/pdf.mjs", "pdf.worker.min.mjs", "node_modules/pdfjs-dist/build/pdf.mjs"])
+    expect((await get("/next/" + name))?.status).toBe(404);
+  expect(upstream).not.toHaveBeenCalled();
 });
