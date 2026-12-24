@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { applyRowEditV2, applyVisualSequenceEditV2, validateScriptDocumentV2, type RowEditCommandV2,
+  type VisualSequenceEditCommandV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { CollaborationClient, connectCollaborationSocket } from "@vera/project-collaboration";
 import { expect, it } from "vitest";
@@ -46,6 +48,86 @@ async function scriptEdits(h: Fixture): Promise<Route[]> {
       activeDraft: { ...h.document.activeDraft, blocks: h.document.activeDraft.blocks.filter(({ id }) => id !== rowId) } } } },
   ];
 }
+
+/** A saved script with two words, each under its own picture, and the edits main gained since the lock
+ * was built (#1965 take choices, DF-51 Swap ranges) as commands and as the scripts they make. */
+async function laterEdits(h: Fixture) {
+  const document = structuredClone(h.document);
+  const row = document.activeDraft.blocks[0]!;
+  if (row.type !== "narration") throw new Error("missing narration");
+  const slots = row.primaryVisualSequence!.slots, first = slots[0]!;
+  if (first.kind !== "content" || first.payload.kind !== "visual") throw new Error("missing visual");
+  const one = row.tokens[0]!, two = { ...one, id: randomUUID(), startOffset: 6, endOffset: 11 };
+  row.text = "hello hello";
+  row.tokens.push(two);
+  const second = { ...first, id: randomUUID(), relation: { kind: "sequential" as const },
+    boundaryBefore: { kind: "spoken_word" as const, anchor: { blockId: row.id, tokenId: two.id, quotedWord: two.value,
+      affinity: "before" as const, anchorVersion: 1 } }, payload: { ...first.payload, payloadId: randomUUID() } };
+  slots.push(second);
+  expect(validateScriptDocumentV2(document).valid).toBe(true);
+  await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: 0, clientMutationId: randomUUID(), document });
+  const readingId = randomUUID(), takeId = randomUUID();
+  const choose: RowEditCommandV2 = { kind: "edit_presenter_choices", changes: [
+    { kind: "use_reading", rowId: row.id, id: randomUUID(), words: { startTokenId: one.id, endTokenId: one.id },
+      readingId, from: 0, to: 0, chosenBy: "editor" },
+    { kind: "set_shortlist", rowId: row.id, takeId, shortlisted: true }] };
+  const swap: VisualSequenceEditCommandV2 = { kind: "swap_ranges", blockId: row.id, firstSlotId: first.id, secondSlotId: second.id };
+  const chosen = applyRowEditV2(document, document.rowEditRevision ?? 0, choose);
+  const swapped = applyVisualSequenceEditV2(document, row.primaryVisualSequence!.version, swap);
+  expect([chosen.ok, swapped.ok]).toEqual([true, true]);
+  return { document, readingId, takeId,
+    commands: [
+      { name: "take choices", body: { document, command: choose, expectedRowEditRevision: document.rowEditRevision ?? 0 }, made: chosen.document },
+      { name: "Swap ranges", body: { document, command: swap, expectedSequenceVersion: row.primaryVisualSequence!.version }, made: swapped.document },
+    ] };
+}
+
+it("refuses take choices and Swap ranges, as a command and as a save, and accepts the same ones unlocked", async () => {
+  const h = await accountFixture();
+  try {
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const { commands } = await laterEdits(h);
+    const browser = { "content-type": "application/json", "x-vera-write-session": lease };
+    let revision = 1;
+    const send = async ({ body, made }: (typeof commands)[number], who = "editor") => {
+      const save = { expectedRevision: revision, document: made };
+      const command = await h.request("/authoring/command", who, { method: "POST", headers: browser, body: json(body) });
+      const page = await h.request(`/authoring/projects/${h.projectId}/document`, who,
+        { method: "PUT", headers: browser, body: json({ ...save, clientMutationId: randomUUID() }) });
+      const api = await direct(h, who, { method: "PUT", path: "/document", body: { ...save, clientMutationId: randomUUID() } });
+      return await Promise.all([command, page, api].map(async (response) => [response.status, await response.json()] as const));
+    };
+    expect((await lock(h, "owner", true)).status).toBe(200);
+    const before = await scriptTables(h);
+    for (const command of commands) {
+      expect(await send(command), command.name).toEqual(Array(3).fill([403, { error: "script_locked" }]));
+    }
+    expect(await scriptTables(h)).toEqual(before);
+    expect((await lock(h, "owner", false)).status).toBe(200);
+    for (const { name, body, made } of commands) {
+      const answer = await h.request("/authoring/command", "editor", { method: "POST", headers: browser, body: json(body) });
+      expect(await answer.json(), name).toMatchObject({ ok: true });
+      const saved = await direct(h, "editor", { method: "PUT", path: "/document",
+        body: { expectedRevision: revision, clientMutationId: randomUUID(), document: made } });
+      expect(saved.status, name).toBe(200);
+      revision += 1;
+    }
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("lets an Editor add a dictionary word while the script is locked, and takes none from a Viewer", async () => {
+  const h = await accountFixture();
+  try {
+    expect((await lock(h, "owner", true)).status).toBe(200);
+    const before = await scriptTables(h);
+    const add = (who: string, word: string) => h.request(`/authoring/projects/${h.projectId}/dictionary/words`, who,
+      { method: "POST", headers: { "content-type": "application/json" }, body: json({ word }) });
+    expect((await add("editor", "Zanzibar")).status).toBe(200);
+    expect((await add("viewer", "Nope")).status).toBe(403);
+    expect((await h.documents.getDictionary(h.projectId, h.actors.viewer!)).words).toEqual(["Zanzibar"]);
+    expect(await scriptTables(h)).toEqual(before);
+  } finally { await h.stop(); }
+}, 90_000);
 
 it("refuses every script edit an Editor sends to a locked script and stores nothing, while a Producer may go on", async () => {
   const h = await accountFixture();
@@ -177,6 +259,13 @@ it("refuses every kind of live message that changes the script, and saves what w
       ["the Stash", (root) => { root.document.extras = [{ REFUSED: true }] as unknown as ScriptDocumentV2["extras"]; }],
       ["Ideas", (root) => { root.ideas.items = [{ id: randomUUID(), parentId: null, orderKey: "a", text: "REFUSED", state: "open",
         linkedDraftBlockIds: [], collapsed: false, version: 1 }]; }],
+      ["a take choice", (root) => {
+        const { document } = root, row = document.activeDraft.blocks.find((block) => block.type === "narration")!;
+        const chosen = applyRowEditV2(document, document.rowEditRevision ?? 0, { kind: "edit_presenter_choices",
+          changes: [{ kind: "set_shortlist", rowId: row.id, takeId: randomUUID(), shortlisted: true }] });
+        expect(chosen.ok).toBe(true);
+        root.document = chosen.document;
+      }],
     ];
     for (const [name, edit] of edits) {
       const editor = await join("editor");
@@ -190,6 +279,7 @@ it("refuses every kind of live message that changes the script, and saves what w
     expect((await lock(h, "owner", false)).status).toBe(200);
     expect(await saved()).toContain("Typed just before. By the Producer.");
     expect(await saved()).not.toContain("REFUSED");
+    expect(await saved()).not.toContain("presenterShortlist");
   } finally {
     for (const socket of sockets) { socket.close(); await socket.closed; }
     for (const client of clients) client.destroy();
