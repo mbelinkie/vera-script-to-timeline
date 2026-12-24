@@ -178,6 +178,23 @@ def _told(*rows: tuple[str, str]) -> dict[str, Any]:
         # Part of a word is not the word, and a plain cut or rewrite ties nothing.
         ("a=We saw them. b=run", "a=We watched the runners.", []),
         ("a=We saw b=the race", "a=We saw the runners", []),
+        # Two openers share a greeting; one is cut and the other gets longer.
+        (
+            "a=Welcome back. b=Six c=Welcome back.",
+            "b=Six c=Welcome back. Today we sail.",
+            [],
+        ),
+        (
+            "a=Welcome back to us. c=Welcome back to us.",
+            "c=Welcome back to us. Today we sail.",
+            [],
+        ),
+        # Only re-cut, so a repeated word hides nothing.
+        ("a=Go b=now go go six c=Ten", "b=Go now go c=go six ten", ["abc"]),
+        # The other way round: a new opener, and an old one cut short.
+        ("c=Welcome back. We sail.", "x=Welcome back. c=Welcome back.", []),
+        # Unless the greeting really was joined on, and is there twice.
+        ("a=Welcome back. c=Welcome back.", "c=Welcome back. Welcome back.", ["ac"]),
         ("a=One b=Two c=Three", "a=One c=Three four", []),
         ("a=One b=Two", "a=One x=Six b=Two", []),
         ("a=One two b=Three", "a=One b=Three", []),
