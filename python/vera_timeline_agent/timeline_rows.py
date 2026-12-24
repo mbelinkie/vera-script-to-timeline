@@ -1,9 +1,9 @@
 """Which rows a script change adds, removes or moves, and applying some of them (#593).
 
-Pure and SDK-free. The rules are T2 to T5 of
-``docs/investigations/issue-1403/target-rules.md``. A chosen set of row changes
-gives a *mixed* script: the earlier one with only those changes made. The same
-function plans an update and reloads the baseline it leaves.
+Pure and SDK-free. The rules are T2 to T5 of the #1403 target rules. A chosen
+set of row changes gives a *mixed* script: the earlier one with only those
+changes made. The same function plans an update and reloads the baseline it
+leaves.
 """
 
 from __future__ import annotations
