@@ -15,7 +15,7 @@ import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   type AcceptedSourceAuthority, type IndependentEvidenceInspector,
   ProjectAgentAuthenticationService, ProjectAgentPairingService,
-  ProjectBuildSubmissionService, ProjectBuildStatusService } from "@vera/project-builds";
+  ProjectBuildSubmissionService, ProjectBuildStatusService, ProjectResolveInventoryService } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
 import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
@@ -99,7 +99,8 @@ export interface QaHostInfrastructure {
   quoteTemplates?: ProjectQuoteTemplates;
   /** Explicit trusted fixture override; ordinary hosts use the identity/member directory. */
   historyAuthorNames?: HistoryAuthorNames;
-  /** Where the size of saved history is reported; absent means it is not checked. */
+  /** Where the size of saved history is reported. The shared server and the command line always have
+   * one; absent in an isolated ordinary host means it is not checked. */
   historySize?: { diskPath: string; write: (line: string) => void };
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
@@ -147,6 +148,10 @@ export function createProjectApiWiring(
   return { handleApi, readSavedHead: route };
 }
 
+/** The service's own window, where whoever runs it will see a warning. */
+const historySizeOutput = (env: NodeJS.ProcessEnv): NonNullable<QaHostInfrastructure["historySize"]> =>
+  ({ diskPath: databaseDisk(env), write: (line) => { process.stderr.write(`${line}\n`); } });
+
 /** Fail before binding if credentials, migrations or database checks fail. */
 export async function startQaServer(
   config: QaConfig,
@@ -158,7 +163,7 @@ export async function startQaServer(
 
 /** Only an explicitly integrated front door can start shared mode. No CLI,
  * local token or automatic migration path exposes this seam. */
-export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot" | "historySize"> {
+export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot"> {
   readonly verifiedIdentity: VerifiedCatalogIdentityPort;
   readonly sessions: BrowserAccountPort;
   readonly countdownRoot: string;
@@ -179,6 +184,7 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
   // The existing browser gateway consumes a trusted session and forwards only
   // independently verified bearer credentials. Sign-in is front-door-owned.
   return await startServer(config, { ...infrastructure,
+    historySize: infrastructure.historySize ?? historySizeOutput(process.env),
     accountMode: { identity, sessions: infrastructure.sessions } }, infrastructure.admission);
 }
 
@@ -305,7 +311,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       submissions: new ProjectBuildSubmissionService(pool, auth, infrastructure.acceptedSources),
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
-        undefined, infrastructure.evidenceInspector) });
+        undefined, infrastructure.evidenceInspector),
+      resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     // Live collaboration (#384). Saved revisions are written at most every two
     // seconds while people type, and immediately whenever a request below
     // needs the saved script to be current.
@@ -343,8 +350,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           /^\/v1\/projects\/[^/]+\/(agent-pairing-offers|agent-readiness|agents\/)/u.test(path)) {
         return pairing(request);
       }
-      if (/^\/v1\/projects\/[^/]+\/(?:builds(?:\/|$)|music-warnings$)/u.test(path) ||
-          /^\/v1\/agent\/projects\/[^/]+\/(jobs\/|queue$)/u.test(path)) return builds(request);
+      if (/^\/v1\/projects\/[^/]+\/(?:builds(?:\/|$)|music-warnings$|resolve-inventory$)/u.test(path) ||
+          /^\/v1\/agent\/projects\/[^/]+\/(jobs\/|queue$|resolve-inventory$)/u.test(path)) return builds(request);
       return projects(request);
     };
     const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live);
@@ -433,13 +440,14 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         // other raw user API routes stay behind the front-door browser adapter.
         const path = new URL(request.url).pathname;
         if (shared && (path === "/v1/agent-pairing/consume" ||
-            /^\/v1\/agent\/projects\/[^/]+\/(?:jobs(?:\/|$)|heartbeat$|queue$)/u.test(path))) {
+            /^\/v1\/agent\/projects\/[^/]+\/(?:jobs(?:\/|$)|heartbeat$|queue$|resolve-inventory$)/u.test(path))) {
           return await handleApi(request);
         }
         return await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ??
           (shared ? Response.json({ error: "not_found" }, { status: 404 }) : await handleApi(request));
       },
       createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
+        onMessage: () => { historyWatch?.check(); }, // Live editing can go on for days without a request.
         ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }),
         ...(drain && gate && admission && { trackUpgrade: (work) => drain.track(work), isAccepting: () => drain.isAccepting,
           withSocketAdmission: (work) => drain.socket(() => gate.admit(admission.identity, "authoring", "socket"), work) }) }),
@@ -481,7 +489,7 @@ export async function serveQaFromEnvironment(
   if (env.VERA_STT_MODE === "shared-catalog") throw new QaStartupRefusal();
   const problemReports = problemReportsFromEnvironment(env);
   const countdownRoot = env.VERA_STT_COUNTDOWN_ROOT;
-  const historySize = { diskPath: databaseDisk(env), write: (line: string) => { process.stderr.write(`${line}\n`); } };
+  const historySize = historySizeOutput(env);
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],

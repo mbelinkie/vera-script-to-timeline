@@ -26,6 +26,10 @@ class Element {
   setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
   removeAttribute(key) { delete this.attrs[key]; }
   append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
+  before(...nodes) {
+    for (const node of nodes) node.parent = this.parent;
+    this.parent.children.splice(this.parent.children.indexOf(this), 0, ...nodes);
+  }
   prepend(...nodes) { for (const node of nodes) node.parent = this; this.children.unshift(...nodes); }
   remove() {
     if (this.document?.activeElement && this.querySelectorAll("button, input").includes(this.document.activeElement))
@@ -861,4 +865,155 @@ test("same-head checkpoint refresh and script-only remount retain both verified 
   assert.equal(revisions().length, 100, "failed refresh must not resurrect a prior tail");
   assert.equal(checkpoints().length, 100);
   f.dispose();
+});
+
+test("each role sees the checkpoint controls the design gives it, in its order", () => {
+  const approved = { ...available.checkpoints[0], checkpointId: "approved",
+    approval: { approvedBy: "dana", approvedAt: "2026-12-01T00:00:00Z" } };
+  const result = { ...available, checkpoints: [available.checkpoints[0], approved] };
+  for (const mode of ["local", "account"]) for (const [role, open, done, form] of [
+    ["producer", ["Compare with now", "Approve", "Restore…"], ["Compare with now", "Restore…"], true],
+    ["editor", ["Compare with now", "Restore…"], ["Compare with now", "Restore…"], true],
+    ["researcher", ["Compare with now"], ["Compare with now"], false],
+    ["viewer", ["Compare with now"], ["Compare with now"], false],
+  ]) {
+    const f = fixture();
+    const root = renderHistory(f.ctx.document, "1280x800", { ...saved, headerContext: { mode, role } }, result, { canApprove: true });
+    const buttons = id => root.querySelectorAll('[data-r32cp="' + id + '"]')[0].querySelectorAll("button");
+    assert.deepEqual(buttons("real-checkpoint").map(node => node.textContent), open, role);
+    assert.deepEqual(buttons("approved").map(node => node.textContent), done, role);
+    assert.equal(!!root.querySelector("input"), form, role);
+    assert.equal(!!root.querySelector("[data-r32cp-save]"), form, role);
+    const approve = root.querySelector("[data-r32cp-approve]");
+    assert.equal(!!approve, role === "producer");
+    if (approve) {
+      assert.equal(approve.attrs["data-r32cp-approve"], "real-checkpoint");
+      assert.equal(approve.attrs["data-r32cp-restore"], undefined);
+      assert.equal(approve.attrs.disabled, undefined);
+    }
+  }
+});
+
+test("a live notification that changes nothing here leaves the open panel alone; a real change draws it", async () => {
+  const f = fixture(), change = writerFixture(f);
+  await openWith(f, async () => available);
+  const root = f.root();
+  assert.equal(root.attrs["data-z62-history"], "available");
+  for (let i = 0; i < 3; i++) change({ message: "Someone moved their caret " + i });
+  assert.equal(f.root(), root, "not redrawn");
+  change({ writable: false });
+  assert.notEqual(f.root(), root);
+  assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled, "");
+  f.dispose();
+});
+
+test("a role change that leaves the script writable still changes who can approve", async () => {
+  const f = fixture(), change = writerFixture(f), context = { mode: "local", role: "producer" };
+  // The page renews a member's role in place, then the shared script notifies.
+  f.ctx.savedProject = { ...saved, headerContext: context };
+  await openWith(f, async () => available);
+  assert.ok(f.root().querySelector("[data-r32cp-approve]"));
+  context.role = "editor";
+  change({ message: "Reconnected" });
+  assert.ok(!f.root().querySelector("[data-r32cp-approve]"));
+  assert.ok(f.root().querySelector("[data-r32cp-restore]"));
+  context.role = "producer";
+  change({ message: "Reconnected" });
+  assert.ok(f.root().querySelector("[data-r32cp-approve]"));
+  f.dispose();
+});
+
+test("someone else's save leaves the name field open with its caret; other controls wait on the dialog and get focus back", async () => {
+  const f = fixture(), change = writerFixture(f), reads = [];
+  f.ctx.savedProject = { ...saved, headerContext: { mode: "local", role: "producer" } };
+  f.ctx.edits.beginRestore = f.ctx.edits.completeRestore = () => assert.fail("nothing is restored here");
+  const ready = openWith(f, () => { const held = deferred(); reads.push(held); return held.promise; });
+  await Promise.resolve();
+  assert.equal(f.root().querySelector("input").attrs.disabled, "", "nothing is known to name yet");
+  reads[0].resolve(available);
+  await ready;
+  const input = () => f.root().querySelector("input");
+  const type = value => { input().value = value; input().setSelectionRange(value.length, value.length); activate(input(), "input"); };
+  input().focus();
+  type("Cut");
+  let revision = 4;
+  const save = during => {
+    change({ save: "saving" }); during();
+    change({ save: "saved", revision: ++revision, digest: "sha256:" + revision.toString(16).repeat(64) }); during();
+    assert.equal(f.root().attrs["data-z62-history"], "stale");
+  };
+  const finish = async (result = { ...available, revisions: newer(revision).revisions }) => { reads.at(-1).resolve(result); await settle(); };
+  const steps = ["Cut f", "Cut for"];
+  save(() => {
+    assert.equal(f.ctx.document.activeElement, input());
+    assert.equal(input().attrs.disabled, undefined);
+    assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled, "");
+    type(steps.shift());
+  });
+  await finish();
+  assert.equal(f.ctx.document.activeElement, input());
+  assert.equal(input().value, "Cut for");
+  assert.deepEqual([input().selectionStart, input().selectionEnd], [7, 7]);
+  for (const selector of ["[data-r32cp-save]", "[data-r32cp-compare]", "[data-r32cp-approve]", "[data-r32cp-restore]"]) {
+    f.root().querySelector(selector).focus();
+    save(() => assert.equal(f.ctx.document.activeElement, f.root(), selector));
+    await finish();
+    assert.equal(f.ctx.document.activeElement, f.root().querySelector(selector), selector);
+  }
+  // Focus that this person moved meanwhile is theirs.
+  f.root().querySelector("[data-r32cp-approve]").focus();
+  save(() => f.root().querySelector("[data-r32hist-close]").focus());
+  await finish();
+  assert.equal(f.ctx.document.activeElement, f.root().querySelector("[data-r32hist-close]"));
+  // A read that fails closes the field, but never puts Enter on Close.
+  input().focus();
+  save(() => {});
+  await finish(unavailable);
+  assert.equal(input().attrs.disabled, "");
+  assert.equal(input().value, "Cut for");
+  assert.equal(f.ctx.document.activeElement, f.root());
+  f.dispose();
+});
+
+test("a person who may no longer write cannot type a name while a save is read", async () => {
+  for (const [role, patch] of [["editor", { writable: false }], ["viewer", {}], [null, {}]]) {
+    const f = fixture(), change = writerFixture(f);
+    f.ctx.savedProject = { ...saved, headerContext: { mode: "local", role } };
+    await openWith(f, async () => available);
+    change({ save: "saving", ...patch });
+    const input = f.root().querySelector("input");
+    assert.ok(!input || input.attrs.disabled === "", String(role));
+    f.dispose();
+  }
+});
+
+test("approving a checkpoint beyond the first 80 shows its approval, also when someone else approved it first", async () => {
+  for (const status of [201, 409]) {
+    const f = fixture(), change = writerFixture(f), data = pagingFixture(f);
+    f.ctx.savedProject = { ...f.ctx.savedProject, headerContext: { mode: "local", role: "producer" } };
+    change({ revision: 124 });
+    await mountZ62(f.ctx);
+    activate(f.root().querySelector('[data-z62-more="checkpoints"]'));
+    await settle();
+    const row = data.checkpoints[110], get = f.ctx.document.defaultView.fetch;
+    f.ctx.document.defaultView.fetch = async (path, options) => {
+      if (options.method !== "POST") return get(path, options);
+      assert.ok(path.endsWith("/checkpoints/" + row.checkpointId + "/approve"));
+      row.approval = { approvedBy: "producer", approvedAt: "2026-12-02T00:00:00.000Z" };
+      row.approvedByDisplayName = "Dana";
+      return { ok: status === 201, status, json: async () => ({ projectId, checkpointId: row.checkpointId, ...row.approval,
+        clientMutationId: JSON.parse(options.body).clientMutationId, duplicateDelivery: false }) };
+    };
+    const before = f.requests.length;
+    activate(f.root().querySelector('[data-r32cp-approve="' + row.checkpointId + '"]'));
+    await settle(); await settle();
+    const cards = f.root().querySelectorAll("[data-r32cp]");
+    assert.equal(cards.length, 120, "the loaded list stays loaded");
+    assert.deepEqual(cards.map(card => card.attrs["data-r32cp"]), data.checkpoints.slice(0, 120).map(item => item.checkpointId));
+    assert.deepEqual(cards.filter(card => card.attrs["data-z62-approved"] === "true").map(card => card.attrs["data-r32cp"]), [row.checkpointId]);
+    assert.match(cards[110].textContent, /Approved by Dana/u);
+    assert.equal(cards[110].querySelector("[data-r32cp-approve]"), null);
+    assert.equal(f.requests.length - before, 5, "four pages and the one approved row");
+    f.dispose();
+  }
 });

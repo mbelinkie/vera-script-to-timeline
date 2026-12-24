@@ -58,7 +58,10 @@ def _read_items(
     timeline: Any,
     saved_items: Mapping[str, Mapping[str, Any]],
     stamps_by_event: Mapping[str, str],
+    *,
+    allow_copies: bool = False,
 ) -> dict[str, dict[str, Any]]:
+    copied_events = {stamp: event for event, stamp in stamps_by_event.items()}
     current: dict[str, dict[str, Any]] = {}
     seen_uids: set[str] = set()
     for kind in ("video", "audio", "subtitle"):
@@ -81,8 +84,15 @@ def _read_items(
                     continue
                 before = saved_items.get(uid)
                 stamps = _vera_stamps(item)
-                if stamps and (
-                    before is None or stamps != [stamps_by_event[before["eventId"]]]
+                copy_of = None
+                if allow_copies and before is None and len(stamps) == 1:
+                    copy_of = copied_events.get(stamps[0])
+                if (
+                    stamps
+                    and copy_of is None
+                    and (
+                        before is None or stamps != [stamps_by_event[before["eventId"]]]
+                    )
                 ):
                     raise ValueError(
                         f"ambiguous VERA clip identity on {kind} {index}: "
@@ -99,6 +109,7 @@ def _read_items(
                         duration if type(duration) is int and duration > 0 else None
                     ),
                     **observe_item_details(item),
+                    **({"copyOf": copy_of} if copy_of is not None else {}),
                 }
     return current
 
@@ -274,9 +285,17 @@ def observe_output(
 
 
 def observe_current(
-    resolve: Any, saved: Mapping[str, Any], view: Mapping[str, Any]
+    resolve: Any,
+    saved: Mapping[str, Any],
+    view: Mapping[str, Any],
+    *,
+    allow_copies: bool = False,
 ) -> dict[str, Any]:
-    """Compare the open timeline with a validated baseline. Caller holds the lock."""
+    """Compare the open timeline with a validated baseline. Caller holds the lock.
+
+    Cutting a clip in two gives the right half a new ID and a copy of the VERA
+    marker. ``allow_copies`` reports such a clip as added, with ``copyOf``.
+    """
     saved_items = {
         item["resolveItemId"]: item for row in saved["rows"] for item in row["items"]
     }
@@ -288,7 +307,7 @@ def observe_current(
         project_uid=saved["resolveProjectId"],
         timeline_uid=saved["timelineId"],
     )
-    current = _read_items(timeline, saved_items, stamps)
+    current = _read_items(timeline, saved_items, stamps, allow_copies=allow_copies)
     _assert_readback_target(manager, project_uid, timeline_uid)
 
     rows = [

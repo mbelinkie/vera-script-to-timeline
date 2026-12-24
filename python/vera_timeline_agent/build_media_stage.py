@@ -41,9 +41,9 @@ from .media_preparation import (
     prepare_media,
 )
 from .prep_media_inputs import (
+    frozen_still_background,
     planned_still_backgrounds,
     prepare_still_media,
-    refuse_blurred_background,
 )
 from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
 from .still_credit import freeze_still_credit_inputs
@@ -137,7 +137,6 @@ class MediaStagePort:
             or original.get("schemaVersion") != "compiler-dependencies/v2"
         ):
             raise BuildJobError("frozen compiler dependencies have unknown schema")
-        refuse_blurred_background(original)
         return original
 
     def _input_deps(
@@ -397,14 +396,11 @@ class MediaStagePort:
         paths = self.paths(context, snapshot)
         source = self._input_deps(context, snapshot)
         context.renew_lease()
-        # Preflight solid plans before publishing stage records, so a correctable
+        # Preflight background plans before publishing stage records, so a correctable
         # mixed-framing refusal does not leave a partially published stage.
         raw_input = canonical_json(source)
-        solid = (
-            source.get("authoringDefaults", {}).get("imageBackground", {}).get("mode")
-            == "solid"
-        )
-        if solid:
+        has_background = frozen_still_background(source) is not None
+        if has_background:
             with tempfile.TemporaryDirectory(
                 prefix=".media-needs-", dir=snapshot.write_root
             ) as attempt:
@@ -420,7 +416,7 @@ class MediaStagePort:
         output = copy.deepcopy(source)
         still_rows = self._still_rows(needs, output["occurrenceResolutions"], snapshot)
         backgrounds = planned_still_backgrounds(needs, output, still_rows)
-        if solid:
+        if has_background:
             publish_immutable_output(paths["needsInput"], raw_input)
             publish_immutable_output(paths["needs"], canonical_json(needs))
         if still_rows:

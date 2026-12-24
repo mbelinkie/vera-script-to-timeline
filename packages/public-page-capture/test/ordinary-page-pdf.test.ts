@@ -24,6 +24,9 @@ const verified: PdfInspection = {
 const raster = Buffer.from("paired raster contract fixture");
 const bytes = Buffer.from("%PDF-contract fixture (not a real PDF)");
 
+/** What a PDF that was printed and then refused had cost. */
+const spent = { byteLength: bytes.length, printMilliseconds: expect.any(Number) as number };
+
 function browserPort(scope: boolean) {
   // The two scope checks, then the layout reads around the print.
   const evaluate = vi.fn()
@@ -59,7 +62,7 @@ describe("ordinary capture qualification contract", () => {
       expect(candidate).toMatchObject({ outcome: "pdf", rasterDigest: sha256(raster), digest: sha256(bytes), pageBox });
       expect(await verifyOptionalPdf(candidate, raster, CAPTURE_PROFILE_V2, inspect)).toMatchObject({ outcome: "pdf" });
       expect(await verifyOptionalPdf(candidate, Buffer.from("other observation"), CAPTURE_PROFILE_V2, inspect))
-        .toEqual({ outcome: "raster_only", reason: "unsupported_geometry" });
+        .toEqual({ outcome: "raster_only", reason: "unsupported_geometry", printed: spent });
     });
 
   it.each([{ admitted: false, bounded: true }, { admitted: true, bounded: false }])(
@@ -84,7 +87,7 @@ describe("ordinary capture qualification contract", () => {
     const { page } = browserPort(true);
     const inspect = vi.fn<PdfObservationQualification["inspect"]>().mockResolvedValue({ ...verified, ...verdict });
     const adapter = ordinaryPagePdfAdapter({ authorizeScope: () => Promise.resolve(true), inspect });
-    expect(await adapter.capturePdf!(page, raster)).toEqual({ outcome: "raster_only", reason });
+    expect(await adapter.capturePdf!(page, raster)).toEqual({ outcome: "raster_only", reason, printed: spent });
   });
 
   it.each(["document scroll", "root overflow", "nested scroll", "clipped child", "off-region child", "unsupported element", "element budget"])(

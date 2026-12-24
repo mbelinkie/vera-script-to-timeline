@@ -430,7 +430,7 @@ both editors, and a Viewer posted a reply in the rebuilt one.
 
 | Feature | What it does | State |
 | --- | --- | --- |
-| ★ **Export prompter…** | Makes a plain text file of the spoken words for a teleprompter. It leaves out directions and the Stash. A second file records the beats. | **Works** to prepare both files. They were not downloaded. |
+| ★ **Export prompter…** | Makes a plain text file for a teleprompter: the spoken words, with every stage direction in square brackets. It leaves out the Stash. Words with no camera choice are labeled `[OC]`; nothing unfinished in the script stops it. A second file records the beats. | **Works** to prepare both files. They were not downloaded. |
 | **Latest build** | Shows problems from the last time the video was built, such as music that ends early. | **Works** when there is no build. The rest passes by test. |
 | ★ **Play while you wait** | A small game, Clip Breaker, made from your own script. It is offered while a long build runs. | **Works, by test** |
 

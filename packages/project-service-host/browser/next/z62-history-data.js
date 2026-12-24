@@ -346,6 +346,22 @@ export async function refreshVerifiedHistory(saved, fresh, prior, request, heade
   return unavailable("Session changed");
 }
 
+// A retained tail is not read again, so an approval there would stay unseen.
+// Read that one row from the same authorized list, which also names the approver.
+export async function refreshCheckpointRow(saved, result, checkpointId, request, headers, signal, current) {
+  const index = result?.status === "available" ? result.checkpoints.findIndex(row => row.checkpointId === checkpointId) : -1;
+  if (index < 1 || result.checkpoints[index].approval) return result;
+  const get = historyTransport(saved, request, headers, signal, current);
+  if (!get) return unavailable("History session unavailable");
+  const before = result.checkpoints.slice(0, index), cursor = before.at(-1).checkpointId;
+  const page = projectCheckpointPage(await get("/checkpoints?limit=1&beforeCheckpointId=" + cursor),
+    saved, result.revisions, cursor, before, 1);
+  const row = page.checkpoints?.[0];
+  if (row?.checkpointId !== checkpointId || !checkpointIdentity(row, result.checkpoints[index]))
+    return unavailable("History changed inconsistently");
+  return { ...result, checkpoints: result.checkpoints.with(index, row) };
+}
+
 // Detail and create receipts must identify the exact immutable source; the
 // summary's project identity comes from its enclosing page.
 export function matchesCheckpointDetail(saved, row, detail) {

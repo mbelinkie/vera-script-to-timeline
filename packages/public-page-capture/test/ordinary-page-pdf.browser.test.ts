@@ -57,6 +57,9 @@ function capture(html: string, region?: LeaseAssignment["regionIntent"], adapter
   return captureViewport(url, CAPTURE_PROFILE_V2, resolver, transport(html), adapter, region);
 }
 
+/** What a PDF that was printed and then refused had cost. */
+const spent = { byteLength: expect.any(Number) as number, printMilliseconds: expect.any(Number) as number };
+
 describe("ordinary guarded browser PDF qualification", () => {
   it.each([{ name: "top", region: undefined }, { name: "short passage", region: passage }])(
     "prints the same zero-origin $name observation with screen styles and sticky header", async ({ region }) => {
@@ -232,7 +235,7 @@ describe("ordinary guarded browser PDF qualification", () => {
     `);
     const result = await capture(html, undefined, adapter);
     expect(inspect).toHaveBeenCalledTimes(1);
-    expect(result.pdfObservation).toEqual({ outcome: "raster_only", reason: "layout_changed" });
+    expect(result.pdfObservation).toEqual({ outcome: "raster_only", reason: "layout_changed", printed: spent });
     expect(result.receipt.output.digest).toBe(sha256(result.raster));
   }, 60_000);
 
@@ -281,7 +284,7 @@ describe("ordinary guarded browser PDF qualification", () => {
       addEventListener("afterprint", () => { ${after} });
     `), undefined, adapter);
     expect(inspect).toHaveBeenCalledTimes(1);
-    expect(result.pdfObservation).toEqual({ outcome: "raster_only", reason: "layout_changed" });
+    expect(result.pdfObservation).toEqual({ outcome: "raster_only", reason: "layout_changed", printed: spent });
     expect(result.receipt.output.digest).toBe(sha256(result.raster));
   }, 60_000);
 
