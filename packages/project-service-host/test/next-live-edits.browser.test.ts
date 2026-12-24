@@ -61,7 +61,7 @@ it.each([
     await expect.poll(() => place(b)).toEqual([rows[0], offset + 3, offset + 3]);
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(typed);
     const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
-    expect(saved.document.activeDraft.blocks.map(row => row.id)).toEqual([rows[0], rows[2]]);
+    expect(saved.document.activeDraft.blocks).toMatchObject([{ id: rows[0], text: typed[0] }, { id: rows[2], text: typed[1] }]);
     expect([await status(a), await status(b)]).toEqual(["", ""]);
   });
 }, 90_000);
