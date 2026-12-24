@@ -175,24 +175,31 @@
   clip-path: polygon(0 0, 100% 0, 50% 100%);
 }
 .youtube-timeline__menu { z-index: 3; }
+/* Transparent sibling targets keep each block a separate accessible button.
+   Lane-level arbitration handles the overlap at touching boundaries. */
 .youtube-timeline button.youtube-timeline__edge {
   position: absolute;
   z-index: 1;
-  width: 15px;
-  height: 14px;
+  height: 22px;
   padding: 0;
-  line-height: 10px;
-  font-size: 14px;
-  font-weight: bold;
-  transform: translateX(-50%);
-  border: 1px solid #f0c56c;
-  background: #302719;
-  color: #f0c56c;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   touch-action: none;
   cursor: ew-resize;
 }
+.youtube-timeline button.youtube-timeline__edge:enabled:hover { background: transparent; }
+.youtube-timeline button.youtube-timeline__edge.is-hovered::after,
+.youtube-timeline button.youtube-timeline__edge:focus-visible::after {
+  content: ""; position: absolute; top: 0; bottom: 0; width: 1px;
+  background: var(--ytl-gold);
+}
+.youtube-timeline__edge[data-edge="start"]::after { left: 4px; }
+.youtube-timeline__edge[data-edge="end"]::after { right: 4px; }
+.youtube-timeline__edge.is-selected { z-index: 2; }
+.youtube-timeline__lane.is-edge-hovered, .youtube-timeline__lane.is-edge-hovered button.youtube-timeline__item { cursor: ew-resize; }
+.youtube-timeline__lane { touch-action: pan-y; }
 .youtube-timeline button[aria-disabled="true"] { opacity: .55; cursor: default; }
-.youtube-timeline button.youtube-timeline__edge:focus-visible { z-index: 2; outline-offset: 0; }
 
 .youtube-timeline__scroll { scroll-padding-top: 60px; }
 .youtube-timeline__header-trim { z-index: 1; }
@@ -203,19 +210,8 @@
   color: var(--ytl-muted);
 }
 
-.youtube-timeline button.youtube-timeline__camera-edge {
-  position: absolute;
-  min-width: 24px;
-  height: 24px;
-  transform: translateX(-50%);
-  padding: 0 3px;
-  color: var(--ytl-gold);
-  cursor: ew-resize;
-  touch-action: none;
-}
 .youtube-timeline button.youtube-timeline__connector {
   position: absolute;
-  top: 76px;
   min-width: 24px;
   height: 24px;
   padding: 0;
