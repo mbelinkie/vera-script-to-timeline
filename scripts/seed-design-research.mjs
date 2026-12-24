@@ -90,13 +90,15 @@ function clipRequest(seed, entry) {
     selection: {
       trackId, transcriptVersion: 1,
       firstSegmentId: seedId("research-segment", entry.key, "first"), lastSegmentId: seedId("research-segment", entry.key, "last"),
+      // The design's clips have exact times, so none carries the approximate-times mark (#1984).
+      firstTokenId: seedId("research-token", entry.key, "first"), lastTokenId: seedId("research-token", entry.key, "last"),
       transcriptStartMs: ms(entry.start), transcriptEndMs: ms(entry.end),
-      exportStartMs: ms(entry.start), exportEndMs: ms(entry.end), text, timingPrecision: "cue",
+      exportStartMs: ms(entry.start), exportEndMs: ms(entry.end), text, timingPrecision: "word",
     },
     languageEvidence: {
       schemaVersion: 2,
-      native: { role: "native", language: "en", text, trackId, trackVersion: 1, timingPrecision: "cue" },
-      english: { role: "english", language: "en", text, trackId, trackVersion: 1, sourceTrackId: trackId, timingPrecision: "cue" },
+      native: { role: "native", language: "en", text, trackId, trackVersion: 1, timingPrecision: "word" },
+      english: { role: "english", language: "en", text, trackId, trackVersion: 1, sourceTrackId: trackId, timingPrecision: "word" },
     },
     notes: entry.title,
     tags: topics,

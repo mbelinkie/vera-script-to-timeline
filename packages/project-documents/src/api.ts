@@ -1,5 +1,6 @@
 import { parsePageCompare, parsePageOperation, parsePageCapture, type PageAuthoringService } from "./page-authoring.js";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { PrincipalRef } from "@vera/contracts";
 import {
   ProjectAuthError,
   type ProjectAuthorizationService,
@@ -29,6 +30,8 @@ export const MAX_PROJECT_API_BODY_BYTES = 512 * 1024;
 /** Full 8 MiB stored document, room for a document-sized edit, and envelope. */
 export const MAX_SCRIPT_SAVE_BODY_BYTES = 16 * 1024 * 1024 + 64 * 1024;
 export const PROJECT_COMMENTS_PATH = /^\/v1\/projects\/([^/]+)\/comments(?:\/(operations|mention-targets))?$/u;
+export const PROJECT_CONTRIBUTIONS_PATH = /^\/v1\/projects\/([^/]+)\/contributions(?:\/(review))?$/u;
+export const PROJECT_DICTIONARY_PATH = /^\/v1\/projects\/([^/]+)\/dictionary(?:\/(words)(?:\/([^/]+))?)?$/u;
 const headers = {
   "Cache-Control": "no-store",
   "Content-Type": "application/json; charset=utf-8",
@@ -127,6 +130,11 @@ export interface ProjectApiDependencies {
   authorization: ProjectAuthorizationService;
   documents: ProjectDocumentService;
   comments?: ProjectCommentService;
+  /** Trusted host adapter. No configured adapter means these routes are absent. */
+  contributions?: {
+    read(projectId: string, principal: PrincipalRef, query: Readonly<Record<string, string>>): Promise<unknown>;
+    review(projectId: string, principal: PrincipalRef, input: { boundaryToken: string; clientMutationId: string }): Promise<unknown>;
+  };
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
   pageAuthoring?: PageAuthoringService;
@@ -158,11 +166,30 @@ function savedHeadCheck(
 export function createProjectApiHandler(deps: ProjectApiDependencies): (request: Request) => Promise<Response> {
   return async (request: Request): Promise<Response> => {
     try {
+      const url = new URL(request.url);
+      const path = url.pathname;
+      const contributionPath = PROJECT_CONTRIBUTIONS_PATH.exec(path);
+      if (contributionPath && !deps.contributions) return response(404, { error: "not_found" });
       if (!deps.identity) throw new ProjectAuthError("authentication_required", 401);
       // Authenticate even for malformed or oversize bodies: no anonymous bypass.
       const principal = await deps.authorization.authenticateRequest(request, deps.identity);
-      const url = new URL(request.url);
-      const path = url.pathname;
+      if (contributionPath) {
+        if (!deps.contributions) return response(404, { error: "not_found" });
+        const projectId = requireUuid(contributionPath[1]);
+        if (request.method === "GET" && !contributionPath[2]) {
+          const query = queryFields(url, ["viewToken", "range", "actorId", "showRemoved", "from", "to", "afterReferenceId", "limit"]);
+          return response(200, await deps.contributions.read(projectId, principal, query));
+        }
+        if (request.method === "POST" && contributionPath[2] === "review") {
+          queryFields(url, []);
+          const body = fields(await jsonBody(request), ["boundaryToken", "clientMutationId"], ["boundaryToken", "clientMutationId"]);
+          if (typeof body.boundaryToken !== "string" || body.boundaryToken.length > 8192) throw new ProjectDocumentInputError("Invalid contribution boundary.");
+          return response(200, await deps.contributions.review(projectId, principal, {
+            boundaryToken: body.boundaryToken, clientMutationId: requireUuid(body.clientMutationId),
+          }));
+        }
+        return response(404, { error: "not_found" });
+      }
       const writeSession = /^\/v1\/projects\/([^/]+)\/write-session$/u.exec(path);
       if (writeSession) {
         if (request.method !== "POST") return response(404, { error: "not_found" });
@@ -301,11 +328,12 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
+      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
       if (presenter) {
         const projectId = presenter[1]!, resource = presenter[2], id = presenter[3];
         const publishes = request.method === "POST" && resource === "analyses" && !id;
-        if (!publishes && (request.method !== "GET" || (resource !== undefined) !== (id !== undefined))) {
+        if (!publishes && (request.method !== "GET" ||
+            (resource === "analyses" || resource === "readings") !== (id !== undefined))) {
           return response(404, { error: "not_found" });
         }
         queryFields(url, []);
@@ -316,6 +344,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             await jsonBody(request, MAX_PRESENTER_ANALYSIS_BODY_BYTES), lease ?? undefined);
           return response(published.duplicateDelivery ? 200 : 201, published);
         }
+        if (resource === "status") return response(200, await deps.presenterRecordings.status(projectId, principal));
         if (resource === "analyses") {
           return response(200, await deps.presenterRecordings.getAnalysis(projectId, principal, id!));
         }
@@ -532,6 +561,26 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           recordHistory: data.recordHistory,
           ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
         }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead)));
+      }
+      const dictionary = PROJECT_DICTIONARY_PATH.exec(path);
+      if (dictionary) {
+        queryFields(url, []);
+        const projectId = requireUuid(dictionary[1]);
+        if (request.method === "GET" && dictionary[2] === undefined) {
+          return response(200, await deps.documents.getDictionary(projectId, principal));
+        }
+        if (request.method === "POST" && dictionary[2] === "words" && dictionary[3] === undefined) {
+          const data = fields(await jsonBody(request), ["word"], ["word"]);
+          return response(200, await deps.documents.addDictionaryWord(projectId, principal, data.word));
+        }
+        if (request.method === "DELETE" && dictionary[3] !== undefined) {
+          if (request.body !== null) throw new ProjectDocumentInputError("Unexpected request body.");
+          let word: string;
+          try { word = decodeURIComponent(dictionary[3]); }
+          catch { throw new ProjectDocumentInputError("Invalid dictionary word encoding."); }
+          return response(200, await deps.documents.removeDictionaryWord(projectId, principal, word));
+        }
+        return response(404, { error: "not_found" });
       }
       const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
       if (!project) return response(404, { error: "not_found" });

@@ -127,18 +127,29 @@ async function writeWebResponse(out: ServerResponse, response: Response, signal:
   if (!out.destroyed) out.end();
 }
 
+/** Who may use this listener at all, from the request line and headers alone. An
+ * admitted request's answer carries the returned headers, whatever the answer is. */
+export type ConnectionGuard = (incoming: IncomingMessage, kind: "http" | "upgrade") => Record<string, string> | undefined;
+
 /** No proxy/forwarded URL interpretation, cookies, CORS or client identity headers. */
 export function createQaHttpListener(
   expectedPort: number,
   handler: (request: Request) => Promise<Response>,
   canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
   drain?: HttpMaintenanceDrain,
+  /** Refuses before a lease or a body; absent, the handler alone decides. */
+  admits?: ConnectionGuard,
 ): (incoming: IncomingMessage, outgoing: ServerResponse) => void {
   // An enrolled browser can still be a viewer without a write lease. Bound
   // simultaneous enlarged buffers across sessions, through handler completion.
   const maxLargeBodies = 2;
   let largeBodies = 0;
   return (incoming, outgoing) => {
+    if (admits) {
+      const answer = admits(incoming, "http");
+      if (!answer) { fail(outgoing, 403, "front_door_required"); return; }
+      for (const [name, value] of Object.entries(answer)) outgoing.setHeader(name, value);
+    }
     if (drain && !drain.isAccepting) { fail(outgoing, 503, "service_unavailable"); return; }
     const work = (async () => {
       const controller = new AbortController();
@@ -258,11 +269,12 @@ export async function listenQaHttp(
   onUpgrade?: (request: IncomingMessage, socket: Duplex, head: Buffer) => void,
   canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
   drain?: HttpMaintenanceDrain,
+  admits?: ConnectionGuard,
 ): Promise<Server> {
   if (bindHost !== "127.0.0.1" || !Number.isSafeInteger(port) || port < 1024 || port > 65535) {
     throw new QaHttpRefusal();
   }
-  const server = createServer(createQaHttpListener(port, handler, canReadLargeBody, drain));
+  const server = createServer(createQaHttpListener(port, handler, canReadLargeBody, drain, admits));
   server.headersTimeout = 10_000;
   server.requestTimeout = 15_000;
   server.keepAliveTimeout = 3_000;
@@ -271,7 +283,10 @@ export async function listenQaHttp(
     if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
   });
   server.on("upgrade", (request, socket, head) => {
-    if (drain && !drain.isAccepting) socket.destroy();
+    if (admits && !admits(request, "upgrade")) {
+      socket.on("error", () => { socket.destroy(); });
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => { socket.destroy(); });
+    } else if (drain && !drain.isAccepting) socket.destroy();
     else if (onUpgrade) onUpgrade(request, socket, head);
     else socket.destroy();
   });

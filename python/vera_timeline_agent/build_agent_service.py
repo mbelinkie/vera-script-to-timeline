@@ -306,6 +306,15 @@ class LoopbackBuildTransport:
     def _root(self) -> str:
         return f"/v1/agent/projects/{self._credentials.project_id}"
 
+    def resolve_inventory(self, report: Mapping[str, Any]) -> None:
+        """Send what Resolve on this Mac offers; the server judges it."""
+        result = self._call("POST", self._root() + "/resolve-inventory", dict(report))
+        if (
+            result.get("recorded") is not True
+            or result.get("checkId") != report["checkId"]
+        ):
+            raise AgentTransportRefusal("Resolve check not recorded")
+
     def poll(self) -> list[str]:
         jobs = self._call("GET", self._root() + "/queue").get("jobIds")
         if not isinstance(jobs, list) or len(jobs) > 50:

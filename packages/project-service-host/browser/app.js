@@ -10,7 +10,7 @@ import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMus
 import { parseHoldSeconds, planVisualOnlyReorder, visualOnlyIds } from "./visual-only-actions.js";
 import { mountResearchPanel, renderFootageUseShortcuts, mountOccurrenceFootage } from "./research-panel.js";
 import { mountResearchStillPanel } from "./research-still-panel.js";
-import { applySelectedStashTransfer, captureWholeRowStash, createStashActions, documentStashSnapshot } from "./stash-actions.js";
+import { applySelectedStashTransfer, captureWholeRowStash, createStashActions, documentStashSnapshot, savedNotice } from "./stash-actions.js";
 import { mountStashPanel } from "./stash-panel.js";
 import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
@@ -39,11 +39,11 @@ const prompterStatus = element("prompter-status");
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const visualCommandKinds = new Set([
   "add_visual_on_selection", "change_visual_type", "delete_visual",
-  "set_visual_range", "set_on_camera_framing", "set_research_still_credit",
+  "set_visual_range", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit",
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match", "edit_presenter_choices",
   "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
 let projectVisualHoldMs;
@@ -487,6 +487,7 @@ function observeLiveAuthoring(binding) {
 }
 const canEditAccount = () => !accountPanel.accountMode() ||
   !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
+const canRename = () => !accountPanel.accountMode() || accountRole === "producer" && !accountPanel.catalogManaged();
 const accountPanel = mountAccountPanel({
   root: element("account-panel"), request: api,
   onAccess: updateAccountAccess,
@@ -523,7 +524,7 @@ function updateAccountAccess(access) {
     for (const control of element("script-rows").querySelectorAll("button, input, select, textarea")) control.disabled = true;
     researchPanel?.close(); researchStillPanel?.close(); stashPanel?.close(false, true);
   } else if (previous !== accountRole && scriptDocument?.projectId === activeProjectId) renderEditor();
-  projectTitle.readOnly = accountRole !== "producer" || accountHold;
+  projectTitle.readOnly = !canRename() || accountHold;
   for (const id of ["undo", "open-sorting", "open-stash", "open-footage"]) element(id).hidden = !canEditAccount();
   element("undo-history").closest("details").hidden = !canEditAccount();
   if (!canEditAccount()) retrySave.hidden = true;
@@ -739,7 +740,7 @@ function prompterDiagnostics(error) {
       return `Prompter validation failed: ${diagnostics.map((item) =>
         typeof item?.message === "string" ? item.message : String(item?.code ?? "Invalid script")).join("; ")}`;
     }
-    return "Prompter validation failed. Resolve the incomplete or conflicting narration and try again.";
+    return "Prompter validation failed. The saved script couldn’t be read. Reload the script and try again.";
   }
   if (error?.status === 401 || error?.status === 403) return "Access to this saved script was refused. Reconnect your browser or check permissions.";
   if (error?.status === 404) return "The saved script is no longer available. Reload to check its status.";
@@ -3702,7 +3703,7 @@ function setSortingMode(active) {
   authoring.classList.toggle("sorting-mode", active);
   element("sorting-view").hidden = !active;
   authoring.classList.toggle("sorting-edit", active && !preview);
-  projectTitle.readOnly = active;
+  projectTitle.readOnly = active || !canRename();
   if (!active) {
     stashScriptDrag = null;
     element("script-rows").inert = false;
@@ -3957,7 +3958,7 @@ function lockExtrasEditor(locked) {
   for (const id of ["script-rows", "stash-panel", "footage-panel", "research-still-panel"]) {
     element(id).inert = locked;
   }
-  projectTitle.readOnly = locked || accountPanel.accountMode() && (accountRole !== "producer" || !canEditAccount());
+  projectTitle.readOnly = locked || !canRename() || !canEditAccount();
   for (const id of ["open-footage", "open-stash"]) element(id).disabled = locked;
   updateUndo();
 }
@@ -4040,7 +4041,7 @@ function retryExtrasWrite() {
         else pending.live.recordExtras(label, body.clientMutationId, body.operation);
       }
       typingGroup = null;
-      return true;
+      return savedNotice(pending.receipt) || true;
     }
     const saved = await api(path);
     if (!sameBasis() || saved.document?.projectId !== projectId || saved.document.id !== prior.id ||
@@ -4084,7 +4085,7 @@ function retryExtrasWrite() {
     void refreshProjection(scriptDocument, true, previousProjection);
     void refreshMusicWarnings();
     scheduleRender(true);
-    return true;
+    return savedNotice(pending.receipt) || true;
   }).catch((error) => {
     // A live saved-head guard refuses only after the server checks for a
     // previously committed mutation. Other errors cannot settle a lost receipt.
@@ -4828,7 +4829,7 @@ element("discard-edit").addEventListener("click", () => {
 
 async function saveName() {
   clearTimeout(saveTimer);
-  if (accountPanel.accountMode() && (accountRole !== "producer" || !canEditAccount())) return;
+  if (!canRename() || !canEditAccount()) return;
   if (!project || pendingExtras || saving || conflicted) return;
   const title = projectTitle.value.trim();
   if (!pendingName) {
@@ -4886,7 +4887,9 @@ projectTitle.addEventListener("keydown", (event) => {
   }
 });
 retrySave.addEventListener("click", () => {
-  if (pendingExtras) void retryExtrasWrite();
+  if (pendingExtras) void retryExtrasWrite().then((saved) => {
+    if (typeof saved === "string") stashPanel.copied(saved);
+  });
   else if (documentSaveFailure) void saveDocument();
   else if (nameSaveFailure) void saveName();
   else liveAuthoring?.retry();

@@ -1,9 +1,12 @@
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { renderComments } from "./z45-comments.js";
+import { refreshComments } from "./comment-refresh.js";
 
 export default {
   id: "z45-comments",
   styleOrder: 145,
+  shouldLoadStyles: ctx => Boolean(ctx.savedProject) &&
+    row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "comments",
   styles: ["z45-comments-header.generated.css", "z45-comments-list.generated.css", "z45-comments.css"],
   async read(ctx, get, scope) {
     const { readCommentPanel } = await import("./z45-comments-model.js");
@@ -13,10 +16,21 @@ export default {
     saved.commentPanelView = await readCommentPanel(get, saved.head, saved.headerContext?.mode, scope, showing);
   },
   mount(ctx) {
+    let refresh, reading = () => ({});
+    const kept = ctx.carry?.(() => ({ ...reading(), due: refresh?.due() }));
+    // A redraw can come just before the comments of its revision do: that must not end the refresh.
+    if (ctx.savedProject.commentAccount?.active && (ctx.savedProject.commentPanelView || kept?.due !== undefined)) {
+      refresh = refreshComments(ctx, undefined, kept?.due);
+      ctx.defer(refresh);
+    }
     if (row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) !== "comments") return;
     let owned, panel, originalLabel;
     // Orphaned and Resolved start collapsed (r36 `cmGrp`); opening one is view state only.
     const expanded = new Set();
+    // A script redraw is not the panel opening: the reader's groups and place stay as they were.
+    reading = () => ({ expanded: [...expanded], opened,
+      place: owned?.some(node => node.contains(ctx.document.activeElement)) ? place : null });
+    for (const key of kept?.expanded ?? []) expanded.add(key);
     const clear = () => {
       for (const node of owned ?? []) node.remove();
       owned = undefined;
@@ -83,12 +97,23 @@ export default {
       }
       panel.dataset.z45CommentsPanel = "1";
       panel.setAttribute("aria-label", "Comments");
-      panel.append(...owned);
+      // An open discussion (Z58) keeps its place under the title: moving it would take its focus.
+      const discussion = panel.querySelector(":scope > [data-z58-discussion]");
+      if (discussion) {
+        discussion.before(owned[0]);
+        discussion.after(...owned.slice(1));
+        for (const list of owned.slice(1)) list.setAttribute("data-z58-hidden", "");
+      } else panel.append(...owned);
     };
     render();
     ctx.defer(clear);
     // Z58 posts a reply and reads the saved comments again: list them anew.
-    const changed = () => render();
+    // An open page refreshes at any moment (#1075), so keep a keyboard reader on their thread.
+    const changed = () => {
+      const held = owned?.some(node => node.contains(ctx.document.activeElement));
+      render();
+      if (held) focusPlace();
+    };
     ctx.frame.addEventListener("vera-comments-changed", changed);
     ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", changed));
     ctx.onResize(() => {
@@ -97,6 +122,14 @@ export default {
       render();
       if (lost) focusPlace();
     });
+    if (ctx.scriptRemountToken) {
+      const active = ctx.document.activeElement;
+      if (kept?.place && (!active || active === ctx.document.body)) {
+        ({ place, opened } = kept);
+        focusPlace();
+      }
+      return;
+    }
     // Opening the panel puts focus on its first thread or group, as r36's
     // cmToggleView does (`cmFocus("[data-cmt-item], [data-cmt-grp]")`).
     const first = panel.querySelector("[data-cmt-item], [data-cmt-grp]");

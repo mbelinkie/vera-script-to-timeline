@@ -27,7 +27,7 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
-  applyProjectSubtitleCopiesMigration,
+  applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration,
 } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
@@ -37,6 +37,7 @@ import type { QaConfig } from "../src/qa-config.js";
 import type { QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, type QaHostInfrastructure, type QaRunningServer } from "../src/serve.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { prepareTransitionFixture, transitionEvidenceFixture } from "./transition-evidence-fixture.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import type { CaptureRaster, PresentationPins, YouTubePresentationProjection } from "../src/youtube-presentation-projection.js";
@@ -150,6 +151,7 @@ const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool)
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
     await applyProjectCollaborationMigration(db);
     return [];
@@ -1092,12 +1094,21 @@ describe("browser authoring over the local project service", () => {
     } finally { await page.close(); }
   });
 
-  it("downloads the exact saved #37 text and sidecar bytes with matching hashes, without Stash or directions", async () => {
+  it("downloads the exact saved #37 text and sidecar bytes with matching hashes: directions in the text, Stash and notes in neither", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     const projectId = await createProject(page, origin, "Saved prompter pair");
     const initial = await appRequest(page, `/authoring/projects/${projectId}/document`);
     const document = prompterBrowserFixture((initial.body as SavedDocument).document);
+    // Everything else a script can hold in private, beside the fixture's parked note.
+    const parkedDirectionId = randomUUID();
+    document.stash![0]!.rows.push({ type: "direction", id: parkedDirectionId, orderKey: "parked-2",
+      text: "STASH DIRECTION PRIVATE", buildBehavior: "none", version: 1 });
+    document.stashOutline!.push({ rowId: parkedDirectionId, kind: "row", parentRowId: null, sectionId: null });
+    document.activeDraft.blocks.push({ type: "note_draft", id: randomUUID(), orderKey: "3",
+      text: "DRAFT NOTE PRIVATE", state: "excluded", version: 1 });
+    document.activeDraft.supportingItems = [{ id: randomUUID(), version: 1, orderKey: "note", role: "editor_note",
+      content: "PRODUCTION NOTE PRIVATE", placement: { kind: "unplaced", reason: "Synthetic" } }];
     await saveDocumentFixture(page, projectId, document);
     let prepareRequests = 0;
     page.on("request", (request) => {
@@ -1136,9 +1147,13 @@ describe("browser authoring over the local project service", () => {
     };
     expect(sidecar.sourceDocument.liveHeadSequence)
       .toBe(saved.document.liveHeadSequence);
-    expect(textBytes.toString("utf8")).toContain("Spoken words.");
-    expect(textBytes.toString("utf8")).not.toMatch(/STASH PRIVATE|NEVER SPEAK THIS DIRECTION|\[SECTION:|\[BEAT /u);
-    expect(sidecarBytes.toString("utf8")).not.toMatch(/STASH PRIVATE|NEVER SPEAK THIS DIRECTION/u);
+    // Every active direction is in the text, in square brackets, where it sits (TL#2009). Nothing else is added.
+    expect(textBytes.toString("utf8")).toBe("[OC] Spoken words. Another sentence!\n\n[NEVER SPEAK THIS DIRECTION]\n");
+    // Saved with the script, so its absence below means something.
+    expect(JSON.stringify(saved.document).match(/STASH PRIVATE|(?:STASH DIRECTION|DRAFT NOTE|PRODUCTION NOTE) PRIVATE/gu)).toHaveLength(4);
+    expect(textBytes.toString("utf8")).not.toMatch(/PRIVATE|\[SECTION:|\[BEAT /u);
+    // The companion data is spoken words only: takes are matched against it.
+    expect(sidecarBytes.toString("utf8")).not.toMatch(/PRIVATE|NEVER SPEAK THIS DIRECTION/u);
 
     await page.locator("#prompter-sections").check();
     await page.locator("#prompter-beats").check();
@@ -1156,6 +1171,9 @@ describe("browser authoring over the local project service", () => {
     expect(await readFile(await optionalText.path())).toEqual(Buffer.from(withOptions.text, "utf8"));
     expect(withOptions.text).toContain("[SECTION: Act One]");
     expect(withOptions.text).toContain("[BEAT ");
+    expect(withOptions.text).toContain("[NEVER SPEAK THIS DIRECTION]");
+    expect(withOptions.text).not.toContain("PRIVATE");
+    expect(withOptions.sidecarJson).not.toMatch(/PRIVATE|NEVER SPEAK THIS DIRECTION/u);
     const optionalSidecarDownload = page.waitForEvent("download");
     await page.locator("#download-prompter-sidecar").click();
     const optionalSidecar = await optionalSidecarDownload;
@@ -1261,7 +1279,7 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   });
 
-  it("reports 409 stale head and 422 validation without allowing either download", async () => {
+  it("reports a 409 stale head without allowing either download", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     const projectId = await createProject(page, origin, "Prompter stale and invalid");
@@ -1279,22 +1297,46 @@ describe("browser authoring over the local project service", () => {
     await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("Reload the script");
     await expect.poll(() => page.locator("#download-prompter-text").isDisabled()).toBe(true);
     await expect.poll(() => page.locator("#download-prompter-sidecar").isDisabled()).toBe(true);
-    await page.locator("#close-prompter").click();
+    await page.close();
+  });
 
-    const newest = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
-    const invalid = structuredClone(newest.document);
-    const narration = invalid.activeDraft.blocks.find((block) => block.type === "narration");
+  it("prepares and downloads a script with no camera choice, labeled OC", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Prompter without a camera choice");
+    const initial = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    const open = prompterBrowserFixture(initial.document);
+    const narration = open.activeDraft.blocks.find((block) => block.type === "narration");
     if (narration?.type !== "narration" || !narration.primaryVisualSequence) throw new Error("Missing narration");
     narration.primaryVisualSequence.slots = [];
-    expect((await appRequest(page, `/authoring/projects/${projectId}/document`, "PUT", {
-      expectedRevision: newest.revision, clientMutationId: randomUUID(), document: invalid,
-    })).status).toBe(200);
-    await page.reload();
+    await saveDocumentFixture(page, projectId, open);
+    // No camera choice is unfinished writing, not a damaged script: it no longer blocks (TL#2009).
+    await page.goto(`${origin}/?project=${projectId}`);
+    await page.locator("#open-prompter").click();
+    await page.locator("#prepare-prompter").click();
+    await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("ready to download");
+    const openDownload = page.waitForEvent("download");
+    await page.locator("#download-prompter-text").click();
+    expect((await readFile(await (await openDownload).path())).toString("utf8"))
+      .toBe("[OC] Spoken words. Another sentence!\n\n[NEVER SPEAK THIS DIRECTION]\n");
+    await expect.poll(() => page.locator("#download-prompter-sidecar").isEnabled()).toBe(true);
+    await page.close();
+  });
+
+  it("reports 422 validation for clashing recording IDs without allowing either download", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Prompter clashing recording IDs");
+    const initial = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    // Two recording passages with one ID could send a take to the wrong line, so that is still refused.
+    await saveDocumentFixture(page, projectId, withClashingPassage(prompterBrowserFixture(initial.document)));
+    await page.goto(`${origin}/?project=${projectId}`);
     await page.locator("#open-prompter").click();
     await page.locator("#prepare-prompter").click();
     await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("Prompter validation failed");
-    await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("primary visual");
+    await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("distinct UUID identities");
     await expect.poll(() => page.locator("#download-prompter-text").isDisabled()).toBe(true);
+    await expect.poll(() => page.locator("#download-prompter-sidecar").isDisabled()).toBe(true);
     await page.close();
   });
 
@@ -1403,6 +1445,78 @@ describe("browser authoring over the local project service", () => {
     await page.locator("#script-rows").waitFor({ state: "visible" });
     expect(await row.count()).toBe(0);
     expect(await read()).toEqual(saved);
+    await page.close();
+  }, 90_000);
+
+  it("#1965 says that a duplicated saved row has no take choices", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Duplicate a chosen take");
+    const model = prompterBrowserFixture(documentFixture(projectId).document);
+    const source = researchNestedNote(840000);
+    source.orderKey = "1";
+    model.activeDraft.blocks[1] = source;
+    const spoken = source.tokens.filter((token) => token.spoken !== false);
+    const chosen = applyRowEditV2(model, model.rowEditRevision ?? 0, { kind: "edit_presenter_choices", changes: [
+      { kind: "use_reading", rowId: source.id, id: randomUUID(), words: { startTokenId: spoken[0]!.id, endTokenId: spoken.at(-1)!.id },
+        readingId: randomUUID(), from: 0, to: spoken.length - 1, chosenBy: "editor" },
+    ] });
+    expect(chosen.ok, JSON.stringify(chosen.diagnostics)).toBe(true);
+    const parked = applyRowEditV2(chosen.document, chosen.document.rowEditRevision ?? 0, {
+      kind: "stash_rows", rowIds: [source.id], bundleId: randomUUID(),
+    });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    await saveDocumentFixture(page, projectId, parked.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
+    await page.locator("#open-stash").click();
+    await page.locator(`[data-stash-row-id="${source.id}"]`).getByRole("button", { name: /^Duplicate as new/ }).click();
+    await page.getByRole("button", { name: "Duplicate as new", exact: true }).click();
+    await expect.poll(() => page.locator("[data-stash-status]").innerText()).toBe(
+      "New copy placed; original kept in Stash. The copy has no take choices. The saved original keeps them.");
+    await page.close();
+  }, 90_000);
+
+  it("#1965 Retry says that a duplicated saved row has no take choices after a lost first answer", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Duplicate a chosen take");
+    const model = prompterBrowserFixture(documentFixture(projectId).document);
+    const source = researchNestedNote(840000);
+    source.orderKey = "1";
+    model.activeDraft.blocks[1] = source;
+    const spoken = source.tokens.filter((token) => token.spoken !== false);
+    const chosen = applyRowEditV2(model, model.rowEditRevision ?? 0, { kind: "edit_presenter_choices", changes: [
+      { kind: "use_reading", rowId: source.id, id: randomUUID(), words: { startTokenId: spoken[0]!.id, endTokenId: spoken.at(-1)!.id },
+        readingId: randomUUID(), from: 0, to: spoken.length - 1, chosenBy: "editor" },
+    ] });
+    expect(chosen.ok, JSON.stringify(chosen.diagnostics)).toBe(true);
+    const parked = applyRowEditV2(chosen.document, chosen.document.rowEditRevision ?? 0, {
+      kind: "stash_rows", rowIds: [source.id], bundleId: randomUUID(),
+    });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    await saveDocumentFixture(page, projectId, parked.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
+    await page.locator("#open-stash").click();
+    const relay = await context.newPage();
+    await relay.goto(origin);
+    let deliveries = 0;
+    await page.route(`**/projects/${projectId}/document/extras-operations`, async (route) => {
+      const result = await appRequest(relay, `/authoring/projects/${projectId}/document/extras-operations`, "POST",
+        route.request().postDataJSON());
+      deliveries += 1;
+      if (deliveries === 1) await route.abort();
+      else await route.fulfill({ status: result.status, json: result.body });
+    });
+    await page.locator(`[data-stash-row-id="${source.id}"]`).getByRole("button", { name: /^Duplicate as new/ }).click();
+    await page.getByRole("button", { name: "Duplicate as new", exact: true }).click();
+    await expect.poll(() => page.locator("#save-status").innerText()).toContain("delivery is unconfirmed");
+    await page.locator("#retry-save").click();
+    await expect.poll(() => page.locator("[data-stash-status]").innerText()).toBe(
+      "New copy placed; original kept in Stash. The copy has no take choices. The saved original keeps them.");
+    expect(deliveries).toBe(2);
+    await relay.close();
     await page.close();
   }, 90_000);
 
@@ -2886,6 +3000,52 @@ describe("browser authoring over the local project service", () => {
         await notice.getByRole("button", { name: "Dismiss" }).click();
         expect(await notice.isHidden()).toBe(true);
       }
+      // #1839: the first save fails. Try again saves that same change, and only then
+      // does the panel say what the trim did, with an Undo trim that works.
+      const beforeRetry = await assertSaved(0, 8);
+      const documentPuts: { clientMutationId: string; expectedRevision: number }[] = [];
+      let refuseSaves = true;
+      let releaseSave: () => void = () => undefined;
+      const heldSave = new Promise<void>(resolve => { releaseSave = resolve; });
+      await page.route(`**${path}`, async route => {
+        if (route.request().method() !== "PUT") { await route.continue(); return; }
+        documentPuts.push(route.request().postDataJSON() as typeof documentPuts[number]);
+        if (refuseSaves) { await route.fulfill({ status: 503, json: { error: "service_unavailable" } }); return; }
+        await heldSave;
+        await route.continue();
+      });
+      try {
+        await commit(await propose("out", 4));
+        const tryAgain = page.getByRole("button", { name: "Try again", exact: true });
+        await tryAgain.waitFor({ state: "visible" });
+        const feedback = panel.locator("[data-occurrence-feedback]");
+        await expect.poll(() => feedback.textContent()).toContain("Trim not applied");
+        // Let the one automatic replay fail too, so only the click can save this.
+        await expect.poll(() => documentPuts.length, { timeout: 10_000 }).toBe(2);
+        await tryAgain.waitFor({ state: "visible" });
+        expect(await notice.isHidden()).toBe(true);
+        expect(await read()).toEqual(beforeRetry);
+        refuseSaves = false;
+        await tryAgain.click();
+        await expect.poll(() => documentPuts.length).toBe(3);
+        expect(await notice.isHidden()).toBe(true);
+        expect(await read()).toEqual(beforeRetry);
+        releaseSave();
+        await expect.poll(() => notice.isVisible()).toBe(true);
+        const retried = await assertSaved(0, 4);
+        expect(retried.revision).toBe(beforeRetry.revision + 1);
+        expect(new Set(documentPuts.map(put => put.clientMutationId)).size).toBe(1);
+        expect(new Set(documentPuts.map(put => put.expectedRevision))).toEqual(new Set([beforeRetry.revision]));
+        expect(await notice.getByRole("status").textContent()).toMatch(/inactive.* s selected$/u);
+        expect(await notice.locator("li").count()).toBeGreaterThan(0);
+        expect(await feedback.textContent()).toBe("");
+        await notice.getByRole("button", { name: "Undo trim" }).click();
+        await assertSaved(0, 8);
+        await expect.poll(() => notice.isHidden()).toBe(true);
+      } finally {
+        releaseSave();
+        await page.unrouteAll({ behavior: "wait" });
+      }
       // Off/on keeps authored IDs; disabled trims carry no consequences.
       await expect.poll(() => toggle.isEnabled()).toBe(true);
       const beforeDisable = await assertSaved(0, 8);
@@ -3346,6 +3506,7 @@ describe("browser authoring over the local project service", () => {
         const editor = page.getByRole("dialog", { name: "YouTube presentation editor" });
         const lane = editor.getByLabel("Camera lane", { exact: true });
         const details = editor.getByLabel("Presentation inspector");
+        const transition = editor.getByLabel("Camera transition", { exact: true });
         const saved = async () => (await projection()).saved!;
         const change = async (action: () => Promise<void>) => {
           const revision = (await read()).revision;
@@ -3366,7 +3527,7 @@ describe("browser authoring over the local project service", () => {
           return added;
         };
         const a = await add(0);
-        await editor.getByRole("button", { name: "Fit all frames" }).click();
+        await editor.getByRole("button", { name: "Show all frames", exact: true }).click();
         const corner = editor.locator(`[data-overlay-id="${a.id}"][data-hit-role="se"]`);
         const outline = editor.locator(`[data-overlay-id="${a.id}"][data-hit-role="body"]`);
         await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -3399,15 +3560,18 @@ describe("browser authoring over the local project service", () => {
         const b = await add(2);
         const pair = lane.locator(`[data-from="${a.id}"][data-to="${b.id}"]`);
         await pair.click();
-        await change(() => details.getByRole("button", { name: "Linear", exact: true }).click());
+        await change(() => transition.getByRole("button", { name: "Linear", exact: true }).click());
         expect(await pair.getAttribute("data-type")).toBe("linear");
-        await change(() => details.getByRole("button", { name: "Frame A end later" }).click());
+        await lane.locator(`[data-item-id="${a.id}"]`).click();
+        const endEdge = lane.getByRole("button", { name: "Frame A end edge", exact: true });
+        await change(() => endEdge.press("ArrowRight"));
         expect(await pair.getAttribute("data-type")).toBe("touching");
-        expect(await details.getByRole("button", { name: "Linear", exact: true }).isDisabled()).toBe(true);
-        await change(() => details.getByRole("button", { name: "Frame A end earlier" }).click());
+        expect(await transition.getByRole("button", { name: "Linear", exact: true }).isDisabled()).toBe(true);
+        await change(() => endEdge.press("ArrowLeft"));
+        await pair.click();
         expect(await pair.getAttribute("data-type")).toBe("linear");
         const linear = await saved();
-        await change(() => details.getByRole("button", { name: "Cut", exact: true }).click());
+        await change(() => transition.getByRole("button", { name: "Cut", exact: true }).click());
         expect(await pair.getAttribute("data-type")).toBe("cut");
         expect(await saved()).toEqual({ ...linear, frames: linear.frames.map(frame =>
           frame.id === a.id ? { ...frame, outgoing: "cut" } : frame) });
@@ -5990,6 +6154,60 @@ describe("browser authoring over the local project service", () => {
     ).toMatchObject({ payload: { kind: "on_camera", framing: "tight" } });
     await page.reload();
     await expect.poll(async () => await stack.locator('.visual-card__framing-choice[aria-pressed="true"]').textContent()).toBe("Tight");
+    await page.close();
+  }, 90_000);
+
+  it("#1963 frames a run of words as Wide, Tight, Wide with one Undo, reload and the same cards on both pages", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Wide and Tight in one passage");
+    const seeded = onCameraDocumentFixture(projectId, "after-still");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await exposeVisualTestApi(page);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const cards = page.locator(`[data-row-id="${seeded.rowId}"] .visuals-list .visual-card__framing-choice[aria-pressed="true"]`);
+    const stored = async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.primaryVisualSequence?.slots
+      .flatMap((slot) => slot.kind === "content" && slot.payload.kind === "on_camera"
+        ? [`${slot.payload.framing ?? "unset"}${slot.payload.framingBy ? " by VERA" : ""}`] : []);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
+    // The passage is words three to eight; the run is words five and six.
+    const setTight = () => page.evaluate(async (rowId) => await window.__veraVisualTest!.queueVisualCommand((document: ScriptDocumentV2) => {
+      const row = document.activeDraft.blocks.find((block) => block.id === rowId);
+      if (row?.type !== "narration") throw new Error("missing row");
+      return { kind: "set_on_camera_framing_range", blockId: rowId,
+        startTokenId: row.tokens[5]!.id, endTokenId: row.tokens[6]!.id, framing: "tight" };
+    }, "Set words Tight"), seeded.rowId);
+    expect(await setTight()).toBe(true);
+    const split = ["wide by VERA", "tight", "wide by VERA"];
+    await expect.poll(stored).toEqual(split);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Set words Tight"]);
+    await page.getByRole("button", { name: "Undo Set words Tight" }).click();
+    await expect.poll(stored).toEqual(["unset"]);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
+    // This page has no Redo (/next/ does); the same choice again writes the same pieces.
+    expect(await setTight()).toBe(true);
+    await expect.poll(stored).toEqual(split);
+    await page.reload();
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
+
+    await page.goto(`${origin}/next/?project=${projectId}`);
+    await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
+    const drawn = page.locator(`[data-z20-block="${seeded.rowId}"] [data-z30-card]`);
+    expect(await drawn.evaluateAll((nodes) => nodes.map((node) =>
+      [node.getAttribute("data-z30-framing"), node.getAttribute("data-next-card-start"), node.getAttribute("data-z30-end")])))
+      .toEqual([["wide", "3", "5"], ["tight", "5", "7"], ["wide", "7", "9"]]);
+    if (process.env.VERA_DESIGN_EVIDENCE_DIR) {
+      await page.locator(`[data-z20-block="${seeded.rowId}"]`).screenshot({ path: join(process.env.VERA_DESIGN_EVIDENCE_DIR, "1963-wide-tight-wide.png") });
+    }
+
+    // The card's own control changes the same saved framing: Wide on the Tight piece makes one Wide passage again.
+    await page.goto(`${origin}/?project=${projectId}`);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
+    await page.locator(`[data-row-id="${seeded.rowId}"] .visuals-list .visual-card`, { has: page.locator('[data-visual-framing="tight"][aria-pressed="true"]') })
+      .getByRole("button", { name: "Wide" }).click();
+    await expect.poll(stored).toEqual(["wide"]);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
     await page.close();
   }, 90_000);
 
@@ -10241,7 +10459,9 @@ describe("browser authoring over the local project service", () => {
         expect(transitionBasis.document.activeDraft).toEqual(before.document.activeDraft);
         await refresh(transitionBasis);
         await focused(addRow);
-        // Actual keyboard traversal within the same shared hover surface.
+        // Actual keyboard traversal within the same shared hover surface: Add row, its ▾ (#1854), Add transition.
+        await page.keyboard.press("Tab");
+        await focused(chosen.getByRole("button", { name: "More ways to add here: Add section", exact: true }));
         await page.keyboard.press("Tab");
         await focused(addTransition);
         expect(await opacity(addTransition)).toBe("1");

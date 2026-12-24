@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { comparisonBasis, savedBasis, checkpointIntent, matchesCheckpointReceipt,
-  createCheckpointSession, compareSaved, createRestoreSession, restoreIntent, matchesRestoreReceipt, matchesRestoredHead } from "../../packages/project-service-host/browser/next/z62-history-actions.js";
+  createCheckpointSession, canApproveCheckpoint, createApprovalSession, compareSaved, createRestoreSession, restoreIntent, matchesRestoreReceipt, matchesRestoredHead } from "../../packages/project-service-host/browser/next/z62-history-actions.js";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const [projectId, documentId, checkpointId, mutationId, rowId] = [1,2,3,4,5].map(id);
@@ -120,20 +120,37 @@ test("invalid, denied and dirty paths cannot falsely acknowledge or allocate a m
   assert.equal(f.session.snapshot().pending,null);
 });
 
-test("foreign receipt and stale mount or writer response retain uncertain intent without acknowledgement", async () => {
-  for (const stale of ["foreign","mount","dirty","closed"]) {
+test("foreign receipt and closed panel retain uncertain intent without acknowledgement", async () => {
+  for (const stale of ["foreign","mount","closed"]) {
     const f = fixture();
     const held = deferred();
     f.opts.request = async () => held.promise;
     const pending = f.submit();
     if (stale === "mount") f.invalidate();
-    if (stale === "dirty") f.setState({...writer,save:"saving"});
     if (stale === "closed") f.abort();
     held.resolve(response({...receipt(f.session.snapshot().pending.body),...(stale==="foreign"?{projectId:id(9)}:{})}));
     assert.equal(await pending,false);
     assert.equal(f.refreshes(),0);
     assert.ok(f.session.snapshot().pending);
     assert.equal(f.session.snapshot().busy,false);
+  }
+});
+
+test("someone else's save while a checkpoint is on its way does not make it uncertain; a lost answer still does", async () => {
+  for (const meanwhile of [{ ...writer, save: "saving" }, { ...writer, revision: 3, digest: digest(3) }]) {
+    for (const [answer, ok] of [["created", true], ["foreign", false], ["lost", false]]) {
+      const f = fixture(), held = deferred();
+      f.opts.request = () => held.promise;
+      const submitting = f.submit();
+      f.setState(meanwhile);
+      const { body } = f.session.snapshot().pending;
+      held.resolve(answer === "lost" ? response(null, 503) : response({ ...receipt(body), ...(answer === "foreign" ? { sourceDigest: digest(3) } : {}) }));
+      assert.equal(await submitting, ok, answer);
+      assert.equal(f.refreshes(), Number(ok));
+      assert.equal(!!f.session.snapshot().pending, !ok);
+      if (ok) assert.equal(f.session.snapshot().error, "");
+      else assert.match(f.session.snapshot().error, /uncertain/u);
+    }
   }
 });
 
@@ -268,4 +285,130 @@ test("definitive initial CAS rejection unlocks; ambiguous delivery followed by d
   assert.ok(f.session.snapshot().pending);
   assert.equal(f.opts.state().restoreLocked,true);
   assert.equal(f.reloads(),0);
+});
+
+const signedIn = role => ({ ...saved, headerContext: { mode: "account", role },
+  requestHeaders: { "X-VERA-Authoring": "1", "X-VERA-CSRF": "synthetic" } });
+
+test("a signed-in Editor or Producer names a checkpoint of the saved shared script; other roles and a page that is not live cannot", async () => {
+  for (const [role, live, ok] of [["editor", true, true], ["producer", true, true], ["editor", false, false],
+    ["viewer", true, false], ["researcher", true, false], [null, true, false]]) {
+    const f = fixture({ saved: signedIn(role), live });
+    assert.equal(await f.submit(), ok, role + " " + live);
+    assert.equal(f.calls.length, Number(ok));
+    if (ok) assert.equal(f.calls[0].options.headers["X-VERA-CSRF"], "synthetic");
+  }
+  const unsaved = fixture({ saved: signedIn("editor"), live: true });
+  unsaved.setState({ ...writer, save: "saving" });
+  assert.equal(await unsaved.submit(), false);
+  assert.equal(unsaved.calls.length, 0);
+});
+
+test("a checkpoint of a shared script names the exact saved head that holds the latest words, or nothing", async () => {
+  // The page still shows revision 2 as saved; the host writes revision 3 when asked.
+  const next = rev(3, "The changed narration, and more");
+  const answer = body => response({ ...receipt(body), document: next.document, sourceDigest: next.digest });
+  const f = fixture({ saved: signedIn("editor"), live: true, settle: async () => next,
+    request: async (path, options) => { f.calls.push({ path, options }); return answer(JSON.parse(options.body)); } });
+  assert.equal(await f.submit(), true);
+  assert.equal(JSON.parse(f.calls[0].options.body).sourceRevision, 3);
+  assert.deepEqual({ ...f.session.named() }, { checkpointId, clientMutationId: mutationId, name: "Cut for Dana", sourceRevision: 3 });
+
+  // One at a time, also while the words are still being saved.
+  const held = deferred();
+  const slow = fixture({ saved: signedIn("editor"), live: true, settle: () => held.promise });
+  const first = slow.submit();
+  assert.equal(slow.session.snapshot().busy, true);
+  assert.equal(await slow.submit(), false);
+  slow.invalidate();
+  held.resolve(writer);
+  assert.equal(await first, false, "History was closed meanwhile");
+  assert.deepEqual(slow.session.snapshot(), { pending: null, busy: false, error: "" });
+
+  for (const settle of [async () => null, async () => { throw Error("offline"); }, async () => before,
+    async () => ({ ...next, document: { ...next.document, id: id(8) } })]) {
+    const refused = fixture({ saved: signedIn("producer"), live: true, settle });
+    assert.equal(await refused.submit(), false);
+    assert.match(refused.session.snapshot().error, /no checkpoint was made/u);
+    assert.equal(refused.session.snapshot().pending, null);
+    assert.equal(refused.session.snapshot().busy, false);
+    assert.deepEqual([refused.calls.length, refused.ids()], [0, 0]);
+  }
+  const ended = fixture({ saved: signedIn("editor"), live: true, settle: async () => {
+    ended.setState({ ...writer, writable: false });
+    return next;
+  } });
+  assert.equal(await ended.submit(), false, "access ended meanwhile");
+  assert.equal(ended.calls.length, 0);
+  // A name that cannot be used asks the host for nothing.
+  const unusable = fixture({ saved: signedIn("editor"), live: true, name: " ", settle: () => assert.fail("settled for no name") });
+  assert.equal(await unusable.submit(), false);
+  assert.match(unusable.session.snapshot().error, /Use a checkpoint name/u);
+
+  // A retry repeats the request as it was; it does not take up newer words.
+  let settles = 0, posts = 0;
+  const lost = fixture({ saved: signedIn("editor"), live: true, settle: async () => { settles++; return writer; },
+    request: async (path, options) => {
+      lost.calls.push({ path, options });
+      if (++posts === 1) throw Error("lost");
+      return response(receipt(JSON.parse(options.body)));
+    } });
+  assert.equal(await lost.submit(), false);
+  assert.match(lost.session.snapshot().error, /uncertain/u);
+  assert.equal(await lost.submit(), true);
+  assert.equal(settles, 1);
+  assert.equal(lost.calls[0].options.body, lost.calls[1].options.body);
+});
+
+function approvalFixture(reply, overrides = {}) {
+  const calls = [], session = createApprovalSession();
+  let refreshes = 0, ids = 10;
+  const opts = { saved: signedIn("producer"), state: () => writer, checkpoint, current: () => true,
+    signal: new AbortController().signal, makeId: () => id(ids++), refresh: async () => { refreshes++; return true; },
+    request: async (path, options) => {
+      calls.push({ path, body: options.body });
+      return reply({ projectId, checkpointId, clientMutationId: JSON.parse(options.body).clientMutationId,
+        approvedBy: id(7), approvedAt: "2026-12-16T00:00:00.000Z", duplicateDelivery: false }, calls.length);
+    }, ...overrides };
+  return { session, calls, submit: () => session.submit(opts), refreshes: () => refreshes };
+}
+
+test("only a Producer approves, and only an unapproved checkpoint of this script", async () => {
+  assert.equal(canApproveCheckpoint(signedIn("producer"), writer, checkpoint), true);
+  assert.equal(canApproveCheckpoint({ ...saved, headerContext: { mode: "local", role: "producer" } }, writer, checkpoint), true);
+  for (const role of ["editor", "researcher", "viewer", null])
+    assert.equal(canApproveCheckpoint(signedIn(role), writer, checkpoint), false, String(role));
+  for (const other of [{ ...checkpoint, approval: { approvedBy: id(7), approvedAt: "2026-12-16T00:00:00Z" } },
+    { ...checkpoint, projectId: id(9) }, { ...checkpoint, documentId: id(9) }, { ...checkpoint, sourceRevision: 3 }, null]) {
+    const f = approvalFixture(body => response(body, 201), { checkpoint: other });
+    assert.equal(await f.submit(), false);
+    assert.equal(f.calls.length, 0);
+  }
+  const f = approvalFixture(body => response(body, 201));
+  assert.equal(await f.submit(), true);
+  assert.deepEqual(f.calls, [{ path: "/authoring/projects/" + projectId + "/checkpoints/" + checkpointId + "/approve",
+    body: JSON.stringify({ clientMutationId: id(10) }) }]);
+  assert.equal(f.refreshes(), 1);
+  assert.deepEqual(f.session.snapshot(), { busy: false, error: "" });
+});
+
+test("a lost approval answer repeats the same request; a refusal does not, and shows someone else's approval", async () => {
+  const lost = approvalFixture((body, n) => { if (n === 1) throw Error("network"); return response({ ...body, duplicateDelivery: true }); });
+  assert.equal(await lost.submit(), false);
+  assert.match(lost.session.snapshot().error, /uncertain/u);
+  assert.equal(await lost.submit(), true);
+  assert.equal(lost.calls[0].body, lost.calls[1].body);
+  for (const other of [{ checkpointId: id(9) }, { projectId: id(9) }, { clientMutationId: id(9) }, { approvedBy: "" }, { approvedAt: "soon" }]) {
+    const wrong = approvalFixture(body => response({ ...body, ...other }, 201));
+    assert.equal(await wrong.submit(), false);
+    assert.match(wrong.session.snapshot().error, /uncertain/u);
+  }
+  for (const [status, refreshes] of [[409, 1], [403, 0]]) {
+    const refused = approvalFixture(() => response({ error: "refused" }, status));
+    assert.equal(await refused.submit(), false);
+    assert.match(refused.session.snapshot().error, new RegExp("rejected \\(HTTP " + status));
+    assert.equal(refused.refreshes(), refreshes);
+    await refused.submit();
+    assert.notEqual(refused.calls[0].body, refused.calls[1].body);
+  }
 });

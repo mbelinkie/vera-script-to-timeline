@@ -583,6 +583,22 @@ def _build(
         "events": events,
         "transitions": transitions or [],
     }
+    if bed:  # The file is long, unless the bed is short because the file is.
+        manifest["timeline"] = {
+            "frameRate": {"numerator": 24, "denominator": 1},
+            "startFrame": 0,
+            "durationFrames": start,
+        }
+        manifest["sources"] = [
+            {
+                "id": f"src-{bed}",
+                "musicAudio": {
+                    "displayFilename": f"{bed}.wav",
+                    "durationSamples": 2000 * (6 if short_bed else 1000),
+                    "sampleRate": 48000,
+                },
+            }
+        ]
     view = {
         "timeline": {"startFrame": 0, "durationFrames": start},
         "tracks": [
@@ -828,6 +844,39 @@ def test_nothing_agreed_changes_nothing(
     assert case.resolve.saves == 0 and not case.project.imported
     assert "Safe to update" in case.said[0]
     assert not (case.output / "update-plan.json").exists()
+
+
+def test_update_says_when_an_accepted_narration_trim_was_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    prepare = case.prepare
+
+    def prepare_with_report(options: cli.UpdateOptions, timings: Any) -> Any:
+        current = prepare(options, timings)
+        (options.output / "build-report.json").write_text(
+            json.dumps(
+                {
+                    "diagnostics": [
+                        {
+                            "code": "SOURCE_MAPPING_MISMATCH",
+                            "severity": "warning",
+                            "message": "It plays in full.",
+                            "entity": {
+                                "kind": "block",
+                                "id": "row-2",
+                                "path": "resolveCut",
+                            },
+                        }
+                    ]
+                }
+            )
+        )
+        return current
+
+    monkeypatch.setattr(case, "prepare", prepare_with_report)
+    case.run(None)
+    assert "Narration trim not used: row row-2: It plays in full." in case.said
 
 
 def test_same_length_swap_updates_one_row_and_keeps_the_rest(

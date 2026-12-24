@@ -26,10 +26,10 @@ it("serves the independent shell, module, CSS and the bundled Inter faces withou
   expect(shell?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
   expect(shell?.headers.get("referrer-policy")).toBe("no-referrer");
   const html = await shell?.text();
-  expect(html).toContain('src="./app.js"');
+  expect(html).toContain('src="/next/app.js"');
   expect(html).toContain('id="next-frame"');
-  expect(html).toContain('href="./foundation-frame.generated.css"');
-  expect(html).toContain('href="./frame.css"');
+  expect(html).toContain('href="/next/foundation-frame.generated.css"');
+  expect(html).toContain('href="/next/frame.css"');
   for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"],
     ["foundation-frame.generated.css", "text/css"], ["frame.css", "text/css"]]) {
     const response = await get("/next/" + path);
@@ -71,7 +71,7 @@ it("serves the DF-53 planner and its existing shared pure helpers through same-o
 });
 
 it("serves the rebuilt divider controller, planner and shared row helper", async () => {
-  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/rows-editor.js"]) {
+  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/next/z20-section-controls.js", "/rows-editor.js"]) {
     const response = await get(path);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toContain("text/javascript");

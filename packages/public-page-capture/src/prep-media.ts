@@ -7,20 +7,25 @@
  * descriptor before passing it to the existing #174/#173 compiler pipeline.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, lstat, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, lstat, open, rename, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
 import { join, resolve } from "node:path";
 
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import type {
   LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2, NarratedVisualPayloadV2,
   ScriptDocumentV2, OccurrenceMediaResolutionV2,
-  StandaloneVisualPayloadV2,
+  StandaloneVisualPayloadV2, YouTubePresentationCapturePinV2,
 } from "@vera/contracts/v2";
 
 import { isDeepStrictEqual } from "node:util";
 import { pagePlacementProblem, selectedPageIdentity } from "@vera/contracts/authoring-v2-page";
 
-import { readPinnedLocalCapture, readPinnedResearchPage, type ResearchPageReadPort } from "./authoring-capture.js";
+import { readPinnedLocalCapture, readPinnedResearchPage, type ResearchPageReadPort,
+  type ResearchPdfPageReadPort, type ResearchPdfInspector } from "./authoring-capture.js";
+import { readResearchPdfPagePin, type ResearchPdfPagePinV1,
+  type ResearchPdfPageManifestV1 } from "@vera/contracts/pdf-page-representation";
+import { attachPinnedResearchPdf, type ResearchPdfAttachmentAuthority } from "./research-pdf-attachment.js";
 import { canonicalJson, type JsonValue, stableUuid } from "./crypto.js";
 import { CaptureDenied, inspectPublicUrl } from "./policy.js";
 import { requestPublicPagePictures } from "./page-pictures.js";
@@ -48,6 +53,10 @@ export interface WebpageCaptureResult {
   readonly highlightRects?: readonly PictureRect[];
   readonly owner?: OccurrenceMediaResolutionV2["owner"];
   readonly selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  /** Explicitly selected and verified original; the registered raster remains
+   * the unchanged Page identity, not a fallback rendering for this pin. */
+  readonly researchPdf?: { readonly path: string; readonly pin: ResearchPdfPagePinV1;
+    readonly manifest: ResearchPdfPageManifestV1 };
 }
 
 export interface WebpagePrepMediaOptions {
@@ -61,7 +70,16 @@ export interface WebpagePrepMediaOptions {
   /** Capture IDs whose origin the trusted host recorded as user supplied. */
   /** Exact pinned reads use the host's current authorized ports, never a URL fallback. */
   readonly pinnedLocal?: Parameters<typeof readPinnedLocalCapture>[0];
-  readonly researchPages?: ResearchPageReadPort;
+  readonly researchPages?: ResearchPageReadPort & Partial<ResearchPdfPageReadPort>;
+  /** Trusted host selection, not a new document field. No automatic upgrade
+   * of old PNG placements or fallback after a selected PDF read fails. */
+  readonly researchPdf?: {
+    readonly pins: ReadonlyMap<string, ResearchPdfPagePinV1>;
+    readonly mode: "online" | "offline";
+    readonly authorize: ResearchPdfAttachmentAuthority;
+    readonly inspect: ResearchPdfInspector;
+    readonly signal?: AbortSignal;
+  };
   readonly suppliedPictures?: Pick<SuppliedPictureReadOptions, "authorization" | "references" | "store"> & {
     readonly captureIds: ReadonlySet<string>;
   };
@@ -87,6 +105,24 @@ interface StoredStill {
 
 const digest = (value: string | Buffer): string =>
   `sha256:${createHash("sha256").update(value).digest("hex")}`;
+
+/** Read at most the admitted bytes, even if a cache file changes after stat. */
+async function boundedStillFile(path: string, maxBytes: number): Promise<Buffer> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size < 1 || stat.size > maxBytes) throw new Error("cached webpage still exceeds byte limit");
+    const bytes = Buffer.alloc(stat.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== stat.size) throw new Error("cached webpage still changed during read");
+    return bytes.subarray(0, offset);
+  } finally { await file.close(); }
+}
 function validateStored(value: unknown, projectId: string, urlDigest: string): StoredStill {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid webpage still receipt");
   const record = value as Partial<StoredStill>;
@@ -103,7 +139,8 @@ function validateStored(value: unknown, projectId: string, urlDigest: string): S
 }
 
 export class ProjectWebpageStillStore {
-  constructor(private readonly projectRoot: string) {
+  constructor(private readonly projectRoot: string,
+    private readonly directoryName: "Webpage Captures" | "Pinned PDF Crops" = "Webpage Captures") {
     if (!resolve(projectRoot).startsWith("/") || !projectRoot.startsWith("/")) {
       throw new TypeError("trusted project root must be absolute");
     }
@@ -111,39 +148,61 @@ export class ProjectWebpageStillStore {
 
   private directory(urlDigest: string): string {
     if (!/^sha256:[a-f0-9]{64}$/u.test(urlDigest)) throw new Error("invalid URL digest");
-    return join(this.projectRoot, "Webpage Captures", urlDigest.slice(7));
+    return join(this.projectRoot, this.directoryName, urlDigest.slice(7));
   }
 
   async read(projectId: string, urlDigest: string): Promise<{ record: StoredStill; path: string } | null> {
+    const found = await this.readInternal(projectId, urlDigest);
+    return found && { record: found.record, path: found.path };
+  }
+
+  async readBounded(projectId: string, urlDigest: string, maxBytes: number): Promise<{ record: StoredStill; path: string; bytes: Buffer } | null> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("invalid webpage still byte limit");
+    return await this.readInternal(projectId, urlDigest, maxBytes);
+  }
+
+  private async readInternal(projectId: string, urlDigest: string, maxBytes?: number): Promise<{ record: StoredStill; path: string; bytes: Buffer } | null> {
     const directory = this.directory(urlDigest);
     let directoryStat;
-    try { directoryStat = await lstat(directory); } catch (error) {
+    try {
+      if (this.directoryName === "Pinned PDF Crops" && !(await lstat(join(this.projectRoot, this.directoryName))).isDirectory())
+        throw new Error("unsafe webpage still store root");
+      directoryStat = await lstat(directory);
+    } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
     if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) throw new Error("unsafe webpage still directory");
     const metadata = join(directory, "receipt.json");
     const raster = join(directory, "capture.png");
-    if (!(await lstat(metadata)).isFile() || !(await lstat(raster)).isFile()) throw new Error("unsafe webpage still file");
-    const record = validateStored(JSON.parse(await readFile(metadata, "utf8")) as unknown, projectId, urlDigest);
-    const bytes = await readFile(raster);
+    const metadataStat = await lstat(metadata), rasterStat = await lstat(raster);
+    if (!metadataStat.isFile() || !rasterStat.isFile()) throw new Error("unsafe webpage still file");
+    if (maxBytes !== undefined && (metadataStat.size > 8192 || rasterStat.size > maxBytes))
+      throw new Error("cached webpage still exceeds byte limit");
+    const metadataBytes = maxBytes === undefined ? await readFile(metadata, "utf8") : (await boundedStillFile(metadata, 8192)).toString("utf8");
+    const record = validateStored(JSON.parse(metadataBytes) as unknown, projectId, urlDigest);
+    if (rasterStat.size !== record.byteLength) throw new Error("cached webpage still byte length mismatch");
+    const bytes = maxBytes === undefined ? await readFile(raster) : await boundedStillFile(raster, maxBytes);
     if (bytes.byteLength !== record.byteLength || digest(bytes) !== record.digest) {
       throw new Error("cached webpage still failed immutable byte verification");
     }
-    return { record, path: raster };
+    return { record, path: raster, bytes };
   }
 
-  async publish(record: StoredStill, bytes: Buffer): Promise<string> {
+  async publish(record: StoredStill, bytes: Buffer, options?: { maxBytes: number; signal?: AbortSignal }): Promise<string> {
+    options?.signal?.throwIfAborted();
+    if (options && bytes.length > options.maxBytes) throw new Error("webpage still exceeds byte limit");
     validateStored(record, record.projectId, record.canonicalUrlDigest);
     if (bytes.byteLength !== record.byteLength || digest(bytes) !== record.digest) {
       throw new Error("capture artifact bytes do not match verified descriptor");
     }
-    const existing = await this.read(record.projectId, record.canonicalUrlDigest);
+    const existing = await this.readInternal(record.projectId, record.canonicalUrlDigest, options?.maxBytes);
     if (existing) {
+      options?.signal?.throwIfAborted();
       if (JSON.stringify(existing.record) !== JSON.stringify(record)) throw new Error("webpage still identity conflict");
       return existing.path;
     }
-    const root = join(this.projectRoot, "Webpage Captures");
+    const root = join(this.projectRoot, this.directoryName);
     await mkdir(root, { recursive: true, mode: 0o700 });
     if (!(await lstat(root)).isDirectory() || (await lstat(root)).isSymbolicLink()) {
       throw new Error("unsafe webpage still store root");
@@ -152,17 +211,20 @@ export class ProjectWebpageStillStore {
     try {
       await writeFile(join(scratch, "capture.png"), bytes, { flag: "wx", mode: 0o600 });
       await writeFile(join(scratch, "receipt.json"), JSON.stringify(record), { flag: "wx", mode: 0o600 });
+      // Cancellation before this atomic commit point cannot expose a still.
+      options?.signal?.throwIfAborted();
       try {
         await rename(scratch, this.directory(record.canonicalUrlDigest));
       } catch (error) {
         if (!["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-        const winner = await this.read(record.projectId, record.canonicalUrlDigest);
+        const winner = await this.readInternal(record.projectId, record.canonicalUrlDigest, options?.maxBytes);
+        options?.signal?.throwIfAborted();
         if (!winner || JSON.stringify(winner.record) !== JSON.stringify(record)) throw new Error("webpage still identity conflict", { cause: error });
       }
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }
-    const published = await this.read(record.projectId, record.canonicalUrlDigest);
+    const published = await this.readInternal(record.projectId, record.canonicalUrlDigest, options?.maxBytes);
     if (!published) throw new Error("webpage still publication missing");
     return published.path;
   }
@@ -172,7 +234,7 @@ export class ProjectWebpageStillStore {
  * Only called after an authorized verified read; cached bytes never confer access.
  */
 export async function publishPinnedPageStill(projectRoot: string, projectId: string,
-  identity: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2, bytes: Buffer) {
+  identity: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2 | YouTubePresentationCapturePinV2, bytes: Buffer) {
   if (!projectRoot.startsWith("/") || digest(bytes) !== identity.rasterDigest) throw new Error("Invalid pinned Page still.");
   // Keep the new pin cache under the existing independently authorized
   // project Media root. Legacy URL and supplied-picture storage is unchanged.
@@ -338,7 +400,11 @@ export async function preparePublicWebpageVisuals(
   const document = structuredClone(authored);
   const store = new ProjectWebpageStillStore(options.projectRoot);
   const captures: WebpageCaptureResult[] = [];
+  const usedPdfPins = new Set<string>();
   const preparePayload = async (payload: VisualPayload, owner: OccurrenceMediaResolutionV2["owner"]): Promise<void> => {
+    const selectedPdf = options.researchPdf?.pins.get(payload.payloadId);
+    if (selectedPdf && (payload.pictureKind !== "capture" || payload.source.kind !== "research_page_revision"))
+      throw new Error("Research PDF pin does not identify a Research Page occurrence.");
     if (payload.pictureKind !== "capture") return;
     const source = payload.source;
     if (source.kind === "research_page_revision" || (source.kind === "capture_revision" && source.identity)) {
@@ -348,15 +414,34 @@ export async function preparePublicWebpageVisuals(
       let identity: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
       let bytes: Buffer;
       if (source.kind === "research_page_revision") {
+        const validateGroups = (revision: Awaited<ReturnType<typeof readPinnedResearchPage>>["revision"]) => {
+          const groups = new Set(revision.groups.map(group => group.id));
+          if (payload.pagePin?.cuedGroupIds.some(id => !groups.has(id)) ||
+              (payload.pageFraming?.target.kind === "group" && !groups.has(payload.pageFraming.target.groupId))) {
+            throw new Error("Pinned Research Page group is unavailable.");
+          }
+        };
+        if (selectedPdf && options.researchPdf) {
+          const pin = readResearchPdfPagePin(selectedPdf);
+          if (!isDeepStrictEqual(pin.source, source)) throw new Error("Research PDF pin does not match the saved Page identity.");
+          const client = options.researchPages;
+          const attached = await attachPinnedResearchPdf({ projectRoot: options.projectRoot,
+            projectId: options.projectId, principal: options.principal, reference, pin,
+            mode: options.researchPdf.mode, authorize: options.researchPdf.authorize, inspect: options.researchPdf.inspect,
+            ...(client?.exactPagePdf && { client: { exactPagePdf: client.exactPagePdf.bind(client) } }),
+            ...(options.researchPdf.signal && { signal: options.researchPdf.signal }), validateRevision: validateGroups });
+          usedPdfPins.add(payload.payloadId);
+          captures.push({ payloadId: payload.payloadId, label: "Pinned Research PDF Page",
+            status: attached.reused ? "reused" : "ready", reason: null, rasterPath: attached.rasterPath,
+            captureId: source.captureId, revisionId: null, artifactDigest: source.rasterDigest,
+            selectedPage: source, owner, researchPdf: { path: attached.pdfPath, pin: attached.pin, manifest: attached.manifest } });
+          return;
+        }
         if (!options.researchPages) throw new Error("Exact Research Page read is unavailable.");
         identity = source;
         const verified = await readPinnedResearchPage(options.researchPages, source);
         bytes = verified.bytes;
-        const groups = new Set(verified.revision.groups.map(group => group.id));
-        if (payload.pagePin?.cuedGroupIds.some(id => !groups.has(id)) ||
-            (payload.pageFraming?.target.kind === "group" && !groups.has(payload.pageFraming.target.groupId))) {
-          throw new Error("Pinned Research Page group is unavailable.");
-        }
+        validateGroups(verified.revision);
       } else {
         if (!options.pinnedLocal || !source.identity) throw new Error("Exact local Page read is unavailable.");
         identity = source.identity;
@@ -417,6 +502,8 @@ export async function preparePublicWebpageVisuals(
       for (const overlay of block.overlayEvents) await preparePayload(overlay.payload, { kind: "overlay_event", blockId: block.id, overlayEventId: overlay.id });
     }
   }
+  if (options.researchPdf && [...options.researchPdf.pins.keys()].some(id => !usedPdfPins.has(id)))
+    throw new Error("Research PDF pin does not identify a saved Page occurrence.");
   return { document, captures };
 }
 
@@ -428,6 +515,7 @@ export async function preparePublicWebpageVisuals(
 export async function bindVerifiedPageOccurrence(
   capture: WebpageCaptureResult, descriptor: OccurrenceMediaResolutionV2,
 ): Promise<OccurrenceMediaResolutionV2> {
+  if (capture.researchPdf) throw new Error("A pinned Research PDF requires the PDF Spotlight media preparation path.");
   const page = capture.selectedPage;
   if (!page || !capture.owner || !capture.rasterPath ||
       (capture.status !== "ready" && capture.status !== "reused") ||

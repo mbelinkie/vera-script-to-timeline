@@ -11,7 +11,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from .build_compiler_bridge import invoke_bridge
+from .build_compiler_bridge import BlockedMediaNeeds, invoke_bridge
 from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .build_timeline_once import _companion
@@ -31,10 +31,10 @@ from .narration.stage_directions import is_direction_only
 from .placeholder_slate import render_placeholder_slate
 from .prep_media_inputs import (
     compiler_media_needs,
+    frozen_still_background,
     prepare_cut_inputs,
     prepare_still_inputs,
     read_json_object,
-    refuse_blurred_background,
 )
 from .prep_media_research_still import (
     KeptStillReader,
@@ -222,6 +222,27 @@ def _narrated_research_occurrences(document: Json) -> list[tuple[Json, Json]]:
         for slot in sequence["slots"]
         if slot["kind"] == "content" and slot["payload"].get("researchClip")
     ]
+
+
+def _shorter_than_narration(document: Json, error: BlockedMediaNeeds) -> str | None:
+    """Name the narrated clips when their length is the only thing refused."""
+    clips = {
+        payload["frameBinding"]["mediaReferenceId"]: _label(payload["researchClip"])
+        for payload, _ in _narrated_research_occurrences(document)
+    }
+    names = []
+    for item in error.diagnostics:
+        name = clips.get(item.get("entityId"))
+        if item.get("code") != "SOURCE_INSUFFICIENT" or name is None:
+            return None
+        names.append(f'"{name}"')
+    if not names:
+        return None
+    return (
+        f"SOURCE_INSUFFICIENT: The range used from {', '.join(dict.fromkeys(names))} "
+        "is shorter than the narration it covers. "
+        "Use a longer range or shorten the narration."
+    )
 
 
 def _bind_updated_narration(
@@ -419,7 +440,6 @@ def prepare_project(
     dependencies = read_json_object(dependency_path)
     if dependencies.get("schemaVersion") != "compiler-dependencies/v2":
         raise ValueError("Prep Media requires v2 compiler settings")
-    refuse_blurred_background(dependencies)
     if speech_cuts and dependencies["compiler"]["version"] == "compiler/v2":
         dependencies["compiler"]["version"] = "compiler/v2-speech-cuts"
     # Builds frozen here retain readable citation text in their report. Builds
@@ -496,10 +516,7 @@ def prepare_project(
         {
             "version": (
                 5
-                if dependencies.get("authoringDefaults", {})
-                .get("imageBackground", {})
-                .get("mode")
-                == "solid"
+                if frozen_still_background(dependencies) is not None
                 else 4
                 if _narrated_research_occurrences(raw_document)
                 else 3
@@ -608,7 +625,12 @@ def prepare_project(
         prepared_script = stage / "script.json"
         prepared_script.write_bytes(canonical_json(document))
         narration(prepared_script, dependencies, media_paths, media_root)
-        needs = compiler_media_needs(prepared_script, dependencies, media_root)
+        try:
+            needs = compiler_media_needs(prepared_script, dependencies, media_root)
+        except BlockedMediaNeeds as error:
+            if short := _shorter_than_narration(document, error):
+                raise ValueError(short) from error
+            raise
         dependencies["timeline"]["durationFrames"] = needs["durationFrames"]
         still_delivery = prepare_still_inputs(
             needs,

@@ -176,4 +176,8 @@ it("#2027 leaves typed words alone for reads that do not show the script and for
   expect((await h.head()).revision).toBe(last.revision + 1);
   await h.type("Typed before a Viewer reads");
   expect(JSON.stringify((await h.send("viewer", "/document")).body)).toContain("Typed before a Viewer reads");
+  // What is recorded is worked out from the script as it is now.
+  await h.type("Typed before asking what is recorded");
+  const typed = await h.head();
+  expect(await h.send("viewer", "/presenter-recordings/status")).toMatchObject({ status: 200, body: { script: { revision: typed.revision + 1 } } });
 });

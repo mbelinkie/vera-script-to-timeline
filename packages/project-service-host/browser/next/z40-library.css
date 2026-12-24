@@ -48,12 +48,12 @@
    keyboard focus does it say so: then, and only then, the control (or the
    wrapper of an input or select, which draw no ::after) becomes the note's
    positioned anchor. Position alone never moves it. */
-#next-side-panel [data-cmt-side-close][data-z40-unwired]:is(:hover, :focus-visible),
+#next-side-panel [data-z40-side-close][data-z40-unwired]:is(:hover, :focus-visible),
 #next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within),
 #next-side-panel [data-fpanel] [data-z40-note-select]:has(> [data-z40-unwired]:is(:hover, :focus-visible)) {
   position: relative;
 }
-#next-side-panel [data-cmt-side-close][data-z40-unwired]:is(:hover, :focus-visible)::after,
+#next-side-panel [data-z40-side-close][data-z40-unwired]:is(:hover, :focus-visible)::after,
 #next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within)::after,
 #next-side-panel [data-fpanel] [data-z40-note-select]:has(> [data-z40-unwired]:is(:hover, :focus-visible))::after {
   content: "Not available yet";
@@ -69,7 +69,7 @@
   white-space: nowrap;
   pointer-events: none;
 }
-#next-side-panel [data-cmt-side-close][data-z40-unwired]:is(:hover, :focus-visible)::after {
+#next-side-panel [data-z40-side-close][data-z40-unwired]:is(:hover, :focus-visible)::after {
   right: 0;
 }
 #next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within)::after,
@@ -77,8 +77,44 @@
   left: 0;
 }
 
+/* Library owns its close affordance even when Comments CSS is not loaded. */
+#next-side-panel [data-z40-side-close]:hover {
+  background: #f1f2f4;
+}
+#next-side-panel [data-z40-side-close]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+
 /* r36's style-focus for the search box and the Usage filter. */
 #next-side-panel [data-fpanel] :is(input[type="search"], [data-fp-use]):focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+
+/* S03 r30/r36 fpNone: the search/filter-specific empty result. */
+#next-side-panel [data-fpanel] [data-fp-none] {
+  display: grid;
+  gap: 6px;
+  padding: 4px 2px;
+}
+#next-side-panel [data-fpanel] [data-fp-none] > span {
+  font: 400 12px/1.5 Inter, sans-serif;
+  color: #3f4650;
+  text-wrap: pretty;
+}
+#next-side-panel [data-fpanel] [data-fp-clear] {
+  justify-self: start;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid #c9cdd3;
+  border-radius: 6px;
+  background: #fff;
+  color: #2b2f36;
+  font: 600 11.5px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+#next-side-panel [data-fpanel] [data-fp-clear]:focus-visible {
   outline: 2px solid #c49b50;
   outline-offset: 1px;
 }

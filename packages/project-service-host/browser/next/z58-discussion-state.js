@@ -4,11 +4,54 @@ import { sameCommentAnchor } from "../comments-composer.js";
 import { createCommentsClient } from "../comments-client.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { commentPanelView, commentTargets } from "./z45-comments-model.js";
-import { replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
+import { typeOf } from "./comment-types.js";
+import { deleteRequest, editRequest, replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
 
 function discussions(view, head) {
   const targets = commentTargets(view, head);
   return targets ? { view, openable: new Set(targets.map(({thread}) => thread.id)) } : null;
+}
+
+/**
+ * Comments read after this page's script was saved again. When the page already shows that very
+ * script, only its number is behind (#1979 draws words before they are saved). Otherwise each thread
+ * keeps the place it had here, but its messages are always the saved ones: an edit or a deletion must
+ * reach a page that has not been drawn again. New threads then wait until it is (`waiting`).
+ */
+export function viewForHead(fresh, {head, showsRevision}, known) {
+  if (!fresh || fresh.projectId !== head.projectId || fresh.documentRevision <= head.revision) return fresh;
+  if (showsRevision?.(fresh.documentRevision)) return {...fresh, documentRevision: head.revision};
+  if (!known) return fresh;
+  const places = new Map(known.threads.map(thread => [thread.id, thread.attachment]));
+  return {...fresh, documentRevision: head.revision, waiting: true, threads: fresh.threads.filter(thread => places.has(thread.id))
+    .map(thread => ({...thread, attachment: places.get(thread.id)}))};
+}
+
+const kept = new WeakMap();
+/**
+ * What one signed-in reader has written on this page: drafts, replies that failed, an edit in
+ * progress, a deletion being confirmed. A redraw replaces the discussion, and must not take any of it.
+ */
+export function discussionWork(account) {
+  let work = account ? kept.get(account) : undefined;
+  if (!work) {
+    work = {drafts: new Map(), failedReplies: new Map(), versions: new Set(), unsaved: new Map(), editing: null, deleting: null, sending: false};
+    if (account) kept.set(account, work);
+  }
+  return work;
+}
+
+/** Every newer read is also what the next script redraw is drawn with. */
+const noted = (saved, fresh) => {
+  if (fresh) saved.keepComments?.(fresh);
+  return fresh;
+};
+
+/** What every comment region shows, from one verified read; null when it cannot be shown. */
+export function projectComments(fresh, saved) {
+  const view = viewForHead(fresh, saved, saved.commentDiscussions?.view);
+  const next = discussions(view, saved.head);
+  return next && {view, discussions: next, panelView: commentPanelView(view, saved.head)};
 }
 
 /** The same single comments read Z22 and Z45 use; only an account session reads comments. */
@@ -57,7 +100,7 @@ export async function postReply(saved, threadId, draft, { request = fetch, makeI
       if (error?.status !== 409) return { posted: false, retry: input };
       conflict = error.body;
     }
-    const view = await client.read(projectId, AbortSignal.timeout(12_000)).catch(() => null);
+    const view = viewForHead(noted(saved, await client.read(projectId, AbortSignal.timeout(12_000)).catch(() => null)), saved, current.view);
     const next = discussions(view, saved.head);
     // Do not replace the composer with a stale view or one that would close it.
     const safe = next?.openable.has(threadId) && view.commentRevision > expectedCommentRevision &&
@@ -107,7 +150,7 @@ export async function postStatus(saved, threadId, kind, {makeId, retry} = {}) {
   }
   const committed = acceptsMutationReceipt(receipt, projectId, body);
   if (!committed && conflict === undefined) return {changed: false, retry: body};
-  const view = await cap.read().catch(() => null);
+  const view = viewForHead(noted(saved, await cap.read().catch(() => null)), saved, current.view);
   if (!cap.active) return {changed: false, denied: true};
   const next = discussions(view, saved.head);
   if (!next?.openable.has(threadId) || view.commentRevision < Math.max(
@@ -128,14 +171,15 @@ export async function postStatus(saved, threadId, kind, {makeId, retry} = {}) {
 
 // A create has its own immutable capture and mutation identity. Never retry a
 // rejected stale anchor on a new document or invent a successful thread.
-export async function postCreate(saved, capture, draft, {makeId, retry} = {}) {
+export async function postCreate(saved, capture, draft, {makeId, retry, type = "ordinary"} = {}) {
   const current = saved.commentDiscussions, cap = saved.commentAccount;
   if (!cap?.active || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {posted:false};
   const active = view => commentTargets(view,saved.head)?.find(({thread,attached}) =>
-    attached && !thread.resolved && sameCommentAnchor(thread.attachment.anchor,capture?.anchor));
+    attached && !thread.resolved && typeOf(thread) === (retry ? retry.operation.type ?? "ordinary" : type) &&
+    sameCommentAnchor(thread.attachment.anchor,capture?.anchor));
   const duplicate = !retry && active(current.view);
   if (duplicate) return {posted:false, duplicateThreadId:duplicate.thread.id};
-  const body = retry ?? createRequest(current.view, capture, draft, makeId);
+  const body = retry ?? createRequest(current.view, capture, draft, makeId, type);
   if (!body || body.operation.kind !== "create" ||
       !sameCommentAnchor(body.operation.anchor,capture?.anchor) ||
       body.operation.anchorCapture?.projectId !== cap.projectId ||
@@ -153,7 +197,7 @@ export async function postCreate(saved, capture, draft, {makeId, retry} = {}) {
   }
   const committed = acceptsMutationReceipt(receipt, cap.projectId, body);
   if (!committed && !Number.isSafeInteger(conflict)) return {posted:false,retry:body};
-  const view = await cap.read().catch(() => null);
+  const view = noted(saved, await cap.read().catch(() => null));
   const minimumRevision = Math.max(current.view.commentRevision, conflict ?? receipt.commentRevision);
   // A document replacement also advances the comment CAS revision. That
   // rejection precedes the server's anchor check. A verified newer basis
@@ -171,6 +215,7 @@ export async function postCreate(saved, capture, draft, {makeId, retry} = {}) {
       !commentTargets(view,saved.head)?.find(t => t.thread.id === thread.id)?.attached ||
       thread.attachment.quotedText !== capture.liveText.quote ||
       messageIn(view,body.operation)?.body !== body.operation.body ||
+      typeOf(thread) !== (body.operation.type ?? "ordinary") ||
       !sameCommentAnchor(thread.attachment.anchor,body.operation.anchor)))
     return {posted:true, refreshRequired:true};
   const existing = !committed && active(view);
@@ -178,3 +223,46 @@ export async function postCreate(saved, capture, draft, {makeId, retry} = {}) {
     duplicateThreadId:existing ? existing.thread.id : undefined, view, discussions:next,
     panelView:commentPanelView(view,saved.head)};
 }
+
+/**
+ * Save a change to one of your own messages. A lost receipt is retried with the exact same request,
+ * so it is never saved twice. A plain "someone else wrote first" conflict saves nothing, so the same
+ * change is sent once more against the comments as they are now.
+ */
+export async function postOwn(saved, build, {retry} = {}) {
+  const cap = saved.commentAccount, current = saved.commentDiscussions;
+  if (!cap?.active || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {saved: false};
+  async function submit(body, again) {
+    if (!body) return {saved: false};
+    let receipt, conflict;
+    try { receipt = await cap.own(body); }
+    catch (error) {
+      if (!cap.active || [401, 403].includes(error?.status)) return {saved: false, denied: true};
+      if (error?.status === 409 && error.body?.error === "version_conflict") conflict = error.body.currentCommentRevision;
+      else return {saved: false, ...(error?.status !== 400 && {retry: body})};
+    }
+    const committed = acceptsMutationReceipt(receipt, cap.projectId, body);
+    if (!committed && conflict === undefined) return {saved: false, retry: body};
+    const fresh = noted(saved, await cap.read().catch(() => null));
+    if (!fresh || fresh.commentRevision < (committed ? receipt.commentRevision : conflict)) {
+      return {saved: committed, ...(committed && {refreshRequired: true})};
+    }
+    const shown = projectComments(fresh, saved);
+    if (!shown) return {saved: committed, refreshRequired: true};
+    if (committed) return {saved: true, ...shown};
+    if (!again) return {saved: false, ...shown};
+    const result = await submit(build(shown.view), false);
+    return result.view ? result : {...shown, ...result};
+  }
+  return submit(retry ?? build(current.view), true);
+}
+
+export const saveEdit = (saved, {threadId, messageId, text, retry}) => {
+  const id = crypto.randomUUID();
+  return postOwn(saved, view => editRequest(view, threadId, messageId, text, () => id), {retry});
+};
+
+export const deleteOwn = (saved, {threadId, messageId, retry}) => {
+  const id = crypto.randomUUID();
+  return postOwn(saved, view => deleteRequest(view, threadId, messageId, () => id), {retry});
+};

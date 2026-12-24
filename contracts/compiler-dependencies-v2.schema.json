@@ -83,6 +83,13 @@
         "$ref": "#/$defs/PreparedMediaBindingV1"
       }
     },
+    "youtubePages": {
+      "description": "Verified page pictures for enabled YouTube presentations. Absent when none is enabled.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/YouTubePageInputV1"
+      }
+    },
     "presenterAlignmentResolutions": {
       "type": "array",
       "items": {
@@ -1135,6 +1142,31 @@
         { "$ref": "script-document-v2.schema.json#/$defs/ResearchPageRevisionSourceV2" }
       ]
     },
+    "YouTubePageInputV1": {
+      "description": "raster is the decoded size of the pinned page picture; clip is the clip's display size after any pixel aspect ratio.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["payloadId", "capture", "raster", "clip"],
+      "properties": {
+        "payloadId": { "$ref": "#/$defs/EntityId" },
+        "capture": { "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationCapturePinV2" },
+        "raster": { "$ref": "#/$defs/PixelSizeV1" },
+        "clip": { "$ref": "#/$defs/PixelSizeV1" },
+        "framing": {
+          "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationCropV2",
+          "description": "The one framing held for this use. Absent when the placement moves the camera or lights a highlight."
+        }
+      }
+    },
+    "PixelSizeV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "height": { "$ref": "#/$defs/PositiveSafeInteger" }
+      }
+    },
     "OccurrenceMediaResolutionV2": {
       "type": "object",
       "additionalProperties": false,
@@ -1573,7 +1605,29 @@
         }
       }
     },
-    "PreparedStillBackgroundV1": {
+    "BlurredCopyStillBackgroundV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "const": "blurred_copy"
+        }
+      }
+    },
+    "StillBackgroundV1": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SolidStillBackgroundV1"
+        },
+        {
+          "$ref": "#/$defs/BlurredCopyStillBackgroundV1"
+        }
+      ]
+    },
+    "PreparedSolidStillBackgroundV1": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1597,6 +1651,36 @@
           "$ref": "#/$defs/PositiveSafeInteger"
         }
       }
+    },
+    "PreparedBlurredCopyStillBackgroundV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "mode": {
+          "const": "blurred_copy"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "PreparedStillBackgroundV1": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/PreparedSolidStillBackgroundV1"
+        },
+        {
+          "$ref": "#/$defs/PreparedBlurredCopyStillBackgroundV1"
+        }
+      ]
     },
     "PreparedMediaBindingV1": {
       "type": "object",

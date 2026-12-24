@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
+import { transitionChanges, type TransitionPlanSnapshot } from "./outbound-review-transitions.js";
+
 // The review snapshots need only the fields read by review_target_rules.py.
 interface Block {
   readonly id: string;
@@ -12,6 +14,7 @@ interface DocumentSnapshot {
   readonly id?: string;
   readonly projectId?: string;
   readonly rowAudioSpans?: readonly { readonly startRowId: string }[];
+  readonly rowTransitions?: readonly { readonly fromRowId?: string; readonly toRowId: string }[];
   readonly activeDraft: { readonly blocks: readonly Block[] };
 }
 
@@ -20,14 +23,15 @@ interface FrameRange {
   readonly endFrame: number;
 }
 
-interface ReviewEvent {
+export interface ReviewEvent {
   readonly eventId: string;
   readonly kind: string;
   readonly trackId: string;
   readonly recordRange: FrameRange;
   readonly sourceRange: FrameRange | null;
-  readonly provenance: { readonly blockId: string; readonly sourceId?: string | null; readonly deliveredSourceHash?: string | null };
+  readonly provenance: { readonly blockId: string; readonly sourceId?: string | null; readonly originalSourceHash?: string | null; readonly deliveredSourceHash?: string | null };
   readonly pictureTreatment?: unknown;
+  readonly youtubePageComposite?: unknown;
   readonly trackRole?: string;
   readonly resolveClip?: unknown;
   readonly music?: {
@@ -38,8 +42,9 @@ interface ReviewEvent {
   };
 }
 
-interface ManifestSnapshot {
+export interface ManifestSnapshot {
   readonly events: readonly ReviewEvent[];
+  readonly transitions?: readonly TransitionPlanSnapshot[];
 }
 
 export interface OutboundReviewInput {
@@ -47,6 +52,16 @@ export interface OutboundReviewInput {
   readonly currentDocument: DocumentSnapshot;
   readonly baselineManifest: ManifestSnapshot;
   readonly currentManifest: ManifestSnapshot;
+  /** Resolve edits answered "Keep current script" in the last inbound review. */
+  readonly resolveCorrections?: readonly ResolveCorrection[];
+}
+
+export interface ResolveCorrection {
+  readonly rows: readonly string[];
+  readonly resolveItemIds: readonly string[];
+  /** For clips in a gap, which have no script row: the row they follow. */
+  readonly afterRowId: string | null;
+  readonly cannotUpdate: string | null;
 }
 
 interface VersionNotice {
@@ -59,6 +74,8 @@ export interface OutboundReviewCard extends VersionNotice {
   rows: string[];
   kinds: string[];
   disposition: "selected";
+  /** Why VERA can't carry this change out yet, whatever Resolve holds. */
+  cannotUpdate?: string;
 }
 
 export interface OutboundReviewResult {
@@ -147,7 +164,7 @@ function rowShape(events: readonly ReviewEvent[]): Map<string, string> {
       event.kind, event.trackId, event.recordRange.startFrame - start,
       event.recordRange.endFrame - event.recordRange.startFrame,
       source?.startFrame, source?.endFrame, event.provenance.deliveredSourceHash, event.resolveClip,
-      event.pictureTreatment ?? null,
+      event.pictureTreatment ?? null, event.youtubePageComposite ?? null,
     ])];
   }));
 }
@@ -157,6 +174,24 @@ function shapeChanged(before: readonly ReviewEvent[], after: readonly ReviewEven
   const newShape = rowShape(after);
   return oldShape.size !== newShape.size ||
     [...oldShape].some(([id, shape]) => newShape.get(id) !== shape);
+}
+
+// T13: the media a row's own clips show. A prepared file is cut per use, so
+// compare the original, never the delivered file.
+function sources(events: readonly ReviewEvent[]): Set<string> {
+  const found = events.filter((event) => event.kind !== "narration").map(({ provenance, resolveClip }) =>
+    provenance.originalSourceHash || provenance.sourceId || (resolveClip as { mediaId?: string } | null | undefined)?.mediaId);
+  return new Set(found.filter((source): source is string => Boolean(source)));
+}
+
+/** T13: two rows that each took a clip the other gave up are one change (C13). */
+function clipTrades(rows: readonly string[], before: Map<string, ReviewEvent[]>, after: Map<string, ReviewEvent[]>): string[][] {
+  const moves = rows.map((row) => {
+    const old = sources(before.get(row) ?? []), now = sources(after.get(row) ?? []);
+    return { row, lost: [...old].filter((item) => !now.has(item)), gained: new Set([...now].filter((item) => !old.has(item))) };
+  });
+  return moves.flatMap((a, index) => moves.slice(index + 1).flatMap((b) =>
+    a.lost.some((item) => b.gained.has(item)) && b.lost.some((item) => a.gained.has(item)) ? [[a.row, b.row]] : []));
 }
 
 function card(rows: string[], kind: string): OutboundReviewCard {
@@ -204,17 +239,22 @@ function headingShapes(document: DocumentSnapshot): Map<string, string> {
   return result;
 }
 
-// T13: preserve the prototype's first-overlap grouping and sorted kind union.
+// T13: changes that touch the same row are one card. A trade can join two groups.
 function mergeCards(raw: OutboundReviewCard[]): OutboundReviewCard[] {
   const merged: OutboundReviewCard[] = [];
   for (const next of raw) {
-    const previous = merged.find((existing) => existing.rows.some((row) => next.rows.includes(row)));
-    if (!previous) {
+    const [first, ...others] = merged.filter((existing) => existing.rows.some((row) => next.rows.includes(row)));
+    if (!first) {
       merged.push(next);
       continue;
     }
-    previous.rows.push(...next.rows.filter((row) => !previous.rows.includes(row)));
-    previous.kinds = [...new Set([...previous.kinds, ...next.kinds])].sort();
+    for (const other of [...others, next]) {
+      first.rows.push(...other.rows.filter((row) => !first.rows.includes(row)));
+      first.kinds = [...new Set([...first.kinds, ...other.kinds])].sort();
+      const reason = first.cannotUpdate ?? other.cannotUpdate;
+      if (reason) first.cannotUpdate = reason;
+    }
+    for (const absorbed of others) merged.splice(merged.indexOf(absorbed), 1);
   }
   return merged;
 }
@@ -254,6 +294,12 @@ function newerRows(opened: DocumentSnapshot, latest: DocumentSnapshot): Set<stri
   const changed = movedRows([...before.keys()], [...after.keys()]);
   for (const row of new Set([...before.keys(), ...after.keys()])) {
     if (!isDeepStrictEqual(before.get(row), after.get(row))) changed.add(row);
+  }
+  const transitions = (doc: DocumentSnapshot) => new Map((doc.rowTransitions ?? [])
+    .map((pair) => [`${pair.fromRowId ?? ""}|${pair.toRowId}`, pair]));
+  const oldPairs = transitions(opened), newPairs = transitions(latest);
+  for (const key of new Set([...oldPairs.keys(), ...newPairs.keys()])) {
+    if (!isDeepStrictEqual(oldPairs.get(key), newPairs.get(key))) changed.add(key);
   }
   return changed;
 }
@@ -323,10 +369,11 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
     owners.add(owner);
   }
 
-  const cards = mergeCards([
+  let cards = mergeCards([
     ...runs(added, after).map((rows) => card(rows, "rows-added")),
     ...runs(removed, before).map((rows) => card(rows, "rows-removed")),
     ...runs(moved, after).map((rows) => card(rows, "rows-moved")),
+    ...clipTrades(changed, beforeEvents, afterEvents).map((rows) => card(rows, "clips-traded")),
     // Moved rows already have their structural card, even if also edited.
     ...changed.filter((row) => !moved.has(row)).map((row) => card([row], "row-edited")),
     ...[...before, ...after.filter((row) => !beforeSet.has(row))]
@@ -337,8 +384,29 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   for (const id of [...new Set([...oldHeadings.keys(), ...newHeadings.keys()])].sort()) {
     if (oldHeadings.get(id) !== newHeadings.get(id)) cards.push(card([id], "marker"));
   }
+  const transitions = transitionChanges(baselineManifest, currentManifest, after, added);
+  for (const entry of cards) {
+    if (entry.kinds.some((kind) => kind !== "marker" && kind !== "music") &&
+        entry.rows.some((row) => transitions.unprovedRows.has(row))) {
+      entry.cannotUpdate = "Changing a row next to a transition is not proved yet.";
+    }
+  }
+  for (const { boundary, kind, reason } of transitions.changes) {
+    cards.push({ ...card([boundary], kind), ...(reason ? { cannotUpdate: reason } : {}) });
+  }
+  // Kept over Resolve's edit: the row goes back to the script on Update.
+  const corrections = input.resolveCorrections ?? [];
+  cards = mergeCards([...cards, ...corrections.map(({ rows, cannotUpdate }) =>
+    ({ ...card([...rows], "resolve-correction"), ...(cannotUpdate ? { cannotUpdate } : {}) }))]);
   const order = presentationOrder(baselineDocument, currentDocument);
-  const rank = (entry: OutboundReviewCard) => Math.min(...entry.rows.map((row) => order.get(row)!));
+  for (const { rows, afterRowId } of corrections) {
+    for (const row of rows) {
+      if (!row.includes("|") && !order.has(row)) order.set(row, afterRowId === null ? -0.5 : order.get(afterRowId)! + 0.25);
+    }
+  }
+  // A transition sits on the divider just before its second row.
+  const place = (row: string) => row.includes("|") ? order.get(row.slice(row.indexOf("|") + 1))! - 0.5 : order.get(row)!;
+  const rank = (entry: OutboundReviewCard) => Math.min(...entry.rows.map(place));
   cards.sort((a, b) => rank(a) - rank(b));
   return {
     cards: latest ? flagNewerScriptRows(cards, currentDocument, latest) : cards,
