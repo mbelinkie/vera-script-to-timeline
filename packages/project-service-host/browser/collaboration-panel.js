@@ -53,7 +53,7 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
   const restoreNotice = node("div", "collaboration-panel__restore-notice", restoreDraftMessage);
   restoreNotice.hidden = true;
   // #2046: who locked the script, and any words the lock came before.
-  const lockNotice = node("div", "collaboration-panel__restore-notice");
+  const lockNotice = node("div", "collaboration-panel__lock-notice");
   lockNotice.setAttribute("role", "status");
   lockNotice.hidden = true;
   root.append(panel, restoreNotice, lockNotice);

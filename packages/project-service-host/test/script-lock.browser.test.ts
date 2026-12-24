@@ -219,7 +219,7 @@ it("the classic editor follows the lock too, and keeps refused words to copy", a
     const { h, open } = s;
     const alex = await open("editor");
     await alex.goto(`${h.origin}/?project=${h.projectId}`);
-    const row = alex.locator("[data-narration-editor]").first(), notice = alex.locator(".collaboration-panel__restore-notice");
+    const row = alex.locator("[data-narration-editor]").first(), notice = alex.locator(".collaboration-panel__lock-notice");
     const synced = () => expect.poll(() => alex.locator(".collaboration-panel__sync").innerText(), { timeout: 40_000 }).toBe("Synced");
     await synced();
     await row.click();
@@ -227,7 +227,7 @@ it("the classic editor follows the lock too, and keeps refused words to copy", a
     await alex.keyboard.type(" typed");
     await lock(s, true);
     expect(await savedTexts(h)).toEqual(["Classic row typed"]);
-    await expect.poll(() => notice.last().innerText()).toBe("Locked by a Producer. You can read and comment.");
+    await expect.poll(() => notice.innerText()).toBe("Locked by a Producer. You can read and comment.");
     await expect.poll(() => row.count()).toBe(0);
     await lock(s, false);
     await expect.poll(() => row.count()).toBe(1);
@@ -239,7 +239,7 @@ it("the classic editor follows the lock too, and keeps refused words to copy", a
     await expect.poll(() => alex.locator(".collaboration-panel__sync").innerText()).toBe("Offline · changes kept here");
     await lock(s, true);
     await alex.context().setOffline(false);
-    await expect.poll(() => notice.last().innerText(), { timeout: 45_000 }).toBe("Locked by a Producer. You can read and comment. " +
+    await expect.poll(() => notice.innerText(), { timeout: 45_000 }).toBe("Locked by a Producer. You can read and comment. " +
       "The script was locked before this was saved. Copy it here: Classic row typed offline");
     expect(await savedTexts(h)).toEqual(["Classic row typed"]);
   });
