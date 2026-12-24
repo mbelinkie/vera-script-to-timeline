@@ -4,7 +4,7 @@ import type { SqlClient } from "@vera/project-authorization";
 
 import { ProjectDocumentError, sha256 } from "./model.js";
 
-/** See docs/design/2031-version-storage.md. */
+/** The design note for #2031 explains the format and its risks. */
 export interface StoredVersion {
   readonly content_digest: string;
   /** The whole script, or null when this version is stored as a difference. */
