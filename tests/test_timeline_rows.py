@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -147,6 +148,67 @@ def test_a_merged_row_goes_with_the_row_that_took_its_words() -> None:
         assert {row: set(members) for row, (members, _) in units.items()} == {
             row: unit for row in unit
         }
+
+
+def _told(*rows: tuple[str, str]) -> dict[str, Any]:
+    value, _, _ = _script("x", [(row, row, 10) for row, _ in rows])
+    for block, (_, text) in zip(value["activeDraft"]["blocks"], rows, strict=True):
+        block["text"] = text
+    return dict(value)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "together"),
+    [
+        # Joined to the next row, alone and two at once.
+        ("a=One. b=Two. c=Three.", "a=One. c=Two. Three.", ["bc"]),
+        ("a=One. b=Two. c=Three.", "c=One. Two. Three.", ["abc"]),
+        # Split off the end, off the start, and in three.
+        ("a=One two. b=Three.", "a=One x=two. b=Three.", ["ax"]),
+        ("a=One two. b=Three.", "x=One a=two. b=Three.", ["ax"]),
+        ("a=One two six.", "a=One x=two y=six.", ["axy"]),
+        # Only some words joined the next or the previous row.
+        ("a=One two. b=Three.", "a=One b=two. Three.", ["ab"]),
+        ("a=One b=two Three.", "a=One two b=Three.", ["ab"]),
+        # Several of these at once, and a join beside a rewrite.
+        ("a=One b=two three four. c=Five", "a=One c=Two x=three four. Five", ["bcx"]),
+        ("a=One b=Two ten six c=Six", "a=New c=Two ten six. Seven", ["bc"]),
+        # Taken out and typed again as a new row.
+        ("a=One b=Two c=Three", "a=One x=Two c=Three", ["bx"]),
+        # Part of a word is not the word, and a plain cut or rewrite ties nothing.
+        ("a=We saw them. b=run", "a=We watched the runners.", []),
+        ("a=We saw b=the race", "a=We saw the runners", []),
+        ("a=One b=Two c=Three", "a=One c=Three four", []),
+        ("a=One b=Two", "a=One x=Six b=Two", []),
+        ("a=One two b=Three", "a=One b=Three", []),
+    ],
+)
+def test_rows_that_hand_words_to_each_other_are_chosen_together(
+    before: str, after: str, together: list[str]
+) -> None:
+    def told(script: str) -> dict[str, Any]:
+        parts = re.split(r"\s*\b([a-z])=", script)[1:]
+        return _told(*zip(parts[::2], parts[1::2], strict=True))
+
+    units = row_changes(told(before), told(after)).units
+    assert {row: "".join(sorted(members)) for row, (members, _) in units.items()} == {
+        row: unit for unit in together for row in unit
+    }
+
+
+def test_a_new_row_opens_its_section_past_a_row_still_to_be_removed() -> None:
+    before, _, _ = _script("1", [A, B, C], sections={"c": "two"})
+    after, _, _ = _script("2", [A, D, C], sections={"d": "two"})
+
+    def order(chosen: set[str]) -> list[str]:
+        mixed = mixed_document(before, after, chosen)
+        return [block["id"] for block in mixed["activeDraft"]["blocks"]]
+
+    assert order({"d"}) == ["a", "b", "two", "d", "c"]
+    assert order({"b", "d"}) == ["a", "two", "d", "c"]
+    # The same when the row before the heading has still to move away.
+    after, _, _ = _script("2", [A, D, C, B], sections={"d": "two"})
+    assert order({"d"}) == ["a", "b", "two", "d", "c"]
 
 
 def test_a_new_row_that_opens_a_section_takes_the_heading() -> None:
