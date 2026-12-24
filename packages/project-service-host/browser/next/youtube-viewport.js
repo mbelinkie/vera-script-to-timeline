@@ -220,7 +220,6 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     image.style.width = px(page.width);
     image.style.height = px(page.height);
     image.style.transform = `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`;
-<<<<<<< HEAD
     if (textLogical) {
       const ratio = textPageScale(textLogical, page);
       if (ratio !== null) textHost.style.transform = `translate(${view.tx}px, ${view.ty}px) scale(${view.scale * ratio})`;
@@ -230,10 +229,7 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
       const boxes = textPreview?.(textSelection, textLogical, page, props.textShape) ?? [];
       for (const rect of boxes) if (rectOnPage(rect, page)) position(make("div", "yt-viewport__draft", textDraft), rect);
     }
-    live.hidden = !rectOnPage(props.liveRect, page);
-=======
     live.hidden = !rectReachesPage(props.liveRect, page);
->>>>>>> origin/main
     if (!live.hidden) position(live, props.liveRect);
     draft.hidden = !rectOnPage(props.draftRect, page);
     if (!draft.hidden) position(draft, props.draftRect);

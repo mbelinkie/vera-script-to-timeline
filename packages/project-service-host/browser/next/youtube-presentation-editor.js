@@ -129,11 +129,7 @@ export function createPresentationEditorController({ projection, current, publis
     const sourceResolution = cropResolution(liveRect, projection.pageWidth, projection.pageHeight,
       projection.capture, projection.outputRaster);
     return {
-<<<<<<< HEAD
-      selection, item, pending, textStatus, textMode, textShape, transition, edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
-=======
-      selection, item, pending, transition, framings: projection.framings ?? [], edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
->>>>>>> origin/main
+      selection, item, pending, textStatus, textMode, textShape, transition, framings: projection.framings ?? [], edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
       cropResolution: sourceResolution,
       canUndo: editable() && historyAvailable("undo"), canRedo: editable() && historyAvailable("redo"),
       selectedLabel,
@@ -153,12 +149,8 @@ export function createPresentationEditorController({ projection, current, publis
   const cancel = () => {
     if (pending?.anchor && (pending.kind === "camera" || !commit)) emit({ type: "cancel-add", kind: pending.kind, anchor: pending.anchor });
     if (gesture?.target && !commit) emit({ type: "geometry", selection: gesture.target, sample: { ...gesture.sample, phase: "cancel" } });
-<<<<<<< HEAD
-    pending = gesture = draft = edgeGesture = cameraDraft = cameraGuideX = null;
-    resetText();
-=======
     pending = gesture = draft = edgeGesture = cameraDraft = cameraGuides = null;
->>>>>>> origin/main
+    resetText();
   };
   const select = next => {
     if (!active() || transaction || locked || !saved?.enabled || !imageSrc || !next) return;
@@ -169,11 +161,7 @@ export function createPresentationEditorController({ projection, current, publis
     if (!active() || !editable()) return;
     const token = {};
     const before = projection;
-<<<<<<< HEAD
-    transaction = token; pending = gesture = draft = edgeGesture = cameraDraft = cameraGuideX = null; resetText(); message = ""; change();
-=======
-    transaction = token; pending = gesture = draft = edgeGesture = cameraDraft = cameraGuides = null; message = ""; change();
->>>>>>> origin/main
+    transaction = token; pending = gesture = draft = edgeGesture = cameraDraft = cameraGuides = null; resetText(); message = ""; change();
     let result;
     try { result = await action(before); } catch { result = { ok: false, message: "Presentation save could not be confirmed. Reopen this footage." }; }
     if (!active() || transaction !== token) return;
