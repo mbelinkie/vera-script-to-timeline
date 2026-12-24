@@ -1,0 +1,24 @@
+/* Read-only History shell; shared rows and review marks live in a separate shadow root. */
+.history-visual-compare { display: grid; gap: 10px; min-width: 0; color: #f2efe8; background: #15181c; padding: 12px; }
+.history-visual-compare h2, .history-visual-compare h3, .history-visual-compare p { margin: 0; overflow-wrap: anywhere; }
+.history-visual-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.history-visual-controls select, .history-visual-content select { max-width: 100%; min-width: 0; }
+.history-visual-controls select, .history-visual-controls button, .history-visual-content select {
+  min-height: 32px; padding: 4px 8px; color: #f2efe8; background: #2b3139; border: 1px solid #626b78; border-radius: 5px; font: inherit;
+}
+.history-visual-controls :focus-visible, .history-visual-content :focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
+.history-visual-controls button:disabled { opacity: .55; }
+.history-visual-content { display: grid; gap: 8px; min-width: 0; }
+.history-visual-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.history-visual-side { display: grid; grid-row: span 6; grid-template-rows: subgrid; min-width: 0; }
+.history-visual-side-heading { display: grid; align-content: start; gap: 5px; min-width: 0; }
+.history-visual-side-heading h4 { margin: 0; color: #f2efe8; }
+.history-visual-marks { margin: 0; padding-left: 18px; overflow-wrap: anywhere; }
+.history-visual-canvas { min-width: 0; }
+.history-visual-stage { min-width: 0; overflow: auto; }
+.history-visual-facts { display: grid; gap: 8px; min-width: 0; }
+.history-visual-fact { display: grid; gap: 6px; padding: 8px; background: #232830; border: 1px solid #4d5561; border-radius: 5px; min-width: 0; }
+.history-visual-fact-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.history-visual-fact-pair > div { display: grid; align-content: start; gap: 5px; min-width: 0; }
+.history-visual-prose { white-space: pre-wrap; }
+.history-visual-fact pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
