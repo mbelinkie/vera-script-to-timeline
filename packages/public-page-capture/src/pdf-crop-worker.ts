@@ -46,7 +46,12 @@ export function planPdfCrop(manifest: QualifiedManifest, request: PdfCropRequest
       crop.y + crop.height > manifest.logicalRegion.height) throw new PdfCropRefusal("invalid_crop");
   if (![width, height].every(v => Number.isSafeInteger(v) && v > 0 && v <= MAX_SIDE) ||
       width * height > MAX_PIXELS) throw new PdfCropRefusal("resource_limit");
-  const density = width / crop.width;
+  const rawDensity = width / crop.width;
+  // Logical coordinates clipped at a page edge can differ from the exact
+  // pixel-grid extent by a few floating-point ULPs. Use the actual cap for
+  // rendering in that case; never send a density above the qualified limit.
+  const density = rawDensity > MAX_DENSITY && rawDensity - MAX_DENSITY <= 4 * Number.EPSILON * MAX_DENSITY
+    ? MAX_DENSITY : rawDensity;
   if (!Number.isFinite(density) || density > MAX_DENSITY || Math.abs(crop.height * density - height) > 1e-7)
     throw new PdfCropRefusal("unsupported_crop_density_or_aspect");
   // Rounding the start up can push a crop that touches the page's far edge one
@@ -135,7 +140,9 @@ export interface MaterializedPdfCrop {
   readonly usage: PdfCropUsage | null;
 }
 
-async function authorizedPdf(options: MaterializePdfCropOptions, pin: PdfPagePinV1) {
+export type PdfCropAuthority = Omit<MaterializePdfCropOptions, keyof PdfCropRequest>;
+
+async function authorizedPdf(options: PdfCropAuthority, pin: PdfPagePinV1) {
   checkCropCancellation(options.signal);
   try {
     const result = await readPinnedLocalPdfCapture(options.service, { ...options.saved, pin }, options.reference, options.principal);
@@ -151,6 +158,30 @@ async function authorizedPdf(options: MaterializePdfCropOptions, pin: PdfPagePin
     checkCropCancellation(options.signal);
     throw new PdfCropRefusal("pinned_pdf_unavailable");
   }
+}
+
+/** A sequence owns publication; it must not populate the persistent still cache
+ * for every frame. Keep admission and the qualified parser in this worker. */
+export async function inspectPinnedPdfCropSource(options: PdfCropAuthority): Promise<QualifiedManifest> {
+  return (await authorizedPdf(options, structuredClone(options.saved.pin))).manifest;
+}
+
+export async function renderPinnedPdfCrop(options: MaterializePdfCropOptions): Promise<{
+  bytes: Buffer; geometry: PdfCropGeometry; verified: VerifiedRaster; usage: PdfCropUsage;
+}> {
+  const { sandbox, signal } = options;
+  checkCropCancellation(signal);
+  if (!sandbox || !/^sha256:[a-f0-9]{64}$/u.test(sandbox.runtimeDigest)) throw new PdfCropRefusal("renderer_unavailable");
+  const saved = structuredClone(options.saved);
+  const authority = { ...options, saved, reference: structuredClone(options.reference), principal: structuredClone(options.principal) };
+  const request = { crop: { ...options.crop }, raster: { ...options.raster } };
+  const { manifest, bytes } = await authorizedPdf(authority, saved.pin);
+  const geometry = planPdfCrop(manifest, request);
+  const rendered = await render(sandbox, bytes, manifest, geometry, signal);
+  const verified = verifyCropPng(rendered.bytes, geometry.raster);
+  await authorizedPdf(authority, saved.pin);
+  checkCropCancellation(signal);
+  return { ...rendered, geometry, verified };
 }
 
 /** Build-owned, exact-pin admission and publication. No consumer or sequence
