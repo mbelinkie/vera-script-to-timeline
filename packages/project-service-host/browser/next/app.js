@@ -10,10 +10,12 @@ import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
+import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
+keepStatusOffTyping(document, status, () => edits.hasRetainedInput());
 // The approved screens are 1280 and 1024 wide. Below 1152 the wide layout's cards lose their
 // padding, then clip Wide/Tight, so in-between windows that narrow use the 1024 layout,
 // stretched to the window by frame.css (#1879).
@@ -113,7 +115,8 @@ function regionReceipt(project) {
         context.memberCount = null;
       }
     } };
-  if (liveScript) receipt.freshComment = capture => liveScript.freshComment(capture, commentAccount);
+  if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
+    showsRevision: liveScript.showsRevision, keepComments: liveScript.keepComments });
   return receipt;
 }
 

@@ -364,3 +364,17 @@ describe("bounded sequential S03 comments", () => {
     expect(() => deserializeCommentStateV2("null")).toThrow();
   });
 });
+
+it("replays an edit with its earlier versions, and only the author's (#1075)", () => {
+  const { document, anchors } = fixture();
+  let state = apply(createCommentStateV2(document), { id: "e1", actorId, kind: "create", threadId: "t", messageId: "m", body: "One", mentionActorIds: ["a"], anchor: anchors[0]! });
+  const edit = (opId: string, body: string, by = actorId): CommentOperationV2 =>
+    ({ id: opId, actorId: by, kind: "edit", threadId: "t", messageId: "m", body, mentionActorIds: [] });
+  state = apply(apply(state, edit("e2", "Two")), edit("e3", "Three"));
+  expect(state.threads[0]!.messages).toEqual([{ id: "m", actorId, body: "Three", mentionActorIds: [],
+    versions: [{ body: "One", mentionActorIds: ["a"] }, { body: "Two", mentionActorIds: [] }] }]);
+  expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
+  for (const refused of [edit("e4", "Three"), edit("e4", "Theirs", "someone-else"), { ...edit("e4", "Lost"), messageId: "none" } as CommentOperationV2]) {
+    expect(applyCommentOperationV2(state, state.revision, refused)).toMatchObject({ ok: false, state });
+  }
+});
