@@ -46,7 +46,7 @@ function message(document, viewport, entry, own = {}) {
   if (!editing) root.append(template.instantiate(document, viewport, {"0.1.0.0.0:text": entry.body}, {path: "0.1"}));
   if (!entry.message) return root;
   root.setAttribute("data-cmt-msg", entry.message.id);
-  if (own.deleting?.messageId === entry.message.id) root.append(confirmDelete(document, entry.message, own.deleting));
+  if (own.deleting?.messageId === entry.message.id) root.append(confirmDelete(document, entry.message, own.deleting, own.replying));
   if (editing) root.append(editBox(document, entry, editing));
   if (entry.message.versions && own.versions?.has(entry.message.id)) root.append(earlierVersions(document, entry.message));
   return root;
@@ -72,10 +72,12 @@ function messageLinks(document, meta, facts, own) {
 const LEAVES = {thread: "", replies: " The replies stay.", nothing: " The thread has no replies, so it goes too."};
 
 // r2: asked in place, with Cancel first in line for the keyboard.
-function confirmDelete(document, {id, leaves}, deleting) {
+function confirmDelete(document, {id, leaves}, deleting, replying) {
   const root = element(document, "div", {role: "alertdialog", "data-cmt-delconfirm": id, "aria-label": "Delete this comment?", "aria-describedby": "cmt-delete-text"});
   root.append(element(document, "span", {}, "Delete this comment?"),
-    element(document, "span", {id: "cmt-delete-text"}, "This can’t be undone. Earlier versions are deleted too." + LEAVES[leaves]));
+    element(document, "span", {id: "cmt-delete-text"}, "This can’t be undone. Earlier versions are deleted too." + LEAVES[leaves] +
+      // A reply still being typed has nowhere to go once its thread is gone.
+      (replying && leaves === "nothing" ? " Your unsent reply will be lost." : "")));
   if (deleting.status === "failed") root.append(element(document, "span", {role: "alert", "data-cmt-delerr": id},
     deleting.denied ? "Comment access changed. Reload before trying again." : "Couldn’t delete this comment. Try again."));
   const actions = element(document, "div", {"data-cmt-editactions": ""}), busy = String(deleting.status === "deleting");
@@ -274,7 +276,7 @@ export function renderDiscussion(document, viewport, view, draft = "", actions =
   if (view.also) root.append(alsoPart(document, view.also));
   if (view.location) root.append(locationPart(document, view, actions));
   const messages = template.instantiate(document, viewport, values, {path: "0.3", shallow: true});
-  for (const entry of view.entries) messages.append(message(document, viewport, entry, actions.own));
+  for (const entry of view.entries) messages.append(message(document, viewport, entry, actions.own && {...actions.own, replying: !!draft.trim()}));
   if (view.creating) messages.append(element(document, "span", {"data-cmt-empty": ""}, "No comments yet."));
   root.append(messages, view.noReply ? noReply(document, view, actions) : composer(document, viewport, view, draft, actions));
   return root;

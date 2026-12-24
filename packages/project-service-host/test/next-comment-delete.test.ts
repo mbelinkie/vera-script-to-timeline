@@ -93,9 +93,20 @@ it("deletes a first message, a reply and a whole thread for good, live for every
 
     // The Viewer's reply is now the last message, so the thread goes with it.
     await editor.locator("[data-cmt-composer]").fill("Typing a reply");
+    // A reply they have not sent would go too, so the question says so for as long as that is true.
+    const asks = "This can’t be undone. Earlier versions are deleted too. The thread has no replies, so it goes too.";
+    const question = viewer.locator("[data-cmt-delconfirm] > span:nth-child(2)"), typed = viewer.locator("[data-cmt-composer]");
+    await typed.fill("One more thought");
     await viewer.locator(`[data-cmt-delbtn="${reply}"]`).click();
-    expect(await viewer.locator("[data-cmt-delconfirm] > span:nth-child(2)").innerText())
-      .toBe("This can’t be undone. Earlier versions are deleted too. The thread has no replies, so it goes too.");
+    expect(await question.innerText()).toBe(asks + " Your unsent reply will be lost.");
+    // Esc in the reply answers the question, and keeps the reply.
+    await typed.press("Escape");
+    expect(await viewer.locator("[data-cmt-delconfirm]").count()).toBe(0);
+    expect(await focused(viewer)).toBe("data-cmt-delbtn");
+    expect(await typed.inputValue()).toBe("One more thought");
+    await viewer.locator(`[data-cmt-delbtn="${reply}"]`).click();
+    await typed.fill("");
+    expect(await question.innerText()).toBe(asks);
     await viewer.locator("[data-cmt-delok]").click();
     const toast = viewer.locator("[data-cmt-toast]");
     await toast.waitFor();
@@ -114,10 +125,19 @@ it("deletes a first message, a reply and a whole thread for good, live for every
     // A reply in a longer thread simply disappears, with its earlier versions.
     const mine = f.messages.t4![2]!;
     await openThread(editor, f.threads.t4!);
+    await editor.locator("[data-cmt-composer]").fill("Still typing");
+    await editor.locator(`[data-cmt-delbtn="${mine}"]`).click();
+    // Esc also answers it after a look at the earlier versions.
+    await editor.locator(`[data-cmt-edited="${mine}"]`).click();
+    await editor.locator(`[data-cmt-edited="${mine}"]`).press("Escape");
+    expect(await editor.locator("[data-cmt-delconfirm]").count()).toBe(0);
+    expect(await focused(editor)).toBe("data-cmt-delbtn");
     await editor.locator(`[data-cmt-delbtn="${mine}"]`).click();
     expect(await editor.locator("[data-cmt-delconfirm] > span:nth-child(2)").innerText()).toBe("This can’t be undone. Earlier versions are deleted too.");
     await editor.locator("[data-cmt-delok]").click();
     await editor.locator(`[data-cmt-msg="${mine}"]`).waitFor({ state: "detached" });
+    // This thread stays, and so does the reply being typed in it.
+    expect(await editor.locator("[data-cmt-composer]").inputValue()).toBe("Still typing");
     expect(await focused(editor)).toBe("data-cmt-composer");
 
     // Nothing the browser can ask for still holds the words, for any role, after a reload.
