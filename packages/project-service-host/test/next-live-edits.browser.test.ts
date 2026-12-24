@@ -388,8 +388,13 @@ it("resumes writing on the same saved page after Editor becomes Viewer and then 
     const chip = b.locator("[data-topline1] [data-chip]");
     const change = (role: "viewer" | "editor") =>
       h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, role);
+    const originalUrl = b.url();
+    let navigations = 0;
+    b.on("framenavigated", frame => { if (frame === b.mainFrame()) navigations++; });
+    const editable = () => prose(b, rows[0]!).evaluate(el => (el as HTMLElement).isContentEditable);
     await caret(b, rows[0]!, 7);
     await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker"]);
+    await expect.poll(() => status(b)).toBe("");
     const tickets: number[] = [];
     b.on("response", response => {
       if (response.url().endsWith("/collaboration-ticket")) tickets.push(response.status());
@@ -397,27 +402,56 @@ it("resumes writing on the same saved page after Editor becomes Viewer and then 
     await change("viewer");
     await expect.poll(() => chip.getAttribute("aria-label"), { timeout: 15_000 }).toBe("Your role: Viewer, read only");
     await expect.poll(() => tickets.includes(200), { timeout: 15_000 }).toBe(true);
+    // Leave the prose so the ordinary guarded redraw can mount read-only rows.
+    await prose(b, rows[0]!).evaluate(el => (el as HTMLElement).blur());
     await caret(a, rows[1]!, 6);
     await a.keyboard.type(" V");
     await shows(b, ["one two", "marker V"]);
     await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker V"]);
     await expect.poll(() => status(b)).toBe(
       "Your access to this script changed. Copy anything you want to keep, then reload the page.");
+    await expect.poll(editable, { timeout: 15_000 }).toBe(false);
+    await prose(b, rows[0]!).click();
+    await b.keyboard.type(" refused");
+    expect(await texts(b)).toEqual(["one two", "marker V"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker V"]);
 
     const beforePromotion = tickets.length;
-    await change("editor");
-    await expect.poll(() => chip.getAttribute("aria-label"), { timeout: 15_000 }).toBe("Your role: Editor");
+    let waiting = false, release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    await b.route("**/collaboration-ticket", async route => {
+      waiting = true;
+      await released;
+      await route.continue();
+    });
+    try {
+      await change("editor");
+      await expect.poll(() => chip.getAttribute("aria-label"), { timeout: 15_000 }).toBe("Your role: Editor");
+      await expect.poll(() => waiting, { timeout: 15_000 }).toBe(true);
+      // Hold the real replacement ticket beyond live-script's 2.5s initial
+      // readiness wait. The verified role alone must not restore editing.
+      await b.waitForTimeout(3_000);
+      expect(await editable()).toBe(false);
+      expect(await status(b)).toContain("Your access to this script changed");
+    } finally { release(); }
     await expect.poll(() => tickets.slice(beforePromotion).includes(200), { timeout: 15_000 }).toBe(true);
+    // No document edit since the Viewer redraw: readiness itself must mount
+    // editable rows, rather than relying on the next collaborator's change.
+    await expect.poll(() => status(b), { timeout: 15_000 }).toBe("");
+    await expect.poll(editable, { timeout: 15_000 }).toBe(true);
+    expect(await texts(b)).toEqual(["one two", "marker V"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker V"]);
     await caret(a, rows[1]!, 8);
     await a.keyboard.type(" E");
     await shows(b, ["one two", "marker V E"]);
     await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker V E"]);
-    await expect.poll(() => status(b), { timeout: 15_000 }).toBe("");
-    await expect.poll(() => prose(b, rows[0]!).evaluate(el => (el as HTMLElement).isContentEditable)).toBe(true);
     await caret(b, rows[0]!, 7);
+    expect(await place(b)).toEqual([rows[0], 7, 7]);
     await b.keyboard.type(" three");
     await shows(a, ["one two three", "marker V E"]);
     await expect.poll(() => savedTexts(h)).toEqual(["one two three", "marker V E"]);
+    expect(b.url()).toBe(originalUrl);
+    expect(navigations).toBe(0);
   });
 }, 90_000);
 
