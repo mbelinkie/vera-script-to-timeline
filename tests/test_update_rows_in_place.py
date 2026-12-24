@@ -38,7 +38,8 @@ from vera_timeline_agent.row_timeline_map import (
     make_row_timeline_map,
     observe_item_details,
 )
-from vera_timeline_agent.timeline_rows import row_changes
+from vera_timeline_agent.timeline_mixed import row_extents
+from vera_timeline_agent.timeline_rows import row_changes, with_own_spans
 from vera_timeline_agent.workflow_v2 import _MARKER_COLORS, _marker_stamp, _stamp
 
 SCENARIOS = Path(__file__).parent / "data" / "review_scenarios"
@@ -1148,3 +1149,43 @@ def test_music_pinned_where_a_row_ends_keeps_its_length(
         assert case.run(["b"])["status"] == "updated"
         timeline_baseline.load_baseline(case.output)
     assert case.item("bed").duration == (30 if pinned else 35)
+
+
+@pytest.mark.parametrize(
+    ("new", "stopped"),
+    [
+        ([A, B, C], True),  # c would open under the clip.
+        ([A, C, B], False),  # Both travel, and b is still last.
+        ([A, ("b", "b", 14)], False),
+        ([("a", "a", 14), B], False),
+    ],
+)
+def test_a_clip_he_laid_past_the_end_never_ends_up_over_a_new_last_row(
+    new: list[tuple[str, str, int]], stopped: bool
+) -> None:
+    _, old_manifest, _ = _script("1", [A, B])
+    _, new_manifest, _ = _script("2", new)
+    old, now = row_extents(old_manifest), row_extents(new_manifest)
+    rows = [
+        {
+            "rowId": row,
+            "scriptChange": "unchanged" if row in old else "added",
+            "baselineStartFrame": old[row][0] if row in old else None,
+            "currentEndFrame": now[row][1],
+            "shiftFrames": now[row][0] - old[row][0] if row in old else 0,
+        }
+        for row in now
+    ]
+    title = {
+        "status": ["added"],
+        "resolveItemId": "his",
+        "trackKind": "video",
+        "trackIndex": 2,
+        "startFrame": 15,
+        "durationFrames": 9,
+    }
+    _, problems = planning.editor_moves(
+        {"rows": [{"rowId": None, "items": [title]}]},
+        with_own_spans({"rows": rows}, old_manifest, new_manifest),
+    )
+    assert bool(problems) == stopped, problems

@@ -195,6 +195,7 @@ def with_own_spans(
                 "ownLength": new[row["rowId"]][1] - new[row["rowId"]][0]
                 if row["rowId"] in new
                 else None,
+                "ownNewSpan": new.get(row["rowId"]),
             }
             for row in comparison["rows"]
         ],
@@ -206,6 +207,23 @@ def own_span(row: Mapping[str, Any]) -> tuple[int, int]:
     if span is None:
         return row["baselineStartFrame"], row["baselineEndFrame"]
     return span[0], span[1]
+
+
+def newly_under(
+    comparison: Mapping[str, Any], before: tuple[int, int], after: tuple[int, int]
+) -> bool:
+    """Whether a clip that goes from one span to another gains a row beneath it."""
+    return any(
+        new is not None
+        and new[0] < after[1]
+        and after[0] < new[1]
+        and (
+            row["baselineStartFrame"] is None
+            or not (own_span(row)[0] < before[1] and before[0] < own_span(row)[1])
+        )
+        for row in comparison["rows"]
+        for new in (row.get("ownNewSpan"),)
+    )
 
 
 def _touched(row: Mapping[str, Any], observation: Mapping[str, Any]) -> bool:
@@ -405,6 +423,12 @@ def misplaced_hand_moves(
                     f"sits over a row that {why}"
                 )
                 break
+            else:
+                if newly_under(comparison, (start, stop), (start + own, stop + own)):
+                    problems.append(
+                        f"a clip you moved or extended by hand, now at frame "
+                        f"{start}, would end up over a row it was not over"
+                    )
     return problems
 
 
@@ -415,6 +439,7 @@ __all__ = [
     "fixed_music",
     "misplaced_hand_moves",
     "mixed_document",
+    "newly_under",
     "own_span",
     "removed_row_edits",
     "resolve_first",
