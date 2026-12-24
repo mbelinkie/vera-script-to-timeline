@@ -1307,8 +1307,11 @@ describe("placement-local manual highlight proposals", () => {
     expect(selectHighlight(saved, base, { ...target, anchor: { ...target.anchor, text: "stale" } }, rects, ids, groupId)).toBeNull();
     expect(selectHighlight(saved, base, target, [rect, { ...rect, x: 1280 }], ids, groupId)).toBeNull();
     const group = saved.groups[0]!;
-    const makeGroup = (n: number, count: number) => ({ ...group, id: researchId(500000 + n),
-      boxes: Array.from({ length: count }, (_, i) => ({ ...rect, id: researchId(600000 + n * 100 + i) })) });
+    const makeGroup = (n: number, count: number): YouTubePresentationV2["groups"][number] => {
+      const box = (i: number) => ({ ...rect, id: researchId(600000 + n * 100 + i) });
+      return { ...group, id: researchId(500000 + n),
+        boxes: [box(0), ...Array.from({ length: count - 1 }, (_, i) => box(i + 1))] };
+    };
     const near = { ...saved, groups: [makeGroup(0, 98)] };
     const nearTarget = { kind: "existing" as const, id: near.groups[0]!.id };
     expect(selectHighlight(near, base, nearTarget, rects, ids)?.groups[0]?.boxes).toHaveLength(100);
