@@ -166,6 +166,9 @@ test("rejects foreign/missing/mislocated or false sides and invalid fields/count
     f => { f.diff.structured.truncated = true; }, f => { f.before.attribution = { revision: 1, digest: "wrong" }; },
     f => { f.after.document = { ...f.after.document, id: "other" }; },
     f => { f.diff.to = { revision: 2, digest: "wrong" }; },
+    // A mutually consistent receipt must still match the independently pinned digest.
+    f => { f.before.attribution = { revision: 1, digest: "wrong" }; f.diff.from = f.before.attribution; },
+    f => { f.after.attribution = { revision: 2, digest: "wrong" }; f.diff.to = f.after.attribution; },
   ]) {
     const f = receipt(doc([a]), doc([b]), [original]); alter(f);
     assert.throws(f.verify, /unavailable/);
