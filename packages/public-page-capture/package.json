@@ -16,7 +16,7 @@
     "youtube:live-check": "VERA_YOUTUBE_LIVE_CHECK=1 vitest run test/youtube-watch.live.test.ts --reporter=verbose",
     "typecheck": "tsc --project tsconfig.json",
     "test": "vitest run",
-    "test:fast": "vitest run --exclude test/acceptance.test.ts --exclude test/commit.test.ts --exclude test/migration.test.ts --exclude test/service.test.ts --exclude test/worker-browser.test.ts --exclude test/worker-lifecycle.test.ts --exclude test/youtube-watch-pdf.browser.test.ts"
+    "test:fast": "vitest run --exclude test/acceptance.test.ts --exclude test/commit.test.ts --exclude test/migration.test.ts --exclude test/service.test.ts --exclude test/worker-browser.test.ts --exclude test/worker-lifecycle.test.ts --exclude test/youtube-watch-pdf.browser.test.ts --exclude test/ordinary-page-pdf.browser.test.ts"
   },
   "dependencies": {
     "@vera/contracts": "0.0.0",

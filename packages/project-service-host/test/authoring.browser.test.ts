@@ -27,7 +27,7 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
-  applyProjectSubtitleCopiesMigration,
+  applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration,
 } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
@@ -151,6 +151,7 @@ const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool)
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
     await applyProjectCollaborationMigration(db);
     return [];
@@ -1444,6 +1445,78 @@ describe("browser authoring over the local project service", () => {
     await page.locator("#script-rows").waitFor({ state: "visible" });
     expect(await row.count()).toBe(0);
     expect(await read()).toEqual(saved);
+    await page.close();
+  }, 90_000);
+
+  it("#1965 says that a duplicated saved row has no take choices", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Duplicate a chosen take");
+    const model = prompterBrowserFixture(documentFixture(projectId).document);
+    const source = researchNestedNote(840000);
+    source.orderKey = "1";
+    model.activeDraft.blocks[1] = source;
+    const spoken = source.tokens.filter((token) => token.spoken !== false);
+    const chosen = applyRowEditV2(model, model.rowEditRevision ?? 0, { kind: "edit_presenter_choices", changes: [
+      { kind: "use_reading", rowId: source.id, id: randomUUID(), words: { startTokenId: spoken[0]!.id, endTokenId: spoken.at(-1)!.id },
+        readingId: randomUUID(), from: 0, to: spoken.length - 1, chosenBy: "editor" },
+    ] });
+    expect(chosen.ok, JSON.stringify(chosen.diagnostics)).toBe(true);
+    const parked = applyRowEditV2(chosen.document, chosen.document.rowEditRevision ?? 0, {
+      kind: "stash_rows", rowIds: [source.id], bundleId: randomUUID(),
+    });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    await saveDocumentFixture(page, projectId, parked.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
+    await page.locator("#open-stash").click();
+    await page.locator(`[data-stash-row-id="${source.id}"]`).getByRole("button", { name: /^Duplicate as new/ }).click();
+    await page.getByRole("button", { name: "Duplicate as new", exact: true }).click();
+    await expect.poll(() => page.locator("[data-stash-status]").innerText()).toBe(
+      "New copy placed; original kept in Stash. The copy has no take choices. The saved original keeps them.");
+    await page.close();
+  }, 90_000);
+
+  it("#1965 Retry says that a duplicated saved row has no take choices after a lost first answer", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Duplicate a chosen take");
+    const model = prompterBrowserFixture(documentFixture(projectId).document);
+    const source = researchNestedNote(840000);
+    source.orderKey = "1";
+    model.activeDraft.blocks[1] = source;
+    const spoken = source.tokens.filter((token) => token.spoken !== false);
+    const chosen = applyRowEditV2(model, model.rowEditRevision ?? 0, { kind: "edit_presenter_choices", changes: [
+      { kind: "use_reading", rowId: source.id, id: randomUUID(), words: { startTokenId: spoken[0]!.id, endTokenId: spoken.at(-1)!.id },
+        readingId: randomUUID(), from: 0, to: spoken.length - 1, chosenBy: "editor" },
+    ] });
+    expect(chosen.ok, JSON.stringify(chosen.diagnostics)).toBe(true);
+    const parked = applyRowEditV2(chosen.document, chosen.document.rowEditRevision ?? 0, {
+      kind: "stash_rows", rowIds: [source.id], bundleId: randomUUID(),
+    });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    await saveDocumentFixture(page, projectId, parked.document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
+    await page.locator("#open-stash").click();
+    const relay = await context.newPage();
+    await relay.goto(origin);
+    let deliveries = 0;
+    await page.route(`**/projects/${projectId}/document/extras-operations`, async (route) => {
+      const result = await appRequest(relay, `/authoring/projects/${projectId}/document/extras-operations`, "POST",
+        route.request().postDataJSON());
+      deliveries += 1;
+      if (deliveries === 1) await route.abort();
+      else await route.fulfill({ status: result.status, json: result.body });
+    });
+    await page.locator(`[data-stash-row-id="${source.id}"]`).getByRole("button", { name: /^Duplicate as new/ }).click();
+    await page.getByRole("button", { name: "Duplicate as new", exact: true }).click();
+    await expect.poll(() => page.locator("#save-status").innerText()).toContain("delivery is unconfirmed");
+    await page.locator("#retry-save").click();
+    await expect.poll(() => page.locator("[data-stash-status]").innerText()).toBe(
+      "New copy placed; original kept in Stash. The copy has no take choices. The saved original keeps them.");
+    expect(deliveries).toBe(2);
+    await relay.close();
     await page.close();
   }, 90_000);
 
@@ -3433,6 +3506,7 @@ describe("browser authoring over the local project service", () => {
         const editor = page.getByRole("dialog", { name: "YouTube presentation editor" });
         const lane = editor.getByLabel("Camera lane", { exact: true });
         const details = editor.getByLabel("Presentation inspector");
+        const transition = editor.getByLabel("Camera transition", { exact: true });
         const saved = async () => (await projection()).saved!;
         const change = async (action: () => Promise<void>) => {
           const revision = (await read()).revision;
@@ -3453,7 +3527,7 @@ describe("browser authoring over the local project service", () => {
           return added;
         };
         const a = await add(0);
-        await editor.getByRole("button", { name: "Fit all frames" }).click();
+        await editor.getByRole("button", { name: "Show all frames", exact: true }).click();
         const corner = editor.locator(`[data-overlay-id="${a.id}"][data-hit-role="se"]`);
         const outline = editor.locator(`[data-overlay-id="${a.id}"][data-hit-role="body"]`);
         await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -3486,15 +3560,18 @@ describe("browser authoring over the local project service", () => {
         const b = await add(2);
         const pair = lane.locator(`[data-from="${a.id}"][data-to="${b.id}"]`);
         await pair.click();
-        await change(() => details.getByRole("button", { name: "Linear", exact: true }).click());
+        await change(() => transition.getByRole("button", { name: "Linear", exact: true }).click());
         expect(await pair.getAttribute("data-type")).toBe("linear");
-        await change(() => details.getByRole("button", { name: "Frame A end later" }).click());
+        await lane.locator(`[data-item-id="${a.id}"]`).click();
+        const endEdge = lane.getByRole("button", { name: "Frame A end edge", exact: true });
+        await change(() => endEdge.press("ArrowRight"));
         expect(await pair.getAttribute("data-type")).toBe("touching");
-        expect(await details.getByRole("button", { name: "Linear", exact: true }).isDisabled()).toBe(true);
-        await change(() => details.getByRole("button", { name: "Frame A end earlier" }).click());
+        expect(await transition.getByRole("button", { name: "Linear", exact: true }).isDisabled()).toBe(true);
+        await change(() => endEdge.press("ArrowLeft"));
+        await pair.click();
         expect(await pair.getAttribute("data-type")).toBe("linear");
         const linear = await saved();
-        await change(() => details.getByRole("button", { name: "Cut", exact: true }).click());
+        await change(() => transition.getByRole("button", { name: "Cut", exact: true }).click());
         expect(await pair.getAttribute("data-type")).toBe("cut");
         expect(await saved()).toEqual({ ...linear, frames: linear.frames.map(frame =>
           frame.id === a.id ? { ...frame, outgoing: "cut" } : frame) });

@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import type { SqlClient, SqlPool } from "@vera/project-authorization";
 
 import { dailyGrowth, daysUntilFull, HISTORY_TABLES, historyWarnings, plainSize, type HistorySpace } from "./history-size-limits.js";
-import { createQaPgPool } from "./pg-pool.js";
-import { parseDatabaseUrl } from "./qa-config.js";
+import { createQaPgPool, createSharedReportPgPool, type QaPgPool } from "./pg-pool.js";
+import { parseDatabaseUrl, parseSharedDatabaseUrl } from "./qa-config.js";
 
 const DAY_MS = 86_400_000;
 const GROWTH_DAYS = 7;
@@ -14,14 +14,15 @@ const SAMPLES = 40;
 
 /** Numbered rows, so a project's row count and week-old position come from the primary key alone. */
 const NUMBERED = [
-  { table: "stt_document_revisions", sequence: "revision", body: "document_json" },
   { table: "stt_live_updates", sequence: "live_sequence", body: "update_base64" },
   { table: "stt_idea_revisions", sequence: "revision", body: "ideas_json" },
   { table: "stt_comment_events", sequence: "comment_revision", body: "operation_json" },
   { table: "stt_settings_revisions", sequence: "settings_revision", body: "settings_json" },
 ] as const;
-/** Made one at a time by a person, so there are few enough rows to add up. */
+/** Added up row by row. Most saved versions are small differences and about one in 50 is a full copy (#2031), so
+ * samples would be far off; reading stored sizes does not unpack any script. The rest are few, made by hand. */
 const COUNTED = [
+  { table: "stt_document_revisions", bytes: "coalesce(pg_column_size(document_json),0)+coalesce(pg_column_size(document_delta),0)" },
   { table: "stt_document_checkpoints", bytes: "pg_column_size(document_json)" },
   { table: "stt_subtitle_copy_revisions", bytes: "pg_column_size(source_json)+pg_column_size(track_json)" },
 ] as const;
@@ -71,7 +72,7 @@ function numberedSql({ table, sequence, body }: (typeof NUMBERED)[number]): stri
 
 function countedSql({ table, bytes }: (typeof COUNTED)[number]): string {
   return `SELECT project_id AS id, sum(${bytes}+200)::text AS bytes,` +
-    ` coalesce(sum(${bytes}+200) FILTER (WHERE created_at>=$1),0)::text AS recent, '0' AS versions` +
+    ` coalesce(sum(${bytes}+200) FILTER (WHERE created_at>=$1),0)::text AS recent, count(*)::text AS versions` +
     ` FROM ${table} GROUP BY project_id`;
 }
 
@@ -177,8 +178,8 @@ export function describeHistorySize(size: HistorySize, diskPath: string): string
 }
 
 /**
- * The service's own check. It runs once at startup and then, at most once a day, when someone uses the
- * service, so a server left running for months still speaks up. It never delays or fails a request.
+ * The service's own check. It runs once at startup and then, at most once a day, when someone loads or
+ * saves something or edits live, so a server left running for months still speaks up. It never delays or fails a request.
  * Project titles stay out of the service's output.
  */
 export function createHistorySizeWatch(read: () => Promise<HistorySize>, write: (line: string) => void,
@@ -204,14 +205,21 @@ export function createHistorySizeWatch(read: () => Promise<HistorySize>, write: 
   };
 }
 
+/** Ordinary Authoring's database or the shared one, whichever address is set. Never a guess between two. */
+function reportPool(env: NodeJS.ProcessEnv): QaPgPool {
+  const { VERA_STT_QA_DATABASE_URL: own, VERA_STT_SHARED_DATABASE_URL: shared } = env;
+  if (own && shared) throw new Error("two databases");
+  return shared ? createSharedReportPgPool(parseSharedDatabaseUrl(shared).databaseUrl) : createQaPgPool(parseDatabaseUrl(own));
+}
+
 async function main(): Promise<void> {
-  let database: ReturnType<typeof parseDatabaseUrl>;
-  try { database = parseDatabaseUrl(process.env.VERA_STT_QA_DATABASE_URL); } catch {
-    process.stderr.write("Set VERA_STT_QA_DATABASE_URL to the same database address the service uses, then run this again.\n");
+  let pool: QaPgPool;
+  try { pool = reportPool(process.env); } catch {
+    process.stderr.write("Set VERA_STT_QA_DATABASE_URL to the same database address the service uses, or " +
+      "VERA_STT_SHARED_DATABASE_URL for the shared service. Set only one of them, then run this again.\n");
     process.exitCode = 1;
     return;
   }
-  const pool = createQaPgPool(database);
   try {
     const diskPath = databaseDisk(process.env);
     process.stdout.write(describeHistorySize(await readHistorySize(pool, diskPath), diskPath));

@@ -8,10 +8,73 @@ import { assertReceipt } from "./measure-seed.mjs";
 import { provisionZ68Fixture, provisionZ68EmptyFixture } from "./z68-extras-fixture.mjs";
 
 const selector = '[data-df-family="z68-extras"][data-cmt-stash]';
+const headerSelector = '#next-side-panel > [data-df-lift="z40-library-header"]';
+async function verifyHeader(next, viewport) {
+  const header = next.locator(headerSelector);
+  await header.locator('[data-cmt-side-close]').waitFor();
+  assert.equal(await header.count(), 1);
+  assert.equal(await header.getAttribute("data-df-variant"), viewport);
+  assert.equal(await header.locator(":scope > span").innerText(), "Stash");
+  const close = header.getByRole("button", { name: "Close the sidebar. Drafts are kept.", exact: true });
+  assert.equal(await close.count(), 1);
+  assert.equal(await close.isEnabled(), true);
+  assert.equal(await close.getAttribute("data-z40-unwired"), null);
+  const [titleBox, closeBox, bodyBox, tabsBox] = await Promise.all([header.boundingBox(), close.boundingBox(),
+    next.locator(selector).boundingBox(), next.locator(`${selector} [data-xshow-opt]`).first().boundingBox()]);
+  const { width, height } = VIEWPORTS[viewport];
+  for (const box of [titleBox, closeBox, tabsBox]) {
+    assert.ok(box && box.width > 0 && box.height > 0);
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width + 1 && box.y + box.height <= height + 1);
+  }
+  assert.ok(bodyBox && titleBox.y + titleBox.height <= bodyBox.y + 1, "shared header precedes Extras body");
+  assert.ok(titleBox.y + titleBox.height <= tabsBox.y + 1, "header precedes picker");
+  assert.equal(await next.locator(`${headerSelector} + ${selector}`).count(), 1);
+  return close;
+}
+
+async function closeAndReopen(next, viewport, saved, ready, activation) {
+  const close = await verifyHeader(next, viewport);
+  const original = new URL(next.url());
+  const closed = new URL(original);
+  closed.searchParams.set("panel", "closed");
+  const scroller = next.locator("#next-page-scroller");
+  const before = await scroller.boundingBox();
+  assert.ok(before);
+  if (activation === "pointer") await close.click();
+  else {
+    await close.focus();
+    await next.keyboard.press("Shift+Tab");
+    await next.keyboard.press("Tab");
+    assert.equal(await close.evaluate(node => node === node.ownerDocument.activeElement), true);
+    await next.keyboard.press(activation);
+  }
+  await next.waitForURL(closed.href);
+  await ready();
+  assert.equal(await next.locator(selector).count(), 0);
+  assert.equal(await next.locator(headerSelector).count(), 0);
+  assert.equal(await next.locator("#next-side-panel").isVisible(), false);
+  assert.equal(await next.locator("#next-body-row > [data-stdiv]").isVisible(), false);
+  const after = await scroller.boundingBox();
+  assert.ok(after && after.width > before.width, "closed sidebar releases space to script");
+  for (const marker of ["data-foot-btn", "data-stash-btn", "data-cmt-view-btn"]) {
+    assert.equal(await next.locator(`#next-z11-row2 [${marker}]`).getAttribute("aria-pressed"), "false");
+  }
+  const stash = next.locator("#next-z11-row2 [data-stash-btn]");
+  assert.equal(await stash.evaluate(node => node === node.ownerDocument.activeElement), true, "close returns focus to Stash");
+  await assertReceipt(next, saved.document.projectId, saved);
+  if (activation === "pointer") await stash.click();
+  else await next.keyboard.press("Enter");
+  await next.waitForURL(original.href);
+  await ready();
+  await verifyHeader(next, viewport);
+  await assertReceipt(next, saved.document.projectId, saved);
+}
+
 async function verify(next, viewport, saved, exactCount) {
   const root = next.locator(selector);
   await next.locator(`${selector}[data-df-variant="${viewport}"]`).waitFor();
   assert.equal(await root.count(), 1);
+  await verifyHeader(next, viewport);
   assert.equal(await next.locator('[data-df-family="z44-stash"]').count(), 0, "Z44 steps aside for this view");
   assert.equal(await root.getAttribute("data-df-lift"), "z68-extras-empty");
   const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
@@ -71,6 +134,7 @@ export default {
         await next.goto(emptyUrl.href);
         await ready();
         await verify(next, viewport, empty.saved, 4);
+        await closeAndReopen(next, viewport, empty.saved, ready, "Space");
         assert.equal(await root.locator("[data-sitem]").count(), 0);
         assert.deepEqual(await empty.readSaved(), empty.saved);
         await next.goto(selectedUrl.href);
@@ -79,6 +143,8 @@ export default {
         await next.locator(`${selector}[data-df-variant="${viewport}"]`).waitFor();
         assert.equal(await root.count(), 1);
         assert.equal(await root.getAttribute("data-df-lift"), "z68-extras-few");
+        await closeAndReopen(next, viewport, fixture.saved, ready, "pointer");
+        await closeAndReopen(next, viewport, fixture.saved, ready, "Enter");
         assert.equal(await next.locator('[data-df-family="z44-stash"]').count(), 0);
         assert.deepEqual(await root.locator("[data-xshow-opt]").allInnerTexts(), ["Notes (5)", "From the script (6)", "All (10)"]);
         assert.equal(await root.locator('[data-xshow-opt="script"]').getAttribute("aria-checked"), "true");
@@ -107,9 +173,11 @@ export default {
         const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
         await next.setViewportSize(VIEWPORTS[alternate]);
         await next.locator(`${selector}[data-df-variant="${alternate}"]`).waitFor();
+        await verifyHeader(next, alternate);
         assert.deepEqual(await ids(), expectedIds.slice(0, 3));
         await next.setViewportSize(size);
         await next.locator(`${selector}[data-df-variant="${viewport}"]`).waitFor();
+        await verifyHeader(next, viewport);
         await filter.selectOption("all");
         assert.deepEqual(await ids(), expectedIds);
         const items = root.locator("[data-sitem]");
@@ -137,6 +205,8 @@ export default {
         await root.locator('[data-xshow-opt="script"]').focus();
         await next.keyboard.press("ArrowRight");
         await next.locator('[data-df-family="z44-stash"]').first().waitFor();
+        assert.equal(await next.locator(headerSelector).count(), 1);
+        assert.equal(await next.locator(`${headerSelector} [data-cmt-side-close]`).getAttribute("data-z40-unwired"), "");
         assert.equal(new URL(next.url()).searchParams.get("project"), fixture.projectId);
         await assertReceipt(next, fixture.projectId, fixture.saved);
         await next.goto(selectedUrl.href);
@@ -162,6 +232,7 @@ export default {
         await denied.goto(selectedUrl.href);
         await denied.locator(frame + '[data-state="error"]').waitFor();
         assert.equal(await denied.locator(selector).count(), 0);
+        assert.equal(await denied.locator(headerSelector).count(), 0);
         assert.equal(await denied.locator(frame).getAttribute("data-project-id"), null);
         assert.equal(await denied.evaluate(async () => (await import("/next/app.js")).currentProject()), undefined);
         assert.ok(deniedRequests.every(req => req.method === "GET" && new URL(req.url).origin === origin));

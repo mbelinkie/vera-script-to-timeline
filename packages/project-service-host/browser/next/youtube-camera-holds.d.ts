@@ -50,4 +50,5 @@ export function snap(
   edge: CameraHoldEdge,
   position: number,
   count: number,
+  options?: { readonly extendLastStart?: boolean },
 ): CameraHold | null;

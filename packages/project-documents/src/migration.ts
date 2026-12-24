@@ -31,6 +31,17 @@ const PRESENTER_RECORDINGS_SQL = readFileSync(new URL("../migrations/007_stt_pre
 export const PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST = createHash("sha256")
   .update(PRESENTER_RECORDINGS_SQL).digest("hex");
 
+/** Part of applyProjectDocumentsMigration, so no host can have the table without these columns. */
+export const PROJECT_VERSION_STORAGE_MIGRATION = "stt_version_storage_009";
+const VERSION_STORAGE_SQL = readFileSync(new URL("../migrations/009_stt_version_storage.sql", import.meta.url), "utf8");
+export const PROJECT_VERSION_STORAGE_MIGRATION_DIGEST = createHash("sha256")
+  .update(VERSION_STORAGE_SQL).digest("hex");
+
+export const PROJECT_DICTIONARY_MIGRATION = "stt_project_dictionary_008";
+const DICTIONARY_SQL = readFileSync(new URL("../migrations/008_stt_project_dictionary.sql", import.meta.url), "utf8");
+export const PROJECT_DICTIONARY_MIGRATION_DIGEST = createHash("sha256")
+  .update(DICTIONARY_SQL).digest("hex");
+
 /** Run after applyProjectAuthorizationMigration, using the same PostgreSQL database. */
 export async function applyProjectDocumentsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
@@ -51,6 +62,23 @@ export async function applyProjectDocumentsMigration(db: SqlClient): Promise<voi
       await db.query(
         "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,1,decode($2,'hex'))",
         [PROJECT_DOCUMENTS_MIGRATION, PROJECT_DOCUMENTS_MIGRATION_DIGEST],
+      );
+    }
+    const stored = await db.query<{ checksum: string; schema_version: number }>(
+      "SELECT encode(checksum,'hex') AS checksum,schema_version FROM vera_schema_migrations WHERE migration_name=$1",
+      [PROJECT_VERSION_STORAGE_MIGRATION],
+    );
+    if (stored.rows.length) {
+      if (stored.rows[0]?.checksum !== PROJECT_VERSION_STORAGE_MIGRATION_DIGEST ||
+          Number(stored.rows[0]?.schema_version) !== 9) {
+        throw new Error("project version storage migration checksum mismatch");
+      }
+    } else {
+      if (db.exec) await db.exec(VERSION_STORAGE_SQL);
+      else await db.query(VERSION_STORAGE_SQL);
+      await db.query(
+        "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,9,decode($2,'hex'))",
+        [PROJECT_VERSION_STORAGE_MIGRATION, PROJECT_VERSION_STORAGE_MIGRATION_DIGEST],
       );
     }
     await db.query("COMMIT");
@@ -196,6 +224,35 @@ export async function applyProjectPresenterRecordingsMigration(db: SqlClient): P
       await db.query(
         "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,7,decode($2,'hex'))",
         [PROJECT_PRESENTER_RECORDINGS_MIGRATION, PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST],
+      );
+    }
+    await db.query("COMMIT");
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Additive project-scoped dictionary; run after the project documents migration. */
+export async function applyProjectDictionaryMigration(db: SqlClient): Promise<void> {
+  await db.query("BEGIN");
+  try {
+    await db.query("SELECT pg_advisory_xact_lock($1)", [38_000_008]);
+    const old = await db.query<{ checksum: string; schema_version: number }>(
+      "SELECT encode(checksum,'hex') AS checksum,schema_version FROM vera_schema_migrations WHERE migration_name=$1",
+      [PROJECT_DICTIONARY_MIGRATION],
+    );
+    if (old.rows.length) {
+      if (old.rows[0]?.checksum !== PROJECT_DICTIONARY_MIGRATION_DIGEST ||
+          Number(old.rows[0]?.schema_version) !== 8) {
+        throw new Error("project dictionary migration checksum mismatch");
+      }
+    } else {
+      if (db.exec) await db.exec(DICTIONARY_SQL);
+      else await db.query(DICTIONARY_SQL);
+      await db.query(
+        "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,8,decode($2,'hex'))",
+        [PROJECT_DICTIONARY_MIGRATION, PROJECT_DICTIONARY_MIGRATION_DIGEST],
       );
     }
     await db.query("COMMIT");
