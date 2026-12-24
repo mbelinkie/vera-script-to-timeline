@@ -445,7 +445,7 @@ function describePresentationTiming(
 
 async function authorizePresentationPin(research: AuthoringResearchAccess,
   projectId: string, pin: ResearchClipSnapshotV2): Promise<void> {
-  await research.authorizeTimelineProject(projectId, "edit_document");
+  await research.authorizeTimelineProject(projectId, "work_beside_script");
   if (!(await research.catalog.projects()).some(project => project.id.toLowerCase() === pin.researchProjectId.toLowerCase())) {
     throw new ResearchReadError(403, "Research project access was refused.");
   }
@@ -535,7 +535,7 @@ async function handlePresentationRead(request: Request, value: Record<string, un
     (head.document.rowEditRevision ?? 0) === value.expectedRowEditRevision;
   const stale = () => response(409, { error: "research_media_stale" });
   try {
-    await research.authorizeTimelineProject(config.projectId, "edit_document");
+    await research.authorizeTimelineProject(config.projectId, "work_beside_script");
     const result = await read();
     if (!result.ok) return result;
     const head = await result.json() as SavedHead;

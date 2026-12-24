@@ -350,7 +350,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       return projects(request);
     };
     const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live);
-    const authorizeTimelineProject = async (projectId: string, action: "view_document" | "edit_document" = "view_document"): Promise<void> => {
+    const authorizeTimelineProject = async (projectId: string, action: "view_document" | "edit_document" | "work_beside_script" = "view_document"): Promise<void> => {
       const request = new Request(origin, { headers: { authorization: authorization! } });
       const principal = await auth.authenticateRequest(request, identity);
       await auth.authorizeRequest(projectId, principal, action);
@@ -389,7 +389,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
     };
     const accountAuthoringFor = (principal: PrincipalRef): AccountAuthoring => {
-      const authorizeTimelineProject = async (projectId: string, action: "view_document" | "edit_document" = "view_document") => {
+      const authorizeTimelineProject = async (projectId: string, action: "view_document" | "edit_document" | "work_beside_script" = "view_document") => {
         await auth.authorizeRequest(projectId, principal, action);
       };
       const catalog = infrastructure.accountResearchCatalog?.(principal);
@@ -416,7 +416,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       const projectId = presenterAnalysisProject(request.method, new URL(request.url).pathname);
       if (projectId === undefined) return await browserCanReadLargeBody?.(request) ?? false;
       try {
-        await auth.authorizeRequest(projectId, await auth.authenticateRequest(request, identity), "edit_document");
+        await auth.authorizeRequest(projectId, await auth.authenticateRequest(request, identity), "work_beside_script");
         return true;
       } catch (error) {
         // A refusal is a no; a database failure must not read as "too large".

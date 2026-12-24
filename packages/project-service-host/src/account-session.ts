@@ -299,12 +299,15 @@ export function createAccountAuthoringHandler(
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {
-          document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown;
+          document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown; action?: unknown;
         } | null;
         const projectId = /\/projects\/([^/]+)/u.exec(url.pathname)?.[1] ?? body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
         if (!projectId || !writeSessionId) return reply(403, { error: "write_session_required" });
-        await auth.authorizeRequest(projectId, principal, "edit_document", writeSessionId);
+        // Pictures, playback and timings are POSTs too. They are reading, which a lock allows.
+        const reads = /\/research-(?:library-media|footage-overlap|clip-prior-use|trim-timing)$/u.test(url.pathname) ||
+          url.pathname.endsWith("/research-media") && body?.action !== "bind";
+        await auth.authorizeRequest(projectId, principal, reads ? "work_beside_script" : "edit_document", writeSessionId);
         if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname)) {
           if (!body?.liveHead) return reply(409, { error: "live_head_required" });
           // The committing transaction must use the lease that passed this
