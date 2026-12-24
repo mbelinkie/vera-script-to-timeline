@@ -1,0 +1,360 @@
+"""Which rows a script change adds, removes or moves, and applying some of them (#593).
+
+Pure and SDK-free. The rules are T2 to T5 of
+``docs/investigations/issue-1403/target-rules.md``. A chosen set of row changes
+gives a *mixed* script: the earlier one with only those changes made. The same
+function plans an update and reloads the baseline it leaves.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, replace
+from typing import Any
+
+from .review_target_rules import RESOLVE_FIRST, _runs, _stable_order
+from .three_way_compare import _document_rows
+from .timeline_mixed import MixedLayoutError, row_extents
+
+ROUTE_PLACE = "place"
+ROUTE_REMOVE = "remove"
+PLACEABLE = frozenset({"narration", "primary_visual", "overlay_visual", "placeholder"})
+
+
+@dataclass(frozen=True)
+class RowChanges:
+    """The rows a script adds, removes and moves.
+
+    ``units`` are rows that are one change and can only be chosen together,
+    with the reason, by row.
+    """
+
+    added: frozenset[str]
+    removed: frozenset[str]
+    moved: frozenset[str]
+    units: Mapping[str, tuple[tuple[str, ...], str]]
+
+    def only(self, chosen: Collection[str]) -> RowChanges:
+        rows = frozenset(chosen)
+        return replace(
+            self,
+            added=self.added & rows,
+            removed=self.removed & rows,
+            moved=self.moved & rows,
+        )
+
+    def kind(self, row: str) -> str | None:
+        for name in ("added", "removed", "moved"):
+            if row in getattr(self, name):
+                return name
+        return None
+
+
+def _text(document: Mapping[str, Any]) -> dict[str, str]:
+    return {
+        block["id"]: " ".join(str(block.get("text") or "").split())
+        for block in document["activeDraft"]["blocks"]
+    }
+
+
+def row_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> RowChanges:
+    old, new = _document_rows(before), _document_rows(after)
+    moved = _stable_order(old, new)
+    removed = [row for row in old if row not in set(new)]
+    units: dict[str, tuple[tuple[str, ...], str]] = {}
+    for run in _runs(moved, new):
+        if len(run) > 1:
+            for row in run:
+                units[row] = (tuple(run), "they moved as one passage")
+    # T5: a removed row whose words now sit in the row before it was merged.
+    old_text, new_text = _text(before), _text(after)
+    keepers: dict[str, str] = {}
+    for row in removed:
+        index, words = old.index(row), old_text[row]
+        if index == 0 or not words:
+            continue
+        # Several rows can be merged into one, so follow an earlier merge.
+        keeper = keepers.get(old[index - 1], old[index - 1])
+        if (
+            keeper in removed
+            or words not in new_text[keeper]
+            or words in old_text[keeper]
+        ):
+            continue
+        keepers[row] = keeper
+        members = units[keeper][0] if keeper in units else (keeper,)
+        unit = (*members, row)
+        for member in unit:
+            units[member] = (unit, "one row's words were merged into the other")
+    return RowChanges(
+        frozenset(row for row in new if row not in set(old)),
+        frozenset(removed),
+        frozenset(moved),
+        units,
+    )
+
+
+def mixed_document(
+    before: Mapping[str, Any], after: Mapping[str, Any], chosen: Collection[str]
+) -> dict[str, Any]:
+    """The earlier script with only the chosen rows' changes made.
+
+    An added or moved row goes after the nearest row before it in the new
+    script that is really there. Headings and notes keep their place.
+    """
+    chosen = set(chosen)
+    changes = row_changes(before, after)
+    old_blocks = {b["id"]: b for b in before["activeDraft"]["blocks"]}
+    new_blocks = {b["id"]: b for b in after["activeDraft"]["blocks"]}
+    target = list(new_blocks)
+    rows = set(_document_rows(after))
+    travelling = (changes.added | changes.moved) & chosen
+    order = [
+        block
+        for block in old_blocks
+        if block not in travelling
+        and not (block in changes.removed and block in chosen)
+    ]
+    waiting = changes.moved - chosen  # Still at its old place, so no anchor.
+    for row in (block for block in target if block in travelling):
+        place = target.index(row)
+        anchor = next(
+            (
+                index
+                for index in range(place - 1, -1, -1)
+                if target[index] in rows
+                and target[index] in order
+                and target[index] not in waiting
+            ),
+            None,
+        )
+        position = 0 if anchor is None else order.index(target[anchor]) + 1
+        # Keep the row on the same side of a heading as in the new script.
+        for between in target[0 if anchor is None else anchor + 1 : place]:
+            if position < len(order) and order[position] == between:
+                position += 1
+        order.insert(position, row)
+    draft = {
+        **before["activeDraft"],
+        "blocks": [
+            new_blocks[block]
+            if block in chosen and block in new_blocks
+            else old_blocks[block]
+            for block in order
+        ],
+    }
+    return {**before, "activeDraft": draft}
+
+
+def with_own_spans(
+    comparison: Mapping[str, Any],
+    baseline_manifest: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Note where each row's own clips sat, and how long they will be.
+
+    A row's envelope in the comparison also covers a music bed that starts in
+    it, which lies over later rows.
+    """
+    old, new = row_extents(baseline_manifest), row_extents(manifest)
+    return {
+        **comparison,
+        "rows": [
+            {
+                **row,
+                "ownSpan": old.get(row["rowId"]),
+                "ownLength": new[row["rowId"]][1] - new[row["rowId"]][0]
+                if row["rowId"] in new
+                else None,
+            }
+            for row in comparison["rows"]
+        ],
+    }
+
+
+def own_span(row: Mapping[str, Any]) -> tuple[int, int]:
+    span = row.get("ownSpan")
+    if span is None:
+        return row["baselineStartFrame"], row["baselineEndFrame"]
+    return span[0], span[1]
+
+
+def _touched(row: Mapping[str, Any], observation: Mapping[str, Any]) -> bool:
+    """True when the editor changed a clip of this row or laid one over it."""
+    first, last = own_span(row)
+    for observed in observation["rows"]:
+        for item in observed["items"]:
+            if item["status"] != ["added"]:
+                if observed["rowId"] == row["rowId"] and (
+                    item["status"] != ["unchanged"] or item.get("cannotRead")
+                ):
+                    return True
+                continue
+            start, length = item.get("startFrame"), item.get("durationFrames")
+            if start is None or length is None:
+                return True  # It may sit here; nothing is guessed.
+            if start < last and first < start + length:
+                return True
+    return False
+
+
+def resolve_first(row: Mapping[str, Any], observation: Mapping[str, Any]) -> str | None:
+    """T19: a row Resolve changed too is not added to, removed or moved."""
+    return RESOLVE_FIRST if _touched(row, observation) else None
+
+
+def removed_row_edits(
+    row_id: str, saved_map: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "route": ROUTE_REMOVE,
+            "previousEventId": item["eventId"],
+            "resolveItemId": item["resolveItemId"],
+            "previousStartFrame": item["startFrame"],
+            "previousDurationFrames": item["durationFrames"],
+        }
+        for row in saved_map["rows"]
+        if row["rowId"] == row_id
+        for item in row["items"]
+    ]
+
+
+def added_row_edits(
+    row_id: str, view: Mapping[str, Any]
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """Place each clip of a new row, or say why one cannot be placed."""
+    sources = {source["id"]: source for source in view["sources"]}
+    edits: list[dict[str, Any]] = []
+    for event in view["events"]:
+        original = event["v2Event"]
+        if original["provenance"].get("blockId") != row_id:
+            continue
+        kind, source = original["kind"], sources[event["sourceId"]]
+        treatment = event.get("pictureTreatment") or original.get("pictureTreatment")
+        record, wanted = event["recordRange"], event.get("sourceRange")
+        still = source["kind"] == "still"
+        if kind not in PLACEABLE:
+            named = str(kind).replace("_", " ")
+            return (
+                f"This new row holds {named}. Adding {named} to a finished "
+                "timeline is not done in place yet.",
+                [],
+            )
+        if (
+            source["kind"] not in {"video", "audio", "still"}
+            or (event.get("barRemoval") or original.get("barRemoval") or {}).get(
+                "decision"
+            )
+            == "apply"
+            or (isinstance(treatment, Mapping) and "imageMotion" in treatment)
+            or (
+                not still
+                and (
+                    not isinstance(wanted, Mapping)
+                    or wanted["durationFrames"] != record["durationFrames"]
+                )
+            )
+        ):
+            return (
+                "This new row holds a clip with motion, a speed change or black "
+                "bars removed. Adding those to a finished timeline is not done "
+                "in place yet.",
+                [],
+            )
+        edits.append(
+            {
+                "route": ROUTE_PLACE,
+                "eventId": event["id"],
+                "trackKind": event["trackKind"],
+                "trackId": event["trackId"],
+                "startFrame": record["startFrame"],
+                "durationFrames": record["durationFrames"],
+                "sourceId": event["sourceId"],
+                "sourceStartFrame": (wanted or {}).get("startFrame", 0),
+            }
+        )
+    if not edits:
+        return "This new row has no clips to place.", []
+    return None, edits
+
+
+def slides(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
+    """True when a clip only sits at a different frame in the two builds."""
+
+    def local(event: Mapping[str, Any]) -> dict[str, Any]:
+        value = dict(event["v2Event"])
+        start = event["recordRange"]["startFrame"]
+        value["recordRange"] = event["recordRange"]["durationFrames"]
+        music = value.get("music")
+        if isinstance(music, Mapping) and "requestedEndFrame" in music:
+            value["music"] = {
+                **music,
+                "requestedEndFrame": music["requestedEndFrame"] - start,
+            }
+        return value
+
+    return old["id"] == new["id"] and local(old) == local(new)
+
+
+def stale_copies(
+    observation: Mapping[str, Any],
+    old_view: Mapping[str, Any],
+    new_view: Mapping[str, Any],
+) -> dict[str, str | None]:
+    """Clips he made by cutting or copying one of VERA's, whose marker goes stale.
+
+    Resolve copies the VERA marker with the clip. Each such clip maps to the
+    event it still shows, or to None when the update takes that clip away or
+    changes what it holds.
+    """
+    old = {event["id"]: event for event in old_view["events"]}
+    new = {event["id"]: event for event in new_view["events"]}
+    result: dict[str, str | None] = {}
+    for row in observation["rows"]:
+        for item in row["items"]:
+            event = item.get("copyOf")
+            if event is None or new.get(event) == old[event]:
+                continue
+            same = event in new and slides(old[event], new[event])
+            result[item["resolveItemId"]] = event if same else None
+    return result
+
+
+def misplaced_hand_moves(
+    observation: Mapping[str, Any], comparison: Mapping[str, Any]
+) -> list[str]:
+    """Clips he moved over rows that travel differently from the clip's own row."""
+    rows = [row for row in comparison["rows"] if row["baselineStartFrame"] is not None]
+    shift = {row["rowId"]: row["shiftFrames"] for row in rows}
+    problems: list[str] = []
+    for observed in observation["rows"]:
+        for item in observed["items"]:
+            changes = item.get("changes") or {}
+            start = changes.get("startFrame", {}).get("after")
+            if start is None:
+                continue  # Only its length changed; it starts in its own row.
+            own = shift.get(observed["rowId"], 0)
+            over = [row for row in rows if own_span(row)[0] <= start < own_span(row)[1]]
+            if any(row["shiftFrames"] != own for row in over):
+                problems.append(
+                    f"a clip you moved to frame {start} sits over a row that "
+                    "moves by a different amount from its own row"
+                )
+    return problems
+
+
+__all__ = [
+    "MixedLayoutError",
+    "RowChanges",
+    "added_row_edits",
+    "misplaced_hand_moves",
+    "mixed_document",
+    "own_span",
+    "removed_row_edits",
+    "resolve_first",
+    "row_changes",
+    "slides",
+    "stale_copies",
+    "with_own_spans",
+]
