@@ -418,6 +418,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
     # T13: which row gave up which media, and which row has it now.
     lost: dict[str, set[str]] = {}
     gained: dict[str, set[str]] = {}
+    dragged: dict[str, tuple[str, str]] = {}
     for item_id, (owner, item) in base_items.items():
         place = now(item_id)
         if is_music(item) or kinds.get(item["eventId"]) == "narration" or not place:
@@ -429,6 +430,9 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         if before and after and (before, owner) != (after, holder):
             lost.setdefault(owner, set()).add(before)
             gained.setdefault(holder, set()).add(after)
+            if holder != owner and place[0] - item["startFrame"] != slides[owner]:
+                dragged[item_id] = (owner, holder)
+    trades = _trades(lost, gained, order)
 
     # T6: music beds belong to the row they start in.
     music: dict[str, str] = {}
@@ -590,7 +594,13 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "unverifiedAudio": unverified,
         "moved": sorted(moved, key=now_order.index),
         "edited": edited,
-        "trades": _trades(lost, gained, order),
+        "trades": trades,
+        # Clips dragged across a trade belong to the row they are in now (C13).
+        "handed": {
+            item_id: rows[1]
+            for item_id, rows in dragged.items()
+            if any(set(rows) == set(pair) for pair in trades)
+        },
         "music": music,
         "added": added,
         "unplaced": sorted(unplaced + nowhere),

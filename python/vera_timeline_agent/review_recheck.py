@@ -17,9 +17,14 @@ CHANGED_AGAIN = (
 NOT_CHECKED: Json = {"status": "not checked"}
 
 
-def _items(report: Mapping[str, Any]) -> dict[str, tuple[Any, Mapping[str, Any]]]:
+def _items(
+    report: Mapping[str, Any], *without: str
+) -> dict[str, tuple[Any, Mapping[str, Any]]]:
     return {
-        item["resolveItemId"]: (row["rowId"], item)
+        item["resolveItemId"]: (
+            row["rowId"],
+            {k: v for k, v in item.items() if k not in without},
+        )
         for row in report["rows"]
         for item in row["items"]
     }
@@ -34,6 +39,12 @@ def changed_again(opened: Mapping[str, Any], latest: Mapping[str, Any]) -> Json:
     if any(opened.get(k) != latest.get(k) for k in ("buildId", "timelineId")):
         raise ValueError("the later read is of another build or timeline")
     before, after = _items(opened), _items(latest)
+    # A read made before clips' on or off state was recorded can't be compared on it.
+    recorded = [
+        any("enabled" in item for _, item in side.values()) for side in (before, after)
+    ]
+    if recorded[0] != recorded[1]:
+        before, after = _items(opened, "enabled"), _items(latest, "enabled")
     rows = {
         (after.get(uid) or before[uid])[0]
         for uid in before.keys() | after.keys()
@@ -42,8 +53,11 @@ def changed_again(opened: Mapping[str, Any], latest: Mapping[str, Any]) -> Json:
     blind = sorted(
         uid
         for uid, (_, item) in after.items()
-        if item.get("cannotRead") and before.get(uid) == after[uid]
+        if (item.get("cannotRead") or item.get("enabled", True) is None)
+        and before.get(uid) == after[uid]
     )
+    if recorded[0] != recorded[1]:
+        blind.append("enabled")
 
     def transitions(report: Mapping[str, Any]) -> list[Any]:
         return sorted(report["transitions"], key=lambda t: str(t["resolveItemId"]))

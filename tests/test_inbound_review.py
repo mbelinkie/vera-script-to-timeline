@@ -65,9 +65,8 @@ def test_c13_the_rules_check_catches_two_cards() -> None:
     ]
 
 
-def test_c13_clips_dragged_into_each_others_rows_are_one_card() -> None:
+def drag_c13(data: dict[str, Any]) -> None:
     """The same trade made by moving the clips instead of replacing their media."""
-    data = case("C13")
     for row, by in (("r6", 300), ("r7", -300)):
         clip = seen(data, row, "v2")
         before = next(
@@ -80,7 +79,31 @@ def test_c13_clips_dragged_into_each_others_rows_are_one_card() -> None:
             status=["moved"],
             changes={"startFrame": {"before": before, "after": before + by}},
         )
+
+
+def test_c13_clips_dragged_into_each_others_rows_are_one_card() -> None:
+    data = case("C13")
+    drag_c13(data)
     assert [c["rows"] for c in inbound_review(data)["cards"]] == [["r6", "r7"]]
+
+
+def test_accepting_dragged_c13_gives_each_row_the_clip_now_in_it() -> None:
+    data = case("C13")
+    drag_c13(data)
+    script = json.dumps(data["currentDocument"]).encode()
+    result = json.loads(reconcile_script(script, data, {"r6": "Accept Resolve"}))
+    rows = {b["id"]: b for b in result["activeDraft"]["blocks"]}
+    clips = {
+        row: {
+            c["name"]: (c["offset"], c["durationFrames"])
+            for c in rows[row]["resolveCut"]["clips"]
+        }
+        for row in ("r6", "r7")
+    }
+    assert clips == {
+        "r6": {"oc-dock": (0, 300), "channel-light_0818": (0, 264)},
+        "r7": {"oc-dock-2": (0, 300), "sensor-opening_0817": (0, 230)},
+    }
 
 
 def test_two_replacements_that_are_not_a_trade_stay_two_cards() -> None:

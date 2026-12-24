@@ -11,7 +11,7 @@ from test_inbound_cut_preservation import compile_inputs
 from test_inbound_decisions import example
 from test_inbound_write import ROOT, bind, digest, expand, uid
 from vera_timeline_agent.inbound_write import reconcile_script
-from vera_timeline_agent.review_narration import UNVERIFIED_AUDIO
+from vera_timeline_agent.review_narration import UNVERIFIED_AUDIO, older_read
 from vera_timeline_agent.review_target_rules import (
     RESOLVE_FIRST,
     inbound_review,
@@ -390,3 +390,39 @@ def test_speech_in_a_gap_is_blocked_without_losing_the_review() -> None:
     case["observation"]["rows"][-1]["items"][0]["trackKind"] = "audio"
     (card,) = inbound_review(case, history)["cards"]
     assert card["rows"] == ["r4b"] and card["blockedReason"] == UNVERIFIED_AUDIO
+
+
+@pytest.mark.parametrize("enabled", [False, None])
+@pytest.mark.parametrize("trimmed", [True, False])
+def test_narration_turned_off_is_never_taken_as_heard(
+    enabled: bool | None, trimmed: bool
+) -> None:
+    case, history = example("C02")
+    clip = narration(case)
+    clip["enabled"] = enabled
+    if not trimmed:
+        clip.update(status=["unchanged"], changes={})
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["rows"] == ["r8"] and card["blockedReason"] == UNVERIFIED_AUDIO
+    assert "cutWords" not in card
+    with pytest.raises(ValueError, match="No decidable card"):
+        inbound_review(case, history, {"r8": ACCEPT})
+
+
+def test_narration_read_as_turned_on_still_gives_the_cut_words() -> None:
+    case, history = example("C02")
+    narration(case)["enabled"] = True
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["cutWords"] and not card["blocked"]
+
+
+def test_an_older_read_loads_but_never_proves_trimmed_narration_plays() -> None:
+    case, history = example("C02")
+    before = deepcopy(case["observation"])
+    case["observation"] = older_read(case["observation"])
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["rows"] == ["r8"] and card["blockedReason"] == UNVERIFIED_AUDIO
+    # Rows that only slid stay as they were, and so does the saved read.
+    case["observation"], again = before, older_read(before)
+    assert again["rows"][-1] == before["rows"][-1]
+    assert "enabled" not in narration(case)

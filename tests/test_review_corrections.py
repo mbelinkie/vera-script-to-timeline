@@ -165,3 +165,49 @@ def test_a_correction_never_outlives_its_build(tmp_path: Path) -> None:
     given = outbound_review_input(data, (), after)
     assert given["resolveCorrections"] == []
     assert given["staleCorrections"] == given["resolveChangedRows"] == ["r13|r14"]
+
+
+@pytest.mark.parametrize("dissolve", [KEEP, "Defer"])
+def test_correcting_a_row_beside_a_dissolve_added_in_resolve_is_blocked(
+    tmp_path: Path, dissolve: str
+) -> None:
+    data = with_transitions("C03b", seen=[native()])
+    answers = {"r13": KEEP, "r13|r14": dissolve}
+    path = tmp_path / "review.json"
+    remember_review(path, inbound_review(data, {}, answers), data, {})
+    after = dict(last_review(path))
+    card = next(c for c in outbound_cards(data, after)[0] if c["rows"] == ["r13"])
+    assert card["disposition"] == "blocked"
+    assert card["blockedReason"] == NEIGHBOR_UNPROVED
+    given = outbound_review_input(data, (), after)["resolveCorrections"]
+    assert [c["cannotUpdate"] for c in given if c["rows"] == ["r13"]] == [
+        NEIGHBOR_UNPROVED
+    ]
+
+
+def test_a_dissolve_added_or_removed_after_the_answer_counts(tmp_path: Path) -> None:
+    data = with_transitions("C03b")
+    after = kept(data, {}, tmp_path)
+    for seen, reason in (([native()], NEIGHBOR_UNPROVED), ([], None)):
+        data["observation"]["transitions"] = seen
+        (queued,) = outbound_review_input(data, (), after)["resolveCorrections"]
+        assert queued["rows"] == ["r13"] and queued["cannotUpdate"] == reason
+
+
+def test_putting_a_row_back_under_a_dissolve_is_blocked(tmp_path: Path) -> None:
+    """The row was deleted, and a dissolve now joins the rows around it."""
+    data = with_transitions("C05")
+    (gone,) = inbound_review(data)["cards"]
+    order = [r["rowId"] for r in data["baselineMap"]["rows"]]
+    order.sort(key=lambda r: int(r[1:]))
+    row = gone["rows"][0]
+    left = order[order.index(row) - 1]
+    end = next(
+        r["startFrame"] + r["lengthFrames"]
+        for r in data["baselineMap"]["rows"]
+        if r["rowId"] == left
+    )
+    data["observation"]["transitions"] = [native(end - 6, end + 6)]
+    after = kept(data, {}, tmp_path)
+    (queued,) = (c for c in after["corrections"] if c["rows"] == gone["rows"])
+    assert queued["cannotUpdate"] == NEIGHBOR_UNPROVED

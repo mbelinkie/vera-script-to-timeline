@@ -101,6 +101,7 @@ def _read_items(
                     )
                 start = item.GetStart(False)
                 duration = item.GetDuration(False)
+                enabled = _optional_get(item, "GetClipEnabled")
                 current[uid] = {
                     "resolveItemId": uid,
                     "trackKind": kind,
@@ -110,6 +111,8 @@ def _read_items(
                         duration if type(duration) is int and duration > 0 else None
                     ),
                     **observe_item_details(item),
+                    # A clip turned off keeps its frames. None is unreadable.
+                    "enabled": enabled if type(enabled) is bool else None,
                     **({"copyOf": copy_of} if copy_of is not None else {}),
                 }
     return current
@@ -179,6 +182,8 @@ def _item_change(
         del changes["sourceEndFrame"]
     if after.get("offline"):
         result["offline"] = True
+    if "enabled" in after:
+        result["enabled"] = after["enabled"]
     old, new = before.get("framing", {}), after.get("framing", {})
     common = old.keys() & new.keys()
     if (old.keys() ^ new.keys()) - (LATER_FRAMING - old.keys() if old else set()):

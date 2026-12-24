@@ -194,3 +194,37 @@ def test_an_added_clip_read_in_part_is_blocked(name: str, field: str) -> None:
     clip.update({field: None, "cannotRead": [field]})
     (card,) = inbound_review(case, history)["cards"]
     assert card["blockedReason"] == UNREADABLE_CLIP and card["choices"] == []
+
+
+def test_a_clip_turned_off_since_the_first_read_is_a_change() -> None:
+    case, _ = example("C06")
+    opened = read(case)
+    for row in opened["rows"]:
+        for item in row["items"]:
+            item["enabled"] = True
+    latest = deepcopy(opened)
+    clip = next(r for r in latest["rows"] if r["rowId"] == "r2")["items"][0]
+    clip["enabled"] = False
+    assert changed_again(opened, latest)["rows"] == ["r2"]
+    clip["enabled"] = None
+    unread = deepcopy(latest)
+    assert changed_again(unread, latest)["cannotTell"] == [clip["resolveItemId"]]
+    # An older read didn't record it. That is not a change, and it is named.
+    assert changed_again(read(case), opened) == {
+        "status": "unchanged",
+        "cannotTell": ["enabled"],
+    }
+
+
+def test_c08_already_is_all_main_footage_replaced_by_unknown_media() -> None:
+    """Decision 4 (#2067): blocking that case would block the approved C08."""
+    case, history = example("C08")
+    (saved,) = (r for r in case["baselineMap"]["rows"] if r["rowId"] == "r3")
+    (main,) = (i for i in saved["items"] if i["trackKind"] == "video")
+    assert any(i["eventId"].endswith("vo-r3") for i in saved["items"])
+    change = next(i for i in items(case, "r3") if i["eventId"] == main["eventId"])
+    new = change["changes"]["mediaId"]["after"]
+    built = {i["mediaId"] for r in case["baselineMap"]["rows"] for i in r["items"]}
+    assert new not in built and new not in history.get("presenter", {})
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["choices"] == [ACCEPT, "Keep current script", "Defer"]

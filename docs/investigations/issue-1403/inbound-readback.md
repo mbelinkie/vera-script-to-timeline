@@ -89,6 +89,12 @@ A saved narration trim names the recording it was measured on in
 other recording, or a trim saved before the field existed, the narration plays
 in full and the build report carries a warning.
 
+The observation records whether each clip is turned on (`enabled`, null when
+Resolve won't say). Narration that is turned off or unreadable is Blocked. An
+observation saved before this field existed still loads, but trimmed narration
+in it is Blocked until Resolve is read again. When two rows traded clips by
+dragging, each row's `resolveCut` holds the clip now in it.
+
 The compiler emits `resolve_clip` events marked for manual completion.
 These IDs are not portable source files. Native delivery needs a binding
 from the saved Resolve project to Media Pool items before placing them.

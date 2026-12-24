@@ -509,6 +509,23 @@ def _append_merged_row(
     owner["version"] = owner.get("version", 0) + 1
 
 
+def _as_held(rows: Mapping[str, Json], handed: Mapping[str, str]) -> dict[str, Json]:
+    """The build's rows, with each clip a trade dragged across in its new row."""
+    arrived: dict[str, list[Json]] = {}
+    for row in rows.values():
+        for item in row["items"]:
+            if item["resolveItemId"] in handed:
+                arrived.setdefault(handed[item["resolveItemId"]], []).append(item)
+    return {
+        key: {
+            **row,
+            "items": [i for i in row["items"] if i["resolveItemId"] not in handed]
+            + arrived.get(key, []),
+        }
+        for key, row in rows.items()
+    }
+
+
 def _merged_cut(
     rows: list[str],
     owner: str,
@@ -517,7 +534,7 @@ def _merged_cut(
     seen: Json,
     history: Json,
     kinds: Json,
-    edits: Mapping[str, Json],
+    edits: Json,
 ) -> tuple[Json, dict[str, list[Json]]]:
     """Keep each source row's exact Resolve cut timing in the surviving row."""
     start = changes["starts"][owner]
@@ -533,7 +550,7 @@ def _merged_cut(
             history,
             kinds,
             _Recording(),
-            edits=edits.get(row),
+            edits=edits,
         )
         shift = row_start - start
         for clip in source["clips"]:
@@ -628,12 +645,13 @@ def reconcile_script(
     kinds = _kinds(case["baselineManifest"])
     changes = resolve_changes(case, history)
     starts = changes["starts"]
+    held = _as_held(saved, changes["handed"])
     structural = False
     transitions = [c for c in writes if "boundaryRows" in c]
     for card in (c for c in writes if "boundaryRows" not in c):
         keys = card["rows"]
         card_kinds = set(card["kinds"])
-        edits: dict[str, Json] = {}
+        edits: Json = {}  # By Resolve item, for every row of the card.
         script_beds: set[str] = set()
         if card["decision"] == "Combine both changes":
             covered = list(card.get("coveredRows", keys))
@@ -646,10 +664,8 @@ def reconcile_script(
                 # Later rows would no longer start where Resolve left them.
                 raise ValueError("Cannot combine: a joined row changed length")
             script_beds = _script_beds(case, changes["music"])
-            edits = {
-                row: _script_edits(case, row, saved[row], script_beds)
-                for row in covered
-            }
+            for row in covered:
+                edits |= _script_edits(case, row, saved[row], script_beds)
         if card_kinds == {"new-row"}:
             entries = [e for e in changes["added"] if e["owner"] == keys[0]]
             block = _wordless(case, entries)
@@ -712,7 +728,7 @@ def reconcile_script(
             for source in source_blocks[1:]:
                 _append_merged_row(owner, source, replacements)
             owner["resolveCut"], source_clips = _merged_cut(
-                covered, owner_key, saved, changes, seen, history, kinds, edits
+                covered, owner_key, held, changes, seen, history, kinds, edits
             )
             start = starts[owner_key]
             for entry in changes["added"]:
@@ -797,14 +813,14 @@ def reconcile_script(
                     if span["id"] not in replaced
                 ]
             block["resolveCut"] = _cut(
-                saved[key],
+                held[key],
                 changes["starts"][key],
                 seen,
                 history,
                 kinds,
                 _recording(case["baselineManifest"], key, baseline.get(key, {})),
                 prior=block.get("resolveCut"),
-                edits=edits.get(key),
+                edits=edits,
             )
             cut = block["resolveCut"]
             for entry in changes["added"]:

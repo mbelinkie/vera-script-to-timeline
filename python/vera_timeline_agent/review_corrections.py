@@ -87,6 +87,25 @@ def _what_resolve_holds(
     return sorted(facts, key=repr), sorted(touched)
 
 
+def _beside_a_transition(
+    case: Mapping[str, Any], resolve: Mapping[str, Any]
+) -> set[str]:
+    """Rows next to a transition VERA built or Resolve has now.
+
+    That includes a row that would go back between the two rows it joins.
+    """
+    built = planned(case["baselineManifest"]).items()
+    changes = resolve["transitions"]["changes"].items()
+    keys = {key for key, plan in built if plan["fits"]}
+    keys |= {key for key, change in changes if change["after"]}
+    order, rows = resolve["order"], set()
+    for key in keys:
+        ends = boundary_rows(key)
+        first = order.index(ends[0]) if len(ends) > 1 else 0
+        rows |= {*ends, *order[first : order.index(ends[-1])]}
+    return rows
+
+
 def _correction(
     case: Mapping[str, Any],
     history: Mapping[str, Any],
@@ -97,6 +116,9 @@ def _correction(
     # A new build starts from new clips, so an answer never outlives its own.
     build = case["baselineMap"].get("buildId")
     state = json.dumps([build, _covered(card), card["kinds"], facts], sort_keys=True)
+    after = next(
+        (e["after"] for e in resolve["added"] if e["owner"] == card["rows"][0]), None
+    )
     reason = None
     if "boundaryRows" in card:
         if card.get("cannotAccept"):
@@ -104,17 +126,14 @@ def _correction(
         elif card["before"] and card["after"]:
             reason = REPLACEMENT_UNPROVED
     else:
-        beside = {
-            row
-            for key, plan in planned(case["baselineManifest"]).items()
-            if plan["fits"]
-            for row in boundary_rows(key)
-        }
-        if beside & set(_covered(card)):
+        touched = set(_covered(card))
+        if card["kinds"] == ["new-row"]:
+            # Removing it changes the rows on either side of it.
+            now = resolve["nowOrder"]
+            place = now.index(after) + 1 if after else 0
+            touched.update(now[max(place - 1, 0) : place + 1])
+        if touched & _beside_a_transition(case, resolve):
             reason = NEIGHBOR_UNPROVED
-    after = next(
-        (e["after"] for e in resolve["added"] if e["owner"] == card["rows"][0]), None
-    )
     return {
         "rows": _covered(card),
         "kinds": card["kinds"],
@@ -146,11 +165,17 @@ def current_corrections(
         return [], []
     resolve = resolve_changes(case, history)
     now = {
-        _correction(case, history, resolve, card)["resolveState"]
+        c["resolveState"]: c["cannotUpdate"]
         for card in inbound_cards(case, history)
         if not card["blocked"]
+        for c in [_correction(case, history, resolve, card)]
     }
-    live = [c for c in queued if c["resolveState"] in now]
+    # A transition beside the row can come or go after the answer.
+    live = [
+        {**c, "cannotUpdate": now[c["resolveState"]]}
+        for c in queued
+        if c["resolveState"] in now
+    ]
     return live, [c for c in queued if c["resolveState"] not in now]
 
 

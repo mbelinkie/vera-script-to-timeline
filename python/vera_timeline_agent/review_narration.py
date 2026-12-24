@@ -66,8 +66,8 @@ def _changed(
 ) -> Json | None:
     """None when unchanged, else the cut words or that they can't be verified."""
     unverified = {"verified": False}
-    if "removed" in seen["status"]:
-        return unverified
+    if "removed" in seen["status"] or seen.get("enabled", True) is not True:
+        return unverified  # A clip turned off keeps its frames but isn't heard.
     changes = {k: v["after"] for k, v in seen.get("changes", {}).items()}
     # A field an older build never recorded was no evidence then either.
     blind = {f for f in seen.get("cannotRead", []) if item.get(f) is not None}
@@ -111,6 +111,30 @@ def _changed(
         "verified": True,
         "tokenIds": [token for token, _ in gone],
         "text": " ".join(text for _, text in gone),
+    }
+
+
+def older_read(observation: Mapping[str, Any]) -> Json:
+    """A saved read, with what one made before #2067 can't show marked unreadable.
+
+    It never recorded whether a clip is turned on, so it can't prove that what is
+    left of a trimmed clip still plays.
+    """
+    trims = {"durationFrames", "sourceStartFrame", "sourceEndFrame"}
+    return {
+        **observation,
+        "rows": [
+            {
+                **row,
+                "items": [
+                    {**item, "enabled": None}
+                    if "enabled" not in item and trims & item.get("changes", {}).keys()
+                    else item
+                    for item in row["items"]
+                ],
+            }
+            for row in observation["rows"]
+        ],
     }
 
 

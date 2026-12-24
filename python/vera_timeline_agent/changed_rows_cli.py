@@ -136,6 +136,8 @@ def _joined(pieces: list[Piece], hold: bool) -> list[Piece]:
 def _words(timing: Mapping[str, Any] | None, event: Json, rate: Fraction) -> list[Any]:
     """Each spoken word's frames on the built timeline, or none if any is untimed."""
     marks = word_frames(timing, rate)
+    if not marks:
+        return []
     head = (event.get("sourceRange") or {"startFrame": 0})["startFrame"]
     zero: int = event["recordRange"]["startFrame"] - head
     starts = [zero + start for _, _, start, _ in marks]

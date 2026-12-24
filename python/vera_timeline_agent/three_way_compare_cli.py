@@ -22,6 +22,7 @@ from .music_input import match_row_audio_treatment
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .review_corrections import corrected_rows, current_corrections
 from .review_memory import last_review, memory_path, remember_review
+from .review_narration import older_read
 from .review_recheck import CHANGED_AGAIN, NOT_CHECKED, changed_again
 from .review_target_rules import inbound_review, outbound_resolve_rows
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
@@ -254,7 +255,7 @@ def compare_offline(
     review = {
         **snapshots,
         "baselineMap": saved,
-        "observation": observed,
+        "observation": older_read(observed),
         "baselineWordTiming": word_timing(baseline),
     }
     memory = memory_path(current, saved)

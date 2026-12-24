@@ -16,6 +16,7 @@ from vera_timeline_agent import three_way_compare_cli as cli
 from vera_timeline_agent.build_compiler_bridge import BridgeOutput
 from vera_timeline_agent.music_input import DEFAULT_ROW_AUDIO_TREATMENT
 from vera_timeline_agent.readback_timeline_cli import _load_readback_package
+from vera_timeline_agent.review_target_rules import inbound_review
 from vera_timeline_agent.row_timeline_map import make_row_timeline_map
 from vera_timeline_agent.v2_package import _compiler_hash
 from vera_timeline_agent.workflow_v2 import load_verified_package_v2
@@ -438,6 +439,36 @@ def test_reconcile_to_new_script(case: dict[str, Any], tmp_path: Path) -> None:
     given = _run(case)["outboundReviewInput"]
     assert given["resolveCorrections"] == []
     assert given["staleCorrections"] == given["resolveChangedRows"] == [row["rowId"]]
+
+
+def test_an_older_read_loads_with_trimmed_clips_marked_unreadable(
+    case: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reads saved before #2067 don't say whether a clip is turned on."""
+    observation = copy.deepcopy(case["observation"])
+    item = observation["rows"][0]["items"][0]
+    item.update(
+        status=["trimmed"], changes={"durationFrames": {"before": 100, "after": 90}}
+    )
+    reviewed = []
+
+    def review(given: Any, *rest: Any) -> Any:
+        reviewed.append(given["observation"]["rows"][0]["items"][0]["enabled"])
+        return inbound_review(given, *rest)
+
+    monkeypatch.setattr(cli, "inbound_review", review)
+    for read in ({}, {"enabled": True}):
+        item.update(read)
+        case["observation_path"].write_text(json.dumps(observation))
+        cli.compare_offline(
+            baseline_output=case["output"],
+            observation=case["observation_path"],
+            script=case["script"],
+            dependencies=case["dependencies"],
+            bridge=_bridge(case),
+            inbound=True,
+        )
+    assert reviewed == [None, True]
 
 
 def test_reconcile_stops_when_resolve_changed_again(
