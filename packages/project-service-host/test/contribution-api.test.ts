@@ -59,6 +59,9 @@ it("keeps the view cutoff and prior visit frozen, rechecks review and isolates a
 }, 90_000);
 
 
+// Called with an explicit receiver below, so the spies can use the real reader.
+type ReadPage = ContributionEvidenceReader["readPage"];
+
 it("does not lose recent or pending edits after the first 64 evidence pages", async () => {
   const h = await harness();
   await applyProjectContributionReviewMigration(h.db);
@@ -71,7 +74,7 @@ it("does not lose recent or pending edits after the first 64 evidence pages", as
     expect(view.pendingCount).toBeGreaterThan(0);
     // Model a long evidence prefix at the reader boundary; the final page is
     // the real authorized, cutoff-pinned edit from the disposable project.
-    const original = ContributionEvidenceReader.prototype.readPage;
+    const original = Reflect.get(ContributionEvidenceReader.prototype, "readPage") as ReadPage;
     let real: ContributionPage;
     const spy = vi.spyOn(ContributionEvidenceReader.prototype, "readPage").mockImplementation(async function (this: ContributionEvidenceReader, projectId, principal, request) {
       const index = Number(request.pageToken ?? 0);
@@ -110,7 +113,7 @@ it("retains pending contributions and reports partial coverage when nonempty evi
     const view = await api.read(h.projectId, h.editor, {}) as { viewToken: string; pendingCount: number };
     expect(view.pendingCount).toBe(1);
     // Use the actual reader and signed continuations, at one row per page.
-    const original = ContributionEvidenceReader.prototype.readPage;
+    const original = Reflect.get(ContributionEvidenceReader.prototype, "readPage") as ReadPage;
     const spy = vi.spyOn(ContributionEvidenceReader.prototype, "readPage").mockImplementation(function (this: ContributionEvidenceReader, projectId, principal, request) {
       return original.call(this, projectId, principal, { ...request, limit: 1 });
     });
