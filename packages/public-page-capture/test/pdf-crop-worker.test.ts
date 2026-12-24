@@ -1,14 +1,17 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PDF_PAGE_MANIFEST_SCHEMA, pdfPageManifestDigest, type PdfPageRepresentationManifestV1 } from "@vera/contracts/pdf-page-representation";
+import { planPdfSpotlightRaster, rasterFrameSourceSeconds, type RasterPlannerInput,
+  type EvaluatedRasterGeometry } from "@vera/contracts/pdf-spotlight-raster-planner";
 import { sha256 } from "../src/crypto.js";
 import { LinuxPdfCropSandbox, PDF_CROP_LIMITS, PdfCropRefusal, type PdfCropCommand,
   type PdfCropSandbox, type PdfCropSession, type PdfCropUsage } from "../src/pdf-crop-sandbox.js";
 import { materializePinnedPdfCrop, planPdfCrop, type MaterializePdfCropOptions } from "../src/pdf-crop-worker.js";
+import { materializePinnedPdfSequence, PdfSequenceBuildBudget, type MaterializePdfSequenceOptions } from "../src/pdf-spotlight-sequence.js";
 import { laneExists, laneProcesses, linuxSandbox, QUALIFY, record } from "./support/pdf-crop-qualification.js";
 
 /* eslint-disable @typescript-eslint/require-await -- Asynchronous fakes mirror the real worker and authorization ports. */
@@ -87,6 +90,169 @@ class FixtureSandbox implements PdfCropSandbox {
     return { result, usage: this.usage };
   }
 }
+
+const q = (numerator: number, denominator = 1) => ({ numerator, denominator });
+const sequenceClock = { in: q(5), out: q(5 * 24000 + 3 * 1001, 24000), fps: q(24000, 1001) };
+const sequenceExtent = { x: 0, y: 0, width: 1920, height: 4320 };
+const sequenceOutput = { width: 1920, height: 1080 };
+const fullOutput = { x: 0, y: 0, ...sequenceOutput };
+const wideSource = { x: 0, y: 0, width: 1920, height: 1080 };
+const tightSource = { x: 800, y: 450, width: 160, height: 90 };
+const geometry = (source: typeof wideSource, compositor = fullOutput): EvaluatedRasterGeometry =>
+  ({ source, compositor, footprint: compositor });
+
+async function sequenceFixture(output = sequenceOutput) {
+  const f = await setup();
+  const compositor = { x: 0, y: 0, ...output };
+  const evaluated = [geometry(wideSource, compositor),
+    geometry({ x: 400.125, y: 225.0625, width: 1040, height: 585 }, compositor), geometry(tightSource, compositor)];
+  const plannerInput: RasterPlannerInput = { clock: sequenceClock, output, authorizedSource: sequenceExtent,
+    sampling: "nearest", boundaryFill: "black",
+    intervals: output.width === 1920 ? [{ kind: "native", proof: "monotone-axis-aligned",
+      start: sequenceClock.in, end: sequenceClock.out,
+      knots: [{ at: sequenceClock.in, geometry: evaluated[0]! },
+        { at: sequenceClock.out, geometry: evaluated[2]! }] }] :
+      [{ kind: "frames", start: sequenceClock.in, end: sequenceClock.out,
+        frames: evaluated.map((sample, frame) => ({ frame, geometry: sample })) }] };
+  const evaluateFrame = vi.fn((seconds: number, frame: number) => {
+    expect(seconds).toBe(rasterFrameSourceSeconds(sequenceClock, frame));
+    return evaluated[frame]!;
+  });
+  const budget = new PdfSequenceBuildBudget();
+  const options: MaterializePdfSequenceOptions = { ...f.options, plannerInput, firstFrame: 0, evaluateFrame, budget };
+  const root = join(f.projectRoot, "Media", "Pinned PDF Sequences");
+  const empty = async () => expect(await readdir(root).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  })).toEqual([]);
+  return { ...f, options, root, empty, evaluated, evaluateFrame, budget };
+}
+
+/** Synthetic registered-page fiducial; this observes the real crop command's
+ * density/offset, not the sequence's claimed geometry or expected pixels. */
+function markCrop(sandbox: FixtureSandbox): void {
+  const command = sandbox.commands.at(-1)!;
+  const argument = (flag: string) => Number(command.args[command.args.indexOf(flag) + 1]);
+  const density = argument("-r") / 96, left = argument("-x"), top = argument("-y");
+  const png = new PNG({ width: argument("-W"), height: argument("-H") });
+  png.data.fill(255);
+  for (let y = Math.max(0, Math.floor(465 / 3 * density - top)); y < png.height; y++) {
+    const sy = (top + y + 0.5) / density * 3;
+    if (sy >= 475) break;
+    if (sy < 465) continue;
+    for (let x = Math.max(0, Math.floor(835 / 3 * density - left)); x < png.width; x++) {
+      const sx = (left + x + 0.5) / density * 3;
+      if (sx >= 845) break;
+      if (sx < 835) continue;
+      const i = (y * png.width + x) * 4;
+      png.data[i] = 0; png.data[i + 1] = 0;
+    }
+  }
+  sandbox.renderBytes = PNG.sync.write(png);
+}
+
+describe("bounded PDF Spotlight sequence producer", () => {
+  it("rejects the 299 MP union, streams rational-clock frames in output space and keeps overlay registration", async () => {
+    const f = await sequenceFixture();
+    const plan = planPdfSpotlightRaster(f.options.plannerInput);
+    expect(plan).toMatchObject({ ok: true, plan: { frameCount: 3, intervals: [{
+      kind: "sequence", firstFrame: 0, endFrame: 3, rejectedStill: { pixels: 298_598_400 },
+    }] } });
+    let renders = 0;
+    f.sandbox.onRender = () => {
+      const names = readdirSync(f.root);
+      expect(names).toHaveLength(1);
+      expect(names[0]).toMatch(/^\.staging-/u);
+      expect(readdirSync(join(f.root, names[0]!))).toHaveLength(renders++);
+      markCrop(f.sandbox);
+    };
+    const result = await materializePinnedPdfSequence(f.options);
+    expect(renders).toBe(3);
+    expect(f.evaluateFrame.mock.calls.map(([seconds, frame]) => [frame, seconds])).toEqual(
+      [0, 1, 2].map(frame => [frame, rasterFrameSourceSeconds(sequenceClock, frame)]));
+    expect(result.manifest.identity).toMatchObject({ clock: sequenceClock, firstFrame: 0, frameCount: 3,
+      output: sequenceOutput });
+    expect(result.manifest.frames.map(frame => frame.name)).toEqual(["frame-000001.png", "frame-000002.png", "frame-000003.png"]);
+    for (const [index, frame] of result.manifest.frames.entries()) {
+      const bytes = await readFile(join(result.path, frame.name));
+      expect(sha256(bytes)).toBe(frame.digest);
+      expect(bytes.length).toBe(frame.byteLength);
+      const png = PNG.sync.read(bytes);
+      expect({ width: png.width, height: png.height }).toEqual(sequenceOutput);
+      const expected = f.evaluated[index]!.source;
+      expect(frame.geometry.source).toEqual(expected);
+      // Independent overlay/inset projection of the same registered fiducial.
+      const x = Math.floor((840 - expected.x) / expected.width * png.width);
+      const y = Math.floor((470 - expected.y) / expected.height * png.height);
+      const i = (y * png.width + x) * 4;
+      expect([...png.data.subarray(i, i + 4)]).toEqual([0, 0, 255, 255]);
+      expect([...png.data.subarray(0, 4)]).toEqual([255, 255, 255, 255]);
+    }
+    expect(sha256(await readFile(result.manifestPath))).toBe(result.manifestDigest);
+    expect(f.budget.remaining).toBe(4 * 1024 ** 3 - result.usage.retainedBytes);
+    expect(await readdir(f.root)).toEqual([result.manifest.key.slice(7)]);
+    expect(existsSync(join(f.projectRoot, "Media", "Pinned PDF Crops"))).toBe(false);
+    expect(result.usage.peakParserBytes).toBe(f.sandbox.usage.peakBytes);
+  }, 30_000);
+
+  it("uses locked exact frame samples, reauthorizes reuse and refuses a damaged frame", async () => {
+    const f = await sequenceFixture({ width: 32, height: 18 });
+    const result = await materializePinnedPdfSequence(f.options);
+    expect(f.evaluateFrame).not.toHaveBeenCalled();
+    const calls = f.sandbox.commands.length;
+    const remaining = f.budget.remaining;
+    const replay = await materializePinnedPdfSequence(f.options);
+    expect(replay).toMatchObject({ reused: true, manifestDigest: result.manifestDigest, path: result.path });
+    expect(f.sandbox.commands).toHaveLength(calls);
+    expect(f.budget.remaining).toBe(remaining);
+    f.read.mockRejectedValueOnce(new Error("revoked"));
+    await expect(materializePinnedPdfSequence(f.options)).rejects.toMatchObject({ code: "pinned_pdf_unavailable" });
+    await writeFile(join(result.path, result.manifest.frames[1]!.name), Buffer.from("damaged"));
+    await expect(materializePinnedPdfSequence(f.options)).rejects.toMatchObject({ code: "sequence_corrupt" });
+    expect(await readdir(f.root)).toEqual([result.manifest.key.slice(7)]);
+  });
+
+  it("refuses estimated and actual segment budgets, and restores the Build budget on failure", async () => {
+    const f = await sequenceFixture({ width: 32, height: 18 });
+    const initial = f.budget.remaining;
+    await expect(materializePinnedPdfSequence({ ...f.options, estimatedEncodedBytes: 1000, maxSegmentBytes: 999 }))
+      .rejects.toMatchObject({ code: "sequence_byte_budget" });
+    expect(f.sandbox.commands).toHaveLength(0);
+    await expect(materializePinnedPdfSequence({ ...f.options, maxSegmentBytes: 220 }))
+      .rejects.toMatchObject({ code: "sequence_byte_budget" });
+    expect(f.sandbox.commands.filter(c => c.tool === "pdftoppm" && c.args[0] !== "-v").length).toBeGreaterThan(1);
+    expect(f.budget.remaining).toBe(initial);
+    await f.empty();
+    const budget = new PdfSequenceBuildBudget(0, 300);
+    await expect(materializePinnedPdfSequence({ ...f.options, budget }))
+      .rejects.toMatchObject({ code: "build_byte_budget" });
+    expect(budget.remaining).toBe(300);
+    await f.empty();
+  });
+
+  it("cleans only its staging directory on a cancelled second frame or final authority refusal", async () => {
+    const f = await sequenceFixture({ width: 32, height: 18 });
+    const initial = f.budget.remaining;
+    const controller = new AbortController();
+    let renders = 0;
+    f.sandbox.onRender = () => { if (++renders === 2) controller.abort(); };
+    await expect(materializePinnedPdfSequence({ ...f.options, signal: controller.signal }))
+      .rejects.toMatchObject({ code: "cancelled" });
+    expect(renders).toBe(2);
+    expect(f.budget.remaining).toBe(initial);
+    await f.empty();
+    f.sandbox.onRender = undefined;
+    let reads = 0;
+    f.read.mockImplementation(async () => {
+      if (++reads === 8) throw new Error("revoked before sequence publication");
+      return { manifest: f.manifest, bytes: pdf };
+    });
+    await expect(materializePinnedPdfSequence(f.options)).rejects.toMatchObject({ code: "pinned_pdf_unavailable" });
+    expect(reads).toBe(8);
+    expect(f.budget.remaining).toBe(initial);
+    await f.empty();
+  });
+});
 
 async function setup(bytes = pdf) {
   const projectRoot = await mkdtemp(join(tmpdir(), "vera-pdf-crop-")); roots.push(projectRoot);

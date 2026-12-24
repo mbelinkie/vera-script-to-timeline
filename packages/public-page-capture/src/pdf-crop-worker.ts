@@ -135,7 +135,9 @@ export interface MaterializedPdfCrop {
   readonly usage: PdfCropUsage | null;
 }
 
-async function authorizedPdf(options: MaterializePdfCropOptions, pin: PdfPagePinV1) {
+export type PdfCropAuthority = Omit<MaterializePdfCropOptions, keyof PdfCropRequest>;
+
+async function authorizedPdf(options: PdfCropAuthority, pin: PdfPagePinV1) {
   checkCropCancellation(options.signal);
   try {
     const result = await readPinnedLocalPdfCapture(options.service, { ...options.saved, pin }, options.reference, options.principal);
@@ -151,6 +153,30 @@ async function authorizedPdf(options: MaterializePdfCropOptions, pin: PdfPagePin
     checkCropCancellation(options.signal);
     throw new PdfCropRefusal("pinned_pdf_unavailable");
   }
+}
+
+/** A sequence owns publication; it must not populate the persistent still cache
+ * for every frame. Keep admission and the qualified parser in this worker. */
+export async function inspectPinnedPdfCropSource(options: PdfCropAuthority): Promise<QualifiedManifest> {
+  return (await authorizedPdf(options, structuredClone(options.saved.pin))).manifest;
+}
+
+export async function renderPinnedPdfCrop(options: MaterializePdfCropOptions): Promise<{
+  bytes: Buffer; geometry: PdfCropGeometry; verified: VerifiedRaster; usage: PdfCropUsage;
+}> {
+  const { sandbox, signal } = options;
+  checkCropCancellation(signal);
+  if (!sandbox || !/^sha256:[a-f0-9]{64}$/u.test(sandbox.runtimeDigest)) throw new PdfCropRefusal("renderer_unavailable");
+  const saved = structuredClone(options.saved);
+  const authority = { ...options, saved, reference: structuredClone(options.reference), principal: structuredClone(options.principal) };
+  const request = { crop: { ...options.crop }, raster: { ...options.raster } };
+  const { manifest, bytes } = await authorizedPdf(authority, saved.pin);
+  const geometry = planPdfCrop(manifest, request);
+  const rendered = await render(sandbox, bytes, manifest, geometry, signal);
+  const verified = verifyCropPng(rendered.bytes, geometry.raster);
+  await authorizedPdf(authority, saved.pin);
+  checkCropCancellation(signal);
+  return { ...rendered, geometry, verified };
 }
 
 /** Build-owned, exact-pin admission and publication. No consumer or sequence
