@@ -46,6 +46,9 @@
       "test/narration-text-edit-v2.test.ts",
       "test/on-camera-coverage-v2.test.ts",
       "test/outbound-review-cards.test.ts",
+      "test/outbound-review-corrections.test.ts",
+      "test/outbound-review-memory.test.ts",
+      "test/outbound-review-transitions.test.ts",
       "test/outbound-review.test.ts",
       "test/page-authoring.test.ts",
       "test/page-revision-adversary.test.ts",
@@ -157,6 +160,7 @@
     ],
     "project-collaboration": [
       "test/browser-socket.test.ts",
+      "test/accept-review.test.ts",
       "test/collaboration-persistence.test.ts",
       "test/collaboration.test.ts",
       "test/comment-anchors.test.ts",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from copy import copy, deepcopy
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -647,3 +648,11 @@ def test_wrong_timeline_is_refused(
     empty = FakeResolve(None)
     assert cli.main(["--output", "x"], resolve_factory=lambda: empty) == 2
     assert "Cannot list changed rows" in capsys.readouterr().err
+
+
+def test_a_row_with_an_untimed_word_has_no_words() -> None:
+    """The word's end is known, but nothing says where it starts."""
+    end = {"numerator": 1, "denominator": 1}
+    timing = {"tokens": [{"tokenId": "w", "quotedText": "word", "audibleEnd": end}]}
+    event = {"recordRange": {"startFrame": 0, "endFrame": 48}}
+    assert cli._words(timing, event, Fraction(24)) == []
