@@ -109,12 +109,12 @@ describe("#2067 outbound transition cards", () => {
     expect(review([])).toEqual([["r14", null]]);
   });
 
-  it.each([["r14", "r15"], ["r15", "r14"]])("keeps both rows together when only some words join %s to %s", (from, to) => {
+  it.each([1, 2, 4].flatMap((count) => [["r14", "r15", count], ["r15", "r14", count]] as const))("keeps both rows together when only some words join %s to %s (%i)", (from, to, count) => {
     const saved = input("O01b", [], []);
     const text = (id: string) => saved.currentDocument.activeDraft.blocks.find((block) => block.id === id)!.text!.split(" ");
-    const down = from < to, moved = down ? text(from).slice(-2) : text(from).slice(0, 2);
+    const down = from < to, moved = down ? text(from).slice(-count) : text(from).slice(0, count);
     const texts: Record<string, string[]> = {
-      [from]: down ? text(from).slice(0, -2) : text(from).slice(2),
+      [from]: down ? text(from).slice(0, -count) : text(from).slice(count),
       [to]: down ? [...moved, ...text(to)] : [...text(to), ...moved],
     };
     const blocks = saved.currentDocument.activeDraft.blocks.map((block) =>
