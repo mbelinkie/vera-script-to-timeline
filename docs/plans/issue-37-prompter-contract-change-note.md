@@ -1,5 +1,10 @@
 # Issue 37 contract-change note — deterministic prompter export and typed annotations
 
+> **Changed by TL#2009 (Producer, 2026-12-22).** Camera labels are `[OC]`/`[VO]`
+> in line with the words, every stage direction is in the text, and a script
+> issue no longer blocks the export: it returns a warning. Rules:
+> `docs/prototypes/issue-153/r3/rules.md`. `expectedText` is still spoken words only.
+
 ## Approval and bounded change
 
 The Producer authorized this note on 2026-09-02 as the implementation boundary

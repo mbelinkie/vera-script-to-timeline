@@ -480,7 +480,7 @@ describe("row-edit consumers", () => {
     expect(exported.ok && compiled.ok && needs.ok).toBe(true);
     if (!exported.ok || !compiled.ok || !needs.ok) return;
     expect(exported.sidecar.beats.map((beat) => beat.expectedText)).toEqual(["She waits"]);
-    expect(exported.text).not.toContain("softly");
+    expect(exported.text).toContain("She [softly] waits");
     expect(dependencies.narrationTimingMaps[0]?.tokens.map((token) => token.tokenId)).toEqual([
       id(9401), id(9403),
     ]);

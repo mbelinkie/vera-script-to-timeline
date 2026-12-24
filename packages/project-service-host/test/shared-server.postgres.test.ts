@@ -1,18 +1,22 @@
+import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, statfs } from "node:fs/promises";
 import { request as nodeRequest } from "node:http";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ProjectAuthorizationService } from "@vera/project-authorization";
-import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
+import { AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService,
+  ProjectBuildStatusService, ProjectBuildSubmissionService } from "@vera/project-builds";
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient, decodeMessage,
   type Message } from "@vera/project-collaboration";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { MAX_PROJECT_API_BODY_BYTES, PresenterRecordingsService, ProjectDocumentService } from "@vera/project-documents";
+import { MAX_PROJECT_API_BODY_BYTES, PresenterRecordingsService, ProjectCommentService, ProjectDocumentService } from "@vera/project-documents";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { checkedDocument } from "../../project-documents/src/model.js";
 import { extrasDocumentFor, initialProject } from "../../project-documents/test/helpers.js";
+import { readHistorySize } from "../src/history-size.js";
 import { applyQaMigrations, assertSharedDatabaseTarget } from "../src/migrate.js";
 import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "../src/pg-pool.js";
 import type { QaConfig, SharedCatalogConfig } from "../src/qa-config.js";
@@ -24,6 +28,11 @@ import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from ".
 import { unusedLoopbackPort } from "./loopback-port.js";
 import { migrateShared, ownAuthoringSchema, provisionCatalog, seedPerson } from "./shared-postgres-fixture.js";
 
+// Only free disk space is made up, so the size warnings do not depend on this computer.
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  return { ...real, statfs: vi.fn(real.statfs) };
+});
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 120_000 });
 const CATALOG = "vera_catalog_synthetic", LEGACY = "vera_stt_qa_legacy";
 const people = ["owner", "administrator", "editor", "second", "researcher", "viewer", "outsider"] as const;
@@ -253,6 +262,37 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     }
   });
 
+  it("lets catalog Editors add dictionary words, only Producers remove them, and keeps projects and the archive apart", async () => {
+    const words = async (who: Person, project: string = projectId) => {
+      const response = await call(who, `/projects/${project}/dictionary`);
+      return response.status === 200 ? (await response.json() as { words: string[] }).words : response.status;
+    };
+    const add = (who: Person, word: string, project: string = projectId) => call(who, `/projects/${project}/dictionary/words`, "POST", { word });
+    const drop = (who: Person, word: string) => call(who, `/projects/${projectId}/dictionary/words/${encodeURIComponent(word)}`, "DELETE");
+    const typed = ["José", "हिन्दी", "முருகன்", "東京"];
+    // Four adds at once, from two people, through the restricted login.
+    const added = await Promise.all(typed.map((word, index) => add(index % 2 ? "second" : "editor", word)));
+    expect(added.map(({ status }) => status)).toEqual([200, 200, 200, 200]);
+    const repeat = await add("administrator", "JOSE\u0301");
+    expect(await repeat.json()).toEqual({ projectId, word: "José", changed: false });
+    for (const who of ["owner", "administrator", "editor", "researcher", "viewer"] as const) {
+      expect([...await words(who) as string[]].sort(), who).toEqual([...typed].sort());
+    }
+    expect(await words("outsider")).toBe(403);
+    for (const who of ["researcher", "viewer", "outsider"] as const) expect((await add(who, "Grace")).status, who).toBe(403);
+    for (const who of ["editor", "researcher", "viewer", "outsider"] as const) expect((await drop(who, "José")).status, who).toBe(403);
+    expect(await words("outsider", otherId)).toEqual([]);
+    expect(await (await drop("administrator", "JOSÉ")).json()).toEqual({ projectId, word: "José", changed: true });
+    expect(await (await drop("owner", "東京")).json()).toEqual({ projectId, word: "東京", changed: true });
+    expect(await (await drop("owner", "東京")).json()).toEqual({ projectId, word: "東京", changed: false });
+    expect([...await words("viewer") as string[]].sort()).toEqual(["हिन्दी", "முருகன்"].sort());
+    // Archived projects stay read only, whoever writes to the table.
+    expect((await add("editor", "Ada", legacyProject)).status).toBe(403);
+    await expect(admin.query("INSERT INTO stt_authoring.stt_project_dictionary_words VALUES($1,'ada','Ada')", [legacyProject]))
+      .rejects.toThrow("Archived project is read only");
+    await expect(admin.query("TRUNCATE stt_authoring.stt_project_dictionary_words")).rejects.toThrow("Authoring archive is immutable");
+  });
+
   it("asks the catalog, not the old local members, who may upload a presenter analysis", async () => {
     const target = (project: string) => `${origin}/v1/projects/${project}/presenter-recordings/analyses`;
     const body = JSON.stringify({ padding: "x".repeat(MAX_PROJECT_API_BODY_BYTES) });
@@ -429,6 +469,40 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(never).not.toHaveBeenCalled();
   });
 
+  it("takes a Resolve check from a paired Mac under the restricted login and shows it to every member", async () => {
+    const offered = await call("owner", `/projects/${projectId}/agent-pairing-offers`, "POST",
+      { agentLabel: "Resolve Mac", protocolVersion: AGENT_PROTOCOL_VERSION });
+    expect(offered.status).toBe(201);
+    const { offerToken } = await offered.json() as { offerToken: string };
+    const { agentToken } = await (await fetch(origin + "/v1/agent-pairing/consume", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId, offerToken,
+        protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["free_package_v1"] }) })).json() as { agentToken: string };
+    const list = (reason: string | null = null) => ({ status: reason ? "partial" : "complete", reason });
+    const preset = { id: "resolve/render-preset/web-master", kind: "render_preset", name: "Web Master",
+      fingerprint: "sha256:" + "a".repeat(64), unsupported: null, test: null };
+    const send = async (minutesAgo: number, items: unknown[], token = agentToken) => await fetch(
+      `${origin}/v1/agent/projects/${projectId}/resolve-inventory`, { method: "POST",
+        headers: { authorization: "Bearer " + token, "x-agent-credential-version": "1", "content-type": "application/json" },
+        body: JSON.stringify({ schemaVersion: "vera-resolve-inventory/v1", checkId: randomUUID(),
+          checkedAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(), outcome: "checked",
+          resolve: { edition: "studio", version: "21.2.0.6" }, items, lists: { builtin_transition: list("no_enumeration"),
+            fusion_transition: list(), title_template: list(), render_preset: list() } }) });
+    // Insert, then update, then mark gone: every kind of write the restricted login needs.
+    for (const [minutesAgo, items] of [[3, [preset]], [2, [preset]], [1, []]] as const) {
+      const sent = await send(minutesAgo, [...items]);
+      expect(sent.status).toBe(200);
+      expect(await sent.json()).toMatchObject({ recorded: true });
+    }
+    expect((await send(0, [], agentToken.slice(0, -4) + "AAAA")).status).toBe(401);
+    for (const who of ["owner", "editor", "researcher", "viewer"] as const) {
+      const response = await call(who, `/projects/${projectId}/resolve-inventory`);
+      expect(response.status, who).toBe(200);
+      expect(await response.json(), who).toMatchObject({ computers: [{ name: "Resolve Mac",
+        lastCheck: { version: "21.2.0.6" }, items: [{ name: "Web Master", selectable: false, reason: { code: "missing" } }] }] });
+    }
+    expect((await call("outsider", `/projects/${projectId}/resolve-inventory`)).status).toBe(403);
+  });
+
   it("kills a removed Producer's pairing offer and build agent, even after they return", async () => {
     const consume = async (offerToken: string) => await fetch(origin + "/v1/agent-pairing/consume", { method: "POST",
       headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId, offerToken,
@@ -452,6 +526,98 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(await beat()).toBe(401);
     expect((await consume(unused)).status).toBe(401);
     expect((await consume(await offer())).status).toBe(201);
+  });
+
+  it("releases an approved checkpoint under the restricted login after the script moves on", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, shared);
+    const person = (who: Person) => ({ principalKind: "user" as const, principalId: ids[who] });
+    const project = projectId;
+    const saved = await documents.getDocument(project, person("owner"));
+    await documents.putSettings(project, person("owner"), { expectedSettingsRevision: 0, clientMutationId: randomUUID(),
+      settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(), projectId: project, version: 1,
+        settingsHash: "sha256:" + "a".repeat(64) } });
+    const checkpoint = await documents.createCheckpoint(project, person("owner"), { checkpointId: randomUUID(),
+      clientMutationId: randomUUID(), sourceRevision: saved.revision, name: "Approved" });
+    await documents.putDocument(project, person("owner"), { expectedRevision: saved.revision,
+      clientMutationId: randomUUID(), document: { ...saved.document, title: "Later" },
+      writeSessionId: await shared.openWriteSession(project, person("owner")) });
+    const submissions = new ProjectBuildSubmissionService(runtime, shared, () => Promise.resolve());
+    const intent = { buildClass: "release", mode: "free", checkpointId: checkpoint.checkpointId, expectedRevision: saved.revision,
+      expectedDigest: checkpoint.sourceDigest, idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false };
+    await expect(submissions.submit(project, person("owner"), intent)).rejects.toMatchObject({ code: "checkpoint_unapproved" });
+    await documents.approveCheckpoint(project, person("owner"), checkpoint.checkpointId, { clientMutationId: randomUUID() });
+    await expect(submissions.submit(project, person("editor"), intent)).rejects.toMatchObject({ status: 403 });
+    const built = await submissions.submit(project, person("owner"), intent);
+    const pairing = new ProjectAgentPairingService(runtime, shared);
+    const agents = new ProjectAgentAuthenticationService(runtime, shared);
+    const { offerToken } = await pairing.createOffer(project, person("owner"),
+      { agentLabel: "Synthetic Mac", protocolVersion: AGENT_PROTOCOL_VERSION });
+    const agent = await pairing.consumeOffer({ projectId: project, offerToken,
+      protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["free_package_v1"] });
+    const status = new ProjectBuildStatusService(runtime, shared, agents);
+    const claim = await status.claim(agent, built.jobId);
+    expect(await status.frozenForAgent(agent, built.jobId, claim.leaseEpoch)).toMatchObject({
+      documentDigest: checkpoint.sourceDigest, source: { kind: "approved_checkpoint", checkpointId: checkpoint.checkpointId } });
+  });
+
+  it("starts builds through the front door only for the roles that may, and stores nothing for anyone else", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, shared);
+    const owner = { principalKind: "user" as const, principalId: ids.owner };
+    const { settingsRevision } = await documents.getSettings(rolesId, owner);
+    if (settingsRevision === 0) await documents.putSettings(rolesId, owner, { expectedSettingsRevision: 0,
+      clientMutationId: randomUUID(), settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(),
+        projectId: rolesId, version: 1, settingsHash: "sha256:" + "c".repeat(64) } });
+    // Every person's first request records their catalog actor.
+    for (const who of people) await call(who, `/projects/${rolesId}/access`);
+    const head = await documents.getDocument(rolesId, owner);
+    const checkpoint = await documents.createCheckpoint(rolesId, owner, { checkpointId: randomUUID(),
+      clientMutationId: randomUUID(), sourceRevision: head.revision, name: "Front door" });
+    await documents.approveCheckpoint(rolesId, owner, checkpoint.checkpointId, { clientMutationId: randomUUID() });
+    const preview = () => ({ buildClass: "preview", mode: "free", expectedRevision: head.revision, expectedDigest: head.digest,
+      idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false });
+    const release = () => ({ ...preview(), buildClass: "release", checkpointId: checkpoint.checkpointId });
+    const send = async (who: Person, body: unknown) => {
+      const response = await call(who, `/projects/${rolesId}/builds`, "POST", body);
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    };
+    const stored = async () => JSON.stringify((await admin.query(
+      "SELECT (SELECT count(*) FROM stt_authoring.stt_build_submissions),(SELECT count(*) FROM stt_authoring.stt_build_dispatches)," +
+        "(SELECT count(*) FROM stt_authoring.stt_build_events),(SELECT count(*) FROM stt_authoring.stt_build_preflight_refusals)")).rows);
+    const before = await stored();
+    const forbidden = { status: 403, body: { error: "action_not_allowed" } };
+    for (const who of ["researcher", "viewer", "outsider"] as const) {
+      expect(await send(who, preview()), who + " Preview").toEqual(forbidden);
+      expect(await send(who, release()), who + " Release").toEqual(forbidden);
+    }
+    expect(await send("editor", release()), "editor Release").toEqual(forbidden);
+    // The raw route is not part of the shared server, whoever asks.
+    expect((await fetch(`${origin}/v1/projects/${rolesId}/builds`, { method: "POST", body: JSON.stringify(preview()),
+      headers: { "content-type": "application/json", authorization: sessions.get("s=owner")!.authorization } })).status).toBe(404);
+    expect(await stored()).toBe(before);
+    expect(await send("editor", preview())).toMatchObject({ status: 202, body: { status: "queued" } });
+    const built = await send("owner", release());
+    expect(built).toMatchObject({ status: 202, body: { status: "queued" } });
+    const read = await call("viewer", `/projects/${rolesId}/builds/${built.body.jobId as string}`);
+    expect(await read.json()).toMatchObject({ buildClass: "release",
+      source: { kind: "approved_checkpoint", checkpointId: checkpoint.checkpointId, digest: head.digest } });
+  });
+
+  it("lets a catalog Researcher change only their own comment, under the restricted login", async () => {
+    const comments = new ProjectCommentService(runtime, new ProjectAuthorizationService(runtime, undefined, "shared-catalog"));
+    const by = (who: Person) => ({ principalKind: "user" as const, principalId: ids[who] });
+    const { rows: [head] } = await admin.query<{ json: string }>("SELECT document_json AS json FROM stt_authoring.stt_document_heads WHERE project_id=$1", [projectId]);
+    const blockId = (JSON.parse(head!.json) as ScriptDocumentV2).activeDraft.blocks[0]!.id;
+    const threadId = randomUUID(), messageId = randomUUID();
+    const apply = async (who: Person, operation: Record<string, unknown>) => await comments.applyOperation(projectId, by(who), {
+      expectedCommentRevision: (await comments.getComments(projectId, by(who))).commentRevision, clientMutationId: randomUUID(), operation });
+    await apply("researcher", { kind: "create", threadId, messageId, body: "First words", mentionActorIds: [], anchor: { kind: "block", blockId } });
+    const edit = { kind: "edit", threadId, messageId, body: "Better words", mentionActorIds: [ids.owner] };
+    await expect(apply("owner", edit)).rejects.toMatchObject({ status: 403 });
+    await apply("researcher", edit);
+    expect((await comments.getComments(projectId, by("viewer"))).threads.find(thread => thread.id === threadId)!.messages)
+      .toMatchObject([{ body: "Better words", versions: [{ body: "First words" }] }]);
   });
 
   it("offers only current, enabled members as mentions", async () => {
@@ -493,6 +659,24 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     await expect(admin.query("UPDATE stt_authoring.stt_document_heads SET revision=9 WHERE project_id=$1", [legacyProject])).rejects.toThrow();
   });
 
+  it("adds the dictionary to a shared database that was migrated before it existed", async () => {
+    // Put the database back to the release before this table: no table, no receipts.
+    await admin.query("DROP TABLE stt_authoring.stt_project_dictionary_words");
+    await admin.query("DELETE FROM stt_authoring.vera_schema_migrations WHERE migration_name IN " +
+      "('stt_project_dictionary_008','vera_shared_project_dictionary_004')");
+    const check = async () => {
+      const db = await runtime.connect();
+      try { await assertSharedDatabaseTarget(db, config); } finally { db.release?.(); }
+    };
+    await expect(check()).rejects.toThrow();
+    await migrateShared(postgres, config);
+    await check();
+    expect((await call("editor", `/projects/${projectId}/dictionary/words`, "POST", { word: "Ada" })).status).toBe(200);
+    await expect(admin.query("INSERT INTO stt_authoring.stt_project_dictionary_words VALUES($1,'ada','Ada')", [legacyProject]))
+      .rejects.toThrow("Archived project is read only");
+    await expect(admin.query("TRUNCATE stt_authoring.stt_project_dictionary_words")).rejects.toThrow("Authoring archive is immutable");
+  });
+
   it("refuses to start when any privilege differs from the reviewed list", async () => {
     const check = async () => {
       const db = await runtime.connect();
@@ -511,5 +695,82 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       await admin.query(undo);
     }
     await check();
+  });
+
+  it("checks the size of saved history at startup and once a day while people only edit live, without holding up an edit", async () => {
+    const free = (bytes: number) => { vi.mocked(statfs).mockResolvedValue({ bavail: bytes, bsize: 1 } as never); };
+    await server.stop();
+    const lines: string[] = [];
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation((line) => { lines.push(String(line)); return true; });
+    const clock = vi.spyOn(Date, "now");
+    const blocker = new pg.Client({ connectionString: postgres.url("operator", CATALOG) });
+    await blocker.connect();
+    try {
+      free(500e9);
+      // Nothing here asks for the check: the shared server makes it by itself.
+      server = await start();
+      await vi.waitFor(() => { expect(lines).toEqual([expect.stringMatching(/^Saved history: (?:less than 1|[\d.]+) MB\. Free disk space: 500 GB\.\n$/u)]); }, 5000);
+      const writer = await join_("editor", rolesId), reader = await join_("researcher", rolesId);
+      expect(lines.splice(0)).toEqual([expect.stringContaining("Saved history")]);
+
+      // A day later nobody loads a page; the only traffic is typing. The check cannot finish yet.
+      free(3e9);
+      await blocker.query("BEGIN; LOCK TABLE stt_authoring.stt_settings_revisions IN ACCESS EXCLUSIVE MODE");
+      const tomorrow = Date.now() + 86_400_000;
+      clock.mockImplementation(() => tomorrow);
+      type(writer.client, " Typed a day later.");
+      await vi.waitFor(async () => {
+        expect((await admin.query("SELECT 1 FROM pg_locks WHERE relation='stt_authoring.stt_settings_revisions'::regclass AND NOT granted")).rows).toHaveLength(1);
+        expect(JSON.stringify(reader.client.read())).toContain("Typed a day later.");
+      }, 5000);
+      expect(lines).toEqual([]);
+      await blocker.query("ROLLBACK");
+      const warning = ["WARNING: This computer is low on disk space: 3.0 GB free.\n",
+        "Nothing has been deleted. For the details, run: npm run history:size\n"];
+      await vi.waitFor(() => { expect(lines).toEqual(warning); }, 5000);
+
+      type(writer.client, " And again.");
+      await vi.waitFor(() => { expect(JSON.stringify(reader.client.read())).toContain("And again."); }, 5000);
+      for (const c of [writer, reader]) { c.socket.close(); await c.closed; }
+      await server.stop(); // Waits for any check still running.
+      expect(lines).toEqual(warning);
+    } finally {
+      await blocker.end();
+      clock.mockRestore(); stderr.mockRestore(); vi.mocked(statfs).mockReset();
+    }
+    server = await start();
+  });
+
+  it("reports the shared database's saved history from npm run history:size, and an error when a table is missing", async () => {
+    const report = (env: Record<string, string>) => new Promise<{ code: number; out: string; err: string }>((resolve) => {
+      execFile(process.execPath, ["--import", "tsx", "src/history-size.ts"], {
+        cwd: fileURLToPath(new URL("../", import.meta.url)), env: { PATH: process.env.PATH, HOME: root, ...env },
+      }, (error, out, err) => { resolve({ code: error ? Number(error.code) : 0, out, err }); });
+    });
+    const shared = { VERA_STT_SHARED_DATABASE_URL: config.databaseUrl };
+    const good = await report(shared);
+    expect(good).toMatchObject({ code: 0, err: "" });
+    expect(good.out).toMatch(/^Saved history takes (?:less than 1|[\d.]+) MB\. The whole database takes [\d.]+ MB\.\n/u);
+    expect(good.out).toMatch(/ {2}Synthetic \(\d+ saved versions?, /u);
+    expect(good.out).toContain("Nothing was changed or deleted.");
+
+    const refused = [
+      await report({ ...shared, VERA_STT_QA_DATABASE_URL: postgres.url("legacy_app", LEGACY) }), // Which one?
+      await report({ VERA_STT_SHARED_DATABASE_URL: postgres.url("operator", CATALOG) }),
+      await report({}),
+    ];
+    for (const { code, out, err } of refused) {
+      expect({ code, out }).toEqual({ code: 1, out: "" });
+      expect(err).toContain("VERA_STT_SHARED_DATABASE_URL");
+      expect(err).not.toContain("synthetic");
+    }
+
+    await admin.query("ALTER TABLE stt_authoring.stt_live_clients RENAME TO moved_away");
+    try {
+      await expect(readHistorySize(runtime, root)).rejects.toThrow("history tables missing");
+      const missing = await report(shared);
+      expect(missing).toMatchObject({ code: 1, out: "" });
+      expect(missing.err).toContain("The size of saved history could not be read.");
+    } finally { await admin.query("ALTER TABLE stt_authoring.moved_away RENAME TO stt_live_clients"); }
   });
 });

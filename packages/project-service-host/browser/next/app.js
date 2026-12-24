@@ -115,7 +115,8 @@ function regionReceipt(project) {
         context.memberCount = null;
       }
     } };
-  if (liveScript) receipt.freshComment = capture => liveScript.freshComment(capture, commentAccount);
+  if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
+    showsRevision: liveScript.showsRevision, keepComments: liveScript.keepComments });
   return receipt;
 }
 

@@ -390,6 +390,38 @@ export function acknowledgedSavedHead() {
   };
 }
 
+/** The saved head once this page has acknowledged one, other than `stale` if given. */
+async function settledSavedHead(projectId, stale) {
+  for (const deadline = Date.now() + 5_000; Date.now() < deadline;) {
+    if (activeProjectId !== projectId) return null;
+    const { head, pending, refused } = acknowledgedSavedHead();
+    if (head && !pending && !refused && head.liveSequence !== stale?.liveSequence) return head;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return null;
+}
+
+/** Preview the script this page shows as saved. If a colleague's edit got in first,
+ * ask once more with the script the page has caught up to. #70 adds the button. */
+export async function submitPreview({ mode = "free", selectedSources = [] } = {}) {
+  const projectId = activeProjectId;
+  // A refused request leaves nothing behind, so both attempts can share one key.
+  const idempotencyKey = crypto.randomUUID();
+  const send = (head) => api(`/${projectId}/builds`, "POST", { buildClass: "preview", mode,
+    expectedRevision: head.revision, expectedDigest: head.digest, expectedLiveSequence: head.liveSequence,
+    idempotencyKey, selectedSources, render: false, delivery: false });
+  const head = await settledSavedHead(projectId);
+  if (!head) throw new Error("The script is not saved yet.");
+  try {
+    return await send(head);
+  } catch (error) {
+    if (error.status !== 409 || !["stale_snapshot", "saved_head_pending"].includes(error.body?.error)) throw error;
+    const newer = await settledSavedHead(projectId, head);
+    if (!newer) throw error;
+    return await send(newer);
+  }
+}
+
 function liveHeadReady() {
   if (!accountPanel.accountMode()) return true;
   const live = liveAuthoring?.read();
@@ -708,7 +740,7 @@ function prompterDiagnostics(error) {
       return `Prompter validation failed: ${diagnostics.map((item) =>
         typeof item?.message === "string" ? item.message : String(item?.code ?? "Invalid script")).join("; ")}`;
     }
-    return "Prompter validation failed. Resolve the incomplete or conflicting narration and try again.";
+    return "Prompter validation failed. The saved script couldn’t be read. Reload the script and try again.";
   }
   if (error?.status === 401 || error?.status === 403) return "Access to this saved script was refused. Reconnect your browser or check permissions.";
   if (error?.status === 404) return "The saved script is no longer available. Reload to check its status.";

@@ -241,7 +241,8 @@ async function pickDuringSave(next, row, trigger, head, { dismiss, fail = false 
       await remounted();
       const failed = await state();
       assert.equal(failed.save, "failed");
-      assert.equal(failed.message, "Couldn’t save the script. Your unsaved changes are still here.");
+      // The held save is answered 400, a refusal for good, so the page says to copy the words (#2033).
+      assert.equal(failed.message, "VERA can’t save this script as it is. Your unsaved changes are only on this page. Copy anything you want to keep before you reload or close it.");
       assert.equal(await next.locator("#next-status").textContent(), failed.message);
       // The blur remount must also keep DF-61's header status and Try again, and
       // the unsaved narration, without replaying the canceled pick.

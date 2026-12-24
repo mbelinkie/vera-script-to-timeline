@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isZ32StillViewer, stateHook } from "./z32-cards.measure-state.mjs";
 import { withMeasurementState } from "./measure-region.mjs";
-import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
+import { assertReceipt, holdCommentRefresh, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 
 const selector = "#z20-script [data-z32-occurrence]";
 function expectedCards(saved) {
@@ -78,6 +78,7 @@ async function viewerEvidence({ browser, viewer, origin, projectId, saved, readS
     const plan = stateHook.plan(region, { role: session.role });
     assert.ok(plan, "actual Viewer session has an enrolled measurement plan");
     const page = await session.context.newPage();
+    await holdCommentRefresh(page);
     const traffic = recordNextRequests(page, session.origin);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));

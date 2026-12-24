@@ -2,15 +2,17 @@ import { sameCommentAnchor } from "../comments-composer.js";
 import { matchingCommentView } from "./z22-data.js";
 import { commentTargets } from "./z45-comments-model.js";
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
-import { discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
+import { canSaveEdit, commentToast, discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
 import { TYPE_ORDER, typeOf } from "./comment-types.js";
 import { discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus, takenTypes } from "./z58-discussion-model.js";
-import { postReply, postStatus, postCreate, readDiscussions } from "./z58-discussion-state.js";
+import { postReply, postStatus, postCreate, readDiscussions, saveEdit, discussionWork } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
 // r36's discussion view, with a real reply. It shares Z45's side panel.
 const showing = ctx => row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "comments";
-const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve", "data-cmt-typeopt", "data-cmt-also-go"];
+const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve", "data-cmt-typeopt"];
+// Controls that repeat, so a redraw returns to the same message or thread.
+const KEYED = ["data-cmt-also-go", "data-cmt-edited", "data-cmt-editbtn", "data-cmt-edit", "data-cmt-editsave", "data-cmt-editcancel"];
 
 export function canFocusReopen(status) {
   return !!status && !status.disabled && status.getAttribute("aria-disabled") !== "true" &&
@@ -49,26 +51,48 @@ export default {
 function mountDiscussion(ctx) {
   const { document } = ctx;
   let saved = ctx.savedProject;
-  const drafts = new Map();
-  const failedReplies = new Map();
-  let openId = null, node = null, place = null, sending = false, alive = true;
+  // What the reader has written outlives a redraw of the page around it. `work.editing` is their own
+  // message being changed; `versions` the messages whose earlier versions are open.
+  const work = discussionWork(saved.commentAccount), {drafts, failedReplies, versions, unsaved} = work;
+  let openId = null, node = null, place = null, alive = true;
   let statusRetry = null, statusNotice = "", refreshRequired = false;
   let createCapture = null, createRetry = null, createNotice = "", createStale = false, createType = "ordinary";
+  let dropToast = () => {};
+  const toast = text => {
+    dropToast();
+    dropToast = commentToast(document, document.getElementById("next-page-scroller") ?? ctx.frame, text);
+  };
+  ctx.defer(() => dropToast());
   const newId = "new";
-  let drawnView = "", denied = false, createdUnseen = false;
+  let drawnView = "", knownThen = saved.commentDiscussions, denied = false, createdUnseen = false;
   // An answer is checked against the script as the page has it when the answer comes.
-  const page = Object.defineProperties({}, Object.fromEntries(["head", "commentDiscussions", "commentAccount", "requestHeaders"]
+  const page = Object.defineProperties({}, Object.fromEntries(["head", "commentDiscussions", "commentAccount", "requestHeaders", "showsRevision", "keepComments"]
     .map(key => [key, { get: () => saved[key] }])));
   ctx.defer(() => { alive = false; });
   const statusAvailable = () => saved.commentAccount?.canStatus === true;
-  const statusBlocked = () => sending || !!createRetry || refreshRequired || !!saved.commentDiscussions.confirmed?.length ||
+  const statusBlocked = () => work.sending || !!createRetry || refreshRequired || !!saved.commentDiscussions.confirmed?.length ||
     (!!statusRetry && statusRetry.operation.threadId !== openId);
   const panel = () => ctx.requireSlot("sidePanel");
   const list = () => panel().querySelector(':scope > [data-df-lift="z45-comments-list"]');
   const control = target => CONTROLS.find(name => target?.closest?.(`[${name}]`)?.closest("[data-z58-discussion]") === node && node);
   // The chosen type is the group's one tab stop; a citation has no composer to return to.
   const focus = name => (name === "data-cmt-typeopt" ? node?.querySelector('[data-cmt-typeopt][aria-checked="true"]') :
-    node?.querySelector(`[${name}]`) ?? (name === "data-cmt-composer" ? node?.querySelector("[data-cmt-close]") : null))?.focus();
+    node?.querySelector(`[${name}]`) ?? node?.querySelector(name === "data-cmt-composer" ? "[data-cmt-close]" :
+      // The edit box closed by itself: back to that message's Edit.
+      `[${name.replace(/^data-cmt-(?:edit|editsave|editcancel)=/u, "data-cmt-editbtn=")}]`))?.focus();
+  const keyed = target => {
+    for (const name of KEYED) {
+      const found = target?.closest?.(`[${name}]`);
+      if (found && node?.contains(found)) return {name, id: found.getAttribute(name)};
+    }
+    return null;
+  };
+  const at = (name, id) => `${name}="${CSS.escape(id)}"`;
+  // Only an answer on its way holds back the refresh. A page that waits for a retry or a reload
+  // still has to take out what someone else has changed.
+  const busy = () => work.sending;
+  saved.commentsBusy = busy;
+  ctx.defer(() => { saved.commentsBusy = undefined; });
   const taken = () => createCapture ? takenTypes(saved.commentDiscussions.view, readBasis(), createCapture.anchor) : [];
   // The script shows which thread is open, and the look of the type being chosen (r2).
   const showOpen = () => {
@@ -91,13 +115,19 @@ function mountDiscussion(ctx) {
     if (saved.commentDiscussions.view.documentRevision === saved.head.revision) basis = saved.head;
     return basis;
   };
-  const viewOf = id => discussionView(saved.commentDiscussions.view, readBasis(), id);
+  const viewOf = id => discussionView(saved.commentDiscussions.view, readBasis(), id, saved.commentAccount?.actorId);
   const openView = () => openId === newId && createCapture
     ? newDiscussionView(createCapture, saved.head, createType, saved.commentDiscussions.view, readBasis())
     : openId && viewOf(openId);
   const render = () => {
     clear();
     const view = openView();
+    if (work.editing?.threadId === openId) {
+      const entry = view?.entries.find(item => item.message?.id === work.editing.messageId);
+      // Gone, or saved after all: the answer was lost, but the text is there now.
+      if (!entry || work.editing.status === "failed" && entry.body === work.editing.text.trim()) work.editing = null;
+      else work.editing.unseen = false;
+    }
     drawnView = shownOf(view);
     if (!view) { openId = null; place = null; showOpen(); return; }
     showOpen();
@@ -107,8 +137,9 @@ function mountDiscussion(ctx) {
     node = renderDiscussion(document, ctx.viewport(), view, draft?.text ?? "", {
       status: statusAvailable(), statusBlocked: statusBlocked(),
       hideStatus: !!saved.commentAccount?.active && !saved.commentAccount.canStatus,
-      postBlocked: sending || refreshRequired || !!statusRetry || (openId === newId ? createStale || !createRetry && taken().includes(createType) : !!createRetry),
-      lockDraft: openId === newId && (sending || !!createRetry || refreshRequired),
+      postBlocked: work.sending || refreshRequired || !!statusRetry || (openId === newId ? createStale || !createRetry && taken().includes(createType) : !!createRetry),
+      lockDraft: openId === newId && (work.sending || !!createRetry || refreshRequired),
+      own: {editing: work.editing, versions, canChange: !!saved.commentAccount?.active && !refreshRequired},
     });
     const notify = text => {
       const alert = document.createElement("div");
@@ -142,13 +173,17 @@ function mountDiscussion(ctx) {
   };
   // What a view shows, with the replies known only from their receipt and what the panel says.
   // "Just now" becoming a time is no reason to draw again under someone who is writing.
-  const shownOf = view => JSON.stringify([view, saved.commentDiscussions.confirmed ?? [], refreshRequired, statusNotice, createNotice],
-    (key, value) => key === "timeLabel" ? undefined : value);
+  const shownOf = view => JSON.stringify([view, saved.commentDiscussions.confirmed ?? [], refreshRequired, statusNotice, createNotice,
+    work.sending, saved.commentAccount?.active, statusAvailable(), [...versions], failedReplies.get(openId)?.text,
+    work.editing && [work.editing.messageId, work.editing.status, work.editing.denied]],
+    (key, value) => ["timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
   // Ordinary redraws instead retain the active control and caret.
   // Opened by a click in words being edited, the discussion leaves focus and caret there.
   const open = (id, keepCaret = false) => {
+    if (openId !== id) leave();
     openId = id;
+    resumeEdit();
     place = null;
     const view = render();
     if (keepCaret) return;
@@ -157,25 +192,51 @@ function mountDiscussion(ctx) {
     if (name) focus(name);
     place = control(document.activeElement) || null;
   };
+  // Leaving a thread keeps an unfinished edit for when it is opened again, as an unsent reply is
+  // kept. One still being saved, or that failed after the reader left, stays as it is.
+  const leave = () => { if (work.editing?.status !== "saving" && !work.editing?.unseen) setAsideEdit(); };
+  const bodyOf = ({threadId, messageId}) => saved.commentDiscussions.view.threads.find(({id}) => id === threadId)?.messages.find(({id}) => id === messageId)?.body;
+  const setAsideEdit = () => {
+    const edit = work.editing;
+    if (edit && canSaveEdit(edit, bodyOf(edit))) unsaved.set(edit.messageId, edit.text);
+    work.editing = null;
+  };
+  const resumeEdit = () => {
+    if (work.editing?.status === "saving" || work.editing?.threadId === openId) return;
+    const kept = saved.commentDiscussions.view.threads.find(({id}) => id === openId)?.messages.find(({id}) => unsaved.has(id));
+    if (!kept) return;
+    setAsideEdit();
+    work.editing = {threadId: openId, messageId: kept.id, text: unsaved.get(kept.id), status: "editing"};
+    unsaved.delete(kept.id);
+  };
+  // A save settles whenever it settles: only move focus that is still on it, or was lost.
+  const settle = name => {
+    const active = document.activeElement;
+    if (!active || active === document.body || active.closest?.("[data-cmt-msg]") && node?.contains(active)) redraw(name);
+    else if (place) redraw(place);
+    else render();
+  };
   const back = () => {
     const id = openId;
-    if (id === newId && (sending || createRetry || refreshRequired)) return;
+    if (id === newId && (work.sending || createRetry || refreshRequired)) return;
     openId = null;
+    leave();
     place = null;
     clear();
     showOpen();
     panel().querySelector(`[data-cmt-item="${CSS.escape(id)}"]`)?.focus();
   };
   const redraw = name => {
-    const composer = node?.querySelector("[data-cmt-composer]");
-    const caret = composer ? [composer.selectionStart, composer.selectionEnd, composer.selectionDirection] : null;
+    const field = /^data-cmt-(?:composer$|edit=)/u.test(name) ? `[${name}]` : null;
+    const typing = field && node?.querySelector(field);
+    const caret = typing ? [typing.selectionStart, typing.selectionEnd, typing.selectionDirection] : null;
     render();
     focus(name);
-    if (name === "data-cmt-composer" && caret) node?.querySelector("[data-cmt-composer]")?.setSelectionRange(...caret);
+    if (caret) node?.querySelector(field)?.setSelectionRange(...caret);
   };
   const openCapture = event => {
     const capture = event.detail;
-    if (!alive || sending || refreshRequired || statusRetry || !saved.commentAccount?.active ||
+    if (!alive || work.sending || refreshRequired || statusRetry || !saved.commentAccount?.active ||
         capture?.projectId !== saved.head.projectId || capture.documentRevision !== saved.head.revision ||
         capture.anchor?.kind !== "text" || !capture.liveText) return;
     if (createCapture && (createRetry || drafts.get(newId)?.text.trim()) &&
@@ -202,7 +263,9 @@ function mountDiscussion(ctx) {
   };
   const openThread = event => {
     const { threadId: id, keepCaret } = event.detail;
-    if (!alive || !saved.commentDiscussions.openable.has(id) || openId === newId && (sending || createRetry || refreshRequired)) return;
+    if (!alive || !saved.commentDiscussions.openable.has(id) || openId === newId && (work.sending || createRetry || refreshRequired)) return;
+    // While a message here is being edited, a click in words that can be edited only places the caret.
+    if (keepCaret && openId && work.editing?.threadId === openId) return;
     // A second click on the open thread's words closes it (r2), unless it is moving the caret.
     if (openId !== id) open(id, keepCaret);
     else if (!keepCaret) back();
@@ -229,8 +292,8 @@ function mountDiscussion(ctx) {
   };
   const create = async () => {
     const draft = drafts.get(newId);
-    if (!createCapture || createStale || sending || refreshRequired || statusRetry || !draft?.text.trim()) return;
-    sending = true;
+    if (!createCapture || createStale || work.sending || refreshRequired || statusRetry || !draft?.text.trim()) return;
+    work.sending = true;
     createNotice = "";
     redraw("data-cmt-composer");
     try {
@@ -240,6 +303,7 @@ function mountDiscussion(ctx) {
       createRetry = result.retry ?? null;
       refreshRequired = !!result.refreshRequired || !!result.denied;
       denied ||= !!result.denied;
+      if (refreshRequired) knownThen = saved.commentDiscussions;
       createStale = !!result.stale;
       createNotice = result.denied ? "Comment access changed. Reload before trying again." :
         result.stale && result.refreshRequired ? "The script changed. Copy your draft, reload and select the words again." :
@@ -265,7 +329,7 @@ function mountDiscussion(ctx) {
           "Someone just added this type on these words. Choose another type.";
       }
     } finally {
-      sending = false;
+      work.sending = false;
       if (alive && openId) redraw("data-cmt-composer");
     }
   };
@@ -274,11 +338,10 @@ function mountDiscussion(ctx) {
     if (openId === newId) return create();
     const id = openId;
     const draft = drafts.get(id);
-    if (sending || refreshRequired || statusRetry || createRetry || !id || !draft?.text.trim()) return;
-    sending = true;
+    if (work.sending || refreshRequired || statusRetry || createRetry || !id || !draft?.text.trim()) return;
+    work.sending = true;
     try {
       const result = await postReply(page, id, draft.text, { retry: draft.retry });
-      if (!alive) return;
       // An input event creates a new draft, even if the author retypes the same text.
       if (result.posted) {
         if (failedReplies.get(id) === draft) failedReplies.delete(id);
@@ -287,6 +350,7 @@ function mountDiscussion(ctx) {
         draft.retry = result.retry;
         failedReplies.set(id, draft);
       }
+      if (!alive) return;
       if (result.discussions) saved.commentDiscussions = result.discussions;
       if (result.view) {
         saved.commentPanelView = result.panelView;
@@ -295,7 +359,7 @@ function mountDiscussion(ctx) {
         ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
       }
     } finally {
-      sending = false;
+      work.sending = false;
       if (alive && openId === id) redraw("data-cmt-composer");
       else if (alive && openId) render();
     }
@@ -307,7 +371,7 @@ function mountDiscussion(ctx) {
     const view = viewOf(id);
     if (!view) return;
     const kind = statusRetry?.operation.kind ?? (view.resolved ? "reopen" : "resolve");
-    sending = true;
+    work.sending = true;
     statusNotice = "";
     redraw("data-cmt-resolve");
     try {
@@ -316,6 +380,7 @@ function mountDiscussion(ctx) {
       statusRetry = result.retry ?? null;
       refreshRequired = !!result.refreshRequired || !!result.denied;
       denied ||= !!result.denied;
+      if (refreshRequired) knownThen = saved.commentDiscussions;
       statusNotice = result.denied ? "Comment editing access changed. Reload before trying again." :
         result.refreshRequired ? (result.changed ? "Status saved. Reload to refresh the discussion." : "Couldn’t refresh the discussion. Reload before trying again.") :
         result.retry ? "Couldn’t confirm the status change. Try the same action again." :
@@ -327,7 +392,7 @@ function mountDiscussion(ctx) {
         ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
       }
     } finally {
-      sending = false;
+      work.sending = false;
       if (alive && openId) {
         const focused = document.activeElement;
         if (node?.contains(focused) || focused === document.body) redraw(place ?? "data-cmt-resolve");
@@ -336,8 +401,62 @@ function mountDiscussion(ctx) {
     }
   };
 
+  const startEdit = messageId => {
+    const message = saved.commentDiscussions.view.threads.find(thread => thread.id === openId)?.messages.find(item => item.id === messageId);
+    if (!message || work.editing?.status === "saving") return;
+    setAsideEdit();
+    work.editing = {threadId: openId, messageId, text: unsaved.get(messageId) ?? message.body, status: "editing"};
+    unsaved.delete(messageId);
+    redraw(at("data-cmt-edit", messageId));
+  };
+  const cancelEdit = () => {
+    if (!work.editing || work.editing.status === "saving") return;
+    const {messageId} = work.editing;
+    work.editing = null;
+    redraw(at("data-cmt-editbtn", messageId));
+  };
+  const saveOwnEdit = async () => {
+    const edit = work.editing;
+    const body = saved.commentDiscussions.view.threads.find(thread => thread.id === edit?.threadId)?.messages.find(item => item.id === edit.messageId)?.body;
+    if (!edit || edit.denied || work.sending || refreshRequired || !canSaveEdit(edit, body)) return;
+    edit.status = "saving";
+    work.sending = true;
+    redraw(at("data-cmt-editsave", edit.messageId));
+    try {
+      const result = await saveEdit(page, {...edit, retry: edit.retryText === edit.text ? edit.retry : undefined});
+      if (result.saved) {
+        if (work.editing === edit) work.editing = null;
+        if (result.refreshRequired) { refreshRequired = true; knownThen = saved.commentDiscussions; statusNotice = "Edit saved. Reload to see it."; }
+      } else Object.assign(edit, {status: "failed", denied: !!result.denied, retry: result.retry, retryText: edit.text});
+      if (alive) showComments(result);
+    } finally {
+      work.sending = false;
+      if (edit.status === "saving" && work.editing === edit) edit.status = "failed";
+      if (alive && openId === edit.threadId) {
+        settle(at(work.editing === edit ? "data-cmt-editsave" : "data-cmt-editbtn", edit.messageId));
+      } else {
+        settleElsewhere(work.editing === edit ? edit : null, "Couldn’t save your edit. Open the comment to try again.");
+      }
+    }
+  };
+  // The reader left the thread, or the page was redrawn, before a save settled. Whatever is on screen
+  // now draws the outcome; a failure nobody can see there is said out loud.
+  const settleElsewhere = (failed, text) => {
+    if (failed) failed.unseen = true;
+    if (!alive) ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+    if (failed?.unseen) toast(text);
+  };
+  // One read refreshes the list, the marked words and this thread together.
+  const showComments = result => {
+    if (!result.view) return;
+    saved.commentDiscussions = result.discussions;
+    saved.commentPanelView = result.panelView;
+    saved.commentView = matchingCommentView(result.view, saved.head);
+    ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+  };
+
   const chooseType = type => {
-    if (openId !== newId || sending || createRetry || refreshRequired || taken().includes(type)) return;
+    if (openId !== newId || work.sending || createRetry || refreshRequired || taken().includes(type)) return;
     createType = type;
     createNotice = "";
     redraw("data-cmt-typeopt");
@@ -349,16 +468,25 @@ function mountDiscussion(ctx) {
       open(item.getAttribute("data-cmt-item"));
       return;
     }
+    const own = keyed(event.target);
+    if (own) {
+      if (own.name === "data-cmt-also-go") {
+        if (openId !== newId || !(work.sending || createRetry || refreshRequired)) open(own.id);
+      } else if (own.name === "data-cmt-edited") {
+        if (!versions.delete(own.id)) versions.add(own.id);
+        redraw(at(own.name, own.id));
+      } else if (own.name === "data-cmt-editbtn") startEdit(own.id);
+      else if (own.name === "data-cmt-editcancel") cancelEdit();
+      else if (own.name === "data-cmt-editsave") void saveOwnEdit();
+      return;
+    }
     const name = control(event.target);
     if (name === "data-cmt-typeopt") chooseType(event.target.closest("[data-cmt-typeopt]").getAttribute("data-cmt-typeopt"));
-    else if (name === "data-cmt-also-go") {
-      if (openId === newId && (sending || createRetry || refreshRequired)) return;
-      open(event.target.closest("[data-cmt-also-go]").getAttribute("data-cmt-also-go"));
-    } else if (name === "data-cmt-close") back();
+    else if (name === "data-cmt-close") back();
     else if (name === "data-cmt-post") void post();
     else if (name === "data-cmt-resolve") void changeStatus();
     else if (name === "data-cmt-discard") {
-      if (openId === newId && (sending || createRetry || refreshRequired)) return;
+      if (openId === newId && (work.sending || createRetry || refreshRequired)) return;
       if (openId === newId) {
         drafts.delete(newId); createCapture = null; createStale = false; createNotice = "";
         back(); return;
@@ -369,7 +497,13 @@ function mountDiscussion(ctx) {
     }
   };
   const input = event => {
-    if (control(event.target) !== "data-cmt-composer" || (openId === newId && (sending || createRetry || refreshRequired))) return;
+    if (work.editing && keyed(event.target)?.name === "data-cmt-edit") {
+      work.editing.text = event.target.value;
+      const message = saved.commentDiscussions.view.threads.find(thread => thread.id === openId).messages.find(item => item.id === work.editing.messageId);
+      node.querySelector("[data-cmt-editsave]").setAttribute("aria-disabled", String(!canSaveEdit(work.editing, message.body)));
+      return;
+    }
+    if (control(event.target) !== "data-cmt-composer" || (openId === newId && (work.sending || createRetry || refreshRequired))) return;
     const previous = drafts.get(openId);
     const had = !!previous?.text.trim();
     if (previous && failedReplies.get(openId) === previous) {
@@ -381,6 +515,11 @@ function mountDiscussion(ctx) {
     if (had !== !!event.target.value.trim()) redraw("data-cmt-composer");
   };
   const keydown = event => {
+    if (work.editing && event.target.closest?.("[data-cmt-editbox]") && node?.contains(event.target)) {
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelEdit(); }
+      else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void saveOwnEdit(); }
+      return;
+    }
     if (control(event.target) === "data-cmt-typeopt") {
       const step = /^Arrow(?:Right|Down)$/u.test(event.key) ? 1 : /^Arrow(?:Left|Up)$/u.test(event.key) ? -1 : 0;
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); back(); }
@@ -395,8 +534,8 @@ function mountDiscussion(ctx) {
     else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void post(); }
   };
   const focusin = event => {
-    const action = event.target.closest?.("[data-cmt-act]");
-    place = action && action.closest("[data-z58-discussion]") === node
+    const action = event.target.closest?.("[data-cmt-act]"), own = keyed(event.target);
+    place = own ? at(own.name, own.id) : action && action.closest("[data-z58-discussion]") === node
       ? 'data-cmt-act="' + CSS.escape(action.getAttribute("data-cmt-act")) + '"'
       : control(event.target) ?? null;
   };
@@ -416,7 +555,7 @@ function mountDiscussion(ctx) {
     ctx.defer(() => ctx.frame.removeEventListener(type, handler));
   }
   // Z45 and Z12 rebuild the side panel first; the open discussion keeps its place and focus.
-  const again = () => {
+  const drawAgain = () => {
     if (!openId) return;
     const name = restoredDiscussionFocus(document.activeElement, document.body, node, place);
     if (name) redraw(name);
@@ -428,26 +567,45 @@ function mountDiscussion(ctx) {
     const before = saved.commentDiscussions, next = ctx.savedProject;
     const confirmedRevision = before.confirmedRevision ?? before.view.commentRevision;
     saved = next;
+    saved.commentsBusy = busy;
     // The page's own copy of the comments can be older than the last answer here, or not
     // be for this revision yet. Neither takes away what is already known.
     if (!next.commentDiscussions || next.commentDiscussions.view.commentRevision < confirmedRevision) next.commentDiscussions = before;
-    else if (refreshRequired && !denied && next.commentDiscussions.view.commentRevision > before.view.commentRevision) {
-      // These are the comments a reload was asked for.
-      const created = createdUnseen && next.commentDiscussions.view.threads.find(thread =>
-        typeOf(thread) === createType && thread.messages[0]?.body === drafts.get(newId)?.text.trim() && !before.view.threads.some(known => known.id === thread.id));
-      if (created) {
-        drafts.delete(newId); createCapture = null; createdUnseen = false;
-        if (openId === newId) openId = created.id;
-      }
-      if (!createdUnseen && !createStale) { refreshRequired = false; statusNotice = createNotice = ""; }
-    }
-    if (!openId || !node) return;
-    list()?.setAttribute("data-z58-hidden", "");
-    if (shownOf(openView()) !== drawnView) again();
-    // The redrawn script has not been told which words are open.
-    else showOpen();
+    if (openId && node) again();
+    else caughtUp();
   };
-  ctx.onResize(again);
+  // Comments newer than those known when a reload was asked for are what it would have shown.
+  const caughtUp = () => {
+    const before = knownThen, now = saved.commentDiscussions;
+    // Something whose answer was lost, and which is there now, was posted after all.
+    const arrived = ({threadId, messageId}) => now.view.threads.find(({id}) => id === threadId)?.messages.some(({id}) => id === messageId);
+    for (const [id, draft] of failedReplies) {
+      if (!draft.retry || !arrived(draft.retry.operation)) continue;
+      failedReplies.delete(id);
+      if (drafts.get(id) === draft) drafts.delete(id);
+    }
+    if (createRetry && arrived(createRetry.operation)) {
+      if (openId === newId) openId = createRetry.operation.threadId;
+      drafts.delete(newId); createCapture = null; createRetry = null; createNotice = "";
+    }
+    if (!refreshRequired || denied || now.view.commentRevision <= before.view.commentRevision) return;
+    const created = createdUnseen && now.view.threads.find(thread =>
+      typeOf(thread) === createType && thread.messages[0]?.body === drafts.get(newId)?.text.trim() && !before.view.threads.some(known => known.id === thread.id));
+    if (created) {
+      drafts.delete(newId); createCapture = null; createdUnseen = false;
+      if (openId === newId) openId = created.id;
+    }
+    if (!createdUnseen && !createStale) { refreshRequired = false; statusNotice = createNotice = ""; }
+  };
+  const again = () => {
+    caughtUp();
+    if (openId && node && shownOf(openView()) === drawnView) {
+      list()?.setAttribute("data-z58-hidden", "");
+      // The redrawn script has not been told which words are open.
+      showOpen();
+    } else drawAgain();
+  };
+  ctx.onResize(drawAgain);
   ctx.frame.addEventListener("vera-comments-changed", again);
   ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", again));
   ctx.defer(clear);

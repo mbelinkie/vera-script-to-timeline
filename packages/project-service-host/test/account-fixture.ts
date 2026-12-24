@@ -7,7 +7,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
-  applyProjectIdeasMigration, applyProjectPresenterRecordingsMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService,
+  applyProjectIdeasMigration, applyProjectPresenterRecordingsMigration, applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration, ProjectDocumentService,
   type ResearchAuthorizedReadPort } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import type { PrincipalRef } from "@vera/contracts";
@@ -115,6 +115,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       await applyProjectCommentsMigration(db); await applyProjectHistoryMigration(db);
       await applyProjectIdeasMigration(db); await applyProjectSubtitleCopiesMigration(db);
       await applyProjectPresenterRecordingsMigration(db);
+      await applyProjectDictionaryMigration(db);
       await applyProjectBuildsMigration(db); await applyProjectCollaborationMigration(db); return [];
     } });
     let host = await startHost(true);
@@ -149,6 +150,12 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     finally { try { await pool.close(); } finally { await rm(directory, { recursive: true, force: true }); } }
     throw error;
   }
+}
+
+/** /next/ reads the saved comments again every few seconds while it is visible (#1075). A test that
+ * counts or replaces one particular read holds that off; next-comment-edit.test.ts covers it. */
+export async function holdCommentRefresh(context: import("playwright").BrowserContext) {
+  await context.addInitScript(() => { Object.defineProperty(document, "hidden", { get: () => true }); });
 }
 
 // A presence handshake issues an ephemeral ticket without changing the saved script.
