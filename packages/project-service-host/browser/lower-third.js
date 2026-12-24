@@ -89,6 +89,10 @@ export function lowerThirdForm(document, { pinned, current, anchor, save, submit
     } else {
       input.type = "text";
       input.placeholder = "Automatic";
+      if (key === "topLineOverride" || key === "bottomLineOverride") {
+        input.spellcheck = false;
+        input.dataset.veraSpelling = "lower-third";
+      }
     }
     input.value = badge ? (current?.values[key] ? "custom" : "") : current?.values[key] ?? "";
     input.required = choices !== undefined && pinned.values.required.includes(key);

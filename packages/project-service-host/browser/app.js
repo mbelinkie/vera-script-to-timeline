@@ -1,3 +1,4 @@
+import { createSpellcheckController } from "./spellcheck-controller.js";
 import pinnedLowerThird from "./ev24-lower-third-schema.js";
 import { lowerThirdForm } from "./lower-third.js";
 import { openLiveAuthoring } from "./live-authoring.js";
@@ -487,6 +488,15 @@ function observeLiveAuthoring(binding) {
 }
 const canEditAccount = () => !accountPanel.accountMode() ||
   !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
+const spelling = createSpellcheckController({ document, request: (projectId, method, body) =>
+  api(`/${projectId}/dictionary${method === "POST" ? "/words" : ""}`, method, body) });
+function syncSpelling() {
+  spelling.setAccess(activeProjectId && scriptDocument?.projectId === activeProjectId && {
+    projectId: activeProjectId, accessId: JSON.stringify([accountGeneration, accountRole, accountAccess?.membershipVersion, accountAccess?.admissionGeneration]),
+    writable: canEditAccount() && (!accountPanel.accountMode() || liveReadReady) && !sortingTrial?.preview,
+  });
+}
+addEventListener("pagehide", event => { if (!event.persisted) spelling.dispose(); });
 const canRename = () => !accountPanel.accountMode() || accountRole === "producer" && !accountPanel.catalogManaged();
 const accountPanel = mountAccountPanel({
   root: element("account-panel"), request: api,
@@ -515,6 +525,7 @@ function updateAccountAccess(access) {
       ["viewer", "researcher"].includes(accountRole) ? `You’re now a ${accountRole === "viewer" ? "Viewer" : "Researcher"}` : "Your editing access changed";
     if (notice.hidden) { notice.hidden = false; notice.focus(); }
   }
+  syncSpelling();
   if (accountHold) {
     closeLiveAuthoring();
     selectedDropDrag?.reset();
@@ -590,7 +601,7 @@ async function api(path, method = "GET", data, observationSignal) {
   const headers = { "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof };
   if (data) headers["Content-Type"] = "application/json";
   const response = await accountFetch(`/authoring/projects${path}`, {
-    method, headers, body: data && JSON.stringify(accountPanel.accountMode() &&
+    method, headers, ...(path.endsWith("/dictionary") ? { cache: "no-store" } : {}), body: data && JSON.stringify(accountPanel.accountMode() &&
       (method === "PUT" && path.endsWith("/document") || method === "POST" && /\/(?:extras-operations|restore)$/u.test(path) ||
        method === "PATCH" && /^\/[a-f0-9-]{36}$/iu.test(path))
       ? { ...data, writeSessionId: accountWriteSession } : data),
@@ -873,6 +884,7 @@ function readProjectId(text) {
 }
 
 async function showScript(projectId) {
+  spelling.setAccess(null);
   if (quoteTemplateDialog.open) quoteTemplateDialog.close();
   selectedDropDrag?.reset();
   await connecting;
@@ -1038,6 +1050,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 function renderEditor() {
+  syncSpelling();
   if (liveAuthoring && liveReadReady && !sortingTrial && composingRows.size) {
     scheduleRender(true);
     return;

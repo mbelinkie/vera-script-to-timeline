@@ -1238,7 +1238,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   editor.contentEditable = "true";
   editor.setAttribute("role", "textbox");
   editor.setAttribute("aria-multiline", "true");
-  editor.spellcheck = true;
+  editor.spellcheck = false;
+  editor.dataset.veraSpelling = "narration";
   renderEditor(editor, row);
 
   const hint = element(document, "p", "narration-focus-hint", FOCUS_HINT);

@@ -1,0 +1,19 @@
+::highlight(vera-spelling) {
+  text-decoration: underline wavy #d42c39;
+  text-decoration-skip-ink: none;
+}
+.vera-spelling-mirror {
+  position: fixed;
+  z-index: 1;
+  pointer-events: none;
+  box-sizing: border-box;
+  border-style: solid;
+  border-color: transparent;
+  overflow: hidden;
+  white-space: pre;
+  display: flex;
+  align-items: center;
+  color: transparent;
+}
+.vera-spelling-mirror[hidden] { display: none; }
+.vera-spelling-mirror span { display: block; min-width: 100%; flex: none; }

@@ -1,3 +1,4 @@
+import { createSpellcheckController } from "../spellcheck-controller.js";
 import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createProjectSettings, paceInUse } from "./project-settings.js";
@@ -45,6 +46,23 @@ let projectSettings;
 let sortTrial;
 let scriptWriter;
 let liveScript;
+const spelling = createSpellcheckController({ document, async request(projectId, method, body) {
+  const response = await fetch(`/authoring/projects/${encodeURIComponent(projectId)}/dictionary${method === "POST" ? "/words" : ""}`, {
+    method, credentials: "same-origin", cache: "no-store",
+    headers: { ...requestHeaders, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body && JSON.stringify(body),
+  });
+  if (!response.ok) throw Error("Dictionary unavailable");
+  return response.json();
+} });
+function syncSpelling(project = savedProject) {
+  spelling.setAccess(project && { projectId: project.project.projectId,
+    accessId: JSON.stringify([actorId, membershipVersion, admissionGeneration, project.headerContext?.role,
+      requestHeaders?.["X-VERA-CSRF"]]),
+    writable: ["editor", "producer"].includes(project.headerContext?.role) && edits.writable && !edits.state()?.restoreLocked });
+}
+edits.subscribe(() => syncSpelling());
+addEventListener("pagehide", event => { if (!event.persisted) spelling.dispose(); });
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
@@ -114,6 +132,7 @@ function regionReceipt(project) {
         // This lightweight refresh does not read the producer roster.
         context.memberCount = null;
       }
+      syncSpelling();
     } };
   if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
     showsRevision: liveScript.showsRevision, keepComments: liveScript.keepComments });
@@ -297,6 +316,7 @@ async function start() {
     await runtime.loadStateStyles(project);
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
+    syncSpelling(project);
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
     // The writer is already attached and mounted. Only the full-data signal
@@ -318,6 +338,7 @@ async function start() {
 addEventListener("pagehide", event => { if (!event.persisted) endLoad(); });
 
 function failProject() {
+  spelling.setAccess(null);
   try { endLoad(); } catch { /* Continue teardown if a badge subscriber failed. */ }
   badgeGet = undefined;
   // A real teardown, not a remount: regions also release what outlives remounts.
