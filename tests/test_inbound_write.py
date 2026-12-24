@@ -144,7 +144,28 @@ def expand(case: Json, history: Json) -> tuple[Json, Json]:
             cut = block.get("resolveCut", {})
             if "narrationAudioHash" in cut:
                 cut["narrationAudioHash"] = digest(cut["narrationAudioHash"])
+    case["baselineWordTiming"] = {
+        timing["blockId"]: timing
+        for timing in base["dependencies"]["narrationTimingMaps"]
+    }
     return frozen["dependencies"], base["dependencies"]
+
+
+def quiet_edges(case: Json) -> None:
+    """Every word is spoken in frames 30 to 60, so these trims only take silence."""
+    case["baselineWordTiming"] = {
+        row["rowId"]: {
+            "tokens": [
+                {
+                    "tokenId": f"{row['rowId']}-word",
+                    "quotedText": "word",
+                    "startTime": {"numerator": 30, "denominator": 24},
+                    "audibleEnd": {"numerator": 60, "denominator": 24},
+                }
+            ]
+        }
+        for row in case["baselineMap"]["rows"]
+    }
 
 
 def bind(script: bytes, sources: tuple[Json, Json]) -> Json:
@@ -421,25 +442,11 @@ def test_round_trip() -> None:
                 assert script == original
                 continue
             if name == "C13":
-                assert script == reconcile_script(
-                    original, case, dict(reversed(answers.items())), history
-                )
-                for first, second in (("r6", "r7"), ("r7", "r6")):
-                    partial = reconcile_script(
-                        original,
-                        case,
-                        {uid(first): choice, uid(second): "Defer"},
-                        history,
-                    )
-                    remaining = dict(case, currentDocument=json.loads(partial))
-                    assert (
-                        reconcile_script(
-                            partial,
-                            remaining,
-                            {uid(first): "Keep current script", uid(second): choice},
-                            history,
-                        )
-                        == script
+                # One decision covers both rows; half of it can't be answered.
+                assert list(answers) == [uid("r6")]
+                with pytest.raises(ValueError, match="No decidable card"):
+                    reconcile_script(
+                        original, case, {**answers, uid("r7"): "Defer"}, history
                     )
             if name.startswith("C17"):
                 side = (
@@ -831,6 +838,7 @@ def test_blocked_only_review_reconciles_unchanged() -> None:
 
 def test_narration_head_trim_keeps_source_in_point() -> None:
     case, history, original = _raw("C02")
+    quiet_edges(case)
     item = next(i for i in _row(case, "r8")["items"] if i["eventId"] == "r8-a1-vo-r8")
     item["changes"] = {
         "sourceStartFrame": {"before": 0, "after": 12},
@@ -922,7 +930,7 @@ def test_remove_row_with_its_music_bed() -> None:
 
 def test_accept_resolve_restores_row_the_script_deleted() -> None:
     case, history, _ = _raw("C02")
-    case = deepcopy(case)
+    quiet_edges(case)
     blocks = case["currentDocument"]["activeDraft"]["blocks"]
     blocks[:] = [b for b in blocks if b["id"] != "r8"]
     original = json.dumps(case["currentDocument"]).encode()
@@ -978,6 +986,7 @@ def test_merging_rows_in_resolve_keeps_both_rows_take_choices() -> None:
 def test_accepting_resolve_over_a_script_edit_keeps_take_choices() -> None:
     case, history, _ = _raw("C02")
     case = deepcopy(case)
+    quiet_edges(case)
     row = next(
         b for b in case["currentDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
     )
@@ -1025,6 +1034,7 @@ def test_a_row_removed_in_resolve_hands_its_take_choices_to_the_row_above() -> N
 
 def test_scripts_without_take_choices_gain_no_lists() -> None:
     case, history, original = _raw("C02")
+    quiet_edges(case)
     script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
     assert b"presenterRe" not in script
 
@@ -1032,6 +1042,7 @@ def test_scripts_without_take_choices_gain_no_lists() -> None:
 def test_a_row_restored_by_resolve_takes_its_choices_back() -> None:
     case, history, _ = _raw("C02")
     case = deepcopy(case)
+    quiet_edges(case)
     baseline = next(
         b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
     )
@@ -1084,6 +1095,7 @@ def _restore_r8(
     """Delete r8 after the build, accept Resolve; return r8 and the keeper row."""
     case, history, _ = _raw("C02")
     case = deepcopy(case)
+    quiet_edges(case)
     baseline = next(
         b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
     )
@@ -1178,6 +1190,7 @@ def test_choices_that_share_an_id_are_all_restored() -> None:
 def test_the_only_narration_row_is_restored_with_the_choices_of_the_build() -> None:
     case, history, _ = _raw("C02")
     case = deepcopy(case)
+    quiet_edges(case)
     baseline = next(
         b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
     )

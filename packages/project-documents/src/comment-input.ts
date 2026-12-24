@@ -12,6 +12,7 @@ const SHAPES = {
   create: ["kind", "threadId", "messageId", "body", "mentionActorIds", "anchor"],
   reply: ["kind", "threadId", "messageId", "body", "mentionActorIds"],
   edit: ["kind", "threadId", "messageId", "body", "mentionActorIds"],
+  delete: ["kind", "threadId", "messageId"],
   resolve: ["kind", "threadId"],
   reopen: ["kind", "threadId"],
   reattach: ["kind", "threadId", "anchor"],
@@ -93,7 +94,9 @@ export function trustedCommentOperation(
   }
 
   const messageId = requireUuid(input.messageId);
-  if (typeof input.body !== "string" || !input.body.trim() ||
+  if (kind === "delete") return { kind, id, actorId, threadId, messageId };
+  // PostgreSQL cannot process these characters, so such a comment could never be deleted (#1351).
+  if (typeof input.body !== "string" || !input.body.trim() || /[\0\p{Surrogate}]/u.test(input.body) ||
       Buffer.byteLength(input.body, "utf8") > MAX_COMMENT_BODY_BYTES) {
     throw new ProjectDocumentInputError("Invalid comment message body.");
   }

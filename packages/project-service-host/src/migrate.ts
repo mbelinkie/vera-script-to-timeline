@@ -23,6 +23,8 @@ import {
   applyProjectIdeasMigration,
   applyProjectPresenterRecordingsMigration,
   applyProjectSubtitleCopiesMigration,
+  PROJECT_COMMENT_DELETION_MIGRATION,
+  PROJECT_COMMENT_DELETION_MIGRATION_DIGEST,
   applyProjectDictionaryMigration,
   PROJECT_COMMENTS_MIGRATION,
   PROJECT_COMMENTS_MIGRATION_DIGEST,
@@ -128,6 +130,7 @@ export const EXPECTED_MIGRATIONS = [
   { name: PROJECT_DOCUMENTS_MIGRATION, version: 1, checksum: PROJECT_DOCUMENTS_MIGRATION_DIGEST },
   { name: PROJECT_VERSION_STORAGE_MIGRATION, version: 9, checksum: PROJECT_VERSION_STORAGE_MIGRATION_DIGEST },
   { name: PROJECT_COMMENTS_MIGRATION, version: 2, checksum: PROJECT_COMMENTS_MIGRATION_DIGEST },
+  { name: PROJECT_COMMENT_DELETION_MIGRATION, version: 10, checksum: PROJECT_COMMENT_DELETION_MIGRATION_DIGEST },
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
   { name: PROJECT_IDEAS_MIGRATION, version: 4, checksum: PROJECT_IDEAS_MIGRATION_DIGEST },
   { name: PROJECT_SUBTITLE_COPIES_MIGRATION, version: 5, checksum: PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST },
@@ -235,7 +238,9 @@ export const SHARED_ALLOWED_TABLES: ReadonlySet<string> = new Set([
 const READ = ["SELECT"] as const;
 const APPEND = ["SELECT", "INSERT"] as const;
 const HEAD = ["SELECT", "INSERT", "UPDATE"] as const;
-type RuntimeGrant = readonly ("SELECT" | "INSERT" | "UPDATE" | "DELETE")[];
+/** Deleting a comment removes its words from the log (#1351): that column only, and only as its trigger allows. */
+const COMMENT_LOG = ["SELECT", "INSERT", "UPDATE(operation_json)"] as const;
+type RuntimeGrant = readonly ("SELECT" | "INSERT" | "UPDATE" | "UPDATE(operation_json)" | "DELETE")[];
 
 /** Everything the restricted Authoring login may do, table by table. A table
  * missing here gets nothing, and startup refuses any difference. */
@@ -255,7 +260,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_settings_revisions: APPEND,
   stt_project_title_mutations: APPEND,
   stt_comment_heads: HEAD,
-  stt_comment_events: APPEND,
+  stt_comment_events: COMMENT_LOG,
   stt_document_checkpoints: APPEND,
   stt_checkpoint_approvals: APPEND,
   stt_document_restores: APPEND,
@@ -369,9 +374,11 @@ export async function assertSharedDatabaseTarget(db: SqlClient, config: SharedCa
     expectedRead.delete(name);
   }
   if (expectedRead.size) throw new SharedDatabaseRefusal();
-  const { rows: localGrants } = await db.query<{ table_name: string; readable: boolean; insertable: boolean; updatable: boolean; deletable: boolean; extra: boolean }>(
+  const { rows: localGrants } = await db.query<{ table_name: string; readable: boolean; insertable: boolean; updatable: string | null; deletable: boolean; extra: boolean }>(
     "SELECT c.relname AS table_name,has_table_privilege(c.oid,'SELECT') AS readable," +
-    "has_any_column_privilege(c.oid,'INSERT') AS insertable,has_any_column_privilege(c.oid,'UPDATE') AS updatable," +
+    "has_any_column_privilege(c.oid,'INSERT') AS insertable,CASE WHEN has_table_privilege(c.oid,'UPDATE') THEN 'UPDATE' " +
+    "ELSE 'UPDATE('||(SELECT string_agg(a.attname,',' ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 " +
+    "AND NOT a.attisdropped AND has_column_privilege(c.oid,a.attnum,'UPDATE'))||')' END AS updatable," +
     "has_table_privilege(c.oid,'DELETE') AS deletable," +
     "has_table_privilege(c.oid,'TRUNCATE,TRIGGER') OR has_any_column_privilege(c.oid,'REFERENCES') AS extra " +
     "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='stt_authoring' AND c.relkind='r'",
@@ -379,7 +386,7 @@ export async function assertSharedDatabaseTarget(db: SqlClient, config: SharedCa
   if (localGrants.length !== SHARED_ALLOWED_TABLES.size || localGrants.some(g => {
     const allowed: RuntimeGrant = SHARED_RUNTIME_GRANTS[g.table_name] ?? [];
     return g.extra || g.readable !== allowed.includes("SELECT") || g.insertable !== allowed.includes("INSERT") ||
-      g.updatable !== allowed.includes("UPDATE") || g.deletable !== allowed.includes("DELETE");
+      g.updatable !== (allowed.find(grant => grant.startsWith("UPDATE")) ?? null) || g.deletable !== allowed.includes("DELETE");
   })) throw new SharedDatabaseRefusal();
   const { rows: lockFunctions } = await db.query<{ name: string; safe: boolean }>(
     "SELECT p.proname AS name,(pg_get_userbyid(p.proowner)='vera_catalog_lock_owner' AND p.prosecdef " +

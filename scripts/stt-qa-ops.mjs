@@ -33,6 +33,7 @@ const migrationFiles = [
   ["stt_project_documents_001", 1, "packages/project-documents/migrations/001_stt_projects_documents.sql"],
   ["stt_version_storage_009", 9, "packages/project-documents/migrations/009_stt_version_storage.sql"],
   ["stt_project_comments_002", 2, "packages/project-documents/migrations/002_stt_project_comments.sql"],
+  ["stt_comment_deletion_010", 10, "packages/project-documents/migrations/010_stt_comment_deletion.sql"],
   ["stt_project_history_003", 3, "packages/project-documents/migrations/003_stt_project_history.sql"],
   ["stt_project_ideas_004", 4, "packages/project-documents/migrations/002_stt_ideas.sql"],
   ["stt_subtitle_copies_005", 5, "packages/project-documents/migrations/005_stt_subtitle_copies.sql"],
