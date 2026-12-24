@@ -10,7 +10,7 @@ import {
 } from "../src/presenter-edit.js";
 import { recordingsExample } from "./support/presenter-recordings-example.js";
 import { madeTakes, readingOf, type MadeRecording, type MadeTake } from "./support/presenter-takes.js";
-import { docOf, id, narration, rowOf } from "./support/row-direction-examples-v2.js";
+import { docOf, id, narration, rowOf, still } from "./support/row-direction-examples-v2.js";
 
 /** TL#2084 (PT-7): what the saved take choices play, and what VERA suggests. */
 
@@ -800,6 +800,25 @@ describe("saved data that is not neat", () => {
     const result = check(document, takes);
     expect(result.readingsNotFound).toEqual([id(999_999)]);
     expect(plays(document, result)).toEqual(["temp one two three", "temp four five six"]);
+  });
+
+  it("choices kept from a row cleared down to its pictures wait in the nearest row and do not play there", () => {
+    const above = docOf(rowOf(2, "Seven eight nine."), rowAt(start));
+    const both = madeTakes(above, [{ row: 0, reads: "R" }, { row: 1, reads: "RR" }]);
+    const chosen = choose(above, both, [1, null], 1);
+    const target = structuredClone(rowAt(chosen, 1));
+    const [first, second] = [still(60_000, "one"), still(60_010, "two")];
+    second.relation = { kind: "sequential" };
+    second.boundaryBefore = { kind: "spoken_word", anchor: { blockId: target.id, tokenId: word(target, "four"), affinity: "before", quotedWord: "Four", anchorVersion: 1 } };
+    target.primaryVisualSequence!.slots = [first, second];
+    const pictures = docOf(rowAt(chosen), target);
+    expect(plays(pictures, check(pictures, both))).toEqual(["temp seven eight nine", "T1 one two three", "temp four five six"]);
+    const cleared = edit(pictures, { kind: "edit_narration_text", rowId: target.id, startOffset: 0, endOffset: target.text.length, insertedText: "", editId: fresh() });
+    expect(rowAt(cleared).presenterRemoved).toHaveLength(1);
+    const result = check(cleared, both);
+    expect(plays(cleared, result)).toEqual(["temp seven eight nine"]);
+    expect(result.cuts).toEqual([]);
+    expect(result.readingsNotFound).toEqual([]);
   });
 
   it("a reading from an older analysis still plays from its own record", () => {
