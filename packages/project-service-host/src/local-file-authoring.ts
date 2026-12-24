@@ -31,7 +31,7 @@ export interface LocalFilesAccess {
 
 const ID = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
 const UUID = new RegExp(`^${ID}$`, "u");
-const ROUTE = new RegExp(`^/projects/(${ID})/local-files(?:/(choose|check|add|discard)|/(${ID})/(thumbnail|relink))?$`, "u");
+const ROUTE = new RegExp(`^/projects/(${ID})/local-files(?:/(choose|check|add|discard)|/(${ID})/(thumbnail|relink|relink/undo))?$`, "u");
 const TOKEN_MS = 10 * 60_000;
 const HEADERS = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
 const reply = (status: number, body: unknown) => Response.json(body, { status, headers: HEADERS });
@@ -171,10 +171,21 @@ export function createLocalFileAuthoring(config: LocalFilesConfig | undefined, a
         pending = null;
         return reply(201, { file: visible(saved), alreadyAdded: before !== undefined });
       }
-      // relink
-      await fields(request, []);
+      const { undo } = await fields(request, kind === "relink/undo" ? ["undo"] : []);
       const record = await store.get(projectId, fileId!);
       if (!record) throw new LocalFileRefusal("not_found", 404, "That file is no longer in the Library.");
+      // Undo swaps back to the place before, so undoing an Undo is its Redo. No file is touched.
+      const { path: oldPath, statKey, name } = record;
+      const previous = { undo: randomUUID(), path: oldPath, statKey, name };
+      if (undo !== undefined) {
+        if (record.previous?.undo !== undo) {
+          throw new LocalFileRefusal("undo_expired", 409, "That can’t be undone any more. Nothing changed.");
+        }
+        const { path, statKey, name } = record.previous;
+        const restored = { ...record, path, statKey, name, previous };
+        await store.save(restored);
+        return reply(200, { file: visible(restored, await originalStatus(store, restored)), undo: previous.undo });
+      }
       const picked = await choose(signal);
       if (picked === null) return reply(200, { cancelled: true });
       const path = await pickedPath(picked);
@@ -184,9 +195,9 @@ export function createLocalFileAuthoring(config: LocalFilesConfig | undefined, a
         throw new LocalFileRefusal("content_mismatch", 409, LOCAL_FILE_RELINK_MESSAGES.content_mismatch);
       }
       await authorize(projectId, "edit_document");
-      const relinked = { ...record, path, statKey: found.statKey, name: displayName(path) };
+      const relinked = { ...record, path, statKey: found.statKey, name: displayName(path), previous };
       await store.save(relinked);
-      return reply(200, { file: visible(relinked) });
+      return reply(200, { file: visible(relinked), undo: previous.undo });
     } finally { busy = false; }
   }
 

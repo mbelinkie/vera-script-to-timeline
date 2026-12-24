@@ -255,6 +255,7 @@
       "test/project-settings.test.ts",
       "test/library-badge-counts.test.ts",
       "test/live-authoring.browser.test.ts",
+      "test/local-file-find-original.test.ts",
       "test/local-files.browser.test.ts",
       "test/local-files.test.ts",
       "test/local-relink-verifier.test.ts",
