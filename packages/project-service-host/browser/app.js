@@ -10,7 +10,7 @@ import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMus
 import { parseHoldSeconds, planVisualOnlyReorder, visualOnlyIds } from "./visual-only-actions.js";
 import { mountResearchPanel, renderFootageUseShortcuts, mountOccurrenceFootage } from "./research-panel.js";
 import { mountResearchStillPanel } from "./research-still-panel.js";
-import { applySelectedStashTransfer, captureWholeRowStash, createStashActions, documentStashSnapshot } from "./stash-actions.js";
+import { applySelectedStashTransfer, captureWholeRowStash, createStashActions, documentStashSnapshot, savedNotice } from "./stash-actions.js";
 import { mountStashPanel } from "./stash-panel.js";
 import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
@@ -43,7 +43,7 @@ const visualCommandKinds = new Set([
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match", "edit_presenter_choices",
   "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
 let projectVisualHoldMs;
@@ -4041,7 +4041,7 @@ function retryExtrasWrite() {
         else pending.live.recordExtras(label, body.clientMutationId, body.operation);
       }
       typingGroup = null;
-      return true;
+      return savedNotice(pending.receipt) || true;
     }
     const saved = await api(path);
     if (!sameBasis() || saved.document?.projectId !== projectId || saved.document.id !== prior.id ||
@@ -4085,7 +4085,7 @@ function retryExtrasWrite() {
     void refreshProjection(scriptDocument, true, previousProjection);
     void refreshMusicWarnings();
     scheduleRender(true);
-    return true;
+    return savedNotice(pending.receipt) || true;
   }).catch((error) => {
     // A live saved-head guard refuses only after the server checks for a
     // previously committed mutation. Other errors cannot settle a lost receipt.
@@ -4887,7 +4887,9 @@ projectTitle.addEventListener("keydown", (event) => {
   }
 });
 retrySave.addEventListener("click", () => {
-  if (pendingExtras) void retryExtrasWrite();
+  if (pendingExtras) void retryExtrasWrite().then((saved) => {
+    if (typeof saved === "string") stashPanel.copied(saved);
+  });
   else if (documentSaveFailure) void saveDocument();
   else if (nameSaveFailure) void saveName();
   else liveAuthoring?.retry();

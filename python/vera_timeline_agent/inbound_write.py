@@ -1,10 +1,12 @@
 """Apply one completed inbound review to a frozen script, in card order."""
 
 import json
+import subprocess
 from collections.abc import Mapping
 from copy import deepcopy
 from fractions import Fraction
 from math import ceil
+from pathlib import Path
 from typing import Any, NamedTuple
 from uuid import NAMESPACE_URL, uuid5
 
@@ -12,13 +14,19 @@ from .observe_timeline_cli import _source_length
 from .review_target_rules import (
     _events_by_row,
     _kinds,
+    _runs,
     inbound_review,
     resolve_changes,
     script_changes,
 )
+from .review_transitions import settle_transitions, write_transition
 from .v2_package import _compiler_hash
 
 Json = dict[str, Any]
+_WORD_CUTS = (
+    Path(__file__).resolve().parents[2]
+    / "packages/contracts/src/review-word-cuts-cli.ts"
+)
 _BOUNDS = ("narrationSourceStartFrame", "narrationFrames", "narrationAudioHash")
 
 
@@ -425,6 +433,134 @@ def _spoken_token(row: Json) -> Json | None:
     )
 
 
+# What the editor chose about presenter takes, saved on narration rows. A
+# Resolve edit says nothing about these, so accepting one never changes them.
+_PRESENTER_FIELDS = (
+    "presenterReadings",
+    "presenterPickups",
+    "presenterCuts",
+    "presenterShortlist",
+    "presenterRemoved",
+)
+
+
+def _append_presenter_choices(owner: Json, source: Json) -> None:
+    """Add the choices ``owner`` does not hold yet; an empty list is never written."""
+    for field in _PRESENTER_FIELDS:
+        held = {item["id"] for item in owner.get(field, [])}
+        added = [item for item in source.get(field, []) if item["id"] not in held]
+        if added:
+            owner.setdefault(field, []).extend(deepcopy(added))
+
+
+def _baseline_row(baseline: Json, current: Json) -> Json:
+    """The frozen row Resolve was built from, with the take choices of today."""
+    row: Json = deepcopy(baseline)
+    for field in _PRESENTER_FIELDS:
+        row.pop(field, None)
+    _append_presenter_choices(row, current)
+    return row
+
+
+def _restored_row(case: Json, document: Json, key: str) -> Json:
+    """The frozen row of one the script deleted, with the take choices of today.
+
+    Deleting the row, or clearing it down to its pictures, moved its choices to
+    ``presenterRemoved`` of a row nearby. Those can be newer than the build's, so
+    they come back instead of the build's. The build's shortlist stays: a deleted
+    row's is not kept anywhere.
+    """
+    baseline = next(
+        b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == key
+    )
+    row: Json = deepcopy(baseline)
+    if not any(
+        b.get("type") == "narration"
+        for b in case["currentDocument"]["activeDraft"]["blocks"]
+    ):
+        # No row was left to keep them, so the build has the only copy.
+        return row
+    lists = {
+        "readings": "presenterReadings",
+        "pickups": "presenterPickups",
+        "cuts": "presenterCuts",
+    }
+
+    def anchors(item: Json) -> set[str]:
+        if "at" in item:
+            return {item["at"]["tokenId"]}
+        return {item["words"]["startTokenId"], item["words"]["endTokenId"]}
+
+    words = {token["id"] for token in baseline.get("tokens", [])}
+    for field in lists.values():
+        words.update(*(anchors(item) for item in row.pop(field, [])))
+    row.pop("presenterRemoved", None)
+
+    holders = document["activeDraft"]["blocks"] + [
+        saved for bundle in document.get("stash", []) for saved in bundle["rows"]
+    ]
+    for holder in holders:
+        kept = []
+        for entry in holder.get("presenterRemoved", []):
+            rest = dict(entry)
+            for name, field in lists.items():
+                items = entry.get(name, [])
+                back = [item for item in items if anchors(item) & words]
+                if not back:
+                    continue
+                rest[name] = [item for item in items if item not in back]
+                if not rest[name] and name != "readings":
+                    del rest[name]
+                own = row.setdefault(field, [])
+                for item in deepcopy(back):
+                    # Two kept sentences can hold parts with one ID; keep both.
+                    while any(item["id"] == other["id"] for other in own):
+                        item["id"] = str(uuid5(NAMESPACE_URL, item["id"] + ":again"))
+                    own.append(item)
+            if rest == entry or any(rest.get(name) for name in lists):
+                kept.append(rest)
+        if kept:
+            holder["presenterRemoved"] = kept
+        elif "presenterRemoved" in holder:
+            del holder["presenterRemoved"]
+    return row
+
+
+def _keep_removed_choices(blocks: list[Json], removed: set[str]) -> None:
+    """Hand the choices of rows deleted in Resolve to the nearest row that stays."""
+    for index, row in enumerate(blocks):
+        if row["id"] not in removed or not any(row.get(f) for f in _PRESENTER_FIELDS):
+            continue
+
+        def stays(block: Json) -> bool:
+            return block.get("type") == "narration" and block["id"] not in removed
+
+        above = next((b for b in reversed(blocks[:index]) if stays(b)), None)
+        holder = above or next((b for b in blocks[index + 1 :] if stays(b)), None)
+        if holder is None:
+            continue
+        tokens = holder.get("tokens", [])
+        entry: Json = {
+            "id": str(uuid5(NAMESPACE_URL, f"{row['id']}:presenter-removed")),
+            "text": row.get("text", ""),
+            # A row deleted in Resolve is not retyped word by word, so its
+            # sentences are kept together and matched by their readings.
+            "wordMarks": "----",
+            "place": {
+                "afterTokenId": tokens[-1]["id"] if above and tokens else None,
+                "beforeTokenId": tokens[0]["id"] if not above and tokens else None,
+            },
+            "readings": deepcopy(row.get("presenterReadings", [])),
+        }
+        for field, name in (("presenterPickups", "pickups"), ("presenterCuts", "cuts")):
+            if row.get(field):
+                entry[name] = deepcopy(row[field])
+        kept: Json = {"presenterRemoved": list(row.get("presenterRemoved", []))}
+        if len(entry) > 5 or entry["readings"]:
+            kept["presenterRemoved"].append(entry)
+        _append_presenter_choices(holder, kept)
+
+
 def _append_merged_row(
     owner: Json, source: Json, replacements: Mapping[str, str]
 ) -> None:
@@ -459,6 +595,7 @@ def _append_merged_row(
     ):
         if field in source:
             owner.setdefault(field, []).extend(deepcopy(source[field]))
+    _append_presenter_choices(owner, source)
 
     source_sequence = source.get("primaryVisualSequence")
     if source_sequence:
@@ -501,6 +638,23 @@ def _append_merged_row(
     owner["version"] = owner.get("version", 0) + 1
 
 
+def _as_held(rows: Mapping[str, Json], handed: Mapping[str, str]) -> dict[str, Json]:
+    """The build's rows, with each clip a trade dragged across in its new row."""
+    arrived: dict[str, list[Json]] = {}
+    for row in rows.values():
+        for item in row["items"]:
+            if item["resolveItemId"] in handed:
+                arrived.setdefault(handed[item["resolveItemId"]], []).append(item)
+    return {
+        key: {
+            **row,
+            "items": [i for i in row["items"] if i["resolveItemId"] not in handed]
+            + arrived.get(key, []),
+        }
+        for key, row in rows.items()
+    }
+
+
 def _merged_cut(
     rows: list[str],
     owner: str,
@@ -509,7 +663,7 @@ def _merged_cut(
     seen: Json,
     history: Json,
     kinds: Json,
-    edits: Mapping[str, Json],
+    edits: Json,
 ) -> tuple[Json, dict[str, list[Json]]]:
     """Keep each source row's exact Resolve cut timing in the surviving row."""
     start = changes["starts"][owner]
@@ -525,7 +679,7 @@ def _merged_cut(
             history,
             kinds,
             _Recording(),
-            edits=edits.get(row),
+            edits=edits,
         )
         shift = row_start - start
         for clip in source["clips"]:
@@ -548,6 +702,47 @@ def _retarget_active_references(
         for field in ("placement", "displayAttachment"):
             if field in item:
                 _retarget_row_links(item[field], replacements)
+
+
+def _cut_words(document: Json, cards: list[Json]) -> Json:
+    """Take the words Resolve no longer plays out of the accepted rows.
+
+    The script page's own text edit does it, so every highlight, cue and picture
+    held by a word is settled or refused by the same rules as an ordinary edit.
+    """
+    cuts = [
+        {
+            # A merge has already put every covered row's words in the survivor.
+            "rowId": card["rows"][0] if "merge" in card["kinds"] else cut["rowId"],
+            "tokenIds": cut["tokenIds"],
+            "editId": str(uuid5(NAMESPACE_URL, ":".join(["cut", *cut["tokenIds"]]))),
+        }
+        for card in cards
+        for cut in card.get("cutWords", [])
+    ]
+    if not cuts:
+        return document
+    for block in document["activeDraft"]["blocks"]:
+        if block["id"] in {cut["rowId"] for cut in cuts}:
+            # The words are gone, so the row needs a new recording. A trim of
+            # the old one would only say what the text now says.
+            for bound in _BOUNDS:
+                block.get("resolveCut", {}).pop(bound, None)
+    done = subprocess.run(
+        ["node", str(_WORD_CUTS)],
+        input=json.dumps({"document": document, "cuts": cuts}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise ValueError("Cannot take the cut words out: the script editor stopped")
+    result = json.loads(done.stdout)
+    if not result["ok"]:
+        raise ValueError(f"Cannot take the cut words out: {result['message']}")
+    edited: Json = result["document"]
+    return edited
 
 
 def reconcile_script(
@@ -579,11 +774,13 @@ def reconcile_script(
     kinds = _kinds(case["baselineManifest"])
     changes = resolve_changes(case, history)
     starts = changes["starts"]
+    held = _as_held(saved, changes["handed"])
     structural = False
-    for card in writes:
+    transitions = [c for c in writes if "boundaryRows" in c]
+    for card in (c for c in writes if "boundaryRows" not in c):
         keys = card["rows"]
         card_kinds = set(card["kinds"])
-        edits: dict[str, Json] = {}
+        edits: Json = {}  # By Resolve item, for every row of the card.
         script_beds: set[str] = set()
         if card["decision"] == "Combine both changes":
             covered = list(card.get("coveredRows", keys))
@@ -596,10 +793,8 @@ def reconcile_script(
                 # Later rows would no longer start where Resolve left them.
                 raise ValueError("Cannot combine: a joined row changed length")
             script_beds = _script_beds(case, changes["music"])
-            edits = {
-                row: _script_edits(case, row, saved[row], script_beds)
-                for row in covered
-            }
+            for row in covered:
+                edits |= _script_edits(case, row, saved[row], script_beds)
         if card_kinds == {"new-row"}:
             entries = [e for e in changes["added"] if e["owner"] == keys[0]]
             block = _wordless(case, entries)
@@ -609,6 +804,7 @@ def reconcile_script(
             structural = True
             continue
         if card_kinds - {
+            "clips-traded",
             "row-edited",
             "inside",
             "merge",
@@ -630,10 +826,19 @@ def reconcile_script(
             use_baseline = card["decision"] == "Accept Resolve" and card[
                 "state"
             ].startswith("both_")
+            # First, because a covered row can be the one keeping their choices.
+            restored = {
+                row: _restored_row(case, document, row)
+                for row in covered
+                if row not in current
+                or (use_baseline and current[row].get("type") != "narration")
+            }
             source_blocks = [
-                deepcopy(
-                    (baseline if use_baseline else current).get(row) or baseline[row]
-                )
+                restored[row]
+                if row in restored
+                else _baseline_row(baseline[row], current[row])
+                if use_baseline
+                else deepcopy(current[row])
                 for row in covered
             ]
             if any(row not in saved or row not in changes["starts"] for row in covered):
@@ -661,7 +866,7 @@ def reconcile_script(
             for source in source_blocks[1:]:
                 _append_merged_row(owner, source, replacements)
             owner["resolveCut"], source_clips = _merged_cut(
-                covered, owner_key, saved, changes, seen, history, kinds, edits
+                covered, owner_key, held, changes, seen, history, kinds, edits
             )
             start = starts[owner_key]
             for entry in changes["added"]:
@@ -696,6 +901,7 @@ def reconcile_script(
             structural = True
             continue
         if "rows-removed" in card_kinds:
+            _keep_removed_choices(blocks, set(keys))
             blocks[:] = [b for b in blocks if b["id"] not in keys]
             structural = True
             # A bed the editor deleted with its row goes with the row.
@@ -707,23 +913,36 @@ def reconcile_script(
             continue
         if "rows-moved" in card_kinds:
             current = {b["id"]: b for b in blocks}
-            # A row the script deleted is restored from the baseline.
-            passage = [current.get(k) or deepcopy(baseline[k]) for k in keys]
-            blocks[:] = [b for b in blocks if b["id"] not in keys]
+            # A row that only traded a clip with a moved one stays where it is.
+            moved = [k for k in keys if k in changes["moved"]]
+            # A row the script deleted is restored from the baseline. This comes
+            # first, because a moved row can be the one keeping their choices.
+            passages = [
+                [current.get(k) or _restored_row(case, document, k) for k in run]
+                for run in _runs(moved, changes["nowOrder"])
+            ]
+            blocks[:] = [b for b in blocks if b["id"] not in moved]
             structural = True
-            _insert(blocks, passage, starts[keys[0]], starts)
+            for passage in passages:
+                _insert(blocks, passage, starts[passage[0]["id"]], starts)
         for key in card["rows"]:
             index = next((i for i, b in enumerate(blocks) if b["id"] == key), None)
             if index is None:
                 # The script deleted the row the editor changed. Accepting
                 # Resolve restores it from the frozen baseline in place.
-                _insert(blocks, [deepcopy(baseline[key])], starts[key], starts)
+                _insert(
+                    blocks, [_restored_row(case, document, key)], starts[key], starts
+                )
                 structural = True
                 index = next(i for i, b in enumerate(blocks) if b["id"] == key)
             elif card["decision"] == "Accept Resolve" and card["state"].startswith(
                 "both_"
             ):
-                blocks[index] = deepcopy(baseline[key])
+                blocks[index] = (
+                    _baseline_row(baseline[key], blocks[index])
+                    if blocks[index].get("type") == "narration"
+                    else _restored_row(case, document, key)
+                )
             block = blocks[index]
             # A native bed supersedes its old authored span. Remove that
             # binding too, otherwise the compiler would play both. A bed the
@@ -743,14 +962,14 @@ def reconcile_script(
                     if span["id"] not in replaced
                 ]
             block["resolveCut"] = _cut(
-                saved[key],
+                held[key],
                 changes["starts"][key],
                 seen,
                 history,
                 kinds,
                 _recording(case["baselineManifest"], key, baseline.get(key, {})),
                 prior=block.get("resolveCut"),
-                edits=edits.get(key),
+                edits=edits,
             )
             cut = block["resolveCut"]
             for entry in changes["added"]:
@@ -770,9 +989,14 @@ def reconcile_script(
                 cut["clips"].append(_clip(top, starts[key]))
             if edits:
                 _refuse_overlap(cut["clips"])
+    for card in transitions:
+        write_transition(document, card["rows"][0], card["after"])
+    if structural or transitions:
+        settle_transitions(document, {c["rows"][0] for c in transitions if c["after"]})
     if structural:
         for index, block in enumerate(blocks):
             block["orderKey"] = f"a{index:08d}"
+    document = _cut_words(document, writes)
     if "liveContentHash" in document:
         del document["liveContentHash"]
         document["liveContentHash"] = _compiler_hash(document)

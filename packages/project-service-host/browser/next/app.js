@@ -22,6 +22,9 @@ keepStatusOffTyping(document, status, () => edits.hasRetainedInput());
 // stretched to the window by frame.css (#1879).
 const compact = matchMedia("(max-width: 1151px)");
 const params = new URLSearchParams(location.search);
+// VERA's own address names the project in its path (Research #287); /next/ keeps the query.
+const addressed = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/authoring$/u.exec(location.pathname)?.[1];
+if (addressed) params.set("project", addressed);
 // DF-50: a writable local session types and undoes through one edit controller;
 // every region still renders from the saved project, redrawn after edits.
 const edits = createEdits({ document, status, remount });

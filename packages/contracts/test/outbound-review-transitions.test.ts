@@ -1,0 +1,58 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { buildOutboundReview, type OutboundComparison } from "../src/outbound-review.js";
+import { buildOutboundReviewCards } from "../src/outbound-review-cards.js";
+import type { TransitionPlanSnapshot } from "../src/outbound-review-transitions.js";
+
+const context = { source: "script", target: "timeline", baseline: "original" };
+const plan = (change: Partial<TransitionPlanSnapshot> = {}): TransitionPlanSnapshot => ({
+  fromRowId: "r13", toRowId: "r14", trackId: "v1", effectIdentity: { name: "Cross Dissolve" },
+  requestedDurationFrames: 12, alignment: "center", disposition: "apply", ...change,
+});
+
+function input(id: string, built: TransitionPlanSnapshot[], script: TransitionPlanSnapshot[]): OutboundComparison {
+  const saved = JSON.parse(readFileSync(new URL(
+    `../../../tests/data/review_scenarios/${id}/outbound.json`, import.meta.url), "utf8")) as OutboundComparison;
+  return {
+    ...saved, resolveChangedRows: [], offlineSourceIds: [],
+    baselineManifest: { ...saved.baselineManifest, transitions: built },
+    currentManifest: { ...saved.currentManifest, transitions: script },
+  };
+}
+
+describe("#2067 outbound transition cards", () => {
+  it("T1 leaves an unchanged transition out", () => {
+    expect(buildOutboundReview(input("O01b", [plan()], [plan()]), context).cards).toEqual([]);
+  });
+
+  it.each([
+    ["T2 added", [], [plan()], "transition-added", null],
+    ["T3 removed", [plan()], [], "transition-removed", null],
+    ["T4 changed", [plan()], [plan({ alignment: "left" })], "transition-changed", "Replacing a transition in Resolve is not proved yet."],
+    ["T6 handles too short", [], [plan({ disposition: "cut_insufficient_handles" })], "transition-added",
+      "The requested transition is too long for the adjacent clips or available handles. Shorten it or choose Cut."],
+  ])("%s", (_, built, script, kind, blockedReason) => {
+    const review = buildOutboundReview(input("O01b", built, script), context);
+    expect(review.cards).toMatchObject([
+      { rows: ["r13|r14"], kinds: [kind], blockedReason, disposition: blockedReason ? "blocked" : "selected" },
+    ]);
+    const conflict = buildOutboundReview({ ...input("O01b", built, script), resolveChangedRows: ["r13|r14"] }, context);
+    expect(conflict.cards[0]!.blockedReason).toBe("Resolve changed this row too. Review Resolve changes first.");
+  });
+
+  it.each(["C05", "C06"])("T5 blocks %s, which moves or removes a row beside a transition", (id) => {
+    const review = buildOutboundReview(input(id, [plan()], []), context);
+    expect(review.cards).toMatchObject([{
+      rows: ["r11", "r12", "r13"], disposition: "blocked", blockedReason: "Changing a row next to a transition is not proved yet.",
+    }]);
+    expect(review.plan).toBeNull();
+  });
+
+  it("puts a transition just before its second row and flags a newer choice", () => {
+    const review = input("CR-O", [], [plan({ fromRowId: "r17", toRowId: "r18" })]);
+    const latest = { ...review.currentDocument, rowTransitions: [{ fromRowId: "r17", toRowId: "r18" }] };
+    const { cards } = buildOutboundReviewCards(review, latest);
+    expect(cards.map(({ rows }) => rows[0])).toEqual(["r5", "r11", "r17|r18", "r18", "r19"]);
+    expect(cards.filter(({ badge }) => badge).map(({ newerRows }) => newerRows)).toEqual([["r17|r18"]]);
+  });
+});

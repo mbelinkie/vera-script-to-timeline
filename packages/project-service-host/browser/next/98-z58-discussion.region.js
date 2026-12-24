@@ -585,7 +585,9 @@ function mountDiscussion(ctx) {
     if (had !== !!event.target.value.trim()) redraw("data-cmt-composer");
   };
   const keydown = event => {
-    if (work.deleting && event.key === "Escape" && node?.contains(event.target) && event.target.closest("[data-cmt-delconfirm]")) {
+    // Esc answers the open question from anywhere in the discussion. While a deletion is on its way it only stays put.
+    if (work.deleting && event.key === "Escape" && node?.contains(event.target) &&
+        (work.deleting.status !== "deleting" || event.target.closest("[data-cmt-delconfirm]"))) {
       event.preventDefault(); event.stopPropagation(); cancelDelete();
       return;
     }

@@ -63,7 +63,9 @@ function isSelfContained(css) {
 const styleDocuments = new WeakMap();
 
 async function fetchStyle(document, file) {
-  const response = await document.defaultView.fetch(new URL("./" + file, document.baseURI), {
+  // index.html names its folder, because Research also serves it from a project's own address.
+  const folder = document.documentElement?.dataset?.nextFiles ?? "./";
+  const response = await document.defaultView.fetch(new URL(folder + file, document.baseURI), {
     mode: "same-origin", redirect: "error",
   });
   if (!response.ok || !/^text\/css(?:;|$)/iu.test(response.headers.get("content-type") ?? "")) {
