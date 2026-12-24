@@ -1,6 +1,7 @@
 .capture-pdf-text-layer {
   position: absolute;
   inset: 0;
+  isolation: isolate; /* the spans' z-index must not rise above the host's controls */
   overflow: clip;
   line-height: 1;
   text-align: initial;

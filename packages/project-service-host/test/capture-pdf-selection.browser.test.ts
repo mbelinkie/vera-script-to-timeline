@@ -222,3 +222,248 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
     } finally { await browser.close(); }
   }, 30_000);
 }
+
+type Spot = { line: string; at: number };
+type Point = { x: number; y: number };
+type Printed = { text: string; top: number; bottom: number; edges: number[] };
+
+// Text level with a sidebar: 18px letters on 27px lines, so a third of the
+// paragraph's height is blank. A4 is a short last line, and A5 follows it in
+// the PDF, so running on to the sidebar would also quote A5 and A6.
+const columns: readonly (readonly [id: string, x: number, y: number, markup: string])[] = [
+  ["H", 80, 30, "<b>Harbour town rebuilds its covered market after a long and difficult winter</b>"],
+  ["A1", 80, 120, "The market reopened on Monday with"],
+  ["A2", 80, 147, "forty <b>new stalls</b> and a glass roof<sup>2</sup>"],
+  ["A3", 80, 174, "that lets in the morning light until"],
+  ["A4", 80, 201, "by noon."],
+  ["A5", 80, 248, "Traders said the new roof held firm"],
+  ["A6", 80, 275, "through the first storm of the year."],
+  ["B1", 640, 120, "More from the coast this week"],
+  ["B2", 640, 147, "Ferry timetable changes again"],
+  ["B3", 640, 174, "Lighthouse open to visitors"],
+  ["B4", 640, 201, "Fishing quota agreed at last"],
+  ["B5", 640, 228, "Beach clean on Saturday"],
+  ["C0", 80, 420, '<span class="cap">O</span>'],
+  ["C1", 140, 420, "n the quay the old cranes still turn"],
+  ["C2", 140, 447, "slowly above the water, and the crews"],
+  ["C3", 140, 474, "still meet there before every dawn"],
+  ["E1", 640, 690, "Printed at the very edge of the page"],
+];
+
+async function mountedColumns(context: BrowserContext, viewport: { width: number; height: number }) {
+  const { put, outside } = await assetsFor(context);
+  put("/next/columns.css", "text/css", `
+    .source p { font: 18px/27px Inter, sans-serif; white-space: nowrap; }
+    ${columns.map(([name, x, y]) => `.source #${name} { left: ${x}px; top: ${y}px; }`).join("\n")}
+    .source #H { font-size: 28px; } .source sup { font-size: 11px; line-height: 0; }
+    .source .cap { font-size: 81px; line-height: 81px; }
+  `);
+  put("/columns-source", "text/html", html('<link rel="stylesheet" href="/next/columns.css"><main class="source">' +
+    columns.map(([name, , , markup]) => `<p id="${name}">${markup}</p>`).join("") + "</main>"));
+  const source = await context.newPage();
+  await source.goto(origin + "/columns-source");
+  await source.evaluate(() => document.fonts.ready.then(() => undefined));
+  const printed: Record<string, Printed> = Object.fromEntries(await source.locator(".source p").evaluateAll(all => all.map(p => {
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT), range = document.createRange(), edges: number[] = [];
+    let right = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) for (let i = 0; i < node.textContent!.length; i++) {
+      range.setStart(node, i); range.setEnd(node, i + 1);
+      const box = range.getBoundingClientRect();
+      edges.push(box.left); right = box.right;
+    }
+    // The letters fill the middle of the 27px line; the rest is blank.
+    const box = p.getBoundingClientRect(), size = parseFloat(getComputedStyle(p.querySelector(".cap") ?? p).fontSize);
+    const middle = (box.top + box.bottom) / 2;
+    return [p.id, { text: p.textContent, top: middle - size / 2, bottom: middle + size / 2, edges: [...edges, right] }];
+  })));
+  const raster = await source.screenshot();
+  const pdf = await source.pdf({ width: "1280px", height: "720px", printBackground: true });
+  return { ...await mountPdf(context, viewport, put, pdf, raster), printed, outside };
+}
+
+async function mountPdf(context: BrowserContext, viewport: { width: number; height: number },
+  put: (path: string, contentType: string, body: string | Buffer) => void, pdf: Buffer, raster: Buffer) {
+  put("/next/raster.png", "image/png", raster);
+  put("/next/fixture.pdf", "application/pdf", pdf);
+  const page = await context.newPage();
+  await page.setViewportSize(viewport);
+  await page.goto(origin + "/next/viewer");
+  await page.waitForFunction(() => typeof window.mountFixture === "function");
+  await page.evaluate(input => window.mountFixture(input), registration(pdf, raster));
+  expect(await page.evaluate(() => window.captureStatus)).toBe("ready");
+  const bounds = (await page.locator("#wrapper").boundingBox())!;
+  const scale = bounds.width / logical.width;
+  const move = ({ x, y }: Point, steps = 1) => page.mouse.move(bounds.x + x * scale, bounds.y + y * scale, { steps });
+  const drag = async (from: Point, to: Point) => {
+    await page.evaluate(() => document.getSelection()?.removeAllRanges());
+    await move(from);
+    await page.mouse.down();
+    await move(to, 5);
+    await page.mouse.up();
+  };
+  // What the reader sees highlighted must be what the host was given.
+  const quote = async () => {
+    // selectionchange, which tells the host, follows the release by a task.
+    await expect.poll(() => page.evaluate(() => (window.captureSelection?.text ?? "") === document.getSelection()!.toString())).toBe(true);
+    return (await page.evaluate(() => window.captureSelection?.text))?.replace(/\s*\n\s*/g, "\n").trim() || null;
+  };
+  return { page, move, drag, quote };
+}
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+  it(`lands a release on the nearest line of its own column at ${viewport.width}×${viewport.height}`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: logical, deviceScaleFactor: 1, serviceWorkers: "block" });
+      const { page, move, drag, quote, printed, outside } = await mountedColumns(context, viewport);
+      const middle = (name: string) => (printed[name]!.top + printed[name]!.bottom) / 2;
+      const spot = ({ line, at }: Spot): Point => ({ x: printed[line]!.edges[at]!, y: middle(line) });
+      const text = (name: string, from = 0, to?: number) => printed[name]!.text.slice(from, to);
+      const above = (name: string, by: number) => printed[name]!.top - by;
+      const below = (name: string, by: number) => printed[name]!.bottom + by;
+      const a3on = text("A3", 5) + "\n" + text("A4");
+      const cases: [name: string, from: Spot | Point, to: Point, expected: string | null][] = [
+        // The sidebar starts at 640; A4 ends near 155.
+        ["past a short last line, nearer the sidebar", { line: "A3", at: 5 }, { x: 600, y: middle("A4") }, a3on],
+        ["the same on one line", { line: "A4", at: 0 }, { x: 600, y: middle("A4") }, text("A4")],
+        ["from a headline above both columns", { line: "H", at: 13 }, { x: 600, y: middle("A4") },
+          [text("H", 13), text("A1"), text("A2"), a3on.replace(text("A3", 5), text("A3"))].join("\n")],
+        ["from the sidebar into the blank beside it, backward", { line: "B4", at: 7 }, { x: 420, y: middle("B4") }, text("B4", 0, 7)],
+        ["backward up the sidebar", { line: "B3", at: 10 }, { x: 600, y: middle("B2") }, text("B2") + "\n" + text("B3", 0, 10)],
+        ["backward up the paragraph to its margin", { line: "A4", at: 2 }, { x: 40, y: middle("A2") },
+          [text("A2"), text("A3"), text("A4", 0, 2)].join("\n")],
+        ["just below the letters, between lines", { line: "A1", at: 4 }, { x: printed.A2!.edges[9]!, y: below("A2", 3) },
+          text("A1", 4) + "\n" + text("A2", 0, 9)],
+        ["just above the letters, between lines", { line: "A1", at: 4 }, { x: printed.A3!.edges[9]!, y: above("A3", 3) },
+          [text("A1", 4), text("A2"), text("A3", 0, 9)].join("\n")],
+        ["between lines, backward", { line: "A3", at: 9 }, { x: printed.A2!.edges[6]!, y: above("A2", 3) },
+          text("A2", 6) + "\n" + text("A3", 0, 9)],
+        ["just below a paragraph's end", { line: "A3", at: 5 }, { x: 300, y: below("A4", 7) }, a3on],
+        ["just below the last paragraph", { line: "A6", at: 8 }, { x: 500, y: below("A6", 14) }, text("A6", 8)],
+        ["between lines and nearer the sidebar", { line: "A3", at: 5 }, { x: 600, y: below("A4", 4) }, a3on],
+        ["beside a drop cap", { line: "C1", at: 2 }, { x: 600, y: middle("C2") }, text("C1", 2) + "\n" + text("C2")],
+        ["past the page's right edge", { line: "E1", at: 11 }, { x: 1290, y: middle("E1") }, text("E1", 11)],
+        ["past the page's bottom edge", { line: "E1", at: 0 }, { x: printed.E1!.edges[10]!, y: 727 }, text("E1", 0, 10)],
+        ["past the page's left edge, backward", { line: "A3", at: 4 }, { x: -12, y: middle("A3") }, text("A3", 0, 4)],
+        // A press in blank space follows the same rule.
+        ["pressed in the margin", { x: 60, y: middle("A2") }, spot({ line: "A3", at: 9 }), text("A2") + "\n" + text("A3", 0, 9)],
+        ["pressed a hair before the first letter", { x: 79, y: middle("A2") }, spot({ line: "A3", at: 9 }), text("A2") + "\n" + text("A3", 0, 9)],
+        ["pressed and released in the blank beside a short line", { x: 300, y: middle("A4") }, { x: 60, y: middle("A4") }, text("A4")],
+        ["pressed beside the sidebar", { x: 620, y: middle("B2") }, { x: 1000, y: middle("B3") }, text("B2") + "\n" + text("B3")],
+        ["pressed in far-away blank space", { x: 900, y: 600 }, spot({ line: "A6", at: 9 }), null],
+        // Letters are always taken at their word, in any column.
+        ["on another column's letters", { line: "B1", at: 0 }, spot({ line: "B2", at: 5 }), text("B1") + "\n" + text("B2", 0, 5)],
+        ["in far-away blank space", { line: "A6", at: 8 }, { x: 300, y: 370 }, null],
+        ["level with the sidebar but far below the column", { line: "A1", at: 0 }, { x: 300, y: 640 }, null],
+      ];
+      for (const [name, from, to, expected] of cases) {
+        await drag("line" in from ? spot(from) : from, to);
+        expect.soft(await quote(), name).toBe(expected);
+      }
+
+      // A drop cap keeps its own box: it must not fuse the lines beside it.
+      await drag({ x: 60, y: middle("C1") }, { x: 600, y: middle("C2") });
+      await quote();
+      expect.soft(await page.evaluate(() => window.captureSelection?.rectangles.length), "drop cap boxes").toBe(3);
+
+      // The browser's own word selection and keyboard still work, including
+      // after a blank-space release has placed the endpoint.
+      await page.evaluate(() => document.getSelection()?.removeAllRanges());
+      const word = spot({ line: "A5", at: 10 });
+      await move(word);
+      await page.mouse.down(); await page.mouse.up(); await page.mouse.down({ clickCount: 2 }); await page.mouse.up({ clickCount: 2 });
+      expect.soft(await quote(), "double click").toBe("said");
+      await drag(spot({ line: "A4", at: 0 }), { x: 600, y: middle("A4") });
+      await page.keyboard.press("Shift+ArrowLeft");
+      await page.keyboard.press("Shift+ArrowLeft");
+      expect.soft(await quote(), "keyboard").toBe("by noo");
+
+      // Shift+click in blank space continues the quote by the same rule.
+      await drag(spot({ line: "A3", at: 5 }), spot({ line: "A3", at: 9 }));
+      await page.keyboard.down("Shift");
+      await move({ x: 600, y: middle("A4") });
+      await page.mouse.down(); await page.mouse.up();
+      await page.keyboard.up("Shift");
+      expect.soft(await quote(), "shift click").toBe(a3on);
+      // A plain click there quotes nothing.
+      await page.mouse.down(); await page.mouse.up();
+      expect.soft(await quote(), "click in blank space").toBeNull();
+
+      // A control the host puts after the layer stays above the text, even
+      // with no z-index of its own.
+      const covered = spot({ line: "A1", at: 6 });
+      await page.evaluate(({ x, y }) => {
+        const control = document.createElement("button");
+        control.id = "later"; control.textContent = "Later";
+        document.querySelector("#wrapper")!.append(control);
+        control.style.position = "absolute"; control.style.left = `${x - 20}px`; control.style.top = `${y - 15}px`;
+      }, covered);
+      expect.soft(await page.evaluate(() => {
+        const box = document.querySelector("#later")!.getBoundingClientRect();
+        return document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)?.id;
+      }), "host control").toBe("later");
+      expect(outside).toEqual([]);
+    } finally { await browser.close(); }
+  }, 30_000);
+}
+
+/** A one-page PDF whose glyph codes are UTF-16 units, in printed (visual)
+ * order. Hebrew, Arabic and Japanese are exact here whatever fonts the
+ * machine has, because PDF.js reads characters and widths from the file. */
+function scriptPdf(rows: readonly { x: number; y: number; size: number; visual: string }[]) {
+  const hex = (value: string) => [...value].map(c => c.charCodeAt(0).toString(16).padStart(4, "0")).join("");
+  const codes = [...new Set(rows.flatMap(row => [...row.visual]))];
+  const cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /U def /CMapType 2 def\n" +
+    "1 begincodespacerange <0000> <FFFF> endcodespacerange\n" + codes.length + " beginbfchar\n" +
+    codes.map(c => `<${hex(c)}> <${hex(c)}>`).join("\n") + "\nendbfchar endcmap end end";
+  const content = rows.map(({ x, y, size, visual }) =>
+    `BT /F ${size * .75} Tf ${x * .75} ${540 - (y + size * .8) * .75} Td <${hex(visual)}> Tj ET`).join("\n");
+  const stream = (body: string) => `<< /Length ${body.length} >>\nstream\n${body}\nendstream`;
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 960 540] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>",
+    stream(content), "<< /Type /Font /Subtype /Type0 /BaseFont /Fixture /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 8 0 R >>",
+    "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Fixture /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 /FontDescriptor 7 0 R >>",
+    "<< /Type /FontDescriptor /FontName /Fixture /Flags 4 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>",
+    stream(cmap)];
+  let body = "%PDF-1.7\n";
+  const offsets = objects.map((object, i) => { const at = body.length; body += `${i + 1} 0 obj\n${object}\nendobj\n`; return at; });
+  const start = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` + offsets.map(at => String(at).padStart(10, "0") + " 00000 n \n").join("") +
+    `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF`;
+  return Buffer.from(body, "latin1");
+}
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+  it(`lands releases in right-to-left and multilingual text at ${viewport.width}×${viewport.height}`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: logical, deviceScaleFactor: 1, serviceWorkers: "block" });
+      const { put, outside } = await assetsFor(context);
+      const blank = await context.newPage();
+      const raster = await blank.screenshot();
+      const size = 20, advance = size * .6, right = 600;
+      const hebrew = ["שלום לכולם היום", "השוק נפתח"], arabic = "مرحبا بكم جميعا", japanese = "市場は月曜日に再開した", mixed = "Café κόσμος Привет";
+      const row = (value: string, y: number, rtl: boolean, x = rtl ? right - value.length * advance : 80) =>
+        ({ x, y, size, visual: rtl ? [...value].reverse().join("") : value });
+      const rows = [row(hebrew[0]!, 100, true), row(hebrew[1]!, 130, true), row(arabic, 200, true),
+        row(japanese, 300, false), row(mixed, 330, false), row("Sidebar one", 100, false, 700), row("Sidebar two", 130, false, 700),
+        row("Left column", 100, false, 80), row("goes on", 130, false, 80)];
+      const { drag, quote } = await mountPdf(context, viewport, put, scriptPdf(rows), raster);
+      const y = (index: number) => rows[index]!.y + size / 2;
+      const cases: [name: string, from: Point, to: Point, expected: string | null][] = [
+        // Right-to-left lines start at x = 600 and end on the left.
+        ["Hebrew, past the line's end and nearer the left column", { x: right - .5, y: y(0) }, { x: 230, y: y(1) }, hebrew.join("\n")],
+        ["Hebrew, backward past the line's start", { x: right - 9 * advance + .5, y: y(1) }, { x: 660, y: y(0) }, hebrew.join("\n")],
+        ["Hebrew, just below the letters", { x: right - .5, y: y(0) }, { x: 300, y: rows[1]!.y + size + 5 }, hebrew.join("\n")],
+        ["Arabic", { x: right - .5, y: y(2) }, { x: 200, y: y(2) }, arabic],
+        ["Japanese", { x: 80.5, y: y(3) }, { x: 500, y: y(3) - 13 }, japanese],
+        ["Japanese into accented Latin, Greek and Cyrillic", { x: 80.5, y: y(3) }, { x: 500, y: y(4) + 14 }, japanese + "\n" + mixed],
+      ];
+      for (const [name, from, to, expected] of cases) {
+        await drag(from, to);
+        expect.soft(await quote(), name).toBe(expected);
+      }
+      expect(outside).toEqual([]);
+    } finally { await browser.close(); }
+  }, 30_000);
+}
