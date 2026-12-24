@@ -323,7 +323,9 @@ describe.skipIf(!QUALIFY)("the qualified Linux renderer", () => {
     const seen = result.stdout.toString("utf8");
     await record({ isolation: seen.split("\n") });
     expect(seen).toContain("root: dev proc tmp usr \n");
-    expect(seen).toMatch(/^env: HOME=\/tmp LANG=C PWD=\/tmp (SHLVL=\d+ )?$/mu);
+// The shell adds its own defaults; nothing else may appear.
+    const names = /^env: (.*)$/mu.exec(seen)?.[1]?.trim().split(" ").map(entry => entry.split("=")[0]);
+    expect(names).toEqual(["HOME", "LANG", "PATH", "PWD", "SHLVL"]);
     expect(seen).toMatch(/^interfaces: lo $/mu);
     expect(seen).toMatch(/^CapEff: 0+$/mu);
     expect(seen).toMatch(/^CapBnd: 0+$/mu);

@@ -10,6 +10,9 @@ export const PDF_CROP_LIMITS = Object.freeze({
   outputBytes: 32 * 1024 * 1024, diagnosticBytes: 64 * 1024,
 });
 
+/** How long a finished command's process tree may take to disappear. */
+const TREE_EXIT_MS = 500;
+
 export class PdfCropRefusal extends Error {
   override readonly name = "PdfCropRefusal";
   constructor(readonly code: string) { super(`PDF crop refused: ${code}.`); }
@@ -187,7 +190,7 @@ export class LinuxPdfCropSandbox implements PdfCropSandbox {
           child = launched;
           const collect = (index: number, chunk: Buffer) => {
             sizes[index] = sizes[index]! + chunk.length;
-          if (sizes[index] > limits[index]!) stop("resource_limit");
+            if (sizes[index] > limits[index]!) stop("resource_limit");
             else buffers[index]!.push(chunk);
           };
           launched.stdout.on("data", (chunk: Buffer) => collect(0, chunk));
@@ -203,6 +206,11 @@ export class LinuxPdfCropSandbox implements PdfCropSandbox {
             launched.stdin.end(command.input);
           });
           child = undefined;
+          // Bubblewrap can report its child's exit just before its namespace's
+          // init is gone, and the kernel then ends every process left in that
+          // namespace. Give only that teardown a moment; survivors still refuse.
+          const drained = performance.now() + TREE_EXIT_MS;
+          while (populated() !== 0 && performance.now() < drained) await delay(1);
           enforce();
           throwIfRefused();
           if (populated() !== 0) { stop("sandbox_tree_not_empty"); throw new PdfCropRefusal("sandbox_tree_not_empty"); }

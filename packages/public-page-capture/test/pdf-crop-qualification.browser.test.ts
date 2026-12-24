@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,8 +50,13 @@ async function capture(html: string) {
   const { manifest, manifestDigest } = saved;
   const pin: PdfPagePinV1 = { projectId: PROJECT_ID, captureId, revisionId, rasterArtifactId: manifest.raster.artifactId,
     rasterDigest: manifest.raster.digest, manifestDigest, pdfArtifactId: manifest.pdf.artifactId, pdfDigest: manifest.pdf.digest };
+  // A watch capture used the one admitted read, so Build may crop it only after its review.
+  const { effectId } = await service.recordRevisionUseDecision({
+    schemaVersion: "public-page-capture-api/v1", messageType: "record_revision_use_decision", projectId: PROJECT_ID,
+    revisionId, clientRequestId: randomUUID(), idempotencyKey: randomUUID(), context: reference, decision: "preview_acknowledged",
+  }, PRINCIPAL);
   const crop = async (area: PageRect) => await materializePinnedPdfCrop({ projectRoot: await projectRoot(), service,
-    saved: { pin, selectionReferenceDigest: reference.resourceVersionDigest }, reference, principal: PRINCIPAL,
+    saved: { pin, selectionReferenceDigest: reference.resourceVersionDigest, useDecisionId: effectId }, reference, principal: PRINCIPAL,
     crop: area, raster: output, sandbox: linuxSandbox() });
   return { control: PNG.sync.read(raster.bytes), manifest, words, crop };
 }
@@ -69,9 +75,8 @@ function enlarged(control: PNG, crop: PageRect): Sample {
   };
 }
 
-/** Bounds of the player's blue, found from the middle of its rectangle. */
-function playerBounds(at: Sample, box: PageRect) {
-  const row = Math.round(box.y + box.height * 0.75), column = Math.round(box.x + box.width / 2);
+/** Bounds of the player's blue, found from a point in its top left corner, clear of the thumbnail. */
+function playerBounds(at: Sample, column: number, row: number) {
   const blue = (x: number, y: number) => {
     if (x < 0 || y < 0 || x >= output.width || y >= output.height) return false;
     const [r, g, b] = at(x, y);
@@ -130,9 +135,9 @@ describe.skipIf(!QUALIFY)("crops of a real captured watch page", () => {
       } else {
         const scale = output.width / area.width;
         const expected = { x: (player.x - area.x) * scale, y: (player.y - area.y) * scale, width: player.width * scale, height: player.height * scale };
-        const visible = { ...expected, width: Math.min(expected.width, output.width - expected.x), height: Math.min(expected.height, output.height - expected.y) };
-        const bounds = playerBounds(pdf, visible);
-        evidence[id] = { pdf: bounds, png: playerBounds(png, visible) };
+        const start = [expected.x + 4 * scale, expected.y + 4 * scale] as const;
+        const bounds = playerBounds(pdf, ...start);
+        evidence[id] = { pdf: bounds, png: playerBounds(png, ...start) };
         expect(bounds).toEqual({ left: expected.x, top: expected.y,
           right: Math.min(output.width, expected.x + expected.width), bottom: Math.min(output.height, expected.y + expected.height) });
       }
