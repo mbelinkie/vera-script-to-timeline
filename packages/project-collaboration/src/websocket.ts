@@ -56,11 +56,13 @@ export interface CollaborationSocketDeps {
   isAccepting?: () => boolean;
   /** Durable shared admission wraps authentication, socket lifetime and departure. */
   withSocketAdmission?: (work: () => Promise<void>) => Promise<void>;
+  /** Called after each message from a person is handed on, so it cannot hold an edit up. Must not throw or wait. */
+  onMessage?: () => void;
 }
 
 function bridge(
   webSocket: WebSocket, hub: CollaborationHub, projectId: string, principal: PrincipalRef,
-  browser?: BrowserUpgradeGrant,
+  browser?: BrowserUpgradeGrant, onMessage?: () => void,
 ): Promise<void> {
   let resolveClosed!: () => void;
   const transportClosed = new Promise<void>((resolve) => { resolveClosed = resolve; });
@@ -117,7 +119,7 @@ function bridge(
     if (browser) heartbeatReply?.();
   });
   webSocket.on("message", (data, binary) => {
-    if (!browser || binary) deliver(bytes(data));
+    if (!browser || binary) { deliver(bytes(data)); onMessage?.(); }
     else webSocket.close(1003, "binary_required");
   });
   webSocket.on("close", cleanup);
@@ -229,7 +231,7 @@ export function createCollaborationUpgradeHandler(
       const sockets = grant ? browserSockets : rawSockets;
       let lifetime: Promise<void> | undefined;
       sockets.handleUpgrade(request, socket, head, (webSocket) => {
-        lifetime = bridge(webSocket, deps.hub, (browserPath ?? rawPath)![1]!, principal, grant);
+        lifetime = bridge(webSocket, deps.hub, (browserPath ?? rawPath)![1]!, principal, grant, deps.onMessage);
       });
       await lifetime;
     };

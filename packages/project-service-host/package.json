@@ -16,6 +16,7 @@
     "serve:shared": "node --import tsx src/serve-shared.ts",
     "shared:migrate": "tsx src/migrate-shared.ts",
     "export:script": "tsx src/export-authoring.ts",
+    "measure:preview": "tsx test/preview-player-measure.ts",
     "smoke:qa": "tsx src/qa-smoke.ts",
     "history:size": "tsx src/history-size.ts",
     "smoke:research-range": "tsx test/research-range-runtime-check.ts",
