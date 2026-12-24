@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { screenshotRegion } from "../visual-fidelity-capture.mjs";
-import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
+import { assertReceipt, holdCommentRefresh, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 import { withMeasurementState } from "./measure-region.mjs";
 import { stateHook } from "./z11-row2.measure-state.mjs";
 import { assertFocusRoute } from "./z81-focus-order.mjs";
@@ -176,6 +176,7 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
   assert.ok(region && ["pending", "locked"].includes(region.status));
   await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
     const page = await session.context.newPage();
+    await holdCommentRefresh(page);
     const traffic = recordNextRequests(page, session.origin);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));

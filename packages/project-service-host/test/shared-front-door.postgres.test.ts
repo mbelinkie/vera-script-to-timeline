@@ -211,6 +211,17 @@ describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
     const { agentToken } = await paired.json() as { agentToken: string };
     const beat = (headers: Record<string, string>) => fetch(`${origin}/v1/agent/projects/${host.projectId}/heartbeat`, { method: "POST", headers });
     expect((await beat({ authorization: "Bearer " + agentToken, "x-agent-credential-version": "1" })).status).toBe(200);
+    // Its other calls get past the front door too, to be judged by the agent's own credential.
+    const list = { status: "complete", reason: null };
+    const report = () => JSON.stringify({ schemaVersion: "vera-resolve-inventory/v1", checkId: randomUUID(), checkedAt: new Date().toISOString(),
+      outcome: "checked", resolve: { edition: "studio", version: "21.2.0.6" }, items: [], lists: { fusion_transition: list, title_template: list,
+        render_preset: list, builtin_transition: { status: "partial", reason: "no_enumeration" } } });
+    for (const [method, call] of [["GET", "jobs"], ["GET", "queue"], ["POST", "resolve-inventory"]] as const) {
+      const ask = (headers: Record<string, string>) => fetch(`${origin}/v1/agent/projects/${host.projectId}/${call}`, { method,
+        headers: { "content-type": "application/json", ...headers }, ...(method === "POST" && { body: report() }) });
+      expect((await ask({ authorization: "Bearer " + agentToken, "x-agent-credential-version": "1" })).status, call).toBe(200);
+      expect((await ask({})).status, call).toBe(401);
+    }
     const path = `/v1/agent/projects/${host.projectId}/heartbeat`;
     expect((await beat({ [FRONT_DOOR_HEADER]: statement("owner", "POST", path) })).status).toBe(401);
     // A made-up project never becomes a way around the front door.

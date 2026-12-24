@@ -35,8 +35,8 @@ test("timezone plan covers every root/workspace test file once, or explicitly ex
 test("mixed host and capture suites select the pure cases, never the known real browser cases", () => {
   const { suites, skipped } = buildTimezonePlan(root);
   const mixed = suites.filter(s => s.expectedTests);
-  assert.equal(mixed.length, 6);
-  assert.equal(mixed.reduce((n, s) => n + s.expectedTests, 0), 25);
+  assert.equal(mixed.length, 7);
+  assert.equal(mixed.reduce((n, s) => n + s.expectedTests, 0), 26);
   for (const suite of mixed) {
     const pattern = new RegExp(suite.args.at(-1), "u");
     for (const omission of skipped.filter(s => s.file === suite.files[0] && s.test)) {
@@ -45,6 +45,10 @@ test("mixed host and capture suites select the pure cases, never the known real 
     const main = suites.find(s => s.id === suite.id.split("/test/")[0]);
     assert.ok(main.args.includes(suite.files[0].split("/").slice(2).join("/")));
   }
+  const acceptance = mixed.find(s => s.id.endsWith("/history-acceptance.browser.test.ts"));
+  const acceptancePattern = new RegExp(acceptance.args.at(-1), "u");
+  assert.ok(acceptancePattern.test("#896 authenticated saved History seam: three real roles, exclusive paging and immutable approved checkpoint"));
+  assert.ok(!acceptancePattern.test("#896 Chromium rebuilt account History: three roles, paginated read, reload/restart and denied access"));
   const history = mixed.find(s => s.id.endsWith("/history-panel.test.ts"));
   const pattern = new RegExp(history.args.at(-1), "u");
   assert.ok(pattern.test("#1090 refreshes the newest page without consuming the older cursor, even during an older-page read"));

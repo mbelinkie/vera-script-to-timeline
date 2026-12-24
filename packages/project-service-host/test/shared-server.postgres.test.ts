@@ -7,7 +7,7 @@ import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient, decodeMessage,
   type Message } from "@vera/project-collaboration";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { MAX_PROJECT_API_BODY_BYTES, PresenterRecordingsService, ProjectDocumentService } from "@vera/project-documents";
+import { MAX_PROJECT_API_BODY_BYTES, PresenterRecordingsService, ProjectCommentService, ProjectDocumentService } from "@vera/project-documents";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -429,6 +429,40 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(never).not.toHaveBeenCalled();
   });
 
+  it("takes a Resolve check from a paired Mac under the restricted login and shows it to every member", async () => {
+    const offered = await call("owner", `/projects/${projectId}/agent-pairing-offers`, "POST",
+      { agentLabel: "Resolve Mac", protocolVersion: AGENT_PROTOCOL_VERSION });
+    expect(offered.status).toBe(201);
+    const { offerToken } = await offered.json() as { offerToken: string };
+    const { agentToken } = await (await fetch(origin + "/v1/agent-pairing/consume", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId, offerToken,
+        protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["free_package_v1"] }) })).json() as { agentToken: string };
+    const list = (reason: string | null = null) => ({ status: reason ? "partial" : "complete", reason });
+    const preset = { id: "resolve/render-preset/web-master", kind: "render_preset", name: "Web Master",
+      fingerprint: "sha256:" + "a".repeat(64), unsupported: null, test: null };
+    const send = async (minutesAgo: number, items: unknown[], token = agentToken) => await fetch(
+      `${origin}/v1/agent/projects/${projectId}/resolve-inventory`, { method: "POST",
+        headers: { authorization: "Bearer " + token, "x-agent-credential-version": "1", "content-type": "application/json" },
+        body: JSON.stringify({ schemaVersion: "vera-resolve-inventory/v1", checkId: randomUUID(),
+          checkedAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(), outcome: "checked",
+          resolve: { edition: "studio", version: "21.2.0.6" }, items, lists: { builtin_transition: list("no_enumeration"),
+            fusion_transition: list(), title_template: list(), render_preset: list() } }) });
+    // Insert, then update, then mark gone: every kind of write the restricted login needs.
+    for (const [minutesAgo, items] of [[3, [preset]], [2, [preset]], [1, []]] as const) {
+      const sent = await send(minutesAgo, [...items]);
+      expect(sent.status).toBe(200);
+      expect(await sent.json()).toMatchObject({ recorded: true });
+    }
+    expect((await send(0, [], agentToken.slice(0, -4) + "AAAA")).status).toBe(401);
+    for (const who of ["owner", "editor", "researcher", "viewer"] as const) {
+      const response = await call(who, `/projects/${projectId}/resolve-inventory`);
+      expect(response.status, who).toBe(200);
+      expect(await response.json(), who).toMatchObject({ computers: [{ name: "Resolve Mac",
+        lastCheck: { version: "21.2.0.6" }, items: [{ name: "Web Master", selectable: false, reason: { code: "missing" } }] }] });
+    }
+    expect((await call("outsider", `/projects/${projectId}/resolve-inventory`)).status).toBe(403);
+  });
+
   it("kills a removed Producer's pairing offer and build agent, even after they return", async () => {
     const consume = async (offerToken: string) => await fetch(origin + "/v1/agent-pairing/consume", { method: "POST",
       headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId, offerToken,
@@ -452,6 +486,22 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(await beat()).toBe(401);
     expect((await consume(unused)).status).toBe(401);
     expect((await consume(await offer())).status).toBe(201);
+  });
+
+  it("lets a catalog Researcher change only their own comment, under the restricted login", async () => {
+    const comments = new ProjectCommentService(runtime, new ProjectAuthorizationService(runtime, undefined, "shared-catalog"));
+    const by = (who: Person) => ({ principalKind: "user" as const, principalId: ids[who] });
+    const { rows: [head] } = await admin.query<{ json: string }>("SELECT document_json AS json FROM stt_authoring.stt_document_heads WHERE project_id=$1", [projectId]);
+    const blockId = (JSON.parse(head!.json) as ScriptDocumentV2).activeDraft.blocks[0]!.id;
+    const threadId = randomUUID(), messageId = randomUUID();
+    const apply = async (who: Person, operation: Record<string, unknown>) => await comments.applyOperation(projectId, by(who), {
+      expectedCommentRevision: (await comments.getComments(projectId, by(who))).commentRevision, clientMutationId: randomUUID(), operation });
+    await apply("researcher", { kind: "create", threadId, messageId, body: "First words", mentionActorIds: [], anchor: { kind: "block", blockId } });
+    const edit = { kind: "edit", threadId, messageId, body: "Better words", mentionActorIds: [ids.owner] };
+    await expect(apply("owner", edit)).rejects.toMatchObject({ status: 403 });
+    await apply("researcher", edit);
+    expect((await comments.getComments(projectId, by("viewer"))).threads.find(thread => thread.id === threadId)!.messages)
+      .toMatchObject([{ body: "Better words", versions: [{ body: "First words" }] }]);
   });
 
   it("offers only current, enabled members as mentions", async () => {

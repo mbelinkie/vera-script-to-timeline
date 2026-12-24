@@ -465,3 +465,107 @@ it("lets a Viewer create and reply, but only editing roles resolve/reopen/reatta
   expect(current.commentRevision).toBe(2);
   expect(current.threads[0]?.messages.map((m) => m.actorId)).toEqual([h.viewer.principalId, h.viewer.principalId]);
 });
+
+describe("editing your own comments (#1075)", () => {
+  const roles = ["owner", "editor", "researcher", "viewer"] as const;
+  const withResearcher = async () => {
+    const h = await setup();
+    const researcher = await h.auth.resolveActor({ issuer: "https://trusted.suite.test", subject: "researcher" });
+    await h.auth.changeMembership(h.projectId, h.owner, researcher.principalId, "researcher");
+    return { ...h, researcher };
+  };
+  const edit = (threadId: string, messageId: string, body: string, mentionActorIds: string[] = []) =>
+    ({ kind: "edit", threadId, messageId, body, mentionActorIds });
+  const contents = async (h: Awaited<ReturnType<typeof setup>>) => {
+    const tables = await h.db.query<{ name: string }>(
+      "SELECT table_name AS name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY 1");
+    const all: Record<string, string[]> = {};
+    for (const { name } of tables.rows) {
+      all[name] = (await h.db.query<{ row: string }>(`SELECT row_to_json(t)::text AS row FROM "${name}" t`)).rows.map(({ row }) => row).sort();
+    }
+    return all;
+  };
+
+  it("lets every role edit its own words, and refuses everyone else, Producers included", async () => {
+    const h = await withResearcher();
+    let revision = 0;
+    for (const author of roles) {
+      const comment = { ...create(h.anchors[2]!), body: "Written by " + author };
+      await operation(h, h[author], revision++, comment);
+      const before = await h.comments.getComments(h.projectId, h.owner);
+      for (const other of roles.filter(role => role !== author)) {
+        const change = edit(comment.threadId, comment.messageId, "Changed by " + other);
+        await expect(operation(h, h[other], revision, change)).rejects.toMatchObject({ status: 403, code: "action_not_allowed" });
+        // A stale page learns nothing else either.
+        await expect(operation(h, h[other], 0, change)).rejects.toMatchObject({ status: 403 });
+      }
+      expect(await h.comments.getComments(h.projectId, h.owner)).toEqual(before);
+      await operation(h, h[author], revision++, edit(comment.threadId, comment.messageId, "Edited by " + author));
+      const message = (await h.comments.getComments(h.projectId, h.viewer)).threads.at(-1)!.messages[0]!;
+      expect(message).toMatchObject({ actorId: h[author].principalId, body: "Edited by " + author, versions: [{ body: "Written by " + author }] });
+    }
+    // The author cannot be supplied by the client.
+    const thread = (await h.comments.getComments(h.projectId, h.owner)).threads.at(-1)!;
+    await expect(operation(h, h.owner, revision, { ...edit(thread.id, thread.messages[0]!.id, "Forged"), actorId: h.viewer.principalId }))
+      .rejects.toMatchObject({ status: 400 });
+    // Losing membership ends the right to edit.
+    await h.auth.changeMembership(h.projectId, h.owner, h.viewer.principalId, null);
+    await expect(operation(h, h.viewer, revision, edit(thread.id, thread.messages[0]!.id, "After leaving"))).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("keeps every earlier version with its time, newest first, in any thread state, through reload and script edits", async () => {
+    const h = await setup();
+    const comment = { ...create(h.anchors[0]!), type: "citation", body: "One" };
+    await operation(h, h.viewer, 0, comment);
+    await operation(h, h.viewer, 1, edit(comment.threadId, comment.messageId, "Two"));
+    await operation(h, h.editor, 2, { kind: "resolve", threadId: comment.threadId });
+    await operation(h, h.viewer, 3, edit(comment.threadId, comment.messageId, "Three"));
+    const changed = structuredClone(h.document);
+    (changed.activeDraft.blocks[0] as NarrationBlockV2).tokens.splice(1, 2);
+    (changed.activeDraft.blocks[0] as NarrationBlockV2).text = "hello";
+    await h.service.putDocument(h.projectId, h.owner, { expectedRevision: 0, clientMutationId: id(), document: changed });
+    await operation(h, h.viewer, 5, edit(comment.threadId, comment.messageId, "Four"));
+    const view = await new ProjectCommentService(h.pool, h.auth).getComments(h.projectId, h.owner);
+    const thread = view.threads[0]!, message = thread.messages[0]!;
+    expect(thread).toMatchObject({ type: "citation", resolved: true, attachment: { status: "stale" } });
+    expect(message).toMatchObject({ body: "Four", versions: [{ body: "Three" }, { body: "Two" }, { body: "One" }] });
+    const times = [...message.versions!].reverse().map(version => version.postedAt).concat(message.editedAt);
+    expect(times.every(time => /^\d{4}-.*Z$/u.test(time ?? ""))).toBe(true);
+    expect(times).toEqual([...times].sort());
+    expect(message.versions!.at(-1)!.postedAt).toBe(message.postedAt);
+    // The thread's own history stays its actions; the versions carry the edits.
+    expect(thread.history.map(({ kind }) => kind)).toEqual(["create", "resolve"]);
+  });
+
+  it("notifies nobody: an edit changes only the comment tables, even when it adds a mention", async () => {
+    const h = await setup();
+    const comment = create(h.anchors[0]!, id(), id(), [h.owner.principalId]);
+    await operation(h, h.editor, 0, comment);
+    const before = await contents(h);
+    await operation(h, h.editor, 1, edit(comment.threadId, comment.messageId, "Now for both", [h.owner.principalId, h.viewer.principalId]));
+    const after = await contents(h);
+    expect(Object.keys(after).filter(name => JSON.stringify(after[name]) !== JSON.stringify(before[name])))
+      .toEqual(["stt_comment_events", "stt_comment_heads"]);
+    // Mention rules are posting's: a new one must be an active member. One already there may have left since.
+    await expect(operation(h, h.editor, 2, edit(comment.threadId, comment.messageId, "Outsider", [id()]))).rejects.toMatchObject({ status: 400 });
+    await h.auth.changeMembership(h.projectId, h.owner, h.viewer.principalId, null);
+    await operation(h, h.editor, 2, edit(comment.threadId, comment.messageId, "Viewer has left", [h.viewer.principalId]));
+  });
+
+  it("saves a retried edit once, and refuses empty, unchanged, oversized and unknown edits", async () => {
+    const h = await setup();
+    const comment = create(h.anchors[0]!);
+    await operation(h, h.editor, 0, comment);
+    const mutation = id(), change = edit(comment.threadId, comment.messageId, "Once");
+    const receipt = await operation(h, h.editor, 1, change, mutation);
+    await operation(h, h.owner, 2, reply(comment.threadId));
+    expect(await operation(h, h.editor, 1, change, mutation)).toEqual({ ...receipt, duplicateDelivery: true });
+    await expect(operation(h, h.editor, 1, { ...change, body: "Other" }, mutation)).rejects.toMatchObject({ code: "idempotency_conflict" });
+    await expect(operation(h, h.editor, 1, edit(comment.threadId, comment.messageId, "Stale page")))
+      .rejects.toMatchObject({ code: "version_conflict", metadata: { currentCommentRevision: 3 } });
+    for (const refused of [{ ...change, body: "   " }, change, { ...change, body: "x".repeat(20_001) }, { ...change, messageId: id() }, { ...change, threadId: id() }]) {
+      await expect(operation(h, h.editor, 3, refused)).rejects.toMatchObject({ status: 400 });
+    }
+    expect((await h.comments.getComments(h.projectId, h.owner)).threads[0]!.messages[0]!.versions).toHaveLength(1);
+  });
+});
