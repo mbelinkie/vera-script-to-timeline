@@ -155,7 +155,9 @@ def test_native_reframe_and_offline_without_removal() -> None:
     rows = data["observation"]["rows"]
     saved = data["baselineMap"]["rows"][0]["items"][1]
     clip = Clip()
-    before = {**saved, **observe_item_details(clip)}
+    # The build's map holds what its own read-back saw: no media ID here either.
+    saved.update(observe_item_details(clip))
+    before = dict(saved)
     clip.zoom = 1.5
     after = {**saved, **observe_item_details(clip)}
     rows[0]["items"][1] = _item_change(before, after)

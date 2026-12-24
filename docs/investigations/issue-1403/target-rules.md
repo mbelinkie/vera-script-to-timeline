@@ -58,6 +58,9 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 - **T27. Cut words come only from the narration clip** (C02). A word is cut when its recorded timing falls in the part of the recording that is gone, within two frames. The card lists them in `cutWords`, and accepting takes them out with the script page's own text edit, ending the sentence where it now ends. The row then needs a new recording.
 - **T28. Unverified program audio is Blocked.** That covers narration that was deleted, replaced, sped up, cut partway through a word, unreadable or untimed, and new sound on the narration track that isn't a new picture's own sound.
 
+- **T29. Unclear presenter visibility is Blocked** (C14). It applies when a narrated row's whole main picture is replaced by new clips, or the presenter's own clip gets other media or is covered. VERA knows the answer for media the build used, or once somebody says (`--presenter-visible MEDIA_ID` or `--presenter-not-visible MEDIA_ID`). It remembers that answer.
+- **T30. A conflict VERA can't bound stops the review.** A clip or transition with no readable place could affect any row, so nothing can be reconciled or updated (`unbounded`, `cannotTell`). A clip read only in part blocks just its own row.
+
 ### The inbound review (Resolve → script)
 
 - **T14. A row only Resolve changed:** Accept Resolve, Keep current script, Defer. It starts Undecided.
@@ -65,6 +68,7 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
   - **Compatible** when they changed different clips and neither side added, removed or moved the row. It offers Accept Resolve, Keep current script, Combine both changes, Defer (C17a).
   - **Conflict** otherwise. It offers Accept Resolve, Keep current script, Defer (C17b).
 - **T16. A Blocked card has no choices** and says why.
+- **T31. Resolve changed again.** A second read just before reconciling (`--latest-observation`) is compared with the one under review. Any difference refuses the reconcile and names the rows. Without that second read the review says `not checked`.
 - **T17. Deferred last review.** A row that was deferred in the last review and still differs is marked "Deferred last review" (I08). This needs VERA to remember Defers between reviews.
 
 - **T25. Keep current script queues a correction.** The next outbound review gives those rows one Selected card that puts them back to the script, sharing the card with any script change there. The correction remembers what Resolve held. If Resolve changes the row again, it lapses and the row is Blocked until it is reviewed. Correcting an unreadable transition, or a row beside a transition, stays Blocked.

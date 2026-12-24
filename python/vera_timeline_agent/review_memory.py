@@ -36,7 +36,7 @@ def memory_path(document: Mapping[str, Any], saved: Mapping[str, Any]) -> Path:
     return Path.home() / ".local/state/vera/inbound-review" / f"{key}.json"
 
 
-def last_review(path: Path) -> dict[str, list[Any]]:
+def last_review(path: Path) -> dict[str, Any]:
     try:
         saved = json.loads(path.read_bytes())
     except FileNotFoundError:
@@ -44,7 +44,7 @@ def last_review(path: Path) -> dict[str, list[Any]]:
     if isinstance(saved, list):
         # Before corrections were queued, the file held only the deferred rows.
         saved = {"deferred": saved}
-    return {"deferred": [], "corrections": [], **saved}
+    return {"deferred": [], "corrections": [], "presenter": {}, **saved}
 
 
 def remember_review(
@@ -56,6 +56,8 @@ def remember_review(
     saved = {
         "deferred": deferred_rows(review),
         "corrections": corrections_for(case, history or {}, review["cards"]),
+        # Who is in a piece of media doesn't change from one review to the next.
+        "presenter": (history or {}).get("presenter", {}),
     }
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     path.write_text(json.dumps(saved) + "\n")

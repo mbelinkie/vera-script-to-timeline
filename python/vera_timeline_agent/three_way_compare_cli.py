@@ -22,6 +22,7 @@ from .music_input import match_row_audio_treatment
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .review_corrections import corrected_rows, current_corrections
 from .review_memory import last_review, memory_path, remember_review
+from .review_recheck import CHANGED_AGAIN, NOT_CHECKED, changed_again
 from .review_target_rules import inbound_review, outbound_resolve_rows
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import compare_three_way_rows
@@ -135,6 +136,8 @@ def compare_offline(
     reconciled_script: Path | None = None,
     outbound: bool = False,
     offline_sources: Sequence[str] = (),
+    latest_observation: Path | None = None,
+    presenter: Mapping[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Classify without acquiring any native lock or contacting Resolve."""
     root = _regular_absolute(baseline_output, "verified build output", directory=True)
@@ -256,8 +259,19 @@ def compare_offline(
     }
     memory = memory_path(current, saved)
     history = last_review(memory)
+    history["presenter"] = {**history["presenter"], **(presenter or {})}
     if inbound:
         inbound_result = inbound_review(review, history, answers)
+        recheck = NOT_CHECKED
+        if latest_observation and not latest_observation.samefile(observation):
+            recheck = changed_again(
+                observed, _json_file(latest_observation, "later #101 observation")
+            )
+        comparison["resolveRecheck"] = recheck
+        if recheck["status"] == "changed":
+            inbound_result["canReconcile"] = False
+            if reconciled_script is not None:
+                raise ValueError(CHANGED_AGAIN)
         comparison["inboundReview"] = inbound_result
         if reconciled_script is not None:
             replacement = reconcile_script(
@@ -269,11 +283,14 @@ def compare_offline(
     if inbound and outbound and comparison["inboundReview"]["cannotTell"]:
         # Keep the inbound cards, but never offer an update over an unplaced clip.
         comparison["outboundReviewBlocked"] = (
-            "Resolve could not read the timing of an added clip"
+            "VERA can't bound the conflict. Reconcile Resolve changes before "
+            "updating the timeline. Resolve could not read the timing of a clip."
         )
     elif outbound:
         comparison["outboundReviewInput"] = outbound_review_input(
-            review, offline_sources, last_review(memory)
+            review,
+            offline_sources,
+            {**last_review(memory), "presenter": history["presenter"]},
         )
     return comparison
 
@@ -376,6 +393,25 @@ def parser() -> argparse.ArgumentParser:
         "--outbound", action="store_true", help="include S05 review input"
     )
     command.add_argument(
+        "--latest-observation",
+        type=Path,
+        help="a read-back made just before reconciling, to notice later edits",
+    )
+    command.add_argument(
+        "--presenter-visible",
+        action="append",
+        default=[],
+        metavar="MEDIA_ID",
+        help="Resolve media somebody checked and saw the presenter in, repeatable",
+    )
+    command.add_argument(
+        "--presenter-not-visible",
+        action="append",
+        default=[],
+        metavar="MEDIA_ID",
+        help="Resolve media somebody checked without the presenter, repeatable",
+    )
+    command.add_argument(
         "--offline-source",
         action="append",
         default=[],
@@ -393,6 +429,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.error(
             "--answers requires --inbound and --reconciled-script requires --answers"
         )
+    if (
+        args.latest_observation or args.presenter_visible or args.presenter_not_visible
+    ) and not args.inbound:
+        command.error("--latest-observation and --presenter-* require --inbound")
+    if set(args.presenter_visible) & set(args.presenter_not_visible):
+        command.error("the same media can't both show and not show the presenter")
     if args.offline_source and not args.outbound:
         command.error("--offline-source requires --outbound")
     inputs = (args.baseline_output, args.observation, args.script, args.dependencies)
@@ -414,6 +456,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 reconciled_script=args.reconciled_script,
                 outbound=args.outbound,
                 offline_sources=args.offline_source,
+                latest_observation=args.latest_observation,
+                presenter={
+                    **dict.fromkeys(args.presenter_visible, True),
+                    **dict.fromkeys(args.presenter_not_visible, False),
+                },
             )
         )
         sys.stdout.buffer.write(canonical_json(output))

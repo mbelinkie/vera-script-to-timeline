@@ -123,7 +123,11 @@ def test_a_ripple_from_another_row_keeps_the_correction(tmp_path: Path) -> None:
 def test_an_older_memory_file_still_opens(tmp_path: Path) -> None:
     path = tmp_path / "review.json"
     path.write_text('["r13"]\n')
-    assert last_review(path) == {"deferred": ["r13"], "corrections": []}
+    assert last_review(path) == {
+        "deferred": ["r13"],
+        "corrections": [],
+        "presenter": {},
+    }
 
 
 def test_keeping_a_cut_queues_an_added_transition_for_removal(tmp_path: Path) -> None:

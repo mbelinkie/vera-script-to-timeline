@@ -1450,6 +1450,7 @@ KEEPER = "res-r18-v1-oc-keeper"
 FUTURE: dict[str, Json] = {
     "C01": {"framing": {KEEPER: {"before": "wide", "after": "tight"}}},
     "CR-I": {"framing": {KEEPER: {"before": "wide", "after": "tight"}}},
+    "C14": {"presenter": {"media-oc-report": True}},
     "CR-O": {"offline": ["src-harbor-lights-theme"]},
     "O02": {"skipped": ["r13"]},
     "O09": {"offline": ["src-harbor-lights-theme"]},

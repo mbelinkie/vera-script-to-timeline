@@ -16,6 +16,7 @@ from .review_narration import (
     narration_changes,
     unexplained_speech,
 )
+from .review_presenter import PRESENTER_UNCLEAR, on_camera, presenter_visibility
 from .review_transitions import (
     NEIGHBOR_UNPROVED,
     boundary_id,
@@ -35,6 +36,11 @@ IMAGE_PREFIXES = ("still-", "gfx-", "ph-")
 CROSS_HEADING = "One script visual cannot cross a section heading."
 RESOLVE_FIRST = "Resolve changed this row too. Review Resolve changes first."
 OFFLINE = "Media for this change is offline."
+UNREADABLE_CLIP = "Resolve did not fully report a clip in this row."
+UNBOUNDED = (
+    "VERA can't bound the conflict. Review the affected Resolve changes before "
+    "reconciling the script."
+)
 
 
 # --------------------------------------------------------------------------
@@ -465,6 +471,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
                 "item": item,
                 "row": row["rowId"],
                 "covers": covered,
+                "hides": [],
                 # The row a clip in a gap follows, or none before the first row.
                 "after": earlier[-1] if earlier and not covered else None,
             }
@@ -527,6 +534,27 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
             # Both sides changing one row's words can't be combined.
             edited.setdefault(row_id, set()).add(f"{row_id}:text")
 
+    # What Resolve withheld although the build recorded it. Without a clip's place
+    # nobody can say which rows an edit reaches; without the rest, only its own.
+    nowhere: list[str] = []
+    unreadable: set[str] = set()
+    for item_id, (owner, item) in base_items.items():
+        withheld = observed.get(item_id, {}).get("cannotRead", [])
+        blind = {f for f in withheld if item.get(f) is not None}
+        if blind & {"startFrame", "durationFrames", "trackKind", "trackIndex"}:
+            nowhere.append(item_id)
+        elif blind & {"mediaId", "sourceStartFrame", "sourceEndFrame"}:
+            unreadable.add(owner)
+            edited.setdefault(owner, set()).add(item["eventId"])
+    presenter = presenter_visibility(
+        fixture,
+        spans,
+        observed,
+        added,
+        future.get("presenter", {}),
+        IMAGE_PREFIXES,
+    )
+
     for item_id in future.get("framing", {}):
         owner, item = base_items[item_id]
         edited.setdefault(owner, set()).add(item["eventId"])
@@ -544,7 +572,9 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "trades": _trades(lost, gained, order),
         "music": music,
         "added": added,
-        "unplaced": sorted(unplaced),
+        "unplaced": sorted(unplaced + nowhere),
+        "unreadable": unreadable,
+        "presenter": presenter,
         "sections": sections,
         "transitions": resolve_transitions(
             fixture["observation"],
@@ -603,9 +633,14 @@ def _cover(
     ]
     if not hidden:
         return {}
-    if all(kinds.get(i["eventId"]) == "placeholder" for i in hidden):
-        return {"fulfils": True}
-    return {"dormant": True}
+    hides = [i["resolveItemId"] for i in hidden]
+    events = {e["eventId"]: e for e in fixture["baselineManifest"]["events"]}
+    if all(
+        kinds.get(i["eventId"]) == "placeholder" and not on_camera(events[i["eventId"]])
+        for i in hidden
+    ):
+        return {"fulfils": True, "hides": hides}
+    return {"dormant": True, "hides": hides}
 
 
 # --------------------------------------------------------------------------
@@ -758,6 +793,7 @@ def inbound_review(
         # Added clips whose timing Resolve could not report. They have no card,
         # so reconciling now would silently leave them out of the script.
         "cannotTell": unplaced,
+        **({"unbounded": UNBOUNDED} if unplaced else {}),
         **({"notChecked": unchecked} if unchecked else {}),
         # Blocked cards never hold Reconcile back (I01 has only those).
         "canReconcile": bool(cards) and "Undecided" not in decisions and not unplaced,
@@ -811,15 +847,15 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
                     fulfils=entry.get("fulfils", False),
                 )
             )
-    for row in sorted(resolve["unverifiedAudio"]):
-        raw.append(
-            _card(
-                "inbound",
-                [row],
-                kinds=["narration-unverified"],
-                blockedReason=UNVERIFIED_AUDIO,
-            )
-        )
+    unclear = [row for row, shown in resolve["presenter"].items() if shown is None]
+    # The last reason wins where a row has several: the words matter most.
+    for kind, rows, reason in (
+        ("clip-unreadable", resolve["unreadable"], UNREADABLE_CLIP),
+        ("presenter-unclear", unclear, PRESENTER_UNCLEAR),
+        ("narration-unverified", resolve["unverifiedAudio"], UNVERIFIED_AUDIO),
+    ):
+        for row in sorted(rows):
+            raw.append(_card("inbound", [row], kinds=[kind], blockedReason=reason))
     cards = _merge_cards(raw)
     deferred = set(future.get("deferred", []))
     for card in cards:
@@ -853,9 +889,12 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
             # sole card key so the UI and decision map still show one choice.
             card["coveredRows"] = sorted(rows, key=resolve["nowOrder"].index)
             card["rows"] = [card["coveredRows"][0]]
+        shown = [resolve["presenter"].get(r) for r in rows]
+        if not card["blocked"] and any(s is not None for s in shown):
+            card["presenterVisible"] = any(shown)
         cut = [
             {"rowId": row, "tokenIds": change["tokenIds"], "text": change["text"]}
-            for row in card.get("coveredRows", card["rows"])
+            for row in (card.get("coveredRows") or card["rows"])
             if (change := resolve["narration"].get(row, {})).get("tokenIds")
         ]
         if cut and not card["blocked"]:
