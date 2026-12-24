@@ -901,6 +901,45 @@ describe("mounted presentation parent controller", () => {
     expect(controller.snapshot().selection).toBeNull();
   });
 
+  it("adds, swaps, adjusts and resets a framing past the page, one save each, and refuses one that is unavailable", async () => {
+    const { controller, projection, commit } = editableSetup();
+    const word = anchor(2).ref.tokenId, idle = () => vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    const whole = projection.framings.find(({ key }) => key === "whole_player")!.crop!;
+    expect(whole.x).toBeLessThan(0);
+    controller.timelineCallbacks.onAdd({ kind: "camera", wordId: word, preset: "whole_player" });
+    await idle();
+    const added = () => commit.mock.lastCall![1].at(-1)!;
+    expect(added()).toMatchObject({ crop: whole, preset: "whole_player", outgoing: "ease", first: anchor(2) });
+    expect(projection.saved!.frames).toHaveLength(2);
+    controller.setPreset("whole_player");
+    controller.setPreset("top_comment"); // not measured on this page
+    controller.setPreset("close_up");
+    expect(commit).toHaveBeenCalledTimes(1);
+    controller.setPreset("details");
+    controller.setPreset("video"); // still saving
+    await idle();
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(added()).toMatchObject({ crop: { x: 0, y: 650, width: 1280 }, preset: "details" });
+    expect(commit.mock.lastCall![3]).toBe("Change framing");
+    // The middle of the video catches up and down.
+    const edit = controller.viewportCallbacks.onEditIntent;
+    const drag = { phase: "start" as const, pointerId: 1, hit: { kind: "frame" as const, id: added().id, role: "body" as const },
+      start: { x: 600, y: 700 }, point: { x: 600, y: 700 }, startScreen: { x: 0, y: 0 }, screenPoint: { x: 0, y: 0 }, scale: 1 };
+    edit(drag);
+    edit({ ...drag, phase: "move", point: { x: 660, y: 700 - 533 } });
+    expect(controller.snapshot().viewport).toMatchObject({ cameraGuideX: null, cameraGuideY: 472 });
+    edit({ ...drag, phase: "end", point: { x: 660, y: 700 - 533 } });
+    await idle();
+    expect(added()).toMatchObject({ crop: { x: 60, y: 112, width: 1280 }, preset: "details" });
+    controller.setPreset("details");
+    await idle();
+    expect(added().crop).toEqual({ x: 0, y: 650, width: 1280 });
+    expect(commit).toHaveBeenCalledTimes(4);
+    controller.timelineCallbacks.onSelect({ kind: "highlight", id: projection.saved!.groups[0]!.id });
+    controller.setPreset("video");
+    expect(commit).toHaveBeenCalledTimes(4);
+  });
+
   it("rejects a clipped first acoustic onset in both the projection and controller while saving the next word", async () => {
     const clippedEvidence = { ...wordEvidence, words: wordEvidence.words.map((word, index) =>
       index === 0 ? { ...word, startMs: 1900, endMs: 2100 } : word) };
