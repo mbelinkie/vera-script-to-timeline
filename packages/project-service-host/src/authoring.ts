@@ -31,6 +31,7 @@ import {
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type YouTubePresentationSave, type ProjectDocumentService } from "@vera/project-documents";
+import { createLocalFileAuthoring, isLocalFileRoute } from "./local-file-authoring.js";
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
@@ -866,6 +867,7 @@ export function createAuthoringHandler(
   readSavedHead: (request: Request) => Promise<Response> = projects,
   youtubePresentation?: YouTubePresentationHostPort,
   scriptPreview?: ScriptPreviewPort,
+  localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
 ) {
   // #84: a signed-in session has only the changed-range Undo, not the older whole-clip replacement.
   const replaceFootage = trustedAccountBrowser ? undefined : saveFootageReplacement;
@@ -1067,12 +1069,13 @@ export function createAuthoringHandler(
     const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
+    const localFileRoute = !trustedAccountBrowser && isLocalFileRoute(path, request.method);
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const allowed = isDictionaryBrowserRoute(path, request.method) || countdownRoute || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
-      visualHoldDefault || (musicWarnings && request.method === "GET") ||
+      visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
       (PRESENTER_RECORDINGS.test(path) && request.method === "GET" && request.body === null) ||
       ((BUILD_DISPLAY.test(path) || RESOLVE_INVENTORY.test(path)) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
@@ -1098,6 +1101,7 @@ export function createAuthoringHandler(
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
     }
+    if (localFileRoute) return await localFiles(request, path);
     if (restoreRoute && !trustedAccountBrowser) {
       // Local enrollment is not a live write session. Do not accept a browser
       // supplied live basis or session; the API applies the durable room guard.
