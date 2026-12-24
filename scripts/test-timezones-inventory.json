@@ -323,6 +323,8 @@
       "test/stash-actions.test.ts",
       "test/stash-row-editor.test.ts",
       "test/table-paste.test.ts",
+      "test/version-storage-reading.postgres.test.ts",
+      "test/version-storage-shared.postgres.test.ts",
       "test/visual-only-actions.test.ts",
       "test/visual-selection.test.ts",
       "test/youtube-camera-crop.test.ts",

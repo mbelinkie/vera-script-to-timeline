@@ -16,6 +16,8 @@ function serverBinaries(): string | undefined {
 }
 const binaries = serverBinaries();
 export const hasPostgres = binaries !== undefined;
+/** Where this server's own psql, pg_dump and pg_restore are, for tests that run the real backup command. */
+export const postgresTools = binaries;
 
 async function freePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -30,6 +32,8 @@ async function freePort(): Promise<number> {
 export interface DisposablePostgres {
   /** URL for one login and database; the cluster trusts loopback, so the password is a placeholder. */
   url(user: string, database: string): string;
+  /** Kill the server as a crash would, then start it again on the same files and port. */
+  crashAndRestart(): void;
   stop(): void;
 }
 
@@ -46,13 +50,15 @@ export async function startDisposablePostgres(superuser = "operator"): Promise<D
   const run = (tool: string, args: string[]) => execFileSync(join(binaries, tool), args,
     { ...owner, cwd: root, stdio: "ignore", env: { PATH: process.env.PATH, LC_ALL: "C" } });
   const port = await freePort();
+  const start = () => { run("pg_ctl", ["-w", "-D", data, "-l", join(root, "log"), "-o",
+    `-p ${port} -k ${root} -c listen_addresses=127.0.0.1 -c fsync=off -c max_prepared_transactions=2`, "start"]); };
   try {
     run("initdb", ["-D", data, "-U", superuser, "-A", "trust", "-E", "UTF8", "--no-sync"]);
-    run("pg_ctl", ["-w", "-D", data, "-l", join(root, "log"), "-o",
-      `-p ${port} -k ${root} -c listen_addresses=127.0.0.1 -c fsync=off -c max_prepared_transactions=2`, "start"]);
+    start();
   } catch (error) { rmSync(root, { recursive: true, force: true }); throw error; }
   return {
     url: (user, database) => `postgresql://${user}:synthetic@127.0.0.1:${port}/${database}`,
+    crashAndRestart: () => { run("pg_ctl", ["-w", "-D", data, "-m", "immediate", "stop"]); start(); },
     stop: () => {
       try { run("pg_ctl", ["-D", data, "-m", "immediate", "stop"]); }
       finally { rmSync(root, { recursive: true, force: true }); }
