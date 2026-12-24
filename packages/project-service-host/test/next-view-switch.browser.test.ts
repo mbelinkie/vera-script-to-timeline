@@ -224,6 +224,15 @@ it("asks about pending Sorting before Back, a tab or the browser's Back leaves i
       await question.locator("[data-oreturn]").click();
       expect(await order()).toEqual(sorted);
     }
+    // Asked again the moment the last question closes, it still asks.
+    await page.locator(row2 + buttons.back).click();
+    await question.waitFor();
+    await page.evaluate(back => {
+      document.querySelector<HTMLElement>("[data-z56-dialog] [data-oreturn]")!.click();
+      document.querySelector<HTMLElement>(back)!.click();
+    }, row2 + buttons.back);
+    await expect.poll(() => question.count()).toBe(1);
+    await question.locator("[data-oreturn]").click();
     // Accepted from the browser's Back, it goes back.
     await page.evaluate(() => { history.back(); });
     await question.locator("[data-oaccept]").click();

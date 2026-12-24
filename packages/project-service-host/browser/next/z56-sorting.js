@@ -457,7 +457,8 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
 // A native modal keeps keyboard focus within a choice until dismissed. The
 // preview list remains visible underneath; no saved state lives in the dialog.
 function sortDialog(document, title) {
-  if (document.querySelector("[data-z56-dialog]")) return null;
+  // One that has closed leaves the page a moment later, and must not swallow the next question.
+  if (document.querySelector("[data-z56-dialog][open]")) return null;
   const origin = document.activeElement;
   const marker = ["data-omoveto", "data-ohandle", "data-osechandle", "data-orow", "data-oback",
     "data-stash-btn", "data-cmt-view-btn", "data-lib-btn"].find(key => origin?.hasAttribute(key));
