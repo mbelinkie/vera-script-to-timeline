@@ -336,6 +336,36 @@ describe("changes in combination", () => {
     } finally { await page.close(); }
   }, 60_000);
 
+  it.each([
+    { size: "1280" as const, keepHeading: true }, { size: "1024" as const, keepHeading: true },
+    { size: "1280" as const, keepHeading: false }, { size: "1024" as const, keepHeading: false },
+  ])("mounts a removed row run spanning a heading ($size, keepHeading=$keepHeading)", async ({ size, keepHeading }) => {
+    const older = bank({ order: [9, 10, 3001, 11, 12], m1: null, m2: null });
+    const newer = bank({ order: keepHeading ? [9, 3001, 12] : [9, 12], m1: null, m2: null });
+    expect(reviewChange(older, newer)).toMatchObject({ structure: { kind: "removed", rowIds: [id(10), id(11)] } });
+    const page = await open("O08", "outbound", "Closed", size);
+    try {
+      await page.evaluate(async change => {
+        const host = document.getElementById("next-frame")!;
+        const { mountReview } = window as unknown as { mountReview: (options: object) => Promise<{ settled(): Promise<void> }> };
+        host.replaceChildren();
+        (window as unknown as { review: object }).review = await mountReview({ document, host, direction: "outbound", change });
+      }, { id: "interrupted-row-removal", name: "Rows removed across heading", older, newer });
+      await settled(page);
+      const check = async () => {
+        expect(await drawn(page)).toEqual(keepHeading ? ["old removed 10,11"] : ["old removed 10,11", "old removed 3001"]);
+        expect(await page.locator(".review-old-place .review-band-header span").first().textContent()).toBe("Removed · 2 rows");
+        expect(await page.evaluate(heading => document.querySelectorAll(`#review-stage #z20-script > [data-z20-block="${heading}"]`).length, id(3001))).toBe(Number(keepHeading));
+        expect(await fits(page)).toBe(true);
+      };
+      await check();
+      await view(page, "RESOLVE");
+      expect(await drawn(page)).toEqual([]);
+      await view(page, "SCRIPT");
+      await check();
+    } finally { await page.close(); }
+  }, 60_000);
+
   const words = (n: 6 | 12) => (rows[n]() as unknown as { text: string }).text;
   const still = (extra: boolean) => (): Row => { const row = rows[12]() as unknown as { primaryVisualSequence: { slots: { payload: object }[] } };
     return narration(12, words(12), at => [base(121, row.primaryVisualSequence.slots[0]!.payload), ...(extra ? cutaway(123, 121, at("Near the"), at("A slow"), clip(123, "bracket.mov")) : [])]); };

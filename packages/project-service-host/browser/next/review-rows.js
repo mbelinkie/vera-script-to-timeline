@@ -141,13 +141,10 @@ export function createReviewRows({ document, compact, regions, el, side, change,
       const removed = structure.kind === "removed", count = structure.rowIds.length;
       const at = blocks.findIndex(row => row.id === structure.rowIds[0]);
       let before = at - 1;
-      const next = blocks[at + count];
+      const next = blocks[removed ? blocks.findIndex(row => row.id === structure.rowIds.at(-1)) + 1 : at + count];
       if (removed) {
         // The row run excludes headings. Only step past headings explicitly removed
         // from the current document, and keep their copies ahead of the removed rows.
-        if (blocks.slice(at, at + count).some((block, index) => block.id !== structure.rowIds[index])) {
-          throw new Error("A removed row run interrupted by a heading is not built yet");
-        }
         const currentIds = new Set(side.document.activeDraft.blocks.map(block => block.id));
         while (blocks[before]?.type === "section" && !currentIds.has(blocks[before].id)
           && headings.some(({ mark }) => mark.id === blocks[before].id && mark.change === "removed")) {
