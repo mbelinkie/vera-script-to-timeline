@@ -1295,6 +1295,8 @@ function infra() {
       id: randomUUID(), disabled_at: null,
     }] });
     if (sql.includes("SELECT m.role")) return Promise.resolve({ rows: [] });
+    // #2046: an Editor's edit asks whether the script is locked. These never were.
+    if (sql.includes("FROM vera_script_locks")) return Promise.resolve({ rows: [] });
     // Startup recovery (#384): nothing was left waiting to be written back.
     if (sql.includes("FROM stt_live_heads WHERE materialization='pending'")) return Promise.resolve({ rows: [] });
     return Promise.reject(new Error(`unexpected SQL: ${sql}`));
