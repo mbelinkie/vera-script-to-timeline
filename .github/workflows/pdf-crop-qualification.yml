@@ -4,8 +4,6 @@ name: PDF crop qualification
 # and a delegated cgroup, which neither the Mac nor the ordinary test jobs have.
 # Only changes to the crop worker's own files start it. Not a required check.
 on:
-  push:
-    branches: [claude/1810-takeover]
   pull_request:
     paths:
       - packages/public-page-capture/src/pdf-crop-*.ts
