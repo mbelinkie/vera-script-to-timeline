@@ -73,12 +73,18 @@ def row_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> RowChang
         index, words = old.index(row), old_text[row]
         if index == 0 or not words:
             continue
-        # Several rows can be merged into one, so follow an earlier merge.
-        keeper = keepers.get(old[index - 1], old[index - 1])
-        if (
-            keeper in removed
-            or words not in new_text[keeper]
-            or words in old_text[keeper]
+        # Several rows can be merged into one, so follow an earlier merge, and
+        # look past a row that was simply cut.
+        keeper = next(
+            (
+                keepers.get(earlier, earlier)
+                for earlier in reversed(old[:index])
+                if earlier in keepers or earlier not in removed
+            ),
+            None,
+        )
+        if keeper is None or (
+            new_text[keeper].count(words) <= old_text[keeper].count(words)
         ):
             continue
         keepers[row] = keeper
@@ -143,7 +149,30 @@ def mixed_document(
             for block in order
         ],
     }
-    return {**before, "activeDraft": draft}
+    mixed = {**before, "activeDraft": draft}
+    if "rowAudioSpans" in before or "rowAudioSpans" in after:
+        # Like its clip, music comes from the script its first row comes from.
+        mixed["rowAudioSpans"] = [
+            span
+            for document, taken in ((before, False), (after, True))
+            for span in document.get("rowAudioSpans") or ()
+            if (span["startRowId"] in chosen) == taken
+        ]
+    return mixed
+
+
+def fixed_music(*documents: Mapping[str, Any]) -> frozenset[str]:
+    """Music a script gives a length of its own, so it follows no row's end.
+
+    That is music with a Source Out, or with a start and no end on the timeline.
+    """
+    return frozenset(
+        span["id"]
+        for document in documents
+        for span in document.get("rowAudioSpans") or ()
+        if (timing := span.get("timing"))
+        and ("sourceOutFrame" in timing or "timelineOut" not in timing)
+    )
 
 
 def with_own_spans(
@@ -322,25 +351,60 @@ def stale_copies(
 
 
 def misplaced_hand_moves(
-    observation: Mapping[str, Any], comparison: Mapping[str, Any]
+    observation: Mapping[str, Any],
+    comparison: Mapping[str, Any],
+    saved_map: Mapping[str, Any],
 ) -> list[str]:
-    """Clips he moved over rows that travel differently from the clip's own row."""
+    """Clips he carried over a row that parts from the clip's own row.
+
+    That row can move by another distance, leave, or get too short for the
+    clip. A clip can also reach it by its length alone, as in an L-cut.
+    """
     rows = [row for row in comparison["rows"] if row["baselineStartFrame"] is not None]
     shift = {row["rowId"]: row["shiftFrames"] for row in rows}
+    built = {
+        item["eventId"]: (item["startFrame"], item["durationFrames"])
+        for row in saved_map["rows"]
+        for item in row["items"]
+    }
     problems: list[str] = []
     for observed in observation["rows"]:
         for item in observed["items"]:
             changes = item.get("changes") or {}
-            start = changes.get("startFrame", {}).get("after")
-            if start is None:
-                continue  # Only its length changed; it starts in its own row.
+            if not {"startFrame", "durationFrames"} & changes.keys():
+                continue
+            first, length = built[item["eventId"]]
+            start = changes.get("startFrame", {}).get("after", first)
+            stop = start + changes.get("durationFrames", {}).get("after", length)
             own = shift.get(observed["rowId"], 0)
-            over = [row for row in rows if own_span(row)[0] <= start < own_span(row)[1]]
-            if any(row["shiftFrames"] != own for row in over):
-                problems.append(
-                    f"a clip you moved to frame {start} sits over a row that "
-                    "moves by a different amount from its own row"
+            for row in rows:
+                left, right = own_span(row)
+                begins_here = "startFrame" in changes and left <= start < right
+                reached = (
+                    row["rowId"] != observed["rowId"]
+                    and left < stop
+                    and start < right
+                    and not (left < first + length and first < right)
                 )
+                room = row.get("ownLength")
+                if (begins_here or reached) and row["shiftFrames"] != own:
+                    why = "moves by a different amount from its own row"
+                elif reached and row.get("scriptChange") == "removed":
+                    why = "this change removes"
+                elif (
+                    reached
+                    and room is not None
+                    and room < right - left
+                    and min(stop, right) - left > room
+                ):
+                    why = "becomes too short to hold it"
+                else:
+                    continue
+                problems.append(
+                    f"a clip you moved or extended by hand, now at frame {start}, "
+                    f"sits over a row that {why}"
+                )
+                break
     return problems
 
 
@@ -348,6 +412,7 @@ __all__ = [
     "MixedLayoutError",
     "RowChanges",
     "added_row_edits",
+    "fixed_music",
     "misplaced_hand_moves",
     "mixed_document",
     "own_span",

@@ -7,6 +7,7 @@ work the next time the timeline is read.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from collections.abc import Collection, Mapping, Sequence
@@ -15,14 +16,18 @@ from typing import Any
 
 from .row_timeline_map import make_row_timeline_map, observe_item_details
 from .timeline_baseline import (
+    _MAX_JSON,
     MIXED_MODE,
     RECORD_NAME,
     RECORD_SCHEMA,
     Baseline,
     load_baseline,
 )
+from .workflow_v2 import _read_regular, _strict_object
 
 ROW_MAP_NAME = "row-timeline-map.json"
+# In the folder an update starts from, while that update is under way.
+STARTED_NAME = "timeline-update-started.json"
 
 
 def publish(path: Path, value: Any) -> None:
@@ -110,6 +115,41 @@ def write_baseline(
         },
     )
     load_baseline(output)
+
+
+def mark_started(baseline: Baseline, output: Path, fingerprint: str) -> None:
+    """Note, before the first edit, that an update from this folder has begun."""
+    publish(
+        baseline.root / STARTED_NAME,
+        {
+            "timelineId": baseline.saved["timelineId"],
+            "output": str(output),
+            "before": fingerprint,
+        },
+    )
+
+
+def clear_started(baseline: Baseline) -> None:
+    """The update finished and left its own folder to start the next one from."""
+    # A note that cannot be removed only refuses a rerun from the old folder.
+    with contextlib.suppress(OSError):
+        (baseline.root / STARTED_NAME).unlink(missing_ok=True)
+
+
+def unfinished_update(baseline: Baseline, fingerprint: str) -> str | None:
+    """Where an update that never finished kept its report, or None.
+
+    Clips it had already moved would look moved by hand, and be moved again. A
+    timeline that is exactly as it was before that update is safe to use.
+    """
+    path = baseline.root / STARTED_NAME
+    if not path.exists() and not path.is_symlink():
+        return None
+    note = _strict_object(
+        _read_regular(path, "unfinished update note", max_bytes=_MAX_JSON),
+        "unfinished update note",
+    )
+    return None if note.get("before") == fingerprint else str(note.get("output"))
 
 
 def discard_baseline(output: Path) -> None:
