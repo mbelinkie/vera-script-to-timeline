@@ -5,9 +5,12 @@ import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
-import { accountFixture, isPresenceTicket } from "./account-fixture.js";
+import { accountFixture, holdCommentRefresh, isPresenceTicket } from "./account-fixture.js";
 
-const lines = async (locator: { innerText(): Promise<string> }) => (await locator.innerText()).split("\n").filter(Boolean);
+// Everything here is posted within the minute, so each message's time reads "Just now", and your own
+// messages have Edit (r2). Both have their own checks in next-comment-types and next-comment-edit.
+const lines = async (locator: { innerText(): Promise<string> }) =>
+  (await locator.innerText()).split("\n").filter(line => line && !["Just now", "Edit"].includes(line));
 
 // #1562: a request-start event alone cannot distinguish a rejected mutation,
 // a failed/stale readback, or a saved reply that never reaches the discussion.
@@ -66,6 +69,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
     const browser = await chromium.launch();
     try {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await holdCommentRefresh(context);
       await context.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await context.newPage();
@@ -213,7 +217,8 @@ async function replyLoop(fault?: "failed" | "rejected") {
             expect(response.status).toBe(200);
             const view = await response.json() as CommentPayload;
             expect(view).toMatchObject({ commentRevision: 7, documentRevision: before.revision });
-            await route.fulfill({ status: 200, json: { ...view, documentRevision: before.revision + 1 } });
+            // A read from before the reply cannot confirm it.
+            await route.fulfill({ status: 200, json: { ...view, commentRevision: 6 } });
           }, { times: 1 });
         }
         await composer.fill(sent);
@@ -329,6 +334,7 @@ async function withDiscussion(run: (page: Page,
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await holdCommentRefresh(page.context());
       await page.context().addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");
@@ -509,7 +515,8 @@ it("resolves and reopens through a lazy owner lease, preserves a draft, and relo
       await viewer.locator('#next-frame[data-state="ready"]').waitFor();
       await viewer.locator('[data-cmt-grp="res"]').click();
       await viewer.locator(`[data-cmt-item="${threadId}"]`).click();
-      expect(await viewer.locator("[data-cmt-resolve]").getAttribute("aria-disabled")).toBe("true");
+      // r2: Resolve, Reopen and Reattach are hidden from a Viewer, not greyed.
+      expect(await viewer.locator("[data-cmt-resolve]").count()).toBe(0);
       expect(await viewer.locator("[data-cmt-composer]").evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
       expect(viewerWrites).toEqual([]);
       await viewer.context().close();
@@ -619,9 +626,11 @@ it("creates selected-word discussions as owner, Researcher and Viewer, reopens t
       const token = tokens[index]!;
       const page = await browser.newPage({viewport:index===0?{width:1280,height:800}:{width:1024,height:768}});
       await page.context().addCookies([{name:"qa_account",value:h.cookies[who]!.slice(11),url:h.origin,httpOnly:true,sameSite:"Strict"}]);
+      const commentStyles: string[] = [];
       page.on("request",request=>{
-        if (request.method() === "GET") return;
         const pathname = new URL(request.url()).pathname;
+        if (/^\/next\/z45-[^/]*\.css$/u.test(pathname)) commentStyles.push(pathname);
+        if (request.method() === "GET") return;
         if (pathname === path+"/comments/operations") operations.push({payload:request.postDataJSON(),leased:!!request.headers()["x-vera-write-session"]});
         else otherWrites.push(pathname);
       });
@@ -632,10 +641,19 @@ it("creates selected-word discussions as owner, Researcher and Viewer, reopens t
       // Capture opens one connection. Remounting from Library to Comments
       // must also reconnect the page's presence subscription.
       let tickets = 0;
+      expect(commentStyles).toEqual([]);
       await Promise.all([
         page.waitForResponse(response => isTicket(response) && ++tickets === 2, { timeout: 10_000 }),
         open(page,token,who!=="owner"),
       ]);
+      // Library loaded no Comments CSS; opening Comments in this same page loads
+      // each file once, and the panel, its header and the read-only note are painted.
+      expect([...commentStyles].sort()).toEqual(["/next/z45-comments-header.generated.css",
+        "/next/z45-comments-list.generated.css", "/next/z45-comments.css"]);
+      expect(await page.locator("[data-z45-comments-panel]").evaluate(panel => [getComputedStyle(panel).backgroundColor,
+        getComputedStyle(panel.querySelector("[data-cmt-side-close]")!).paddingLeft,
+        ...[...panel.querySelectorAll("[data-r32ro-note]")].map(note => getComputedStyle(note).backgroundColor)]))
+        .toEqual(["rgb(251, 251, 250)", "6px", ...(who === "owner" ? [] : ["rgb(247, 248, 249)"])]);
       expect(operations).toHaveLength(index);
       expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
       expect(await page.locator("[data-cmt-echo]").innerText()).toBe("“"+token.value+"”");
@@ -656,14 +674,20 @@ it("creates selected-word discussions as owner, Researcher and Viewer, reopens t
       expect(thread.messages[0]?.actorId).toBe(h.actors[who]!.principalId);
       if (who!=="owner") {
         expect(await page.locator("[data-undo],[data-otosort]").count()).toBe(0);
-        expect(await page.locator("[data-cmt-resolve]").getAttribute("aria-disabled")).toBe("true");
+        expect(await page.locator("[data-cmt-resolve]").count()).toBe(0);
       }
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       await page.locator(`[data-cmt-item="${thread.id}"]`).click();
       expect(await page.locator("[data-cmt-msgs]").innerText()).toContain("Selected "+who);
       await page.locator("[data-cmt-close]").click();
+      // One open thread per type (r2, decision 21): these words already have a comment, so it is
+      // greyed out here and "Also on these words" opens it.
       await open(page,token);
+      expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
+      expect(await page.locator('[data-cmt-typeopt="ordinary"]').getAttribute("aria-disabled")).toBe("true");
+      expect(await page.locator('[data-cmt-typeopt="citation"]').getAttribute("aria-checked")).toBe("true");
+      await page.locator(`[data-cmt-also-go="${thread.id}"]`).click();
       expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe(thread.id);
       expect(operations).toHaveLength(index+1);
       if (who==="viewer") {

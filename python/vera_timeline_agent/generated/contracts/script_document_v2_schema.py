@@ -842,6 +842,7 @@ type SupportingItemPlacement = (
 class ResolveCutV2(TypedDict):
     narrationFrames: NotRequired[int]
     narrationSourceStartFrame: NotRequired[int]
+    narrationAudioHash: NotRequired[ContentHash]
     clips: list[ResolveClipV2]
     fulfilsRequest: NotRequired[bool]
 

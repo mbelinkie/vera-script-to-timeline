@@ -43,7 +43,9 @@ Three kinds of script file work:
   table is bold, the report says the script does not give the camera state.
 - **A prompter file** (RTF or plain text). Each paragraph is a script row.
   `(on)` and `(off)` mark what is on camera and what is covered by footage.
-- `[guide]` pronunciations are understood in all of them.
+  VERA's own prompter export works too: it uses `[OC]` and `[VO]`, and
+  everything else in square brackets is a direction or a note, not spoken.
+- `[guide]` pronunciations are understood in the others.
 
 **The row is the unit.** A take is matched against a whole script row. The
 on-camera and voiceover marks inside a row are recorded word by word, but
@@ -336,8 +338,8 @@ approximate or substituted word is assigned invented timing.
 The command requires an exact, unambiguous correspondence between each
 analyzed `row-N` passage and one active **spoken** V2 narration block and its
 frozen token UUIDs/UTF-16 offsets. Camera markers `(on)/(off)` and
-`(OC)/(VO)` are recognized; standalone `[SECTION:]`, `[BEAT]` and prompter
-annotation cues are not extra passages. If a section, extra cue, beat split,
+`[OC]/[VO]` (or `(OC)/(VO)` in older exports) are recognized; directions,
+`[SECTION:]`, `[BEAT]` and prompter annotation cues are not extra passages. If a section, extra cue, beat split,
 duplicate wording, token discrepancy or reordering prevents proving the
 mapping, the command **refuses instead of guessing**. Multiple unresolved
 approval rows (`undecided`, `needs_pickup`, `needs_another_look`) and unresolved
@@ -401,6 +403,71 @@ export VERA_MFA_HOME="$HOME/.local/share/vera/word-timing-v2"
 
 `ffmpeg` and `ffprobe` must be on the path. A missing engine stops the
 command with the reason; nothing falls back to another engine.
+
+## Every take's reading of every sentence (#1961)
+
+The command above suggests one read of each passage. This one reads VERA's own
+script and reports everything it found, for the Presenter takes screen. It uses
+the same engines, take rules and cuts, and suggests nothing.
+
+```sh
+uv run --frozen python -m vera_timeline_agent.presenter_readings \
+  "/path/to/recording.mov" --script "/path/to/script.json" --out "/path/to/folder"
+```
+
+Add `--audio` for separate sound, and `--shot-on` / `--shot-at` when the shoot
+date and time are known (they are never read from the file or guessed). Sound on
+its own is accepted, but needs `--frame-rate`, such as `24000/1001`: its cuts are
+counted on that grid, and VERA refuses to change it for a recording later.
+
+The script is a `presenter-script/v1`. Whoever writes it decides the sentences
+and camera states, so there is no second sentence rule here:
+
+```json
+{
+  "schemaVersion": "presenter-script/v1",
+  "projectId": "<uuid>",
+  "script": {"documentId": "<uuid>", "revision": 4, "digest": "sha256:<hex>"},
+  "rows": [
+    {
+      "rowId": "<uuid>",
+      "words": [{"id": "<uuid>", "text": "Hello.", "camera": "on"}],
+      "sentences": [{"from": 0, "to": 1}]
+    }
+  ]
+}
+```
+
+`words` are the row's spoken words, in order; `camera` is `on`, `off` or
+`unknown`. `sentences` cover every word once, and `to` is not included.
+
+It prints one JSON object a line: `progress` (`stage`, `step`, `steps`), then
+`finished`. A reason for stopping goes to standard error. It writes:
+
+- `presenter-analysis.json`: a `presenter-analysis-submission/v1`, checked
+  against the contract before it is written.
+- `analysis-notes.json`: what that format has no place for. Sentences nobody
+  read, takes that fit another row equally well, sentences skipped because most
+  words were different, script words with nothing to say, and off-script speech.
+
+How to read the result:
+
+- A **take** is one attempt at a row. It has a reading for each sentence it said
+  any of, as long as more words were the script's than were replaced. An
+  abandoned start or a late pickup counts from two words, whatever came next.
+- **Times** come only from the engines: `measured` from the aligner, `estimated`
+  where only the recogniser placed the word, `missing` otherwise. When several
+  changed words cannot be told apart ("kinda" for "kind of"), none gets a time.
+- One changed word at either end of a sentence belongs to the reading. If more
+  differ, the reading stops at the last word said as written.
+- A take's `span` holds the whole take. If its first or last word has no time,
+  the span runs to the nearest timed word outside the take.
+- **No clean cut** always has a reason. `word_not_placed` also covers a cut that
+  might take in a neighbouring word with no time.
+- **Quiet gaps** lie between two timed words. None is given beside a word with
+  no time, because the quiet might be that word.
+- A dash standing on its own is a word in VERA's script. Nobody can say it, so
+  it is listed as `omitted` with no time, even in a perfect read.
 
 ## The project catalogue (#1956)
 

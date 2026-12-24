@@ -469,18 +469,22 @@ constraint at most, not the data model).
 
 ### 6.5 Prompter export (Phase 2)
 
-The prompter export contains only spoken host narration, in document order. It
-excludes direction blocks, citations, visual notes, asset transcripts,
-graphics data, and excluded drafts. It always begins with a state marker and
-adds a new marker only when host visibility changes. Default formatting places
-(OC) or (VO) on its own line immediately before the first affected word, even
-when the transition occurs inside an authoring paragraph; paragraph wording
-and order are unchanged. Section headings may be included as non-spoken
+*Amended 2026-12-22 (Producer, TL#2009): stage directions go in, and no script
+issue blocks the export. Rules: `docs/prototypes/issue-153/r3/rules.md`.*
+
+The prompter export contains the spoken host narration and every stage
+direction, in document order; directions are in square brackets. It
+excludes citations, visual notes, asset transcripts,
+graphics data, and excluded drafts. Its spoken words always begin with a state
+marker, and a new marker is added only when host visibility changes. [OC] or
+[VO] is in line with the words, immediately before the first affected word;
+paragraph wording and order are unchanged. Section headings may be included as non-spoken
 navigation labels through an export option.
 
 The export records the source document revision and is deterministic: the same
-revision and settings produce the same text file. Validation blocks export if
-any spoken range has no camera state.
+revision and settings produce the same text file. A spoken range with no camera
+state is always labeled [OC] and returned as a warning. Only a script that
+can't be read, or that changed since it was saved, is refused.
 
 **Performance-beat sidecar (contract from Phase 2; consumed in Phase 6).**
 Every prompter export additionally freezes a machine-readable sidecar: the
@@ -1708,9 +1712,9 @@ one paragraph, hovers each to see its words highlight (and the reverse), and
 builds a preview in which the cuts land where the words say.
 
 **Slice 2.5 — Prompter export.** Section 6.5 exactly, deterministic, with
-validation blocking export when any spoken range lacks a camera state.
-*Done when:* the producer exports the example script's narration and the (OC)/
-(VO) markers appear exactly at transitions with wording and order untouched;
+a warning, not a refusal, when any spoken range lacks a camera state.
+*Done when:* the producer exports the example script's narration and the [OC]/
+[VO] markers appear exactly at transitions with wording and order untouched;
 exporting twice yields identical files.
 
 **Slice 2.6 — Markers and citations.** *Amended 2026-12-07 (Producer): citations and production notes are comment types.* Section 6.13 production-note comments on a word,

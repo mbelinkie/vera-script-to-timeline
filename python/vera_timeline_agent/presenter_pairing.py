@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Literal
 
 from .presenter_sync import RefusalReason, Samples, SyncRefused, find_offset
-from .presenter_takes import RATE, TakesError, _run, decode_audio, probe_video
+from .presenter_takes import RATE, TakesError, decode_audio, probe_video, run_tool
 
 PairState = Literal["paired", "unsure", "unpaired"]
 
@@ -203,7 +203,7 @@ def pair_clip(
 
 def _streams(path: Path) -> tuple[bool, int]:
     """(has a moving picture, number of audio streams). Cover art is no picture."""
-    raw = _run(
+    raw = run_tool(
         [
             "ffprobe",
             "-v",

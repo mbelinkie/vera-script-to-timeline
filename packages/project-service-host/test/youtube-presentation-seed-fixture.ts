@@ -46,7 +46,7 @@ export function presentationSeedDocument(binding: ResearchFrameBindingV2): Scrip
   return document;
 }
 
-export function presentationSeedCatalog(): NonNullable<QaHostInfrastructure["researchCatalog"]> {
+export function presentationSeedCatalog(clips: { id: string }[] = [candidate]): NonNullable<QaHostInfrastructure["researchCatalog"]> {
   const project = "/api/projects/" + candidate.projectId;
   // Use the real Research client and its clock/word matching, not a
   // precomputed presentation projection or browser-injected timing.
@@ -54,9 +54,10 @@ export function presentationSeedCatalog(): NonNullable<QaHostInfrastructure["res
     const { pathname } = new URL(input instanceof Request ? input.url : String(input));
     if (pathname === "/api/projects") return Promise.resolve(Response.json([{ id: candidate.projectId, name: "Synthetic Research" }]));
     if (pathname === "/api/authoring/projects/" + candidate.projectId + "/clip-catalog") {
-      return Promise.resolve(Response.json({ projectId: candidate.projectId, clips: [candidate], nextCursor: null, syncCursor: "123" }));
+      return Promise.resolve(Response.json({ projectId: candidate.projectId, clips, nextCursor: null, syncCursor: "123" }));
     }
-    if (pathname === project + "/clips/" + candidate.id) return Promise.resolve(Response.json(candidate));
+    const clip = clips.find(({ id }) => pathname === project + "/clips/" + id);
+    if (clip) return Promise.resolve(Response.json(clip));
     if (pathname === project + "/videos/" + candidate.catalogVideoId + "/transcript") {
       return Promise.resolve(Response.json({
         schemaVersion: 1, catalogState: "active_verified", transcriptVersionId: clock.transcriptVersionId,

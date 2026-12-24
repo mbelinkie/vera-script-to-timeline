@@ -973,6 +973,46 @@
       }
     },
     {
+      "id": "tl1278-comment-types-r2",
+      "title": "TL1278 Comment types r2 (citations and production notes, editing and deleting your own messages)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-09",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1278#issuecomment-7542321000",
+        "quote": "Design approved by the Producer, 2026-12-09: `TL1278 Comment types r2`."
+      },
+      "authority": [
+        "Comment types in the Comments sidebar and on the script's words (#1278)",
+        "Editing your own messages, with earlier versions (#1075)",
+        "Deleting your own messages (#1351)"
+      ],
+      "background": [
+        "S03 r36 keeps ordinary comments, the rest of the Comments sidebar and the script page",
+        "The header, toolbar, Library, Stash and visual cards are inert"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1278/tl1278-comment-types-r2-approved.zip",
+        "size": 53813,
+        "sha256": "23322c644c832b5fa93c6737be81a041d2187d0e034dd96189740b4363d88240",
+        "members": {
+          "exports/TL1278-r2/TL1278 Comment types r2.dc.html": {
+            "size": 103526,
+            "sha256": "4fc3a29e2a07f115062a8366e2a9f187cd4faa79c700d7bb26ce1c635e70f12b"
+          },
+          "exports/TL1278-r2/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "exports/TL1278-r2/TL1278 Comment types r2.dc.html"
+      }
+    },
+    {
       "id": "s01-s03-v3",
       "title": "S01-S03 v3 (the #122 reference)",
       "role": "inherited",

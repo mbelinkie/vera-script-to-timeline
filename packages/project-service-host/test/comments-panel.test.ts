@@ -444,3 +444,60 @@ it("#1047 exact attachment evidence controls navigation and model-only refresh p
     expect(await page.evaluate(() => (window as unknown as Harness).focused)).toEqual(["thread-0", "thread-0"]);
   } finally { await browser.close(); }
 }, 30_000);
+
+it("#1278 names citations and production notes in colour, and offers no reply on a citation", async () => {
+  const data = fixture();
+  const view: CommentView = { ...data.view, threads: data.view.threads.map((thread, index) =>
+    index === 0 ? { ...thread, type: "citation" } : index === 1 ? { ...thread, type: "productionNote" } : thread) };
+  const stale: CommentView = { ...data.stale, threads: data.stale.threads.map(thread => thread.id === "thread-3" ? { ...thread, type: "citation" } : thread) };
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+    const source = readFileSync(new URL("../browser/comments-panel.js", import.meta.url), "utf8");
+    const css = readFileSync(new URL("../browser/comments-panel.css", import.meta.url), "utf8");
+    await page.route("https://comments.test/**", async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/comments-panel.js") await route.fulfill({ contentType: "text/javascript", body: source });
+      else if (path === "/comments-panel.css") await route.fulfill({ contentType: "text/css", body: css });
+      else await route.fulfill({ contentType: "text/html", body: '<link rel="stylesheet" href="/comments-panel.css"><main style="width:340px" id="root"></main><script type="module">import * as comments from "/comments-panel.js"; window.comments = comments;</script>' });
+    });
+    await page.goto("https://comments.test/");
+    await page.waitForFunction(() => !!(window as unknown as Harness).comments);
+    await page.evaluate(view => {
+      const h = window as unknown as Harness;
+      h.actions = [];
+      h.panel = h.comments.mountCommentsPanel({ root: document.querySelector("#root")!, view, canComment: true, canEdit: true,
+        labelForActor: actor => actor, labelForAnchor: () => "Target", focusTarget: () => {}, onAction: intent => h.actions.push(intent) });
+    }, view);
+    const item = (id: string) => page.locator(`[data-comment-thread="${id}"]`);
+    const pill = (id: string) => item(id).locator("[data-comment-type]");
+    const colours = (id: string) => pill(id).evaluate(node => { const style = getComputedStyle(node); return [style.color, style.backgroundColor, style.borderTopColor]; });
+    expect(await pill("thread-0").innerText()).toBe("Citation");
+    expect(await colours("thread-0")).toEqual(["rgb(53, 61, 110)", "rgb(230, 231, 240)", "rgb(86, 96, 154)"]);
+    expect(await pill("thread-1").innerText()).toBe("Production note");
+    expect(await colours("thread-1")).toEqual(["rgb(31, 90, 51)", "rgb(234, 245, 237)", "rgb(31, 90, 51)"]);
+    expect(await pill("thread-2").count()).toBe(0);
+
+    await item("thread-0").click();
+    expect(await page.locator("#root [data-comment-type]").innerText()).toBe("Citation");
+    expect(await page.locator("#root textarea").count()).toBe(0);
+    expect(await page.getByText("Citations don’t take replies.", { exact: true }).count()).toBe(1);
+    expect(await page.locator("[data-discussion-heading]").evaluate(node => node === document.activeElement)).toBe(true);
+    // A refresh does not bring a reply box back, and an Editor can still resolve it.
+    await page.evaluate(view => { (window as unknown as Harness).panel.update({ view }); }, { ...view, commentRevision: view.commentRevision + 1 });
+    expect(await page.locator("#root textarea").count()).toBe(0);
+    await page.getByRole("button", { name: "Resolve", exact: true }).click();
+    expect(await page.evaluate(() => (window as unknown as Harness).actions)).toEqual([{ kind: "resolve", threadId: "thread-0" }]);
+    await page.getByRole("button", { name: "Back to all comments" }).click();
+    for (const id of ["thread-1", "thread-2"]) {
+      await item(id).click();
+      expect(await page.getByLabel("Reply").count()).toBe(1);
+      expect(await page.getByText("Citations don’t take replies.").count()).toBe(0);
+      await page.getByRole("button", { name: "Back to all comments" }).click();
+    }
+    await page.evaluate(view => { (window as unknown as Harness).panel.update({ view }); }, stale);
+    await page.getByRole("button", { name: "Orphaned comments (1)" }).click();
+    await item("thread-3").click();
+    expect(await page.getByRole("button", { name: "Reattach…" }).count()).toBe(1);
+  } finally { await browser.close(); }
+}, 30_000);

@@ -151,6 +151,8 @@ export function createEdits({ document, status, remount }) {
   let restoreTyping, paintTyping;
   // Session-only selection survives the writer’s region remount.
   let footage = null;
+  // #1839: the one trim whose first save failed. Attaching a writer ends it.
+  let unsavedTrim = null;
   const matchesTrimReceipt = (state, receipt) => !!state && state.undoEpoch === receipt.undoToken &&
     state.document === receipt.head.document && state.revision === receipt.head.revision &&
     state.digest === receipt.head.digest && state.undo.at(-1)?.label === "Trim footage";
@@ -336,7 +338,8 @@ export function createEdits({ document, status, remount }) {
     get openPresence() { return writer?.openPresence; },
     onPaintedText(paint) { paintTyping = paint; },
     paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
-    retain(text) { preserve([{ kind: "text", text }]); },
+    /** A whole row's words, on a line of their own. */
+    retain(text) { preserve([{ kind: "text", text: (retainedInput && "\n") + text }]); },
     /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
     async refresh(restore) {
       if (!writer || writing || composing || redraws) return;
@@ -349,7 +352,7 @@ export function createEdits({ document, status, remount }) {
         return { ok: true, focus: place };
       });
     },
-    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; writer = next; notify(); },
+    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; unsavedTrim = null; writer = next; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
     writingTarget(target) {
       return writing && (target === writing.sink ||
@@ -435,6 +438,14 @@ export function createEdits({ document, status, remount }) {
       const result = await owner.presentationHistory(card, projection, direction, owner.read().undoEpoch);
       return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
     },
+    /** #84: Keep or Use one changed Research range; only an accepted Use redraws. */
+    async rangeChoice(choice, view, focus) {
+      const owner = writer;
+      if (!owner?.read().writable) return { ok: false, failure: "unconfirmed" };
+      const result = await owner.rangeChoice(choice, view, focus);
+      if (result.ok && choice === "update" && owner === writer) await redraw();
+      return result;
+    },
     async bindFootage(basis, owner, focus) {
       const result = await writer.bindFootage(basis, owner, focus);
       if (result.ok) await redraw();
@@ -447,16 +458,23 @@ export function createEdits({ document, status, remount }) {
         ? command.clipRowId === card.rowId && command.payloadId === undefined
         : command.payloadId === card.payloadId && command.clipRowId === undefined);
       const exactBefore = ownsCommand && matchesPresentationProjection(basis, card, before) ? before : null;
-      const result = await owner.trim(basis, command, focus);
+      const receiptFor = result => exactBefore?.saved?.enabled && result.head && matchesTrimReceipt(owner.read(), result)
+        ? { before: exactBefore, head: result.head, undoToken: result.undoToken, command } : null;
+      const attempt = unsavedTrim = {};
+      const result = await owner.trim(basis, command, focus, saved => {
+        if (unsavedTrim !== attempt) return;
+        unsavedTrim = null;
+        // Only the panel that made this trim, never one reopened since. It reads the
+        // saved projection itself, so a background retry does not redraw the script.
+        if (owner !== writer || !selection || footage !== selection) return;
+        selection.trimReceipt = receiptFor(saved);
+        if (selection.trimReceipt) notify();
+      });
       if (owner !== writer) return false;
       if (result.ok) {
         // Keep the acknowledged basis across the redraw. The new panel reads
         // the actual saved projection instead of trusting the predicted one.
-        if (selection && footage === selection) {
-          selection.trimReceipt = exactBefore?.saved?.enabled && result.head &&
-            matchesTrimReceipt(owner.read(), result)
-            ? { before: exactBefore, head: result.head, undoToken: result.undoToken, command } : null;
-        }
+        if (selection && footage === selection) selection.trimReceipt = receiptFor(result);
         await redraw();
       }
       return result.ok;

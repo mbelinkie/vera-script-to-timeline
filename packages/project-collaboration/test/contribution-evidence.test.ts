@@ -698,4 +698,17 @@ describe("authorized contribution evidence", () => {
       { stream: "live", position: 2, reason: "invalid_history" },
     ] });
   });
+
+  it("records an edit as its author's own contribution (#1075)", async () => {
+    const h = await project();
+    const threadId = randomUUID(), messageId = randomUUID();
+    const apply = async (expectedCommentRevision: number, operation: unknown) => await h.comments.applyOperation(h.projectId, h.viewer,
+      { expectedCommentRevision, clientMutationId: randomUUID(), operation });
+    await apply(0, { kind: "create", threadId, messageId, body: "First", mentionActorIds: [], anchor: { kind: "block", blockId: h.rowIds[0] } });
+    await apply(1, { kind: "edit", threadId, messageId, body: "Better", mentionActorIds: [] });
+    const { records, final } = await allPages(h, await h.reader.capture(h.projectId, h.viewer));
+    expect(final).toMatchObject({ coverage: "complete", gaps: [] });
+    expect(records.at(-1)).toMatchObject({ actorId: h.viewer.principalId, semanticId: threadId, changeKind: "edit",
+      evidence: { kind: "comment", message: { id: messageId, body: "Better" } } });
+  });
 });
