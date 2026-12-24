@@ -24,7 +24,11 @@ from .review_corrections import corrected_rows, current_corrections
 from .review_memory import last_review, memory_path, remember_review
 from .review_narration import older_read
 from .review_recheck import CHANGED_AGAIN, NOT_CHECKED, changed_again
-from .review_target_rules import inbound_review, outbound_resolve_rows
+from .review_target_rules import (
+    inbound_review,
+    outbound_refused_rows,
+    outbound_resolve_rows,
+)
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import compare_three_way_rows
 from .timeline_baseline import (
@@ -333,6 +337,7 @@ def outbound_review_input(
         "resolveChangedRows": sorted(
             outbound_resolve_rows(review) - corrected_rows(corrections)
         ),
+        "cannotUpdateRows": outbound_refused_rows(review),
         "resolveCorrections": corrections,
         "staleCorrections": sorted(corrected_rows(stale)),
         "offlineSourceIds": sorted(sources),

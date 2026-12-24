@@ -36,4 +36,14 @@ describe("#2067 Keep current script in the next outbound review", () => {
     expect(review.cards).toMatchObject([{ rows: ["r13|r14"], disposition: "blocked", blockedReason: "Not proved." }]);
     expect(review.plan).toBeNull();
   });
+
+  it("gives a correction's own reason before the general one, as Python does", () => {
+    const saved = input("O01b", [kept(["r13"], { cannotUpdate: "Its own reason." })]);
+    const review = buildOutboundReview({
+      ...saved, cannotUpdateRows: { r13: "The general reason." },
+      currentDocument: { ...saved.currentDocument, activeDraft: { blocks: saved.currentDocument.activeDraft.blocks
+        .map((block) => block.id === "r13" ? { ...block, text: `${block.text} Again.` } : block) } },
+    }, context);
+    expect(review.cards).toMatchObject([{ rows: ["r13"], blockedReason: "Its own reason." }]);
+  });
 });
