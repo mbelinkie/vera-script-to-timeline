@@ -59,6 +59,35 @@ it.each([undefined, "Enter", "Space"] as const)("switches panels, Sorting and ba
   });
 }, 90_000);
 
+it("closes the side panel and opens it again in place, giving the script its room (#2061)", async () => {
+  await studio(many, async ({ open }) => {
+    const page = await open("owner", "&panel=stash&stash-view=script"), seen = navigations(page);
+    const width = async () => (await page.locator("#next-page-scroller").boundingBox())!.width;
+    const panel = page.locator("#next-side-panel"), divider = page.locator("#next-body-row > [data-stdiv]");
+    await scrollTo(page, 900);
+    const [at, narrow] = [await top(page), await width()];
+    const close = async () => {
+      await panel.locator("[data-cmt-side-close]").click();
+      await expect.poll(() => panel.isVisible()).toBe(false);
+      await ready(page);
+      expect(query(page)).toEqual({ panel: "closed", "stash-view": "script" });
+      expect(await divider.isVisible()).toBe(false);
+      expect(await width()).toBeGreaterThan(narrow);
+      expect(await top(page)).toBe(at);
+      expect(await focused(page)).toContain("data-stash-btn");
+    };
+    await close();
+    await go(page, "stash");
+    expect([await panel.isVisible(), await divider.isVisible(), await width(), await top(page)]).toEqual([true, true, narrow, at]);
+    await close();
+    await page.goBack();
+    await expect.poll(() => panel.isVisible()).toBe(true);
+    await ready(page);
+    expect(await width()).toBe(narrow);
+    expect(seen).toEqual([]);
+  });
+}, 90_000);
+
 it("opens History in place, and Back, Forward and reload show the view the address names", async () => {
   await studio(many, async ({ open }) => {
     const page = await open("owner"), seen = navigations(page);

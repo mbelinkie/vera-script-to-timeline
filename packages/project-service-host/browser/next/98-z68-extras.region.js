@@ -1,8 +1,7 @@
-import { openAddress } from "./sidebar-navigation.js";
 import { renderZ68, viewAddress, z68Template } from "./z68-extras.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
-import { closeExtrasAddress, rememberArrival } from "./sidebar-navigation.js";
+import { closeExtrasAddress, openAddress, rememberArrival } from "./sidebar-navigation.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
 
 // DF-68 (#1171): Stash's From the script view (TL1107 r4), on the Stash tab when
