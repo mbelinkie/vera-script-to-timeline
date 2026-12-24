@@ -84,7 +84,7 @@ it("serves only the shared spelling modules and allows same-origin module worker
     expect(response?.headers.get("content-security-policy")).toContain("worker-src 'self';");
   }
   for (const name of ["spellcheck-core", "spellcheck-preference", "spellcheck-worker",
-    "spellcheck-vendor", "spellcheck-dictionary-key", "spellcheck-controller", "spellcheck-input"]) {
+    "spellcheck-vendor", "spellcheck-dictionary-key", "spellcheck-controller", "spellcheck-input", "spellcheck-menu"]) {
     const response = await get("/" + name + ".js");
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toBe("text/javascript; charset=utf-8");

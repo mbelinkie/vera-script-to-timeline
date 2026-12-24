@@ -43,6 +43,16 @@ export function lowerThirdRange(row, timing) {
     : "Select the narration words again.";
 }
 
+// Keep the native input's edit history and the existing explicit form save.
+// setRangeText or assigning value would bypass Chromium's native Undo.
+export function replaceLowerThirdSpelling(input, hit, edit) {
+  if (!input.isConnected || input.disabled || input.readOnly || input.value !== hit.text ||
+      input.ownerDocument.activeElement !== input) return false;
+  input.setSelectionRange(edit.start, edit.end);
+  try { return input.ownerDocument.execCommand("insertText", false, edit.text) && input.value === edit.after; }
+  catch { return false; }
+}
+
 export function lowerThirdForm(document, { pinned, current, anchor, save, submitText, preferred = false }) {
   const form = element(document, "form");
   form.className = "lower-third-fields";
@@ -92,6 +102,14 @@ export function lowerThirdForm(document, { pinned, current, anchor, save, submit
       if (key === "topLineOverride" || key === "bottomLineOverride") {
         input.spellcheck = false;
         input.dataset.veraSpelling = "lower-third";
+        input.addEventListener("vera-spelling-prepare", event => {
+          const hit = event.detail?.hit;
+          if (hit?.field !== input || event.detail.adapter) return;
+          const valid = () => input.isConnected && !input.disabled && !input.readOnly &&
+            !fields.hidden && input.value === hit.text;
+          if (valid()) event.detail.adapter = { valid,
+            replace: edit => valid() && replaceLowerThirdSpelling(input, hit, edit) };
+        });
       }
     }
     input.value = badge ? (current?.values[key] ? "custom" : "") : current?.values[key] ?? "";

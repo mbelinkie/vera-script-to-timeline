@@ -100,6 +100,7 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/visual-selection.js", ["visual-selection.js", "text/javascript; charset=utf-8"]],
   ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-menu.js", ["spellcheck-menu.js", "text/javascript; charset=utf-8"]],
   ["/spellcheck-controller.js", ["spellcheck-controller.js", "text/javascript; charset=utf-8"]],
   ["/spellcheck-input.js", ["spellcheck-input.js", "text/javascript; charset=utf-8"]],
   ["/spellcheck.css", ["spellcheck.css", "text/css; charset=utf-8"]],

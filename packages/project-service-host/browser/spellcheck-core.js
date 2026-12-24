@@ -28,9 +28,12 @@ export function lookupForms(value) {
   return { full, base: full.slice(0, suffix.index), suffix: value.slice(suffix.index) };
 }
 
+export const sessionWordKey = value => "session:" + value.normalize("NFC").toLowerCase();
+
 export function checkedToken(token, { correct, accepted, key }) {
   const forms = lookupForms(token.value);
   const known = s => {
+    if (accepted.has(sessionWordKey(s))) return true;
     try { return accepted.has(key(s)); } catch { return false; }
   };
   const valid = s => correct(s.normalize("NFC"));

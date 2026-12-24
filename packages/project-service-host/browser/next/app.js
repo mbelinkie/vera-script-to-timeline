@@ -1,3 +1,4 @@
+import { mountSpellcheckMenu } from "../spellcheck-menu.js";
 import { createSpellcheckController } from "../spellcheck-controller.js";
 import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
@@ -62,7 +63,8 @@ function syncSpelling(project = savedProject) {
     writable: ["editor", "producer"].includes(project.headerContext?.role) && edits.writable && !edits.state()?.restoreLocked });
 }
 edits.subscribe(() => syncSpelling());
-addEventListener("pagehide", event => { if (!event.persisted) spelling.dispose(); });
+const unmountSpellingMenu = mountSpellcheckMenu(document, spelling);
+addEventListener("pagehide", event => { if (!event.persisted) { unmountSpellingMenu(); spelling.dispose(); } });
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 

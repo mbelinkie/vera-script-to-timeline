@@ -1,4 +1,4 @@
-import { spellingTokens } from "./spellcheck-core.js";
+import { spellingTokens, sessionWordKey } from "./spellcheck-core.js";
 import { projectDictionaryWordKey, PROJECT_DICTIONARY_LIMIT } from "./spellcheck-dictionary-key.js";
 import { getSpellcheckEnabled, subscribeSpellcheckPreference } from "./spellcheck-preference.js";
 import { createInputMirror } from "./spellcheck-input.js";
@@ -101,11 +101,12 @@ export function createSpellcheckController({
   const registry = view.CSS?.highlights;
   if (!registry || !view.Highlight || (!makeObserver && !view.IntersectionObserver)) {
     return { setAccess() {}, refreshDictionary() {}, hits: () => [], ignore: () => false,
-      add: async () => false, suggest: async () => null, dispose() {} };
+      add: async () => false, suggest: async () => null, capture: () => null, valid: () => false, subscribeInvalidation: () => () => {}, dispose() {} };
   }
   checker ??= workerClient(view);
   preference ??= { getEnabled: getSpellcheckEnabled, subscribe: subscribeSpellcheckPreference };
-  const fields = new Map(), visible = new Set(), sessionIgnores = new Map();
+  const fields = new Map(), visible = new Set(), sessionIgnores = new Map(), invalidations = new Set();
+  const notifyInvalidation = () => { for (const fn of invalidations) fn(); };
   let context = null, generation = 0, dictionaryGeneration = 0, dictionary = null,
     ignored = new Set(), read = null, retryAt = 0, timer, disposed = false;
   const enabled = () => !disposed && !!context?.writable && preference.getEnabled();
@@ -133,6 +134,7 @@ export function createSpellcheckController({
     view.clearTimeout(timer);
     for (const [field, state] of fields) invalidate(field, state);
     registry.delete(name);
+    notifyInvalidation();
   }
   function schedule() {
     view.clearTimeout(timer);
@@ -210,6 +212,7 @@ export function createSpellcheckController({
           state.hits.every(item => item.range.toString() === item.flag.value)) continue;
       state.hits = [];
       state.text = null;
+      notifyInvalidation();
       if (!tokens.length) { state.text = text; state.signature = signature; state.version = version; continue; }
       const job = { type: "check", tokens, accepted };
       void checker.run(job).then(reply => {
@@ -224,7 +227,7 @@ export function createSpellcheckController({
           return range && [...range.getClientRects()].some(r => overlaps(r, state.rect)) ? [{ flag, range }] : [];
         });
         state.text = text; state.signature = signature; state.version = version;
-        paint();
+        paint(); notifyInvalidation();
       }).catch(() => {});
     }
     paint();
@@ -243,7 +246,7 @@ export function createSpellcheckController({
         invalidate(field, state);
       }
     }
-    paint(); schedule();
+    paint(); schedule(); notifyInvalidation();
   });
   function register(field) {
     if (fields.has(field)) return;
@@ -255,7 +258,7 @@ export function createSpellcheckController({
     if (!state) return;
     invalidate(field, state);
     observer.unobserve(field);
-    fields.delete(field); visible.delete(field);
+    fields.delete(field); visible.delete(field); notifyInvalidation();
   }
   function visit(node, fn) {
     if (node.nodeType !== 1) return;
@@ -265,7 +268,7 @@ export function createSpellcheckController({
   function changed(field) {
     const state = fields.get(field);
     if (!state) return;
-    invalidate(field, state, !eligible(field)); paint(); schedule();
+    invalidate(field, state, !eligible(field)); paint(); schedule(); notifyInvalidation();
   }
   const mutations = (makeMutationObserver ?? (fn => new view.MutationObserver(fn)))(records => {
     let affected = false;
@@ -324,7 +327,24 @@ export function createSpellcheckController({
     ["selectionchange", onSelection], ["focusin", onSelection], ["focusout", onSelection], ["scroll", onViewport]];
   for (const [event, listener] of listeners) document.addEventListener(event, listener, true);
   view.addEventListener("resize", onViewport);
-  return { setAccess, refreshDictionary,
+  function valid(hit) {
+    if (!hit) return false;
+    const { field, item, text } = hit, state = fields.get(field);
+    return hit.generation === generation && hit.dictionaryGeneration === dictionaryGeneration &&
+      eligible(field) && visible.has(field) && !state?.composing && state?.text === text &&
+      currentText(field) === text && state.hits.includes(item) && item.range.toString() === item.flag.value;
+  }
+  return { setAccess, refreshDictionary, valid,
+    subscribeInvalidation(fn) { invalidations.add(fn); return () => invalidations.delete(fn); },
+    capture(field, x, y) {
+      const state = fields.get(field);
+      if (!eligible(field) || !visible.has(field) || state?.composing || state?.text !== currentText(field)) return null;
+      const inside = rect => x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+      if (!inside(state.rect)) return null;
+      const item = state.hits.find(item => !containsCaret(item.flag, caretOffset(field)) &&
+        [...item.range.getClientRects()].some(inside));
+      return item ? { field, item, text: state.text, generation, dictionaryGeneration } : null;
+    },
     // Phase three can consume these exact, current flags without touching the editor DOM.
     hits(field) {
       const state = fields.get(field);
@@ -332,9 +352,8 @@ export function createSpellcheckController({
         ? state.hits.filter(item => !containsCaret(item.flag, caretOffset(field))) : [];
     },
     ignore(word) {
-      const canonical = key(word);
-      if (!enabled() || !canonical) return false;
-      ignored.add(canonical);
+      if (!enabled() || typeof word !== "string" || !word) return false;
+      ignored.add(key(word) ?? sessionWordKey(word));
       dictionaryGeneration++; clear(); schedule();
       return true;
     },
@@ -353,7 +372,7 @@ export function createSpellcheckController({
     suggest: value => checker.run({ type: "suggest", value }),
     dispose() {
       disposed = true; generation++; clear(); checker.dispose?.(); unsubscribe();
-      mutations.disconnect(); observer.disconnect(); fields.clear(); visible.clear();
+      mutations.disconnect(); observer.disconnect(); fields.clear(); visible.clear(); invalidations.clear();
       for (const [event, listener] of listeners) document.removeEventListener(event, listener, true);
       view.removeEventListener("resize", onViewport);
     },

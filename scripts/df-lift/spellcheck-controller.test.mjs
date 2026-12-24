@@ -165,3 +165,43 @@ test("session ignore is preserved across access refresh, scoped to the project",
   assert.deepEqual(f.jobs.at(-1).job.accepted, []);
   f.controller.dispose();
 });
+
+test("menu captures only the painted flag's visible rect and rejects stale actions across text and access changes", async () => {
+  const f = fixture();
+  f.access("p"); f.visible(f.first); await f.run();
+  f.reads[0].resolve(receipt("p")); await turn();
+  f.jobs[0].resolve({ flags: f.jobs[0].job.tokens.map(flag) }); await turn();
+  assert.equal(f.controller.capture(f.first, 101, 10), null);
+  assert.equal(f.controller.capture(f.second, 5, 5), null);
+  const hit = f.controller.capture(f.first, 5, 5);
+  assert.ok(f.controller.valid(hit));
+  let invalidated = 0;
+  f.controller.subscribeInvalidation(() => { if (!f.controller.valid(hit)) invalidated++; });
+  f.first.nodes[1].data = "ong";
+  assert.equal(f.controller.valid(hit), false);
+  f.mutate(f.first);
+  assert.ok(invalidated);
+  f.first.nodes[1].data = "ng";
+  assert.equal(f.controller.valid(hit), false, "same text after an edit must not resurrect the hit");
+  await f.run(); f.jobs.at(-1).resolve({ flags: f.jobs.at(-1).job.tokens.map(flag) }); await turn();
+  const newer = f.controller.capture(f.first, 5, 5);
+  assert.ok(f.controller.valid(newer));
+  f.access("p", false, 2);
+  assert.equal(f.controller.valid(newer), false);
+  assert.equal(f.controller.capture(f.first, 5, 5), null);
+  f.controller.dispose();
+});
+
+test("an add receipt after access loss cannot unflag another project", async () => {
+  const f = fixture();
+  f.access("p"); f.visible(f.first); await f.run();
+  f.reads[0].resolve(receipt("p")); await turn();
+  f.jobs[0].resolve({ flags: f.jobs[0].job.tokens.map(flag) }); await turn();
+  const add = f.controller.add("wrng");
+  f.access("q"); await f.run();
+  f.reads[1].resolve({ projectId: "p", word: "wrng", changed: true });
+  assert.equal(await add, false);
+  f.reads[2].resolve(receipt("q")); await turn();
+  assert.deepEqual(f.jobs.at(-1).job.accepted, []);
+  f.controller.dispose();
+});

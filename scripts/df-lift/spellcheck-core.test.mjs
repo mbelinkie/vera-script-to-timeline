@@ -121,3 +121,37 @@ test("initial false and unavailable localStorage preserve in-memory choice", () 
   assert.equal(blocked.getEnabled(), true);
   blocked.dispose();
 });
+
+test("spelling menu caps safe suggestions and routes exact suffix-preserving correction once", async () => {
+  const { suggestionsFrom, replacementFor, performSpellingReplacement } = await import("../../packages/project-service-host/browser/spellcheck-menu.js");
+  assert.deepEqual(suggestionsFrom({ suggestions: ["wrong", "wrong", "\n", "", "wring", "rang", "ring", "wing", "extra"] }),
+    ["wrong", "wring", "rang", "ring", "wing"]);
+  const hit = { text: "a wrng’s word", item: { flag: { start: 2, end: 8, replaceEnd: 6, value: "wrng’s" } } };
+  assert.deepEqual(replacementFor(hit, "wrong"), { start: 2, end: 6, text: "wrong", after: "a wrong’s word" });
+  let current = true, writable = true, calls = 0;
+  const controller = { valid: () => current };
+  const adapter = { valid: () => writable, replace(edit) { calls++; assert.equal(edit.after, "a wrong’s word"); return true; } };
+  assert.equal(performSpellingReplacement(controller, hit, adapter, "wrong"), true);
+  current = false;
+  assert.equal(performSpellingReplacement(controller, hit, adapter, "wrong"), false);
+  current = true; writable = false;
+  assert.equal(performSpellingReplacement(controller, hit, adapter, "wrong"), false);
+  assert.equal(calls, 1);
+});
+
+test("lower-third spelling uses the native input's replacement command, never a separate save", async () => {
+  const { replaceLowerThirdSpelling } = await import("../../packages/project-service-host/browser/lower-third.js");
+  const input = { isConnected: true, value: "a wrng word",
+    setSelectionRange(start, end) { this.start = start; this.end = end; } };
+  const commands = [];
+  input.ownerDocument = { activeElement: input, execCommand(...args) {
+    commands.push(args);
+    input.value = input.value.slice(0, input.start) + args[2] + input.value.slice(input.end);
+    return true;
+  } };
+  const hit = { text: input.value }, edit = { start: 2, end: 6, text: "wrong", after: "a wrong word" };
+  assert.equal(replaceLowerThirdSpelling(input, hit, edit), true);
+  assert.deepEqual(commands, [["insertText", false, "wrong"]]);
+  assert.equal(replaceLowerThirdSpelling(input, hit, edit), false);
+  assert.equal(commands.length, 1);
+});
