@@ -149,6 +149,77 @@ it("stops at the end of the row, stays on its last picture, and plays it again f
   expect(await state()).toMatchObject({ status: "playing", rowId: row(3).rowId });
 }, 60_000);
 
+it("still stops at the end of the row after a seek inside it, and plays on after a seek outside it", async () => {
+  await open();
+  const { rowId, startFrame, endFrame: end } = row(0);
+  const seek = (to: Parameters<PreviewPlayer["seek"]>[0]) => page.evaluate(value => (window as unknown as Page_).preview.player.seek(value), to);
+  const playRow = () => page.evaluate(id => (window as unknown as Page_).preview.player.playRow(id), rowId);
+  expect(await playRow()).toBe("playing");
+  // Back to the row's own start, then on to its last second: two seeks, still the same row.
+  expect(await seek({ rowId })).toBe("playing");
+  expect((await state()).frame).toBeLessThan(startFrame + 24);
+  expect(await seek(end - 24)).toBe("playing");
+  await expect.poll(async () => { const { status, frame } = await state(); return status === "paused" || frame > end; }).toBe(true);
+  expect(await state()).toMatchObject({ status: "paused", frame: end, rowId });
+  await page.waitForTimeout(400);
+  const { events } = await sound(), on = events.findLast(event => event.type === "on")!, off = events.at(-1)!;
+  // The sound itself ends with the row: 24 frames after the last seek.
+  expect(off.type).toBe("off");
+  expect(off.time - on.time).toBeCloseTo(24 / rate, 1);
+  // The row's end frame is the next row's first, so it is outside. The row is left and the script plays on past the next cut.
+  await playRow();
+  expect(await seek(end)).toBe("playing");
+  await expect.poll(async () => (await state()).frame).toBeGreaterThan(end + 12);
+  expect(await state()).toMatchObject({ status: "playing", rowId: row(1).rowId });
+  await playRow();
+  expect(await seek(row(1).endFrame - 12)).toBe("playing");
+  await expect.poll(async () => (await state()).rowId).toBe(row(2).rowId);
+  expect((await state()).status).toBe("playing");
+  expect(errors).toEqual([]);
+}, 60_000);
+
+it.each(["paused", "playing"] as const)("keeps the picture on screen as it was until an earlier clip is ready, when %s", async status => {
+  // Clips 5 and 6 follow each other in one row, so clip 6 stays loaded for its cut after a seek back into clip 5.
+  const target = expected.shots.find(shot => shot.file === clipFile(5))!, later = expected.shots.find(shot => shot.file === clipFile(6))!;
+  await open(async at => at.route(`**/${clipFile(5)}`, async route => { await new Promise(resolve => { setTimeout(resolve, 600); }); await route.continue(); }));
+  const from = Math.round((later.start + 1) * rate), to = Math.round((later.start - 2) * rate);
+  await (status === "playing" ? play({ from }) : page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), from));
+  await expect.poll(visibleName).toBe(clipFile(6));
+  await page.waitForTimeout(500);
+  const { before, seen } = await page.evaluate(async ([at, wanted]) => {
+    const { preview } = window as unknown as Page_, samples: { name: string; frame: number; seconds: number; card: string | null }[] = [];
+    void preview.player.seek(at);
+    const still = preview.barcode().frame, began = performance.now();
+    // While playing, carry on over the cut back into the later clip.
+    while (performance.now() - began < 10_000) {
+      await new Promise(resolve => { requestAnimationFrame(resolve); });
+      const { seconds: now, card } = preview.player.state();
+      const name = preview.visibleName();
+      samples.push({ name, frame: name === "card" ? -1 : preview.barcode().frame, seconds: now, card });
+      if (preview.player.state().status === "paused" ? name === wanted.name : now > wanted.until) break;
+    }
+    return { before: still, seen: samples };
+  }, [to, { name: clipFile(5), until: later.start + 0.8 }] as const);
+  const arrived = seen.findIndex(sample => sample.name === clipFile(5));
+  expect(arrived).toBeGreaterThan(0);
+  const waiting = seen.slice(0, arrived).filter(sample => sample.name === clipFile(6));
+  expect(waiting.length).toBeGreaterThan(0);
+  // One frame may still have been on its way to the screen when the clip was stopped.
+  for (const { frame } of waiting) expect([before, before + 1]).toContain(frame);
+  if (status === "paused") {
+    await expect.poll(() => page.evaluate(() => (window as unknown as Page_).preview.barcode().frame)).toBe(Math.round((target.source + seconds(to) - target.start) * rate));
+    return;
+  }
+  // The later clip was sent back to its start once it was off screen, so its cut is on time and in step.
+  const after = seen.filter(sample => sample.seconds > later.start + 0.15);
+  expect(after.length).toBeGreaterThan(5);
+  for (const sample of after) {
+    expect(sample).toMatchObject({ name: clipFile(6), card: null });
+    expect(Math.abs(sample.frame / rate - (later.source + sample.seconds - later.start))).toBeLessThan(0.1);
+  }
+  expect(errors).toEqual([]);
+}, 60_000);
+
 it("never plays two sounds at once, however the controls are pressed", async () => {
   await open();
   const { players, last } = await page.evaluate(async rows => {

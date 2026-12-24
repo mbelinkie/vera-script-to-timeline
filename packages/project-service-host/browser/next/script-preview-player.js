@@ -255,6 +255,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     surface.state = "loading";
     surface.running = false;
     surface.shift = undefined;
+    surface.parkLater = false;
     askFor(surface);
     element.style.objectFit = segment.picture.framingPolicy === "cover" ? "cover" : "contain";
     const signal = surface.controller.signal;
@@ -539,6 +540,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     showPicture(now);
     // The picture it replaced is no longer needed on screen, and while paused there may be no later pass to let it go.
     if (shown !== before) preparePictures(now);
+    parkCovered(now);
     report(now);
     schedule();
   }
@@ -594,7 +596,17 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
       const off = surface.element.currentTime - 0.001 - parkingPlace(surface);
       // Even slightly early would still show the frame before.
       const parked = !surface.running && !surface.ended && surface.state === "ready" && off < near && off > (exact ? -0.0005 : -near);
-      if (!parked) park(surface);
+      // Still on screen after a seek back: moving it now would show its first frames until the earlier picture is up.
+      surface.parkLater = !parked && surface.element === shown && base < surface.item.start - EPSILON;
+      if (!parked && !surface.parkLater) park(surface);
+    }
+  }
+  /** Send a clip that was left on screen to its place, once another picture covers it or its own cut arrives. */
+  function parkCovered(now) {
+    for (const surface of surfaces.values()) {
+      if (!surface.parkLater || surface.state === "failed" || surface.element === shown && surface.item !== segmentAt(now)) continue;
+      surface.parkLater = false;
+      if (!surface.running) park(surface);
     }
   }
   function secondsOf(place) {
@@ -711,10 +723,13 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     play,
     playRow: rowId => play({ from: { rowId }, rowOnly: true }),
     pause() { if (destroyed || status === "paused") return; stop("paused"); if (plan) replace(); tick(); },
-    /** Keeps playing if it was playing. */
+    /** Keeps playing if it was playing. While one row plays, a seek inside it still stops at its end; a seek outside it plays on. */
     seek(to) {
       if (destroyed || !plan) return Promise.resolve("nothing_to_play");
-      if (status === "playing" || status === "loading") return play({ from: to });
+      if (status === "playing" || status === "loading") {
+        const rowId = typeof to === "number" ? rowAt(secondsOf(to))?.rowId : to.rowId;
+        return play({ from: to, rowOnly: until !== null && until.rowId === rowId });
+      }
       const seconds = secondsOf(to);
       if (seconds === null) return Promise.resolve("nothing_to_play");
       run += 1;

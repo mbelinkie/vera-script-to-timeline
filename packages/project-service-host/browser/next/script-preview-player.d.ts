@@ -55,6 +55,10 @@ export interface PreviewPlayer {
   /** Plays one row from its start and stops at its end. */
   playRow(rowId: string): Promise<PreviewPlayResult>;
   pause(): void;
+  /**
+   * Keeps playing if it was playing. While one row plays, a seek inside that row still stops at its end. A seek outside
+   * it leaves the row and plays on; the row's end frame is the next row's first, so it counts as outside.
+   */
   seek(to: PreviewPlace): Promise<PreviewPlayResult | PreviewPlayerStatus>;
   state(): PreviewPlayerState;
   /** Stops all sound, releases media and removes the picture. The player cannot be used again. */
