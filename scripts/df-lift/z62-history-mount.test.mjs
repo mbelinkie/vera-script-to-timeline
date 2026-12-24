@@ -401,7 +401,7 @@ test("actual mount binds saved writer controls, retains name on resize, retries 
   let onWriterChange;
   f.ctx.edits = {state:()=>state,subscribe:fn=>{onWriterChange=fn; return ()=>{};}};
   const calls = [], checkpoints = [];
-  let posts=0;
+  let posts=0, snapshotUnavailable = true;
   const revision = {revision:4,expectedRevision:3,digest,actorId:"saved-actor",clientMutationId:"mutation",
     createdAt:"2026-12-15T00:00:00Z",restoreOrigin:null};
   const reply = (body,status=200) => ({status,ok:status===200,json:async()=>body});
@@ -420,7 +420,10 @@ test("actual mount binds saved writer controls, retains name on resize, retries 
     if (suffix==="/history?limit=20") return reply({projectId,revisions:[revision],nextBeforeRevision:null});
     if (suffix==="/checkpoints?limit=20") return reply({projectId,checkpoints,nextBeforeCheckpointId:null});
     if (suffix==="/checkpoints/"+checkpoints[0]?.checkpointId) return reply({...checkpoints[0],projectId,document});
-    if (suffix==="/history/4") return reply({...head,attribution:revision});
+    if (suffix==="/history/4") {
+      if (snapshotUnavailable) { snapshotUnavailable = false; return reply(null, 503); }
+      return reply({...head,attribution:revision});
+    }
     if (suffix==="/history/compare?fromRevision=4&toRevision=4&detail=structured") return reply({projectId,from:revision,to:revision,changes:[],totalChanges:0,truncated:false,structured:{changes:[],totalChanges:0,truncated:false}});
     assert.fail("Unexpected path "+path);
   };
@@ -454,6 +457,12 @@ test("actual mount binds saved writer controls, retains name on resize, retries 
   assert.match(f.root().textContent,/Named cut/);
   assert.equal(f.root().querySelector("[data-r32cp-restore]").attrs.disabled,"");
   await activate(f.root().querySelector("[data-r32cp-compare]"),"click");
+  assert.match(f.root().textContent, /Saved comparison unavailable. Try again/);
+  assert.equal(f.root().querySelector("[data-z62-visual-host]"), null);
+  const retry = f.root().querySelector("[data-z62-compare-retry]");
+  assert.equal(retry.textContent, "Retry comparison");
+  await activate(retry, "click");
+  assert.equal(f.root().querySelector("[data-z62-compare-retry]"), null);
   assert.match(f.root().textContent,/Named cut · Revision 4 · Not approved → Current saved revision 4/);
   assert.match(f.root().textContent,/No supported saved Script changes between these revisions/);
   assert.equal(f.ctx.document.activeElement, f.root().querySelector("[data-z62-compare-picker]"));

@@ -37,11 +37,11 @@ test("bounded navigation uses stable passage keys and exact contextual rows", ()
   const bare = passageView(data, p, "after", null, false);
   assert.deepEqual(bare.view.document.activeDraft.blocks.map(r => r.id), [b.id]);
   assert.equal(bare.selected.row, edited);
-  assert.ok(bare.marks.some(mark => mark.kind === "words" && mark.changed.includes(id(52))));
+  assert.deepEqual(bare.marks, []);
   assert.equal(bare.markFallback, false);
   const context = passageView(data, p, "before", null, true);
   assert.deepEqual(context.view.document.activeDraft.blocks.map(r => r.id), [heading.id, a.id, b.id, c.id]);
-  assert.deepEqual(context.marks, []);
+  assert.ok(context.marks.some(mark => mark.kind === "words" && mark.changed.includes(id(50))));
   assert.deepEqual(data, snapshot);
   const many = Array.from({length: 80}, (_, i) => ({key: String(i)}));
   assert.equal(passageSelection(many, "40", 1), many[41]);
@@ -61,7 +61,7 @@ test("a real visual boundary change uses saved bracket identities, not offsets",
   ] } });
   const data = compare(doc([make(71, "two")]), doc([make(72, "three")]),
     [change("visual", id(702), ["edited"], ["boundaryBefore"])]);
-  const p = data.passages[0], model = passageView(data, p, "after", null, false);
+  const p = data.passages[0], model = passageView(data, p, "before", null, false);
   assert.ok(model.marks.some(m => m.kind === "boundary" && m.edges.some(edge => edge.slotId === id(702) && edge.side === "start")));
   assert.deepEqual(savedAnchorFacts(p.changes[0], "before", data.before), ["Boundary: before “two”"]);
   assert.deepEqual(savedAnchorFacts(p.changes[0], "after", data.after), ["Boundary: before “three”"]);
@@ -78,10 +78,10 @@ test("absent sides, mixed edits and cross-parent changes never invent rows or ma
   assert.equal(passageView(data, moved, "after", null, false).frame, "moved");
   const complex = compare(doc([b]), doc([row(5, [[51, "word"]], { notes: ["different"] })]),
     [change("row", b.id, ["edited"], ["text", "tokens", "notes"])]);
-  const fallback = passageView(complex, complex.passages[0], "after", null, false);
+  const fallback = passageView(complex, complex.passages[0], "before", null, false);
   assert.equal(fallback.markFallback, true);
   assert.deepEqual(fallback.marks, []);
-  assert.equal(fallback.selected.row.text, "word");
+  assert.equal(fallback.selected.row.text, "Old word");
   const only = compare(doc([b]), doc([]), [change("row", b.id, ["removed"])]);
   assert.equal(passageView(only, only.passages[0], "after", null, true).view, null);
   const card = { id: id(91), kind: "content", payload: { kind: "undefined" } };
@@ -158,19 +158,18 @@ test("comparison controls are read-only, render safe text, recover mark failure 
   assert.deepEqual(host.all("button").map(n => n.textContent), ["Previous passage", "Next passage", "Show surrounding rows"]);
   assert.equal(host.all("button")[0].disabled, true);
   assert.equal(host.all("input").length, 0);
-  assert.equal(calls.length, 2);
-  const side = host.all("select")[1];
-  side.value = "before"; side.events.change();
-  await instance.settled();
-  assert.equal(instance.state().side, "before");
-  assert.equal(calls.at(-1).revision, 1);
+  assert.deepEqual(calls.map(call => call.revision), [1, 2, 1]);
+  assert.deepEqual(instance.state().rowIds, { before: b.id, after: b.id });
+  assert.deepEqual(calls[1].marks, []);
+  assert.deepEqual(calls[2].marks, []);
   host.all("button")[1].events.click();
+  await instance.settled();
   assert.match(host.textContent, /Not present in this saved revision/);
   assert.equal(instance.state().key, data.passages[1].key);
   assert.equal(host.all("button")[1].disabled, true);
   instance.close(); instance.close();
   assert.deepEqual(host.children, []);
-  assert.deepEqual(disposed, [2, 1]);
+  assert.deepEqual(disposed, [1, 2, 2]);
 });
 
 test("Stash context uses real saved outline rows and does not fabricate an active draft", () => {
@@ -199,4 +198,34 @@ test("empty and capped comparisons have honest counts without mounting unrelated
   await capped.settled();
   assert.match(host.textContent, /Showing 1 of 300 changes/);
   capped.close();
+});
+
+test("paired passage mounts both exact revisions, with checkpoint inline marks", async () => {
+  const data = compare(doc([heading, a, b]), doc([heading, a, edited]),
+    [change("row", b.id, ["edited"], ["text", "tokens"])]);
+  const document = { createElement: tag => new Element(tag) }, host = new Element("host"), calls = [];
+  const instance = mountHistoryVisualCompare({ document, host, comparison: data,
+    mountRows: async args => { calls.push(args); } });
+  await instance.settled();
+  assert.deepEqual(calls.map(call => call.revision).sort(), [1, 2]);
+  assert.ok(calls.find(call => call.revision === 1).marks.some(mark => mark.kind === "words" && mark.changed.includes(id(50))));
+  assert.deepEqual(calls.find(call => call.revision === 2).marks, []);
+  const pair = host.all("div").find(el => el.attrs.class === "history-visual-pair");
+  assert.equal(pair.children.length, 2);
+  assert.match(pair.children[0].textContent, /Checkpoint.*Position 3.*Old word/);
+  assert.match(pair.children[1].textContent, /Current saved revision.*Position 3.*New word/);
+  instance.close();
+});
+
+test("a visual card fact reports its containing draft row position, not its slot index", async () => {
+  const slot = { id: id(91), kind: "content", payload: { kind: "undefined" } };
+  const data = compare(doc([heading, a, { ...b, primaryVisualSequence: { slots: [slot] } }]),
+    doc([heading, a, { ...b, primaryVisualSequence: { slots: [{ ...slot, version: 2 }] } }]),
+    [change("visual", slot.id, ["edited"], ["version"])]);
+  const document = { createElement: tag => new Element(tag) }, host = new Element("host");
+  const instance = mountHistoryVisualCompare({ document, host, comparison: data, mountRows: async () => {} });
+  await instance.settled();
+  const fact = host.all("article")[0];
+  assert.equal(fact.textContent.match(/Position 3/g)?.length, 2, fact.textContent);
+  instance.close();
 });

@@ -19,6 +19,13 @@ const prose = row => row?.text ?? row?.title ?? (row?.type === "visual_only" ? "
 const location = loc => loc ? [loc.area === "draft" ? "Draft" : loc.area === "stash" ? "Stash" : "Document",
   loc.sectionTitle, loc.area !== "document" ? "Position " + (loc.index + 1) : null].filter(Boolean).join(" · ") : "Not present";
 
+// The structured child location index is relative to its parent collection.
+function rowLocation(snapshot, loc) {
+  if (!loc?.rowId || loc.area !== "draft") return loc;
+  const index = snapshot.activeDraft.blocks.findIndex(row => row.id === loc.rowId);
+  return index < 0 ? loc : { ...loc, index };
+}
+
 export function passageSelection(passages, key, step = 0) {
   if (!passages.length) return null;
   const at = passages.findIndex(passage => passage.key === key);
@@ -93,9 +100,9 @@ export function passageView(comparison, passage, side, rowId, context) {
   const rowChange = passage.changes.find(change => change.surface === "row" && change.entityId === selected?.id);
   const frame = rowChange?.kinds.find(kind => ["moved", "added", "removed"].includes(kind)) ?? null;
   let marks = [], markFallback = false;
-  if (side === "after" && selected && block?.type !== "section" && view) {
+  if (side === "before" && selected && block?.type !== "section" && view) {
     try {
-      const found = reviewPassageMarks(comparison.before, comparison.after, id);
+      const found = reviewPassageMarks(comparison.after, comparison.before, id);
       marks = found.filter(mark => mark.kind !== "removed-cards");
       markFallback = found.length !== marks.length || (!marks.length && passage.changes.some(c => c.kinds.includes("edited")));
     } catch { markFallback = true; }
@@ -238,7 +245,7 @@ function appendFacts(document, root, comparison, passage) {
     const pair = node(document, "div", null, { class: "history-visual-fact-pair" });
     for (const side of sides) {
       const loc = change[side + "Location"], part = node(document, "div");
-      part.append(node(document, "b", labels[side]), node(document, "p", location(loc)));
+      part.append(node(document, "b", labels[side]), node(document, "p", location(rowLocation(comparison[side], loc))));
       const text = loc && prose(loc.item);
       if (text) part.append(node(document, "p", text, { class: "history-visual-prose" }));
       for (const fact of savedAnchorFacts(change, side, comparison[side])) part.append(node(document, "p", fact));
@@ -261,9 +268,10 @@ function appendFacts(document, root, comparison, passage) {
 export function mountHistoryVisualCompare({ document, host, comparison, checkpoint,
   initial = {}, mountRows = mountSavedRows, onState = () => {} }) {
   const passages = comparison.passages;
-  const state = { key: passageSelection(passages, initial.key)?.key, side: sides.includes(initial.side) ? initial.side : "after",
-    context: !!initial.context, rowId: initial.rowId };
-  const owner = createStageOwner();
+  const state = { key: passageSelection(passages, initial.key)?.key,
+    context: !!initial.context, rowIds: { ...initial.rowIds } };
+  const owners = Object.fromEntries(sides.map(side => [side, createStageOwner()]));
+  const close = () => { try { owners.before.close(); } finally { owners.after.close(); } };
   const root = node(document, "section", null, { class: "history-visual-compare", "aria-label": "Saved visual comparison" });
   host.append(root);
   const count = comparison.truncated ? "Showing " + comparison.changes.length + " of " + comparison.totalChanges + " changes" :
@@ -275,90 +283,96 @@ export function mountHistoryVisualCompare({ document, host, comparison, checkpoi
     node(document, "p", count, { role: "status" }));
   if (!passages.length) {
     root.append(node(document, "p", "No supported saved Script changes between these revisions."));
-    return { close() { try { owner.close(); } finally { root.remove(); } }, state: () => ({ ...state }), settled: () => Promise.resolve() };
+    return { close() { try { close(); } finally { root.remove(); } }, state: () => ({ ...state, rowIds: { ...state.rowIds } }), settled: () => Promise.resolve() };
   }
   const controls = node(document, "div", null, { class: "history-visual-controls" });
   const previous = node(document, "button", "Previous passage", { "data-history-visual-control": "previous" });
   const next = node(document, "button", "Next passage", { "data-history-visual-control": "next" });
   const picker = node(document, "select", null, { "aria-label": "Changed passage", "data-history-visual-control": "passage" });
   for (const [i, passage] of passages.entries()) picker.append(node(document, "option", (i + 1) + ". " + passageTitle(passage), { value: passage.key }));
-  const sidePicker = node(document, "select", null, { "aria-label": "Viewing saved revision", "data-history-visual-control": "side" });
-  for (const side of sides) sidePicker.append(node(document, "option", labels[side], { value: side }));
   const context = node(document, "button", "Show surrounding rows", { "aria-pressed": "false", "data-history-visual-control": "context" });
-  controls.append(previous, picker, next, sidePicker, context);
+  controls.append(previous, picker, next, context);
   const content = node(document, "div", null, { class: "history-visual-content" });
-  root.append(controls, content);
+  root.append(controls, node(document, "p", "Inline marks on the checkpoint are relative to the current saved revision."), content);
   let pending = Promise.resolve();
-  const changePassage = key => { state.key = key; state.rowId = undefined; draw(); };
+  const changePassage = key => { state.key = key; state.rowIds = {}; draw(); };
   previous.addEventListener("click", () => changePassage(passageSelection(passages, state.key, -1).key));
   next.addEventListener("click", () => changePassage(passageSelection(passages, state.key, 1).key));
   picker.addEventListener("change", () => changePassage(passageSelection(passages, picker.value).key));
-  sidePicker.addEventListener("change", () => { state.side = sidePicker.value; state.rowId = undefined; draw(); });
   context.addEventListener("click", () => { state.context = !state.context; draw(); });
   function draw() {
-    owner.clear();
+    for (const side of sides) owners[side].clear();
     pending = Promise.resolve();
     const passage = passageSelection(passages, state.key), at = passages.indexOf(passage);
-    picker.value = passage.key; sidePicker.value = state.side;
+    picker.value = passage.key;
     previous.disabled = at === 0; next.disabled = at === passages.length - 1;
     context.textContent = state.context ? "Hide surrounding rows" : "Show surrounding rows";
     context.setAttribute("aria-pressed", String(state.context));
-    const model = passageView(comparison, passage, state.side, state.rowId, state.context);
-    state.rowId = model.selected?.id;
-    onState({ ...state });
     content.replaceChildren(node(document, "h3", (at + 1) + " of " + passages.length + " · " + passageTitle(passage)));
-    if (model.rows.length > 1) {
-      const rowPicker = node(document, "select", null, { "aria-label": "Row in selected passage", "data-history-visual-control": "row" });
-      for (const row of model.rows) rowPicker.append(node(document, "option", (prose(row.row) || row.row.type).slice(0, 100), { value: row.id }));
-      rowPicker.value = state.rowId;
-      rowPicker.addEventListener("change", () => { state.rowId = rowPicker.value; draw();
-        content.querySelector('[aria-label="Row in selected passage"]')?.focus(); });
-      content.append(rowPicker);
-    }
-    const selectedLocation = model.selected?.loc;
-    // A child card's index is its slot index, not the selected row's position.
-    const selectedRowLocation = selectedLocation?.area === "draft" && model.selected
-      ? { ...selectedLocation, index: comparison[state.side].activeDraft.blocks.findIndex(row => row.id === model.selected.id) }
-      : selectedLocation;
-    content.append(node(document, "p", labels[state.side] + " · " + location(selectedRowLocation ?? passage[state.side])));
-    if (model.absent) content.append(node(document, "p", "Not present in this saved revision." +
-      (model.contextOnly ? " Showing retained neighboring context." : "")));
-    // The shared canvas is inert. Preserve an accessible exact row excerpt
-    // even when the change belongs only to a child card.
-    if (model.selected && prose(model.selected.row)) content.append(node(document, "p", prose(model.selected.row), { class: "history-visual-prose" }));
-    if (state.context && (model.view || model.stashContext.length)) {
-      const contextRows = model.view ? model.view.document.activeDraft.blocks.filter(row => row.id !== model.selected?.id) : model.stashContext;
-      const contextList = node(document, "ul", null, { "aria-label": "Saved surrounding rows" });
-      for (const row of contextRows) if (prose(row)) contextList.append(node(document, "li", prose(row)));
-      if (contextList.children.length) content.append(contextList);
-    }
-    const notice = node(document, "p", model.markFallback ? "Some changes use exact saved details instead of inline marks." :
-      !model.view && !model.absent ? "Shared row view unavailable for this passage; exact saved details below." : "");
-    content.append(notice);
-    const facts = node(document, "div", null, { class: "history-visual-facts" });
-    appendFacts(document, facts, comparison, passage);
-    if (model.view) {
-      // Inert viewer rows cannot activate even a shared inspection control.
-      // Exact prose/anchors and changes remain available outside the inert view.
+    const pair = node(document, "div", null, { class: "history-visual-pair" });
+    const mounts = [];
+    // Each side owns its isolated read-only renderer. Both are visible for the
+    // same passage and each independently disposes a superseded mount.
+    for (const side of sides) {
+      const model = passageView(comparison, passage, side, state.rowIds[side], state.context);
+      state.rowIds[side] = model.selected?.id;
+      const column = node(document, "section", null, { class: "history-visual-side", "data-history-visual-side": side });
+      pair.append(column);
+      const heading = node(document, "div", null, { class: "history-visual-side-heading" });
+      heading.append(node(document, "h4", labels[side]),
+        node(document, "p", location(rowLocation(comparison[side], model.selected?.loc ?? passage[side]))));
+      if (model.rows.length > 1) {
+        const key = "row-" + side;
+        const rowPicker = node(document, "select", null, { "aria-label": labels[side] + " row in selected passage",
+          "data-history-visual-control": key });
+        for (const row of model.rows) rowPicker.append(node(document, "option", (prose(row.row) || row.row.type).slice(0, 100), { value: row.id }));
+        rowPicker.value = state.rowIds[side];
+        rowPicker.addEventListener("change", () => { state.rowIds[side] = rowPicker.value; draw();
+          content.querySelector('[data-history-visual-control="' + key + '"]')?.focus(); });
+        heading.append(rowPicker);
+      }
+      column.append(heading);
+      const excerpt = node(document, "div");
+      if (model.absent) excerpt.append(node(document, "p", "Not present in this saved revision." +
+        (model.contextOnly ? " Showing retained neighboring context." : "")));
+      if (model.selected && prose(model.selected.row)) excerpt.append(node(document, "p", prose(model.selected.row), { class: "history-visual-prose" }));
+      column.append(excerpt);
+      const surrounding = node(document, "div");
+      if (state.context && (model.view || model.stashContext.length)) {
+        const contextRows = model.view ? model.view.document.activeDraft.blocks.filter(row => row.id !== model.selected?.id) : model.stashContext;
+        const contextList = node(document, "ul", null, { "aria-label": labels[side] + " surrounding rows" });
+        for (const row of contextRows) if (prose(row)) contextList.append(node(document, "li", prose(row)));
+        if (contextList.children.length) surrounding.append(contextList);
+      }
+      column.append(surrounding);
+      const notice = node(document, "p", model.markFallback ? "Some changes use exact saved details instead of inline marks." :
+        !model.view && !model.absent ? "Shared row view unavailable for this passage; exact saved details below." : "");
+      column.append(notice);
+      const canvas = node(document, "div", null, { class: "history-visual-canvas" });
+      column.append(canvas);
+      if (!model.view) continue;
       const visual = node(document, "div", null, { class: "history-visual-stage", inert: "", "aria-hidden": "true" });
-      content.append(visual);
-      const revision = state.side === "before" ? comparison.fromRevision : comparison.toRevision;
-      pending = owner.replace(async (current, own) => {
+      canvas.append(visual);
+      const revision = side === "before" ? comparison.fromRevision : comparison.toRevision;
+      mounts.push(owners[side].replace(async (current, own) => {
         const args = { document, view: model.view, revision, current, own, rowId: model.selected?.id, frame: model.frame };
         try { return await mountRows({ ...args, host: visual, marks: model.marks }); }
         catch (error) {
           if (!current() || !model.marks.length) throw error;
-          // A valid snapshot may not have a matching shared mark target.
-          // Retry plain exact rows once, in a fresh shadow host.
           const plain = node(document, "div", null, { class: "history-visual-stage", inert: "", "aria-hidden": "true" });
           visual.replaceWith(plain);
           notice.textContent = "Inline marks unavailable; showing exact saved rows and change details.";
           return mountRows({ ...args, host: plain, marks: [] });
         }
-      }, () => { notice.textContent = "Shared row view unavailable; exact saved details below."; });
+      }, () => { notice.textContent = "Shared row view unavailable; exact saved details below."; }));
     }
+    onState({ ...state, rowIds: { ...state.rowIds } });
+    content.append(pair);
+    pending = Promise.all(mounts);
+    const facts = node(document, "div", null, { class: "history-visual-facts" });
+    appendFacts(document, facts, comparison, passage);
     content.append(facts);
   }
   draw();
-  return { close() { try { owner.close(); } finally { root.remove(); } }, state: () => ({ ...state }), settled: () => pending };
+  return { close() { try { close(); } finally { root.remove(); } }, state: () => ({ ...state, rowIds: { ...state.rowIds } }), settled: () => pending };
 }

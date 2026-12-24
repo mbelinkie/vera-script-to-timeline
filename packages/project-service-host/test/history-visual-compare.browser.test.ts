@@ -78,6 +78,21 @@ it("#690 compares two immutable checkpoints in rebuilt History for all three rol
           const next = compare.getByRole("button", { name: "Next passage" });
           await next.click();
           await expect.poll(factText).toContain("Modified word 1");
+          const before = compare.locator('[data-history-visual-side="before"]');
+          const after = compare.locator('[data-history-visual-side="after"]');
+          const rowSelector = '[data-z20-block="' + rows[1]!.id + '"]';
+          await expect.poll(() => before.locator(rowSelector).count()).toBe(1);
+          await expect.poll(() => after.locator(rowSelector).count()).toBe(1);
+          await expect.poll(() => before.locator(rowSelector + ' [data-review-mark="words"]').count()).toBeGreaterThan(0);
+          expect(await after.locator(rowSelector + ' [data-review-mark="words"]').count()).toBe(0);
+          const pairedGeometry = () => compare.locator(".history-visual-pair").evaluate(el => {
+            const [oldSide, newSide] = Array.from(el.querySelectorAll(".history-visual-canvas"));
+            if (!oldSide || !newSide) return false;
+            const left = oldSide.getBoundingClientRect(), right = newSide.getBoundingClientRect();
+            return left.width > 0 && right.width > 0 && left.right <= right.left &&
+              Math.abs(left.top - right.top) <= 1 && right.right <= innerWidth + 1;
+          });
+          expect(await pairedGeometry()).toBe(true);
           const passage = compare.getByRole("combobox", { name: "Changed passage" });
           const moved = passage.locator("option").filter({ hasText: "Moved" });
           expect(await moved.count()).toBeGreaterThan(0);
@@ -90,6 +105,7 @@ it("#690 compares two immutable checkpoints in rebuilt History for all three rol
           await expect.poll(() => root.getAttribute("data-df-variant")).toBe("1024x768");
           await expect.poll(() => compare.getByRole("button", { name: "Hide surrounding rows" }).getAttribute("aria-pressed")).toBe("true");
           expect(await compare.getByRole("button", { name: "Hide surrounding rows" }).evaluate(el => document.activeElement === el)).toBe(true);
+          expect(await pairedGeometry()).toBe(true);
           expect(await root.evaluate(el => {
             const box = el.getBoundingClientRect();
             return box.left >= 0 && box.top >= 0 && box.right <= innerWidth + 1 && box.bottom <= innerHeight + 1;
