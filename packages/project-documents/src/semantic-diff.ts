@@ -1,3 +1,4 @@
+import { presenterWordChoicesV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 
 import { fingerprint, ProjectDocumentInputError } from "./model.js";
@@ -420,8 +421,18 @@ function summarizePresenterChoices(rows: readonly StructuredChange[], excerpt: (
     const ids = (side: StructuredSide | null) => (content(side)[field] ?? []).map(item => item.id);
     const onlyIn = (one: StructuredSide | null, other: StructuredSide | null) =>
       ids(one).some(id => !ids(other).includes(id));
-    const gained = touched.some(change => onlyIn(change.after, change.before));
-    const lost = touched.some(change => onlyIn(change.before, change.after));
+    // Clearing part of a choice leaves parts with new IDs, and choosing it again
+    // joins them, so what each word uses decides. IDs decide when no word changed.
+    const used = (side: StructuredSide | null) => field !== "presenterReadings" ? [] :
+      [...presenterWordChoicesV2(content(side) as PresenterRow)].map(([wordId, { choice, position }]) =>
+        [wordId, choice.readingId, position, choice.chosenBy].join(" "));
+    const differs = touched.map(({ before, after }) => {
+      const [was, now] = [used(before), used(after)];
+      const words = { gained: now.some(word => !was.includes(word)), lost: was.some(word => !now.includes(word)) };
+      return words.gained || words.lost ? words : { gained: onlyIn(after, before), lost: onlyIn(before, after) };
+    });
+    const gained = differs.some(change => change.gained);
+    const lost = differs.some(change => change.lost);
     // Choosing a take usually replaces another, so gaining one is choosing.
     return [gained && (!lost || field === "presenterReadings") ? added : lost && !gained ? removed : changed];
   });

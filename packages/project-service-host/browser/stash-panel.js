@@ -374,7 +374,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     cancelSaved();
     update();
     status.textContent = ok ? (selection.kind === "duplicate_stash_rows" ?
-      "New copy placed; original kept in Stash." : "Saved material placed in Draft.") :
+      ["New copy placed; original kept in Stash.", ...(typeof ok === "string" ? [ok] : [])].join(" ") : "Saved material placed in Draft.") :
       "Placement not confirmed. Review saved references or script status before trying again.";
     focusOpener(selection.opener, selection.rowId, selection.kind);
   }

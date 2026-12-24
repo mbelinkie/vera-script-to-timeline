@@ -10,7 +10,7 @@ import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMus
 import { parseHoldSeconds, planVisualOnlyReorder, visualOnlyIds } from "./visual-only-actions.js";
 import { mountResearchPanel, renderFootageUseShortcuts, mountOccurrenceFootage } from "./research-panel.js";
 import { mountResearchStillPanel } from "./research-still-panel.js";
-import { applySelectedStashTransfer, captureWholeRowStash, createStashActions, documentStashSnapshot } from "./stash-actions.js";
+import { applySelectedStashTransfer, captureWholeRowStash, createStashActions, documentStashSnapshot, savedNotice } from "./stash-actions.js";
 import { mountStashPanel } from "./stash-panel.js";
 import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
@@ -4041,7 +4041,7 @@ function retryExtrasWrite() {
         else pending.live.recordExtras(label, body.clientMutationId, body.operation);
       }
       typingGroup = null;
-      return true;
+      return savedNotice(pending.receipt) || true;
     }
     const saved = await api(path);
     if (!sameBasis() || saved.document?.projectId !== projectId || saved.document.id !== prior.id ||
@@ -4085,7 +4085,7 @@ function retryExtrasWrite() {
     void refreshProjection(scriptDocument, true, previousProjection);
     void refreshMusicWarnings();
     scheduleRender(true);
-    return true;
+    return savedNotice(pending.receipt) || true;
   }).catch((error) => {
     // A live saved-head guard refuses only after the server checks for a
     // previously committed mutation. Other errors cannot settle a lost receipt.

@@ -87,6 +87,26 @@ describe("saved take choices (#1965)", () => {
     expect(reopened).toEqual(chosen.document);
     expect(serializeAuthoringDocumentV2(reopened)).toBe(JSON.stringify(reopened));
     expect(JSON.stringify(await service.listDocumentRevisions(projectId, viewer))).toContain("Chose takes");
+
+    // Duplicate as new leaves the choices with the original, and the answer says so, also when it is asked for again.
+    const extras = async (expectedRevision: number, operation: unknown, writeSessionId: string) => {
+      const input = { expectedRevision, clientMutationId: randomUUID(), writeSessionId, operation };
+      return { input, receipt: await service.applyExtrasOperation(projectId, editor, input) };
+    };
+    const session = await auth.openWriteSession(projectId, editor);
+    const parked = await extras(1, { kind: "stash_rows", rowIds: [rowId], bundleId: randomUUID() }, session);
+    expect(parked.receipt).not.toHaveProperty("warnings");
+    const sectionId = document.activeDraft.blocks[0]!.id;
+    const copied = await extras(2, { kind: "duplicate_stash_rows", rowIds: [rowId],
+      destination: { sectionId, afterRowId: null, beforeRowId: null } }, session);
+    const warnings = [{ code: "PRESENTER_CHOICES_NOT_COPIED", rowId,
+      message: "The copy has no take choices. The saved original keeps them." }];
+    expect(copied.receipt.warnings).toEqual(warnings);
+    expect(await service.applyExtrasOperation(projectId, editor, copied.input))
+      .toEqual({ ...copied.receipt, duplicateDelivery: true });
+    const after = (await service.getDocument(projectId, viewer)).document;
+    expect(after.activeDraft.blocks.find((block) => block.type === "narration")).not.toHaveProperty("presenterReadings");
+    expect(after.stash![0]!.rows[0]).toHaveProperty("presenterReadings");
   });
 });
 

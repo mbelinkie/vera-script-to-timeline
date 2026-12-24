@@ -445,33 +445,77 @@ def _append_presenter_choices(owner: Json, source: Json) -> None:
             owner.setdefault(field, []).extend(deepcopy(added))
 
 
-def _baseline_row(baseline: Json, current: Json | None) -> Json:
+def _baseline_row(baseline: Json, current: Json) -> Json:
     """The frozen row Resolve was built from, with the take choices of today."""
     row: Json = deepcopy(baseline)
-    if current is not None:
-        for field in _PRESENTER_FIELDS:
-            row.pop(field, None)
-        _append_presenter_choices(row, current)
+    for field in _PRESENTER_FIELDS:
+        row.pop(field, None)
+    _append_presenter_choices(row, current)
     return row
 
 
-def _take_back_choices(blocks: list[Json], restored: Json) -> None:
-    """A restored row brings its choices; stop keeping them as a deleted sentence."""
-    ids = {item["id"] for item in restored.get("presenterReadings", [])}
-    for row in blocks:
-        entries = row.get("presenterRemoved")
-        if not entries or not ids:
-            continue
-        kept = [
-            entry
-            for entry in entries
-            if not entry["readings"]
-            or any(item["id"] not in ids for item in entry["readings"])
-        ]
+def _restored_row(case: Json, document: Json, key: str) -> Json:
+    """The frozen row of one the script deleted, with the take choices of today.
+
+    Deleting the row, or clearing it down to its pictures, moved its choices to
+    ``presenterRemoved`` of a row nearby. Those can be newer than the build's, so
+    they come back instead of the build's. The build's shortlist stays: a deleted
+    row's is not kept anywhere.
+    """
+    baseline = next(
+        b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == key
+    )
+    row: Json = deepcopy(baseline)
+    if not any(
+        b.get("type") == "narration"
+        for b in case["currentDocument"]["activeDraft"]["blocks"]
+    ):
+        # No row was left to keep them, so the build has the only copy.
+        return row
+    lists = {
+        "readings": "presenterReadings",
+        "pickups": "presenterPickups",
+        "cuts": "presenterCuts",
+    }
+
+    def anchors(item: Json) -> set[str]:
+        if "at" in item:
+            return {item["at"]["tokenId"]}
+        return {item["words"]["startTokenId"], item["words"]["endTokenId"]}
+
+    words = {token["id"] for token in baseline.get("tokens", [])}
+    for field in lists.values():
+        words.update(*(anchors(item) for item in row.pop(field, [])))
+    row.pop("presenterRemoved", None)
+
+    holders = document["activeDraft"]["blocks"] + [
+        saved for bundle in document.get("stash", []) for saved in bundle["rows"]
+    ]
+    for holder in holders:
+        kept = []
+        for entry in holder.get("presenterRemoved", []):
+            rest = dict(entry)
+            for name, field in lists.items():
+                items = entry.get(name, [])
+                back = [item for item in items if anchors(item) & words]
+                if not back:
+                    continue
+                rest[name] = [item for item in items if item not in back]
+                if not rest[name] and name != "readings":
+                    del rest[name]
+                own = row.setdefault(field, [])
+                for item in deepcopy(back):
+                    # Two kept sentences can hold parts with one ID; keep both.
+                    while any(item["id"] == other["id"] for other in own):
+                        item["id"] = str(uuid5(NAMESPACE_URL, item["id"] + ":again"))
+                    own.append(item)
+            if rest == entry or any(rest.get(name) for name in lists):
+                kept.append(rest)
         if kept:
-            row["presenterRemoved"] = kept
-        else:
-            del row["presenterRemoved"]
+            holder["presenterRemoved"] = kept
+        elif "presenterRemoved" in holder:
+            del holder["presenterRemoved"]
+    return row
 
 
 def _keep_removed_choices(blocks: list[Json], removed: set[str]) -> None:
@@ -715,9 +759,18 @@ def reconcile_script(
             use_baseline = card["decision"] == "Accept Resolve" and card[
                 "state"
             ].startswith("both_")
+            # First, because a covered row can be the one keeping their choices.
+            restored = {
+                row: _restored_row(case, document, row)
+                for row in covered
+                if row not in current
+                or (use_baseline and current[row].get("type") != "narration")
+            }
             source_blocks = [
-                _baseline_row(baseline[row], current.get(row))
-                if use_baseline or row not in current
+                restored[row]
+                if row in restored
+                else _baseline_row(baseline[row], current[row])
+                if use_baseline
                 else deepcopy(current[row])
                 for row in covered
             ]
@@ -794,10 +847,7 @@ def reconcile_script(
         if "rows-moved" in card_kinds:
             current = {b["id"]: b for b in blocks}
             # A row the script deleted is restored from the baseline.
-            passage = [current.get(k) or deepcopy(baseline[k]) for k in keys]
-            for key in keys:
-                if key not in current:
-                    _take_back_choices(blocks, baseline[key])
+            passage = [current.get(k) or _restored_row(case, document, k) for k in keys]
             blocks[:] = [b for b in blocks if b["id"] not in keys]
             structural = True
             _insert(blocks, passage, starts[keys[0]], starts)
@@ -806,14 +856,19 @@ def reconcile_script(
             if index is None:
                 # The script deleted the row the editor changed. Accepting
                 # Resolve restores it from the frozen baseline in place.
-                _take_back_choices(blocks, baseline[key])
-                _insert(blocks, [deepcopy(baseline[key])], starts[key], starts)
+                _insert(
+                    blocks, [_restored_row(case, document, key)], starts[key], starts
+                )
                 structural = True
                 index = next(i for i, b in enumerate(blocks) if b["id"] == key)
             elif card["decision"] == "Accept Resolve" and card["state"].startswith(
                 "both_"
             ):
-                blocks[index] = _baseline_row(baseline[key], blocks[index])
+                blocks[index] = (
+                    _baseline_row(baseline[key], blocks[index])
+                    if blocks[index].get("type") == "narration"
+                    else _restored_row(case, document, key)
+                )
             block = blocks[index]
             # A native bed supersedes its old authored span. Remove that
             # binding too, otherwise the compiler would play both. A bed the

@@ -56,7 +56,10 @@ type Block = ScriptDocumentV2["activeDraft"]["blocks"][number];
 type Row = Exclude<Block, { type: "section" }>;
 export type { RowGapV2 } from "./generated/contracts-v2.js";
 
-/** D135/D146: use the existing ordered visuals-only row when clearing several pictures. */
+/**
+ * D135/D146: use the existing ordered visuals-only row when clearing several pictures.
+ * `settlePresenterChoicesV2` then keeps the row's take choices in the nearest narration row.
+ */
 function clearToVisualOnlyRow(row: NarrationBlockV2): VisualOnlyBlockV2 | AuthoringDiagnosticV2 | null {
   const sequence = row.primaryVisualSequence;
   if (!sequence) return null;
@@ -71,7 +74,7 @@ function clearToVisualOnlyRow(row: NarrationBlockV2): VisualOnlyBlockV2 | Author
     return diagnostic("RANGE_SEQUENCE_UNRESOLVED", "A clip that plays to its own end cannot be moved to wordless playout without losing its timing.");
   }
   if (row.attachedFootage || row.notes.length || row.overlayEvents.length ||
-      row.annotations?.length || row.performanceBeats?.length || hasPresenterChoicesV2(row) ||
+      row.annotations?.length || row.performanceBeats?.length ||
       slots.some((slot) => slot.kind === "content" &&
         (slot.payload.kind === "undefined" || slot.payload.kind === "on_camera" && slot.payload.presenterChoiceId !== null))) {
     return diagnostic("RANGE_SEQUENCE_UNRESOLVED", "Review the row's additional picture or narration settings before clearing all its words.");

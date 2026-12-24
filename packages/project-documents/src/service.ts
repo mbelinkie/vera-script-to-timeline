@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
-import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
 import {
   LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
 } from "@vera/contracts/authoring-v2-local-relink";
@@ -464,6 +464,8 @@ export interface MutationReceipt {
   revision: number;
   digest: string;
   duplicateDelivery: boolean;
+  /** The save succeeded, but the person should know this about it. Absent when there is nothing to say. */
+  warnings?: { code: string; message: string; rowId?: string }[];
 }
 
 export interface ResearchKeepReceipt {
@@ -472,6 +474,13 @@ export interface ResearchKeepReceipt {
   revision: number;
   digest: string;
   unchanged: true;
+}
+
+/** What a copy left out, for its receipt; nothing at all when it left nothing out. */
+function savedWarnings(diagnostics: readonly AuthoringDiagnosticV2[] = []): Pick<MutationReceipt, "warnings"> {
+  const warnings = diagnostics.filter((item) => item.severity === "warning")
+    .map(({ code, message, blockId }) => ({ code, message, ...(blockId ? { rowId: blockId } : {}) }));
+  return warnings.length ? { warnings } : {};
 }
 
 const unavailable = (): ProjectDocumentError =>
@@ -2571,8 +2580,11 @@ export class ProjectDocumentService {
         if (prior.rows[0].request_digest !== requestDigest) throw reused();
         const revision = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
         if (revision.digest !== prior.rows[0].content_digest) throw unavailable();
+        // The first answer may have been lost, so a repeated copy says again what it left out.
+        const copied = !history && command.kind === "duplicate_stash_rows" ? applyExtrasStorageOperation(
+          (await this.selectRevision(db, projectId, revision.revision - 1)).document, command, randomUUID) : null;
         return { projectId, clientMutationId: mutationId, revision: revision.revision,
-          digest: revision.digest, duplicateDelivery: true };
+          digest: revision.digest, duplicateDelivery: true, ...savedWarnings(copied?.diagnostics) };
       }
       // Comments acquire this same head lock: the edit and comment rebase
       // either commit together or roll back together.
@@ -2596,6 +2608,7 @@ export class ProjectDocumentService {
         throw conflict({ currentRevision: int(current.revision), currentDigest: current.content_digest });
       }
       let next: ReturnType<typeof checkedDocument>;
+      let warnings: ReturnType<typeof savedWarnings> = {};
       if (history) {
         const incompatible = () => conflict({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
         const original = await db.query<MutationRow>(
@@ -2632,12 +2645,13 @@ export class ProjectDocumentService {
             { operationCode });
         }
         next = checkedDocument(result.document, projectId, current.document_id);
+        warnings = savedWarnings(command.kind === "duplicate_stash_rows" ? result.diagnostics : []);
       }
       if (next.documentJson === current.document_json) {
         throw new ProjectDocumentError("invalid_request", 400, { operationCode: "ROW_EDIT_NO_CHANGE" });
       }
-      return await this.appendDocumentHead(db, projectId, current, previousDocument,
-        expected, actor, mutationId, requestDigest, next);
+      return { ...await this.appendDocumentHead(db, projectId, current, previousDocument,
+        expected, actor, mutationId, requestDigest, next), ...warnings };
     }, sessionId);
   }
 

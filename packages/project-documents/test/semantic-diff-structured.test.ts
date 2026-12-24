@@ -304,9 +304,43 @@ describe("structured History comparison", () => {
     const marked = change(chosen, { kind: "set_pickup", rowId: a.id, id: id(59020), words: words(a), note: "slower" },
       { kind: "set_shortlist", rowId: a.id, takeId: id(59030), shortlisted: true });
     expect(summarizeRevisionChange(chosen, marked)).toBe("Marked for pickup, shortlisted a take in “Hello world”");
+    expect(summarizeRevisionChange(chosen, change(chosen, { ...use(a, 59040), readingId: id(59001) }))).toBe("Chose takes in “Hello world”");
     const renamed = structuredClone(chosen);
     (renamed.activeDraft.blocks[0] as NarrationBlockV2).notes = ["note"];
     expect(summarizeRevisionChange(before, renamed)).toBe("Edited 1 row");
+  });
+
+  it("says a choice was cleared when parts of it stay on the words around", () => {
+    const a = row(1);
+    const values = ["One", "two.", "Three", "four.", "Five", "six."];
+    a.text = values.join(" ");
+    let offset = 0;
+    a.tokens = values.map((value, index) => {
+      const token = { id: id(61000 + index), value, startOffset: offset, endOffset: offset + value.length };
+      offset += value.length + 1;
+      return token;
+    });
+    const words = (first: number, last: number) => ({ startTokenId: a.tokens[first]!.id, endTokenId: a.tokens[last]!.id });
+    const use = (n: number, readingId: number, from: number, to: number) => ({ kind: "use_reading" as const, rowId: a.id, id: id(n),
+      words: words(from, to), readingId: id(readingId), from, to, chosenBy: "editor" as const });
+    const change = (document: ScriptDocumentV2, ...changes: Extract<RowEditCommandV2, { kind: "edit_presenter_choices" }>["changes"]) =>
+      apply(document, { kind: "edit_presenter_choices", changes });
+    const where = " in “One two. Three four. Five six.”";
+    const chosen = change(doc(a), use(61100, 61200, 0, 5));
+    const cleared = change(chosen, { kind: "clear_readings", rowId: a.id, words: words(2, 3) });
+    expect((cleared.activeDraft.blocks[0] as NarrationBlockV2).presenterReadings).toHaveLength(2);
+    expect(summarizeRevisionChange(chosen, cleared)).toBe("Cleared take choices" + where);
+    // Choosing it again joins the parts, so fewer items are saved than before.
+    const again = change(cleared, use(61101, 61200, 2, 3));
+    expect((again.activeDraft.blocks[0] as NarrationBlockV2).presenterReadings).toHaveLength(1);
+    expect(summarizeRevisionChange(cleared, again)).toBe("Chose takes" + where);
+    expect(summarizeRevisionChange(chosen, change(chosen, use(61102, 61201, 2, 3)))).toBe("Chose takes" + where);
+    // A choice whose words are gone from the script can still be cleared.
+    const gone = structuredClone(chosen);
+    const [item] = (gone.activeDraft.blocks[0] as NarrationBlockV2).presenterReadings!;
+    Object.assign(item.words, { startTokenId: id(61300), endTokenId: id(61301), wordMarks: "zzzz".repeat(6) });
+    expect(summarizeRevisionChange(gone, change(gone, { kind: "clear_reading", rowId: a.id, id: item.id })))
+      .toBe("Cleared take choices" + where);
   });
 
   it("keeps joined graphemes whole at the existing summary excerpt bound", () => {

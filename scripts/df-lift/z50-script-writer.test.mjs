@@ -673,7 +673,7 @@ const placementBefore = { projectId, id: "script-1", schemaVersion: "script-docu
 const placementGap = { sectionId: null, afterRowId: "r1", beforeRowId: "r2" };
 const placementFocus = { undoFocus: { selector: "#saved-more" }, redoFocus: { selector: "#undo" } };
 
-function placementWriter({ mode = "ok", copy = false, delay, saveFails = false } = {}) {
+function placementWriter({ mode = "ok", copy = false, delay, saveFails = false, warnings } = {}) {
   const before = structuredClone(placementBefore);
   const after = structuredClone(before);
   after.activeDraft.blocks.splice(1, 0, { ...before.stash[0].rows[0], id: copy ? "server-copy" : "saved" });
@@ -708,7 +708,7 @@ function placementWriter({ mode = "ok", copy = false, delay, saveFails = false }
       return reply(200, { projectId: mode === "wrong-project" ? "other" : projectId,
         clientMutationId: mode === "wrong-mutation" ? "other" : body.clientMutationId,
         revision: mode === "wrong-revision" ? 9 : serverRevision,
-        digest: mode === "wrong-digest-format" ? "bad" : placementDigest(serverRevision) });
+        digest: mode === "wrong-digest-format" ? "bad" : placementDigest(serverRevision), ...(warnings && { warnings }) });
     }
     assert.equal(init.method, "GET");
     if (mode === "read-failed") return reply(503, {});
@@ -754,6 +754,18 @@ for (const kind of ["restore_stash_rows", "place_stash_rows", "duplicate_stash_r
     assert.deepEqual(w.read().document, before);
   });
 }
+
+test("a copy saved without its take choices says so until the next action", async () => {
+  const message = "The copy has no take choices. The saved original keeps them.";
+  const { w, before } = placementWriter({ copy: true, warnings: [{ code: "PRESENTER_CHOICES_NOT_COPIED", rowId: "saved", message },
+    { code: "PRESENTER_CHOICES_NOT_COPIED", rowId: "saved-2", message }] });
+  const intent = captureSavedPlacement(before, "duplicate_stash_rows", ["saved"], placementGap);
+  assert.equal((await w.placement(intent, "Copy saved", placementFocus)).ok, true);
+  assert.equal(w.read().save, "saved");
+  assert.equal(w.read().message, message);
+  await w.undo();
+  assert.equal(w.read().message, "");
+});
 
 test("placement intent queued behind typing is revalidated after the save drain", async () => {
   const { w, before, calls } = placementWriter();
