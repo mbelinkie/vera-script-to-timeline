@@ -1,0 +1,131 @@
+import * as header from "./z40-library-header.generated.js";
+import { renderSidePanelHeader } from "./z40-library-controls.js";
+import { startRecordingRead } from "./recording-read.js";
+import { closeExtrasAddress, rememberArrival, row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+import { requestSortExit, sortingRequested } from "./z56-sorting.js";
+import { createRecordingList, entryRange, lineBoxes } from "./z75-recording.js";
+
+const showing = ctx => Boolean(ctx.savedProject) &&
+  row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "recording";
+const REFRESH_AFTER_SAVE_MS = 400;
+/** How far below the header a row is brought to, as r6.3 draws it. */
+const ROW_TOP = 22;
+
+export default {
+  id: "z75-recording",
+  styleOrder: 175,
+  shouldLoadStyles: showing,
+  styles: ["z75-recording.css"],
+  // The panel's header is the one Library and Stash share.
+  sharedStyles: ["z40-library-header.generated.css", "z40-library.css"],
+  read(ctx, get) {
+    // Not awaited: the script never waits for its recording status.
+    ctx.savedProject.recordingRead = startRecordingRead(get, ctx.savedProject.project.projectId);
+  },
+  mount(ctx) {
+    const saved = ctx.savedProject, read = saved.recordingRead, { document } = ctx, view = document.defaultView;
+    if (!read) return;
+    // The page's own headers: a refreshed sign-in replaces the ones of the first read.
+    const request = path => view.fetch(path, { method: "GET", headers: { ...saved.requestHeaders }, credentials: "same-origin",
+      cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12_000) });
+    let timer;
+    const current = () => ctx.edits?.state?.() ?? { revision: saved.head.revision, save: "saved", document: saved.head.document };
+    const follow = () => {
+      const { revision, save } = current();
+      if (save !== "saved" || read.revision === null || revision <= read.revision) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void read.refresh(request), REFRESH_AFTER_SAVE_MS);
+    };
+    // Someone else can publish a shoot without changing the script.
+    const visible = () => { if (!document.hidden) void read.refresh(request); };
+    document.addEventListener("visibilitychange", visible);
+    ctx.defer(() => { clearTimeout(timer); document.removeEventListener("visibilitychange", visible); });
+    if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(follow));
+    follow();
+    ctx.defer(read.subscribe(follow));
+    if (!showing(ctx)) return;
+
+    const kept = ctx.carry?.(() => reader);
+    const reader = kept ?? { filters: {}, selected: null, place: null };
+    const boxes = document.createElement("div");
+    boxes.className = "z75-words";
+    boxes.setAttribute("aria-hidden", "true");
+    const list = createRecordingList(document, { read, view: reader, retry: () => void read.refresh(request), select: goTo });
+    let title;
+
+    /** r6.3 marks the words themselves only where the presenter's video is missing. */
+    function mark() {
+      boxes.remove();
+      const entry = list.selected();
+      const found = entry?.kind === "video_missing" && entryRange(document, current().document, entry);
+      const cell = found && found.prose.parentElement;
+      if (!cell) return;
+      if (view.getComputedStyle(cell).position === "static") cell.style.position = "relative";
+      const origin = cell.getBoundingClientRect();
+      boxes.replaceChildren(...lineBoxes(found.range).map(({ left, right, top, bottom }) => {
+        const box = document.createElement("span");
+        Object.assign(box.style, { left: `${left - origin.left - cell.clientLeft}px`, top: `${top - origin.top - cell.clientTop}px`,
+          width: `${right - left}px`, height: `${bottom - top}px` });
+        return box;
+      }));
+      cell.append(boxes);
+    }
+    function goTo(entry) {
+      mark();
+      const scroller = document.getElementById("next-page-scroller");
+      const row = document.querySelector(`#z20-script [data-rowband="${CSS.escape(entry.rowId)}"]`);
+      if (!scroller || !row) return;
+      const area = scroller.getBoundingClientRect();
+      scroller.scrollTop += row.getBoundingClientRect().top - area.top - ROW_TOP;
+      // In a row taller than the window, the words matter more than where the row begins.
+      const words = entryRange(document, current().document, entry)?.range.getBoundingClientRect();
+      if (words && words.bottom > area.bottom - ROW_TOP) scroller.scrollTop += words.top - area.top - area.height / 3;
+    }
+    const close = () => {
+      const go = () => {
+        // A Viewer's sidebar has no closed state, so theirs goes back to the Library.
+        const destination = row2Selected(saved.headerContext?.role, "closed") === "closed" ?
+          closeExtrasAddress(view.location.href) : tabAddress(view.location.href, "library");
+        rememberArrival(view, "recording", destination);
+        view.location.assign(destination);
+      };
+      if (sortingRequested(ctx.params)) requestSortExit(view, saved, go); else go();
+    };
+    const render = () => {
+      const next = renderSidePanelHeader(document, ctx.viewport(), header, "Recording");
+      const button = next.querySelectorAll("button")[0];
+      button.setAttribute("aria-label", "Close the sidebar.");
+      button.setAttribute("data-z40-side-close", "1");
+      button.addEventListener("click", close);
+      title?.remove();
+      title = next;
+      const panel = ctx.requireSlot("sidePanel");
+      // Marked here, not found with :has(), which would restyle the whole script on every change to the list.
+      panel.setAttribute("data-z75-panel", "");
+      ctx.frame.setAttribute("data-z75-open", "");
+      panel.append(title, list.root);
+      list.render();
+      mark();
+    };
+    render();
+    ctx.defer(() => {
+      ctx.slots.get("sidePanel")?.removeAttribute("data-z75-panel");
+      ctx.frame.removeAttribute("data-z75-open");
+      list.dispose();
+      title?.remove();
+      boxes.remove();
+    });
+    ctx.onResize(render);
+    ctx.defer(read.subscribe(() => { list.render(); mark(); }));
+    ctx.onRedrawSettled?.(mark);
+    // The words move with every edit above them and with the window.
+    if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(mark));
+    const sizes = new view.ResizeObserver(mark);
+    sizes.observe(ctx.requireSlot("z20Root"));
+    ctx.defer(() => sizes.disconnect());
+    // Lines are measured in Inter, which can arrive after the list.
+    let live = true;
+    ctx.defer(() => { live = false; });
+    void document.fonts.load("400 12.5px Inter").then(() => { if (live) list.remeasure(); }, () => {});
+  },
+};

@@ -447,7 +447,7 @@ function* combinations(script: PresenterScript, sentence: PresenterSentence, cat
  * Only its own words count, so a join, a split or a neighbour's change does not.
  * New words written against it do. Null when none of its words are there.
  */
-function stillSays(there: PresenterScript, sentence: PresenterSentence, here: PresenterScript, texts: readonly string[]): boolean | null {
+export function stillSays(there: PresenterScript, sentence: PresenterSentence, here: PresenterScript, texts: readonly string[]): boolean | null {
   const spans: { rowId: string; from: number; to: number }[] = [];
   for (const { wordId } of sentence.words) {
     const place = there.wordPlaces.get(wordId);

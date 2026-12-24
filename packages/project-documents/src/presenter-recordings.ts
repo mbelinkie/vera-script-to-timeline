@@ -17,6 +17,9 @@ import {
 import {
   presenterRecordingStatusV2, type PresenterAvailabilityV2, type PresenterRecordingStatusV2, type SavedScriptV2,
 } from "@vera/contracts/presenter-recording-status";
+import {
+  presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
+} from "@vera/contracts/presenter-recording-list";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
 import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.json" with { type: "json" };
@@ -41,6 +44,9 @@ export type PresenterAvailabilityPort =
 export interface PresenterStatusView extends PresenterRecordingStatusV2 {
   projectId: string;
   script: { documentId: string; revision: number; digest: string };
+  entries: PresenterRecordingListEntryV2[];
+  /** The day of the latest recording, where its date is known. */
+  lastShotOn: string | null;
 }
 
 export interface PresenterAnalysisReceipt {
@@ -423,13 +429,68 @@ export class PresenterRecordingsService {
       .map(({ analysisId }) => recordedScripts.get(analysisId)?.revision ?? 0);
     const earlier = offline.length === 0 ? [] :
       await this.earlierScripts(projectId, principal, Math.min(...offline), Number(head.revision));
+    const document = verified<ScriptDocumentV2>(head.document_json, head.content_digest);
+    const status = presenterRecordingStatusV2({
+      document, readings, recordings, recordedScripts, earlier, ...(availability && { availability }),
+    });
+    const words = presenterEntryWordsV2(document, status);
+    const dates = await this.entryDates(projectId, principal, presenterEntryQuestionsV2(document, status, recordedScripts), Number(head.revision));
     return {
       projectId, script: { documentId: head.document_id, revision: Number(head.revision), digest: head.content_digest },
-      ...presenterRecordingStatusV2({
-        document: verified<ScriptDocumentV2>(head.document_json, head.content_digest), readings, recordings, recordedScripts, earlier,
-        ...(availability && { availability }),
-      }),
+      ...status,
+      entries: status.entries.map((entry, index) => ({
+        ...entry, ...words[index]!,
+        changedAt: entry.kind === "changed" ? dates.get(entry) ?? null : null,
+        addedAt: entry.kind === "never_recorded" ? dates.get(entry) ?? null : null,
+      })),
+      lastShotOn: recordings.flatMap(({ shotOn }) => shotOn ?? []).sort().at(-1) ?? null,
     };
+  }
+
+  /**
+   * The save that first had each entry as it is now. It looks halfway each
+   * time, so a long History costs a few reads. Words changed there and back
+   * more than once can get the date of an earlier change.
+   */
+  private async entryDates(
+    projectId: string, principal: PrincipalRef, questions: readonly PresenterEntryQuestionV2[], headRevision: number,
+  ): Promise<Map<PresenterEntryQuestionV2["entry"], string>> {
+    const dates = new Map<PresenterEntryQuestionV2["entry"], string>();
+    if (questions.length === 0) return dates;
+    return await this.authorized(projectId, principal, "view_document", async (db) => {
+      dates.clear();
+      const saves = (await db.query<{ revision: string; created_at: Date | string }>(
+        "SELECT revision::text,created_at FROM stt_document_revisions " +
+          "WHERE project_id=$1 AND revision>=$2 AND revision<=$3 ORDER BY stt_document_revisions.revision",
+        [projectId, Math.min(...questions.map(({ after }) => after)), headRevision],
+      )).rows;
+      const versions = new SavedVersions(db, projectId);
+      const read = new Map<number, NarrationBlockV2[]>();
+      const rowsAt = async (index: number) => {
+        const known = read.get(index);
+        if (known) return known;
+        const saved = (await db.query<StoredVersion>(
+          "SELECT " + STORED_VERSION_COLUMNS + " FROM stt_document_revisions r WHERE r.project_id=$1 AND r.revision=$2",
+          [projectId, saves[index]!.revision],
+        )).rows[0]!;
+        const { activeDraft } = verified<ScriptDocumentV2>((await versions.open(saved)).document_json, saved.content_digest);
+        const rows = activeDraft.blocks.flatMap((block) => block.type === "narration" ? [block] : []);
+        read.set(index, rows);
+        return rows;
+      };
+      for (const { entry, after, asNow } of questions) {
+        let before = saves.findIndex(({ revision }) => Number(revision) === after);
+        let since = saves.length - 1;
+        if (before < 0 || before >= since || asNow(await rowsAt(before))) continue;
+        while (since - before > 1) {
+          const middle = Math.floor((before + since) / 2);
+          if (asNow(await rowsAt(middle))) since = middle;
+          else before = middle;
+        }
+        dates.set(entry, new Date(saves[since]!.created_at).toISOString());
+      }
+      return dates;
+    });
   }
 
   /** All of them: leaving some out could bring back a sentence whose offline recording must wait. */

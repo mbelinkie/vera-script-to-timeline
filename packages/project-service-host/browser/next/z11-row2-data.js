@@ -50,6 +50,7 @@ export function row2Counts(savedProject, quotes = null, hiddenLibraryCounts = un
     stash: savedStashCount(savedProject?.head?.document),
     comments: activeCommentCount(savedProject?.commentPanelView),
     contributions: null,
+    ...(savedProject?.recordingRead && { recording: savedProject.recordingRead.count }),
   };
 }
 
@@ -67,7 +68,7 @@ const plural = (count, one, many = one + "s") => count + " " + (count === 1 ? on
 // Viewer has fewer controls, so its History, Contributions and tab paths differ.
 // Labels are r36's own wording (fpBtnAria, stashBtnAria, cmViewBtnAria, cxBtnAria).
 export function row2Bindings(state, counts) {
-  const viewer = state === "role-viewer" || state === "viewer-comments";
+  const viewer = state === "role-viewer" || state === "viewer-comments" || state === "viewer-recording";
   const tab = row2Tab(state);
   const history = viewer ? "0.1" : "0.3";
   const contributions = viewer ? "0.2" : "0.4";
@@ -128,6 +129,17 @@ export function row2Bindings(state, counts) {
     "0.1.0:text": "Sort rows",
   });
   return values;
+}
+
+// The Recording tab (S03 Recording Status r6.3, #1929) is not in r36: these fill a second Comments tab.
+export function recordingBindings(state, counts) {
+  const tab = state === "role-viewer" || state.startsWith("viewer-") ? "0.4.2" : "0.6.2", count = counts.recording ?? null;
+  return { ...row2Bindings(state, counts),
+    [tab + ":aria-label"]: (count === null ? "Recording, count unavailable. " : "Recording, " + plural(count, "passage") + " to record. ") +
+      (row2Tab(state) === "recording" ? "Closes" : "Opens") + " the recording list in the sidebar.",
+    [tab + ".0.0:text"]: "Recording",
+    [tab + ".1.0.0:text"]: count === null ? "—" : String(count),
+  };
 }
 
 // Badges r36 leaves out: the Library count it cannot read (fpCountOn), and the

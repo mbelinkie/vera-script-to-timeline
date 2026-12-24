@@ -102,6 +102,7 @@ export default {
       host.addEventListener("click", undo);
       ctx.defer(() => host.removeEventListener("click", undo));
     }
+    ctx.defer(saved.recordingRead?.subscribe(() => row.updateRecording(saved.recordingRead.count)) ?? (() => {}));
     // Hidden Stash/Comments subscribe to the page-owned count, without returning
     // its promise to the runtime (which also awaits mounts on script redraw).
     // Keep the existing full quote catalog path only while Library is visible.
