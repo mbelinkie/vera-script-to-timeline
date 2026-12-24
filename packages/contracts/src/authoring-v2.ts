@@ -619,3 +619,9 @@ export type {
 } from "./authoring-v2-youtube-presentation.js";
 
 export { evaluateYouTubePresentation, DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT } from "./youtube-presentation-evaluator.js";
+
+export {
+  hasPresenterChoicesV2, isPresenterChoicesCommandV2, PRESENTER_CHOICE_FIELDS, presenterCutAppliesV2,
+  presenterWordChoicesV2, presenterWordMarkV2, withoutPresenterChoicesV2, lostPresenterChoicesV2, settlePresenterChoicesV2,
+  type PresenterChoiceChangeV2, type PresenterChoicesCommandV2, type PresenterWordChoiceV2,
+} from "./presenter-choices.js";

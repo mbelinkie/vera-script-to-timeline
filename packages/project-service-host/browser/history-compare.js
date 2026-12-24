@@ -10,7 +10,9 @@ const fieldLabels = {
   visualOnlyTiming: "Card timing", placement: "Placement / anchors",
   displayAttachment: "Display attachment / anchors", annotations: "Annotations / anchors",
   rowReferences: "Row references / anchors", rowTransitions: "Transitions",
-  rowAudioSpans: "Audio spans / anchors", state: "Row state",
+  rowAudioSpans: "Audio spans / anchors",
+  presenterReadings: "Take choices", presenterPickups: "Pickups", presenterCuts: "Cut flags and settings",
+  presenterShortlist: "Shortlisted takes", presenterRemoved: "Take choices of deleted sentences", state: "Row state",
   title: "Title", version: "Entity version", notes: "Notes", role: "Card role",
 };
 const surfaceLabels = { document: "Document", draft_block: "Row", supporting_item: "Supporting card" };
