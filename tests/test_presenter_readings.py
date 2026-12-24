@@ -136,6 +136,118 @@ SCRIPT = _script(
 FIRST, SECOND = "The harbor gate opened at dawn.", "Nobody could explain the bell."
 
 
+REPEAT = "The ferry left empty."
+
+
+def test_single_pickup_of_identical_sentences_is_not_definite() -> None:
+    (take,), notes = _find(_script([REPEAT, REPEAT]), _said(REPEAT, 2.0))
+    assert take["readings"] == []
+    assert take["rowId"] == _id(9001) and take["order"] == 1
+    assert take["recordingSha256"] == "sha256:" + "b" * 64
+    assert take["span"] == {"startFrame": 60, "endFrame": 95}
+    assert notes["sentencesNotRead"] == [0, 1]
+    assert notes["takesThatFitOtherSentences"] == [
+        {
+            "order": 1,
+            "rowId": _id(9001),
+            "sentenceIndices": [0, 1],
+            "heardRanges": [[0, 4]],
+        }
+    ]
+    assert notes["takesThatFitOtherRows"] == []
+
+
+def test_distinct_sentences_still_allow_a_single_pickup() -> None:
+    (take,), notes = _find(_script([REPEAT, SECOND]), _said(REPEAT, 2.0))
+    assert [r["sentenceIndex"] for r in take["readings"]] == [0]
+    assert notes["sentencesNotRead"] == [1]
+    assert notes["takesThatFitOtherSentences"] == []
+
+
+def test_full_repeat_has_separate_definite_readings() -> None:
+    (take,), notes = _find(_script([REPEAT, REPEAT]), _said(f"{REPEAT} {REPEAT}", 2.0))
+    a, b = take["readings"]
+    assert [a["sentenceIndex"], b["sentenceIndex"]] == [0, 1]
+    assert [a["said"]["firstHeard"], b["said"]["firstHeard"]] == [0, 4]
+    assert len(a["said"]["words"]) == len(b["said"]["words"]) == 4
+    assert {w["scriptWordId"] for w in a["words"]}.isdisjoint(
+        w["scriptWordId"] for w in b["words"]
+    )
+    assert notes["sentencesNotRead"] == []
+    assert notes["takesThatFitOtherSentences"] == []
+
+
+def test_normalized_repeats_use_global_indices_for_each_pickup() -> None:
+    takes, notes = _find(
+        _script([FIRST], [REPEAT, "THE ferry left empty!"]),
+        [*_said(REPEAT, 2.0), *_said(REPEAT, 20.0)],
+    )
+    assert [(t["order"], t["readings"]) for t in takes] == [(1, []), (2, [])]
+    assert notes["sentencesNotRead"] == [0, 1, 2]
+    assert notes["takesThatFitOtherSentences"] == [
+        {
+            "order": 1,
+            "rowId": _id(9002),
+            "sentenceIndices": [1, 2],
+            "heardRanges": [[0, 4]],
+        },
+        {
+            "order": 2,
+            "rowId": _id(9002),
+            "sentenceIndices": [1, 2],
+            "heardRanges": [[4, 8]],
+        },
+    ]
+
+
+def test_incomplete_repeat_preserves_distinct_reading_in_same_delivery() -> None:
+    (take,), notes = _find(
+        _script([REPEAT, REPEAT, SECOND]), _said(f"{REPEAT} {SECOND}", 2.0)
+    )
+    assert [r["sentenceIndex"] for r in take["readings"]] == [2]
+    assert notes["sentencesNotRead"] == [0, 1]
+    assert notes["takesThatFitOtherSentences"] == [
+        {
+            "order": 1,
+            "rowId": _id(9001),
+            "sentenceIndices": [0, 1],
+            "heardRanges": [[0, 4]],
+        }
+    ]
+
+
+def test_two_of_three_repeats_do_not_identify_their_positions() -> None:
+    script = _script([REPEAT, REPEAT, REPEAT])
+    takes, notes = _find(script, _said(f"{REPEAT} {REPEAT}", 2.0))
+    # Discovery splits this partial row into two deliveries; neither can
+    # establish which occurrence was intended.
+    assert [(t["order"], t["readings"]) for t in takes] == [(1, []), (2, [])]
+    assert notes["sentencesNotRead"] == [0, 1, 2]
+    assert notes["takesThatFitOtherSentences"] == [
+        {
+            "order": 1,
+            "rowId": _id(9001),
+            "sentenceIndices": [0, 1, 2],
+            "heardRanges": [[0, 4]],
+        },
+        {
+            "order": 2,
+            "rowId": _id(9001),
+            "sentenceIndices": [0, 1, 2],
+            "heardRanges": [[4, 8]],
+        },
+    ]
+    # Also cover two accepted readings in a single incomplete delivery.
+    (full,), _ = _find(_script([REPEAT, REPEAT]), _said(f"{REPEAT} {REPEAT}", 2.0))
+    readings, ambiguity = pr._withhold_repeated_sentences(
+        pr.parse_vera_script(script).sentences, full["readings"]
+    )
+    assert readings == []
+    assert ambiguity == [
+        {"sentenceIndices": [0, 1, 2], "heardRanges": [[0, 4], [4, 8]]}
+    ]
+
+
 def test_a_full_read_has_every_word_time_and_no_differences() -> None:
     ((take, *_), notes) = _find(SCRIPT, _said(f"{FIRST} {SECOND}", 2.0))
     assert [r["sentenceIndex"] for r in take["readings"]] == [0, 1]
