@@ -98,14 +98,26 @@ function firstEdge(at: Sample, row: number) {
   return { midpoint: crosses(0.5), width: crosses(0.9) - crosses(0.1) };
 }
 
+/** Bounds of the dark ink in part of a crop, or undefined when there is none. */
+function inkBounds(at: Sample, area: PageRect) {
+  const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  for (let y = Math.max(0, Math.floor(area.y)); y < Math.min(output.height, area.y + area.height); y++)
+    for (let x = Math.max(0, Math.floor(area.x)); x < Math.min(output.width, area.x + area.width); x++)
+      if (at(x, y)[1]! < 128) {
+        bounds.left = Math.min(bounds.left, x); bounds.right = Math.max(bounds.right, x + 1);
+        bounds.top = Math.min(bounds.top, y); bounds.bottom = Math.max(bounds.bottom, y + 1);
+      }
+  return bounds.right > bounds.left ? bounds : undefined;
+}
+
 const layouts = [
-  { name: "one-line title", html: watchPage() },
-  { name: "narrow player and wrapped title", html: watchPage({ title: "Office affluence: a “quoted” title that wraps over several lines &amp; keeps going",
+  { name: "one-line title", titleStart: "A", html: watchPage() },
+  { name: "narrow player and wrapped title", titleStart: "Office", html: watchPage({ title: "Office affluence: a “quoted” title that wraps over several lines &amp; keeps going",
     css: "#player { left: 72px; width: 480px; height: 270px; } #title { width: 260px; line-height: 20px; }" }) },
 ];
 
 describe.skipIf(!QUALIFY)("crops of a real captured watch page", () => {
-  it.each(layouts)("keeps text and player registration in the 160-unit and wide crops: $name", async ({ name, html }) => {
+  it.each(layouts)("keeps text and player registration in the 160-unit and wide crops: $name", async ({ name, titleStart, html }) => {
     const page = await capture(html);
     const player = page.manifest.pdf.playerRect;
     const comment = page.words.find(word => word.text.startsWith("Top"));
@@ -113,9 +125,10 @@ describe.skipIf(!QUALIFY)("crops of a real captured watch page", () => {
     // 160 presentation units are 80 page pixels; the wide crop is the page's full width.
     const text = { x: Math.floor(comment.x) - 4, y: Math.floor(comment.y) - 8, width: 80, height: 45 };
     const corner = { x: player.x - 20, y: player.y - 8, width: 80, height: 45 };
-    const wide = { x: 0, y: 80, width: 640, height: 360 };
+    const wide = { x: 0, y: 96, width: 640, height: 360 };
     const evidence: Record<string, unknown> = { alignment: name };
     for (const [id, area] of Object.entries({ text, corner, wide })) {
+      const scale = output.width / area.width;
       const first = await page.crop(area), again = await page.crop(area);
       expect(again.reused).toBe(false);
       const bytes = await readFile(first.path);
@@ -133,13 +146,25 @@ describe.skipIf(!QUALIFY)("crops of a real captured watch page", () => {
         // One pixel of the registered 3x PNG is eight pixels here.
         expect(Math.abs(sharp.midpoint - soft.midpoint)).toBeLessThanOrEqual(4);
       } else {
-        const scale = output.width / area.width;
         const expected = { x: (player.x - area.x) * scale, y: (player.y - area.y) * scale, width: player.width * scale, height: player.height * scale };
         const start = [expected.x + 4 * scale, expected.y + 4 * scale] as const;
         const bounds = playerBounds(pdf, ...start);
         evidence[id] = { pdf: bounds, png: playerBounds(png, ...start) };
         expect(bounds).toEqual({ left: expected.x, top: expected.y,
           right: Math.min(output.width, expected.x + expected.width), bottom: Math.min(output.height, expected.y + expected.height) });
+      }
+      if (id === "wide") {
+        // Every whole title word in the crop sits where the registered PNG has it.
+        const title = page.words.filter(word => word.y >= player.y + player.height && word.y + word.height <= area.y + area.height);
+        expect(title[0]?.text).toBe(titleStart);
+        evidence.title = title.map(word => {
+          const box = { x: (word.x - area.x) * scale, y: (word.y - area.y) * scale, width: word.width * scale, height: word.height * scale };
+          const [drawn, registered] = [inkBounds(pdf, box), inkBounds(png, box)];
+          if (!drawn || !registered) throw new Error(`The wide crop lost the title word "${word.text}".`);
+          for (const side of ["left", "top", "right", "bottom"] as const)
+            expect(Math.abs(drawn[side] - registered[side]), `${word.text}: ${side}`).toBeLessThanOrEqual(2);
+          return { text: word.text, pdf: drawn, png: registered };
+        });
       }
     }
     await record(evidence);

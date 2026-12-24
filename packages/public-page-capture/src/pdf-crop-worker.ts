@@ -49,10 +49,12 @@ export function planPdfCrop(manifest: QualifiedManifest, request: PdfCropRequest
   const density = width / crop.width;
   if (!Number.isFinite(density) || density > MAX_DENSITY || Math.abs(crop.height * density - height) > 1e-7)
     throw new PdfCropRefusal("unsupported_crop_density_or_aspect");
-  const pixelX = Math.round(crop.x * density), pixelY = Math.round(crop.y * density);
-  if (!Number.isSafeInteger(pixelX) || !Number.isSafeInteger(pixelY) ||
-      pixelX + width > Math.floor(manifest.logicalRegion.width * density + 1e-7) ||
-      pixelY + height > Math.floor(manifest.logicalRegion.height * density + 1e-7))
+  // Rounding the start up can push a crop that touches the page's far edge one
+  // pixel past the page's whole pixels. Start it on the last pixel that fits.
+  const start = (offset: number, size: number, page: number) =>
+    Math.min(Math.round(offset * density), Math.floor(page * density + 1e-7) - size);
+  const pixelX = start(crop.x, width, manifest.logicalRegion.width), pixelY = start(crop.y, height, manifest.logicalRegion.height);
+  if (!Number.isSafeInteger(pixelX) || !Number.isSafeInteger(pixelY) || pixelX < 0 || pixelY < 0)
     throw new PdfCropRefusal("invalid_crop");
   return { crop: { ...crop }, effectiveCrop: { x: pixelX / density, y: pixelY / density,
     width: width / density, height: height / density }, raster: { width, height }, dpi: 96 * density, pixelX, pixelY };

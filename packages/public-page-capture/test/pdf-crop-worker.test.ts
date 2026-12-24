@@ -123,6 +123,21 @@ describe("bounded PDF crop Build entry point", () => {
     ]);
   });
 
+  it("accepts a crop that touches the page's right and bottom edges, moved by less than a pixel", async () => {
+    const f = await setup();
+    const edge = { crop: { x: 290, y: 1440 - 196.875, width: 350, height: 196.875 }, raster: { width: 1920, height: 1080 } };
+    const plan = planPdfCrop(f.manifest, edge), density = 1920 / 350;
+    expect(plan).toMatchObject({ pixelX: 1590, pixelY: 6819, crop: edge.crop });
+    expect(Math.abs(plan.effectiveCrop.x - edge.crop.x) * density).toBeLessThan(1);
+    expect(Math.abs(plan.effectiveCrop.y - edge.crop.y) * density).toBeLessThan(1);
+    expect(plan.effectiveCrop.x + plan.effectiveCrop.width).toBeLessThanOrEqual(640);
+    expect(plan.effectiveCrop.y + plan.effectiveCrop.height).toBeLessThanOrEqual(1440);
+    const still = await materializePinnedPdfCrop({ ...f.options, ...edge });
+    expect(still.verified).toMatchObject({ width: 1920, height: 1080 });
+    for (const crop of [{ ...edge.crop, x: 290.01 }, { ...edge.crop, y: edge.crop.y + 0.01 }])
+      expect(() => planPdfCrop(f.manifest, { ...edge, crop })).toThrow(expect.objectContaining({ code: "invalid_crop" }));
+  });
+
   it("reauthorizes on cache hit, refuses revocation and corruption, and keys renderer identity", async () => {
     const f = await setup();
     const first = await materializePinnedPdfCrop(f.options);
