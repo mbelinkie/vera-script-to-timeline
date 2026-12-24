@@ -201,11 +201,15 @@ interface Catalogue {
 const joined = (words: readonly (PresenterWord | string)[]): string =>
   words.map((word) => typeof word === "string" ? `${word} ` : word.text + (word.joinsNext ? "" : " ")).join("").replace(/\s+/gu, " ").trim();
 
-/** What was said for each script word, with anything extra put on the word before it. */
+/** What was said for a word; its own text where nobody knows better. */
+const sayingOf = (word: PresenterReadingWord): PresenterWord | string => word.said ?? word;
+
+/** What was said for each script word, with anything extra put on the word before it, or on the first word. */
 function saidByWord({ reading }: PresenterReadingRecordV1, words: readonly PresenterWord[]): string[] {
   const said = words.map((word) => word.text);
+  const leading: string[] = [];
   const add = (index: number, text: string) => {
-    if (index < 0) said[0] = `${text} ${said[0]}`;
+    if (index < 0) leading.push(text);
     else said[index] = `${said[index]} ${text}`.trim();
   };
   for (const { scriptFrom, scriptTo, saidFrom, saidTo } of reading.differences) {
@@ -220,6 +224,7 @@ function saidByWord({ reading }: PresenterReadingRecordV1, words: readonly Prese
       add(at, reading.said.words[place]!);
     }
   }
+  if (leading.length > 0) said[0] = [...leading, said[0]].join(" ").trim();
   return said;
 }
 
@@ -280,7 +285,7 @@ function evidence({ known, use }: LinkedUse, range: { from: number; to: number }
     readingId: record.reading.readingId, from: range.from, to: range.to, takeId: record.takeId, recordingId: record.recordingId,
     analysisId: record.analysisId, shotOn: recording?.shotOn ?? null, shotAt: recording?.shotAt ?? null,
     hasPicture: recording?.hasPicture ?? false, availability,
-    scriptText: joined(words), saidText: joined(words.map((word) => word.said ?? word)),
+    scriptText: joined(words), saidText: joined(words.map(sayingOf)),
   };
 }
 
@@ -391,27 +396,42 @@ function shareOf({ use }: LinkedUse, script: PresenterScript, sentence: Presente
 /** Enough for several takes of each part of a joined sentence. Past it, the sentence is "changed", which only asks for a check. */
 const MAX_COMBINATIONS = 200;
 
+interface Option { linked: LinkedUse; places: number[] }
+
 /**
  * Readings nobody chose. Each covers one sentence as it was recorded, so a
  * sentence joined since needs one for each part. The best come first. `chosen`
  * ones are kept, and only the words they do not have are filled.
+ *
+ * With `inParts`, a reading may also give only some of its words, as it does
+ * for a sentence that was split. It is cut only where a recorded sentence began
+ * or ended, never where a take merely went wrong.
  */
 function* combinations(script: PresenterScript, sentence: PresenterSentence, catalogue: Catalogue,
-  allowed: (known: Known) => boolean, chosen: readonly LinkedUse[]): Generator<LinkedUse[]> {
-  const options = new Map<string, { linked: LinkedUse; places: number[] }[]>();
+  allowed: (known: Known) => boolean, chosen: readonly LinkedUse[], inParts: boolean): Generator<LinkedUse[]> {
+  const options = new Map<string, Option[]>();
   const seen = new Set<string>();
+  const cuts = new Set([0, sentence.words.length]);
+  const positionOf = ({ wordId }: PresenterWord): number | undefined => {
+    const place = script.wordPlaces.get(wordId);
+    return place?.sentence === sentence ? place.position : undefined;
+  };
+  const cutAround = (words: readonly PresenterWord[]) => {
+    const [first, last] = [positionOf(words[0]!), positionOf(words.at(-1)!)];
+    if (first !== undefined) cuts.add(first);
+    if (last !== undefined) cuts.add(last + 1);
+  };
+  for (const { use } of chosen) cutAround(use.words);
   for (const { wordId } of sentence.words) {
     for (const known of catalogue.byWord.get(wordId) ?? []) {
-      if (!allowed(known)) continue;
       const { words } = known;
+      cutAround(words);
+      if (!allowed(known)) continue;
       // Takes that say the same words are one option; the first is the best.
       const key = JSON.stringify([words, known.asWritten]);
       if (seen.has(key)) continue;
       seen.add(key);
-      const places = words.flatMap((word) => {
-        const place = script.wordPlaces.get(word.wordId);
-        return place?.sentence === sentence ? [place.position] : [];
-      });
+      const places = words.flatMap((word) => positionOf(word) ?? []);
       const linked = { known, use: { readingId: known.record.reading.readingId, words, from: 0, to: words.length - 1 } };
       for (const place of places) {
         const id = sentence.words[place]!.wordId;
@@ -419,14 +439,51 @@ function* combinations(script: PresenterScript, sentence: PresenterSentence, cat
       }
     }
   }
+  if (inParts && cuts.size === 2) return;
   const chosenIds = new Set(chosen.flatMap(({ use }) => use.words.slice(use.from, use.to + 1).map(({ wordId }) => wordId)));
   const covered = new Set(sentence.words.flatMap(({ wordId }, position) => chosenIds.has(wordId) ? [position] : []));
+  const isChosen = new Set(covered);
+  /**
+   * What this reading says well from here to a later cut, the longest first,
+   * where something can follow it. Lost words beside it still count.
+   */
+  const partsAt = ({ linked: { known, use } }: Option, at: number): Option[] => {
+    const { words } = use;
+    const lost = (index: number) => index >= 0 && index < words.length && !script.wordPlaces.has(words[index]!.wordId);
+    let from = words.findIndex((word) => positionOf(word) === at);
+    while (lost(from - 1)) from -= 1;
+    return [...cuts].filter((cut) => cut > at && canFollow(cut)).sort((left, right) => right - left).flatMap((cut): Option[] => {
+      const places: number[] = [];
+      let to = from - 1;
+      for (let index = from; index < words.length; index += 1) {
+        const place = positionOf(words[index]!);
+        if (place !== undefined && place >= at && place < cut) places.push(place);
+        else if (!lost(index)) break;
+        to = index;
+      }
+      const text = joined(sentence.words.slice(at, cut));
+      const part = words.slice(from, to + 1);
+      return saysWell(known, { from, to }) && sameSpokenWords(joined(part), text) || sameSpokenWords(joined(part.map(sayingOf)), text)
+        ? [{ linked: { known, use: { ...use, from, to } }, places }] : [];
+    });
+  };
+  const parts = new Map<number, Option[]>();
+  const optionsAt = (at: number): Option[] => {
+    const whole = options.get(sentence.words[at]!.wordId) ?? [];
+    if (!inParts) return whole;
+    const found = parts.get(at) ?? (cuts.has(at) ? whole.flatMap((option) => partsAt(option, at)) : []);
+    parts.set(at, found);
+    return found;
+  };
+  const canFollow = (at: number): boolean => at === sentence.words.length || isChosen.has(at) || optionsAt(at).length > 0;
+  // Without a start there is no way through the sentence.
+  if (inParts && chosen.length === 0 && optionsAt(0).length === 0) return;
   function* from(position: number, picked: LinkedUse[]): Generator<LinkedUse[]> {
     let at = position;
-    let here: { linked: LinkedUse; places: number[] }[] = [];
+    let here: Option[] = [];
     for (; at < sentence.words.length; at += 1) {
       if (covered.has(at)) continue;
-      here = (options.get(sentence.words[at]!.wordId) ?? []).filter(({ places }) => places.every((place) => !covered.has(place)));
+      here = optionsAt(at).filter(({ places }) => places.every((place) => !covered.has(place)));
       if (here.length > 0) break;
     }
     if (here.length === 0) {
@@ -447,7 +504,7 @@ function* combinations(script: PresenterScript, sentence: PresenterSentence, cat
  * Only its own words count, so a join, a split or a neighbour's change does not.
  * New words written against it do. Null when none of its words are there.
  */
-function stillSays(there: PresenterScript, sentence: PresenterSentence, here: PresenterScript, texts: readonly string[]): boolean | null {
+function stillSays(there: PresenterScript, sentence: Pick<PresenterSentence, "words">, here: PresenterScript, texts: readonly string[]): boolean | null {
   const spans: { rowId: string; from: number; to: number }[] = [];
   for (const { wordId } of sentence.words) {
     const place = there.wordPlaces.get(wordId);
@@ -476,7 +533,7 @@ function stillSays(there: PresenterScript, sentence: PresenterSentence, here: Pr
 /** Every version of the script saved since the recordings, reading each version of a row once. */
 interface History {
   /** The different versions of the rows holding any of the sentence's words. */
-  versionsOf: (sentence: PresenterSentence, after: number) => PresenterScript[];
+  versionsOf: (sentence: Pick<PresenterSentence, "words">, after: number) => PresenterScript[];
 }
 
 function readHistory(saved: NonNullable<PresenterRecordingStatusInputV2["earlier"]>): History {
@@ -526,12 +583,38 @@ function readScript(
   };
 
   const evidenceOf = (uses: readonly LinkedUse[]) => uses.map((one) => evidence(one));
-  /** Was this sentence worded otherwise after these readings were recorded, in a script saved since? */
-  const changedSince = (sentence: PresenterSentence, uses: readonly LinkedUse[]): boolean => {
-    const recorded = Math.max(...uses.map(({ known }) => catalogue.recordedRevision(known.record.analysisId)));
-    const readings = evidenceOf(uses);
-    const texts = [joined(sentence.words), joined(readings.map(({ scriptText }) => scriptText)), joined(readings.map(({ saidText }) => saidText))];
-    return history().versionsOf(sentence, recorded).some((then) => stillSays(then, sentence, script, texts) === false);
+  /** The first and last place in the sentence of a word this use holds. */
+  const span = (sentence: PresenterSentence, { use }: LinkedUse): [number, number] => {
+    const held = use.words.slice(use.from, use.to + 1).flatMap(({ wordId }) => {
+      const place = script.wordPlaces.get(wordId);
+      return place?.sentence === sentence ? [place.position] : [];
+    });
+    return [Math.min(...held), Math.max(...held)];
+  };
+  /**
+   * Does one of these wait? An offline reading does when its part of the sentence was
+   * worded otherwise in a script saved since that recording. New words between two
+   * readings count as part of both.
+   */
+  const waits = (sentence: PresenterSentence, uses: readonly LinkedUse[]): boolean => uses.some((one) => {
+    if (one.known.availability !== "offline") return false;
+    const [first, last] = span(sentence, one);
+    const others = uses.filter((other) => other !== one).map((other) => span(sentence, other));
+    const from = Math.max(0, ...others.flatMap(([, end]) => end < first ? [end + 1] : []));
+    const to = Math.min(sentence.words.length, ...others.flatMap(([start]) => start > last ? [start] : []));
+    const part = { words: sentence.words.slice(from, to) };
+    const { scriptText, saidText } = evidence(one);
+    return history().versionsOf(part, catalogue.recordedRevision(one.known.record.analysisId))
+      .some((then) => stillSays(then, part, script, [joined(part.words), scriptText, saidText]) === false);
+  });
+  /** Do the sentence's words where this use is still say what it says? As many words may be typed back at either end as it lost there. */
+  const saysItsPart = (sentence: PresenterSentence, one: LinkedUse): boolean => {
+    const { words, from, to } = one.use;
+    const [first, last] = span(sentence, one);
+    const at = (position: number) => words.findIndex(({ wordId }) => wordId === sentence.words[position]!.wordId);
+    const text = joined(sentence.words.slice(Math.max(0, first - (at(first) - from)), last + to - at(last) + 1));
+    const { scriptText, saidText } = evidence(one);
+    return sameSpokenWords(scriptText, text) || sameSpokenWords(saidText, text);
   };
 
   const judge = (sentence: PresenterSentence): Judged => {
@@ -543,15 +626,13 @@ function readScript(
     const chosenHere = mine.map(({ linked }) => linked);
     const missingReadingIds = [...new Set(sentence.words.flatMap(({ wordId }) => missing.get(wordId) ?? []))];
     const shares = () => mine.map(({ linked, share }) => evidence(linked, share));
-    const offline = (list: readonly LinkedUse[]) => list.some(({ known }) => known.availability === "offline");
-    const waits = (list: readonly LinkedUse[]) => offline(list) && changedSince(sentence, list);
     let waiting: Judged | null = null;
 
     if (chosenHere.length > 0) {
       const readings = matched(sentence, chosenHere);
       if (typeof readings !== "string") {
         const answer: Judged = { state: "recorded", choice: "chosen", uses: readings, readings: evidenceOf(readings), suspended: [], missingReadingIds, waitingForRecording: false };
-        if (!waits(readings)) return answer;
+        if (!waits(sentence, readings)) return answer;
         waiting = { ...answer, state: "changed", choice: "suspended", suspended: answer.readings, waitingForRecording: true };
       }
     }
@@ -567,21 +648,22 @@ function readScript(
     const any = () => true;
     const there = ({ availability }: Known) => availability !== "offline";
     const passes: [(known: Known) => boolean, LinkedUse[]][] = [...partly ? [[any, chosenHere]] as [typeof any, LinkedUse[]][] : [], [any, []], [there, []]];
-    for (const [allowed, start] of passes) {
-      if (allowed === there && waiting === null) break;
+    // Whole readings come before parts of them.
+    for (const [inParts, allowed, start] of [false, true].flatMap((parts) => passes.map(([one, kept]) => [parts, one, kept] as const))) {
+      if (allowed === there && waiting === null) continue;
       let tried = 0;
       let best: LinkedUse[] | null = null;
-      for (const uses of combinations(script, sentence, catalogue, allowed, start)) {
+      for (const uses of combinations(script, sentence, catalogue, allowed, start, inParts)) {
         if ((tried += 1) > MAX_COMBINATIONS) break;
         const found = matched(sentence, uses);
         const unchosen = uses.filter((one) => !start.includes(one));
-        if (found === "changed" && nearest === null) {
+        if (found === "changed" && nearest === null && !inParts) {
           const near = unchosen.filter((one) => saysWell(one.known, shareOf(one, script, sentence) ?? one.use));
           if (near.length > 0) nearest = near;
         }
         if (typeof found === "string") continue;
         // A take that skipped too much counts only when the script now has just what was said.
-        const usable = found.every(({ known, use }) => start.some((one) => one.known === known) || saysWell(known, use)) ||
+        const usable = found.every(({ known, use }) => start.some((one) => one.use.words === use.words) || saysWell(known, use)) ||
           sameSpokenWords(evidenceOf(found).map(({ saidText }) => saidText).join(" "), joined(sentence.words));
         if (!usable) continue;
         // Any usable reading with picture counts, so look on for one without a gap.
@@ -589,10 +671,15 @@ function readScript(
         if (pictured(best) || !uses.some(({ use }) => use.words.some(({ wordId }) => catalogue.pictured.has(wordId)))) break;
       }
       if (best) {
-        const state = choice("recorded");
+        // A choice this answer does without is suspended if its own words changed, or if it waits.
+        const keeps = () => start.length > 0 || mine.every(({ linked: { known, use }, share }) => {
+          const one = { known, use: { ...use, ...share } };
+          return saysItsPart(sentence, one) && !waits(sentence, [one]);
+        });
+        const state = partly && !keeps() ? "suspended" : choice("recorded");
         const answer: Judged = { state: "recorded", choice: state, uses: best, readings: evidenceOf(best),
           suspended: state === "suspended" ? shares() : [], missingReadingIds, waitingForRecording: false };
-        if (!waits(best)) return answer;
+        if (!waits(sentence, best)) return answer;
         waiting ??= { ...answer, state: "changed", choice: choice("changed"), suspended: shares(), waitingForRecording: true };
       }
     }
