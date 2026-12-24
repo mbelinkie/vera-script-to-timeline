@@ -13,7 +13,7 @@ From the repository root, with Resolve Studio 21.2.0 build 6 open:
     HERE=docs/investigations/issue-593
     uv run --frozen python $HERE/prepare_three_rows.py /tmp/vera-593 --rows-in-place
     uv run --frozen python $HERE/check_rows_in_place.py /tmp/vera-593 added
-    # then: removed, moved, mixed
+    # then the other cases
 
 Afterwards delete the projects it names, by hand, by exact name.
 """
@@ -40,8 +40,10 @@ from vera_timeline_agent.timeline_update_native import (
     unexpected_changes,
 )
 
-CASES = ("added", "removed", "moved", "mixed")
+CASES = ("longer", "shorter", "added", "removed", "moved", "mixed")
 PREFIX = "VERA-327-"
+NOTE = "his own marker"
+NOTE_OFFSET = 7
 
 
 def read(path: Path) -> Any:
@@ -68,7 +70,8 @@ def throwaway(resolve: Any, folder: Path) -> tuple[Any, Any]:
 
 
 def hand_work(project: Any, timeline: Any, folder: Path, row: str) -> dict[str, Any]:
-    """Finish one later row by script: colour, zoom, grade, and a hand trim."""
+    """Finish one later row by script: colour, zoom, grade, level, a hand trim,
+    and a marker of the editor's own on the ruler above it."""
     if not project.SetCurrentTimeline(timeline):
         raise SystemExit("STOP: could not select the throwaway timeline")
     saved = read(folder / "row-timeline-map.json")
@@ -80,6 +83,13 @@ def hand_work(project: Any, timeline: Any, folder: Path, row: str) -> dict[str, 
         if item["trackKind"] == "video"
     ]
     picture = live_items(timeline)[ids[0]][2]
+    voice = next(
+        live_items(timeline)[item["resolveItemId"]][2]
+        for saved_row in saved["rows"]
+        if saved_row["rowId"] == row
+        for item in saved_row["items"]
+        if item["trackKind"] == "audio"
+    )
     done = {
         "colour": picture.SetClipColor("Orange"),
         "zoom": picture.SetProperty("ZoomX", 1.3),
@@ -92,12 +102,20 @@ def hand_work(project: Any, timeline: Any, folder: Path, row: str) -> dict[str, 
                 "Saturation": "0",
             }
         ),
+        "level": voice.SetProperty("AudioVolume", -6.0),
+        "marker": timeline.AddMarker(
+            picture.GetStart(False) + NOTE_OFFSET, "Red", NOTE, NOTE, 1, ""
+        ),
         "trim": picture.SetRightOffset(picture.GetRightOffset() + 12),
     }
     print("hand work set by script:", done)
     if not all(done.values()) or not project.GetName().startswith(PREFIX):
         raise SystemExit("STOP: the hand work was not accepted")
-    return {"id": ids[0], "length": picture.GetDuration(False)}
+    return {
+        "id": ids[0],
+        "voice": voice.GetUniqueId(),
+        "length": picture.GetDuration(False),
+    }
 
 
 def expected(view: Mapping[str, Any]) -> list[tuple[Any, ...]]:
@@ -134,10 +152,6 @@ def problems(
         held.append((kind, index, item.GetStart(False), length))
     if sorted(held) != expected(view):
         found.append(f"clips are at {sorted(held)}, expected {expected(view)}")
-    markers = {int(frame): m["note"] for frame, m in timeline.GetMarkers().items()}
-    wanted = {marker["frame"]: marker["note"] for marker in view["markers"]}
-    if markers != wanted:
-        found.append(f"headings are at {markers}, expected {wanted}")
     old = {row["id"]: row for row in before["items"]}
     new = {row["id"]: row for row in snapshot(timeline)["items"]}
     if hand["id"] not in new:
@@ -149,6 +163,16 @@ def problems(
             for key in kept
             if old[hand["id"]][key] != new[hand["id"]][key]
         ]
+        # His own marker stays on his row; each heading stays on its own.
+        markers = {int(f): m["note"] for f, m in timeline.GetMarkers().items()}
+        wanted = {marker["frame"]: marker["note"] for marker in view["markers"]}
+        wanted[new[hand["id"]]["start"] + NOTE_OFFSET] = NOTE
+        if markers != wanted:
+            found.append(f"markers are at {markers}, expected {wanted}")
+    if hand["voice"] not in new:
+        found.append("the finished narration was recreated")
+    elif old[hand["voice"]]["properties"] != new[hand["voice"]]["properties"]:
+        found.append("the finished narration's level changed")
     found += [
         f"archive: {problem}"
         for problem in unexpected_changes(archived, snapshot(archive), {})
@@ -196,7 +220,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         before = snapshot(timeline)
         if not _external_resolve(app).GetProjectManager().SaveProject():
             raise SystemExit("STOP: the throwaway project did not save")
-    # In "moved" and "mixed" row D is trimmed by hand; "mixed" moves D itself,
+    # Row D is trimmed by hand in every case. "mixed" moves D itself,
     # so VERA should refuse that one change and carry out the others.
     run(
         "update_timeline_cli",

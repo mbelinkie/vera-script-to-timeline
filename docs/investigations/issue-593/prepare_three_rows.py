@@ -4,8 +4,8 @@ Reuses #327's recipe with a list of rows per variant, so that two rows can
 change length independently and one update can choose only one of them.
 Usage, from the repository root with PYTHONPATH set to that root:
 uv run --frozen python docs/investigations/issue-593/prepare_three_rows.py <new-folder>
-Add ``--rows-in-place`` for the added, removed and moved rows that
-``README.md`` checks.
+Add ``--rows-in-place`` for the changed, added, removed and moved rows
+that ``README.md`` checks.
 """
 
 import argparse
@@ -44,6 +44,8 @@ VARIANTS: dict[str, Rows] = {
 _A, _B, _C, _D, _E = ((name, name, 48) for name in "ABCDE")
 ROWS_IN_PLACE: dict[str, Rows] = {
     "original": (_A, _B, _C, _D, _E),
+    "longer": (("A", "A", 72), _B, _C, _D, _E),
+    "shorter": (("A", "A", 24), _B, _C, _D, _E),
     "added": (_A, ("F", "F", 24), _B, _C, _D, _E),
     "removed": (_A, _C, _D, _E),
     "moved": (_A, _D, _E, _B, _C),
