@@ -318,8 +318,9 @@ Whoever locks a region ticks its polish items in the same PR.
 CI's **Validate** workflow produces different downloads depending on the event:
 
 - **Pull request:** when the PR takes the full route and selects the design
-  area (see `scripts/ci-areas.mjs`), the six `Design fidelity` jobs run: each
-  viewport (1280x800 and 1024x768) is split three ways by render group.
+  area (see `scripts/ci-areas.mjs`), the six `Design fidelity` jobs run,
+  unless every changed path is listed there as unable to reach the pictures.
+  Each viewport (1280x800 and 1024x768) is split three ways by render group.
   Open the PR's Validate run and its Artifacts list for
   `design-fidelity-<viewport>-<shard>` (shards 1–3, retained for 30 days).
   Each contains the contact sheets, images and `report.json` for that shard,
