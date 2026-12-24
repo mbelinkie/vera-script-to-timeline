@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chromium, type Page, type Request } from "playwright";
+import { chromium, type Page, type Request, type Route } from "playwright";
 import type { CheckpointCreateReceipt } from "@vera/project-documents";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
@@ -63,18 +63,37 @@ async function restore(h: Fixture, page: Page, { source, card }: Awaited<ReturnT
   await settled(page, before.revision + 1);
   await shows(page, texts);
 }
-/** The host stores the next checkpoint, and its answer never arrives. `before` runs in between. */
-async function loseAnswer(page: Page, before: () => Promise<void> = () => Promise.resolve()) {
-  let lost!: () => void;
-  const done = new Promise<void>(resolve => { lost = resolve; });
-  await page.route("**/checkpoints", async route => {
-    const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
-    expect(response.status()).toBe(201);
-    await before();
-    await route.abort();
-    lost();
-  }, { times: 1 });
-  return { done };
+// #2108: page.route() can resolve before a busy page's requests really go through it. A route added
+// just before the key that sends the request then never sees it, and its test waits for nothing.
+// So these pages have their route from before they load, and a test only says which request it wants.
+const wanted = new WeakMap<Page, Map<string, (route: Route) => void>>();
+async function interceptable(page: Page) {
+  const next = new Map<string, (route: Route) => void>();
+  wanted.set(page, next);
+  await page.route(/\/(?:checkpoints|document)$/u, async route => {
+    const path = new URL(route.request().url()).pathname.split("/").at(-1)!, take = next.get(path);
+    if (!take) return route.continue();
+    next.delete(path);
+    take(route);
+  });
+}
+/** Press Enter and hold the next request to `path` that follows. The caller lets it go on, or ends it. */
+async function enterAndHold(page: Page, path: "checkpoints" | "document", what: string) {
+  const held = new Promise<Route>(resolve => { wanted.get(page)!.set(path, resolve); });
+  await page.keyboard.press("Enter");
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { reject(new Error(`Waited 10 s after Enter, and the page never sent ${what} (…/${path}).`)); }, 10_000);
+  });
+  try { return await Promise.race([held, late]); } finally { clearTimeout(timer); }
+}
+/** Enter saves the named checkpoint: the host stores it, and its answer never arrives. `before` runs in between. */
+async function enterAndLoseAnswer(page: Page, before: () => Promise<void> = () => Promise.resolve()) {
+  const route = await enterAndHold(page, "checkpoints", "the named checkpoint");
+  const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+  expect(response.status()).toBe(201);
+  await before();
+  await route.abort();
 }
 /** The panel says it does not know, keeps the name, and Retry repeats the same request: one checkpoint. */
 async function retry(h: Fixture, page: Page, sent: ReturnType<typeof creates>, name: string, revision: number) {
@@ -131,7 +150,7 @@ it("#2060 a signed-in Producer and Editor each save, see and restore a checkpoin
 
 it("#2060 a lost answer, a colleague's save and Retry still make one checkpoint, of the revision that was named", async () => {
   await studio(lines, async ({ h, rows, open }) => {
-    const [editor, producer] = await Promise.all([open("editor"), open("owner")]);
+    const [editor, producer] = await Promise.all([open("editor", "", interceptable), open("owner")]);
     const sent = creates(editor);
     await openHistory(editor);
     const source = await head(h);
@@ -140,14 +159,12 @@ it("#2060 a lost answer, a colleague's save and Retry still make one checkpoint,
     await nameField(editor).click();
     await editor.keyboard.type("Cut for Dana");
     // The checkpoint is stored, the Producer's words are saved and shown, and only then is the answer lost.
-    const lost = await loseAnswer(editor, async () => {
+    await enterAndLoseAnswer(editor, async () => {
       await caret(producer, rows[1]!, lines[1]!.length);
       await producer.keyboard.type(" at noon");
       await expect.poll(() => savedTexts(h)).toEqual([lines[0], lines[1] + " at noon"]);
       await settled(editor, (await head(h)).revision);
     });
-    await editor.keyboard.press("Enter");
-    await lost.done;
     await retry(h, editor, sent, "Cut for Dana", source.revision);
     expect(sent).toHaveLength(2);
     expect(await checkpoints(h)).toMatchObject([{ name: "Cut for Dana", sourceRevision: source.revision,
@@ -158,7 +175,7 @@ it("#2060 a lost answer, a colleague's save and Retry still make one checkpoint,
 it("#2060 a checkpoint named right after typing keeps the words on screen, though the host had not saved them yet", async () => {
   // The host writes a shared script down some time after the typing; here that is well after the name is sent.
   await studio(lines, async ({ h, rows, open }) => {
-    const [editor, producer] = await Promise.all([open("editor"), open("owner")]);
+    const [editor, producer] = await Promise.all([open("editor", "", interceptable), open("owner", "", interceptable)]);
     let texts = [...lines];
     for (const [who, page, words] of [["editor", editor, " every day"], ["owner", producer, " in winter"]] as const) {
       const sent = creates(page), name = "With words of " + who;
@@ -174,18 +191,14 @@ it("#2060 a checkpoint named right after typing keeps the words on screen, thoug
       // The live service has the words, and the host has not written them down.
       await expect.poll(() => history(page).locator("[data-r32cp-save]").isEnabled()).toBe(true);
       expect((await head(h)).revision, "still unsaved").toBe(before.revision);
-      let release!: () => void, asked!: () => void;
-      const gate = new Promise<void>(resolve => { release = resolve; }), waiting = new Promise<void>(resolve => { asked = resolve; });
-      await page.route("**/document", async route => { asked(); await gate; await route.continue(); }, { times: 1 });
-      await page.keyboard.press("Enter");
-      await waiting;
+      const saving = await enterAndHold(page, "document", "the request that has the host save the words");
       // Impatient keys while the words are being saved neither close History nor name it twice.
       await page.keyboard.press("Enter");
       await page.keyboard.press("Space");
       expect(await history(page).count()).toBe(1);
       expect(await nameField(page).inputValue()).toBe(name);
       expect(sent).toEqual([]);
-      release();
+      await saving.continue();
       await saidNamed(page, name, before.revision + 1);
       const row = (await checkpoints(h)).find(value => value.name === name)!;
       const stored = await h.documents.getCheckpoint(h.projectId, h.actors.owner!, row.checkpointId);
@@ -197,7 +210,7 @@ it("#2060 a checkpoint named right after typing keeps the words on screen, thoug
       await expect.poll(() => savedTexts(h)).toEqual(texts);
     }
     expect(await names(h)).toEqual(["With words of editor", "With words of owner"]);
-  }, await accountFixture(false, 8_000));
+  }, await accountFixture(false, 60_000));
 }, 120_000);
 
 it("#2060 the local editor still saves, retries and restores a checkpoint, as an Editor and as a Producer", async () => {
@@ -213,6 +226,7 @@ it("#2060 the local editor still saves, retries and restores a checkpoint, as an
     page.setDefaultTimeout(10_000);
     const errors: string[] = [], sent = creates(page);
     page.on("pageerror", error => errors.push(error.message));
+    await interceptable(page);
     await page.goto(`${h.origin}/#launch=${h.host.authoringLaunchCode!}`);
     await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64);
     // The local browser is the Editor's identity; the second time that person is a Producer.
@@ -230,9 +244,7 @@ it("#2060 the local editor still saves, retries and restores a checkpoint, as an
 
       await nameField(page).click();
       await page.keyboard.type("Lost answer for " + role);
-      const lost = await loseAnswer(page);
-      await page.keyboard.press("Enter");
-      await lost.done;
+      await enterAndLoseAnswer(page);
       await retry(h, page, sent, "Lost answer for " + role, later.revision);
       await restore(h, page, cut, lines);
     }

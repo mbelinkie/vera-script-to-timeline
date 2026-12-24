@@ -19,7 +19,7 @@ export function narration(text: string): NarrationBlockV2 {
     overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1 };
 }
 
-export interface Studio { h: Fixture; rows: string[]; open: (who: string, query?: string) => Promise<Page>; errors: string[] }
+export interface Studio { h: Fixture; rows: string[]; open: (who: string, query?: string, beforeLoad?: (page: Page) => Promise<void>) => Promise<Page>; errors: string[] }
 
 /** A saved script of plain rows, and one browser process for each person who opens it. */
 export async function studio(texts: string[], work: (s: Studio) => Promise<void>, started?: Fixture) {
@@ -37,7 +37,7 @@ export async function opened(h: Fixture, work: (s: Studio) => Promise<void>) {
   const browsers: Browser[] = [], errors: string[] = [];
   try {
     const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
-    await work({ h, errors, rows: document.activeDraft.blocks.map(row => row.id), async open(who, query = "") {
+    await work({ h, errors, rows: document.activeDraft.blocks.map(row => row.id), async open(who, query = "", beforeLoad) {
       const browser = await chromium.launch();
       browsers.push(browser);
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -54,6 +54,7 @@ export async function opened(h: Fixture, work: (s: Studio) => Promise<void>) {
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
       page.on("pageerror", error => errors.push(who + ": " + error.message));
+      await beforeLoad?.(page);
       await page.goto(h.origin + "/next/?project=" + h.projectId + query);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       return page;
