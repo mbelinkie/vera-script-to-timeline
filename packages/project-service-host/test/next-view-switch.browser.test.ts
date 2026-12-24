@@ -417,3 +417,72 @@ it.each(["viewer", "researcher"])("shows a %s the same as today, in place", asyn
     expect(seen).toEqual([]);
   });
 }, 60_000);
+
+it("switches in place at VERA's own address, which names the project in its path", async () => {
+  await studio(many, async ({ h, open }) => {
+    const page = await open("owner"), own = `${h.origin}/p/${h.projectId}/authoring`;
+    // Research serves this same page there.
+    await page.route(url => url.pathname === `/p/${h.projectId}/authoring`, async route =>
+      route.fulfill({ response: await route.fetch({ url: h.origin + "/next/" }) }));
+    await page.goto(own);
+    await ready(page);
+    const seen = navigations(page);
+    await scrollTo(page, 1500);
+    const at = await top(page);
+    for (const view of ["stash", "comments", "library"] as const) {
+      await go(page, view);
+      expect(await top(page)).toBe(at);
+      expect(page.url()).toBe(own + (view === "library" ? "" : "?panel=" + view));
+    }
+    await go(page, "sort");
+    await go(page, "back");
+    expect(await top(page)).toBe(at);
+    await go(page, "stash");
+    await page.goBack();
+    await page.locator(row2 + buttons.library + '[aria-pressed="true"]').waitFor();
+    await ready(page);
+    expect([page.url(), await top(page), seen]).toEqual([own, at, []]);
+  });
+}, 90_000);
+
+it.each(["post", "deletion"])("finishes a comment's %s that starts while the next panel is being read, and only then opens it", async what => {
+  await studio(["hello wide world", "second row"], async ({ rows, open }) => {
+    const page = await open("owner"), seen = navigations(page);
+    await caret(page, rows[0]!, 6, 10);
+    await prose(page, rows[0]!).dispatchEvent("mouseup");
+    await page.locator('[data-cmt-selbtn="comment"]').click();
+    await page.locator("[data-cmt-composer]").fill("About wide");
+    if (what === "deletion") {
+      await page.locator("[data-cmt-post]").click();
+      await page.locator("[data-cmt-delbtn]").click();
+    }
+    // Hold the Library's own read, then the comment's answer.
+    const held: Record<string, () => void> = {};
+    const hold = (name: string, matches: (url: URL, method: string) => boolean) => page.route("**/*", async route => {
+      if (held[name] || !matches(new URL(route.request().url()), route.request().method())) return route.fallback();
+      await new Promise<void>(resolve => { held[name] = resolve; });
+      return route.continue();
+    });
+    await hold("view", url => /research|library/u.test(url.pathname) && !url.pathname.endsWith(".js"));
+    await hold("answer", (url, method) => method === "POST" && url.pathname.endsWith("/operations"));
+    await page.locator(row2 + buttons.library).click();
+    await expect.poll(() => !!held.view).toBe(true);
+    await page.locator(what === "post" ? "[data-cmt-post]" : "[data-cmt-delok]").click();
+    await expect.poll(() => !!held.answer).toBe(true);
+    held.view!();
+    await page.waitForTimeout(500);
+    // The panel that asked is still there to hear the answer.
+    expect(await page.locator("[data-z58-discussion]").count()).toBe(1);
+    held.answer!();
+    await page.locator(row2 + buttons.library + '[aria-pressed="true"]').waitFor();
+    await ready(page);
+    await go(page, "comments");
+    // Posted once with no draft left to post again; or gone.
+    expect(await page.locator("[data-cmt-item]").count()).toBe(what === "post" ? 1 : 0);
+    if (what === "post") {
+      await page.locator("[data-cmt-item]").click();
+      expect(await page.locator("[data-cmt-composer]").inputValue()).toBe("");
+    }
+    expect([seen, await status(page)]).toEqual([[], ""]);
+  });
+}, 60_000);

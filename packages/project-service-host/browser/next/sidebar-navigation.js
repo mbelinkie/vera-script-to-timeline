@@ -8,6 +8,14 @@ export function row2State(value) {
   return value === "viewer-comments" || value === "closed" || row2States.includes(value) ? value : "default";
 }
 
+/** What an address asks for. VERA's own address names the project in its path (Research #287); /next/ keeps the query. */
+export function addressParams(href) {
+  const { pathname, searchParams } = new URL(href);
+  const addressed = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/authoring$/u.exec(pathname)?.[1];
+  if (addressed) searchParams.set("project", addressed);
+  return searchParams;
+}
+
 // The address selects a real panel or explicit closure. Role templates are
 // never URL-selectable.
 export function sidebarPanel(params) {

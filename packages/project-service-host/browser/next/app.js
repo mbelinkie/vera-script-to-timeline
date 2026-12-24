@@ -1,4 +1,4 @@
-import { row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createProjectSettings, paceInUse } from "./project-settings.js";
@@ -21,10 +21,7 @@ keepStatusOffTyping(document, status, () => edits.hasRetainedInput());
 // padding, then clip Wide/Tight, so in-between windows that narrow use the 1024 layout,
 // stretched to the window by frame.css (#1879).
 const compact = matchMedia("(max-width: 1151px)");
-const params = new URLSearchParams(location.search);
-// VERA's own address names the project in its path (Research #287); /next/ keeps the query.
-const addressed = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/authoring$/u.exec(location.pathname)?.[1];
-if (addressed) params.set("project", addressed);
+const params = addressParams(location.href);
 // DF-50: a writable local session types and undoes through one edit controller;
 // every region still renders from the saved project, redrawn after edits.
 const edits = createEdits({ document, status, remount });

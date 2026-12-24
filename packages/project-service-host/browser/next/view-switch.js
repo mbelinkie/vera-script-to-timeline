@@ -4,7 +4,7 @@
 // Whatever cannot be shown safely in place is loaded, as every view was before.
 import { canSort } from "./z56-sort-bar-model.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
-import { row2Markers, row2Selected, row2Tab, row2TabMarkers, sidebarPanel } from "./sidebar-navigation.js";
+import { addressParams, row2Markers, row2Selected, row2Tab, row2TabMarkers, sidebarPanel } from "./sidebar-navigation.js";
 
 const viewKeys = ["panel", "stash-view", "z56-state", "float"];
 const attempts = 5, askAgainMs = 40;
@@ -54,7 +54,7 @@ export function createViewSwitch({ view, frame, params, runtime, edits, page }) 
   }
 
   async function show(destination, options, own) {
-    const next = new URL(destination).searchParams;
+    const next = addressParams(destination);
     const project = page.project(), changed = project && changedViews(project, params, next);
     if (!changed || locked() || page.trial()?.read().abandoned) return load(destination, options);
     const sorting = canSort(project) && sortingRequested(next);
@@ -95,8 +95,9 @@ export function createViewSwitch({ view, frame, params, runtime, edits, page }) 
     const opening = waiting;
     waiting = null;
     if (!opening) return undefined;
-    // A script that is not saved yet cannot be sorted: the redraw is an ordinary one, and is asked for again.
-    if (!page.sorting(opening.sorting)) return undefined;
+    // A comment sent while this view was being read still needs the panel that asked, and a script that is
+    // not saved yet cannot be sorted: the redraw is an ordinary one, and is asked for again.
+    if (page.receipt()?.commentsBusy?.() || !page.sorting(opening.sorting)) return undefined;
     opening.taken = true;
     turn = null;
     const { destination, options, next, changed } = opening;
@@ -137,7 +138,7 @@ export function createViewSwitch({ view, frame, params, runtime, edits, page }) 
       return;
     }
     const destination = location.href, project = page.project();
-    if (project && changedViews(project, params, new URL(destination).searchParams)?.size === 0) {
+    if (project && changedViews(project, params, addressParams(destination))?.size === 0) {
       index = to ?? index;
       if (turn) { turn = null; waiting = null; page.ready(); }
       return;
