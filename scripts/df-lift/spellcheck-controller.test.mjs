@@ -131,7 +131,7 @@ test("dictionary addition requires matching receipt; ignore and visibility inval
 test("native spelling is disabled explicitly only on opted-in authored controls", () => {
   const root = new URL("../../packages/project-service-host/browser/", import.meta.url);
   const read = file => readFileSync(new URL(file, root), "utf8");
-  assert.match(read("next/narration-region.js"), /else if \(editable\) \{[\s\S]*?paragraph\.spellcheck = false;\s*paragraph\.dataset\.veraSpelling = "narration"/);
+  assert.match(read("next/narration-region.js"), /else if \(editable\) \{[\s\S]*?paragraph\.spellcheck = false;\s*paragraph\.setAttribute\("data-vera-spelling", "narration"\)/);
   assert.match(read("narration-editor.js"), /editor\.spellcheck = false;\s*editor\.dataset\.veraSpelling = "narration"/);
   assert.match(read("lower-third.js"), /if \(key === "topLineOverride" \|\| key === "bottomLineOverride"\) \{\s*input\.spellcheck = false;\s*input\.dataset\.veraSpelling/);
 });

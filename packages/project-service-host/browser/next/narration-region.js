@@ -60,7 +60,7 @@ export function createNarrationRow(document, row, viewport, template = defaultTe
   } else if (editable) {
     paragraph.setAttribute("contenteditable", "true");
     paragraph.spellcheck = false;
-    paragraph.dataset.veraSpelling = "narration";
+    paragraph.setAttribute("data-vera-spelling", "narration");
   } else {
     paragraph.setAttribute("aria-readonly", "true");
   }
