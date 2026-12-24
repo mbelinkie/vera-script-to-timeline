@@ -11,6 +11,7 @@ import {
   CATALOG_CREDENTIAL_MIGRATION, CATALOG_CREDENTIAL_MIGRATION_DIGEST,
   FROZEN_BUILD_SOURCE_MIGRATION, FROZEN_BUILD_SOURCE_MIGRATION_DIGEST,
   BUILD_REFUSALS_MIGRATION,
+  RESOLVE_INVENTORY_MIGRATION, RESOLVE_INVENTORY_MIGRATION_DIGEST,
   BUILD_REFUSALS_MIGRATION_DIGEST,
   LATEST_MUSIC_WARNINGS_MIGRATION,
   LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST,
@@ -91,8 +92,9 @@ describe("forward-only checksum-pinned build schema", () => {
       "stt_build_preflight_refusals",
       "stt_project_latest_music_warnings",
       "stt_build_bar_results",
+      "stt_resolve_checks", "stt_resolve_computers", "stt_resolve_items",
     ]) expect(names).toContain(name);
-    expect(names).toHaveLength(26); // 16 from the predecessors + 10 new
+    expect(names).toHaveLength(29); // 16 from the predecessors + 13 new
     const receipts = await db.query<{ checksum: string; version: number }>(
       "SELECT encode(checksum,'hex') AS checksum,schema_version AS version " +
         "FROM vera_schema_migrations WHERE migration_name=$1", [PROJECT_BUILDS_MIGRATION],
@@ -123,7 +125,12 @@ describe("forward-only checksum-pinned build schema", () => {
       [FROZEN_BUILD_SOURCE_MIGRATION],
     );
     expect(sourceReceipt.rows[0]?.checksum).toBe(FROZEN_BUILD_SOURCE_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(11);
+    const inventoryReceipt = await db.query<{ checksum: string }>(
+      "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations " +
+        "WHERE migration_name=$1", [RESOLVE_INVENTORY_MIGRATION],
+    );
+    expect(inventoryReceipt.rows[0]?.checksum).toBe(RESOLVE_INVENTORY_MIGRATION_DIGEST);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(12);
   });
 
   it("rejects tampered checksum/version and leaves the original tables/data untouched", async () => {
