@@ -382,6 +382,45 @@ it("stops an Editor who becomes a Viewer, and leaves their words on screen to co
   });
 }, 90_000);
 
+it("resumes writing on the same saved page after Editor becomes Viewer and then Editor", async () => {
+  await studio(["one two", "marker"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const chip = b.locator("[data-topline1] [data-chip]");
+    const change = (role: "viewer" | "editor") =>
+      h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, role);
+    await caret(b, rows[0]!, 7);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker"]);
+    const tickets: number[] = [];
+    b.on("response", response => {
+      if (response.url().endsWith("/collaboration-ticket")) tickets.push(response.status());
+    });
+    await change("viewer");
+    await expect.poll(() => chip.getAttribute("aria-label"), { timeout: 15_000 }).toBe("Your role: Viewer");
+    await expect.poll(() => tickets.includes(200), { timeout: 15_000 }).toBe(true);
+    await caret(a, rows[1]!, 6);
+    await a.keyboard.type(" V");
+    await shows(b, ["one two", "marker V"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker V"]);
+    await expect.poll(() => status(b)).toBe(
+      "Your access to this script changed. Copy anything you want to keep, then reload the page.");
+
+    const beforePromotion = tickets.length;
+    await change("editor");
+    await expect.poll(() => chip.getAttribute("aria-label"), { timeout: 15_000 }).toBe("Your role: Editor");
+    await expect.poll(() => tickets.slice(beforePromotion).includes(200), { timeout: 15_000 }).toBe(true);
+    await caret(a, rows[1]!, 8);
+    await a.keyboard.type(" E");
+    await shows(b, ["one two", "marker V E"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker V E"]);
+    await expect.poll(() => status(b), { timeout: 15_000 }).toBe("");
+    await expect.poll(() => prose(b, rows[0]!).evaluate(el => (el as HTMLElement).isContentEditable)).toBe(true);
+    await caret(b, rows[0]!, 7);
+    await b.keyboard.type(" three");
+    await shows(a, ["one two three", "marker V E"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two three", "marker V E"]);
+  });
+}, 90_000);
+
 it("keeps unsent words to copy when the role changes twice while reconnecting", async () => {
   await studio(["one two"], async ({ h, rows, open }) => {
     const b = await open("editor");
