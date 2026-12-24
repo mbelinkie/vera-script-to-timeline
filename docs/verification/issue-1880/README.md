@@ -22,9 +22,10 @@ the middle would still pass those two checks.
 
 ## The new check
 
-`shown-control.mjs` asks two things of a control: is it painted, counting every parent's opacity, and do its middle and four
-corners belong to it? The Library check asks this of **Open in VERA Research** at both sizes and after each resize. It also hides and
-clips the real button, confirms each fault is caught, and puts the button back. With the fault above, the check fails; without it, it passes.
+`shown-control.mjs` asks two things of a control: is it painted, counting every parent's opacity, and do nine points belong to it:
+its middle, and 1 px inside each side and each rounded corner? The Library check asks this of **Open in VERA Research** at both sizes
+and after each resize. It also hides the real button, then cuts 70% and then 3 px off it, confirms each fault is caught, and puts the
+button back. With the fault above, the check fails; without it, it passes.
 
 ## What the pictures show
 
@@ -56,6 +57,25 @@ have. Bringing in `main` brings the fix; that state then rendered twice with 0 p
 The separate browser sweep repeated #1856's full-window pictures and ran only by hand, so it is gone. What is new stays: the painted-and-whole check,
 its unit tests and this table.
 
+## The full gate
+
+A green hosted Validate run on the pull request's head commit replaces a local `npm run validate:fast`. This is the delivery rule: green required
+CI on the exact head substitutes for the equivalent local gate, and only what CI lacks is run separately. The run is required, and review waits for it.
+Results are in the pull request, because a commit cannot record its own checks.
+
+`.github/workflows/validate.yml`, compared with `scripts/validate-fast-lib.mjs`, for this pull request, whose files select every area:
+
+| `validate:fast` | Hosted Validate |
+|---|---|
+| Generated contracts, TypeScript lint and types, Python lint and types | The same commands, in the Fast gate |
+| Fast TypeScript tests | Every workspace's full tests, including those the fast set leaves out, and the same root script tests |
+| Fast Python tests | The full Python suite in six parts, slow tests included |
+
+What it does not cover:
+- **27 macOS sandbox tests** in `tools/mac-bridge/test_sandbox_core.py` are skipped, because the hosted machines run Linux. This ticket does not touch that code.
+- It runs on Linux, not a Mac, and tests the head commit merged with `main`, as GitHub does for pull requests.
+- It does not run `scripts/verify-fast-workspaces.mjs`, which only checks that each workspace has a fast test script.
+
 ## Not proven
 
 - Only the regions and page checks named above met the faults, not every check in CI.
@@ -63,6 +83,8 @@ its unit tests and this table.
 - The Viewer role, menus, dialogs, large text and real footage were not looked at.
 
 ```sh
+node --test scripts/df-lift/shown-control.test.mjs
+npm run test:ci
 npm run df:next-acceptance:only -- z43-library-states
 npm run fidelity:gate -- --region s03.dfz-z55-player.collapsed --viewport 1024x768 --workers 1
 ```
