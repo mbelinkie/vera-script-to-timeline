@@ -260,7 +260,8 @@ def _shared_words(
 ) -> list[tuple[str, str]]:
     """Rows one script edit moved words between: a join or a split, whole or part.
 
-    Rows beside each other are linked by any word one lost and the other gained.
+    Rows beside each other are linked by any word one gained that the other, also
+    changed, had before: it may have moved even if another like it took its place.
     Single words turn up anywhere, so rows further apart need three in a row.
     """
     rows = [*before, *(r for r in after if r not in before)]
@@ -278,7 +279,6 @@ def _shared_words(
             near = [*kept[max(0, at - 1) : at], *kept[at + 1 : at + 2]]
             beside |= {pair for r in near for pair in ((row, r), (r, row))}
     changed = [r for r in rows if was[r] != now[r]]
-    lost = {r: Counter(was[r]) - Counter(now[r]) for r in changed}
     gained = {r: Counter(now[r]) - Counter(was[r]) for r in changed}
     lost_runs = {r: runs(was[r]) - runs(now[r]) for r in changed}
     gained_runs = {r: runs(now[r]) - runs(was[r]) for r in changed}
@@ -288,7 +288,8 @@ def _shared_words(
         for b in changed
         if a != b
         and (
-            lost_runs[a] & gained_runs[b] or ((a, b) in beside and lost[a] & gained[b])
+            lost_runs[a] & gained_runs[b]
+            or ((a, b) in beside and gained[b].keys() & {*was[a]})
         )
     ]
 

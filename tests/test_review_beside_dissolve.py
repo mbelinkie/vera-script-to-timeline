@@ -368,3 +368,12 @@ def test_separate_edits_to_neighbours_do_not_wait_for_each_other() -> None:
     rows["r14"]["text"] = " ".join(words(data, "r14").split(" ")[:-2])
     reword(data, "r15")
     assert shown(data) == {"r14": BLOCKED, "r15": SELECTED}
+
+
+def test_when_it_is_unclear_whether_a_word_moved_both_rows_wait() -> None:
+    """r13's "The" went up, and another "The" arrived with r14's words."""
+    data = case(seen=[native()])
+    move_words(data, "r13", "r12", 1)
+    merge_up(data, "r14")
+    cards = shown(data)
+    assert cards["r12"] == BLOCKED and cards["r13"] == BLOCKED

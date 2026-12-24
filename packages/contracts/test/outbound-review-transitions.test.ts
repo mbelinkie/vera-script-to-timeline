@@ -124,6 +124,18 @@ describe("#2067 outbound transition cards", () => {
     expect(cards.map(({ rows, blockedReason }) => [rows[0], blockedReason])).toEqual([["r14", neighbor], ["r15", neighbor]]);
   });
 
+  it("makes both rows wait when it is unclear whether a word moved", () => {
+    const saved = input("O01b", [], []);
+    // r13's "The" went up, and another "The" arrived in its place.
+    const texts: Record<string, (text: string) => string> = {
+      r12: (text) => `${text} The`, r13: (text) => `${text.replace("The ", "")} The end.`,
+    };
+    const blocks = saved.currentDocument.activeDraft.blocks.map((block) => texts[block.id] ? { ...block, text: texts[block.id]!(block.text!) } : block);
+    const { cards } = buildOutboundReview({ ...saved, currentDocument: { ...saved.currentDocument, activeDraft: { blocks } },
+      cannotUpdateRows: { r13: neighbor, r14: neighbor } }, context);
+    expect(cards.map(({ rows, blockedReason }) => [rows[0], blockedReason])).toEqual([["r12", neighbor], ["r13", neighbor]]);
+  });
+
   it("puts a transition just before its second row and flags a newer choice", () => {
     const review = input("CR-O", [], [plan({ fromRowId: "r17", toRowId: "r18" })]);
     const latest = { ...review.currentDocument, rowTransitions: [{ fromRowId: "r17", toRowId: "r18" }] };

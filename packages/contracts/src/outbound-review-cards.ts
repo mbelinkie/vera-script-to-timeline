@@ -217,7 +217,8 @@ function extraWords(words: readonly string[], than: readonly string[]): Set<stri
 
 /**
  * Rows one script edit moved words between: a join or a split, whole or part.
- * Rows beside each other are linked by any word one lost and the other gained.
+ * Rows beside each other are linked by any word one gained that the other, also changed, had before:
+ * it may have moved even if another like it took its place.
  * Single words turn up anywhere, so rows further apart need three in a row.
  */
 function sharedWords(before: readonly string[], after: readonly string[],
@@ -236,12 +237,12 @@ function sharedWords(before: readonly string[], after: readonly string[],
   const changed = [...new Set([...before, ...after])].flatMap((row) => {
     const from = plainWords(was.has(row) ? old.get(row) : null), to = plainWords(is.has(row) ? current.get(row) : null);
     return from.join(" ") === to.join(" ") ? [] : [{
-      row, lost: extraWords(from, to), gained: extraWords(to, from),
+      row, had: new Set(from), gained: extraWords(to, from),
       lostRuns: minus(runs(from), runs(to)), gainedRuns: minus(runs(to), runs(from)),
     }];
   });
   return changed.flatMap((a) => changed.filter((b) => a !== b && (meet(a.lostRuns, b.gainedRuns) ||
-    (beside.has(JSON.stringify([a.row, b.row])) && meet(a.lost, b.gained)))).map((b): [string, string] => [a.row, b.row]));
+    (beside.has(JSON.stringify([a.row, b.row])) && meet(a.had, b.gained)))).map((b): [string, string] => [a.row, b.row]));
 }
 
 function card(rows: string[], kind: string): OutboundReviewCard {
