@@ -301,3 +301,15 @@ test("#690 a whole removed row is marked on the checkpoint, and a whole new one 
   assert.equal(passageView(data, at(b), "before", null, false).frame, "removed");
   assert.equal(passageView(data, at(c), "after", null, false).frame, "added");
 });
+
+test("#690 a live save that only stores fields in another order still gets its marks", () => {
+  const reversed = value => Array.isArray(value) ? value.map(reversed) : value && typeof value === "object" ?
+    Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, reversed(item)])) : value;
+  const data = twoWayRow(), live = { ...data, after: reversed(data.after) };
+  for (const side of ["before", "after"]) {
+    const plain = passageView(data, data.passages[0], side, null, false), after = passageView(live, data.passages[0], side, null, false);
+    assert.equal(after.markFallback, false);
+    assert.ok(after.marks.length);
+    assert.deepEqual(after.marks, plain.marks);
+  }
+});

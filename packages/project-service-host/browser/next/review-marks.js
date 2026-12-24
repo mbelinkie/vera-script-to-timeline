@@ -492,10 +492,21 @@ function goneMarks(old, row, older, newer) {
   return [...(marked ? [gone] : []), ...(undrawn ? [{ kind: "undrawn", rowId: old.id }] : [])];
 }
 
+// A live save may store the same row with its fields in another order. The checks above compare
+// saved text, so both sides are put in one order first: only a real difference is a change.
+const inOrder = value => Array.isArray(value) ? value.map(inOrder) : value && typeof value === "object" ?
+  Object.fromEntries(Object.keys(value).sort().map(key => [key, inOrder(value[key])])) : value;
+const orderedScripts = new WeakMap();
+const ordered = script => {
+  if (!orderedScripts.has(script)) orderedScripts.set(script, { ...script, activeDraft: inOrder(script.activeDraft) });
+  return orderedScripts.get(script);
+};
+
 // History compares exact saved rows, not a whole reconciliation scenario. Changes always read
 // from the checkpoint to now: `newer` marks what is new or different, and `older` marks what has
 // since been removed or changed. The removed cards themselves are marked on the older side.
-export function reviewPassageMarks(older, newer, rowId) {
+export function reviewPassageMarks(olderScript, newerScript, rowId) {
+  const older = ordered(olderScript), newer = ordered(newerScript);
   const old = older.activeDraft.blocks.find(row => row.id === rowId);
   const row = newer.activeDraft.blocks.find(row => row.id === rowId);
   if (!old || !row || row.type === "section" || old.type === "section") return { older: [], newer: [] };

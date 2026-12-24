@@ -360,7 +360,10 @@ export function mountHistoryVisualCompare({ document, host, comparison, checkpoi
     pending = Promise.resolve();
     const passage = passageSelection(passages, state.key), at = passages.indexOf(passage);
     picker.value = passage.key;
-    previous.disabled = at === 0; next.disabled = at === passages.length - 1;
+    // A focused button that turns off would drop the keyboard out of the dialog.
+    const focused = document.activeElement, ends = [[previous, at === 0, next], [next, at === passages.length - 1, previous]];
+    for (const [button, off] of ends) button.disabled = off;
+    for (const [button, off, other] of ends) if (off && focused === button) (other.disabled ? picker : other).focus();
     context.textContent = state.context ? "Hide surrounding rows" : "Show surrounding rows";
     context.setAttribute("aria-pressed", String(state.context));
     content.replaceChildren(node(document, "h3", (at + 1) + " of " + passages.length + " · " + passageTitle(passage)));

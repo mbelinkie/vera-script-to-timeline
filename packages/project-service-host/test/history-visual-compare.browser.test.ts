@@ -3,7 +3,7 @@ import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
 import { accountFixture } from "./account-fixture.js";
-import { narration } from "./next-live-studio.js";
+import { caret, narration, savedTexts, studio } from "./next-live-studio.js";
 
 it("#690 compares two immutable checkpoints in rebuilt History for all three roles at both sizes", async () => {
   const h = await accountFixture();
@@ -94,6 +94,12 @@ it("#690 compares two immutable checkpoints in rebuilt History for all three rol
               Math.abs(left.top - right.top) <= 1 && right.right <= innerWidth + 1;
           });
           expect(await pairedGeometry()).toBe(true);
+          // Reaching either end turns the pressed button off; the keyboard stays in the dialog.
+          const previous = compare.getByRole("button", { name: "Previous passage" });
+          await previous.focus();
+          await page.keyboard.press("Enter");
+          await expect.poll(() => previous.isDisabled()).toBe(true);
+          expect(await next.evaluate(el => document.activeElement === el)).toBe(true);
           const passage = compare.getByRole("combobox", { name: "Changed passage" });
           const moved = passage.locator("option").filter({ hasText: "Moved" });
           expect(await moved.count()).toBeGreaterThan(0);
@@ -220,4 +226,29 @@ it("#690 marks what is new on the current side and what has gone on the checkpoi
       }
     } finally { await browser.close(); }
   } finally { await h.stop(); }
+}, 120_000);
+
+it("#690 compares a checkpoint with a script that was edited live since", async () => {
+  await studio(["The tide turns"], async ({ h, rows, open }) => {
+    const owner = h.actors.owner!;
+    const { revision } = await h.documents.getDocument(h.projectId, owner);
+    const cut = await h.documents.createCheckpoint(h.projectId, owner,
+      { checkpointId: randomUUID(), clientMutationId: randomUUID(), name: "Before typing", sourceRevision: revision });
+    const page = await open("owner");
+    await caret(page, rows[0]!, 14);
+    await page.keyboard.type(" slowly");
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["The tide turns slowly"]);
+    // Live saves stamp fields that the page's own copy of the script never receives.
+    expect((await h.documents.getDocument(h.projectId, owner)).document.liveHeadSequence).toBeGreaterThan(0);
+    const compared = async () => {
+      await page.locator('[data-r32cp-compare="' + cut.checkpointId + '"]:not([disabled])').click();
+      const current = page.locator('[data-history-visual-side="after"]');
+      await expect.poll(() => current.locator('[data-review-mark="words"]').allInnerTexts(), { timeout: 10_000 }).toEqual(["slowly"]);
+      expect(await page.locator("[data-z62-comparison]").innerText()).not.toContain("Saved comparison unavailable");
+    };
+    await page.getByRole("button", { name: "History", exact: true }).click();
+    await compared();
+    await page.goto(h.origin + "/next/?project=" + h.projectId + "&float=history");
+    await compared();
+  });
 }, 120_000);

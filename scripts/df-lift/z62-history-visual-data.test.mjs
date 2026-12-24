@@ -1,7 +1,7 @@
 /* global structuredClone */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { projectVisualPassages, verifyStructuredComparison } from "../../packages/project-service-host/browser/next/z62-history-visual-data.js";
+import { projectVisualPassages, verifyStructuredComparison, sameSavedScript } from "../../packages/project-service-host/browser/next/z62-history-visual-data.js";
 
 const row = (id, text = id, more = {}) => ({ id, type: "narration", text, overlayEvents: [], ...more });
 const section = (id, title = id) => ({ id, type: "section", title });
@@ -173,4 +173,12 @@ test("rejects foreign/missing/mislocated or false sides and invalid fields/count
     const f = receipt(doc([a]), doc([b]), [original]); alter(f);
     assert.throws(f.verify, /unavailable/);
   }
+});
+
+test("the script on screen matches its saved revision without the live stamps, and nothing else may differ", () => {
+  const shown = { id: "a", title: "Harbor", liveHeadSequence: 1, liveStateVector: "", liveContentHash: "old" };
+  const saved = { ...shown, liveHeadSequence: 9, liveStateVector: "AA==", liveContentHash: "new" };
+  assert.equal(sameSavedScript(shown, saved), true);
+  assert.equal(sameSavedScript(shown, { ...saved, title: "Other" }), false);
+  assert.equal(sameSavedScript(shown, undefined), false);
 });

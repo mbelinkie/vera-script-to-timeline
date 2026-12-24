@@ -2,7 +2,7 @@
 // immutable source of truth; these checks prevent misleading client actions.
 import { acknowledgedHistoryBasis, currentProjectId, historyTransport, matchesCheckpointDetail } from "./z62-history-data.js";
 import { loadHistoryComparison } from "../history-compare.js";
-import { verifyStructuredComparison, projectVisualPassages, sameSavedContent } from "./z62-history-visual-data.js";
+import { verifyStructuredComparison, projectVisualPassages, sameSavedContent, sameSavedScript } from "./z62-history-visual-data.js";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
@@ -246,7 +246,7 @@ export async function compareVisualSaved({ saved, state, checkpoint, request, si
   const before = await get("/history/" + from);
   if (!sameSavedContent(detail.document, before?.document)) throw Error("Saved comparison unavailable");
   const after = from === to ? before : await get("/history/" + to);
-  if (!sameSavedContent(saved.head.document, after?.document)) throw Error("Saved comparison unavailable");
+  if (!sameSavedScript(saved.head.document, after?.document)) throw Error("Saved comparison unavailable");
   const diff = await get("/history/compare?fromRevision=" + from + "&toRevision=" + to + "&detail=structured");
   const structured = verifyStructuredComparison(diff, basis, selected, before, after);
   const passages = projectVisualPassages(before.document, after.document, structured.changes);

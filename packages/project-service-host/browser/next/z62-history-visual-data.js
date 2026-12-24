@@ -20,6 +20,13 @@ export function sameSavedContent(a, b) {
     keys.every(key => Object.hasOwn(b, key) && sameSavedContent(a[key], b[key]));
 }
 
+// The live service stamps these on each saved revision, and never on the shared script a page
+// holds (LIVE_FIELDS in project-collaboration/src/service.ts). The saved digest still covers them.
+const liveFields = new Set(["liveHeadSequence", "liveStateVector", "liveContentHash"]);
+const withoutLiveFields = document => record(document) ?
+  Object.fromEntries(Object.entries(document).filter(([key]) => !liveFields.has(key))) : document;
+export const sameSavedScript = (shown, saved) => sameSavedContent(withoutLiveFields(shown), withoutLiveFields(saved));
+
 // Match semantic-diff.ts's own-content boundary, not its change algorithm.
 const own = (item, excluded = []) => Object.fromEntries(Object.entries(item)
   .filter(([key]) => key !== "version" && key !== "orderKey" && !excluded.includes(key)));
