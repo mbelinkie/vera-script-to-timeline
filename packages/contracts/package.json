@@ -42,6 +42,7 @@
     "./shoot-registration": "./src/shoot-registration.ts",
     "./presenter-framing": "./src/presenter-framing.ts",
     "./presenter-framing-request": "./src/presenter-framing-request.ts",
+    "./presenter-recording-status": "./src/presenter-recording-status.ts",
     "./authoring-v2-page": "./src/authoring-v2-page.ts",
     "./page-revision": "./src/page-revision.ts",
     "./youtube-page-composite": "./src/youtube-page-composite.ts",
