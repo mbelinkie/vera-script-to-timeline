@@ -236,12 +236,17 @@ const EDGE_WORDS = 2;
 /**
  * Did the take say words `from` to `to` well enough to use without anyone
  * choosing it? A word nobody says, such as a lone dash, is not missed.
+ * In part of a good take, one wrong word is never too many: punctuation that
+ * splits a recorded sentence must not cost it its recording.
  */
-function saysWell({ words, asWritten }: Known, { from, to }: { from: number; to: number }): boolean {
+function saysWell(known: Known, { from, to }: { from: number; to: number }): boolean {
+  const { words, asWritten } = known;
   const said = asWritten.slice(from, to + 1).filter((_written, offset) => spokenWords(words[from + offset]!.text).length > 0);
   const lead = said.indexOf(true);
-  return lead >= 0 && lead < EDGE_WORDS && said.length - 1 - said.lastIndexOf(true) < EDGE_WORDS &&
-    said.filter(Boolean).length >= TOLERANCE * said.length;
+  if (lead < 0 || lead >= EDGE_WORDS || said.length - 1 - said.lastIndexOf(true) >= EDGE_WORDS) return false;
+  const right = said.filter(Boolean).length;
+  const isPart = from > 0 || to < words.length - 1;
+  return right >= TOLERANCE * said.length || isPart && right === said.length - 1 && saysWell(known, { from: 0, to: words.length - 1 });
 }
 
 function readCatalogue(input: PresenterRecordingStatusInputV2): Catalogue {
@@ -724,6 +729,50 @@ function readingOfWords(sentence: PresenterSentence, uses: readonly LinkedUse[])
     camera: place?.one.known.record.reading.words[place.at]!.camera ?? "unknown" }));
 }
 
+/**
+ * The words of a changed sentence that differ from its recording. A word
+ * deleted and typed back has a new ID, so new words are compared, in order,
+ * with the ones their reading lost at that place.
+ */
+function changedWords(sentence: PresenterSentence, uses: readonly LinkedUse[], script: PresenterScript): string[] {
+  const places = new Map(uses.flatMap(({ use }) => use.words.slice(use.from, use.to + 1)
+    .map((word, offset) => [word.wordId, { use, at: use.from + offset, word }] as const)));
+  const found = sentence.words.map(({ wordId }) => places.get(wordId));
+  const same = found.map((place, index) => spokenWords(sentence.words[index]!.text).length === 0 ||
+    place !== undefined && sameSpokenWords(place.word.text, sentence.words[index]!.text));
+  for (let start = 0; start < found.length; start += 1) {
+    if (found[start]) continue;
+    let end = start;
+    while (end + 1 < found.length && !found[end + 1]) end += 1;
+    const [before, after] = [found[start - 1], found[end + 1]];
+    const between = before && after && before.use === after.use ? before.use.words.slice(before.at + 1, after.at)
+      : [...before ? before.use.words.slice(before.at + 1, before.use.to + 1) : [], ...after ? after.use.words.slice(after.use.from, after.at) : []];
+    const lost = between.filter(({ wordId }) => !script.wordPlaces.has(wordId));
+    for (const index of typedBack(sentence.words.slice(start, end + 1), lost)) same[start + index] = true;
+    start = end;
+  }
+  return sentence.words.flatMap(({ wordId }, index) => same[index] ? [] : [wordId]);
+}
+
+/** Which of `now` are `lost` words again: the most that can be, in the same order. */
+function typedBack(now: readonly PresenterWord[], lost: readonly PresenterReadingWord[]): number[] {
+  const again = (word: PresenterWord, was: PresenterReadingWord) => sameSpokenWords(word.text, was.text) || sameSpokenWords(word.text, joined([sayingOf(was)]));
+  // most[i][j]: how many of `now` from i on can be found in `lost` from j on.
+  const most = Array.from({ length: now.length + 1 }, () => new Array<number>(lost.length + 1).fill(0));
+  for (let i = now.length - 1; i >= 0; i -= 1) {
+    for (let j = lost.length - 1; j >= 0; j -= 1) {
+      most[i]![j] = again(now[i]!, lost[j]!) ? 1 + most[i + 1]![j + 1]! : Math.max(most[i + 1]![j]!, most[i]![j + 1]!);
+    }
+  }
+  const back: number[] = [];
+  for (let i = 0, j = 0; i < now.length && j < lost.length;) {
+    if (again(now[i]!, lost[j]!)) { back.push(i); i += 1; j += 1; }
+    else if (most[i + 1]![j]! >= most[i]![j + 1]!) i += 1;
+    else j += 1;
+  }
+  return back;
+}
+
 const pictureOf = (states: readonly (ProjectedTokenV2["hostState"] | undefined)[]): PresenterRecordingEntryV2["picture"] =>
   states.includes("on_camera") ? "on_camera" : states.includes("voiceover") ? "voice_only" : null;
 
@@ -774,7 +823,7 @@ function readStatus(input: PresenterRecordingStatusInputV2) {
     const missingWords = new Map<string, string>();
     for (const sentence of sentences) {
       const judged = read.judge(sentence);
-      const status = sentenceStatus(sentence, judged, screen, catalogue,
+      const status = sentenceStatus(sentence, judged, screen, catalogue, read.script,
         marks.filter(({ id }) => sentence.words.some(({ wordId }) => markWords.get(id)!.has(wordId))));
       statusOf.set(sentence, status);
       if (judged.state !== "recorded") continue;
@@ -808,7 +857,8 @@ function readStatus(input: PresenterRecordingStatusInputV2) {
 }
 
 function sentenceStatus(
-  sentence: PresenterSentence, judged: Judged, screen: ReadonlyMap<string, ProjectedTokenV2>, catalogue: Catalogue, pickups: PresenterPickupMarkV2[],
+  sentence: PresenterSentence, judged: Judged, screen: ReadonlyMap<string, ProjectedTokenV2>, catalogue: Catalogue, script: PresenterScript,
+  pickups: PresenterPickupMarkV2[],
 ): PresenterSentenceStatusV2 {
   const { state, choice, uses, readings, suspended, missingReadingIds, waitingForRecording } = judged;
   const recorded = state === "recorded";
@@ -825,15 +875,11 @@ function sentenceStatus(
       open.hasTakes ||= hasTakes;
     } else video.push({ startTokenId: wordId, endTokenId: wordId, video: answer, hasTakes, cutaway: null });
   });
-  const original = new Map(uses.flatMap(({ use }) => use.words.slice(use.from, use.to + 1).map((word) => [word.wordId, word] as const)));
   return {
     rowId: sentence.rowId, startTokenId: sentence.words[0]!.wordId, endTokenId: sentence.words.at(-1)!.wordId,
     text: joined(sentence.words), state, choice, readings, suspended, missingReadingIds,
     shotOn: oneDate(readings), availability: together(readings), waitingForRecording,
-    changedTokenIds: state !== "changed" || original.size === 0 || waitingForRecording ? [] : sentence.words.flatMap((word) => {
-      const before = original.get(word.wordId);
-      return spokenWords(word.text).length === 0 || before && sameSpokenWords(before.text, word.text) ? [] : [word.wordId];
-    }),
+    changedTokenIds: state !== "changed" || uses.length === 0 || waitingForRecording ? [] : changedWords(sentence, uses, script),
     hasTakes: readings.length > 0 || video.some(({ hasTakes }) => hasTakes), pickups, video,
   };
 }
