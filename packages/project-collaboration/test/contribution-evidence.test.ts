@@ -151,6 +151,58 @@ describe("authorized contribution evidence", () => {
     await expect(h.reader.readTargets(h.projectId, h.editor, frozen.boundaryToken, requested)).rejects.toThrow();
   });
 
+  it("uses a verified replay base for targets beyond 512 live rows", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change(text => { text.insert(6, "wet "); });
+    // Extend the disposable log with valid empty Yjs updates; the state is
+    // unchanged, but the ordinary replay distance is now over its row budget.
+    const empty = new Y.Doc();
+    const update = Buffer.from(Y.encodeStateAsUpdate(empty)).toString("base64");
+    empty.destroy();
+    await h.db.query("INSERT INTO stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64,document_basis) " +
+      "SELECT $1,n,$2,'client',$3,0 FROM generate_series(3,514) n", [h.projectId, h.owner.principalId, update]);
+    await h.db.query("UPDATE stt_live_heads SET live_sequence=514 WHERE project_id=$1", [h.projectId]);
+    const boundary = await h.reader.capture(h.projectId, h.viewer);
+    const request = [{ collection: "row", semanticId: h.rowIds[0]! }];
+    let token: string | null = null;
+    do {
+      const page: ContributionPage = await h.reader.readPage(h.projectId, h.viewer, { ...boundary,
+        ...(token !== null && { pageToken: token }) });
+      expect(page.gaps).toEqual([]);
+      token = page.nextPageToken;
+    } while (token !== null);
+    expect(await h.reader.readTargets(h.projectId, h.viewer, boundary.boundaryToken, request)).toMatchObject({
+      targets: [{ state: "present", text: { value: "hello wet world" } }], gaps: [],
+    });
+  }, 90_000);
+
+  it("locates folded comment threads at earlier and current frozen cutoffs", async () => {
+    const h = await project();
+    const first = randomUUID(), second = randomUUID();
+    let earlier: ContributionBoundary | undefined;
+    for (const [index, threadId] of [first, second].entries()) {
+      await h.comments.applyOperation(h.projectId, h.viewer, { expectedCommentRevision: index, clientMutationId: randomUUID(),
+        operation: { kind: "create", threadId, messageId: randomUUID(), body: "Comment", mentionActorIds: [],
+          anchor: { kind: "block", blockId: h.rowIds[0] } } });
+      if (index === 0) earlier = await h.reader.capture(h.projectId, h.viewer);
+    }
+    const latest = await h.reader.capture(h.projectId, h.viewer);
+    const { state_json } = (await h.db.query<{ state_json: string }>(
+      "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!;
+    const folded = serializeCommentStateV2(compactCommentStateV2(deserializeCommentStateV2(state_json), false,
+      new Map([[1, "digest-1"], [2, "digest-2"]])));
+    await h.db.query("UPDATE stt_comment_heads SET state_json=$2,state_digest=$3 WHERE project_id=$1",
+      [h.projectId, folded, sha256(folded)]);
+    const request = [first, second].map(semanticId => ({ collection: "comment", semanticId }));
+    expect(await h.reader.readTargets(h.projectId, h.viewer, latest.boundaryToken, request)).toMatchObject({
+      targets: [{ state: "present", location: { index: 0 } }, { state: "present", location: { index: 1 } }], gaps: [],
+    });
+    expect(await h.reader.readTargets(h.projectId, h.viewer, earlier!.boundaryToken, request)).toMatchObject({
+      targets: [{ state: "present", location: { index: 0 } }, { state: "absent", location: null }], gaps: [],
+    });
+  }, 90_000);
+
   it("counts direct saved Script and Stash changes exactly once and flags ambiguous reconciliations", async () => {
     const h = await project();
     const rowId = h.rowIds[0]!;

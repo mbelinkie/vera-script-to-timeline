@@ -94,18 +94,50 @@ export function createContributionApi(auth: ProjectAuthorizationService, signing
     const from = filter.range === "d1" || filter.range === "d7" ?
       new Date(view.capturedAt - day * (filter.range === "d1" ? 1 : 7)).toISOString() : filter.from;
     const to = filter.range === "d1" || filter.range === "d7" ? new Date(view.capturedAt).toISOString() : filter.to;
-    const pages: ContributionPage[] = [];
+    // The reader walks streams in source order, not newest-first. Keep scanning
+    // to the frozen end even when the projection budget fills. Retain the most
+    // relevant recent pages rather than silently dropping the latest edits.
+    const retained: { page: ContributionPage; size: number; priority: number; newest: number }[] = [];
+    const selfActorId = requireUuid(principal.principalId);
+    const position = (boundary: ContributionCutoff, stream: "live" | "document" | "comment") =>
+      (stream === "live" ? boundary.liveSequence : stream === "comment" ? boundary.commentRevision : boundary.documentRevision) ?? 0;
     let pageToken: string | null = null;
     let bytes = 0;
+    let discarded = false;
+    let last: ContributionPage;
     do {
-      const page = await reader.readPage(projectId, principal, { boundaryToken: view.boundaryToken, after,
+      last = await reader.readPage(projectId, principal, { boundaryToken: view.boundaryToken, after,
         ...(pageToken !== null && { pageToken }) });
-      const size = Buffer.byteLength(JSON.stringify(page));
-      if (pages.length && bytes + size > maxBytes) break;
-      pages.push(page);
+      pageToken = last.nextPageToken;
+      if (!last.records.length) continue;
+      const size = Buffer.byteLength(JSON.stringify(last));
+      let priority = 0, newest = -Infinity;
+      for (const record of last.records) {
+        const cursor = record.sourceCursor;
+        const pending = record.origin === "user" && record.actorId !== null && record.actorId !== selfActorId &&
+          cursor.position > position(reviewed, cursor.stream);
+        const inWindow = record.origin === "user" && record.actorId !== null &&
+          (filter.range !== "rev" || record.actorId !== selfActorId) &&
+          (!windowAfter || cursor.position > position(windowAfter, cursor.stream)) &&
+          (!from || record.occurredAt >= from) && (!to || record.occurredAt <= to);
+        priority = Math.max(priority, pending ? 2 : inWindow ? 1 : 0);
+        newest = Math.max(newest, Date.parse(record.occurredAt));
+      }
+      retained.push({ page: last, size, priority, newest });
       bytes += size;
-      pageToken = page.nextPageToken;
-    } while (pageToken !== null && pages.length < maxPages);
+      retained.sort((a, b) => a.priority - b.priority || a.newest - b.newest);
+      while (retained.length > maxPages || bytes > maxBytes) {
+        bytes -= retained.shift()!.size;
+        discarded = true;
+      }
+    } while (pageToken !== null);
+    const pages = retained.map(entry => entry.page);
+    // The terminal page carries cumulative gaps. Preserve those even when its
+    // records were not retained, and never call a truncated projection complete.
+    if (!pages.length) pages.push({ ...last, records: [] });
+    const tail = pages.at(-1)!;
+    pages[pages.length - 1] = { ...tail, gaps: last.gaps, nextPageToken: null,
+      coverage: discarded && last.coverage === "complete" ? "partial" : last.coverage };
     const requested = new Map<string, ContributionTargetRequest>();
     const actors = new Set<string>();
     for (const { records } of pages) for (const record of records) {
@@ -125,7 +157,7 @@ export function createContributionApi(auth: ProjectAuthorizationService, signing
       return await auth.historyAuthorNamesInTransaction(db, projectId, [...actors]);
     });
     try {
-      return { ...projectContributions({ pages, current: current.targets, selfActorId: requireUuid(principal.principalId), reviewed,
+      return { ...projectContributions({ pages, current: current.targets, selfActorId, reviewed,
         window: { includeSelf: filter.range !== "rev", ...(windowAfter && { after: windowAfter }), ...(from && { from }), ...(to && { to }) },
         actorId: filter.actorId, showRemoved: filter.showRemoved, displayNames: Object.fromEntries(names), limit: filter.limit,
         ...(query.afterReferenceId !== undefined && { afterReferenceId: query.afterReferenceId }) }), viewToken };

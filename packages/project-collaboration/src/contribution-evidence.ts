@@ -541,8 +541,13 @@ export class ContributionEvidenceReader {
           const doc = new Y.Doc();
           let position = 0;
           try {
-            if (cutoff.liveSequence > maxReplayRows) throw new EvidenceLimitError();
-            const rows = await liveRows(db, projectId, 0, cutoff.liveSequence, maxReplayRows, maxReplayBytes);
+            const cached = this.bases.get(projectId);
+            if (cached && cached.position <= cutoff.liveSequence) {
+              Y.applyUpdate(doc, cached.update);
+              position = cached.position;
+            }
+            if (cutoff.liveSequence - position > maxReplayRows) throw new EvidenceLimitError();
+            const rows = await liveRows(db, projectId, position, cutoff.liveSequence, maxReplayRows, maxReplayBytes);
             for (const row of rows) {
               if (number(row.position) !== position + 1) break;
               if (position === 0 ? row.origin !== "seed" : row.origin !== "client" && row.origin !== "document_save") throw unavailable();
@@ -569,12 +574,28 @@ export class ContributionEvidenceReader {
           if (!row || row.payload === null) unknown(comments, "comment", cutoff.commentRevision, row ? "payload_limit" : "missing_history");
           else try {
             if (row.document_id !== documentId || sha256(row.payload) !== row.state_digest) throw unavailable();
-            const value = JSON.parse(row.payload) as { operations: unknown[] };
-            if (!Array.isArray(value.operations) || value.operations.length !== number(row.revision) ||
-                value.operations.length > MAX_COMMENT_OPERATIONS || value.operations.length < cutoff.commentRevision) throw unavailable();
-            const state = deserializeCommentStateV2(JSON.stringify({ ...value, operations: value.operations.slice(0, cutoff.commentRevision) }));
-            if (state.document.id !== documentId || state.document.projectId !== projectId || state.revision !== cutoff.commentRevision) throw unavailable();
-            const threads = new Map(state.threads.map((thread, index) => [thread.id, index]));
+            const value = JSON.parse(row.payload) as { operations: unknown[];
+              compacted?: { revision: number; operations: unknown[] } };
+            const folded = value.compacted;
+            const base = folded?.revision ?? 0;
+            const revision = number(row.revision);
+            if (!Array.isArray(value.operations) || !Number.isSafeInteger(base) || base < 0 ||
+                (folded && !Array.isArray(folded.operations)) || value.operations.length + base !== revision ||
+                value.operations.length + (folded?.operations.length ?? 0) > MAX_COMMENT_OPERATIONS ||
+                revision < cutoff.commentRevision) throw unavailable();
+            const state = deserializeCommentStateV2(JSON.stringify({ ...value,
+              operations: value.operations.slice(0, Math.max(0, cutoff.commentRevision - base)) }));
+            if (state.document.id !== documentId || state.document.projectId !== projectId ||
+                state.revision !== Math.max(base, cutoff.commentRevision)) throw unavailable();
+            // Folding retains every application comment operation with its original
+            // revision. Before that base we can still prove thread existence and
+            // insertion order (threads are never deleted), without using later anchors.
+            const commentCutoff = cutoff.commentRevision;
+            const threadIds = commentCutoff < base
+              ? state.compacted!.operations.flatMap(({ revision, operation }) =>
+                revision <= commentCutoff && operation.kind === "create" ? [operation.threadId] : [])
+              : state.threads.map(thread => thread.id);
+            const threads = new Map(threadIds.map((id, index) => [id, index]));
             for (const item of comments) {
               const index = threads.get(item.semanticId);
               // The Comments panel navigates by thread ID, independently of a stale Script anchor.
@@ -606,6 +627,7 @@ export class ContributionEvidenceReader {
       const baseRows = await liveRows(db, projectId, basis, start, maxReplayRows, maxReplayBytes);
       for (const row of baseRows) {
         if (number(row.position) !== basis + 1) break;
+        if (basis === 0 ? row.origin !== "seed" : row.origin !== "client" && row.origin !== "document_save") throw unavailable();
         applyLive(doc, row);
         basis++;
       }
