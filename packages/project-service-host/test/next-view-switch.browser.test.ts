@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { caret, place, prose, savedTexts, shows, status, studio, texts } from "./next-live-studio.js";
@@ -143,6 +144,28 @@ it("opens History in place, and Back, Forward and reload show the view the addre
     expect(seen).toHaveLength(1);
   });
 }, 120_000);
+
+it("keeps an open History comparison while the panel beside it changes", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const { revision } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const checkpointId = randomUUID();
+    await h.documents.createCheckpoint(h.projectId, h.actors.owner!, { checkpointId, clientMutationId: randomUUID(), name: "First cut", sourceRevision: revision });
+    const page = await open("owner"), seen = navigations(page);
+    await caret(page, rows[0]!, 9);
+    await page.keyboard.type(" changed");
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha one changed", "beta two"]);
+    await page.locator(row2 + "[data-r32hist-btn]").click();
+    await page.locator(`[data-r32cp-compare="${checkpointId}"]`).click();
+    const comparison = page.locator("[data-z62-comparison] [data-z62-visual-host]");
+    await expect.poll(() => comparison.innerText()).toContain("Current saved revision");
+    for (const view of ["stash", "comments", "library"] as const) {
+      // The wide comparison covers the tabs; the keyboard still reaches them.
+      await go(page, view, "Enter");
+      expect(await comparison.innerText()).toContain("Current saved revision");
+    }
+    expect([seen, await status(page)]).toEqual([[], ""]);
+  });
+}, 60_000);
 
 it("keeps typing, Undo, the live connection and presence through every switch", async () => {
   await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {

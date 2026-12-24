@@ -82,7 +82,7 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             }
             expect(await history.locator("[data-r32cp-approve]").count()).toBe(who === "owner" ? 1 : 0);
             await checkpoint.locator("[data-r32cp-compare]").click();
-            await expect.poll(() => history.locator("[data-z62-comparison]").innerText()).toContain("Compare saved revision 0 with saved revision 1");
+            await expect.poll(() => history.locator("[data-z62-comparison]").innerText()).toContain("Revision 0 · Not approved → Current saved revision 1");
             await history.locator("[data-r32hist-close]").click();
             await page.goto(address + "&panel=comments");
             await page.locator('#next-frame[data-state="ready"]').waitFor();
