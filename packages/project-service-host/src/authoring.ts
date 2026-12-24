@@ -735,7 +735,7 @@ async function resolveResearchQuote(
 export interface AuthoringResearchAccess {
   catalog: AuthoringResearchCatalog;
   /** A Research read needs view permission; a script insertion needs edit permission. */
-  authorizeTimelineProject(projectId: string, action?: "view_document" | "edit_document" | "work_beside_script"): Promise<void>;
+  authorizeTimelineProject(projectId: string, action?: "view_document" | "edit_document"): Promise<void>;
 }
 
 const RESEARCH_HEADERS = {
