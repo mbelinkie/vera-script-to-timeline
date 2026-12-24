@@ -86,10 +86,30 @@ export function wordsMovedTo(shown, next, rowId, text, offset) {
   if (!text) return null;
   const own = rows.find(row => row.id === rowId);
   if (!own) {
-    // Only a row that gained the words took them; another may have said the same all along.
-    const joined = rows.filter(row => row.text.includes(text) &&
-      !shown.activeDraft.blocks.find(was => was.id === row.id)?.text?.includes(text));
-    return joined.length === 1 ? { rowId: joined[0].id, offset: joined[0].text.indexOf(text) + offset } : null;
+    // A whole-row join retains the moved token IDs and shifts their saved-text
+    // offsets. Equal text alone cannot identify the moved words.
+    const source = shown.activeDraft.blocks.find(row => row.id === rowId);
+    if (source?.type !== "narration" || source.text !== text || !source.tokens?.length ||
+        !Number.isInteger(offset) || offset < 0 || offset > text.length ||
+        next.activeDraft.blocks.some(row => row.id === rowId)) return null;
+    const known = new Set(shown.activeDraft.blocks.filter(row => row.type === "narration").map(row => row.id));
+    const first = source.tokens[0];
+    const joined = [];
+    for (const row of rows) {
+      if (!known.has(row.id) || row.state !== "active" || row.plainDirection === true) continue;
+      const tokens = row.tokens ?? [];
+      const start = tokens.findIndex(token => token.id === first.id);
+      if (start < 0) continue;
+      const shift = tokens[start].startOffset - first.startOffset;
+      if (!Number.isInteger(shift) || shift < 0 || shift + text.length > row.text.length ||
+          row.text.slice(shift, shift + text.length) !== text) continue;
+      if (source.tokens.every((token, i) => {
+        const moved = tokens[start + i];
+        return moved?.id === token.id && moved.value === token.value &&
+          moved.startOffset === token.startOffset + shift && moved.endOffset === token.endOffset + shift;
+      })) joined.push({ rowId: row.id, offset: shift + offset });
+    }
+    return joined.length === 1 ? joined[0] : null;
   }
   const known = new Set(shown.activeDraft.blocks.map(row => row.id));
   if (offset <= own.text.length || !text.startsWith(own.text)) return null;
