@@ -51,8 +51,11 @@ export function commentTextRangeV2(
     tokens: tokens.map(({ id, value }) => ({ id, value })) };
 }
 
+export interface CommentVersionV2 { body: string; mentionActorIds: string[] }
 export interface CommentMessageV2 {
   id: string; actorId: string; body: string; mentionActorIds: string[];
+  /** Every earlier text, oldest first. Absent until the author edits the message. */
+  versions?: CommentVersionV2[];
 }
 export interface CommentAttachmentV2 {
   anchor: CommentAnchorV2;
@@ -81,6 +84,8 @@ export type CommentOperationV2 = Attribution & (
   /** An omitted type is ordinary, which is how every comment saved before types existed reads. */
   | ({ kind: "create"; threadId: string; type?: CommentTypeV2 } & Anchored & MessageInput)
   | ({ kind: "reply"; threadId: string } & MessageInput)
+  /** Only the message's own author, in any thread state. The earlier text is kept as a version. */
+  | ({ kind: "edit"; threadId: string } & MessageInput)
   | { kind: "resolve"; threadId: string }
   | { kind: "reopen"; threadId: string }
   | ({ kind: "reattach"; threadId: string } & Anchored)
@@ -142,7 +147,7 @@ export function validateCommentAnchorCaptureV2(value: unknown, anchor: CommentAn
 function operationInput(value: unknown): CommentOperationV2 {
   const op = record(value);
   const names = op.kind === "create" ? "id actorId kind threadId anchor messageId body mentionActorIds"
-    : op.kind === "reply" ? "id actorId kind threadId messageId body mentionActorIds"
+    : op.kind === "reply" || op.kind === "edit" ? "id actorId kind threadId messageId body mentionActorIds"
       : op.kind === "resolve" || op.kind === "reopen" ? "id actorId kind threadId"
         : op.kind === "reattach" ? "id actorId kind threadId anchor"
           : op.kind === "replace_document" ? "id actorId kind document"
@@ -318,6 +323,14 @@ export function applyCommentOperationV2(state: CommentStateV2, expectedRevision:
       if (op.kind === "create" || op.kind === "reply") {
         if (next.threads.some((item) => item.messages.some((message) => message.id === op.messageId))) throw new Error("Duplicate message ID.");
         thread.messages.push({ id: op.messageId, actorId: op.actorId, body: op.body, mentionActorIds: [...op.mentionActorIds] });
+      } else if (op.kind === "edit") {
+        const message = thread.messages.find((message) => message.id === op.messageId);
+        if (!message) throw new Error("Missing comment message.");
+        if (message.actorId !== op.actorId) throw new Error("Only the author can edit a comment.");
+        if (message.body === op.body) throw new Error("Comment edit has no change.");
+        message.versions = [...message.versions ?? [], { body: message.body, mentionActorIds: message.mentionActorIds }];
+        message.body = op.body;
+        message.mentionActorIds = [...op.mentionActorIds];
       } else if (op.kind === "resolve" || op.kind === "reopen") {
         const resolved = op.kind === "resolve";
         if (thread.resolved === resolved) throw new Error("Thread already has that resolution state.");

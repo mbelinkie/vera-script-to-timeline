@@ -740,7 +740,7 @@ function prompterDiagnostics(error) {
       return `Prompter validation failed: ${diagnostics.map((item) =>
         typeof item?.message === "string" ? item.message : String(item?.code ?? "Invalid script")).join("; ")}`;
     }
-    return "Prompter validation failed. Resolve the incomplete or conflicting narration and try again.";
+    return "Prompter validation failed. The saved script couldn’t be read. Reload the script and try again.";
   }
   if (error?.status === 401 || error?.status === 403) return "Access to this saved script was refused. Reconnect your browser or check permissions.";
   if (error?.status === 404) return "The saved script is no longer available. Reload to check its status.";

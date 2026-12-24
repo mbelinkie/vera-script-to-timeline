@@ -39,7 +39,7 @@ test("catalog identity, unplaced clips, cross-project and saved version usage", 
   const uses = savedLibraryUses(doc);
   const cards = footageCatalogCards(a,[clip,{...clip,id:d}],uses);
   assert.deepEqual(cards[0], {projectId:a,clipId:c,clipVersion:2,title:"Actual source",transcript:"<saved text>",startMs:100,endMs:2300,
-    loggedAt:null,labels:[],scriptCount:2,stashCount:1,mediaUnavailable:true});
+    loggedAt:null,labels:[],scriptCount:2,stashCount:1,approximateTimes:false,mediaUnavailable:true});
   assert.equal(cards[1].scriptCount,0);
   assert.equal(cards[1].stashCount,0);
   assert.deepEqual(footageCatalogCards(a,[clip,{...clip,id:d,createdAt:"2026-01-01T12:00:00Z"}]).map(c=>c.clipId),[d,c]);
