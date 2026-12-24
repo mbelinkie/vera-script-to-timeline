@@ -194,7 +194,7 @@ describe("ordinary guarded browser PDF qualification", () => {
     { name: "a background photo over a gradient", html: painted(
       `#photo {background:url(${picture}) 0 0/100px 100px no-repeat,linear-gradient(#336699,#99ccee)}`) },
     { name: "a background icon beside words", html: painted(
-      "#photo {line-height:64px;padding-left:80px;background-size:64px 64px;background-repeat:no-repeat}", "", "Words beside it") },
+      "#photo {line-height:64px;padding-left:80px;background-size:64px 64px;background-repeat:no-repeat}", "", "Caption") },
     { name: "a whole photo on a pseudo-element", html: painted(
       `#photo {background:none} #photo::before {content:"";position:absolute;inset:0;background:url(${picture}) 0 0/100% 100%}`) },
     { name: "whole pictures and controls", html: fixture(`<div style="position:absolute;left:300px;top:300px">
