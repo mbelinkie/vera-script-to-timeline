@@ -240,6 +240,8 @@
       "test/http.test.ts",
       "test/image-background-settings.browser.test.ts",
       "test/image-background-settings.test.ts",
+      "test/project-closure.browser.test.ts",
+      "test/project-closure.test.ts",
       "test/project-settings-shared.browser.test.ts",
       "test/shared-first-open.browser.test.ts",
       "test/project-settings.browser.test.ts",

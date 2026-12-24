@@ -2,6 +2,7 @@ import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navig
 import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
+import { leaveForProjects, leavingText } from "./project-closure.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
@@ -76,7 +77,7 @@ function finishLoad(load, mounted) {
 // name or pace also updates the page's own copy, so a later redraw keeps it.
 function openSettings(options, loading) {
   const project = () => savedProject ?? loading;
-  projectSettings = createProjectSettings({ ...options,
+  projectSettings = createProjectSettings({ ...options, onClosed: leaveProject,
     script: () => edits.state()?.document ?? project()?.head.document,
     onTitle: title => { const saved = project(); if (saved) saved.project.title = title; },
     onPace: pace => {
@@ -87,12 +88,51 @@ function openSettings(options, loading) {
   });
 }
 
+// The project closed under this page (Research #286): say so, and go to the project list. Nothing typed
+// from here on is sent. Words that were never saved stay on the page if the person chooses not to leave.
+let leaving = false;
+function leaveProject(left) {
+  if (leaving) return;
+  leaving = true;
+  const say = staying => {
+    // Kept words follow this in the same narrow line, so nothing more goes in front of them.
+    const text = leavingText(left.kind, left.name, staying) +
+      (staying && !edits.hasRetainedInput() ? " Copy anything you want to keep, then reload the page." : "");
+    status.textContent = text;
+    edits.setNotice(text);
+  };
+  status.setAttribute("role", "alert");
+  say(false);
+  leaveForProjects(window, { actorId, ...left });
+  // Still here: the browser asked, and this person chose to stay.
+  setTimeout(() => say(true), 1500);
+}
+// Access ended for good. Only the catalog can say that the project itself is closed to this person;
+// a sign-in that ended, or no answer, keeps the page and its own message.
+async function explainEnd() {
+  const closure = projectSettings?.closure, name = savedProject?.project.title;
+  if (!closure || !name) return;
+  for (let wait = 500; !leaving && wait <= 8000; wait *= 2) {
+    try {
+      const now = await closure.read();
+      if (now === "gone") leaveProject({ kind: "gone", name, interrupted: true });
+      else if (now.state === "archived") leaveProject({ kind: "archived", name: now.name, interrupted: true });
+      return;
+    } catch { await new Promise(resolve => { setTimeout(resolve, wait); }); }
+  }
+}
+
 let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, openComment,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
+    accessEnded: () => void explainEnd(),
     refreshPresenceAccess(fresh) {
+      // Archived while it was open here. A project opened while archived stays, to be looked at.
+      if (fresh.archived && !receipt.headerContext.archived && projectSettings?.closure)
+        leaveProject({ kind: "archived", name: savedProject?.project.title ?? project.project.title, interrupted: true });
+      receipt.headerContext.archived = fresh.archived === true;
       // Only the guarded, same-actor presence refresh reaches this callback.
       // Keep later region receipts current without renewing other capabilities.
       const context = receipt.headerContext;

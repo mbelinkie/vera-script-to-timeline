@@ -3,6 +3,7 @@ import { createSettingController, sameJson, settingKind, uuid } from "./setting-
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";
+import { createProjectClosure } from "./project-closure.js";
 
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const nextBuild = " · applies from the next build";
@@ -91,7 +92,7 @@ export function catalogRename(actorId, request = fetch) {
  * onTitle and onPace hear only values the server has confirmed.
  * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, actorId, ...options }) {
+export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, actorId, onClosed, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
@@ -135,6 +136,9 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     ...settings,
     get writable() { return access.role === "producer"; },
     sharedCatalog,
+    /** Archive and Delete, which only the VERA catalog can do. onClosed hears that this person did one. */
+    closure: sharedCatalog ? createProjectClosure({ projectId: access.projectId, actorId, request: access.request }) : null,
+    onClosed: left => onClosed?.(left),
     /** A live role change keeps the open panel and everything typed in it. */
     setAccess({ role, headers }) { Object.assign(access, { role, headers }); },
     script,

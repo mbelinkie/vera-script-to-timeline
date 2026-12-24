@@ -89,9 +89,10 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
     expect(h.errors).toEqual([]);
   }, 60_000);
 
-  // Archived (Research #286): a Producer's page behaves like a Viewer's, and comes back by itself.
-  it("opens an archived project read-only for its owner, and an open page follows", async () => {
-    const page = await h.open("owner");
+  // Archived (Research #286): a page that was open goes to the project list (project-closure.browser.test.ts).
+  // One opened afterwards behaves like a Viewer's, and comes back by itself.
+  it("opens an archived project read-only for its owner, and follows it back", async () => {
+    const page = await h.open("owner", "", h.projectId, page => page.route(url => url.pathname === "/", route => route.fulfill({ body: "Projects" })));
     await page.locator("[data-gear]").click();
     await page.locator('[data-set-nav="general"]').click();
     const field = (on: typeof page) => on.locator('[data-set-body] [data-sub="name"] input');
@@ -102,19 +103,20 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
       await h.admin.query("UPDATE public.project_members SET role=role WHERE project_id=$1", [h.projectId]);
       await h.admin.query("COMMIT");
     };
+    let fresh: typeof page;
     await set("archived");
     try {
-      await expect.poll(() => field(page).isEnabled(), { timeout: 20_000 }).toBe(false);
-      const fresh = await h.open("owner");
+      await page.waitForURL(url => url.pathname === "/", { timeout: 20_000 });
+      await page.context().close();
+      fresh = await h.open("owner");
       await fresh.locator("[data-gear]").click();
       await fresh.locator('[data-set-nav="general"]').click();
       await expect.poll(() => field(fresh).inputValue()).not.toBe("");
       expect(await field(fresh).isEnabled()).toBe(false);
       expect(await fresh.getByText("Archive project…").count()).toBe(0);
-      await fresh.context().close();
     } finally { await set("active"); }
-    await expect.poll(() => field(page).isEnabled(), { timeout: 20_000 }).toBe(true);
-    await page.context().close();
+    await expect.poll(() => field(fresh).isEnabled(), { timeout: 20_000 }).toBe(true);
+    await fresh.context().close();
     expect(h.errors).toEqual([]);
   }, 90_000);
 });
