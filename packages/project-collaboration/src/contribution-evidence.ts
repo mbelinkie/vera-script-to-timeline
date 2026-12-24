@@ -2,10 +2,10 @@ import { Buffer } from "node:buffer";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import type { PrincipalRef } from "@vera/contracts";
-import { deserializeAuthoringDocumentV2, deserializeCommentStateV2, type CommentOperationV2 } from "@vera/contracts/authoring-v2";
+import { deserializeAuthoringDocumentV2, deserializeCommentStateV2, isRedactedCommentOperationV2, type CommentOperationV2, type CommentRecordV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectSerializationConflictError, type ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
-import { fingerprint, MAX_COMMENT_OPERATIONS, ProjectDocumentError, requireUuid, SavedVersions, sha256,
+import { fingerprint, MAX_SAVED_COMMENT_OPERATIONS, ProjectDocumentError, requireUuid, SavedVersions, sha256,
   type StoredVersion } from "@vera/project-documents";
 import * as Y from "yjs";
 
@@ -365,6 +365,14 @@ async function liveRows(db: SqlClient, projectId: string, lower: number, upper: 
   )).rows;
 }
 
+/** A deleted comment leaves no contribution: neither its words, now gone from the event, nor the deletion. */
+function commentErased(row: CommentRow): boolean {
+  if (row.payload === null) return false;
+  const operation = JSON.parse(row.payload) as CommentRecordV2 | null;
+  return operation?.actorId === row.actor_id && operation.id === row.client_mutation_id &&
+    (operation.kind === "delete" || isRedactedCommentOperationV2(operation));
+}
+
 function commentFact(row: CommentRow): ContributionFact | null {
   if (row.payload === null) return null;
   const operation = JSON.parse(row.payload) as CommentOperationV2;
@@ -412,7 +420,7 @@ async function commentHistory(db: SqlClient, projectId: string): Promise<{
       compacted?: { revision: number; operations: { revision: number; operation: { kind: string } }[] } };
     const revision = number(row.revision), folded = saved.compacted;
     if (!Array.isArray(saved.operations) || saved.operations.length + (folded?.revision ?? 0) !== revision ||
-        saved.operations.length + (folded?.operations.length ?? 0) > MAX_COMMENT_OPERATIONS) throw unavailable();
+        saved.operations.length + (folded?.operations.length ?? 0) > MAX_SAVED_COMMENT_OPERATIONS) throw unavailable();
     // Folding older history keeps every comment operation with its revision; the rest were document edits.
     const comments = new Map(folded?.operations.map((entry) => [entry.revision, entry.operation.kind]));
     return { reason: "missing_history", revision, kindAt: (position) => comments.get(position) ??
@@ -658,21 +666,20 @@ export class ContributionEvidenceReader {
             const revision = number(row.revision);
             if (!Array.isArray(value.operations) || !Number.isSafeInteger(base) || base < 0 ||
                 (folded && !Array.isArray(folded.operations)) || value.operations.length + base !== revision ||
-                value.operations.length + (folded?.operations.length ?? 0) > MAX_COMMENT_OPERATIONS ||
+                value.operations.length + (folded?.operations.length ?? 0) > MAX_SAVED_COMMENT_OPERATIONS ||
                 revision < cutoff.commentRevision) throw unavailable();
-            const state = deserializeCommentStateV2(JSON.stringify({ ...value,
-              operations: value.operations.slice(0, Math.max(0, cutoff.commentRevision - base)) }));
-            if (state.document.id !== documentId || state.document.projectId !== projectId ||
-                state.revision !== Math.max(base, cutoff.commentRevision)) throw unavailable();
-            // Folding retains every application comment operation with its original
-            // revision. Before that base we can still prove thread existence and
-            // insertion order (threads are never deleted), without using later anchors.
+            // Replay the whole log: a deleted message's words are gone from its earlier
+            // operations too, so a log cut before the deletion no longer replays.
+            const state = deserializeCommentStateV2(row.payload);
+            if (state.document.id !== documentId || state.document.projectId !== projectId || state.revision !== revision) throw unavailable();
+            // Folding retains every application comment operation with its original revision,
+            // so which threads existed at the cutoff is known without using later anchors.
+            // One deleted since is absent: nothing of it is left to show or to open.
             const commentCutoff = cutoff.commentRevision;
-            const threadIds = commentCutoff < base
-              ? state.compacted!.operations.flatMap(({ revision, operation }) =>
-                revision <= commentCutoff && operation.kind === "create" ? [operation.threadId] : [])
-              : state.threads.map(thread => thread.id);
-            const threads = new Map(threadIds.map((id, index) => [id, index]));
+            const existed = new Set([...state.compacted?.operations ?? [],
+              ...state.history.map((operation, index) => ({ revision: base + index + 1, operation }))]
+              .flatMap(({ revision: made, operation }) => made <= commentCutoff && operation.kind === "create" ? [operation.threadId] : []));
+            const threads = new Map(state.threads.filter(thread => existed.has(thread.id)).map((thread, index) => [thread.id, index]));
             for (const item of comments) {
               const index = threads.get(item.semanticId);
               // The Comments panel navigates by thread ID, independently of a stale Script anchor.
@@ -906,6 +913,7 @@ export class ContributionEvidenceReader {
         continue;
       }
       try {
+        if (row.expected === String(position - 1) && commentErased(row)) continue;
         const fact = commentFact(row);
         if (!fact || row.expected !== String(position - 1)) throw unavailable();
         appendFacts(page, records, "comment", position, row, "user", [fact]);
