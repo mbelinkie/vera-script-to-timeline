@@ -15,15 +15,22 @@ export function createBodyRow(document, viewport, closed = false) {
   const panel = sidePanel(document, viewport, {
     "0:id": "next-side-panel", "0:data-cmt-sidebar": "1", "0:aria-label": "Side panel",
   });
-  // Keep the persistent sidePanel slot, but remove both flex items from layout.
-  // The lifted display declarations would otherwise override the hidden default.
-  if (closed) {
-    for (const node of [splitter, panel]) {
+  if (closed) showSidebar([splitter, panel], false);
+  return { row, splitter, panel };
+}
+
+// Keep the persistent sidePanel slot, but remove both flex items from layout.
+// The lifted display declarations would otherwise override the hidden default.
+export function showSidebar(nodes, open) {
+  for (const node of nodes) {
+    if (open) {
+      node.removeAttribute("hidden");
+      node.style.removeProperty("display");
+    } else {
       node.setAttribute("hidden", "");
       node.style.display = "none";
     }
   }
-  return { row, splitter, panel };
 }
 
 // Which control or list a redrawn one replaces: its own names, not the values it shows.

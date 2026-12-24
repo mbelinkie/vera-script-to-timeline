@@ -654,11 +654,11 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       compareFocus = undefined;
     }
     // r36 r32HistToggle: opening History moves focus into its dialog.
-    // Never out of something the writer has already reached on the new page.
+    // Never out of something the writer has already reached since pressing its button.
     if (arriving) {
       arriving = false;
       const active = ctx.document.activeElement;
-      if (!active || active === ctx.document.body) root.focus?.({ preventScroll: true });
+      if (!active || active === ctx.document.body || active.hasAttribute?.("data-r32hist-btn")) root.focus?.({ preventScroll: true });
     }
     if (Number.isFinite(scrollTop)) root.scrollTop = comparison && !oldRoot?.hasAttribute("data-z62-expanded") ? 0 : scrollTop;
     if (result.status === "available" && !pendingRead && !waiting) desiredScroll = undefined;
