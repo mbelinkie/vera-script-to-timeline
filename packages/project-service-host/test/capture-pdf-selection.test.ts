@@ -56,6 +56,36 @@ describe("registered capture PDF selection geometry", () => {
     expect(capturePdfSelection("text", bounds, Array.from({ length: 201 }, () => a), page)).toBeNull();
   });
 
+  type Box = [x: number, y: number, width: number, height: number];
+  const linesOf = (...boxes: Box[]) => capturePdfSelection("text", { left: 0, top: 0, right: page.width, bottom: page.height },
+    boxes.map(([x, y, w, h]) => ({ left: x, top: y, right: x + w, bottom: y + h })), page)
+    ?.rectangles.map(({ x, y, width, height }): Box => [x, y, width, height]);
+
+  it.each<[name: string, boxes: Box[], line: Box]>([
+    ["a superscript after a word", [[80, 100, 200, 20], [280, 93, 7, 12]], [80, 93, 207, 27]],
+    ["a superscript inside a line", [[80, 100, 200, 20], [280, 93, 7, 12], [287, 100, 90, 20]], [80, 93, 297, 27]],
+    ["a superscript wider than the line is tall", [[80, 100, 200, 20], [280, 93, 40, 12], [320, 100, 90, 20]], [80, 93, 330, 27]],
+    ["several superscripts in a row", [[80, 100, 200, 20], [280, 93, 15, 12], [295, 93, 15, 12], [310, 93, 15, 12]], [80, 93, 245, 27]],
+    ["a superscript that starts the line", [[80, 93, 7, 12], [87, 100, 200, 20]], [80, 93, 207, 27]],
+    ["a superscript after one selected letter", [[274, 100, 6, 20], [280, 93, 7, 12]], [274, 93, 13, 27]],
+    ["a subscript inside a line", [[80, 100, 20, 20], [100, 115, 7, 12], [107, 100, 90, 20]], [80, 100, 117, 27]],
+  ])("keeps %s in one line box", (_name, boxes, line) => {
+    expect(linesOf(...boxes)).toEqual([line]);
+  });
+
+  it.each<[name: string, boxes: Box[], lines: Box[]]>([
+    ["a marker from the end of the shorter line above", [[80, 100, 200, 20], [80, 120, 202, 20], [282, 113, 7, 12]],
+      [[80, 100, 200, 20], [80, 113, 209, 27]]],
+    ["tightly set lines that share an edge", [[200, 100, 200, 20], [80, 117, 120, 20]], [[200, 100, 200, 20], [80, 117, 120, 20]]],
+    ["a smaller line from the headline it is tucked under", [[80, 100, 200, 30], [80, 121, 180, 18]], [[80, 100, 200, 30], [80, 121, 180, 18]]],
+    ["a drop cap from the lines beside it", [[80, 100, 60, 81], [142, 104, 300, 20], [142, 131, 300, 20], [142, 158, 300, 20]],
+      [[80, 100, 60, 81], [142, 104, 300, 20], [142, 131, 300, 20], [142, 158, 300, 20]]],
+    ["a small initial from the second line beside it", [[80, 100, 24, 36], [106, 128, 300, 20]], [[80, 100, 24, 36], [106, 128, 300, 20]]],
+    ["small text across a gutter", [[80, 100, 200, 20], [310, 93, 90, 12]], [[310, 93, 90, 12], [80, 100, 200, 20]]],
+  ])("keeps %s apart", (_name, boxes, lines) => {
+    expect(linesOf(...boxes)).toEqual(lines);
+  });
+
   it("consumes the exact verified PDF port manifest and refuses a different registered PNG, revision, geometry or byte length", () => {
     expect(verifyPdfPagePin(manifest, pin, bytes)).toEqual(manifest.pdf);
     expect(registeredCapturePdf(manifest, pin, page, bytes)).toEqual(manifest.pdf);

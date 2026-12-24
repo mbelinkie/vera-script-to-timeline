@@ -247,6 +247,7 @@ const columns: readonly (readonly [id: string, x: number, y: number, markup: str
   ["C1", 140, 420, "n the quay the old cranes still turn"],
   ["C2", 140, 447, "slowly above the water, and the crews"],
   ["C3", 140, 474, "still meet there before every dawn"],
+  ["D1", 700, 500, 'Every stall was let by June<sup class="high">3</sup>'],
   ["E1", 640, 690, "Printed at the very edge of the page"],
 ];
 
@@ -256,6 +257,7 @@ async function mountedColumns(context: BrowserContext, viewport: { width: number
     .source p { font: 18px/27px Inter, sans-serif; white-space: nowrap; }
     ${columns.map(([name, x, y]) => `.source #${name} { left: ${x}px; top: ${y}px; }`).join("\n")}
     .source #H { font-size: 28px; } .source sup { font-size: 11px; line-height: 0; }
+    .source .high { vertical-align: 13px; }
     .source .cap { font-size: 81px; line-height: 81px; }
   `);
   put("/columns-source", "text/html", html('<link rel="stylesheet" href="/next/columns.css"><main class="source">' +
@@ -350,6 +352,9 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
         ["pressed a hair before the first letter", { x: 79, y: middle("A2") }, spot({ line: "A3", at: 9 }), text("A2") + "\n" + text("A3", 0, 9)],
         ["pressed and released in the blank beside a short line", { x: 300, y: middle("A4") }, { x: 60, y: middle("A4") }, text("A4")],
         ["pressed beside the sidebar", { x: 620, y: middle("B2") }, { x: 1000, y: middle("B3") }, text("B2") + "\n" + text("B3")],
+        // B5 is level with these presses but 560px away; A5 is just below them.
+        ["pressed just above a line, level with the far sidebar", { x: 70, y: above("A5", 6) }, spot({ line: "A5", at: 9 }), text("A5", 0, 9)],
+        ["the same, released on the next line", { x: 60, y: above("A5", 9) }, spot({ line: "A6", at: 9 }), text("A5") + "\n" + text("A6", 0, 9)],
         ["pressed in far-away blank space", { x: 900, y: 600 }, spot({ line: "A6", at: 9 }), null],
         // Letters are always taken at their word, in any column.
         ["on another column's letters", { line: "B1", at: 0 }, spot({ line: "B2", at: 5 }), text("B1") + "\n" + text("B2", 0, 5)],
@@ -365,6 +370,12 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       await drag({ x: 60, y: middle("C1") }, { x: 600, y: middle("C2") });
       await quote();
       expect.soft(await page.evaluate(() => window.captureSelection?.rectangles.length), "drop cap boxes").toBe(3);
+
+      // A high footnote marker is part of its printed line, for both the
+      // landing and the box.
+      await drag(spot({ line: "D1", at: 0 }), { x: 1100, y: middle("D1") });
+      expect.soft(await quote(), "footnote marker").toBe(text("D1"));
+      expect.soft(await page.evaluate(() => window.captureSelection?.rectangles.length), "footnote marker boxes").toBe(1);
 
       // The browser's own word selection and keyboard still work, including
       // after a blank-space release has placed the endpoint.

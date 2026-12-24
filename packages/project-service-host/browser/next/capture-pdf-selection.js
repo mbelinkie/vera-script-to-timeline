@@ -17,12 +17,44 @@ const sameLine = (a, b) => {
 };
 const sharedHeight = (a, b) => Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
 const gapBetween = (a, b) => Math.max(b.x - a.x - a.width, a.x - b.x - b.width, 0);
+// How far a coordinate lies outside [start, start + size]; zero inside it.
+const outside = (value, start, size) => Math.max(start - value, value - start - size, 0);
 const extendLine = (line, box) => {
   const right = Math.max(line.x + line.width, box.x + box.width);
   const bottom = Math.max(line.y + line.height, box.y + box.height);
   line.x = Math.min(line.x, box.x); line.y = Math.min(line.y, box.y);
   line.width = right - line.x; line.height = bottom - line.y;
 };
+const copyBox = ({ x, y, width, height }) => ({ x, y, width, height });
+
+/** The larger text a superscript or subscript belongs to: right beside it,
+ * sharing over a quarter of the small text's height. A small initial also has
+ * smaller text beside it, but that text is a long line, not a short mark. */
+function bodyOf(box, boxes) {
+  const middle = box.x + box.width / 2;
+  return boxes.filter(body => box.height < .8 * body.height && body.height <= 2 * box.height &&
+    box.width <= Math.max(body.width, 2 * body.height) && outside(middle, body.x, body.width) > 0 &&
+    gapBetween(box, body) <= body.height && sharedHeight(box, body) > .25 * box.height)
+    .sort((a, b) => gapBetween(box, a) - gapBetween(box, b) || sharedHeight(box, b) - sharedHeight(box, a))[0];
+}
+
+/** Group items, each with a `box`, into printed lines. A superscript or
+ * subscript is placed at the height of its body text, as is the next one in a
+ * row of them; the line's own bounds still cover every box. */
+function printedLines(items) {
+  const lines = [], marks = [], boxes = items.map(item => item.box);
+  for (const item of [...items].sort((a, b) => a.box.x - b.box.x)) {
+    const { box } = item;
+    const body = bodyOf(box, boxes) ?? marks.find(mark => sameLine(box, mark.box))?.body;
+    if (body) marks.push({ box, body });
+    const level = copyBox(box);
+    if (body) { level.y = body.y; level.height = body.height; }
+    const line = lines.find(other => sameLine(level, other.level));
+    if (line) { extendLine(line, box); extendLine(line.level, level); line.items.push(item); }
+    else lines.push({ ...copyBox(box), level, items: [item] });
+  }
+  return lines;
+}
 
 /** Range fragment bounds, not the bounding box of the whole DOM selection.
  * Map to the existing logical page grid, independently of display zoom/DPR.
@@ -48,32 +80,13 @@ export function capturePdfSelection(text, pageBounds, fragments, page) {
     if (right > x && bottom > y) boxes.push({ x, y, width: right - x, height: bottom - y });
   }
   if (!boxes.length) return null;
-  boxes.sort((a, b) => a.y - b.y || a.x - b.x);
-  const lines = [];
-  for (const box of boxes) {
-    const line = lines.find(other => sameLine(box, other));
-    if (line) extendLine(line, box); else lines.push({ ...box });
-  }
+  const lines = printedLines(boxes.map(box => ({ box }))).map(copyBox);
   return { text, rectangles: lines.sort((a, b) => a.y - b.y || a.x - b.x) };
 }
 
 const textSpans = layer => [...layer.querySelectorAll("span:not(.markedContent)")]
   .filter(span => span.textContent.trim())
   .map(span => ({ span, box: span.getBoundingClientRect() })).filter(({ box }) => validBounds(box));
-
-function textLines(layer) {
-  const lines = [];
-  for (const { span, box } of textSpans(layer).sort((a, b) => a.box.x - b.box.x)) {
-    let line = lines.find(other => sameLine(box, other));
-    if (line) extendLine(line, box);
-    else lines.push(line = { x: box.x, y: box.y, width: box.width, height: box.height, spans: [] });
-    line.spans.push({ span, box });
-  }
-  return lines;
-}
-
-// How far a coordinate lies outside [start, start + size]; zero inside it.
-const outside = (value, start, size) => Math.max(start - value, value - start - size, 0);
 
 /** The column of `start`: read up and down from it, keeping each line that
  * lies under or over the column so far. Where a line spanning the page meets
@@ -110,10 +123,22 @@ const nearestTo = ({ x, y }, items) => items.reduce((best, item) => {
   return nearer < 0 ? item : best;
 });
 
+/** Where a drag begins: the nearest line within one line height sets the
+ * column, so a line that is merely level with the press but far to the side
+ * does not. Within that column the line level with the press comes first, as
+ * for a release; this keeps the blank after a short line on that line. */
+function startLine(lines, press) {
+  const inReach = lines.filter(line => outside(press.y, line.y, line.height) <= line.height);
+  if (!inReach.length) return nearestTo(press, lines);
+  const away = line => Math.hypot(outside(press.x, line.x, line.width), outside(press.y, line.y, line.height));
+  const nearest = inReach.reduce((best, line) => away(line) < away(best) ? line : best);
+  return nearestTo(press, columnOf(inReach, nearest, press.x));
+}
+
 /** The caret between two letters of `line` closest to x. Measured, not hit
  * tested: a hit test can find a neighbouring space or a control on top. */
 function caretOn(line, x) {
-  const { span } = line.spans.reduce((best, item) =>
+  const { span } = line.items.reduce((best, item) =>
     outside(x, item.box.x, item.box.width) < outside(x, best.box.x, best.box.width) ? item : best);
   const node = span.firstChild, range = span.ownerDocument.createRange();
   const letters = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(node.data);
@@ -133,9 +158,9 @@ function caretOn(line, x) {
  * has no caret, and then there is no quote.
  * `anchor` and `focus` are the browser's carets, given only when usable. */
 function landDrag(layer, press, release, anchor, focus) {
-  const lines = textLines(layer);
+  const lines = printedLines(textSpans(layer));
   if (!lines.length) return null;
-  const start = nearestTo(press, lines);
+  const start = startLine(lines, press);
   // The smaller of the two lines, so a drop cap or headline has no long reach.
   const land = (point, line) => outside(point.y, line.y, line.height) > Math.min(line.height, start.height)
     ? null : caretOn(line, point.x);
