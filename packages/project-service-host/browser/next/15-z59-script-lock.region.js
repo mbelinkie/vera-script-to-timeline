@@ -11,6 +11,6 @@ export default {
   styles: ["z59-script-lock.css"],
   mount(ctx) {
     if (ctx.savedProject.headerContext?.mode !== "account" || !ctx.edits?.live) return;
-    ctx.defer(mountScriptLock(ctx.requireSlot("header"), ctx.edits));
+    ctx.defer(mountScriptLock(ctx.frame, ctx.edits));
   },
 };

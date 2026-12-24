@@ -33,6 +33,7 @@ const accessHeld = "Your access to this script changed. Copy anything you want t
 const keptDraft = "A checkpoint was restored while you were offline. Your edits were kept as a draft.";
 // #2046. In the person's own words where it can be: "saved" is only ever said of what was.
 const lockedFirst = "The script was locked before your last change was saved.";
+const lockedKept = "The script was locked before this was saved. Copy it here: ";
 const lockedRefusal = "The script is locked, so that change was not made.";
 const unsettled = "Finish saving the script, then try again.";
 const stillMoving = "The script kept changing while that was being saved. Try again.";
@@ -380,7 +381,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (response.status !== 403) return response;
     const refusal = await response.clone().json().catch(() => null);
     // Every command shows a refusal's own words, so this one is put into words here.
-    if (refusal?.error === "script_locked") return new Response(JSON.stringify({ error: lockedRefusal }), { status: 403 });
+    if (refusal?.error === "script_locked") return new Response(
+      JSON.stringify({ error: lockedRefusal, diagnostics: [{ message: lockedRefusal }] }), { status: 403 });
     if (refusal?.error !== "action_not_allowed") return response;
     lease = null;
     return attempt();
@@ -411,7 +413,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const status = { ...head, writable: writable(), lock: lockState(), save: "saved", message: "",
       settled: at?.revision === head.revision && at.digest === head.digest };
     if (live.keptOfflineRestoreDraft) status.message = keptDraft;
-    if (lockedOutOf) Object.assign(status, { message: lockedFirst, refused: locked() });
+    if (lockedOutOf) Object.assign(status, { message: lockedFirst, kept: { instead: lockedFirst, label: lockedKept }, refused: locked() });
     if (unproven.size) return { ...status, save: "failed", message: unprovenByLock ? lockedFirst : accessHeld };
     if (ended || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
     if (live.failure !== undefined || live.hasUnsyncedChanges && ["offline", "sync failed"].includes(live.state))

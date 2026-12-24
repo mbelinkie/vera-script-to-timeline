@@ -236,7 +236,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return { document: live.document() ?? document, settled: state.settled && !queued, revision: state.revision, digest: state.digest, undoEpoch,
       undo: live.labels("undo"), redo: live.labels("redo"),
       save: queued && state.save === "saved" ? "saving" : state.save,
-      message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && !sortingOwner && state.writable, lock: state.lock, refused: !!state.refused, sorting: !!sortingOwner, restoreLocked: false, restoreVerified: false };
+      message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && !sortingOwner && state.writable, lock: state.lock, refused: !!state.refused, kept: state.kept, sorting: !!sortingOwner, restoreLocked: false, restoreVerified: false };
   };
   const unsaved = () => !!(queued || saving || dirty || pending || trustedPending || placementPending);
   // `settled`: the document is exactly the saved revision named beside it.

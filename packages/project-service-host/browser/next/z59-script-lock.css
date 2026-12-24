@@ -38,3 +38,7 @@
 #next-script-lock [role="alert"] {
   color: #efb0ad;
 }
+/* These two are built, so "Not available yet" would be wrong while the script is locked. */
+#next-frame[data-script-locked] #next-side-panel :is([data-more][data-z44-unwired], [data-q30place][data-z42-unwired])::after {
+  content: "The script is locked";
+}

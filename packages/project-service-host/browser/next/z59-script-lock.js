@@ -11,8 +11,8 @@ export function scriptLockView(lock) {
   return lock.role === "editor" ? { text: "You can edit this script." } : null;
 }
 
-export function mountScriptLock(header, edits) {
-  const document = header.ownerDocument;
+export function mountScriptLock(frame, edits) {
+  const document = frame.ownerDocument;
   const strip = document.createElement("div");
   strip.id = "next-script-lock";
   const words = document.createElement("span");
@@ -28,7 +28,8 @@ export function mountScriptLock(header, edits) {
 
   function render() {
     if (disposed) return;
-    const view = scriptLockView(edits.state()?.lock);
+    const lock = edits.state()?.lock, view = scriptLockView(lock);
+    frame.toggleAttribute("data-script-locked", !!lock?.on && lock.role === "editor");
     if (!view) { strip.remove(); return; }
     if (view.checkbox) {
       if (!changing) box.checked = view.checked;
@@ -38,7 +39,8 @@ export function mountScriptLock(header, edits) {
       if (text.textContent !== view.text) text.textContent = view.text;
       if (words.parentNode !== strip) strip.replaceChildren(words);
     }
-    if (!strip.isConnected) header.after(strip);
+    // Below both header rows, which it leaves as they are, and above the script and side panel.
+    if (!strip.isConnected) document.getElementById("next-status").before(strip);
   }
   async function change() {
     // Not `disabled`: that would drop keyboard focus from the box for a moment.
@@ -57,5 +59,5 @@ export function mountScriptLock(header, edits) {
   box.addEventListener("change", () => { void change(); });
   const unsubscribe = edits.subscribe(render);
   render();
-  return () => { disposed = true; unsubscribe(); strip.remove(); };
+  return () => { disposed = true; unsubscribe(); strip.remove(); frame.removeAttribute("data-script-locked"); };
 }

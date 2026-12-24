@@ -60,6 +60,15 @@ it("every role sees the lock go on and off without reloading, in the approved wo
     await caret(alex, (await alex.locator("[data-prose]").nth(1).getAttribute("data-prose"))!, 10);
     await alex.keyboard.type(" by Alex");
     await shows(dana, ["First row by Dana", "Second row by Alex"]);
+    // The strip sits between the header, whose two rows are untouched, and the script.
+    const [head, bar, body] = await dana.evaluate(() => {
+      // Both header rows live in the one approved nav around row 1.
+      const row1 = document.querySelector("#next-z10-header")!, nav = row1.parentElement!;
+      if (!nav.contains(document.querySelector("#next-z11-row2"))) throw new Error("Expected both header rows");
+      return [nav, ...document.querySelectorAll("#next-script-lock, #next-body-row")].map(node => {
+        const { top, bottom } = node.getBoundingClientRect(); return { top, bottom }; });
+    });
+    expect([Math.round(bar!.top - head!.bottom), Math.round(body!.top - bar!.bottom)]).toEqual([0, 0]);
   }, h);
 }, 90_000);
 
@@ -120,8 +129,7 @@ it("keeps what an Editor typed offline to copy when it was locked meanwhile, and
     await alex.context().setOffline(false);
     await alex.evaluate(() => { window.dispatchEvent(new Event("online")); });
     await expect.poll(() => status(alex), { timeout: 40_000 }).toContain("Kept words typed on the train");
-    expect(await status(alex)).toBe("The script was locked before your last change was saved. " +
-      "Input not applied; copy your pending text here: Kept words typed on the train");
+    expect(await status(alex)).toBe("The script was locked before this was saved. Copy it here: Kept words typed on the train");
     await says(alex, "Locked by a Producer. You can read and comment.");
     await shows(alex, ["Kept words", "Untouched by Dana"]);
     expect(await alex.evaluate(() => (window as unknown as { tones: string[] }).tones)).not.toContain("saved");
@@ -154,6 +162,15 @@ it("an Editor can read, open the panels and comment while it is locked, and edit
     for (const control of ["[data-rowmenu]", "[data-z20-gap-action]", "[data-addvis]"]) expect(await alex.locator("#z20-script " + control).count(), control).toBe(0);
     // Their own role is unchanged: they are an Editor of a locked script, not a Viewer.
     expect(await alex.locator("#next-z10-header [data-role-chip], #next-z10-header").first().innerText()).not.toContain("read only");
+    // Undo and Sort rows stay where they are, say why, and do nothing.
+    for (const button of ["[data-undo]", "[data-undomenu]", "[data-otosort]"]) {
+      const control = alex.locator("#next-z11-row2 " + button);
+      expect([await control.getAttribute("aria-disabled"), await control.getAttribute("title"),
+        await control.getAttribute("data-z11-unwired")], button).toEqual(["true", "The script is locked", null]);
+      await control.dispatchEvent("click");
+    }
+    expect(alex.url()).not.toContain("sorting");
+    expect(await alex.locator("[data-undolist]").count()).toBe(0);
     await alex.evaluate((id) => {
       const node = document.querySelector(`[data-prose="${id}"]`)!;
       const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode()!;

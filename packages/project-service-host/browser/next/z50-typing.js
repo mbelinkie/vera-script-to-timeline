@@ -144,7 +144,10 @@ export function createEdits({ document, status, remount }) {
   const notify = () => {
     const state = writer?.read();
     // Preserve pending input and the writer's explanation; invalidate an obsolete trim receipt.
-    if (state) status.textContent = [state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
+    // One sentence for words a lock refused, so that the words themselves come into view.
+    const instead = retainedInput && state?.kept?.instead === state?.message ? state?.kept?.label : undefined;
+    if (state) status.textContent = instead ? instead + retainedInput
+      : [state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };

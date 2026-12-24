@@ -31,7 +31,7 @@ export default {
     // The tab state is presentation only; the panels read the same address.
     // DF-50: a writable session's Undo is wired (title, enabled state, click).
     const sorting = canSort(saved) && sortingRequested(ctx.params);
-    const edits = !sorting && canEditAuthoring(saved.headerContext?.role) && ctx.edits?.writable ? ctx.edits : null;
+    const edits = !sorting && canEditAuthoring(saved.headerContext?.role) && (ctx.edits?.writable || saved.scriptLocked) ? ctx.edits : null;
     const menu = edits ? mountUndoMenu(host, edits, ctx.compact) : null;
     // DF-56: Sort rows opens the Sorting list for an Editor or Producer.
     // Capture focus before mountRow2 replaces the focused control, but never
@@ -79,6 +79,13 @@ export default {
           button?.setAttribute("data-z11-tab", "comments");
         }
         decorateSortRows(root, saved, sorting, ctx.compact.matches ? "1024x768" : "1280x800");
+        // #2046: Undo and Sort rows keep their place in the row and say why they do nothing.
+        if (saved.scriptLocked && !sorting) for (const marker of ["data-undo", "data-undomenu", "data-otosort"]) {
+          const button = root.querySelector("[" + marker + "]");
+          button?.removeAttribute("data-z56-sort");
+          button?.setAttribute("aria-disabled", "true");
+          button?.setAttribute("title", "The script is locked");
+        }
         const marker = restoreMarker ?? (sorting ? "data-oback" : "data-otosort");
         const button = marker && root.children[0]?.querySelectorAll("[" + marker + "]")[0];
         if (restoreMarker) button?.focus({ preventScroll: true });
@@ -98,7 +105,7 @@ export default {
     ctx.defer(() => { host.removeEventListener("click", sort); sort.dispose(); });
     if (edits) {
       ctx.defer(edits.subscribe(() => row.decorate()));
-      const undo = event => { if (event.target.closest?.("[data-undo]")) void edits.undo("button"); };
+      const undo = event => { if (event.target.closest?.("[data-undo]") && edits.writable) void edits.undo("button"); };
       host.addEventListener("click", undo);
       ctx.defer(() => host.removeEventListener("click", undo));
     }
