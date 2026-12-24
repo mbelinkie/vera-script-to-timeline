@@ -273,7 +273,13 @@ export async function prepareYouTubeWatchPage(
     const lines = document.createRange();
     if (text) lines.selectNodeContents(text);
     // Its block is as wide as the column, so measure the lines themselves.
-    const lineEnds = text ? [...lines.getClientRects()].filter(({ width }) => width > 0).map(({ right }) => right) : [];
+    // A long comment is cut short: only lines in the picture count.
+    let cutAt = window.innerHeight;
+    for (let node = text; node; node = node.parentElement) {
+      if (getComputedStyle(node).overflowY !== "visible") cutAt = Math.min(cutAt, node.getBoundingClientRect().bottom);
+    }
+    const lineEnds = text ? [...lines.getClientRects()].filter(({ width, top, bottom }) => width > 0 && (top + bottom) / 2 < cutAt)
+      .map(({ right }) => right) : [];
     const playerElement = document.querySelector(player);
     const drawn = playerElement?.checkVisibility({ opacityProperty: true, visibilityProperty: true })
       ? playerElement.getBoundingClientRect() : null;

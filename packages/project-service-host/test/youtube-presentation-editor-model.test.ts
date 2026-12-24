@@ -11,7 +11,7 @@ import type { YouTubePresentationV2 } from "@vera/contracts/v2";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport, cropResolution,
-  viewportSelection, selectionFromTimeline, reconcileSelection, presentationReadBody,
+  viewportSelection, selectionFromTimeline, reconcileSelection, remeasured, presentationReadBody,
   matchesPresentationProjection, toggleBody, setAuthoredBody } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
 import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight,
@@ -209,6 +209,17 @@ describe("YouTube presentation editor placement projection", () => {
     expect(viewportSelection({ kind: "camera", id: saved.frames[0]!.id }, saved)).toEqual({
       selectedFrameId: saved.frames[0]!.id, selectedHighlightId: null,
     });
+  });
+  it("accepts new measurements from turning a page on, and nothing else that differs", () => {
+    const revisionId = pins().capture.revisionId, rect = { revisionId, x: 0, y: 112, width: 1280, height: 720 };
+    const topComment = { revisionId, x: 32, y: 1510, width: 1200, height: 270 };
+    const moved = { ...rect, y: 200 };
+    for (const prior of [state(), { ...state(), player: { correction: moved } }, { ...state(), player: { measured: rect, correction: moved }, topComment }]) {
+      const next = { ...prior, player: { ...prior.player, measured: { ...rect, height: 960 } }, topComment: { ...topComment, textRight: 460 } };
+      expect(remeasured(prior, next)).toEqual(prior);
+      expect(remeasured(prior, { ...next, player: { ...next.player, correction: { ...moved, y: 300 } } })).not.toEqual(prior);
+      expect(remeasured(prior, { ...next, frames: [] })).not.toEqual(prior);
+    }
   });
   it("clamps applied width without changing preferred width", () => {
     expect(preferredInspectorWidth(undefined)).toBe(360);

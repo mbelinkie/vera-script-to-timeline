@@ -192,6 +192,15 @@ it("blocks every other mutation, host and path from the same watch page", async 
   expect(receipt.warnings).toContain("blocked_mutation_method");
 }, 60_000);
 
+it("measures the widest comment line that is in the picture, not one cut off below it", async () => {
+  const { bounds } = await captureFixture(html => html
+    .replace("</style>", "#content-text { height: 16px; overflow: hidden; font: 12px/16px Arial; } </style>")
+    .replace("textContent = comment", 'innerText = comment + "\\n" + "a much wider line nobody sees ".repeat(3)'));
+  // The hidden second line alone would reach past 1,000.
+  expect(bounds!.topCommentTextRight).toBeGreaterThan(48 + 200);
+  expect(bounds!.topCommentTextRight).toBeLessThan(48 + 600);
+});
+
 it("does not follow a redirect from the data endpoint", async () => {
   const { sent, transport } = await fixtureSite(undefined, 307);
   await expect(captureViewport(url, YOUTUBE_WATCH_CAPTURE_PROFILE, resolver, transport,

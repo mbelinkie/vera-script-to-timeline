@@ -4477,6 +4477,15 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(f.head.document.activeDraft.blocks[0]).toMatchObject({
       payload: { youtubePresentation: { ...pins, enabled: true, frames: [frame], groups: [] } },
     });
+    // A page saved before its comment was measured gets it by being turned off and on, and loses nothing else.
+    const older = (f.head.document.activeDraft.blocks[0] as typeof row).payload.youtubePresentation!;
+    delete older.topComment;
+    f.head.digest = checkedDocument(f.head.document, TIMELINE_PROJECT).digest;
+    expect((await post({ kind: "set_enabled", enabled: false })).status).toBe(200);
+    expect(f.head.document.activeDraft.blocks[0]).not.toHaveProperty("payload.youtubePresentation.topComment");
+    expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
+    expect(f.head.document.activeDraft.blocks[0]).toMatchObject({ payload: { youtubePresentation: {
+      enabled: true, player: { measured }, topComment: measuredComment, frames: [frame] } } });
     const rect = { x: 0, y: 130, width: 1280, height: 720 };
     expect((await post({ kind: "set_player", rect: { ...rect, revisionId: researchId(990009) } })).status).toBe(400);
     expect((await post({ kind: "set_player", rect })).status).toBe(200);
