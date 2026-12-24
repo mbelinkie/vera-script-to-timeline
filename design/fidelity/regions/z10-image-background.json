@@ -1,0 +1,386 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "tl1106.image-background.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1106-settings-r7",
+      "reference": {
+        "design": "tl1106-settings-r7",
+        "entry": "default"
+      },
+      "state": "tl1106.image-background.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-sub=\"bg\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "tl1106.image-background.blurred",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1106-settings-r7",
+      "reference": {
+        "design": "tl1106-settings-r7",
+        "entry": "default"
+      },
+      "state": "tl1106.image-background.blurred",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-sub=\"bg\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "tl1106.image-background.solid",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1106-settings-r7",
+      "reference": {
+        "design": "tl1106-settings-r7",
+        "entry": "default"
+      },
+      "state": "tl1106.image-background.solid",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-sub=\"bg\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "tl1106.image-background.saved",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1106-settings-r7",
+      "reference": {
+        "design": "tl1106-settings-r7",
+        "entry": "default"
+      },
+      "state": "tl1106.image-background.saved",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-sub=\"bg\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "tl1106.image-background.reset",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1106-settings-r7",
+      "reference": {
+        "design": "tl1106-settings-r7",
+        "entry": "default"
+      },
+      "state": "tl1106.image-background.reset",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-sub=\"bg\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "tl1106.image-background.failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1106-settings-r7",
+      "reference": {
+        "design": "tl1106-settings-r7",
+        "entry": "default"
+      },
+      "state": "tl1106.image-background.failed",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-sub=\"bg\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "tl1106.image-background.conflict",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1106-settings-r7",
+      "reference": {
+        "design": "tl1106-settings-r7",
+        "entry": "default"
+      },
+      "state": "tl1106.image-background.conflict",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-sub=\"bg\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "tl1106.image-background.role-editor",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1106-settings-r7",
+      "reference": {
+        "design": "tl1106-settings-r7",
+        "entry": "default"
+      },
+      "state": "tl1106.image-background.role-editor",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-sub=\"bg\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "tl1106.image-background.role-researcher",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1106-settings-r7",
+      "reference": {
+        "design": "tl1106-settings-r7",
+        "entry": "default"
+      },
+      "state": "tl1106.image-background.role-researcher",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-sub=\"bg\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]"
+            }
+          }
+        ],
+        "unreachable": "The local authoring project role union does not enroll a Researcher session; do not synthesize one."
+      }
+    },
+    {
+      "id": "tl1106.image-background.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1106-settings-r7",
+      "reference": {
+        "design": "tl1106-settings-r7",
+        "entry": "default"
+      },
+      "state": "tl1106.image-background.role-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-sub=\"bg\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -33,6 +33,15 @@ const summary = row => typeof row.changeSummary === "string" && row.changeSummar
   !/[\p{Cc}\p{Cf}]/u.test(row.changeSummary.replace(/\p{RGI_Emoji_ZWJ_Sequence}/gv, ""))
   ? row.changeSummary.trim() : "Saved revision";
 
+// The opening asks for 20 rows, then either 20 more at a time or, after a quick
+// first page, everything its bound of 100 still lacks (#1821). Nothing else.
+function pageLimit(actual, loaded) {
+  const limit = Number(new URL(actual).searchParams.get("limit"));
+  assert.ok(limit === 20 || (loaded >= 20 && limit === 100 - loaded), "one actual page per cursor asks for 20 rows or the rest; got " + limit);
+  return limit;
+}
+const pageURL = (url, limit) => url.replace("limit=20", "limit=" + limit);
+
 // Independent oracle from the real HTTP response, never the product reader or
 // renderer. Reject partial/malformed receipts without inventing sample records.
 export async function historyOracle(responses, url, saved) {
@@ -43,13 +52,14 @@ export async function historyOracle(responses, url, saved) {
   const rows = [];
   let expectedRevision = saved.revision, cursor = null;
   for (const [index, res] of pages.entries()) {
-    assert.equal(res.url, url + (cursor === null ? "" : "&beforeRevision=" + cursor), "one actual history response per cursor");
+    const limit = pageLimit(res.url, rows.length);
+    assert.equal(res.url, pageURL(url, limit) + (cursor === null ? "" : "&beforeRevision=" + cursor), "one actual history response per cursor");
     if (res.status < 200 || res.status >= 300) return unavailable("History read returned HTTP " + res.status);
     let body;
     try { body = await res.response.json(); }
     catch { return unavailable("History response was not JSON"); }
     if (body?.projectId !== saved.projectId || !Array.isArray(body.revisions) ||
-        body.revisions.length > 20 || !(body.nextBeforeRevision === null || isRevision(body.nextBeforeRevision))) {
+        body.revisions.length > limit || !(body.nextBeforeRevision === null || isRevision(body.nextBeforeRevision))) {
       return unavailable("Invalid history receipt");
     }
     for (const row of body.revisions) {
@@ -72,7 +82,7 @@ export async function historyOracle(responses, url, saved) {
         detail: row.restoreOrigin ? "Restored from revision " + row.restoreOrigin.sourceRevision : summary(row) });
       expectedRevision--;
     }
-    if (body.nextBeforeRevision !== null && (body.revisions.length !== 20 ||
+    if (body.nextBeforeRevision !== null && (body.revisions.length !== limit ||
         body.nextBeforeRevision !== body.revisions.at(-1)?.revision || body.nextBeforeRevision === 0)) {
       return unavailable("Invalid history cursor");
     }
@@ -80,7 +90,7 @@ export async function historyOracle(responses, url, saved) {
     cursor = body.nextBeforeRevision;
     if (cursor === null) assert.equal(index, pages.length - 1, "one actual history response per cursor");
   }
-  assert.ok(cursor === null || pages.length === 5, "all bounded history continuation pages were read");
+  assert.ok(cursor === null || rows.length === 100, "all bounded history continuation pages were read");
   return { status: "available", rows, nextBeforeRevision: cursor };
 }
 
@@ -93,12 +103,13 @@ export async function checkpointOracle(responses, url, saved, seededReceipts) {
   let previous = null;
   const seen = new Set();
   for (const [index, response] of matches.entries()) {
-    assert.equal(response.url, url + (cursor === null ? "" : "&beforeCheckpointId=" + cursor));
+    const limit = pageLimit(response.url, rows.length);
+    assert.equal(response.url, pageURL(url, limit) + (cursor === null ? "" : "&beforeCheckpointId=" + cursor));
     assert.equal(response.status, 200);
     const body = await response.response.json();
     assert.equal(body.projectId, saved.projectId);
     assert.ok(Array.isArray(body.checkpoints));
-    assert.ok(body.checkpoints.length <= 20);
+    assert.ok(body.checkpoints.length <= limit);
     assert.ok(index === 0 || body.checkpoints.length > 0, "nonempty checkpoint continuation");
     for (const row of body.checkpoints) {
       assert.match(row.checkpointId, uuid);
@@ -128,13 +139,13 @@ export async function checkpointOracle(responses, url, saved, seededReceipts) {
         approval: row.approval ? "Approved by " + name(row.approvedByDisplayName, row.approval.approvedBy) : "Not approved" });
     }
     if (body.nextBeforeCheckpointId !== null) {
-      assert.equal(body.checkpoints.length, 20);
+      assert.equal(body.checkpoints.length, limit);
       assert.equal(body.nextBeforeCheckpointId, previous?.id);
     }
     cursor = body.nextBeforeCheckpointId;
     if (cursor === null) assert.equal(index, matches.length - 1);
   }
-  assert.ok(cursor === null || matches.length === 5, "all bounded checkpoint continuation pages were read");
+  assert.ok(cursor === null || rows.length === 100, "all bounded checkpoint continuation pages were read");
   if (seededReceipts !== undefined) assert.deepEqual(receipts, seededReceipts, "actual checkpoint list matches immutable seed receipts");
   return { rows, nextBeforeCheckpointId: cursor };
 }
@@ -217,7 +228,12 @@ async function verify(next, viewport, saved, expected, writable) {
   assert.equal(await root.locator("form, a[href], [contenteditable]").count(), 0);
   assert.equal(await root.locator('[data-z62-more="checkpoints"]').count(), expected.nextBeforeCheckpointId ? 1 : 0);
   assert.equal(await root.locator('[data-z62-more="revisions"]').count(), expected.nextBeforeRevision != null ? 1 : 0);
-  assert.equal(await root.locator("button, input").count(), 3 + 2 * expected.checkpoints.length +
+  // The enrolled account is the Producer: Approve, only where nobody has approved.
+  const unapproved = expected.checkpoints.filter(row => row.approval === "Not approved");
+  assert.deepEqual(await root.locator("[data-r32cp-approve]").evaluateAll(nodes =>
+    nodes.map(node => [node.getAttribute("data-r32cp-approve"), node.textContent, node.nextElementSibling.textContent])),
+  unapproved.map(row => [row.id, "Approve", "Restore…"]));
+  assert.equal(await root.locator("button, input").count(), 3 + 2 * expected.checkpoints.length + unapproved.length +
     Number(!!expected.nextBeforeCheckpointId) + Number(expected.nextBeforeRevision != null));
   for (const control of await root.locator("button, input").all()) {
     const close = await control.getAttribute("data-r32hist-close") !== null;
@@ -653,10 +669,15 @@ async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
     const priorRoot = await root.elementHandle();
     const scroll = await root.evaluate(el => { el.scrollTop = 240; return el.scrollTop; });
     assert.ok(scroll > 0, "History has actual nonzero scroll");
+    const priorProse = await prose.elementHandle();
     await input.evaluate(el => el.blur());
     await waitForHistoryRemount(editor, first.revision);
     await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="125"]').waitFor();
-    assert.equal(await priorRoot.evaluate(el => el.isConnected), false, "script remount actually replaced History");
+    // An open History stays in place while the script is redrawn (#1979), and is not
+    // drawn again when nothing in it changed (#896). The script row proves the redraw.
+    assert.equal(await priorProse.evaluate(el => el.isConnected), false, "script remount actually replaced the script");
+    assert.equal(await priorRoot.evaluate(el => el.isConnected), true, "script remount leaves the open History in place");
+    await priorProse.dispose();
     await priorRoot.dispose();
     assert.equal(await input.inputValue(), unsentName, "unsent name survives a real script remount");
     assert.equal(await root.evaluate(el => el.scrollTop), scroll, "actual scroll survives a real script remount");
@@ -729,7 +750,7 @@ export default {
       }
       const start = requests.length, responseStart = responses.length;
       await next.goto(url + "&float=history");
-      // The canonical seed can require five sequential revision reads before checkpoints.
+      // The canonical seed fills the opening with revisions before its checkpoints.
       await ready(next, frame, saved, 90_000);
       const actualResponses = responses.slice(responseStart).filter(res => historyPath(res.url));
       assert.deepEqual(requests.slice(start).filter(req => historyPath(req.url)),
@@ -755,6 +776,19 @@ export default {
       const before = requests.length, frameCount = frames.length, panelURL = next.url();
       const input = next.locator(selector + " input");
       if (expected.status === "available") {
+        const close = next.locator(selector + " [data-r32hist-close]");
+        const save = next.locator(selector + " [data-r32cp-save]");
+        await close.focus();
+        await next.keyboard.press("Tab");
+        assert.equal(await input.and(next.getByRole("textbox", { name: /Name a checkpoint of revision/u })).count(), 1);
+        assert.equal(await input.evaluate(el => el === document.activeElement), true);
+        await next.keyboard.press("Tab");
+        assert.equal(await save.and(next.getByRole("button", { name: "Save", exact: true })).count(), 1);
+        assert.equal(await save.evaluate(el => el === document.activeElement), true);
+        await next.keyboard.press("Shift+Tab");
+        assert.equal(await input.evaluate(el => el === document.activeElement), true);
+        await next.keyboard.press("Shift+Tab");
+        assert.equal(await close.evaluate(el => el === document.activeElement), true);
         await input.fill("Resize focus proof");
         await input.focus();
       }
@@ -780,9 +814,21 @@ export default {
           page: next, region, viewport, fixture: "live seeded saved revision and checkpoint history" }),
         [region], viewport, evidence, "Z62 whole-dialog baseline:");
       }
-      await next.locator(selector + " [data-r32hist-close]").click();
+      await next.locator(selector + " [data-r32hist-close]").focus();
+      await next.keyboard.press("Escape");
+      await next.locator(selector).waitFor({ state: "detached" });
       await noHistory(next, requests.slice(before));
       assert.equal(new URL(next.url()).searchParams.has("float"), false);
+      // r36: closing returns to the History button; opening it moves into the dialog.
+      const button = next.locator("#next-z11-row2 [data-r32hist-btn]");
+      assert.equal(await button.evaluate(el => el === document.activeElement), true);
+      await next.keyboard.press("Enter");
+      await next.waitForURL(address => address.searchParams.get("float") === "history");
+      await ready(next, frame, saved, 90_000);
+      assert.equal(await next.locator(selector).evaluate(el => el === document.activeElement), true);
+      await next.keyboard.press("Escape");
+      await next.locator(selector).waitFor({ state: "detached" });
+      assert.equal(await button.evaluate(el => el === document.activeElement), true);
       if (expected.status === "unavailable") {
         assert.ok(region.app.unreachable?.includes(expected.reason),
           "Declare populated History unreachable using real evidence: " + expected.reason);

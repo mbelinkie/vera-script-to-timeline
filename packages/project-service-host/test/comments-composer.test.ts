@@ -223,3 +223,15 @@ it("#786 round 3: the 26th mention is refused and its checkbox does not stay che
     await browser.close();
   }
 }, 60_000);
+
+it("#1278 a new comment on words with a citation or note is its own discussion, never a reply to it", async () => {
+  const { activeDiscussionFor } = await import(new URL("../browser/comments-composer.js", import.meta.url).href) as {
+    activeDiscussionFor: (view: unknown, anchor: unknown) => { id: string } | null };
+  const anchor = { kind: "text", blockId: "row", startTokenId: "a", endTokenId: "b" };
+  const thread = (id: string, type?: string) => ({ id, resolved: false, attachment: { status: "attached", anchor }, ...(type && { type }) });
+  const typed = [thread("citation", "citation"), thread("note", "productionNote")];
+  expect(activeDiscussionFor({ threads: typed }, anchor)).toBeNull();
+  expect(activeDiscussionFor({ threads: [...typed, thread("comment", "ordinary")] }, anchor)?.id).toBe("comment");
+  // Saved before types existed.
+  expect(activeDiscussionFor({ threads: [...typed, thread("old")] }, anchor)?.id).toBe("old");
+});

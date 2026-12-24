@@ -34,6 +34,7 @@ import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
@@ -97,6 +98,38 @@ async function authoringRequests(projects: (request: Request) => Promise<Respons
     request(path, body, { session: sessionProof, ...opts });
   return { request, authorized, sessionProof, projects, host };
 }
+
+it("#1963 frames a run of words over both command routes and refuses anything but the exact command", async () => {
+  const { document, narrated } = pictureMoveFixture();
+  const row = document.activeDraft.blocks.find((block) => block.id === narrated.id);
+  if (row?.type !== "narration") throw new Error("missing narrated row");
+  row.text = "one two three four five";
+  let offset = 0;
+  const tokens = row.text.split(" ").map((value) => {
+    const token = { id: randomUUID(), value, startOffset: offset, endOffset: offset + value.length };
+    offset += value.length + 1;
+    return token;
+  });
+  row.tokens = [tokens[0]!, ...tokens.slice(1)];
+  row.overlayEvents = [];
+  expect(validateScriptDocumentV2(document).valid).toBe(true);
+  const command = { kind: "set_on_camera_framing_range", blockId: row.id,
+    startTokenId: tokens[1]!.id, endTokenId: tokens[2]!.id, framing: "tight" };
+  const { authorized } = await authoringRequests();
+  const body = { document, command, expectedSequenceVersion: row.primaryVisualSequence!.version };
+  for (const route of ["command", "visual-command"]) {
+    const result = await (await authorized(route, body)).json() as { ok: boolean; document: ScriptDocumentV2 };
+    expect(result.ok, route).toBe(true);
+    const cards = projectPrimarySequenceV2(result.document).rows.find((item) => item.blockId === row.id)!.cards;
+    expect(cards.map((card) => [card.framing, card.startTokenIndex, card.endTokenIndexExclusive]))
+      .toEqual([["wide", 0, 1], ["tight", 1, 3], ["wide", 3, 5]]);
+    const vera = await (await authorized(route, { ...body, command: { ...command, framingBy: "vera" } })).json() as { ok: boolean };
+    expect(vera.ok, route).toBe(true);
+    for (const bad of [{ framing: "close" }, { framingBy: "editor" }, { framingBy: undefined, extra: 1 }, { endTokenId: "" }]) {
+      expect((await authorized(route, { ...body, command: { ...command, ...bad } })).status, route).toBe(400);
+    }
+  }
+});
 
 it("bridges only the exact passive build display GET after local browser proof", async () => {
   const projectId = randomUUID();
@@ -610,7 +643,7 @@ describe("saved prompter export HTTP boundary", () => {
     expect(projects).not.toHaveBeenCalled();
   });
 
-  it("preserves permission denials and refuses stale, inaccessible or corrupted saved heads without output", async () => {
+  it("preserves permission denials and refuses stale, inaccessible or corrupted saved heads without output, but not a missing camera choice", async () => {
     let upstream: Response = Response.json(view);
     const projects = vi.fn(() => Promise.resolve(upstream.clone()));
     const { authorized } = await authoringRequests(projects);
@@ -641,18 +674,57 @@ describe("saved prompter export HTTP boundary", () => {
     }
     upstream = new Response("broken", { status: 200, headers: { "Content-Type": "application/json" } });
     expect((await authorized(path, body)).status).toBe(503);
-    const unexportable = structuredClone(view.document);
-    const row = unexportable.activeDraft.blocks[0];
+    // A damaged script is refused even when its digest honestly describes the damage.
+    const damaged = structuredClone(view.document);
+    damaged.activeDraft.blocks.push(structuredClone(damaged.activeDraft.blocks[0]!));
+    const damagedDigest = `sha256:${createHash("sha256").update(JSON.stringify(damaged)).digest("hex")}`;
+    upstream = Response.json({ ...view, digest: damagedDigest, document: damaged });
+    const unreadable = await authorized(path, { ...body, expectedDigest: damagedDigest });
+    expect(unreadable.status).toBe(503);
+    expect(await unreadable.json()).toEqual({ error: "saved_script_invalid" });
+
+    // No camera choice is unfinished writing: the files are made, with a warning (TL#2009).
+    const unfinished = structuredClone(view.document);
+    const row = unfinished.activeDraft.blocks[0];
     if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("missing fixture narration");
     row.primaryVisualSequence.slots = [];
-    const savedInvalid = checkedDocument(unexportable, projectId);
+    const savedOpen = checkedDocument(unfinished, projectId);
+    const openView = { ...view, digest: savedOpen.digest, document: savedOpen.document };
+    const openBody = { ...body, expectedDigest: savedOpen.digest };
+    upstream = Response.json(openView);
+    const made = await authorized(path, openBody);
+    expect(made.status).toBe(200);
+    const pair = await made.json() as { text: string; sidecarJson: string;
+      warnings: Array<{ code: string; blockId: string }> };
+    expect(pair.text).toMatch(/^\[OC\] \S/u);
+    expect(pair.sidecarJson).toContain("prompter-export/v1");
+    expect(pair.warnings).toContainEqual(expect.objectContaining({
+      code: "PROMPTER_HOST_VISIBILITY_UNRESOLVED", blockId: row.id,
+    }));
+    // The same unfinished script gets no way around any other refusal.
+    for (const [response, requested, status] of [
+      [Response.json(openView), { ...openBody, expectedRevision: 6 }, 409],
+      [Response.json(openView), body, 409],
+      [Response.json(openView, { status: 401 }), openBody, 401],
+      [Response.json(openView, { status: 403 }), openBody, 403],
+      [Response.json(openView, { status: 404 }), openBody, 404],
+      [Response.json({ ...openView, document: { ...openView.document, title: "tampered" } }), openBody, 503],
+    ] as const) {
+      upstream = response;
+      const refusal = await authorized(path, requested);
+      expect(refusal.status).toBe(status);
+      expect(Object.keys(await refusal.json() as object)).toEqual(["error"]);
+    }
+
+    // Two recording passages with one ID could send a take to the wrong line, so the exporter still refuses.
+    const savedInvalid = checkedDocument(withClashingPassage(view.document), projectId);
     upstream = Response.json({ ...view, digest: savedInvalid.digest, document: savedInvalid.document });
     const refused = await authorized(path, { ...body, expectedDigest: savedInvalid.digest });
     expect(refused.status).toBe(422);
     const validation = await refused.json() as { error: string; diagnostics: Array<{ code: string }>;
       text?: string; sidecarJson?: string };
     expect(validation.error).toBe("prompter_validation_failed");
-    expect(validation.diagnostics.map(({ code }) => code)).toContain("PRIMARY_SEQUENCE_EMPTY");
+    expect(validation.diagnostics.map(({ code }) => code)).toEqual(["PERFORMANCE_BEAT_ID_DUPLICATE"]);
     expect(validation).not.toHaveProperty("text");
     expect(validation).not.toHaveProperty("sidecarJson");
     expect(projects).toHaveBeenCalled();
@@ -2947,8 +3019,13 @@ describe("protected Research quote placement", () => {
       picture.original.sha256);
     expect(await readFile(path)).toEqual(thumbnailBytes);
     expect(await readRetainedResearchQuotePicture(picture, home)).toEqual(thumbnailBytes);
+    const replacement = { ...picture, revisionId: randomUUID() };
+    await retainResearchQuotePicture(replacement, thumbnailBytes, home);
+    expect(await readRetainedResearchQuotePicture(replacement, home)).toEqual(thumbnailBytes);
+    expect(await readRetainedResearchQuotePicture(picture, home)).toEqual(thumbnailBytes);
     await writeFile(path, Buffer.alloc(thumbnailBytes.length));
     expect(await readRetainedResearchQuotePicture(picture, home)).toBeNull();
+    expect(await readRetainedResearchQuotePicture(replacement, home)).toEqual(thumbnailBytes);
   });
 });
 
@@ -3761,6 +3838,17 @@ describe("development QA service bootstrap and shutdown", () => {
       payload: { payloadId: originalSlot.payload.payloadId }, visualOnlyTiming: { durationOverrideMs: 4000 },
     }] });
   });
+  it("checks the size of saved history at startup and keeps serving when that check fails", async () => {
+    const config = await setup();
+    const h = infra(); // Refuses the size queries, like a database that cannot answer.
+    const lines: string[] = [];
+    const server = await startQaServer(config, { ...h, historySize: { diskPath: tmpdir(), write: line => lines.push(line) } });
+    running.push(server);
+    await vi.waitFor(() => { expect(lines).toEqual(["The size of saved history could not be checked. Try: npm run history:size"]); });
+    expect(h.query).toHaveBeenCalledWith("BEGIN READ ONLY");
+    expect((await fetch(`http://127.0.0.1:${config.port}/v1/projects/${randomUUID()}/document`)).status).toBe(401);
+    expect(lines).toHaveLength(1);
+  });
   it("authenticates only trusted bearer identities through existing API and authorization service", async () => {
     const config = await setup();
     const h = infra();
@@ -4211,9 +4299,19 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     const config = await setup();
     const h = infra();
     const member = h.query.getMockImplementation()!;
+    const settingsId = researchId(990004);
+    const settingsJson = JSON.stringify({ schemaVersion: "authoring-project-settings/v2", id: settingsId,
+      projectId: TIMELINE_PROJECT, version: 1, settingsHash: hash,
+      videoFormat: { frameRate: "30", resolution: "3840x2160", audioSampleRateHz: 48000 },
+    });
     let active = false;
     h.query.mockImplementation((sql: string) => sql.includes("SELECT m.role") ? Promise.resolve({
       rows: active ? [{ id: randomUUID(), role: "editor", active: true, version: 1, disabled_at: null }] : [],
+    }) : sql.includes("FROM stt_projects WHERE id") ? Promise.resolve({ rows: [{ id: TIMELINE_PROJECT }] as never[]
+    }) : sql.includes("FROM stt_project_settings") ? Promise.resolve({ rows: [{
+      settings_id: settingsId, settings_revision: "1", settings_json: settingsJson,
+      content_digest: "sha256:" + createHash("sha256").update(settingsJson).digest("hex"),
+    }] as never[]
     }) : sql.includes("FROM stt_document_heads") ? Promise.resolve({ rows: [{
       document_id: f.head.document.id, revision: String(f.head.revision),
       document_json: JSON.stringify(f.head.document), content_digest: f.head.digest,
@@ -4262,10 +4360,12 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     f.head.revision++;
     const after = await read();
     expect(after.status).toBe(200);
-    expect(await after.json()).toMatchObject({ saved: { ...pins, enabled: true }, canEnable: false, canDisable: true,
+    const projection = await after.json() as { outputRaster?: unknown };
+    expect(projection).toMatchObject({ saved: { ...pins, enabled: true }, canEnable: false, canDisable: true,
       captureStatus: injected ? "ready" : "unavailable",
       capture: injected ? { pin: raster.pin, width: 1280, height: 2880, base64: raster.png.toString("base64") } : null,
     });
+    expect(projection.outputRaster).toEqual(injected ? { width: 3840, height: 2160 } : undefined);
     if (injected) {
       expect(selectedPins).toHaveBeenCalledTimes(1);
       expect(readCapture).toHaveBeenCalledExactlyOnceWith(f.head.document, row.id, row.payload.payloadId, raster.pin, expect.any(AbortSignal));
@@ -4283,6 +4383,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     const hash = "sha256:" + "a".repeat(64);
     const pins = { capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
       template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
+    const measured = { revisionId: pins.capture.revisionId, x: 0, y: 112, width: 1280, height: 960 };
     const save: YouTubePresentationHostPort["save"] = (_projectId, input) => {
       const result = applyRowEditV2(f.head.document, input.expectedRowEditRevision, input.command,
         undefined, undefined, [], undefined, undefined, undefined, input.evidence);
@@ -4294,7 +4395,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       return Promise.resolve({ ...f.head, clientMutationId: input.clientMutationId, duplicateDelivery: false });
     };
     const h = await researchBrowserRequests(cut.config, undefined, false, false,
-      { save, selectedPins: () => Promise.resolve(pins) });
+      { save, selectedPins: () => Promise.resolve({ ...pins, measuredPlayer: measured }) });
     h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
     h.fake.state.clipExtras = { version: OLD_VERSION };
     confirmTranscript(h);
@@ -4331,7 +4432,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     const enabled = await readPresentation();
     expect(enabled.status).toBe(200);
     expect(await enabled.json()).toMatchObject({
-      saved: { enabled: true, ...pins, frames: [], groups: [] }, canDisable: true, canEnable: false,
+      saved: { enabled: true, ...pins, player: { measured }, frames: [], groups: [] }, canDisable: true, canEnable: false,
       captureStatus: "unavailable", resolution: { status: "ready" },
     });
     const word = { ref: { transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId,
@@ -4341,6 +4442,11 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(f.head.document.activeDraft.blocks[0]).toMatchObject({
       payload: { youtubePresentation: { ...pins, enabled: true, frames: [frame], groups: [] } },
     });
+    const rect = { x: 0, y: 130, width: 1280, height: 720 };
+    expect((await post({ kind: "set_player", rect: { ...rect, revisionId: researchId(990009) } })).status).toBe(400);
+    expect((await post({ kind: "set_player", rect })).status).toBe(200);
+    expect(f.head.document.activeDraft.blocks[0]).toMatchObject({ payload: { youtubePresentation: {
+      player: { measured, correction: { revisionId: pins.capture.revisionId, ...rect } }, frames: [frame] } } });
     expect(await cut.snapshot()).toEqual(bytes);
     expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
   }, 120_000); // Real pinned-cut generation and repeated media verification, as in the adjacent tests.

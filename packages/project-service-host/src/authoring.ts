@@ -37,8 +37,10 @@ import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
 import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
+import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { serveNextAsset } from "./next-assets.js";
+import { createScriptPreviewHttp, PREVIEW_ROUTE, type ScriptPreviewPort } from "./script-preview-http.js";
 import { PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
@@ -99,6 +101,13 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
 ]);
+/** Page files read from the checkout. They use no account, API or database, so
+ * shared mode serves them without a maintenance lease. Anything not listed
+ * here, or not a GET, takes one. */
+export function isPublicAssetRequest(method: string | undefined, path: string): boolean {
+  return method === "GET" && (ASSETS.has(path) || path === "/next" || path.startsWith("/next/") ||
+    path === "/ev24-lower-third-schema.js" || path === "/ev24-table-schema.js" || path === "/collaboration-client.js");
+}
 // History exposes saved list/detail/comparison reads and checkpoint operations.
 // The document API independently validates the exact query/body and membership.
 export function isHistoryBrowserRoute(path: string, method: string): boolean {
@@ -110,6 +119,8 @@ export function isHistoryBrowserRoute(path: string, method: string): boolean {
 
 const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document|\/settings|\/quote-template-options)?$/u;
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
+// Read only: recordings are published by the local import, never by the page.
+const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
 const LIBRARY_COUNTS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/library-counts$/iu;
@@ -120,6 +131,7 @@ const RESEARCH_MUSIC = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12
 const RESEARCH_AUDIO = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/audio(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/iu;
 const BUILD_DISPLAY = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/builds\/latest-display$/u;
 const MUSIC_WARNINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/music-warnings$/u;
+const RESOLVE_INVENTORY = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/resolve-inventory$/u;
 const RESEARCH_QUOTE_PICTURE = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quote-pictures\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu;
 const PROMPTER_EXPORT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/prompter-export$/u;
 const SORTING_TRIAL = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/sorting-trial$/u;
@@ -129,7 +141,7 @@ const RESEARCH_INSERT = "/research-insert";
 // #66 is allowed to change ranges and OC framing, not to create/move/delete
 // pictures. Other visual operations belong to separate browser stories.
 const AUTHORING_VISUAL_KINDS = new Set<VisualSequenceEditCommandV2["kind"]>([
-  "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_research_still_credit",
+  "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit",
 ]);
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -479,7 +491,7 @@ function researchStashRequest(value: unknown) {
 
 const VISUAL_KINDS = new Set([
   "add_visual_on_selection", "change_visual_type", "delete_visual",
-  "set_visual_range", "set_on_camera_framing", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
+  "set_visual_range", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
@@ -489,7 +501,8 @@ const REVISIONED_ROW_KINDS = new Set([
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
 function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
-  if (!record(value) || !VISUAL_KINDS.has(String(value.kind)) || !id(value.blockId) || !id(value.slotId)) return null;
+  if (!record(value) || !VISUAL_KINDS.has(String(value.kind)) || !id(value.blockId) ||
+      value.kind !== "set_on_camera_framing_range" && !id(value.slotId)) return null;
   switch (value.kind) {
     case "move_visual_to_row": {
       const keys = ["kind", "blockId", "slotId", "destinationBlockId"];
@@ -524,6 +537,15 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
       if (!exact(value, ["kind", "blockId", "slotId", "framing"]) ||
           (value.framing !== "wide" && value.framing !== "tight")) return null;
       break;
+    case "set_on_camera_framing_range": {
+      // A run of words names no card. `framingBy` is only ever "vera"; a choice made by hand leaves it out.
+      const keys = ["kind", "blockId", "startTokenId", "endTokenId", "framing"];
+      if (Object.hasOwn(value, "framingBy")) keys.push("framingBy");
+      if (!exact(value, keys) || !id(value.startTokenId) || !id(value.endTokenId) ||
+          (value.framing !== "wide" && value.framing !== "tight") ||
+          (Object.hasOwn(value, "framingBy") && value.framingBy !== "vera")) return null;
+      break;
+    }
     case "delete_visual":
       if (!exact(value, ["kind", "blockId", "slotId"])) return null;
       break;
@@ -833,7 +855,10 @@ export function createAuthoringHandler(
   // count must never turn a pending live edit into a saved revision as a side effect.
   readSavedHead: (request: Request) => Promise<Response> = projects,
   youtubePresentation?: YouTubePresentationHostPort,
+  scriptPreview?: ScriptPreviewPort,
 ) {
+  // #84: a signed-in session has only the changed-range Undo, not the older whole-clip replacement.
+  const replaceFootage = trustedAccountBrowser ? undefined : saveFootageReplacement;
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
     try {
       return transitionEvidence?.projectId === document.projectId ? transitionEvidence.resolveTarget?.(document) : undefined;
@@ -868,6 +893,7 @@ export function createAuthoringHandler(
         !isDeepStrictEqual(transitionBasis(view.document), transitionBasis(head.document))) return undefined;
     return { ...frozen, document: { ...frozen.document, revision: head.revision } };
   };
+  const preview = !trustedAccountBrowser && scriptPreview ? createScriptPreviewHttp(scriptPreview, origin) : undefined;
   const launchProof = randomBytes(32);
   const clipAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin);
   const stashAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin, "stash");
@@ -972,6 +998,9 @@ export function createAuthoringHandler(
     if (url.pathname === "/next" || url.pathname.startsWith("/next/")) return await serveNextAsset(request);
     const reportsProblem = url.pathname === PROBLEM_REPORT_BROWSER_PATH;
     if (!reportsProblem && !url.pathname.startsWith("/authoring/")) return undefined;
+    if (url.pathname.startsWith(PREVIEW_ROUTE + "/bytes/")) {
+      return preview ? preview.media(request) : researchResponse(404, { error: "preview_unconfigured" });
+    }
     const path = reportsProblem ? "/problem-reports" : url.pathname.slice("/authoring".length);
     if (path === "/account" && request.method === "GET" && !trustedAccountBrowser) {
       return Response.json({ mode: "local" }, { status: 404 });
@@ -1004,6 +1033,7 @@ export function createAuthoringHandler(
     const isExtrasOperation = EXTRAS.test(path) && request.method === "POST";
     const isPageAuthoring = /^\/projects\/[0-9a-f-]{36}\/document\/page-authoring\/(?:compare|operations|acquire|job|preview)$/iu.test(path) && request.method === "POST";
     const startsSession = path === "/session" && request.method === "POST";
+    const isScriptPreview = url.pathname === PREVIEW_ROUTE && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";
     const isResearchLibraryMedia = path === "/research-library-media" && request.method === "POST";
     const isResearchOverlap = path === "/research-footage-overlap" && request.method === "POST";
@@ -1028,14 +1058,16 @@ export function createAuthoringHandler(
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const isProblemReport = reportsProblem && request.method === "POST";
-    const allowed = countdownRoute || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const researchRange = isResearchRangeRoute(path, request.method);
+    const allowed = countdownRoute || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
-      (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
+      (PRESENTER_RECORDINGS.test(path) && request.method === "GET" && request.body === null) ||
+      ((BUILD_DISPLAY.test(path) || RESOLVE_INVENTORY.test(path)) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
-        !isResearchMedia && !isResearchLibraryMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
+        !isScriptPreview && !isResearchMedia && !isResearchLibraryMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
@@ -1093,6 +1125,16 @@ export function createAuthoringHandler(
     if (isExtrasOperation && request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       return Response.json({ error: "invalid_request" }, { status: 400 });
     }
+    if (isScriptPreview) return preview ? preview.command(request) : researchResponse(404, { error: "preview_unconfigured" });
+    if (researchRange) {
+      const response = await handleResearchRange(request, path, { origin, authorization, projects, media: researchMedia,
+        authorizeEdit: authorizeTimelineProject && ((projectId) => authorizeTimelineProject(projectId, "edit_document")),
+        saveUndo: saveFootageReplacement,
+        signUndo: (...basis) => footageUndoProof(...basis).toString("hex"),
+        verifyUndo: (proof, ...basis) => matchesProof(proof, footageUndoProof(...basis)) });
+      if (request.method === "POST" && response.ok && !/\/(?:preview|prepare)$/u.test(path)) lastSplit = null;
+      return response;
+    }
     if (isResearchLibraryMedia) {
       if (!research) return researchResponse(503, { error: "research_unavailable" });
       return handleResearchLibraryMedia(request, research, researchMedia);
@@ -1139,8 +1181,8 @@ export function createAuthoringHandler(
               !matchesProof(body.undoProof, footageUndoProof(projectId, body.originalRevision, body.expectedDigest))) {
             return researchResponse(409, { error: "This Undo no longer matches the saved replacement." });
           }
-          if (!saveFootageReplacement) return researchResponse(503, { error: "Footage save is unavailable." });
-          const saved = await saveFootageReplacement(projectId, {
+          if (!replaceFootage) return researchResponse(503, { error: "Footage save is unavailable." });
+          const saved = await replaceFootage(projectId, {
             ...basis, edit: { kind: "undo", originalRevision: body.originalRevision },
           });
           lastSplit = null;
@@ -1162,8 +1204,8 @@ export function createAuthoringHandler(
           () => projects(new Request(`${origin}/v1/projects/${projectId}/document`, { headers: { authorization } })),
           () => projectVisualHoldMs(projectId));
         if (verified instanceof Response) return verified;
-        if (!saveFootageReplacement) return researchResponse(503, { error: "Footage save is unavailable." });
-        const saved = await saveFootageReplacement(projectId, { ...basis, edit: { kind: "replace", verified } });
+        if (!replaceFootage) return researchResponse(503, { error: "Footage save is unavailable." });
+        const saved = await replaceFootage(projectId, { ...basis, edit: { kind: "replace", verified } });
         lastSplit = null;
         return researchResponse(200, { ...saved,
           undoProof: footageUndoProof(projectId, basis.expectedRevision, saved.digest).toString("hex"),
@@ -1214,7 +1256,7 @@ export function createAuthoringHandler(
             return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
           }
           const existing = owner.payload.youtubePresentation;
-          const pins = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
+          const pins: import("./youtube-presentation-projection.js").PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
           if (!pins) return researchResponse(422, { error: "youtube_presentation_selection_unavailable" });
           const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
             command.rowId, command.payloadId, request.signal);
@@ -1222,7 +1264,8 @@ export function createAuthoringHandler(
             rowId: command.rowId, payloadId: command.payloadId, rowVersion: owner.row.version,
             sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
             researchClip: owner.researchClip, frameBinding: owner.frameBinding,
-            selectedSourceRange: owner.selectedSourceRange, capture: pins.capture, template: pins.template, timing };
+            selectedSourceRange: owner.selectedSourceRange, capture: pins.capture, template: pins.template,
+            ...(pins.measuredPlayer ? { measuredPlayer: pins.measuredPlayer } : {}), timing };
         }
         await authorizeTimelineProject(projectId, "edit_document");
         const latest = await read();
@@ -2541,7 +2584,7 @@ export function createAuthoringHandler(
         if (!record(body) || !exact(body, ["document", "command", "expectedSequenceVersion"]) ||
             !document || !validateScriptDocumentV2(document).valid || !record(command) ||
             !AUTHORING_VISUAL_KINDS.has(command.kind) ||
-            (command.kind === "set_research_still_credit" && !visualCommand(command)) ||
+            ((command.kind === "set_research_still_credit" || command.kind === "set_on_camera_framing_range") && !visualCommand(command)) ||
             !Number.isSafeInteger(expectedSequenceVersion) || expectedSequenceVersion! < 0) {
           return Response.json({ error: "invalid_visual_command" }, { status: 400 });
         }
@@ -2571,5 +2614,5 @@ export function createAuthoringHandler(
       body: request.body ? await request.arrayBuffer() : null,
     }));
   };
-  return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody };
+  return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody, closePreview: () => preview?.close() };
 }

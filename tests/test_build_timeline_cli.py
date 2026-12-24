@@ -376,7 +376,10 @@ def test_generated_effect_and_legacy_music_through_prep_and_signed_package(
     assert placed["recordRange"] == {"startFrame": 0, "endFrame": 6}
     assert placed["music"]["audioHash"] == effect["source"]["contentHash"]
     assert placed["music"]["gainDb"] == -12
-    assert placed["music"]["fadeInFrames"] == placed["music"]["fadeOutFrames"] == 1
+    # The Producer's defaults: an effect has no fade; a short bed fades at half.
+    assert placed["music"]["fadeInFrames"] == placed["music"]["fadeOutFrames"] == 0
+    bed = events["music"]["music"]
+    assert bed["fadeInFrames"] == bed["fadeOutFrames"] == 12
     assert placed["eventId"] != events["music"]["eventId"]
     source_id = placed["provenance"]["sourceId"]
     verified = next(s for s in package.view["sources"] if s["id"] == source_id)
@@ -665,6 +668,31 @@ def test_standalone_build_with_music_warnings_remains_successful(
     assert "PASS" in output.out
     assert output.err == ""
     assert "saved and independently verified" in output.out
+
+
+def test_build_says_when_an_accepted_narration_trim_was_left_out(
+    tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    options = _inputs(tmp_path / "inputs")
+
+    def delivered(_options: BuildOptions, *, timings: StageTimings) -> DeliveryResult:
+        return DeliveryResult(
+            "Studio Project",
+            "New Timeline",
+            25,
+            25,
+            1,
+            narration_trim_warnings=("row row-2: It plays in full.",),
+        )
+
+    monkeypatch.setattr(build_timeline_cli, "build_once", delivered)
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    code = build_timeline_cli.main(
+        ["--script", str(options.script), "--output", str(options.output)]
+    )
+    assert code == 0
+    said = capsys.readouterr().out
+    assert "Narration trim not used: row row-2: It plays in full." in said
 
 
 def test_cli_publishes_latest_report_when_local_authoring_is_configured(

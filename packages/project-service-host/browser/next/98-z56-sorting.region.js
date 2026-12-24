@@ -10,19 +10,19 @@ const active = ctx => sortingRequested(ctx.params) && canSort(ctx.savedProject);
 
 // Footage frames come through the same research-media route as the footage
 // cards (DF-31). Stills have no verified resolver on /next/ yet (DF-32).
-async function loadPictures(savedProject) {
+async function loadPictures(savedProject, found, arrived) {
   const { head, project, pictures } = savedProject;
-  const found = new Map();
-  if (!pictures) return found;
+  if (!pictures) return;
   const cards = footageOccurrences(head.document);
   await Promise.all(cards.map(async card => {
     const body = footageFrameRequest(card, project?.projectId, head);
     // A failed optional picture read leaves the saved tile's empty look.
     let url;
     try { url = body ? await pictures.load("/authoring/research-media", body) : null; } catch { return; }
-    if (url) found.set(card.rowId + "\n" + card.payloadId, url);
+    if (!url) return;
+    found.set(card.rowId + "\n" + card.payloadId, url);
+    arrived();
   }));
-  return found;
 }
 
 export default {
@@ -38,7 +38,8 @@ export default {
     // The shell rebuilds the page on resize, so the script page is found afresh.
     const script = () => ctx.document.getElementById("next-script-panel");
     if (!ctx.document.getElementById("next-script-change") || !script()) throw Error("Missing the script page for Sorting");
-    let mounted, chrome, found, cancelled = false;
+    let mounted, chrome, measurable = false, cancelled = false;
+    const found = new Map();
     const trial = saved.sortTrial;
     const document = ctx.document;
     const interaction = createSortInteraction(saved, document, () => render());
@@ -65,7 +66,7 @@ export default {
       document.querySelector?.("[data-z56-dialog]")?.remove();
       mounted?.dispose(); chrome?.dispose();
     });
-    const pictures = beat => found?.get(beat.rowId + "\n" + beat.payloadId) ?? null;
+    const pictures = beat => found.get(beat.rowId + "\n" + beat.payloadId) ?? null;
     const render = () => {
       if (cancelled) return;
       const active = document.activeElement;
@@ -78,7 +79,7 @@ export default {
       chrome?.dispose();
       interaction.reconcile();
       chrome = mountSortChrome(document, ctx.viewport(), trialBarDelta(trial?.read(), interaction.selected()), actions);
-      if (found) mounted = mountSorting(document.getElementById("next-script-change"), saved, ctx.viewport(), pictures, collapsed, interaction);
+      if (measurable) mounted = mountSorting(document.getElementById("next-script-change"), saved, ctx.viewport(), pictures, collapsed, interaction);
       if (scroller && scroll !== undefined) scroller.scrollTop = scroll;
       if (focus) {
         const [marker, value] = focus;
@@ -108,12 +109,24 @@ export default {
     // Replace chrome immediately; the controller survives every redraw.
     render();
     ctx.onResize(render);
+    // Refit the rows when a window change alters the list's width without changing the layout.
+    const view = document.defaultView;
+    let queued = 0;
+    const refit = () => {
+      if (queued) return;
+      queued = view.requestAnimationFrame(() => { queued = 0; if (mounted?.stale()) render(); });
+    };
+    view?.addEventListener("resize", refit);
+    ctx.defer(() => { view?.removeEventListener("resize", refit); if (queued) view.cancelAnimationFrame(queued); });
     // Text is measured in Inter; wait for every face it uses (r36 srtMeasure does the same).
     const fonts = Promise.all(measuredFonts.map(font => ctx.document.fonts.load(font + " Inter").catch(() => [])));
-    return Promise.all([loadPictures(saved), fonts]).then(([loaded]) => {
+    // The list needs only the fonts. Pictures can be slow, so they fill in as they arrive (#1856);
+    // the page still reports ready only once they have.
+    const shown = fonts.then(() => {
       if (cancelled) return;
-      found = loaded;
+      measurable = true;
       render();
     });
+    return Promise.all([shown, loadPictures(saved, found, () => { if (!cancelled) mounted?.fillPictures(); })]);
   },
 };

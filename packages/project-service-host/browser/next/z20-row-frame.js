@@ -1,3 +1,4 @@
+import { isAuthoringReadOnly } from "./authoring-role.js";
 import { z20Blocks } from "./z20-model.js";
 import { instantiate as section } from "./z20-section.generated.js";
 import { instantiate as viewerSection } from "./z20-section-viewer.generated.js";
@@ -13,10 +14,9 @@ const quoted = name => "“" + name + "”";
 // "Not available yet" on hover or keyboard focus (z20-row-frame.css) and does nothing.
 const unwired = element => { element.setAttribute("data-z20-unwired", ""); return element; };
 
-// Role is supplied only by a caller with authoritative access information.
-// The current /next/ receipt has no role; its default chrome is purely inert.
+// Role is supplied only from the verified receipt. Missing roles use read-only chrome.
 export function createZ20Block(document, block, viewport, role) {
-  const viewer = role === "viewer";
+  const viewer = isAuthoringReadOnly(role);
   let element;
   if (block.kind === "heading") {
     const values = {
@@ -60,13 +60,14 @@ export function createZ20Block(document, block, viewport, role) {
   return element;
 }
 
-export function mountZ20(frame, savedDocument, role) {
+export function mountZ20(frame, savedDocument, role, pageMedia) {
   const document = frame.ownerDocument;
   const view = document.defaultView;
   const blocks = z20Blocks(savedDocument);
   const breakpoint = view.getComputedStyle(frame).getPropertyValue("--bp-compact").trim();
   if (!/^\d+px$/u.test(breakpoint)) throw new Error("Missing locked compact breakpoint");
-  const media = view.matchMedia("(max-width: " + breakpoint + ")");
+  // The page owns one answer for every region; the locked breakpoint is the standalone default.
+  const media = pageMedia ?? view.matchMedia("(max-width: " + breakpoint + ")");
   const viewport = () => media.matches ? "1024x768" : "1280x800";
   const root = document.createElement("div");
   root.id = "z20-script";

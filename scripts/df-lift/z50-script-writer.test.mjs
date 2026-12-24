@@ -377,6 +377,15 @@ test("DF-53 selected and waiting Library copies send only exact authorized ident
     assert.equal(calls[0].headers["X-VERA-Session"], "a".repeat(64));
     assert.equal(calls.length, 2);
     const inserted = w.read().document;
+    if (kind === "unattached") {
+      const waiting = inserted.activeDraft.blocks[1].unattachedVisuals;
+      assert.deepEqual(waiting, [{ slotId: dragId(120), payload: { ...dragPicture(121),
+        researchClip: { researchProjectId: f.item.projectId, clipId: f.item.clipId, clipVersion: 6 } } }]);
+      assert.deepEqual(inserted.activeDraft.blocks[1].primaryVisualSequence, f.b.primaryVisualSequence);
+      assert.equal(calls[1].method, "PUT");
+      assert.equal(calls[1].body.expectedRevision, 4);
+      assert.deepEqual(calls[1].body.document, inserted);
+    }
     assert.deepEqual(w.read().undo, [{ label: "Add footage" }]);
     assert.deepEqual(f.catalog().cards, [f.item]);
     await w.undo(); await w.settled();
@@ -385,6 +394,19 @@ test("DF-53 selected and waiting Library copies send only exact authorized ident
     assert.deepEqual(w.read().document, inserted);
     assert.equal(calls.filter(c => c.method === "POST").length, 1);
   }
+});
+test("DF-53 a single word without a committed selection cannot insert or save footage", async () => {
+  const f = dragFixture();
+  const { w, calls } = dragWriter(f, () => assert.fail("unexpected Research insert"));
+  const target = { rowId: f.b.id, text: f.b.text, rowVersion: f.b.version,
+    sequenceVersion: f.b.primaryVisualSequence.version, selected: false, selection: { start: 6, end: 11 } };
+  assert.equal(captureWordDrop(f.document, target), null);
+  assert.equal((await w.drag({ ...f.copy, target: captureWordDrop(f.document, target) })).ok, false);
+  await w.settled();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(w.read().document, f.document);
+  assert.deepEqual(w.read().undo, []);
+  assert.equal(w.read().revision, 4);
 });
 test("DF-53 denied, stale, unchanged and wrong-document host responses cannot save or add Undo", async () => {
   const f = dragFixture();
@@ -833,7 +855,7 @@ test("unattached controller refuses placement; attached controller redraws only 
 
 // The dedicated save has already advanced the host head. The fake enforces
 // the same immutable presentation guard as ordinary document ingress.
-function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false, onChange, onPresentation, trimDenied, putDenied } = {}) {
+function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false, onChange, onPresentation, trimDenied, putDenied, scheduleRetry, cancelRetry } = {}) {
   const digestAt = rev => "sha256:" + rev.toString(16).padStart(64, "0");
   const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
   const occurrence = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin,
@@ -865,7 +887,8 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, prim
       return response({ ok: true, document: next });
     }
     if (init.method === "PUT") {
-      if (putDenied) return response({}, putDenied);
+      const denied = typeof putDenied === "function" ? putDenied() : putDenied;
+      if (denied) return response({}, denied);
       assert.equal(body.expectedRevision, revision);
       for (const id of ["v1", "v2"]) {
         if (owner(saved, id) && owner(body.document, id)) assert.deepEqual(state(body.document, id), state(saved, id));
@@ -920,7 +943,8 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, prim
   };
   let serial = 0;
   const w = createScriptWriter({ projectId, head: { document: structuredClone(saved), revision, digest: digestAt(revision) },
-    headers: { "X-VERA-Session": "verified" }, request, onChange, now: () => 1000, newId: () => "id-" + ++serial });
+    headers: { "X-VERA-Session": "verified" }, request, onChange, now: () => 1000, newId: () => "id-" + ++serial,
+    ...(scheduleRetry ? { scheduleRetry, cancelRetry } : {}) });
   return { w, calls, card, state: id => state(w.read().document, id),
     hostState: id => state(saved, id), setDeny: status => { deny = status; }, setBad: value => { bad = value; } };
 }
@@ -1181,6 +1205,63 @@ test("trim route refusal and unacknowledged PUT never issue a trim receipt", asy
     if (options.trimDenied) assert.equal(w.read().undo.length, 0);
     else assert.equal(w.read().save, "failed");
   }
+});
+
+test("a retried trim acknowledgement identifies the original mutation and undo epoch", async () => {
+  let attempt = 0;
+  const { w, calls } = presentationFixture({ putDenied: () => ++attempt === 1 ? 503 : 0 });
+  const command = { kind: "trim_research_clip", clipRowId: "v1", edge: "range", startFrame: 5, endFrame: 10 };
+  const receipts = [];
+  const result = await w.trim(w.read(), command, undefined, receipt => receipts.push(receipt));
+  assert.equal(result.ok, false);
+  assert.deepEqual(receipts, []);
+  const epoch = w.read().undoEpoch;
+  await w.retry();
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].undoToken, epoch);
+  assert.equal(receipts[0].head.document, w.read().document);
+  assert.equal(receipts[0].head.revision, w.read().revision);
+  assert.equal(w.read().undo.length, 1);
+  const puts = calls.filter(c => c.method === "PUT");
+  assert.equal(puts.length, 2);
+  assert.equal(puts[0].body.clientMutationId, puts[1].body.clientMutationId);
+  w.dispose();
+});
+
+test("a delayed trim receipt is suppressed after a superseding edit, conflict, or disposal", async () => {
+  const command = { kind: "trim_research_clip", clipRowId: "v1", edge: "range", startFrame: 5, endFrame: 10 };
+  for (const invalidation of ["edit", "conflict", "dispose"]) {
+    let attempt = 0;
+    const { w, calls } = presentationFixture({ putDenied: () => ++attempt === 1 ? 503 : invalidation === "conflict" ? 409 : 0 });
+    const receipts = [];
+    assert.equal((await w.trim(w.read(), command, undefined, receipt => receipts.push(receipt))).ok, false);
+    if (invalidation === "edit") {
+      assert.equal((await w.edit("r1", "before", "after")).ok, true);
+      await w.settled();
+    } else if (invalidation === "dispose") {
+      w.dispose();
+      await w.retry();
+    } else await w.retry();
+    assert.deepEqual(receipts, [], invalidation);
+    if (invalidation === "conflict") assert.equal(w.read().save, "conflict");
+    if (invalidation === "dispose") assert.equal(calls.filter(c => c.method === "PUT").length, 1);
+    w.dispose();
+  }
+});
+
+test("automatic replay publishes a single trim acknowledgement without affecting save on observer failure", async () => {
+  let attempt = 0, scheduled, observed = 0;
+  const { w } = presentationFixture({ putDenied: () => ++attempt === 1 ? 503 : 0,
+    scheduleRetry: fn => { scheduled = fn; return 1; }, cancelRetry: () => { scheduled = null; } });
+  const command = { kind: "trim_research_clip", clipRowId: "v1", edge: "range", startFrame: 5, endFrame: 10 };
+  assert.equal((await w.trim(w.read(), command, undefined, () => { observed++; throw new Error("observer failure"); })).ok, false);
+  assert.equal(typeof scheduled, "function");
+  scheduled();
+  await w.settled();
+  assert.equal(observed, 1);
+  assert.equal(w.read().save, "saved");
+  assert.equal(w.read().undo.length, 1);
+  w.dispose();
 });
 
 const replaceLast = (rowId, text) => ({ kind: "edit_narration_text", rowId, startOffset: 0, endOffset: 100, insertedText: text });

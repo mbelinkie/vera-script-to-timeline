@@ -30,6 +30,9 @@
 [data-z22-cap][data-z22-slot][data-df-family],
 [data-z22-cap][data-z22-slot][data-df-family]::before,
 [data-z22-highlight][data-cmt-hl][data-df-lift] { cursor: default; }
+/* #1278: marked words open their thread (r2). */
+[data-z22-highlight][data-z22-opens][data-cmt-hl][data-df-lift] { cursor: pointer; }
+[data-z22-highlight][data-z22-opens][data-cmt-hl][data-df-lift]:focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
 [data-z22-cap][data-z22-slot][data-df-family],
 [data-z22-cap][data-z22-slot][data-df-family]::before { pointer-events: none; user-select: none; }
 /* r36 sameTypeJoin: a visual straight after one of its type starts 4px apart

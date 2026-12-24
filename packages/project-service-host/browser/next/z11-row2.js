@@ -25,6 +25,8 @@ export function renderRow2(document, viewport, state, counts) {
   const open = row2Tab(selected);
   for (const button of root.querySelectorAll("button")) {
     const tab = Object.keys(tabMarkers).find((marker) => button.hasAttribute(marker));
+    // Viewer Comments reuses the Library-selected Viewer template; reflect the actual panel.
+    if (tab && selected === "viewer-comments") button.setAttribute("aria-pressed", String(tabMarkers[tab] === open));
     // Viewer panels follow the real role only (row2Selected), so a Viewer's tabs wait.
     if (tab && tabMarkers[tab] !== open && selected !== "role-viewer" && (selected !== "viewer-comments" || tabMarkers[tab] === "library")) button.setAttribute("data-z11-tab", tabMarkers[tab]);
     else if (!button.hasAttribute("data-r32hist-btn")) button.setAttribute("data-z11-unwired", "");
@@ -48,9 +50,9 @@ export function mountRow2(host, state, counts, media, openTab, openHistory, deco
   };
   const click = (event) => {
     const tab = event.target.closest?.("button[data-z11-tab]");
-    if (tab && host.contains(tab)) { openTab(tab.getAttribute("data-z11-tab")); return; }
+    if (tab && host.contains(tab)) { openTab(tab.getAttribute("data-z11-tab"), event); return; }
     const history = event.target.closest?.("button[data-r32hist-btn]");
-    if (history && host.contains(history)) openHistory();
+    if (history && host.contains(history)) openHistory(event);
   };
   render();
   media.addEventListener("change", resize);

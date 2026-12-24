@@ -13,7 +13,7 @@ const fakeDocument = {
   createTextNode: (text) => ({ text }),
   createElementNS(namespace, tag) {
     return {
-      namespace, tag, ownerDocument: fakeDocument, attrs: {}, children: [], style: {},
+      namespace, tag, tagName: tag.toUpperCase(), ownerDocument: fakeDocument, attrs: {}, children: [], style: {},
       setAttribute(key, value) { this.attrs[key] = value; },
       getAttribute(key) { return this.attrs[key] ?? null; },
       hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
@@ -30,6 +30,7 @@ const fakeDocument = {
         value.parent = this;
         this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, value);
       },
+      replaceChildren(...values) { for (const child of [...this.children]) child.remove?.(); this.children = []; this.append(...values); },
       get textContent() { return textOf(this); },
       set textContent(value) { this.children = []; this.append(fakeDocument.createTextNode(value)); },
       matches(selector) { return selector.startsWith("[") && this.hasAttribute(selector.slice(1, -1)); },
@@ -73,12 +74,18 @@ test("Z10 saved receipt never infers roles, presence or roster permission", () =
   for (const role of ["editor", "viewer", "researcher", null, "invented"]) {
     const model = headerModel(receipt({ mode: "account", role, memberCount: 7 }));
     assert.equal(model.memberCount, null);
-    if (!["editor", "viewer"].includes(role)) {
+    if (!["editor", "viewer", "researcher"].includes(role)) {
       assert.equal(model.role, null);
       assert.equal(headerLabels(model).role, "Read only");
     }
   }
-  assert.equal(headerModel(receipt({ role: "viewer" })).saveStatus, "");
+  for (const [role, label] of [["producer", "Producer"], ["editor", "Editor"], ["researcher", "Researcher · read only"], ["viewer", "Viewer · read only"]]) {
+    const model = headerModel(receipt({ mode: "account", role }));
+    assert.equal(model.role, role);
+    assert.equal(headerLabels(model).role, label);
+    assert.equal(model.saveStatus, ["producer", "editor"].includes(role) ? "Saved" : "");
+    assert.equal(headerState(model), "authoring-" + role);
+  }
   assert.equal(headerModel(receipt(undefined)).role, null);
   assert.equal(headerModel(receipt({ role: "producer", memberCount: -1 })).memberCount, null);
   assert.equal(producer.saveStatus, "Saved");
@@ -93,7 +100,7 @@ test("Z10 r3 templates bind saved text, four roles and explicit synthetic states
     ["authoring-editor", base],
     ["authoring-producer", producer],
     ["authoring-viewer", { ...base, role: "viewer", saveStatus: "" }],
-    ["authoring-researcher", { ...base, role: "researcher", saveStatus: "" }],
+    ["authoring-researcher", headerModel(receipt({ mode: "account", role: "researcher" }))],
     ["signin-unavailable-in-app", { ...base, saveStatus: "Offline · changes kept here" }],
     ["signin-reconnect-checking", { ...base, saveStatus: "Checking before saving" }],
     ["authoring-long-name", { ...base, title: title.repeat(12) }],
@@ -251,7 +258,7 @@ test("Z10 exact long-sync-failed verification rejects missing, healthy, active o
 });
 
 test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary variants", async () => {
-  const { headerFixtureFor, headerFixtureKeys, setupHeader, restoreHeader, stateHook } =
+  const { headerFixtureFor, headerFixtureKeys, headerRoleAccount, setupHeader, restoreHeader, stateHook } =
     await import("./z10-header.measure-state.mjs");
   const { loadFidelityInputs } = await import("../visual-fidelity.mjs");
   const prefix = "s03.dfz-z10.header-row1.";
@@ -272,6 +279,38 @@ test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary v
     assert.equal(r.state, "tl1104." + ({ "long-sync-failed": "authoring-long-sync-failed", "researcher-long-sync": "authoring-researcher-long-sync" }[fixture] ?? template));
     assert.deepEqual(headerFixtureFor(r), { fixture, template, live: fixture === "role-producer" });
     assert.ok(stateHook.matches(r));
+    const role = headerRoleAccount(r);
+    if (fixture === "made-viewer") {
+      assert.equal(stateHook.plan(r, { role: "viewer" }), null);
+      continue;
+    }
+    if (role) {
+      assert.equal(role, { default: "editor", "role-researcher": "researcher", "role-viewer": "viewer" }[fixture]);
+      assert.equal(stateHook.plan(r), null);
+      for (const wrong of ["producer", "editor", "researcher", "viewer"].filter(value => value !== role)) {
+        assert.equal(stateHook.plan(r, { role: wrong }), null);
+      }
+      const plan = stateHook.plan(r, { role });
+      assert.deepEqual(plan.query, {});
+      assert.equal(plan.setup, undefined);
+      assert.equal(plan.restore, undefined);
+      assert.equal(plan.label, "live seeded " + role + " account");
+      for (const viewport of ["1280x800", "1024x768"]) {
+        const page = { evaluate: async () => ({ mode: "account", role }), locator: selector => {
+          assert.equal(selector, r.app.selector);
+          return { count: async () => 1, getAttribute: async name => name === "data-df-lift" ? "z10-header-" + template : viewport };
+        } };
+        await plan.verify({ page, viewport });
+        await assert.rejects(plan.verify({ page: { ...page, evaluate: async () => ({ mode: "local", role }) }, viewport }), /wrong seeded state/);
+        await assert.rejects(plan.verify({ page: { ...page, evaluate: async () => ({ mode: "account", role: "producer" }) }, viewport }), /wrong seeded state/);
+      }
+      for (const invalid of [{ ...r, authority: "s03-r36" }, { ...r, state: "tl1104.unsupported" },
+        { ...r, app: { ...r.app, selector: "#other" } }, { ...r, reference: { ...r.reference, entry: "other" } }]) {
+        assert.equal(headerRoleAccount(invalid), null);
+        assert.equal(stateHook.plan(invalid, { role }), null);
+      }
+      continue;
+    }
     const plan = stateHook.plan(r);
     assert.deepEqual(plan.query, {});
     assert.equal(plan.restore, restoreHeader);
@@ -312,10 +351,10 @@ test("live Z10 mount enables the gear and account and reattaches it without anot
   let resize;
   const media = { matches: false, addEventListener(_name, fn) { resize = fn; }, removeEventListener() {} };
   let subscribed = 0;
-  const controller = { subscribe(listener) {
+  const settings = { subscribe(listener) {
     subscribed++; listener({ open: false }); return () => { subscribed--; };
   } };
-  const cleanup = mountHeader(host, receipt({ mode: "local", role: "producer" }), media, controller);
+  const cleanup = mountHeader(host, receipt({ mode: "local", role: "producer" }), media, settings);
   const check = () => {
     const gear = find(host.children[0], "data-gear");
     assert.equal(gear.attrs["aria-disabled"], undefined);
@@ -351,34 +390,36 @@ test("live row tooltip listeners detach and reattach after a synthetic header re
   assert.equal(replacement.listeners.has("mouseover"), false);
 });
 
-test("open Highlight appearance panel and focused control survive resize and script remount", () => {
+test("the open Project settings panel and focused control survive resize and script remount", () => {
   const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
     querySelector(selector) { return this.children[0].querySelector(selector); } };
   let resize;
   const media = { matches: false, addEventListener(_name, fn) { resize = fn; }, removeEventListener() {} };
   const saved = receipt({ mode: "local", role: "producer" });
-  const state = { open: true, phase: "ready", writable: true, draft: { dimPercent: 70, featherPageUnits: 9 },
-    current: { value: { dimPercent: 55, featherPageUnits: 5 }, stored: null }, message: "" };
-  const controller = { subscribe(listener) { listener(state); return () => {}; } };
+  const name = { phase: "ready", writable: true, draft: "Saved name", intended: null,
+    current: { value: "Saved name", stored: "Saved name" }, message: "" };
+  const title = { state: () => name, subscribe(listener) { listener(name); return () => {}; }, open() {}, close() {} };
+  const view = { open: true, section: "general", sub: null };
+  const settings = { writable: true, title, view: () => view, subscribe(listener) { listener(view); return () => {}; } };
   const panel = () => host.querySelector("section");
-  let cleanup = mountHeader(host, saved, media, controller);
+  let cleanup = mountHeader(host, saved, media, settings);
   const original = panel();
-  const dim = original.querySelector("input");
-  assert.equal(dim.value, "70");
-  dim.focus();
+  const input = original.querySelector("input");
+  assert.equal(input.value, "Saved name");
+  input.focus();
   media.matches = true; resize();
   assert.equal(panel(), original, "resize moves the existing panel");
-  assert.equal(fakeDocument.activeElement, dim, "resize restores exact focus");
+  assert.equal(fakeDocument.activeElement, input, "resize restores exact focus");
   cleanup();
   assert.equal(fakeDocument.activeElement, fakeDocument.body);
-  cleanup = mountHeader(host, saved, media, controller);
+  cleanup = mountHeader(host, saved, media, settings);
   assert.equal(panel(), original, "script remount moves the same panel");
-  assert.equal(fakeDocument.activeElement, dim, "script remount restores exact focus");
+  assert.equal(fakeDocument.activeElement, input, "script remount restores exact focus");
   // A deliberate focus move outside the dialog must not be stolen.
   const other = {};
   cleanup();
   fakeDocument.activeElement = other;
-  cleanup = mountHeader(host, saved, media, controller);
+  cleanup = mountHeader(host, saved, media, settings);
   assert.equal(fakeDocument.activeElement, other);
   cleanup();
   fakeDocument.activeElement = null;

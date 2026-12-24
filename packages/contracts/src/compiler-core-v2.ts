@@ -43,7 +43,9 @@ import type {
   VisualOnlyBlockV2,
   VisualOnlyAdditionalV2,
   VisualSequenceResolutionV2,
+  YouTubePageInputV1,
 } from "./generated/contracts-v2.js";
+import { youTubePageComposite } from "./youtube-page-composite.js";
 import genericTorso from "./assets/generic-torso-v1.json" with { type: "json" };
 import { canonicalJson, sha256CanonicalJson } from "./compiler-core.js";
 import { placementAnchorKeyV2, resolveTimedPlacementV2 } from "./authoring-v2-placement.js";
@@ -57,7 +59,7 @@ import { selectedPageIdentity } from "./authoring-v2-page.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { checkedCrossDissolveEditV2, decideTransitionBoundary, defaultCrossDissolveV2, requestedTransitionFrames, sourceHandleRecordFramesV2, type V2BoundaryGeometry, type V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
 import { qualifiedTransitionRowShapeV2, rowTransitionConflictsV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
-import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planRowAudioFrames, resolveRowAudioFadeFrames, planAmbienceFrames, planSpeechSpanFrames, ROW_AUDIO_LANES } from "./row-audio-music.js";
+import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planRowAudioFrames, resolveRowAudioFadeFrames, defaultRowAudioFadeFrames, planAmbienceFrames, planSpeechSpanFrames, ROW_AUDIO_LANES } from "./row-audio-music.js";
 import { ROW_AUDIO_LEGACY_FADE_FRAMES, rowAudioLevelGainDbV2, rowAudioOverlapProvenanceV2 } from "./row-audio-cue.js";
 import { EV24_SETTING_HASH, EV24_MINIMUM_FRAMES } from "./ev24-identity.ts";
 import { editMusicCueV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
@@ -289,9 +291,9 @@ function musicSettingsSupported(settings: Record<string, unknown>): boolean {
 
 function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependenciesV2, rows: ProgramRow[], anchorReviews: ReadonlyMap<string, string>): {
   sources: TimelineManifestV2["sources"]; events: TimelineEventV2[]; diagnostics: BuildDiagnosticV2[];
-  markers: { event: TimelineEventV2; short: boolean }[];
+  markers: { event: TimelineEventV2; short: boolean; overlap: boolean }[];
 } {
-  const markers: { event: TimelineEventV2; short: boolean }[] = [];
+  const markers: { event: TimelineEventV2; short: boolean; overlap: boolean }[] = [];
   const sources: TimelineManifestV2["sources"] = [];
   const events: TimelineEventV2[] = [];
   const diagnostics: BuildDiagnosticV2[] = [];
@@ -338,16 +340,17 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
     }
     throw new RangeError(`The audio ${label} pin could not be resolved. Refresh word timing or choose a current timing point.`);
   };
+  const treatment = deps.rowAudioTreatment;
   for (const span of document.rowAudioSpans ?? []) {
     const target = entity("block", span.id, `rowAudioSpans/${span.id}`);
     const blockPlacement = (message: string): void => {
       diagnostics.push(diagnostic("MUSIC_SPAN_INVALID", message, target, { kind: "details", message }, ["manual_review"]));
     };
-    const warn = (code: "MUSIC_FILE_MISSING" | "MUSIC_SOURCE_SHORTER" | "MUSIC_SPAN_INVALID" | "MUSIC_SETTINGS_UNSUPPORTED", message: string, frame = bounds.find((row) => row.id === span.startRowId)?.startFrame): void => {
+    const warn = (code: "MUSIC_FILE_MISSING" | "MUSIC_SOURCE_SHORTER" | "MUSIC_SPAN_INVALID" | "MUSIC_SETTINGS_UNSUPPORTED" | "SPEECH_OVER_NARRATION", message: string, frame = bounds.find((row) => row.id === span.startRowId)?.startFrame): void => {
       diagnostics.push(diagnostic(code, message, target, { kind: "details", message }, ["none"], "warning"));
       const trackId = deps.roles.markerTrackId;
       if (frame === undefined || frame < 0 || frame >= (bounds.at(-1)?.endFrame ?? 0) || !deps.tracks.some((track) => track.id === trackId)) return;
-      markers.push({ short: code === "MUSIC_SOURCE_SHORTER", event: { eventId: stableId(`music-warning:${document.id}:${span.id}:${code}`), kind: "script_marker", trackId, trackRole: "marker",
+      markers.push({ short: code === "MUSIC_SOURCE_SHORTER", overlap: code === "SPEECH_OVER_NARRATION", event: { eventId: stableId(`music-warning:${document.id}:${span.id}:${code}`), kind: "script_marker", trackId, trackRole: "marker",
         recordRange: { startFrame: frame, endFrame: frame + 1 },
         provenance: { documentId: document.id, blockId: span.startRowId, sequenceId: null, slotId: null, payloadId: null, overlayEventId: null, sourceId: null,
           originalSourceHash: null, deliveredSourceHash: null, timingMapHash: null, compilerVersion: deps.compiler.version },
@@ -379,8 +382,10 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
       continue;
     }
     const provenance = rowAudioOverlapProvenanceV2(span);
-    if (speech && (provenance.kind === "conflict" || provenance.kind === "none" ||
-        (legacySpeech && provenance.kind !== "writer_acknowledged"))) {
+    // The frozen treatment warns about an overlap instead of asking for an
+    // acknowledgment. Contradictory saved overlap fields still need repair.
+    if (speech && (provenance.kind === "conflict" || (!treatment && (provenance.kind === "none" ||
+        (legacySpeech && provenance.kind !== "writer_acknowledged"))))) {
       blockPlacement("Speech requires affirmative narration overlap acknowledgement or an explicit logged-clip overlap policy.");
       continue;
     }
@@ -482,6 +487,17 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
           ? resolveMusicFadeOutFrames : resolveRowAudioFadeFrames;
         fadeOutFrames = resolveFade(settings.fadeOutMs, cueFrames, deps.timeline.frameRate);
       }
+      if (treatment) {
+        // Only an unsaved edge takes the default. It never crosses the midpoint
+        // or a longer saved fade on the other edge.
+        const saved = (edge: "In" | "Out") => settings[`fade${edge}Ms`] !== undefined || Object.hasOwn(settings, `fade${edge}Frames`);
+        const half = Math.floor(cueFrames / 2);
+        const byDefault = (other: number) => defaultRowAudioFadeFrames(treatment.defaultFadeMs[role], Math.min(half, cueFrames - other), deps.timeline.frameRate);
+        const savedIn = saved("In");
+        const savedOut = saved("Out");
+        if (!savedIn) fadeInFrames = byDefault(savedOut ? fadeOutFrames : 0);
+        if (!savedOut) fadeOutFrames = byDefault(savedIn ? fadeInFrames : 0);
+      }
     } catch (error) {
       blockPlacement(error instanceof Error ? error.message : String(error));
       continue;
@@ -503,6 +519,14 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
       sourceRange: geometry.sourceRange, sourceTimeMapping: null, preparationBindingHash: null, audio: null,
       music: { spanId: span.id, startRowId: span.startRowId, endRowId: span.endRowId, audioHash: span.source.contentHash, gainDb: gain.offsetDb,
         fadeInFrames, fadeOutFrames, requestedEndFrame: geometry.requestedEndFrame } });
+    if (speech && treatment) {
+      const spoken = rows.find((row) => row.kind === "narration" &&
+        row.startFrame < geometry.recordRange.endFrame && row.startFrame + row.durationFrames > geometry.recordRange.startFrame);
+      if (spoken) {
+        warn("SPEECH_OVER_NARRATION", `Speech ${binding.displayFilename} plays over narration. Both sounds stay on. Move or trim the speech if they compete.`,
+          Math.max(spoken.startFrame, geometry.recordRange.startFrame));
+      }
+    }
     if (shortfall && shortfall.uncoveredStartFrames > 0) {
       warn("MUSIC_SOURCE_SHORTER", `Audio file ${binding.displayFilename} leaves ${shortfall.uncoveredStartFrames} frames uncovered at the start.`,
         geometry.recordRange.startFrame - shortfall.uncoveredStartFrames);
@@ -612,6 +636,39 @@ function authoredVisualPayloads(document: ScriptDocumentV2): Map<string, Authore
     for (const overlay of block.overlayEvents) payloads.set(overlay.payload.payloadId, overlay.payload);
   }
   return payloads;
+}
+
+/**
+ * Put each enabled clip inside its frozen page. The event keeps its own source,
+ * range and sound; an enabled page never quietly builds as plain Footage.
+ */
+function attachYouTubePages(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, events: TimelineEventV2[], diagnostics: BuildDiagnosticV2[]): void {
+  const payloads = authoredVisualPayloads(document);
+  const pages = new Map<string, YouTubePageInputV1>();
+  for (const page of dependencies.youtubePages ?? []) {
+    if (pages.has(page.payloadId) || !payloads.get(page.payloadId)?.youtubePresentation?.enabled) {
+      diagnostics.push(diagnostic("YOUTUBE_PAGE_UNAVAILABLE", "A prepared YouTube page does not belong to exactly one clip with its page on.", entity("occurrence", page.payloadId, "youtubePages"), undefined, ["prepare_media"]));
+    }
+    pages.set(page.payloadId, page);
+  }
+  for (const event of events) {
+    if (event.kind !== "primary_visual" && event.kind !== "overlay_visual") continue;
+    const payloadId = event.provenance.payloadId ?? "";
+    const state = payloads.get(payloadId)?.youtubePresentation;
+    if (!state?.enabled) continue;
+    const composite = event.kind === "overlay_visual"
+      ? "A YouTube page can't be built on an overlay clip. Make it a main picture or turn the page off."
+      : youTubePageComposite(state, pages.get(payloadId));
+    if (typeof composite === "string") {
+      diagnostics.push(diagnostic("YOUTUBE_PAGE_UNAVAILABLE", composite, entity("occurrence", payloadId, "youtubePresentation"), undefined, ["prepare_media"]));
+      continue;
+    }
+    event.youtubePageComposite = composite;
+    if (event.encodedBars) event.encodedBars = { mode: "keep", reason: "explicit_framing" };
+    if (composite.player.reviewRequired) {
+      diagnostics.push(diagnostic("YOUTUBE_PLAYER_REVIEW_REQUIRED", "Check where the clip sits on its YouTube page. The player position was not confirmed for this page version.", entity("occurrence", payloadId, "youtubePresentation"), undefined, ["manual_review"], "warning"));
+    }
+  }
 }
 
 /** Generated credit graphics follow the topmost picture, not the underlying held source. */
@@ -841,6 +898,20 @@ function matchedMusicDurationFrames(
   return sourceOutFrame - sourceInFrame;
 }
 
+/**
+ * The accepted Resolve trim for this recording, or none: bounds measured on
+ * another recording, or on one the script does not name, would cut words.
+ * A bound that is absent is the recording's own edge.
+ */
+export function narrationTrimV2(block: NarrationBlockV2, audioHash: string): { startFrame?: number; frames?: number; ignored?: string } {
+  const { narrationSourceStartFrame: startFrame, narrationFrames: frames, narrationAudioHash: madeFor } = block.resolveCut ?? {};
+  if (startFrame === undefined && frames === undefined) return {};
+  if (madeFor === audioHash) return { ...(startFrame === undefined ? {} : { startFrame }), ...(frames === undefined ? {} : { frames }) };
+  return { ignored: madeFor === undefined
+    ? "The narration trim accepted from Resolve does not say which recording it was made for, so the narration plays in full. Trim it again in Resolve to keep the cut."
+    : "The narration trim accepted from Resolve was made for another recording, so the new narration plays in full." };
+}
+
 function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, requireVerifiedMusicBinding = true): { rows: ProgramRow[]; diagnostics: BuildDiagnosticV2[] } {
   const diagnostics: BuildDiagnosticV2[] = [];
   const active: Array<NarrationBlockV2 | VisualOnlyBlockV2> = [];
@@ -929,7 +1000,8 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
         tokenTimes.set(mark.tokenId, { start, end, evidenced: !!end });
         if (start) tokenFrames.set(mark.tokenId, framesAt(start, rateFraction(dependencies.timeline.frameRate)));
       }
-      const durationFrames = block.resolveCut?.narrationFrames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
+      const trim = narrationTrimV2(block, audio.audioHash);
+      const durationFrames = trim.frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate) - (trim.startFrame ?? 0);
       rows.push({ kind: "narration", block, map, startFrame: cursor, durationFrames, tokenFrames, tokenTimes });
       cursor = safe(BigInt(cursor) + BigInt(durationFrames), "timeline duration");
       continue;
@@ -969,7 +1041,8 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
         tokenFrames.set(item.tokenId, framesAt(start, rateFraction(dependencies.timeline.frameRate)));
         prior = start;
       });
-      const durationFrames = block.resolveCut?.narrationFrames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
+      const trim = narrationTrimV2(block, audio.audioHash);
+      const durationFrames = trim.frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate) - (trim.startFrame ?? 0);
       if (durationFrames <= 0) throw new RangeError("narration audio collapses to zero frames");
       const audioDuration = frac(BigInt(audio.durationSamples), BigInt(audio.sampleRate));
       if (map.tokens.some((item) => {
@@ -2276,6 +2349,14 @@ function sourceMappingProblem(descriptor: OccurrenceMediaResolutionV2): string |
     const loggedTimeOrigin = fromWire(map.loggedTimeAtPackageFrameZero);
     if (!packagePtsOrigin || !loggedTimeOrigin || packagePtsOrigin.n < 0n || loggedTimeOrigin.n < 0n) return "Package and logged PTS origins must be exact non-negative rational times.";
     rateFraction(map.packageVideoTimeBase);
+    // Sound may open up to one source frame early: Research cuts sound at the exact
+    // millisecond and picture at the next frame. Events below trim it to the picture.
+    // Measured evidence: sound_starts_too_early in media_preparation_support.py.
+    const rate = rateFraction(frameRate);
+    for (const stream of map.sourceAudioStreamMappings) {
+      const audioOrigin = fromWire(stream.loggedTimeAtPackageOrigin);
+      if (audioOrigin && audioOrigin.n < 0n && compare(sub(loggedTimeOrigin, audioOrigin), frac(rate.d, rate.n)) > 0) return "The source sound starts more than one source frame before the first picture.";
+    }
     if (!/^sha256:[0-9a-f]{64}$/.test(map.descriptorHash) || !/^sha256:[0-9a-f]{64}$/.test(map.probeHash) || map.probeHash !== descriptor.sourceSnapshot.probeHash) return "The source frame map does not bind the inspected source descriptor and probe.";
     return null;
   } catch (error) {
@@ -2819,7 +2900,7 @@ export function editMusicCueSettingsV2(
       ? [[item.entityId, item.message] as const] : []));
     const music = compileMusicSpans(edit.document, deps, built.rows, reviews);
     const cue = music.events.find((event) => event.music?.spanId === command.cueId);
-    const problem = music.diagnostics.find((item) => item.entity.id === command.cueId && item.code !== "MUSIC_SOURCE_SHORTER");
+    const problem = music.diagnostics.find((item) => item.entity.id === command.cueId && item.code !== "MUSIC_SOURCE_SHORTER" && item.code !== "SPEECH_OVER_NARRATION");
     if (problem || !cue) return refuse("MUSIC_CUE_SETTINGS_INVALID", problem?.message ?? "Refresh the verified music source before adjusting this cue.");
     if (music.events.some((other) => other !== cue && other.trackId === cue.trackId &&
         other.recordRange.startFrame < cue.recordRange.endFrame && other.recordRange.endFrame > cue.recordRange.startFrame)) {
@@ -2961,6 +3042,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
     resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
+    attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
     if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
     const sourcesById = new Map<string, TimelineManifestV2["sources"][number]>();
@@ -2977,7 +3059,8 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
       const provenanceEvidence = "verification" in row.map ? boundaryEvidenceOutputFieldsV2(row.map, sha256CanonicalJson(row.map)) : {};
       const start = row.startFrame; const end = start + row.durationFrames;
       // An accepted Resolve head trim starts the narration audio later in its source.
-      const head = row.block.resolveCut?.narrationSourceStartFrame;
+      const { startFrame: head, ignored } = narrationTrimV2(row.block, row.map.audio!.audioHash);
+      if (ignored) resolved.diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", ignored, entity("block", row.block.id, "resolveCut"), undefined, ["none"], "warning"));
       const narrationSource = head === undefined ? null : { startFrame: head, endFrame: head + row.durationFrames };
       const eventId = stableId(`narration:${document.id}:${row.block.id}:${row.map.audio!.narrationAssetId}`);
       resolved.events.push({ eventId, kind: "narration", trackId: dependencies.roles.narrationTrackId, trackRole: "narration", recordRange: { startFrame: start, endFrame: end }, provenance: { documentId: document.id, blockId: row.block.id, sequenceId: null, slotId: null, payloadId: null, overlayEventId: null, sourceId: row.map.audio!.narrationAssetId, originalSourceHash: row.map.audio!.audioHash, deliveredSourceHash: row.map.audio!.audioHash, timingMapHash: row.map.timingHash, ...provenanceEvidence, compilerVersion: dependencies.compiler.version }, sourceRange: narrationSource, sourceTimeMapping: null, preparationBindingHash: null, audio: null });
@@ -3005,7 +3088,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     // Resolve supports one timeline marker per frame. Keep authored notes and
     // prefer short-cue markers over other music warnings at the same frame.
     const markerFrames = new Set(supporting.events.filter((event) => event.kind === "script_marker").map((event) => event.recordRange.startFrame));
-    for (const { event: marker } of music.markers.sort((a, b) =>
+    for (const { event: marker } of music.markers.filter((item) => !item.overlap).sort((a, b) =>
       Number(b.short) - Number(a.short) || compareText(a.event.eventId, b.event.eventId))) {
       const frame = marker.recordRange.startFrame;
       if (markerFrames.has(frame)) continue;
@@ -3017,6 +3100,14 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     const sections = compileSectionMarkers(document, dependencies, resolved.timedRows, resolved.events);
     resolved.events.push(...sections.events);
     resolved.diagnostics.push(...sections.diagnostics);
+    // Speech often starts with its section. Its overlap marker takes only a free
+    // frame, so a warning can never block the section marker and the Build.
+    const taken = new Set(resolved.events.filter((event) => event.kind === "script_marker").map((event) => event.recordRange.startFrame));
+    for (const { event: marker } of music.markers.filter((item) => item.overlap)) {
+      if (taken.has(marker.recordRange.startFrame)) continue;
+      taken.add(marker.recordRange.startFrame);
+      resolved.events.push(marker);
+    }
     for (const event of resolved.events) {
       const descriptor = dependencies.occurrenceResolutions.find((item) => item.payloadId === event.provenance.payloadId);
       if (descriptor?.graphicContentClass === "derived" && descriptor.graphicContentBinding) {

@@ -5,7 +5,7 @@ import { sameJson } from "./tree.js";
 
 export type ContributionTargetKind = "script" | "stash" | "comment" | "project";
 export type ContributionChangeKind = "added" | "removed" | "modified" | "moved" | "reordered" |
-  "create" | "reply" | "resolve" | "reopen" | "reattach" | "seed" | "unattributed";
+  "create" | "reply" | "edit" | "resolve" | "reopen" | "reattach" | "seed" | "unattributed";
 
 export interface ContributionLocation {
   surface: "script" | "stash";

@@ -1485,6 +1485,7 @@ export class ProjectDocumentService {
     project: ProjectView; documentRevision: number; documentDigest: string;
     duplicateDelivery: boolean;
   }> {
+    if (this.auth.sharedCatalog) throw new ProjectAuthError("action_not_allowed", 403);
     const projectId = requireUuid(input.projectId);
     const requestId = requireUuid(input.clientRequestId);
     const title = requireTitle(input.title);
@@ -2550,6 +2551,9 @@ export class ProjectDocumentService {
   async patchProject(
     projectIdInput: string, principal: PrincipalRef, input: PatchProjectInput,
   ): Promise<{ project: ProjectView; clientMutationId: string; duplicateDelivery: boolean }> {
+    // The VERA catalog owns the project's name and Authoring may not write it. Changing only
+    // this copy would leave Research and the home page with the old name.
+    if (this.auth.sharedCatalog) throw new ProjectAuthError("action_not_allowed", 403);
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
     const expected = requireRevision(input.expectedProjectVersion);

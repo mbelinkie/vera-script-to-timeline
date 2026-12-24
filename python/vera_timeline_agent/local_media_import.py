@@ -1017,6 +1017,55 @@ def _named(approval: LocalRelinkApproval, name: str) -> LocalImportApproval:
     return LocalImportApproval(**{**values, "source_segments": (name,)})
 
 
+def _journaled_stage(
+    asset_fd: int,
+    private_fd: int,
+    receipt: dict[str, object],
+    approval: LocalImportApproval,
+    stack: ExitStack,
+) -> tuple[str, int] | None:
+    """A verified copy an interrupted relink recorded but never published (#1016).
+
+    Anything unrecorded, changed or unreadable is left alone, not published.
+    """
+    for name in sorted(os.listdir(asset_fd)):
+        if not (
+            name.startswith(f".{approval.import_id}.") and name.endswith(".partial")
+        ):
+            continue
+        with ExitStack() as attempt:
+            try:
+                stage = os.open(name, _READ, dir_fd=asset_fd)
+                attempt.callback(_close, stage)
+                if not _is_relinked_copy(
+                    private_fd, receipt, approval.import_id, stage
+                ):
+                    continue
+                _verify_target(stage, approval)
+            except (OSError, ImportModelError):
+                continue
+            stack.push(attempt.pop_all())
+            return name, stage
+    return None
+
+
+def _check_published_locator(
+    project: int, approval: LocalImportApproval, name: str, published: int
+) -> None:
+    """The receipt's locator, walked again from the project, names this file.
+
+    A folder renamed during decoding keeps its pinned descriptor valid (#1016).
+    """
+    try:
+        with ExitStack() as stack:
+            asset_fd = _asset_directory(project, approval, stack, create=False)
+            current = _read_final(asset_fd, name, stack)
+            if _identity(current) != _identity(published):
+                raise ImportModelError("needs_inspection")
+    except OSError as error:
+        raise ImportModelError("needs_inspection") from error
+
+
 def relink_local_file(
     approval: LocalRelinkApproval | None,
     *,
@@ -1071,11 +1120,19 @@ def relink_local_file(
         ):
             basis = precheck(source_root, project, private)  # again, under the lock
             present: int | None = None
+            journaled: tuple[str, int] | None = None
             try:
                 asset_fd = _asset_directory(project, approval, stack, create=False)
-                present = os.open(basis.target_name, _READ, dir_fd=asset_fd)
-                stack.callback(_close, present)
+                try:
+                    present = os.open(basis.target_name, _READ, dir_fd=asset_fd)
+                    stack.callback(_close, present)
+                except FileNotFoundError:
+                    journaled = _journaled_stage(
+                        asset_fd, private, basis.receipt, approval, stack
+                    )
             except FileNotFoundError:
+                pass  # the asset folder itself is missing
+            if present is None and journaled is None:
                 _require_free_space(project, approval, free_bytes)
 
             def record_relink(copy: int) -> None:
@@ -1105,20 +1162,26 @@ def relink_local_file(
                 decoded = _decoded(decoder, present, approval)
                 _verify_target(present, approval)
                 record_relink(present)
+                published = present
             else:
-                source = _source_fd(source_root, approval.source_segments, stack)
-                source_identity = _verified_source(source, approval)
-                asset_fd = _asset_directory(project, approval, stack, create=True)
-                stage_name, stage, _cloned, decoded = _staged_copy(
-                    approval,
-                    source_root,
-                    source,
-                    source_identity,
-                    asset_fd,
-                    decoder,
-                    clone,
-                    stack,
-                )
+                if journaled is not None:
+                    stage_name, stage = journaled
+                    decoded = _decoded(decoder, stage, approval)
+                    _verify_target(stage, approval)
+                else:
+                    source = _source_fd(source_root, approval.source_segments, stack)
+                    source_identity = _verified_source(source, approval)
+                    asset_fd = _asset_directory(project, approval, stack, create=True)
+                    stage_name, stage, _cloned, decoded = _staged_copy(
+                        approval,
+                        source_root,
+                        source,
+                        source_identity,
+                        asset_fd,
+                        decoder,
+                        clone,
+                        stack,
+                    )
                 # Recorded before publication, so a crash in between can never
                 # leave a published copy that no record vouches for.
                 record_relink(stage)
@@ -1127,6 +1190,7 @@ def relink_local_file(
                 _verify_target(published, approval)
                 if _published_identity(published) != _published_identity(stage):
                     raise ImportModelError("needs_inspection")
+            _check_published_locator(project, approval, basis.target_name, published)
             result = PortableImportResult.from_verified(
                 _named(approval, basis.target_name),
                 basis.completed_mode,

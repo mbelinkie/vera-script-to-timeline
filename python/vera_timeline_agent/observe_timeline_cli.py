@@ -13,6 +13,7 @@ from .build_jobs import NeedsAction
 from .build_timeline_once import _external_resolve, exclusive_resolve_build
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import (
+    LATER_FRAMING,
     SCHEMA_VERSION_V2,
     observe_item_details,
     validate_saved_row_map,
@@ -57,7 +58,10 @@ def _read_items(
     timeline: Any,
     saved_items: Mapping[str, Mapping[str, Any]],
     stamps_by_event: Mapping[str, str],
+    *,
+    allow_copies: bool = False,
 ) -> dict[str, dict[str, Any]]:
+    copied_events = {stamp: event for event, stamp in stamps_by_event.items()}
     current: dict[str, dict[str, Any]] = {}
     seen_uids: set[str] = set()
     for kind in ("video", "audio", "subtitle"):
@@ -80,8 +84,15 @@ def _read_items(
                     continue
                 before = saved_items.get(uid)
                 stamps = _vera_stamps(item)
-                if stamps and (
-                    before is None or stamps != [stamps_by_event[before["eventId"]]]
+                copy_of = None
+                if allow_copies and before is None and len(stamps) == 1:
+                    copy_of = copied_events.get(stamps[0])
+                if (
+                    stamps
+                    and copy_of is None
+                    and (
+                        before is None or stamps != [stamps_by_event[before["eventId"]]]
+                    )
                 ):
                     raise ValueError(
                         f"ambiguous VERA clip identity on {kind} {index}: "
@@ -98,8 +109,22 @@ def _read_items(
                         duration if type(duration) is int and duration > 0 else None
                     ),
                     **observe_item_details(item),
+                    **({"copyOf": copy_of} if copy_of is not None else {}),
                 }
     return current
+
+
+def _source_length(item: Mapping[str, Any]) -> int:
+    """Source frames used, for either end that Resolve reports.
+
+    The end is the frame after the last one used, except that 21.2.0 reads short
+    on a clip that reaches the end of its media: by one frame, or by two when
+    audio ends inside its last frame.
+    """
+    length: int = item["sourceEndFrame"] - item["sourceStartFrame"]
+    duration: int = item["durationFrames"]
+    most = 2 if item["trackKind"] == "audio" else 1
+    return duration if 0 < duration - length <= most else length
 
 
 def _item_change(
@@ -115,11 +140,20 @@ def _item_change(
         for key in _FIELDS
         if key not in unknown and before[key] != after[key]
     }
+    if (
+        "sourceEndFrame" in changes
+        and "durationFrames" not in changes
+        and not any(key in unknown for key in ("durationFrames", "sourceStartFrame"))
+        and before["sourceStartFrame"] == after["sourceStartFrame"]
+        and _source_length(before) == _source_length(after)
+    ):
+        # The same frames, reported by another Resolve version.
+        del changes["sourceEndFrame"]
     if after.get("offline"):
         result["offline"] = True
     old, new = before.get("framing", {}), after.get("framing", {})
     common = old.keys() & new.keys()
-    if old.keys() != new.keys():
+    if (old.keys() ^ new.keys()) - (LATER_FRAMING - old.keys() if old else set()):
         unknown.append("framing")
     if any(old[key] != new[key] for key in common):
         changes["framing"] = {
@@ -132,8 +166,7 @@ def _item_change(
         and "mediaId" not in changes
         and not any(key in unknown for key in _SOURCE_RANGE)
         and after["durationFrames"] - before["durationFrames"]
-        == (after["sourceEndFrame"] - after["sourceStartFrame"])
-        - (before["sourceEndFrame"] - before["sourceStartFrame"])
+        == _source_length(after) - _source_length(before)
     ):
         statuses.append("trimmed")
     if (
@@ -153,6 +186,8 @@ def _item_change(
         )
     ):
         statuses.append("moved")
+    if "framing" in changes:
+        statuses.append("reframed")
     if unknown or (
         changes
         and (
@@ -219,7 +254,7 @@ def observe_output(
     root = _regular_absolute(output.absolute(), "build output", directory=True)
     if read_record(root) is not None:
         # An in-place update folder (#104) composes its baseline.
-        baseline = load_baseline(root)
+        baseline = load_baseline(root, allow_missing_media=True)
         with exclusive_resolve_build():
             return observe_current(
                 resolve_factory()
@@ -237,7 +272,7 @@ def observe_output(
         )
     if saved.get("schemaVersion") != SCHEMA_VERSION_V2:
         raise ValueError("unrecognized Resolve baseline format")
-    package = _load_readback_package(root)
+    package = _load_readback_package(root, allow_missing_media=True)
     validate_saved_row_map(package.manifest, package.view, saved)
     if saved["timelineName"] != package.attestation["timelineName"]:
         raise ValueError("baseline timeline name differs from the verified build")
@@ -250,9 +285,17 @@ def observe_output(
 
 
 def observe_current(
-    resolve: Any, saved: Mapping[str, Any], view: Mapping[str, Any]
+    resolve: Any,
+    saved: Mapping[str, Any],
+    view: Mapping[str, Any],
+    *,
+    allow_copies: bool = False,
 ) -> dict[str, Any]:
-    """Compare the open timeline with a validated baseline. Caller holds the lock."""
+    """Compare the open timeline with a validated baseline. Caller holds the lock.
+
+    Cutting a clip in two gives the right half a new ID and a copy of the VERA
+    marker. ``allow_copies`` reports such a clip as added, with ``copyOf``.
+    """
     saved_items = {
         item["resolveItemId"]: item for row in saved["rows"] for item in row["items"]
     }
@@ -264,7 +307,7 @@ def observe_current(
         project_uid=saved["resolveProjectId"],
         timeline_uid=saved["timelineId"],
     )
-    current = _read_items(timeline, saved_items, stamps)
+    current = _read_items(timeline, saved_items, stamps, allow_copies=allow_copies)
     _assert_readback_target(manager, project_uid, timeline_uid)
 
     rows = [

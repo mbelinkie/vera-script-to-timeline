@@ -5,8 +5,8 @@ The working rules live in [AGENTS.md](../AGENTS.md) (simplified on 2026-11-04,
 
 - **Locally:** focused tests, then `npm run validate:fast`. Never the full
   suite on the Mac.
-- **CI:** every PR and every push to `main` runs the ordinary `Validate`
-  workflow in GitHub Actions, split across parallel free runners. The [advisory
+- **CI:** every PR runs `Validate` in GitHub Actions. `main` runs it every three
+  hours if moved, sooner while red (`main-validate.yml`). The [advisory
   timezone checkpoint](TIMEZONE_CHECKPOINT.md) runs separately. PRs that
   change only allowlisted Markdown take the fast `Docs only` route. The
   required check is `TypeScript and Python`.
@@ -19,6 +19,8 @@ The working rules live in [AGENTS.md](../AGENTS.md) (simplified on 2026-11-04,
   fix forward first.
 - **Evidence:** the PR (diff, short description, CI result), plus one comment
   for real-application checks. Nothing else: no receipts, hash bundles,
-  approval records or evidence manifests.
+  approval records or evidence manifests, except [affected UI composition
+  and inspection evidence](../design/fidelity/README.md#whole-window-composition-and-review-1856)
+  required despite code-review waivers.
 
 For confirmed bugs, see the [issue filing and readiness policy](ISSUE_FILING.md).

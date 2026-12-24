@@ -13,7 +13,7 @@ import { createAccountController } from "./z10-account.js";
 import { createSaveStatus } from "./z10-save-status.js";
 import { wireRowTips } from "./z10-row1-tips.js";
 
-import { attachAppearanceGear } from "./highlight-appearance-settings.js";
+import { attachSettingsGear } from "./project-settings-panel.js";
 
 const templates = {
   "authoring-editor": editor, "authoring-producer": producer,
@@ -169,7 +169,7 @@ export function headerSaveStatus(host) { return reports.get(host)?.saveStatus; }
 // Use the existing mount's row replacement, not a second mount/listener.
 export function refreshHeader(host) { reports.get(host)?.render?.(); }
 
-export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings, viewFactory, edits) {
+export function mountHeader(host, receipt, media = matchMedia("(max-width: 1151px)"), projectSettings, viewFactory, edits) {
   const model = headerModel(receipt);
   let entry = reports.get(host);
   if (!entry) {
@@ -182,8 +182,8 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
   }
   entry.receipt = receipt;
   entry.saveStatus?.dispose();
-  const saveStatus = receipt.headerContext?.mode === "local" &&
-    (model.role === "producer" || model.role === "editor") && edits
+  const writes = role => role === "producer" || role === "editor";
+  const saveStatus = edits && (edits.live || receipt.headerContext?.mode === "local" && writes(model.role))
     ? createSaveStatus(edits, model.saveStatus) : undefined;
   entry.saveStatus = saveStatus;
   const { report } = entry;
@@ -195,8 +195,20 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     detach() { detachGear?.(); detachGear = undefined; },
     attach(wrap) {
       gear.detach();
-      const controller = receipt.appearanceSettings ?? appearanceSettings;
-      if (controller) detachGear = attachAppearanceGear(wrap, controller, receipt.countdownSettings);
+      const settings = receipt.projectSettings ?? projectSettings;
+      if (!settings) return;
+      const detachPanel = attachSettingsGear(wrap, settings,
+        { title: receipt.project.title, role: receipt.headerContext?.role, actorId: receipt.actorId });
+      // A name saved in the panel shows here at once; the page keeps it for later rows.
+      const stopTitle = settings.title?.subscribe(({ current }) => {
+        const heading = current && host.querySelector("[data-toptitle]");
+        if (!heading || heading.textContent === current.value) return;
+        let text = heading;
+        while (text.firstElementChild) text = text.firstElementChild;
+        text.textContent = current.value;
+        heading.setAttribute("title", current.value);
+      });
+      detachGear = () => { stopTitle?.(); detachPanel(); };
     },
   };
   entry.gear = gear;
@@ -219,7 +231,8 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     entry.view?.detach();
     const row = renderHeader(host.ownerDocument, viewport, headerModel(receipt));
     host.replaceChildren(row);
-    saveStatus?.attach(row, viewport);
+    // A signed-in person's role can change while the header stays.
+    if (!edits?.live || writes(headerModel(receipt).role)) saveStatus?.attach(row, viewport);
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
     account.attach(host.querySelector('[data-popwrap="acct"]'), viewport);
     entry.view?.attach(host.querySelector('[data-popwrap="vs"]'), viewport);

@@ -15,6 +15,7 @@ import { LAUNCH_ARGS,
 import { enrolledContext, measureReference, recordNextRequests, withSeed } from "./measure-seed.mjs";
 import { loadSeedChecks, createSeedDispatcher, parseSeedSelection } from "./seed-dispatch.mjs";
 import { parseShard } from "./shard.mjs";
+import { captureComposition, loadCompositionCoverage, proveCompositionNegativeControl } from "./composition-coverage.mjs";
 import { accountDiscussionSeed } from "./98-z58-discussion.seed-check.mjs";
 
 const frame = "#next-frame";
@@ -115,6 +116,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
     assert.equal(new URL(page.url()).pathname, "/");
     assert.ok(await page.locator("[data-row-id]").count() > 0, "old app renders the seeded script");
     const inputs = await loadFidelityInputs();
+    await loadCompositionCoverage(inputs.regions.regions);
     const region = inputs.regions.regions.find((item) => item.id === "s03.dfz-next-frame.default");
     assert.ok(region);
 
@@ -208,12 +210,25 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
             await checks.run("afterLoad", { ...ctx, viewport, receipt, reload, size });
             assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), size);
             if (!reload) {
-              // DF-13 (#1137): the empty status line holds exactly r36's 30 px window strip, not
-              // its 32 px of paragraph margins, so the page scroller is r36's height.
-              assert.equal(await next.locator("#next-status").innerText(), "");
-              assert.equal((await next.locator("#next-status").boundingBox()).height, 30, "empty status is r36's strip");
+              // #1768: the empty live status takes no space, without removing the
+              // announcement target. The real nav ends where the body begins.
+              const status = next.locator("#next-status");
+              assert.equal(await status.innerText(), "");
+              assert.equal(await status.getAttribute("role"), "status");
+              assert.equal((await status.boundingBox()).height, 0, "empty status reserves no band");
+              const nav = await next.locator("[data-product-nav]").boundingBox();
+              const body = await next.locator("#next-body-row").boundingBox();
+              assert.equal(body.y, nav.y + nav.height, "body starts immediately below nav");
               const scrollerHeight = (await next.locator("#next-page-scroller").boundingBox()).height;
-              assert.equal(Math.round(scrollerHeight), viewport === "1280x800" ? 610 : 580, "page scroller is r36's height");
+              assert.equal(Math.round(scrollerHeight), viewport === "1280x800" ? 640 : 610, "scroller gains the removed 30 px");
+              try {
+                await status.evaluate(el => { el.textContent = "Loading project…"; });
+                assert.ok(await status.isVisible(), "text-bearing status remains visible");
+                assert.ok((await status.boundingBox()).height > 0);
+              } finally {
+                await status.evaluate(el => { el.textContent = ""; });
+              }
+              assert.equal((await status.boundingBox()).height, 0, "clearing status removes the band again");
             }
             for (const suffix of ["", "/document"]) {
               assert.ok(responses.some((res) => res.url === origin + "/authoring/projects/" + projectId + suffix && res.status === 200),
@@ -235,6 +250,8 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
             assert.equal(requests.length, beforeResize, "resize performs no requests");
             assert.equal(frames.length, framesBeforeResize, "resize performs no frame reads");
           });
+          await captureComposition(next, "script", viewport, evidence);
+          if (viewport === "1280x800") await proveCompositionNegativeControl(next);
           const fonts = await actualFonts(next);
           assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
           const capture = (region, fixture) => measureReference({ browser, server, inputs, staged,

@@ -21,7 +21,11 @@ export async function readLibraryBadgeCounts(get, timelineProjectId, current = (
   try {
     const response = await get(`/authoring/research/${timelineProjectId.toLowerCase()}/library-counts`,
       { timeoutMs: LIBRARY_BADGE_COUNTS_TIMEOUT_MS });
-    if (!response?.ok || !current()) return null;
+    if (!response?.ok || !current()) {
+      // An unread body holds the connection open until the 60 s limit.
+      await response?.body?.cancel();
+      return null;
+    }
     const counts = parseLibraryBadgeCounts(await response.json());
     return current() ? counts : null;
   } catch {

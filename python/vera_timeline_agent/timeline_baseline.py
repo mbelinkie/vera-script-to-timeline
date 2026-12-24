@@ -11,14 +11,19 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import _document_rows
 from .timeline_mixed import MixedLayoutError, project_mixed
 from .timeline_rows import mixed_document
-from .workflow_v2 import _read_regular, _regular_absolute, _strict_object
+from .workflow_v2 import (
+    VerifiedPackageV2,
+    _read_regular,
+    _regular_absolute,
+    _strict_object,
+)
 
 RECORD_NAME = "timeline-update.json"
 RECORD_SCHEMA = "vera-timeline-update/v1"
@@ -36,6 +41,8 @@ class Baseline:
     saved: dict[str, Any]
     document: dict[str, Any]
     updated_in_place: bool
+    package: VerifiedPackageV2 | None = None
+    earlier: Baseline | None = None
 
 
 def compose(
@@ -122,21 +129,61 @@ def read_record(root: Path) -> dict[str, Any] | None:
     return record
 
 
-def _script_document(package: Any) -> dict[str, Any]:
+def _attested(package: VerifiedPackageV2, name: str, label: str) -> dict[str, Any]:
+    """Read one signed input of a build."""
     return _strict_object(
         _read_regular(
-            package.root
-            / "Builds"
-            / package.manifest["buildId"]
-            / "script-document.json",
-            "attested original script",
+            package.root / "Builds" / package.manifest["buildId"] / name,
+            label,
             max_bytes=_MAX_JSON,
         ),
-        "attested original script",
+        label,
     )
 
 
-def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
+def _script_document(package: VerifiedPackageV2) -> dict[str, Any]:
+    return _attested(package, "script-document.json", "attested original script")
+
+
+def _dependencies(package: VerifiedPackageV2) -> dict[str, Any]:
+    return _attested(
+        package, "compiler-dependencies.json", "attested compiler dependencies"
+    )
+
+
+def word_timing(baseline: Baseline) -> dict[str, Any]:
+    """The word timing each narrated row was built with, by row ID."""
+    if baseline.package is None:
+        return {}
+    dependencies = _dependencies(baseline.package)
+    timing = {
+        row["blockId"]: row
+        for key in ("narrationTimingMaps", "narrationBoundaryEvidence")
+        for row in dependencies.get(key, [])
+    }
+    if baseline.earlier is None:
+        return timing
+    record = read_record(baseline.root)
+    updated = record["updatedRows"] if record else []
+    return word_timing(baseline.earlier) | {
+        row: timing[row] for row in updated if row in timing
+    }
+
+
+def finished_row_audio_treatment(output: Path) -> dict[str, Any] | None:
+    """The sound defaults a finished build froze, or none for an older build.
+
+    Compiling the current script with these keeps later defaults from looking
+    like edits to its music, ambience, effects and speech. Only the signed inputs
+    are read, so media moved since the build does not matter here.
+    """
+    package = _load_readback_package(output.absolute(), allow_missing_media=True)
+    return cast(dict[str, Any] | None, _dependencies(package).get("rowAudioTreatment"))
+
+
+def load_baseline(
+    output: Path, *, allow_missing_media: bool = False, _depth: int = 0
+) -> Baseline:
     """Verify and load a build or update folder as a comparison baseline."""
     if _depth > _MAX_CHAIN:
         raise ValueError("the chain of timeline updates is too long or loops")
@@ -148,7 +195,7 @@ def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
         raise ValueError("this build has a version 1 row map; it needs a new baseline")
     if saved.get("schemaVersion") != SCHEMA_VERSION_V2:
         raise ValueError("unrecognized Resolve baseline format")
-    package = _load_readback_package(root)
+    package = _load_readback_package(root, allow_missing_media=allow_missing_media)
     record = read_record(root)
     if record is not None and record.get("buildId") != package.manifest["buildId"]:
         raise ValueError("timeline update record is for a different build")
@@ -163,10 +210,20 @@ def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
             raise ValueError("update baseline is for a different Resolve timeline")
         document = _script_document(package)
         return Baseline(
-            root, package.manifest, package.view, saved, document, record is not None
+            root,
+            package.manifest,
+            package.view,
+            saved,
+            document,
+            record is not None,
+            package,
         )
     try:
-        earlier = load_baseline(Path(record["previousBaseline"]), _depth=_depth + 1)
+        earlier = load_baseline(
+            Path(record["previousBaseline"]),
+            allow_missing_media=allow_missing_media,
+            _depth=_depth + 1,
+        )
     except (OSError, ValueError) as error:
         raise ValueError(
             f"the earlier baseline this update builds on is unusable ({error})"
@@ -204,4 +261,4 @@ def load_baseline(output: Path, *, _depth: int = 0) -> Baseline:
         for key in ("timelineId", "timelineName", "resolveProjectId", "projectName")
     ):
         raise ValueError("update baseline is for a different Resolve timeline")
-    return Baseline(root, manifest, view, saved, document, True)
+    return Baseline(root, manifest, view, saved, document, True, package, earlier)

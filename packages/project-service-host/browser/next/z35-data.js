@@ -1,6 +1,7 @@
 // Read-only, browser-safe subset of contracts' primary-sequence projection.
 // Saved word coverage, not the presence of a structural return, proves a chip.
 import { spokenBoundary } from "./narration-data.js";
+import { cameraPassage } from "./z30-on-camera-data.js";
 
 function slotStart(row, slot) {
   const boundary = slot.boundaryBefore;
@@ -109,13 +110,12 @@ export function projectReturnCards(row, blocks = [row]) {
   for (let start = 0; start < coverage.length;) {
     const slot = coverage[start];
     const camera = slot.payload.kind === "on_camera";
-    let end = start + 1;
-    while (end < coverage.length && (coverage[end].id === slot.id ||
-        (camera && coverage[end].payload.kind === "on_camera"))) end++;
-    const framing = camera ? coverage.slice(start, end).find(item => item.payload.framing)?.payload.framing ?? "wide" : null;
-    const earlier = cards.findLastIndex(card => card.kind === "on_camera" && card.framing === framing);
-    const compact = camera ? earlier >= 0 && cards.slice(earlier + 1).some(card => card.kind !== "on_camera") &&
-      cards.at(-1).endTokenIndexExclusive === start : seen.has(slot.id);
+    let end = start + 1, framing = null;
+    if (camera) ({ end, framing } = cameraPassage(coverage, start));
+    else while (end < coverage.length && coverage[end].id === slot.id) end++;
+    const before = cards.at(-1);
+    const compact = camera ? !!before && before.kind !== "on_camera" && before.endTokenIndexExclusive === start &&
+      cards.some(card => card.kind === "on_camera" && card.framing === framing) : seen.has(slot.id);
     cards.push({
       slotId: slot.id, kind: camera ? "on_camera" : slot.payload.kind === "undefined" ? "undefined" : "visual",
       compact, framing, humanOrdinal: ordinals.get(slot.id) ?? null,
