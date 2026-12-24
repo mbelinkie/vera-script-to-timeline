@@ -87,7 +87,7 @@ describe("forward-only checksum-pinned build schema", () => {
       "stt_build_bar_results",
       "stt_resolve_checks", "stt_resolve_computers", "stt_resolve_items",
     ]) expect(names).toContain(name);
-    expect(names).toHaveLength(24); // original 11 + 13 new
+    expect(names).toHaveLength(25); // original 12 + 13 new
     const receipts = await db.query<{ checksum: string; version: number }>(
       "SELECT encode(checksum,'hex') AS checksum,schema_version AS version " +
         "FROM vera_schema_migrations WHERE migration_name=$1", [PROJECT_BUILDS_MIGRATION],
@@ -118,7 +118,7 @@ describe("forward-only checksum-pinned build schema", () => {
         "WHERE migration_name=$1", [RESOLVE_INVENTORY_MIGRATION],
     );
     expect(inventoryReceipt.rows[0]?.checksum).toBe(RESOLVE_INVENTORY_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(9);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(10);
   });
 
   it("rejects tampered checksum/version and leaves the original tables/data untouched", async () => {

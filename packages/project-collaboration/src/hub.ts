@@ -1,5 +1,5 @@
 import type { PrincipalRef } from "@vera/contracts";
-import { ProjectAuthError } from "@vera/project-authorization";
+import { ProjectAuthError, type ScriptLock } from "@vera/project-authorization";
 import { ProjectDocumentError } from "@vera/project-documents";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -18,6 +18,8 @@ export { CLOSE_ACCESS_REMOVED } from "./browser-socket.js";
 export const CLOSE_SERVER_STOPPING = 1001;
 /** Setup was cancelled before any service or database work started. */
 export class CollaborationSetupCancelled extends Error {}
+/** How long a lock waits for the pages open on the script to send what was just typed. */
+export const LOCK_WAIT_MS = 2_000;
 const MAX_QUEUED_MESSAGES = 64;
 const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 // Six retries over roughly sixteen seconds, then discard the local tracking.
@@ -49,6 +51,8 @@ export class CollaborationConnection {
   private sending: Promise<void> | undefined;
   private departure: Promise<void> | undefined;
   open = true;
+  /** Waiting for this page to say it has sent everything (see setScriptLock). */
+  private lockWaiters: (() => void)[] = [];
 
   constructor(
     private readonly hub: CollaborationHub,
@@ -60,7 +64,23 @@ export class CollaborationConnection {
     private readonly transport: ConnectionTransport,
     private readonly browserAuthority?: () => Promise<void>,
     private readonly authority?: LiveAuthority,
+    /** A Producer, who goes on editing while the script is locked. */
+    public mayLock = false,
   ) {}
+
+  /** Ask this page to finish, and wait until all it typed is stored. Never longer than `ms`. */
+  async finishEditing(ms: number): Promise<void> {
+    if (!this.open || !this.canEdit || this.mayLock) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      this.lockWaiters.push(() => { clearTimeout(timer); resolve(); });
+      this.send({ type: "lockPending", body: { pending: true } });
+    });
+  }
+
+  private finishedEditing(): void {
+    for (const done of this.lockWaiters.splice(0)) done();
+  }
 
   send(message: Message): void {
     if (!this.open) return;
@@ -120,7 +140,8 @@ export class CollaborationConnection {
   }
 
   sendStatus(status: LiveStatus, acceptedEdit?: AcceptedEdit): void {
-    this.send({ type: "status", body: { status, actorId: this.actorId, canEdit: this.canEdit, ackedSeq: this.ackedSeq,
+    this.send({ type: "status", body: { status, actorId: this.actorId,
+      canEdit: this.canEdit && (!status.scriptLock || this.mayLock), ackedSeq: this.ackedSeq,
       ...(acceptedEdit ? { acceptedEdit } : {}) } });
   }
 
@@ -173,6 +194,9 @@ export class CollaborationConnection {
       this.hub.acceptAwareness(this, message.update);
     } else if (message.type === "clientUpdate") {
       await this.store(message.seq, message.update, message.restoreRevision);
+    } else if (message.type === "lockReady") {
+      // Messages are handled in order, so every edit sent before this one is stored.
+      this.finishedEditing();
     }
   }
 
@@ -196,7 +220,8 @@ export class CollaborationConnection {
         // Their role may have changed since this session opened: recheck
         // against current membership, and try once more if they may still edit.
         const access = error instanceof ProjectAuthError ? await this.hub.recheck(this) : "view";
-        if (!this.hasBrowserAuthority && attempt === 0 && error instanceof ProjectAuthError && access === "edit") continue;
+        if (!this.hasBrowserAuthority && attempt === 0 && error instanceof ProjectAuthError &&
+            error.code !== "script_locked" && access === "edit") continue;
         const code = error instanceof ProjectAuthError || error instanceof CollaborationError ||
           error instanceof ProjectDocumentError ? error.code : "service_unavailable";
         this.send({ type: "refused", body: { code, seq } });
@@ -238,6 +263,7 @@ export class CollaborationConnection {
   disconnected(): void {
     if (!this.open) return;
     this.open = false;
+    this.finishedEditing();
     this.inbox.length = 0;
     this.queuedBytes = 0;
     this.outbox.length = 0;
@@ -294,7 +320,7 @@ export class CollaborationHub {
     const session = await this.service.open(projectId, principal);
     const id = session.status.projectId;
     const connection = new CollaborationConnection(this, id, principal, session.actorId,
-      session.canEdit, session.writeSessionId, transport, browserAuthority, session.authority);
+      session.canEdit, session.writeSessionId, transport, browserAuthority, session.authority, session.mayLock);
     if (this.closing || !stillConnected()) { connection.disconnected(); return connection; }
     // Check again after creating the lease, before greeting the browser.
     if (connection.hasBrowserAuthority && !await connection.checkBrowserAuthority()) return connection;
@@ -440,6 +466,26 @@ export class CollaborationHub {
     }
   }
 
+  /**
+   * Lock or unlock a script. Before a lock takes hold, every Editor's open page
+   * sends what is still being typed. A page that does not answer in time cannot
+   * hold the lock up: its late edits are refused, and it keeps them to copy.
+   */
+  async setScriptLock(projectIdInput: string, principal: PrincipalRef, locked: boolean): Promise<ScriptLock | undefined> {
+    const projectId = projectIdInput.toLowerCase();
+    if (!locked) return await this.service.setScriptLock(projectId, principal, false);
+    await this.service.assertMayLock(projectId, principal);
+    const connections = [...this.projects.get(projectId)?.connections ?? []];
+    try {
+      await Promise.all(connections.map((connection) => connection.finishEditing(LOCK_WAIT_MS)));
+      return await this.service.setScriptLock(projectId, principal, true);
+    } finally {
+      for (const connection of connections) {
+        if (connection.canEdit && !connection.mayLock) connection.send({ type: "lockPending", body: { pending: false } });
+      }
+    }
+  }
+
   /** Who is connected right now, with whatever presence state they published. */
   presence(projectId: string): PresenceEntry[] {
     const project = this.projects.get(projectId.toLowerCase());
@@ -486,10 +532,11 @@ export class CollaborationHub {
         }
         void this.releaseWriteSession(connection.projectId, connection.writeSessionId);
         connection.canEdit = session.canEdit;
+        connection.mayLock = session.mayLock;
         connection.writeSessionId = session.writeSessionId;
       } catch {
         void this.releaseWriteSession(connection.projectId, connection.writeSessionId);
-        connection.canEdit = false;
+        connection.canEdit = connection.mayLock = false;
         connection.writeSessionId = undefined;
       }
     }

@@ -20,6 +20,7 @@ const names = [...ALLOWED_TABLES].sort();
 const migrationSql = [
   "project-authorization/migrations/001_identity_membership.sql",
   "project-authorization/migrations/002_researcher_role.sql",
+  "project-authorization/migrations/005_script_lock.sql",
   "project-documents/migrations/001_stt_projects_documents.sql",
   "project-documents/migrations/002_stt_project_comments.sql",
   "project-documents/migrations/003_stt_project_history.sql",

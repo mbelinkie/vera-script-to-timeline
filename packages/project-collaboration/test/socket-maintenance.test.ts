@@ -18,7 +18,7 @@ const status: LiveStatus = {
   projectId, liveSequence: 1, stateVector: "", documentRevision: 1, ideasRevision: 1,
   materialization: "current", buildable: true, diagnostics: [],
 };
-const session: LiveSession = { actorId: principal.principalId, canEdit: true, writeSessionId: "synthetic", status };
+const session: LiveSession = { actorId: principal.principalId, canEdit: true, mayLock: false, writeSessionId: "synthetic", status };
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

@@ -29,6 +29,7 @@ const userName = /^[a-z_][a-z0-9_]{0,62}$/u;
 const migrationFiles = [
   ["vera_project_identity_membership_001", 1, "packages/project-authorization/migrations/001_identity_membership.sql"],
   ["vera_project_identity_membership_002", 2, "packages/project-authorization/migrations/002_researcher_role.sql"],
+  ["vera_script_lock_005", 5, "packages/project-authorization/migrations/005_script_lock.sql"],
   ["stt_project_documents_001", 1, "packages/project-documents/migrations/001_stt_projects_documents.sql"],
   ["stt_project_comments_002", 2, "packages/project-documents/migrations/002_stt_project_comments.sql"],
   ["stt_project_history_003", 3, "packages/project-documents/migrations/003_stt_project_history.sql"],

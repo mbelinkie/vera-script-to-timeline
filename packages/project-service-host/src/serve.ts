@@ -331,6 +331,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
       presenterRecordings: new PresenterRecordingsService(auth),
+      scriptLock: live,
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);

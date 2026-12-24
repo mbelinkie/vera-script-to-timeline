@@ -412,7 +412,8 @@ export class ProjectCommentService {
     let checkedMentions: readonly string[] = parsed.kind === "create" || parsed.kind === "reply" ? parsed.mentionActorIds : [];
     // Stamp the actor from the authorization callback within the committing transaction.
     const attempt = async () => await retry(async () => await this.auth.withAuthorizedMutation(
-      projectId, principal, discussion ? "comment" : "edit_document", async (db, actor) => {
+      // Commenting goes on while a script is locked, and so does resolving a comment (#2046).
+      projectId, principal, discussion ? "comment" : "work_beside_script", async (db, actor) => {
         const operation = { ...parsed, actorId: requireUuid(actor) };
         const requestDigest = fingerprint({ expectedCommentRevision: expected, operation });
         try {

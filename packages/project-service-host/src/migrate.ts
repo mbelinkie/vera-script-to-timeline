@@ -7,6 +7,8 @@ import {
   MIGRATION_NAME,
   RESEARCHER_ROLE_MIGRATION,
   RESEARCHER_ROLE_MIGRATION_DIGEST,
+  SCRIPT_LOCK_MIGRATION,
+  SCRIPT_LOCK_MIGRATION_DIGEST,
   type SqlClient,
   type SqlPool,
 } from "@vera/project-authorization";
@@ -63,6 +65,7 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "vera_project_members",
   "vera_project_write_sessions",
   "vera_project_membership_audit",
+  "vera_script_locks",
   "stt_projects",
   "stt_document_heads",
   "stt_document_revisions",
@@ -106,6 +109,7 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
 export const EXPECTED_MIGRATIONS = [
   { name: MIGRATION_NAME, version: 1, checksum: MIGRATION_DIGEST },
   { name: RESEARCHER_ROLE_MIGRATION, version: 2, checksum: RESEARCHER_ROLE_MIGRATION_DIGEST },
+  { name: SCRIPT_LOCK_MIGRATION, version: 5, checksum: SCRIPT_LOCK_MIGRATION_DIGEST },
   { name: PROJECT_DOCUMENTS_MIGRATION, version: 1, checksum: PROJECT_DOCUMENTS_MIGRATION_DIGEST },
   { name: PROJECT_COMMENTS_MIGRATION, version: 2, checksum: PROJECT_COMMENTS_MIGRATION_DIGEST },
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
@@ -220,6 +224,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   vera_archived_projects: READ,
   vera_project_members: READ,
   vera_project_membership_audit: READ,
+  vera_script_locks: HEAD,
   vera_identity_actors: APPEND,
   vera_project_write_sessions: ["SELECT", "INSERT", "DELETE"],
   stt_projects: HEAD,

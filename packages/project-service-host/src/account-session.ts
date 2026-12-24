@@ -7,7 +7,7 @@ import type { PrincipalRef } from "@vera/contracts";
 import type { FootageReplacementSave, ProjectDocumentService } from "@vera/project-documents";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
-import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
+import { PROJECT_COMMENTS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
 import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
@@ -270,7 +270,9 @@ export function createAccountAuthoringHandler(
       // Any member may report a problem, so like discussion it needs no write lease.
       const buildRoute = auth.sharedCatalog &&
         /^\/v1\/projects\/[^/]+\/(?:agent-pairing-offers|agent-readiness|agents|builds|music-warnings)(?:\/|$)/u.test(apiPath);
-      if (comments || history || reportsProblem || buildRoute) {
+      // The lock is a Producer's setting, not an edit: its own transaction checks the role.
+      const scriptLock = PROJECT_SCRIPT_LOCK_PATH.test(apiPath) && request.method === "PUT";
+      if (comments || history || reportsProblem || buildRoute || scriptLock) {
         // The comments service checks the operation's current role and lease in
         // the transaction, including on replay. Viewer discussion needs no lease.
         // Checkpoint creation/approval also have their own transactional role checks;

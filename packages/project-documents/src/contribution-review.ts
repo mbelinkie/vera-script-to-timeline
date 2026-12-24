@@ -156,7 +156,7 @@ export class ContributionReviewService {
     input: { boundaryToken: string; clientMutationId: string }): Promise<ContributionReviewCutoff> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
-    return await retry(async () => await this.auth.withAuthorizedMutation(projectId, principal, "edit_document",
+    return await retry(async () => await this.auth.withAuthorizedMutation(projectId, principal, "work_beside_script",
       async (db, actorId) => {
         const cutoff = await this.verified(db, projectId, principal, input.boundaryToken);
         const prior = await current(db, projectId, actorId);

@@ -19,14 +19,18 @@ export interface ClientOptions {
   undoCaptureMs?: number;
   /** The browser supplies a durable store scoped to the current account and project. */
   restoreDraftStore?: RestoreDraftStore;
+  /** A lock is about to take hold: resolve once everything typed so far is in the document. */
+  beforeLock?: () => Promise<void> | void;
 }
 
 export interface RetainedRestoreDraft {
   id: string;
+  /** Why it was kept. Absent for a Restore. */
+  reason?: "script_locked";
   /** The edit generation and last known shared revision of the local draft. */
   restoreRevision: number;
   basis?: Pick<LiveStatus, "documentRevision" | "liveSequence">;
-  /** Local Draft, Ideas and Extras as they were before seeing the Restore. */
+  /** Local Draft, Ideas and Extras as they were before seeing the Restore or the lock. */
   root: JsonObject;
 }
 
@@ -82,6 +86,8 @@ export class CollaborationClient {
   private readonly drafts: RetainedRestoreDraft[] = [];
   private pendingDraft: RetainedRestoreDraft | undefined;
   private pendingDraftMissedRestore = false;
+  private lockAsked = false;
+  private finishing = false;
   private keptOfflineDraft = false;
   private savingDraft = false;
   private destroyed = false;
@@ -188,6 +194,20 @@ export class CollaborationClient {
       toBase64(Y.encodeStateVector(this.doc)) === this.status.stateVector;
   }
 
+  /** The script is locked, or is about to be, and this person may not change it. */
+  get lockedOut(): boolean { return this.finishing || (this.status?.scriptLock !== undefined && !this.canEdit); }
+
+  private async finishBeforeLock(): Promise<void> {
+    const transport = this.transport;
+    try { await this.options.beforeLock?.(); } catch { /* What is not in the document yet cannot be waited for. */ }
+    // The host stopped waiting, or the connection is another one now.
+    if (this.destroyed || !this.lockAsked || !transport || this.transport !== transport) return;
+    this.finishing = true;
+    this.sendBatch();
+    this.send({ type: "lockReady" });
+    this.notify();
+  }
+
   /** True while this person has changes the server has not yet stored. */
   get hasUnsyncedChanges(): boolean { return this.ackedSeq < this.localSeq; }
 
@@ -236,6 +256,7 @@ export class CollaborationClient {
     if (!this.transport) return;
     this.transport = undefined;
     this.handshaken = false;
+    this.lockAsked = this.finishing = false;
     this.batch = [];
     const others = [...this.awareness.meta.keys()].filter((id) => id !== this.doc.clientID);
     awarenessProtocol.removeAwarenessStates(this.awareness, others, REMOTE);
@@ -258,14 +279,15 @@ export class CollaborationClient {
     }
   }
 
-  private retainRestoreDraft(): void {
+  private retainRestoreDraft(reason?: "script_locked"): void {
     if (this.pendingDraft) return;
     const draft: RetainedRestoreDraft = { id: crypto.randomUUID(), restoreRevision: this.restoreRevision, root: this.read(),
+      ...(reason && { reason }),
       ...(this.draftBasis && { basis: this.draftBasis }) };
     this.drafts.push(draft);
     this.pendingDraft = draft;
     // Before this connection's first document update, the Restore was missed while away.
-    this.pendingDraftMissedRestore = !this.handshaken;
+    this.pendingDraftMissedRestore = !this.handshaken && !reason;
     void this.saveRestoreDraft();
   }
 
@@ -355,10 +377,16 @@ export class CollaborationClient {
     } else if (message.type === "refused") {
       if (message.body.seq <= this.ackedSeq || this.pendingDraft) return;
       if (message.body.code === "restore_epoch_mismatch") this.retainRestoreDraft();
+      // Sending it again after an unlock would surprise everyone, so it is only kept to copy.
+      else if (message.body.code === "script_locked") this.retainRestoreDraft("script_locked");
       else {
         this.failure = message.body.code;
         this.resend = true;
       }
+    } else if (message.type === "lockPending") {
+      this.lockAsked = message.body.pending;
+      if (this.lockAsked) { void this.finishBeforeLock(); return; }
+      this.finishing = false;
     } else if (message.type === "roster") {
       this.roster = message.body;
     }

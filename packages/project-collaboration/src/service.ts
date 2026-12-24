@@ -4,9 +4,11 @@ import type { AuthorizationDecisionRef, PrincipalRef } from "@vera/contracts";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import {
+  canPerformProjectAction,
   ProjectAuthError,
   ProjectSerializationConflictError,
   type ProjectAuthorizationService,
+  type ScriptLock,
   type SqlClient,
   type SqlPool,
 } from "@vera/project-authorization";
@@ -47,6 +49,8 @@ export interface LiveStatus {
   /** True only when the saved revision holds the live text and passes script validation. */
   buildable: boolean;
   diagnostics: LiveDiagnostic[];
+  /** Present while only a Producer may change the script (#2046). */
+  scriptLock?: ScriptLock;
 }
 
 export interface LiveEvent {
@@ -67,7 +71,10 @@ export type LiveAuthority = Readonly<Pick<AuthorizationDecisionRef,
 export interface LiveSession {
   authority?: LiveAuthority;
   actorId: string;
+  /** The person has an editing role. A lock is separate: see `status.scriptLock` and `mayLock`. */
   canEdit: boolean;
+  /** A Producer: may turn the lock on or off, and may edit while it is on. */
+  mayLock: boolean;
   writeSessionId?: string;
   status: LiveStatus;
 }
@@ -112,6 +119,9 @@ interface Room {
   materialization: Materialization;
   diagnostics: LiveDiagnostic[];
   lastActor: string;
+  /** The version of the lock row that `scriptLock` was read from. */
+  lockVersion?: number;
+  scriptLock?: ScriptLock;
 }
 
 interface HeadRow {
@@ -124,6 +134,7 @@ interface HeadRow {
   materialization: Materialization;
   diagnostics_json: string;
   last_actor_id: string;
+  lock_version: number;
 }
 
 const LIVE_FIELDS = ["liveHeadSequence", "liveStateVector", "liveContentHash"] as const;
@@ -251,6 +262,7 @@ export class ProjectCollaborationService {
       materialization: room.materialization,
       buildable: room.materialization === "current" && room.diagnostics.length === 0,
       diagnostics: room.diagnostics,
+      ...(room.scriptLock && { scriptLock: room.scriptLock }),
     };
   }
 
@@ -395,13 +407,21 @@ export class ProjectCollaborationService {
     return latest == null ? undefined : Number(latest);
   }
 
+  private async readScriptLock(db: SqlClient, projectId: string, room: Room): Promise<void> {
+    const { version, lock } = await this.auth.scriptLockInTransaction(db, projectId);
+    room.lockVersion = version;
+    if (lock) room.scriptLock = lock;
+    else delete room.scriptLock;
+  }
+
   /** The room as stored, creating it from the saved script the first time. */
   private async load(db: SqlClient, projectId: string, create: boolean): Promise<{ room: Room; created: boolean } | null> {
     const stored = await db.query<HeadRow>(
       "SELECT live_sequence::text,state_base64,document_revision::text,ideas_revision::text," +
         "materialized_sequence::text,materialization,diagnostics_json,last_actor_id," +
         " (SELECT max(new_revision)::text FROM stt_document_restores" +
-        " WHERE project_id=h.project_id AND new_revision<=h.document_revision) AS restore_revision" +
+        " WHERE project_id=h.project_id AND new_revision<=h.document_revision) AS restore_revision," +
+        " COALESCE((SELECT version FROM vera_script_locks WHERE project_id=h.project_id),0) AS lock_version" +
         " FROM stt_live_heads h WHERE project_id=$1 FOR UPDATE",
       [projectId],
     );
@@ -411,10 +431,13 @@ export class ProjectCollaborationService {
       if (cached && cached.liveSequence === Number(row.live_sequence) &&
           cached.documentRevision === Number(row.document_revision) &&
           cached.ideasRevision === Number(row.ideas_revision) &&
-          cached.materialization === row.materialization) return { room: cached, created: false };
+          cached.materialization === row.materialization) {
+        if (cached.lockVersion !== Number(row.lock_version)) await this.readScriptLock(db, projectId, cached);
+        return { room: cached, created: false };
+      }
       const doc = new Y.Doc();
       Y.applyUpdate(doc, fromBase64(row.state_base64));
-      return { created: false, room: {
+      const room: Room = {
         doc,
         liveSequence: Number(row.live_sequence),
         documentRevision: Number(row.document_revision),
@@ -424,7 +447,9 @@ export class ProjectCollaborationService {
         materialization: row.materialization,
         diagnostics: JSON.parse(row.diagnostics_json) as LiveDiagnostic[],
         lastActor: row.last_actor_id,
-      } };
+      };
+      await this.readScriptLock(db, projectId, room);
+      return { room, created: false };
     }
     if (!create) return null;
     const basis = await this.documents.readLiveBasis(db, projectId);
@@ -449,6 +474,7 @@ export class ProjectCollaborationService {
         room.ideasRevision, room.materializedSequence, room.materialization,
         JSON.stringify(room.diagnostics), room.lastActor],
     );
+    await this.readScriptLock(db, projectId, room);
     return { room, created: true };
   }
 
@@ -672,9 +698,11 @@ export class ProjectCollaborationService {
     const authority = decision && Object.freeze({ role: decision.role,
       ...(decision.membershipVersion !== undefined && { membershipVersion: decision.membershipVersion }),
       ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }) });
+    let mayLock = false;
     const status = await this.serial(projectId, () => this.retry(projectId, async () => {
       const updates: Uint8Array[] = [];
-      const result = await this.auth.withAuthorizedMutation(projectId, principal, "view_document", async (db) => {
+      const result = await this.auth.withAuthorizedMutation(projectId, principal, "view_document", async (db, _actor, { role }) => {
+        mayLock = canPerformProjectAction(role, "lock_script");
         const loaded = await this.load(db, projectId, true);
         const room = loaded!.room;
         const before = this.stamp(room);
@@ -699,7 +727,7 @@ export class ProjectCollaborationService {
         throw error;
       }
     }
-    return { actorId, canEdit: writeSessionId !== undefined, status,
+    return { actorId, canEdit: writeSessionId !== undefined, mayLock, status,
       ...(authority && { authority }),
       ...(writeSessionId === undefined ? {} : { writeSessionId }) };
   }
@@ -714,9 +742,51 @@ export class ProjectCollaborationService {
     await this.auth.authorizeRequest(requireUuid(projectIdInput), principal, "view_document");
   }
 
-  /** Throws unless this person's write session is still good. */
+  /** Throws unless this person's write session is still good. A lock does not end one. */
   async assertMayEdit(projectIdInput: string, principal: PrincipalRef, writeSessionId: string): Promise<void> {
-    await this.auth.authorizeRequest(requireUuid(projectIdInput), principal, "edit_document", writeSessionId);
+    await this.auth.authorizeRequest(requireUuid(projectIdInput), principal, "work_beside_script", writeSessionId);
+  }
+
+  /** Throws unless this person may lock and unlock the script. */
+  async assertMayLock(projectIdInput: string, principal: PrincipalRef): Promise<void> {
+    await this.auth.authorizeRequest(requireUuid(projectIdInput), principal, "lock_script");
+  }
+
+  /**
+   * Lock or unlock the script (#2046) and tell everyone who has it open. Every
+   * change accepted before the lock is written to the saved script in the same
+   * transaction, and every later one is refused by its own permission check.
+   */
+  async setScriptLock(projectIdInput: string, principal: PrincipalRef, locked: boolean): Promise<ScriptLock | undefined> {
+    const projectId = requireUuid(projectIdInput);
+    return await this.serial(projectId, () => this.retry(projectId, async () => {
+      const updates: Uint8Array[] = [];
+      const result = await this.auth.withAuthorizedMutation(projectId, principal, "lock_script", async (db, actor) => {
+        // Edits take the lock row before the live head too, so the two never wait on each other.
+        const changed = await this.auth.holdScriptLock(db, projectId) !== locked;
+        const room = (await this.load(db, projectId, false))?.room;
+        if (changed && locked) {
+          // Also a script nobody has opened live: an edit still in flight now collides with this read.
+          if (!room) await this.documents.readLiveBasis(db, projectId);
+          else {
+            const before = this.stamp(room);
+            await this.reconcile(db, projectId, room, updates);
+            if (room.materialization !== "current") await this.materialize(db, projectId, room);
+            if (this.stamp(room) !== before) await this.save(db, projectId, room);
+          }
+        }
+        if (changed) {
+          await this.auth.changeScriptLock(db, projectId, actor, locked);
+          if (room) await this.readScriptLock(db, projectId, room);
+        }
+        return { room, changed, lock: (await this.auth.scriptLockInTransaction(db, projectId)).lock };
+      });
+      if (result.room) {
+        this.finish(projectId, result.room, updates, result.changed);
+        if (!this.listeners.has(projectId)) this.rooms.delete(projectId);
+      }
+      return result.lock;
+    }));
   }
 
   async closeWriteSession(projectId: string, writeSessionId: string): Promise<void> {

@@ -26,7 +26,7 @@ vi.mock("@vera/project-collaboration", async (importOriginal) => ({
   applyProjectCollaborationMigration: migrations.collaboration,
 }));
 
-import { MIGRATION_DIGEST, MIGRATION_NAME, RESEARCHER_ROLE_MIGRATION, RESEARCHER_ROLE_MIGRATION_DIGEST, type SqlClient, type SqlPool } from "@vera/project-authorization";
+import { MIGRATION_DIGEST, MIGRATION_NAME, RESEARCHER_ROLE_MIGRATION, RESEARCHER_ROLE_MIGRATION_DIGEST, SCRIPT_LOCK_MIGRATION, SCRIPT_LOCK_MIGRATION_DIGEST, type SqlClient, type SqlPool } from "@vera/project-authorization";
 import { DOCUMENT_BASIS_MIGRATION, DOCUMENT_BASIS_DIGEST, PROJECT_COLLABORATION_MIGRATION, PROJECT_COLLABORATION_MIGRATION_DIGEST } from "@vera/project-collaboration";
 import { PROJECT_DOCUMENTS_MIGRATION, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
   PROJECT_COMMENTS_MIGRATION, PROJECT_COMMENTS_MIGRATION_DIGEST } from "@vera/project-documents";
@@ -55,6 +55,7 @@ const user = {
 const receipts = [
   { name: MIGRATION_NAME, version: 1, checksum: MIGRATION_DIGEST },
   { name: RESEARCHER_ROLE_MIGRATION, version: 2, checksum: RESEARCHER_ROLE_MIGRATION_DIGEST },
+  { name: SCRIPT_LOCK_MIGRATION, version: 5, checksum: SCRIPT_LOCK_MIGRATION_DIGEST },
   { name: PROJECT_DOCUMENTS_MIGRATION, version: 1, checksum: PROJECT_DOCUMENTS_MIGRATION_DIGEST },
   { name: PROJECT_COMMENTS_MIGRATION, version: 2, checksum: PROJECT_COMMENTS_MIGRATION_DIGEST },
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
