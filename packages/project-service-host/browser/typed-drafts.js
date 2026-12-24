@@ -4,20 +4,38 @@
 const fields = "textarea, input:not([type]), input[type=text], input[type=number]";
 const wall = "[data-wall-copy]", quote = ".visual-card__quote-editor", savedRows = ".stash-row-editor";
 
-export function trackTypedDrafts(roots, signal) {
+// How many times the script holds exactly these words as one whole value.
+const count = (text, script) => [...new Set([text, text.trim()])]
+  .reduce((sum, words) => sum + script.split(JSON.stringify(words)).length - 1, 0);
+
+/** `script` reads the script as it is now, unsent edits included. */
+export function trackTypedDrafts(roots, script, signal) {
+  const now = () => JSON.stringify(script()) ?? "";
   const typed = new Map(); // field -> what it held before the person typed
   const held = new Map(); // field -> its words, for one that a redraw may take away before they are saved
   const dialogs = new Set(); // saved rows being edited on their own, with one Save for them all
   const value = field => field.value;
-  const changed = field => value(field).trim() !== "" && value(field) !== typed.get(field);
+  const changed = field => value(field) !== typed.get(field);
+  // The script when each field was entered, and just before its words were saved for a lock. The same
+  // words may already be elsewhere in it, so only one more of them shows that these were saved.
+  const entered = new WeakMap(), before = new Map();
+  const landed = (field, text, saved) => {
+    const waiting = field.isConnected && typed.has(field) && changed(field);
+    const earlier = before.get(field) ?? (waiting ? undefined : entered.get(field));
+    return earlier !== undefined && count(text, saved) > count(text, earlier);
+  };
   for (const root of roots) {
     const seen = event => {
       const field = event.target;
-      if (field.matches?.(fields) && !typed.has(field)) typed.set(field, field.dataset.savedValue ?? value(field));
+      if (!field.matches?.(fields)) return;
+      if (!typed.has(field)) typed.set(field, field.dataset.savedValue ?? value(field));
+      if (event.type === "focusin" && !changed(field) || !entered.has(field)) entered.set(field, now());
     };
     root.addEventListener("focusin", seen, { capture: true, signal });
     root.addEventListener("input", event => {
       seen(event);
+      held.delete(event.target);
+      before.delete(event.target);
       const dialog = event.target.closest?.(savedRows);
       if (dialog) dialogs.add(dialog);
     }, { capture: true, signal });
@@ -55,9 +73,13 @@ export function trackTypedDrafts(roots, signal) {
       const rank = field => field.closest("[data-section-title-form]") ? 0 : 1;
       const quotes = [], others = [];
       for (const field of open().sort((a, b) => rank(a) - rank(b))) (quotePlace(field) ? quotes : others).push(field);
-      const saveOther = others.map(field => () => { if (field.isConnected && changed(field)) save(field); });
+      const saveOther = others.map(field => () => {
+        if (!field.isConnected || !changed(field)) return;
+        before.set(field, now());
+        save(field);
+      });
       const first = others.filter(field => rank(field) === 0).length;
-      for (const step of [...saveOther.slice(0, first), ...quotes.map(quotePlace).map(place => () => saveQuote(place)),
+      for (const step of [...saveOther.slice(0, first), ...quotes.map(field => [field, quotePlace(field)]).map(([field, place]) => () => { before.set(field, now()); saveQuote(place); }),
         ...saveOther.slice(first)]) {
         step();
         if (!await settle()) return;
@@ -70,12 +92,14 @@ export function trackTypedDrafts(roots, signal) {
     },
     /** Remember what the open fields hold now, in case a redraw takes them away. */
     hold,
-    /** The words that were last seen only in a field. */
-    texts() {
+    /** The words that did not reach the script. A cleared field has none to copy. */
+    unsaved() {
       hold();
-      return [...held].filter(([field]) => field.type !== "number").map(([, text]) => text);
+      const saved = now(), words = ([field, text]) => field.type !== "number" && field.inputMode !== "decimal" && text.trim();
+      return [...held].filter(draft => words(draft) && !landed(...draft, saved))
+        .map(([, text]) => text);
     },
-    release() { held.clear(); },
-    forget() { typed.clear(); held.clear(); dialogs.clear(); },
+    release() { held.clear(); before.clear(); },
+    forget() { typed.clear(); held.clear(); before.clear(); dialogs.clear(); },
   };
 }

@@ -287,7 +287,7 @@ async function finishTyping() {
   };
   if (await settle()) await typedDrafts.save(settle);
 }
-const typedDrafts = trackTypedDrafts([element("script-rows"), element("stash-panel")]);
+const typedDrafts = trackTypedDrafts([element("script-rows"), element("stash-panel")], () => liveAuthoring?.read().document);
 let scriptLock;
 let collaborationPanel;
 let liveSavedHead;
@@ -490,9 +490,7 @@ function observeLiveAuthoring(binding) {
   if (locked !== drawnLocked) {
     drawnLocked = locked;
     if (locked) {
-      // Compared as JSON text, so it is found wherever in the script it was saved.
-      const saved = JSON.stringify(live.document);
-      const lost = typedDrafts.texts().filter(text => !saved.includes(JSON.stringify(text.trim()).slice(1, -1)));
+      const lost = typedDrafts.unsaved();
       typedDrafts.forget();
       if (lost.length) binding.keepWords(lost);
     }

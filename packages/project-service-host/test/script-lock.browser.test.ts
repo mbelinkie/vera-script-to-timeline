@@ -353,6 +353,52 @@ it("the classic editor hands back what was in those fields when the lock came wh
   });
 }, 120_000);
 
+/** Copy typed over the one Wall of Text card. */
+const retype = async (page: Page, wall: string, text: string) => {
+  const copy = page.locator(`[data-row-id="${wall}"] [data-wall-copy]`);
+  await copy.locator("summary").click();
+  await copy.locator("textarea").fill(text);
+};
+const savedCopy = async (h: Studio["h"]) => {
+  const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+  const card = document.activeDraft.blocks.find((block) => block.type === "visual_only");
+  return card?.type === "visual_only" && card.payload.kind === "visual" && card.payload.source.kind === "wall_of_text" ? card.payload.source.text : null;
+};
+
+it("the classic editor saves cleared Wall of Text copy before the lock, as its Save button would", async () => {
+  await withDrafts(async (s, wall) => {
+    const alex = await classic(s, "editor");
+    await retype(alex, wall, "");
+    await lock(s, true);
+    expect(await savedCopy(s.h)).toBe("");
+    await expect.poll(() => alex.locator(".collaboration-panel__lock-notice").innerText()).toBe("Locked by a Producer. You can read and comment.");
+  });
+}, 120_000);
+
+it("the classic editor saves copy that matches words already in the script, and does not call it lost", async () => {
+  await withDrafts(async (s, wall) => {
+    const alex = await classic(s, "editor");
+    await retype(alex, wall, "Row");
+    await lock(s, true);
+    expect(await savedCopy(s.h)).toBe("Row");
+    await expect.poll(() => alex.locator(".collaboration-panel__lock-notice").innerText()).toBe("Locked by a Producer. You can read and comment.");
+  });
+}, 120_000);
+
+it("the classic editor hands back refused copy even when the same words are elsewhere in the script", async () => {
+  await withDrafts(async (s, wall) => {
+    const alex = await classic(s, "editor");
+    await cutNetwork(alex);
+    await expect.poll(() => alex.locator(".collaboration-panel__sync").innerText()).toBe("Offline");
+    await retype(alex, wall, "Row");
+    await lock(s, true);
+    await alex.context().setOffline(false);
+    await expect.poll(() => alex.locator(".collaboration-panel__lock-notice").innerText(), { timeout: 45_000 })
+      .toBe("Locked by a Producer. You can read and comment. The script was locked before this was saved. Copy it here: Row");
+    expect(await savedCopy(s.h)).toBe("Old copy");
+  });
+}, 120_000);
+
 it("saves both halves of a quote box, though saving the first redraws the second", async () => {
   await studio(["Classic row"], async (s) => {
     const page = await classic(s, "editor");
@@ -367,7 +413,7 @@ it("saves both halves of a quote box, though saving the first redraws the second
         all("button").forEach((button, i) => { button.onclick = () => { saved[i] = all("textarea")[i].value; draw(); }; });
       };
       draw();
-      const drafts = trackTypedDrafts([root]);
+      const drafts = trackTypedDrafts([root], () => saved);
       all("textarea").forEach((field, i) => {
         field.focus(); field.value = ["New words", "New citation"][i]; field.dispatchEvent(new Event("input", { bubbles: true }));
       });
