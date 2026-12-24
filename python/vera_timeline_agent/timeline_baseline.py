@@ -15,7 +15,12 @@ from typing import Any, cast
 
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
-from .workflow_v2 import _read_regular, _regular_absolute, _strict_object
+from .workflow_v2 import (
+    VerifiedPackageV2,
+    _read_regular,
+    _regular_absolute,
+    _strict_object,
+)
 
 RECORD_NAME = "timeline-update.json"
 RECORD_SCHEMA = "vera-timeline-update/v1"
@@ -31,6 +36,8 @@ class Baseline:
     saved: dict[str, Any]
     document: dict[str, Any]
     updated_in_place: bool
+    package: VerifiedPackageV2 | None = None
+    earlier: Baseline | None = None
 
 
 def compose(
@@ -117,15 +124,8 @@ def read_record(root: Path) -> dict[str, Any] | None:
     return record
 
 
-def finished_row_audio_treatment(output: Path) -> dict[str, Any] | None:
-    """The sound defaults a finished build froze, or none for an older build.
-
-    Compiling the current script with these keeps later defaults from looking
-    like edits to its music, ambience, effects and speech. Only the signed inputs
-    are read, so media moved since the build does not matter here.
-    """
-    package = _load_readback_package(output.absolute(), allow_missing_media=True)
-    dependencies = _strict_object(
+def _dependencies(package: VerifiedPackageV2) -> dict[str, Any]:
+    return _strict_object(
         _read_regular(
             package.root
             / "Builds"
@@ -136,7 +136,36 @@ def finished_row_audio_treatment(output: Path) -> dict[str, Any] | None:
         ),
         "attested compiler dependencies",
     )
-    return cast(dict[str, Any] | None, dependencies.get("rowAudioTreatment"))
+
+
+def word_timing(baseline: Baseline) -> dict[str, Any]:
+    """The word timing each narrated row was built with, by row ID."""
+    if baseline.package is None:
+        return {}
+    dependencies = _dependencies(baseline.package)
+    timing = {
+        row["blockId"]: row
+        for key in ("narrationTimingMaps", "narrationBoundaryEvidence")
+        for row in dependencies.get(key, [])
+    }
+    if baseline.earlier is None:
+        return timing
+    record = read_record(baseline.root)
+    updated = record["updatedRows"] if record else []
+    return word_timing(baseline.earlier) | {
+        row: timing[row] for row in updated if row in timing
+    }
+
+
+def finished_row_audio_treatment(output: Path) -> dict[str, Any] | None:
+    """The sound defaults a finished build froze, or none for an older build.
+
+    Compiling the current script with these keeps later defaults from looking
+    like edits to its music, ambience, effects and speech. Only the signed inputs
+    are read, so media moved since the build does not matter here.
+    """
+    package = _load_readback_package(output.absolute(), allow_missing_media=True)
+    return cast(dict[str, Any] | None, _dependencies(package).get("rowAudioTreatment"))
 
 
 def load_baseline(
@@ -178,7 +207,13 @@ def load_baseline(
             "attested original script",
         )
         return Baseline(
-            root, package.manifest, package.view, saved, document, record is not None
+            root,
+            package.manifest,
+            package.view,
+            saved,
+            document,
+            record is not None,
+            package,
         )
     try:
         earlier = load_baseline(
@@ -203,4 +238,6 @@ def load_baseline(
         for key in ("timelineId", "timelineName", "resolveProjectId", "projectName")
     ):
         raise ValueError("update baseline is for a different Resolve timeline")
-    return Baseline(root, manifest, view, saved, earlier.document, True)
+    return Baseline(
+        root, manifest, view, saved, earlier.document, True, package, earlier
+    )
