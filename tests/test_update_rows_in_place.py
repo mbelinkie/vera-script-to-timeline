@@ -1061,3 +1061,90 @@ def test_a_lost_baseline_is_never_offered_for_the_next_update(
     assert report["status"] == "updated" and not report["baselineComplete"]
     assert any("disk full" in gap for gap in report["notUpdated"])
     assert "as the baseline next time" not in case.said[-1]
+
+
+# Found by the second December 24 review.
+
+
+def _where(case: Case) -> list[tuple[str, int, int]]:
+    return sorted(
+        (item.uid, item.start, item.duration)
+        for members in case.timeline.tracks.values()
+        for item in members
+    )
+
+
+def test_running_again_after_a_stop_does_not_move_the_rows_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """b and c had moved 4 frames; a rerun took that for hand work and added 4."""
+    case = _finished(tmp_path, monkeypatch, [A, B, C], [("a", "a", 14), B, C])
+    case.item("event-a").resize_ok = False
+    with pytest.raises(UncertainResult):
+        case.run("safe")
+    case.item("event-a").resize_ok = True
+    left = _where(case)
+    assert ("native-event-b", 14, 10) in left
+    case.output = tmp_path / "again"
+    with pytest.raises(NeedsAction, match="stopped partway"):
+        case.run("safe")
+    assert _where(case) == left
+
+
+@pytest.mark.parametrize("carried", [(12, 4), (0, 14)])
+@pytest.mark.parametrize("new", [[A, C], [A, D, B, C]])
+def test_a_clip_he_carried_over_the_next_row_stops_only_what_parts_them(
+    new: list[tuple[str, str, int]],
+    carried: tuple[int, int],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """a's clip lies over b on V2; b then left, or a new row opened under it."""
+    changed = [*new[:-1], ("c", "c", 14)]
+    case = _finished(tmp_path, monkeypatch, [A, B, C], changed)
+    clip = case.item("event-a")
+    case.timeline.tracks["video", 1].remove(clip)
+    case.timeline.tracks.setdefault(("video", 2), []).append(clip)
+    clip.start, clip.duration = carried
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["c"], case.said
+    assert "moved or extended by hand" in report["rowsRefused"][0]["reason"]
+    assert (clip.start, clip.duration) == carried
+    assert _names(case) == [("b", 10), ("c", 20)]
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_music_pinned_where_a_row_ends_keeps_its_length(
+    pinned: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def script(build: str, rows: list[tuple[str, str, int]]) -> tuple[Any, Any, Any]:
+        document, manifest, view = _with_bed(_script(build, rows), "a", "c")
+        end = {"kind": "row_edge", "blockId": "c", "edge": "end"}
+        timing = {"sourceOutFrame": 30} if pinned else {"timelineOut": end}
+        document["rowAudioSpans"] = [
+            {"id": "span", "startRowId": "a", "endRowId": "c", "timing": timing}
+        ]
+        manifest["timeline"] = {"frameRate": view["timeline"]["frameRate"]}
+        manifest["sources"] = [
+            {
+                "id": "src-song",
+                "musicAudio": {"durationSamples": 480_000, "sampleRate": 48_000},
+            }
+        ]
+        return document, manifest, view
+
+    longer, shorter = ("b", "b", 15), ("c", "c", 5)
+    case = Finished(
+        tmp_path,
+        monkeypatch,
+        script("build-1", [A, B, C]),
+        script("build-2", [A, longer, shorter]),
+    )
+    if pinned:
+        with pytest.raises(NeedsAction, match="gives it a length of its own"):
+            case.run(["b"])
+        assert _names(case) == [("a", 0), ("b", 10), ("c", 20)]
+    else:
+        assert case.run(["b"])["status"] == "updated"
+        timeline_baseline.load_baseline(case.output)
+    assert case.item("bed").duration == (30 if pinned else 35)
