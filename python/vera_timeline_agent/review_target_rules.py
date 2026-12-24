@@ -53,6 +53,10 @@ ENABLED_UNREAD = (
     "This read of Resolve doesn't say which clips are turned off. Read Resolve "
     "again to accept its changes."
 )
+MERGE_MOVED = (
+    "A new visual joins rows that were also moved in Resolve. Accepting both at "
+    "once is not supported yet."
+)
 UNBOUNDED = (
     "VERA can't bound the conflict. Review the affected Resolve changes before "
     "reconciling the script."
@@ -395,12 +399,18 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         if clips and not alive:
             removed_rows.append(row["rowId"])
             continue
-        # A cutaway can extend past either edge without moving its row.
-        # Use the common displacement, preferring narration on ties.
+        # A cutaway can extend past either edge without moving its row. A row is
+        # where its words are, however many of its pictures moved. Without words,
+        # use the common displacement, preferring its own sound on ties.
         alive.sort(key=lambda pair: pair[0]["trackKind"] != "audio")
         deltas = Counter(p[0] - i["startFrame"] for i, p in alive)
+        words = [(i, p) for i, p in alive if kinds.get(i["eventId"]) == "narration"]
         if alive:
-            slide = slides[row["rowId"]] = deltas.most_common(1)[0][0]
+            slide = slides[row["rowId"]] = (
+                words[0][1][0] - words[0][0]["startFrame"]
+                if words
+                else deltas.most_common(1)[0][0]
+            )
             anchors = [p for i, p in alive if p[0] - i["startFrame"] == slide]
             spans[row["rowId"]] = (
                 min(p[0] for p in anchors),
@@ -424,7 +434,20 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
 
     in_place = [r for r in order if r in spans]
     now_order = sorted(in_place, key=lambda r: spans[r][0])
-    moved = _stable_order(in_place, now_order)
+    own = _own_places(saved, now, kinds, spans, now_order)
+    # A row whose words were deleted has no place, only pictures left somewhere.
+    # It must not make its neighbours look moved.
+    spoken = [
+        r["rowId"]
+        for r in saved
+        if r["rowId"] in spans
+        and all(
+            now(i["resolveItemId"])
+            for i in r["items"]
+            if kinds.get(i["eventId"]) == "narration"
+        )
+    ]
+    moved = _stable_order(spoken, [r for r in now_order if r in spoken])
     # A moved row's own slide is the move, not an edit inside it.
     for row in moved:
         edited.setdefault(row, set()).add(f"{row}:row")
@@ -440,7 +463,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         before = item.get("mediaId")
         media = observed.get(item_id, {}).get("changes", {}).get("mediaId", {})
         after = media.get("after", before)
-        holder = next((r for r in spans if spans[r][0] <= place[0] < spans[r][1]), "")
+        holder = next((r for r in own if own[r][0] <= place[0] < own[r][1]), "")
         if before and after and (before, owner) != (after, holder):
             lost.setdefault(owner, set()).add(before)
             gained.setdefault(holder, set()).add(after)
@@ -458,9 +481,10 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         {k: v for k, v in base_items.items() if k not in handed and not is_music(v[1])},
         now,
         kinds,
-        spans,
+        own,
         slides,
         now_order,
+        {row["rowId"]: _built_length(row, kinds) for row in saved},
     )
     for rows in unsettled:
         for row in rows:
@@ -700,25 +724,71 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
     }
 
 
+def _overlap(a: tuple[int, int], b: tuple[int, int]) -> int:
+    return max(0, min(a[1], b[1]) - max(a[0], b[0]))
+
+
+def _built_length(row: Mapping[str, Any], kinds: Mapping[str, str]) -> int:
+    """How long a row's words were built, or its clips if it has none."""
+    clips = [i for i in row["items"] if kinds.get(i["eventId"]) != "music"]
+    words = [i for i in clips if kinds.get(i["eventId"]) == "narration"] or clips
+    if not words:
+        return 0
+    return max(map(_end, words)) - min(int(i["startFrame"]) for i in words)
+
+
+def _own_places(
+    saved: Sequence[Mapping[str, Any]],
+    now: Callable[[str], tuple[int, int] | None],
+    kinds: Mapping[str, str],
+    spans: Mapping[str, tuple[int, int]],
+    now_order: Sequence[str],
+) -> dict[str, tuple[int, int]]:
+    """The part of the timeline each row holds now, without its overhang (#2100).
+
+    That is its words, and as much after them as it was built with, up to the next
+    row. A
+    picture running past them (an L cut) doesn't make the next row's words its own.
+    A row with no words is where its clips are.
+    """
+    own: dict[str, tuple[int, int]] = {}
+    for row in saved:
+        key = row["rowId"]
+        if key not in spans:
+            continue
+        clips = [i for i in row["items"] if kinds.get(i["eventId"]) != "music"]
+        words = [
+            (i, place)
+            for i in clips
+            if kinds.get(i["eventId"]) == "narration"
+            and (place := now(i["resolveItemId"]))
+        ]
+        if not words:
+            own[key] = spans[key]
+            continue
+        start, end = min(p[0] for _, p in words), max(sum(p) for _, p in words)
+        built = max(map(_end, clips)) - min(int(i["startFrame"]) for i, _ in words)
+        following = [spans[r][0] for r in now_order if spans[r][0] >= end]
+        own[key] = (start, min([max(end, start + built), *following]))
+    return own
+
+
 def _dragged_away(
     items: Mapping[str, tuple[str, Mapping[str, Any]]],
     now: Callable[[str], tuple[int, int] | None],
     kinds: Mapping[str, str],
-    spans: Mapping[str, tuple[int, int]],
+    own: Mapping[str, tuple[int, int]],
     slides: Mapping[str, int],
     now_order: Sequence[str],
+    built: Mapping[str, int],
 ) -> tuple[dict[str, tuple[str, str]], list[list[str]]]:
     """Clips dragged clear of their own row, with nothing traded back (#2100).
 
     The first result gives each one's old and new row. The second lists rows VERA
-    can't sort out: a clip over several rows or in a gap further away, narration
-    that left its pictures, or a whole row laid over others. A clip that still
-    touches its row, or sits in the gap beside it, stays with that row.
+    can't sort out: a clip over several rows, a clip in a gap, which a script has
+    no place for, or a whole row laid over others. A clip that still touches its
+    row stays with it, and so does one after the last row.
     """
-
-    def overlap(a: tuple[int, int], b: tuple[int, int]) -> int:
-        return max(0, min(a[1], b[1]) - max(a[0], b[0]))
-
     given: dict[str, tuple[str, str]] = {}
     unsettled: list[list[str]] = []
     for item_id, (owner, item) in items.items():
@@ -726,24 +796,26 @@ def _dragged_away(
         if place is None or place[0] - item["startFrame"] == slides[owner]:
             continue
         here = (place[0], place[0] + place[1])
-        if overlap(here, spans[owner]):
+        if _overlap(here, own[owner]):
             continue
-        covered = [r for r in now_order if overlap(here, spans[r])]
-        after = sum(spans[r][1] <= here[0] for r in now_order)
-        if not covered and owner in now_order[max(after - 1, 0) : after + 1]:
+        covered = [r for r in now_order if _overlap(here, own[r])]
+        if not covered and owner == now_order[-1] and here[0] >= own[owner][1]:
             continue
-        if len(covered) == 1 and kinds.get(item["eventId"]) != "narration":
+        if len(covered) == 1:
             given[item_id] = (owner, covered[0])
         else:
             unsettled.append([owner, *covered])
+    # A clip made longer can cover its neighbour. That is no drag, so compare rows
+    # by the length they were built with.
+    laid = {r: (start, min(end, start + built[r])) for r, (start, end) in own.items()}
     for row in now_order:
         under = [
             r
             for r in now_order
-            if slides[r] != slides[row] and overlap(spans[row], spans[r])
+            if slides[r] != slides[row] and _overlap(laid[row], laid[r])
         ]
-        length = spans[row][1] - spans[row][0]
-        if sum(overlap(spans[row], spans[r]) for r in under) >= length:
+        length = laid[row][1] - laid[row][0]
+        if under and sum(_overlap(laid[row], laid[r]) for r in under) >= length:
             unsettled.append([row, *under])
     return given, unsettled
 
@@ -1010,6 +1082,10 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
             previous = row
     for pair in resolve["trades"]:
         raw.append(_card("inbound", pair, kinds=["clips-traded"]))
+    # A dragged clip leaves one row and joins another: one decision too.
+    for given in resolve["given"].values():
+        rows = sorted(given, key=order.index)
+        raw.append(_card("inbound", rows, kinds=["inside"]))
     for row in order:
         if row in resolve["edited"] and row not in resolve["moved"]:
             raw.append(_card("inbound", [row], kinds=["row-edited"]))
@@ -1028,12 +1104,10 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
                 )
             )
         else:
-            # A dragged clip leaves one row and joins another: one decision (T13).
-            rows = sorted({entry.get("from", entry["owner"]), entry["owner"]})
             raw.append(
                 _card(
                     "inbound",
-                    rows if len(rows) == 1 else sorted(rows, key=order.index),
+                    [entry["owner"]],
                     kinds=[entry["kind"]],
                     dormant=entry.get("dormant", False),
                     fulfils=entry.get("fulfils", False),
@@ -1064,6 +1138,8 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
             # Merging would also join the row the clip only left or came to.
             if any({*pair} & {*rows} for pair in resolve["given"].values()):
                 card["blockedReason"] = DRAG_UNCLEAR
+            elif not card["blockedReason"] and "rows-moved" in card["kinds"]:
+                card["blockedReason"] = MERGE_MOVED
         resolve_touch = _resolve_touch(resolve, rows)
         script_touch = set().union(*(script.get(r, set()) for r in rows))
         if card.get("blockedReason"):

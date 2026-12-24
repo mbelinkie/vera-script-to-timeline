@@ -48,8 +48,8 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 - **T12. A picture placed over a Need to Find fulfils it.** If the only thing hidden is a Need to Find placeholder, the card offers to fulfil it rather than keep it dormant (I03).
 - **T13. Changes that touch the same row are one card.** For example, I01's trimmed footage and its crossing visual are one Blocked card.
   - Two rows that each took a clip the other gave up are one card (C13), whether the media was replaced in place or the clips were dragged. An example's `cards` in `design.json` lists the rows one decision covers, so the check fails if they split.
-  - A clip dragged clear of its row and over one other row belongs to that row now, as if it were added there (#2100). Both rows are one card.
-  - It is Blocked when no single row holds the clip: it lies over several rows, or in a gap that isn't beside its own row. So is a row whose narration was left behind, or that lies wholly over other rows.
+  - A clip dragged clear of its row and over one other row belongs to that row now, as if it were added there (#2100). Both rows are one card. A row is where its words are, not where its pictures reach, so an L cut doesn't change whose clip it is.
+  - It is Blocked when no single row holds the clip: it lies over several rows, or in a gap, which a script can't hold. So is a whole row laid over others, and a new visual joining rows when one of them also moved or traded a clip this way.
 
 - **T24. A transition belongs to the divider between two rows** and has its own card, named after both ("r14|r15"). This is the accepted [#137 addendum](https://github.com/mbelinkie/vera-script-to-timeline/issues/137#issuecomment-7385479670), T1 to T8.
   - Only a built-in Cross Dissolve can be accepted. Any other effect, or one Resolve won't describe, offers Keep or Defer and says why.

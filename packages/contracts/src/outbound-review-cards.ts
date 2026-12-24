@@ -253,7 +253,8 @@ function mergeCards(raw: OutboundReviewCard[]): OutboundReviewCard[] {
     for (const other of [...others, next]) {
       first.rows.push(...other.rows.filter((row) => !first.rows.includes(row)));
       first.kinds = [...new Set([...first.kinds, ...other.kinds])].sort();
-      const reason = first.cannotUpdate ?? other.cannotUpdate;
+      // As in Python, a queued correction's own reason comes last and wins.
+      const reason = other.cannotUpdate ?? first.cannotUpdate;
       if (reason) first.cannotUpdate = reason;
     }
     for (const absorbed of others) merged.splice(merged.indexOf(absorbed), 1);
@@ -394,6 +395,10 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   for (const { boundary, kind, reason } of transitions.changes) {
     cards.push({ ...card([boundary], kind), ...(reason ? { cannotUpdate: reason } : {}) });
   }
+  // Kept over Resolve's edit: the row goes back to the script on Update.
+  const corrections = input.resolveCorrections ?? [];
+  cards = mergeCards([...cards, ...corrections.map(({ rows, cannotUpdate }) =>
+    ({ ...card([...rows], "resolve-correction"), ...(cannotUpdate ? { cannotUpdate } : {}) }))]);
   const refused = new Map([
     ...[...transitions.unprovedRows].map((row) => [row, "Changing a row next to a transition is not proved yet."] as const),
     ...Object.entries(input.cannotUpdateRows ?? {}),
@@ -404,10 +409,6 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
       entry.cannotUpdate ??= refused.get(row)!;
     }
   }
-  // Kept over Resolve's edit: the row goes back to the script on Update.
-  const corrections = input.resolveCorrections ?? [];
-  cards = mergeCards([...cards, ...corrections.map(({ rows, cannotUpdate }) =>
-    ({ ...card([...rows], "resolve-correction"), ...(cannotUpdate ? { cannotUpdate } : {}) }))]);
   const order = presentationOrder(baselineDocument, currentDocument);
   for (const { rows, afterRowId } of corrections) {
     for (const row of rows) {

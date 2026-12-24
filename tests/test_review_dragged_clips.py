@@ -11,6 +11,7 @@ from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.review_corrections import corrections_for
 from vera_timeline_agent.review_target_rules import (
     DRAG_UNCLEAR,
+    MERGE_MOVED,
     inbound_review,
     outbound_resolve_rows,
 )
@@ -181,13 +182,17 @@ def test_a_clip_no_single_row_holds_is_blocked(
 
 
 def test_dragging_a_picture_and_its_graphic_away_is_not_a_row_move() -> None:
-    """The narration stayed behind, so r13 did not go anywhere."""
+    """The words stayed behind, so r13 did not go anywhere. Its pictures did."""
     data = quiet()
     drag(data, "r13-v1-still-maintenance-video-page", 900)
     drag(data, GRAPHIC, 900)
     (card,) = inbound_review(data)["cards"]
-    assert card["blockedReason"] == DRAG_UNCLEAR
-    assert card["rows"] == ["r13", "r16"]
+    assert card["rows"] == ["r13", "r16"] and "rows-moved" not in card["kinds"]
+    script = accept(data)
+    assert clips(data, script, "r13") == {}
+    assert {"still-maintenance-video-page", "gfx-highlight-50000"} <= set(
+        clips(data, script, "r16")
+    )
 
 
 def test_a_drag_beside_a_new_visual_that_joins_rows_is_blocked() -> None:
@@ -235,3 +240,127 @@ def test_keeping_the_script_remembers_where_the_clip_was() -> None:
     assert state(610) != state(620)
     # Everything from r8 on slid by 24 frames, the dragged clip with it.
     assert state(610) == state(634, 24)
+
+
+def delete(data: Json, *events: str) -> None:
+    for row in data["observation"]["rows"]:
+        for item in row["items"]:
+            if item.get("eventId") in events:
+                item.pop("changes", None)
+                item["status"] = ["removed"]
+
+
+def ripple(data: Json, start: int, by: int) -> None:
+    """Close or open a gap: every clip from this frame on slides."""
+    for row in data["baselineMap"]["rows"]:
+        for item in row["items"]:
+            if item["startFrame"] >= start:
+                drag(data, item["eventId"], by)
+
+
+def add(data: Json, start: int, length: int, track: int) -> None:
+    data["observation"]["rows"].append(
+        {
+            "rowId": None,
+            "items": [
+                {
+                    "status": ["added"],
+                    "resolveItemId": "new",
+                    "trackKind": "video",
+                    "trackIndex": track,
+                    "startFrame": start,
+                    "durationFrames": length,
+                    "sourceStartFrame": 0,
+                    "sourceEndFrame": length,
+                    "mediaId": "media-western-pier_0819",
+                    "name": "new",
+                }
+            ],
+        }
+    )
+
+
+def test_a_picture_running_over_the_next_row_does_not_hold_the_dragged_clip() -> None:
+    """r6's picture is an L cut over r7, and its cutaway now lies over r7."""
+    data = quiet()
+    drag(data, "r6-v1-oc-dock", 0, durationFrames=312, sourceEndFrame=312)
+    drag(data, CUTAWAY, 300, trackIndex=3)
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r6", "r7"] and not card["blocked"]
+    script = accept(data)
+    assert "sensor-opening_0817" not in clips(data, script, "r6")
+    assert clips(data, script, "r7")["sensor-opening_0817"] == 0
+
+
+def test_another_rows_overhang_does_not_make_a_drag_unclear() -> None:
+    data = quiet()
+    drag(data, "r5-v1-probe-response_0816", 0, durationFrames=132, sourceEndFrame=132)
+    drag(data, "r7-v2-channel-light_0818", -300)
+    cards = inbound_review(data)["cards"]
+    assert [(c["rows"], c["blocked"]) for c in cards] == [
+        (["r6", "r7"], False),
+        (["r5"], False),
+    ]
+
+
+def test_a_clip_laid_over_words_whose_pictures_left_is_not_a_new_row() -> None:
+    data = quiet()
+    for event in ("r5-v1-piling-housing_0815", "r5-v1-probe-response_0816"):
+        drag(data, event, 600, trackIndex=3)
+    add(data, 1200, 300, 1)
+    (card,) = inbound_review(data)["cards"]
+    assert "new-row" not in card["kinds"] and set(card["rows"]) == {"r5", "r7"}
+
+
+@pytest.mark.parametrize("event", ["r6-v1-oc-dock", CUTAWAY])
+def test_a_clip_dragged_into_a_hole_is_blocked(event: str) -> None:
+    """A script can't hold the hole r7 left, so the clip would land on r8."""
+    data = quiet()
+    delete(data, "r7-a1-vo-r7", "r7-v1-oc-dock-2", "r7-v2-channel-light_0818")
+    drag(data, event, 300)
+    card = next(c for c in inbound_review(data)["cards"] if "r6" in c["rows"])
+    assert card["blockedReason"] == DRAG_UNCLEAR
+
+
+def test_a_picture_extended_over_its_neighbour_after_a_ripple_is_no_drag() -> None:
+    data = quiet()
+    ripple(data, 2400, -24)
+    drag(data, "r8-a1-vo-r8", 0, durationFrames=276, sourceEndFrame=276)
+    drag(data, "r8-v1-harbor-wake_0821", 0, durationFrames=376, sourceEndFrame=376)
+    delete(data, "r9-v1-narrow-opening_0822")
+    cards = inbound_review(data)["cards"]
+    assert [c["rows"] for c in cards] == [["r8"], ["r9"]]
+    assert all(c.get("blockedReason") != DRAG_UNCLEAR for c in cards)
+
+
+def test_pictures_nudged_while_the_words_stay_are_saved_where_they_are() -> None:
+    data = quiet()
+    drag(data, "r13-v1-still-maintenance-video-page", 20)
+    drag(data, GRAPHIC, 20)
+    assert clips(data, accept(data), "r13") == {
+        "still-maintenance-video-page": 20,
+        "gfx-highlight-50000": 120,
+    }
+
+
+def test_a_picture_left_from_a_deleted_row_moves_no_other_row() -> None:
+    data = quiet()
+    ripple(data, 2100, -300)
+    delete(data, "r7-a1-vo-r7", "r7-v1-oc-dock-2")
+    drag(data, "r7-v2-channel-light_0818", -600)
+    (card,) = inbound_review(data)["cards"]
+    assert card["blocked"] and set(card["rows"]) == {"r5", "r7"}
+
+
+def test_joining_rows_that_also_moved_is_blocked() -> None:
+    data = quiet()
+    ripple(data, 1500, 300)
+    for row in data["baselineMap"]["rows"]:
+        for item in row["items"]:
+            if 2400 <= item["startFrame"] < 2700:
+                drag(data, item["eventId"], -900)
+            elif item["startFrame"] >= 2700:
+                drag(data, item["eventId"], 0)
+    add(data, 1550, 300, 2)
+    card = next(c for c in inbound_review(data)["cards"] if "merge" in c["kinds"])
+    assert card["blockedReason"] == MERGE_MOVED
