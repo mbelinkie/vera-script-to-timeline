@@ -420,6 +420,7 @@
     "scripts/df-lift/seed-anchor.test.mjs",
     "scripts/df-lift/seed-dispatch.test.mjs",
     "scripts/df-lift/shard.test.mjs",
+    "scripts/df-lift/shown-control.test.mjs",
     "scripts/df-lift/test-discovery.test.mjs",
     "scripts/df-lift/visual-ordinals.test.mjs",
     "scripts/df-lift/whitespace-prose.test.mjs",
