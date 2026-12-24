@@ -149,7 +149,30 @@ def mixed_document(
             for block in order
         ],
     }
-    return {**before, "activeDraft": draft}
+    mixed = {**before, "activeDraft": draft}
+    if "rowAudioSpans" in before or "rowAudioSpans" in after:
+        # Like its clip, music comes from the script its first row comes from.
+        mixed["rowAudioSpans"] = [
+            span
+            for document, taken in ((before, False), (after, True))
+            for span in document.get("rowAudioSpans") or ()
+            if (span["startRowId"] in chosen) == taken
+        ]
+    return mixed
+
+
+def fixed_music(*documents: Mapping[str, Any]) -> frozenset[str]:
+    """Music a script gives a length of its own, so it follows no row's end.
+
+    That is music with a Source Out, or with a start and no end on the timeline.
+    """
+    return frozenset(
+        span["id"]
+        for document in documents
+        for span in document.get("rowAudioSpans") or ()
+        if (timing := span.get("timing"))
+        and ("sourceOutFrame" in timing or "timelineOut" not in timing)
+    )
 
 
 def with_own_spans(
@@ -389,6 +412,7 @@ __all__ = [
     "MixedLayoutError",
     "RowChanges",
     "added_row_edits",
+    "fixed_music",
     "misplaced_hand_moves",
     "mixed_document",
     "own_span",

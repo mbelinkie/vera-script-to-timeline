@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from vera_timeline_agent.timeline_rows import (
+    fixed_music,
     misplaced_hand_moves,
     mixed_document,
     own_span,
@@ -281,3 +282,32 @@ def test_a_clip_he_carried_over_another_row_never_ends_up_over_a_third(
     seen = _seen({"eventId": "a", "changes": changes}, row="a")
     found = misplaced_hand_moves(seen, comparison, _saved(a=(0, 10)))
     assert bool(found) == parts, found
+
+
+def test_music_is_fixed_by_a_source_out_or_by_having_no_end_pin() -> None:
+    def script(**timings: Any) -> dict[str, Any]:
+        value, _, _ = _script("1", [A, B, C])
+        spans = [
+            {"id": name, "startRowId": name[0], **({"timing": t} if t else {})}
+            for name, t in timings.items()
+        ]
+        return {**value, "rowAudioSpans": spans}
+
+    edge = {"kind": "row_edge", "blockId": "b", "edge": "end"}
+    pins = {"timelineIn": edge, "sourceInFrame": 0}
+    before = script(
+        a_plain=None,
+        a_follows={**pins, "timelineOut": edge},
+        a_window={**pins, "sourceOutFrame": 30},
+        b_whole_file=pins,
+    )
+    assert fixed_music(before) == {"a_window", "b_whole_file"}
+    # A row taken from the new script brings its own music's timing with it.
+    after = script(a_plain={**pins, "sourceOutFrame": 30}, b_whole_file=None)
+    assert fixed_music(mixed_document(before, after, {"a"})) == {
+        "a_plain",
+        "b_whole_file",
+    }
+    assert fixed_music(before, after) == {"a_plain", "a_window", "b_whole_file"}
+    plain, _, _ = _script("1", [A])
+    assert "rowAudioSpans" not in mixed_document(plain, plain, {"a"})

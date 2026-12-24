@@ -221,6 +221,7 @@ def _project(
     after: Sequence[Row],
     chosen: Collection[int],
     mixed: Sequence[Row],
+    fixed_music: Collection[str] | None = None,
     **script: Any,
 ) -> tuple[Any, Any]:
     return project_mixed(
@@ -230,6 +231,7 @@ def _project(
         _ids(before),
         current_order=_ids(after),
         blocks=_ids(mixed, script.get("headings") or ()),
+        fixed_music=fixed_music,
     )
 
 
@@ -238,10 +240,11 @@ def _assert_as_compiled(
     after: Sequence[Row],
     chosen: Collection[int],
     mixed: Sequence[Row],
+    fixed_music: Collection[str] | None = None,
     **script: Any,
 ) -> tuple[Any, Any]:
     """Choosing these rows gives all the compiler builds for the mixed script."""
-    manifest, view = _project(before, after, chosen, mixed, **script)
+    manifest, view = _project(before, after, chosen, mixed, fixed_music, **script)
     wanted, wanted_view = compile_script(mixed, **script)
     for key in ("sources", "preparationBindings"):  # Listed by first use.
         for value in (manifest, wanted, view, wanted_view):
@@ -344,7 +347,7 @@ def test_music_never_plays_past_the_end_of_its_file() -> None:
     ],
 )
 def test_music_is_as_long_as_the_compiler_makes_it(
-    bed: tuple[int, int, int], extra: dict[str, int]
+    bed: tuple[int, int, int], extra: dict[str, Any]
 ) -> None:
     after: list[Row] = [(1, 14), (2, 15), (3, 10)]
     _assert_as_compiled(
@@ -361,6 +364,31 @@ def test_music_that_may_be_fixed_at_its_end_is_not_stretched() -> None:
         _project(THREE, after, {2}, after, bed=(1, 3, 60), pinned_out=50)
 
 
+def test_music_pinned_where_a_row_ends_is_not_stretched_past_its_pin() -> None:
+    """Source Out is 30, which is also where row 3 ends in both builds."""
+    after: list[Row] = [(1, 10), (2, 15), (3, 5)]
+    mixed: list[Row] = [(1, 10), (2, 15), (3, 10)]
+    song: dict[str, Any] = {"bed": (1, 3, 30), "cue": True}
+    wanted, _ = compile_script(mixed, **song)
+    bed = next(e for e in wanted["events"] if e["kind"] == "music")
+    assert bed["recordRange"] == {"startFrame": 0, "endFrame": 30}
+    # The two builds alone do not say it is pinned; the scripts do.
+    for fixed in (None, {uid(62)}):
+        with pytest.raises(MixedLayoutError, match="how the script fixes this music"):
+            _project(THREE, after, {2}, mixed, fixed_music=fixed, **song)
+    # A bed that simply runs to the end of the row still follows it.
+    _assert_as_compiled(THREE, after, {2}, mixed, fixed_music=set(), bed=(1, 3, 60))
+
+
+def test_a_pin_moved_along_with_its_row_is_still_a_pin() -> None:
+    """Source Out goes from 30 to 40 while the rows under it grow as much."""
+    after: list[Row] = [(1, 10), (2, 15), (3, 15)]
+    base = compile_script(THREE, bed=(1, 3, 30), cue=True)
+    current = compile_script(after, bed=(1, 3, 40), cue=True)
+    with pytest.raises(MixedLayoutError, match="how the script fixes this music"):
+        project_mixed(*base, *current, {row_id(2)}, _ids(THREE), fixed_music={uid(62)})
+
+
 def test_a_cue_ending_in_a_row_that_another_change_moves_waits_for_both() -> None:
     """Cut to #2106: row 4 alone never moves the cue's end."""
     before: list[Row] = [(1, 10), (2, 10), (3, 10), (4, 10)]
@@ -374,7 +402,7 @@ def test_music_of_unknown_length_is_not_made_longer() -> None:
     bm, bv, cm, cv = _pair(changed, bed="theme")
     del bm["sources"], cm["sources"]
     with pytest.raises(MixedLayoutError, match="how long the music file is"):
-        project_mixed(bm, bv, cm, cv, {"row-2"}, ROWS)
+        project_mixed(bm, bv, cm, cv, {"row-2"}, ROWS, fixed_music=())
 
 
 QUOTES: list[Row] = [(1, 10), (2, 10, "quote"), (3, 10, "quote")]

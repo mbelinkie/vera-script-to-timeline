@@ -47,6 +47,7 @@ from .timeline_rows import (
     ROUTE_PLACE,
     ROUTE_REMOVE,
     RowChanges,
+    fixed_music,
     misplaced_hand_moves,
     mixed_document,
     row_changes,
@@ -294,6 +295,7 @@ def update_once(
                     old_order,
                     current_order=new_order,
                     blocks=[block["id"] for block in document["activeDraft"]["blocks"]],
+                    fixed_music=fixed_music(baseline_document, current_document),
                 )
                 # Only a timeline that is exactly the current build's may be
                 # recorded as the whole script; a row that was not chosen can
