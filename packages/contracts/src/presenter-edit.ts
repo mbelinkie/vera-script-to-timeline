@@ -233,7 +233,7 @@ export interface PresenterSuggestedUse {
 
 export interface PresenterSuggestion {
   rowId: string;
-  /** The take that reads the whole row, when there is one. */
+  /** The take that reads the whole row, when there is one and every use is from it. */
   wholeRow: { takeId: string; takeNumber: number } | null;
   /** For undecided sentences only. */
   uses: PresenterSuggestedUse[];
@@ -285,6 +285,8 @@ interface Reading {
   words: PresenterReadingWord[];
   /** The word was said as the script had it. */
   asWritten: boolean[];
+  /** Something was heard for the word, even where the catalogue can't say which heard word it is. */
+  wasSaid: boolean[];
 }
 
 interface Take {
@@ -305,9 +307,10 @@ interface Catalogue {
 
 const says = (text: string): boolean => spokenWords(text).length > 0;
 
-function readingWords(sentence: ScriptSentence, evidence: PublishedReading): Pick<Reading, "words" | "asWritten"> {
+function readingWords(sentence: ScriptSentence, evidence: PublishedReading): Pick<Reading, "words" | "asWritten" | "wasSaid"> {
   const words = sentence.words.map(({ id, text }): PresenterReadingWord & { said: string } => ({ wordId: id, text, said: text }));
   const asWritten = words.map(() => true);
+  const wasSaid = evidence.words.map((word) => word.heard !== null);
   for (const difference of evidence.differences) {
     const said = evidence.said.words.slice(difference.saidFrom, difference.saidTo).join(" ");
     if (difference.kind === "added") {
@@ -318,9 +321,10 @@ function readingWords(sentence: ScriptSentence, evidence: PublishedReading): Pic
     for (let index = difference.scriptFrom; index < difference.scriptTo; index += 1) {
       words[index]!.said = index === difference.scriptFrom ? said : "";
       asWritten[index] = false;
+      if (difference.kind === "changed" && says(words[index]!.text)) wasSaid[index] = true;
     }
   }
-  return { words, asWritten };
+  return { words, asWritten, wasSaid };
 }
 
 /**
@@ -336,15 +340,10 @@ function inShootOrder(recordings: readonly CatalogueRecording[]): CatalogueRecor
     let used = 0;
     return items.map((item) => key(item) === null ? item : sorted[used++]!);
   };
-  const byDate = around([...recordings].sort((left, right) => left.importOrder - right.importOrder), (item) => item.shotOn);
-  const result: CatalogueRecording[] = [];
-  for (let start = 0; start < byDate.length;) {
-    let end = start + 1;
-    while (end < byDate.length && byDate[end]!.shotOn === byDate[start]!.shotOn) end += 1;
-    result.push(...around(byDate.slice(start, end), (item) => item.shotOn === null ? null : item.shotAt));
-    start = end;
-  }
-  return result;
+  const imported = [...recordings].sort((left, right) => left.importOrder - right.importOrder);
+  const days = [...new Set(imported.flatMap((item) => item.shotOn ?? []))].sort();
+  const dated = days.flatMap((day) => around(imported.filter((item) => item.shotOn === day), (item) => item.shotAt));
+  return imported.map((item) => item.shotOn === null ? item : dated.shift()!);
 }
 
 function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): Catalogue {
@@ -394,23 +393,24 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
 
 interface Span { reading: Reading; from: number; to: number }
 
-const heardIn = ({ reading, from, to }: Span): number[] =>
-  reading.evidence.words.flatMap((word, index) => index >= from && index <= to && word.heard ? [index] : []);
+const saidIn = ({ reading, from, to }: Span): number[] =>
+  reading.wasSaid.flatMap((said, index) => index >= from && index <= to && said ? [index] : []);
 
 /** Was any of the reading said outside this span, on this side? */
 const saidBeyond = ({ reading, from, to }: Span, side: "start" | "end"): boolean =>
-  reading.evidence.words.some((word, index) => word.heard !== null && (side === "start" ? index < from : index > to));
+  reading.wasSaid.some((said, index) => said && (side === "start" ? index < from : index > to));
 
 function edgeOf(span: Span, side: "start" | "end"): PresenterEdge {
   const { reading, from, to } = span;
   const { cut, noCutReason, words, quietGaps } = reading.evidence;
   const start = side === "start";
-  const heard = heardIn(span);
-  const word = words[start ? heard[0] ?? from : heard.at(-1) ?? to]!;
+  const said = saidIn(span);
+  const word = words[start ? said[0] ?? from : said.at(-1) ?? to]!;
   let uncertain: PresenterTimingReason | null;
   if (saidBeyond(span, side)) {
-    const beyond = words.filter((item, index) => item.heard !== null && (start ? index < from : index > to)).at(start ? -1 : 0)!;
+    const beyond = words.filter((_item, index) => reading.wasSaid[index] && (start ? index < from : index > to)).at(start ? -1 : 0)!;
     const [left, right] = start ? [beyond, word] : [word, beyond];
+    // With a word of unknown time on either side, a gap may be the wrong side of it.
     const gaps = left.endMs === null || right.startMs === null ? [] : quietGaps.filter((gap) =>
       gap.startMs >= left.endMs - EPSILON_MS && gap.endMs <= right.startMs + EPSILON_MS);
     const gap = gaps.at(start ? -1 : 0);
@@ -433,8 +433,8 @@ function edgeOf(span: Span, side: "start" | "end"): PresenterEdge {
 
 /** The span's first or last word was heard but has no exact time. */
 function edgeWordNotPlaced(span: Span, side: "start" | "end"): boolean {
-  const word = span.reading.evidence.words[heardIn(span).at(side === "start" ? 0 : -1) ?? -1];
-  return word !== undefined && word.timing !== "measured";
+  const word = span.reading.evidence.words[saidIn(span).at(side === "start" ? 0 : -1) ?? -1];
+  return word !== undefined && word.heard !== null && word.timing !== "measured";
 }
 
 /**
@@ -444,12 +444,12 @@ function edgeWordNotPlaced(span: Span, side: "start" | "end"): boolean {
  */
 function runsOn(left: Span, right: Span): boolean {
   if (left.reading.id === right.reading.id) {
-    return right.from > left.to && heardIn({ reading: left.reading, from: left.to + 1, to: right.from - 1 }).length === 0;
+    return right.from > left.to && saidIn({ reading: left.reading, from: left.to + 1, to: right.from - 1 }).length === 0;
   }
   if (left.reading.recordingId !== right.reading.recordingId || saidBeyond(left, "end") || saidBeyond(right, "start")) return false;
   if (left.reading.takeId !== right.reading.takeId) {
-    const stops = left.reading.evidence.words[heardIn(left).at(-1) ?? -1]?.endMs ?? null;
-    const starts = right.reading.evidence.words[heardIn(right)[0] ?? -1]?.startMs ?? null;
+    const stops = left.reading.evidence.words.findLast((word) => word.heard)?.endMs ?? null;
+    const starts = right.reading.evidence.words.find((word) => word.heard)?.startMs ?? null;
     if (stops === null || starts === null || starts - stops > MAX_PAUSE_MS) return false;
   }
   return [...left.reading.heardIn].some(([analysisId, said]) =>
@@ -578,7 +578,7 @@ function piecesOf(
   // The match has one piece for each use, in the same order.
   const found = match.pieces.map((piece, index) => ({ ...piece, ...placed[index]!.source, reading: catalogue.readings.get(piece.readingId)! }));
   // Words the presenter left out can't be played by themselves.
-  if (found.some((piece) => heardIn(piece).length === 0)) return null;
+  if (found.some((piece) => saidIn(piece).length === 0)) return null;
   const starts = spanStarts(sentence, found);
   return found.map(({ reading, from, to, choice }, index): Piece => ({
     reading, from, to, choice, rowId: sentence.rowId, sentence: number,
@@ -595,7 +595,7 @@ function readOf(script: PresenterScript, sentence: PresenterSentence, take: Take
     ({ readingId: reading.id, words: reading.words, from: 0, to: reading.words.length - 1 })));
   if (match.kind !== "matches") return null;
   const spans = match.pieces.map(({ readingId, from, to }): Span => ({ reading: linked.find((reading) => reading.id === readingId)!, from, to }));
-  if (spans.some((span) => heardIn(span).length === 0)) return null;
+  if (spans.some((span) => saidIn(span).length === 0)) return null;
   const words = spans.flatMap(({ reading, from, to }) => reading.words.slice(from, to + 1)
     .map((word, offset) => ({ ...word, asWritten: reading.asWritten[from + offset]! })));
   const text = (parts: (string | undefined)[]) => parts.join(" ");
@@ -675,7 +675,8 @@ function cutEdges(spans: readonly Span[], before: Span | undefined, after: Span 
  * rule (`_best` and `build_takes` in `presenter_takes.py`) across every
  * recording: the latest clean read of the whole row; otherwise, sentence by
  * sentence, the latest usable read, staying with the take in hand where a
- * change would show on camera.
+ * change would show on camera. Beside sentences the editor chose, a whole read
+ * fills each gap, but the chosen take goes on where leaving it would show.
  */
 function suggestRow(lines: readonly Line[], pictures: ReadonlyMap<string, WordPicture>): (Suggested | null)[] {
   const undecided = (index: number) => lines[index]?.choices.length === 0;
@@ -691,18 +692,42 @@ function suggestRow(lines: readonly Line[], pictures: ReadonlyMap<string, WordPi
     item && !canCut(cutEdges(item.read.spans, spansAt(result, index - 1).at(-1), spansAt(result, index + 1)[0])) ? [index] : []);
 
   const onCamera = lines.some((line) => line.onCamera);
-  const whole = lines[0]!.reads.flatMap(({ take }) => {
-    const reads = onCamera && !take.hasPicture ? null : readsBy(take, 0, lines.length - 1);
-    if (!reads) return [];
-    const result = reads.map((read, index): Suggested | null => undecided(index) ? { read, whole: true } : null);
-    return impossible(result).length > 0 ? [] : [{
-      result, exact: reads[0]!.exactStart && reads.at(-1)!.exactEnd,
-      clean: isClean([edgeOf(reads[0]!.spans[0]!, "start"), edgeOf(reads.at(-1)!.spans.at(-1)!, "end")]),
-    }];
+  /** The best read for a gap between chosen sentences; null when no whole read of the row can fill it. */
+  const fill = (from: number, to: number) => {
+    const beside = [{ join: from, piece: lines[from - 1]?.pieces?.at(-1) }, { join: to + 1, piece: lines[to + 1]?.pieces?.[0] }]
+      .flatMap(({ join, piece }) => piece?.reading.hasPicture && joinShows(lines, pictures, join) ? [piece.reading.takeId] : []);
+    const found = lines[from]!.reads.flatMap(({ take }) => {
+      const whole = readsBy(take, 0, lines.length - 1);
+      const reads = whole ?? (beside.includes(take.takeId) ? readsBy(take, from, to) : null);
+      if (!reads || (onCamera && !take.hasPicture)) return [];
+      const result = lines.map((line, index): Suggested | null =>
+        index >= from && index <= to ? { read: line.reads.find((read) => read.take === take)!, whole: whole !== null } : null);
+      return impossible(result).length > 0 ? [] : [{
+        take, result, whole: whole !== null, changes: beside.filter((takeId) => takeId !== take.takeId).length,
+        exact: reads[0]!.exactStart && reads.at(-1)!.exactEnd,
+        clean: isClean([edgeOf(reads[0]!.spans[0]!, "start"), edgeOf(reads.at(-1)!.spans.at(-1)!, "end")]),
+      }];
+    });
+    if (!found.some((read) => read.whole)) return null;
+    const fewest = Math.min(...found.map((read) => read.changes));
+    let pool = found.filter((read) => read.changes === fewest);
+    if (pool.some((read) => read.whole)) pool = pool.filter((read) => read.whole);
+    if (pool.some((read) => read.exact)) pool = pool.filter((read) => read.exact);
+    return pool.findLast((read) => read.clean) ?? pool.at(-1)!;
+  };
+  const fills = lines.flatMap((_line, from) => {
+    if (!undecided(from) || undecided(from - 1)) return [];
+    let to = from;
+    while (undecided(to + 1)) to += 1;
+    return [fill(from, to)];
   });
-  const exact = whole.some((read) => read.exact) ? whole.filter((read) => read.exact) : whole;
-  const best = exact.findLast((read) => read.clean) ?? exact.at(-1);
-  if (best) return best.result;
+  if (fills.every((read) => read !== null)) {
+    const whole = fills.every((read) => read.whole && read.take === fills[0]!.take);
+    return lines.map((_line, index) => {
+      const item = fills.find((read) => read.result[index])?.result[index];
+      return item ? { ...item, whole } : null;
+    });
+  }
 
   // A read that would need a cut nobody can make is set aside, and the row worked out again without it.
   const setAside = new Set<Read>();
@@ -713,6 +738,10 @@ function suggestRow(lines: readonly Line[], pictures: ReadonlyMap<string, WordPi
     for (const index of failed) setAside.add(result[index]!.read);
   }
 }
+
+/** Would a change of take going into this sentence show? */
+const joinShows = (lines: readonly Line[], pictures: ReadonlyMap<string, WordPicture>, index: number): boolean =>
+  ![lastToken(lines[index - 1]!), firstToken(lines[index]!)].some((token) => (pictures.get(token) ?? UNKNOWN).shows === "visual");
 
 function suggestSentences(
   lines: readonly Line[], pictures: ReadonlyMap<string, WordPicture>, setAside: ReadonlySet<Read>, undecided: (index: number) => boolean,
@@ -728,10 +757,7 @@ function suggestSentences(
     }
     const pool = withPicture(line.reads.filter((read) => !setAside.has(read)), line.onCamera);
     let pick = pool.findLast((read) => read.exactStart && read.exactEnd) ?? pool.at(-1);
-    if (inHand !== null) {
-      const sides = [lastToken(lines[index - 1]!), firstToken(line)].map((token) => (pictures.get(token) ?? UNKNOWN).shows);
-      if (!sides.includes("visual")) pick = pool.find((read) => read.take.takeId === inHand) ?? pick;
-    }
+    if (inHand !== null && joinShows(lines, pictures, index)) pick = pool.find((read) => read.take.takeId === inHand) ?? pick;
     result[index] = pick ? { read: pick, whole: false } : null;
     inHand = pick?.take.takeId ?? null;
   });
@@ -891,7 +917,7 @@ function cutsOf(
 
 /**
  * Readings in use whose timing is uncertain: a cut that isn't clean, or a first
- * or last word that was never placed exactly, even where the take plays on.
+ * or last word that was never placed exactly, whether it is cut there or plays on.
  */
 function timingOf(stretches: readonly Stretch[], cuts: readonly (PresenterCut | null)[]): PresenterTimingIssue[] {
   return stretches.flatMap(({ pieces }, index): PresenterTimingIssue[] => {
@@ -905,7 +931,7 @@ function timingOf(stretches: readonly Stretch[], cuts: readonly (PresenterCut | 
       const opens = order === 0;
       const closes = order === readings.length - 1;
       const problem = (piece: Piece, side: "start" | "end", isCut: boolean): PresenterTimingReason | null =>
-        isCut ? edgeOf(piece, side).uncertain : edgeWordNotPlaced(piece, side) ? "edge_word_not_placed" : null;
+        (isCut ? edgeOf(piece, side).uncertain : null) ?? (edgeWordNotPlaced(piece, side) ? "edge_word_not_placed" : null);
       const found = [
         { piece: parts[0]!, reason: problem(parts[0]!, "start", opens) },
         { piece: parts.at(-1)!, reason: problem(parts.at(-1)!, "end", closes) },

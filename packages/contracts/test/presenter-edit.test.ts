@@ -625,6 +625,10 @@ describe("suggestions", () => {
     expect(order({ shotOn: null }, { shotOn: "2026-11-14" })).toBe(2);
     // Undated between two dated ones: the answer never depends on the order they are compared in.
     expect(order({ shotOn: "2026-12-08" }, { shotOn: null }, { shotOn: "2026-11-14" })).toBe(1);
+    // It doesn't split a day in two either: the times of that day are still compared.
+    const day = "2026-12-08";
+    expect(order({ shotOn: day, shotAt: "15:00:00" }, { shotOn: null }, { shotOn: day, shotAt: "09:00:00" })).toBe(1);
+    expect(order({ shotOn: day, shotAt: "09:00:00" }, { shotOn: null }, { shotOn: day, shotAt: "15:00:00" })).toBe(3);
   });
 
   it("a recording waiting for Check sync offers nothing yet, but a choice from it still plays", () => {
@@ -732,6 +736,87 @@ describe("found in review", () => {
     const result = check(back, takes);
     expect(plays(back, result)).toEqual(["T1 one two three", "T2 four five six"]);
     expect(result.cuts).toMatchObject([{ at: { tokenId: word(rowAt(back), "four") } }]);
+  });
+
+  describe("words said as a different number of words", () => {
+    // "kinda" was heard, but the catalogue can't say which of "kind" and "of" it is, so neither has a time.
+    const start = docOf(rowOf(1, "In fact the band was kind of ready to play."));
+    const read = { quietAfter: [4], reworded: { from: 5, to: 6, said: ["kinda"] } };
+    const takes = madeTakes(start, [{ reads: "R", readings: { 1: read } }, { reads: "R", readings: { 1: { quietAfter: [6] } } }]);
+    const chosen = choose(start, takes, [1]);
+
+    it("are never cut away at a quiet gap that may be before them", () => {
+      const split = retype(chosen, "of ready", "of. Ready");
+      const second = readingOf(takes, rowAt(start), 2, 1).readingId;
+      const document = change(split, letters(split, "ready", "play", second, 7, 9));
+      const result = check(document, takes);
+      expect(plays(document, result)).toEqual(["T1 in fact the band was kind of", "T2 ready to play"]);
+      expect(result.plays[0]).toMatchObject({ end: { from: "word_time", frame: null, uncertain: "no_measured_time", cannotCut: true } });
+      expect(result.cannotCut).toMatchObject([{ sentence: 1, side: "end", reason: "no_measured_time" }]);
+      expect(toFix(result)).toContain("uncertain_timing 1");
+      // Nor may the other side start in that gap, which would let the word in.
+      const first = readingOf(takes, rowAt(start), 1, 1).readingId;
+      const other = change(split, letters(split, "in", "of", second, 0, 6), letters(split, "ready", "play", first, 7, 9));
+      expect(check(other, takes).plays[1]).toMatchObject({ start: { from: "word_time", uncertain: "no_quiet_gap", cannotCut: false } });
+    });
+
+    it("still play as a sentence of their own, and leave a cut when that sentence is deleted", () => {
+      const split = retype(chosen, "was kind of ready", "was. Kind of. Ready");
+      expect(plays(split, check(split, takes))).toEqual(["T1 in fact the band was kind of ready to play"]);
+      const deleted = retype(split, " Kind of.", "");
+      const result = check(deleted, takes);
+      expect(plays(deleted, result)).toEqual(["T1 in fact the band was", "T1 ready to play"]);
+      expect(result.cuts).toMatchObject([{ withinTake: true, jumpCut: "warns" }]);
+    });
+
+    it("at the end of a row don't cut a recording that runs on, or doubt a clean cut", () => {
+      const two = docOf(rowOf(1, "The band was kind of."), rowOf(2, "Four five six."));
+      const ending = { reworded: { from: 3, to: 4, said: ["kinda"] } };
+      const on = madeTakes(two, [{ row: 0, reads: "R", readings: { 1: { ...ending, noCut: "runs_on_after" } } },
+        { row: 1, reads: "R", carriesOn: true, readings: { 1: { noCut: "runs_on_before" } } }]);
+      expect(check(choose(choose(two, on, [1]), on, [1], 1), on).cuts).toEqual([]);
+      const clean = madeTakes(two, [{ row: 0, reads: "R", readings: { 1: ending } }]);
+      expect(check(choose(two, clean, [1]), clean).timing).toEqual([]);
+    });
+  });
+
+  it("a clean cut beside a word placed only roughly is still uncertain timing", () => {
+    const start = docOf(rowOf(1, S2));
+    const takes = madeTakes(start, [{ reads: "RR", readings: { 1: { estimated: [2] } } }, { reads: "RR", readings: { 2: { estimated: [0] } } }]);
+    const result = check(choose(start, takes, [1, 2]), takes);
+    expect(result.plays).toMatchObject([{ end: { from: "clean_cut", uncertain: null } }, { start: { from: "clean_cut", uncertain: null } }]);
+    expect(result.timing).toMatchObject([
+      { sentence: 1, takeNumber: 1, reasons: ["edge_word_not_placed"] }, { sentence: 2, takeNumber: 2, reasons: ["edge_word_not_placed"] }]);
+    expect(toFix(result)).toEqual(["uncertain_timing 1", "jump_cut 2", "uncertain_timing 2"]);
+  });
+
+  describe("round what the editor chose, a whole read doesn't leave the take in hand on camera", () => {
+    const start = docOf(rowOf(1, S3));
+    const from = (document: ScriptDocumentV2, takes: PresenterTakes, ...edits: (number | null)[]) => {
+      const result = check(edits.length > 0 ? choose(document, takes, edits) : document, takes);
+      return [suggested(result), result.suggestions[0]!.wholeRow?.takeNumber ?? null];
+    };
+
+    it("stays with it on either side, and takes the latest where the join is hidden", () => {
+      const takes = madeTakes(start, reads("RRR", "RRR"));
+      expect(from(start, takes)).toEqual(["1:2 2:2 3:2", 2]);
+      expect(from(start, takes, 1, null, null)).toEqual(["2:1 3:1", 1]);
+      expect(from(start, takes, null, null, 1)).toEqual(["1:1 2:1", 1]);
+      expect(from(voiceOnly(start), takes, 1, null, null)).toEqual(["2:2 3:2", 2]);
+      expect(check(accept(choose(start, takes, [1, null, null]), takes), takes).toFix).toEqual([]);
+    });
+
+    it("works out each gap by itself", () => {
+      const six = docOf(rowOf(1, `${S3} Ten eleven twelve. Thirteen fourteen fifteen. Sixteen seventeen eighteen.`));
+      const takes = madeTakes(six, reads("RRRRRR", "RRRRRR", "RRRRRR"));
+      expect(from(six, takes, 1, null, 1, 2, null, 2)).toEqual(["2:1 5:2", null]);
+    });
+
+    it("also when that take doesn't read the whole row, but not when it can't fill the gap", () => {
+      const takes = madeTakes(start, [...reads("RRR", "EER"), { reads: "RRE" }]);
+      expect(from(start, takes, null, 3, null)).toEqual(["1:3 3:1", null]);
+      expect(from(start, takes, 3, null, null)).toEqual(["2:1 3:1", 1]);
+    });
   });
 
   it("a take stays in one piece when a later analysis keeps only some of its readings", () => {

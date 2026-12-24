@@ -27,6 +27,8 @@ export interface MadeReading {
   /** Positions timed only roughly, or not at all. */
   estimated?: number[];
   untimed?: number[];
+  /** Script words, by position and both included, said as a different number of words, so none is tied to one heard. */
+  reworded?: { from: number; to: number; said: string[] };
 }
 
 export interface MadeTake {
@@ -118,7 +120,17 @@ function madeReading(
   const said: string[] = [];
   const differences: ReadingDifference[] = [];
   const quietGaps: PublishedReading["quietGaps"] = [];
+  const { reworded } = made;
   const words = sentence.words.map((word, index): TimedWord | UntimedWord => {
+    if (reworded && index >= reworded.from && index <= reworded.to) {
+      if (index === reworded.from) {
+        differences.push({ kind: "changed", scriptFrom: index, scriptTo: reworded.to + 1, saidFrom: said.length, saidTo: said.length + reworded.said.length });
+        said.push(...reworded.said);
+        clock.heard += reworded.said.length;
+        clock.ms += reworded.said.length * STEP_MS;
+      }
+      return { scriptWordId: word.id, camera: "on", heard: null, timing: "missing", startMs: null, endMs: null };
+    }
     const spoken = made.said?.[index] ?? (spokenWords(word.text).join("") || "");
     if (spoken === "") {
       differences.push({ kind: "omitted", scriptFrom: index, scriptTo: index + 1, saidFrom: said.length, saidTo: said.length });
