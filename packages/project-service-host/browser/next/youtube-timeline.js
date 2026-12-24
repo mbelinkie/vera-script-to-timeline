@@ -7,6 +7,22 @@ import { transitionTrimStatus } from "./youtube-trim-projection.js";
 const prefix = "youtube-timeline";
 const px = value => `${value}px`;
 const kinds = ["camera", "highlight"];
+const PAGE_WIDTH = 1280;
+// One framing choice with a small picture of this page (#2004).
+export function presetButton(doc, preset, src) {
+  const node = doc.createElement("button"), shot = doc.createElement("span");
+  node.type = "button"; node.className = "yt-preset"; shot.className = "yt-preset__shot";
+  if (preset.crop) {
+    const { x, y, width } = preset.crop, img = doc.createElement("img");
+    img.src = src; img.alt = ""; img.draggable = false;
+    img.style.width = 100 * PAGE_WIDTH / width + "%";
+    img.style.left = -100 * x / width + "%";
+    img.style.top = -100 * y / (width * 9 / 16) + "%";
+    shot.append(img);
+  }
+  node.append(shot, preset.name); node.dataset.preset = preset.key;
+  return node;
+}
 const kindLabel = kind => kind === "camera" ? "camera frame" : "highlight";
 
 /**
@@ -89,14 +105,44 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
   menu.setAttribute("aria-label", "Word actions");
   const menuButtons = Object.fromEntries(kinds.map(kind => [kind, button("control", `Add ${kindLabel(kind)}`)]));
   const menuReason = make("div", "menu-reason");
-  menu.append(menuButtons.camera, menuButtons.highlight, menuReason);
+  // "Add camera frame" offers the page's framings directly: here for the clicked word, and in
+  // a bar above its button, where the word is chosen second. Without framings both stay as they were.
+  const presetSet = pick => {
+    const title = make("div", "menu-title", "Add camera frame"), grid = make("div", "presets"), reason = make("div", "menu-reason");
+    grid.classList.add("yt-presets");
+    const nodes = [];
+    return { parts: [title, grid, reason], nodes, fill(framings) {
+      for (const part of [title, grid]) part.hidden = !framings;
+      nodes.length = 0;
+      for (const choice of framings?.choices ?? []) {
+        const node = presetButton(doc, choice, framings.src);
+        node.disabled = !choice.crop;
+        listen(node, "click", () => pick(choice));
+        nodes.push(node);
+      }
+      grid.replaceChildren(...nodes);
+      reason.textContent = framings?.choices.find(choice => choice.reason)?.reason ?? "";
+      reason.hidden = !reason.textContent;
+    } };
+  };
+  const wordPresets = presetSet(choice => add(menuWord, "camera", choice));
+  const barPresets = presetSet(choice => {
+    bar.hidden = true; chosenPreset = choice; mode = "camera"; refreshChoice(); focus(addButtons.camera);
+  });
+  const bar = make("div", "menu");
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", "Choose a framing");
+  bar.append(...barPresets.parts);
+  bar.hidden = true;
+  menu.append(...wordPresets.parts, menuButtons.camera, menuButtons.highlight, menuReason);
   menu.hidden = true;
   const probe = make("span", "probe");
   probe.setAttribute("aria-hidden", "true");
-  surface.append(toolbar, choice, status, viewport, menu, probe);
+  surface.append(toolbar, choice, status, viewport, menu, bar, probe);
   root.append(surface);
 
   let disposed = false, state = null, geometry = null, structure = null;
+  let framings = null, chosenPreset = null;
   let mode = null, menuWord = null, current = null, latched = false;
   let wordNodes = new Map(), laneNodes = [], edgeNodes = [], drag = null, edgeDrag = null;
   let pairNodes = [], consumedClick = null, edgeFocus = null;
@@ -108,6 +154,16 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
   const focus = element => {
     if (element?.isConnected && !element.disabled && !element.hidden) element.focus({ preventScroll: true });
   };
+
+  const menuControls = () => [...wordPresets.nodes, menuButtons.camera, menuButtons.highlight];
+  const firstControl = () => menuControls().find(control => !control.disabled && !control.hidden);
+  function showFramings(next) {
+    if (JSON.stringify(next) === JSON.stringify(framings)) return;
+    framings = next;
+    menuButtons.camera.hidden = !!framings;
+    for (const set of [wordPresets, barPresets]) set.fill(framings);
+    if (!framings) { chosenPreset = null; bar.hidden = true; }
+  }
 
   function closeMenu(restore = false) {
     const old = menuWord;
@@ -124,7 +180,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       addButtons[kind].setAttribute("aria-pressed", String(mode === kind));
     }
     choice.hidden = mode === null;
-    guidance.textContent = mode === null ? "" : `Choose a word for the ${kindLabel(mode)}.`;
+    guidance.textContent = mode === null ? "" : `Choose a word for ${mode === "camera" && chosenPreset ? chosenPreset.name : "the " + kindLabel(mode)}.`;
     for (const [id, node] of wordNodes) {
       const eligible = mode !== null && canAdd(id, mode);
       const excluded = wordSeek(state, id) === null;
@@ -137,7 +193,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
 
   function clearMode(restore = false) {
     const old = mode;
-    mode = null;
+    mode = null; chosenPreset = null; bar.hidden = true;
     refreshChoice();
     if (restore && old !== null) focus(addButtons[old]);
   }
@@ -150,7 +206,9 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     if (r.right <= v.left || r.left >= v.right) { closeMenu(); return; }
     const s = surface.getBoundingClientRect();
     menu.style.left = px(Math.max(0, Math.min(r.left - s.left, surface.clientWidth - menu.offsetWidth)));
-    menu.style.top = px(r.bottom - s.top);
+    // The framings make a taller menu: open upward when there is no room below the word.
+    const below = menu.offsetHeight <= win.innerHeight - r.bottom - 8;
+    menu.style.top = px(framings && !below ? r.top - s.top - menu.offsetHeight : r.bottom - s.top);
   }
 
   function refreshMenu() {
@@ -165,11 +223,15 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
         ? "Word starts before In" : kind === "camera" ? "Camera frame overlaps an existing hold" : "Word is outside the use range";
       control.setAttribute("aria-label", control.disabled ? `Add ${kindLabel(kind)} — ${control.title}` : `Add ${kindLabel(kind)}`);
     }
+    wordPresets.nodes.forEach((node, i) => {
+      node.disabled = menuButtons.camera.disabled || !framings.choices[i].crop;
+      node.title = menuButtons.camera.title;
+    });
     menuReason.textContent = menuButtons.camera.title || menuButtons.highlight.title;
     menuReason.hidden = !menuReason.textContent;
     positionMenu();
     if (!menu.hidden && hadFocus && (!menu.contains(doc.activeElement) || doc.activeElement.disabled)) {
-      focus(kinds.map(kind => menuButtons[kind]).find(control => !control.disabled) ?? wordNodes.get(menuWord));
+      focus(firstControl() ?? wordNodes.get(menuWord));
     }
   }
 
@@ -194,12 +256,12 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     callbacks.onSeek(value);
   }
 
-  function add(id, kind) {
+  function add(id, kind, preset = kind === "camera" ? chosenPreset : null) {
     if (disposed || !canAdd(id, kind)) return;
     const fromChoice = mode !== null;
     closeMenu(!fromChoice);
     clearMode(fromChoice);
-    callbacks.onAdd({ kind, wordId: id });
+    callbacks.onAdd({ kind, wordId: id, ...(preset ? { preset: preset.key } : {}) });
   }
 
   function activateWord(id) {
@@ -211,7 +273,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     menuWord = id;
     menu.hidden = false;
     refreshMenu();
-    if (!menu.hidden) focus(kinds.map(kind => menuButtons[kind]).find(control => !control.disabled) ?? wordNodes.get(id));
+    if (!menu.hidden) focus(firstControl() ?? wordNodes.get(id));
   }
 
   function togglePlay() {
@@ -452,6 +514,11 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     const rebuild = mounting || key !== structure;
     const selectionChanged = JSON.stringify(old?.selected ?? null) !== JSON.stringify(state?.selected ?? null);
     structure = key;
+    showFramings(state && nextState.framings || null);
+    if (!bar.hidden && !anyAdd("camera")) {
+      if (bar.contains(doc.activeElement)) focus(addButtons.camera);
+      bar.hidden = true;
+    }
     if (mode !== null && !anyAdd(mode)) clearMode(choice.contains(doc.activeElement));
     if (rebuild) renderLayout();
     if (rebuild || old?.editable !== state?.editable || old?.clockAvailable !== state?.clockAvailable) {
@@ -476,7 +543,20 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     listen(addButtons[kind], "click", () => {
       if (disposed || !anyAdd(kind)) return;
       closeMenu();
-      mode = mode === kind ? null : kind;
+      if (kind === "camera" && framings && mode !== kind) {
+        const open = bar.hidden;
+        clearMode();
+        bar.hidden = !open;
+        if (!open) return;
+        const b = addButtons.camera.getBoundingClientRect(), s = surface.getBoundingClientRect();
+        bar.style.left = px(Math.max(0, Math.min(b.left - s.left, surface.clientWidth - bar.offsetWidth)));
+        bar.style.top = px(b.top - s.top - bar.offsetHeight - 4);
+        focus(barPresets.nodes.find(node => !node.disabled));
+        return;
+      }
+      const next = mode === kind ? null : kind;
+      clearMode();
+      mode = next;
       refreshChoice();
     });
     listen(menuButtons[kind], "click", () => {
@@ -626,6 +706,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
   });
   listen(doc, "pointerdown", event => {
     if (menuWord !== null && !menu.contains(event.target) && !words.contains(event.target)) closeMenu();
+    if (!bar.hidden && !bar.contains(event.target) && !addButtons.camera.contains(event.target)) bar.hidden = true;
   });
   listen(win, "blur", () => { if (edgeDrag) finishEdge("cancel"); });
   listen(surface, "keydown", event => {
@@ -655,6 +736,12 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       restoreEdgeFocus();
       return;
     }
+    if (event.key === "Escape" && !bar.hidden) {
+      event.preventDefault(); event.stopPropagation();
+      bar.hidden = true;
+      focus(addButtons.camera);
+      return;
+    }
     if (event.key === "Escape" && (menuWord !== null || mode !== null)) {
       event.preventDefault();
       event.stopPropagation();
@@ -662,7 +749,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       else clearMode(true);
       return;
     }
-    if (menu.contains(event.target)) return;
+    if (menu.contains(event.target) || bar.contains(event.target)) return;
     if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && canPlay()) {
       event.preventDefault();
       event.stopPropagation();

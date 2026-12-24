@@ -1450,6 +1450,9 @@
         "player": {
           "$ref": "#/$defs/YouTubePresentationPlayerV2"
         },
+        "topComment": {
+          "$ref": "#/$defs/YouTubePresentationCommentRectV2"
+        },
         "frames": {
           "type": "array",
           "minItems": 0,
@@ -1490,6 +1493,20 @@
         "y": { "type": "number", "minimum": 0, "maximum": 2880 },
         "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
         "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 }
+      }
+    },
+    "YouTubePresentationCommentRectV2": {
+      "description": "The first comment in page units (1280 by 2880), measured on one immutable capture revision. textRight is the right edge of its widest line; older captures do not have it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revisionId", "x", "y", "width", "height"],
+      "properties": {
+        "revisionId": { "$ref": "#/$defs/EntityId" },
+        "x": { "type": "number", "minimum": 0, "maximum": 1280 },
+        "y": { "type": "number", "minimum": 0, "maximum": 2880 },
+        "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
+        "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 },
+        "textRight": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 }
       }
     },
     "YouTubePresentationCapturePinV2": {
@@ -1587,6 +1604,7 @@
       }
     },
     "YouTubePresentationCropV2": {
+      "description": "Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1597,18 +1615,18 @@
       "properties": {
         "x": {
           "type": "number",
-          "minimum": 0,
+          "minimum": -2560,
           "maximum": 1280
         },
         "y": {
           "type": "number",
-          "minimum": 0,
+          "minimum": -1440,
           "maximum": 2880
         },
         "width": {
           "type": "number",
           "minimum": 160,
-          "maximum": 1280
+          "maximum": 2560
         }
       }
     },
@@ -1642,6 +1660,11 @@
             "linear",
             "cut"
           ]
+        },
+        "preset": {
+          "description": "The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.",
+          "type": "string",
+          "enum": ["whole_player", "video", "details", "top_comment"]
         }
       }
     },

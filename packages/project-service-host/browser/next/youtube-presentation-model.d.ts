@@ -37,3 +37,5 @@ export function toggleBody(projectId: string, head: Head, card: Card, projection
 export function setAuthoredBody(projectId: string, head: Head, card: Card, projection: YouTubePresentationProjection | null,
   frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"], clientMutationId: string):
   Omit<ReadBody, "rowId" | "payloadId" | "action"> & { clientMutationId: string; command: YouTubePresentationCommandV2 } | null;
+/** The acknowledged state with its measurements put back, to compare with what was saved. */
+export function remeasured(prior: YouTubePresentationV2, state: YouTubePresentationV2): YouTubePresentationV2;
