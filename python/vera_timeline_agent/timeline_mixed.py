@@ -325,6 +325,12 @@ _HELD_PICTURE = (
     "joining a shared picture is not done in place yet, so those rows have to be "
     "updated together"
 )
+# Quotes with pictures of their own are refused too: neither build says which it is.
+_MAY_HOLD_PICTURE = (
+    "neighboring quote rows from the same research may share one picture, and "
+    "neither build shows whether they would after this change, so those rows have "
+    "to be updated together"
+)
 
 
 def _check_held_pictures(
@@ -389,7 +395,7 @@ def _check_held_pictures(
                 for event in pictures[True].values()
             )
         if not shown:
-            raise MixedLayoutError(_HELD_PICTURE)
+            raise MixedLayoutError(_MAY_HOLD_PICTURE)
 
 
 def _warning_id(event: Mapping[str, Any]) -> str:
@@ -463,8 +469,9 @@ def _place_span(
             and twin["music"]["requestedEndFrame"] - other.extents[last][0] != inside
         ):
             raise MixedLayoutError(
-                "music ends partway through a row that this change re-times. "
-                "Changing where music ends is not done in place yet"
+                "music ends partway through a row, and that place moves with this "
+                "change or with one left out. Changing where music ends is not done "
+                "in place yet, so those rows have to be updated together"
             )
     ideal = music["requestedEndFrame"] - record["startFrame"]
     length = requested - start

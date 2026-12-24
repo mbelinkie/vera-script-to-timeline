@@ -1,6 +1,7 @@
 """Small scripts built by the real compiler, to check #593's projection against.
 
-A row is (number, frames) or (number, frames, "quote"). The timeline runs at ten
+A row is (number, frames) or (number, frames, "quote"); an "own page" row is a
+quote over a picture no other row uses. The timeline runs at ten
 frames a second, so a row's frames are tenths of a second.
 """
 
@@ -82,7 +83,11 @@ def _slate(number: int, frames: int) -> dict[str, Any]:
 
 
 def _quote(
-    number: int, frames: int, frozen: Mapping[str, Any], deps: dict[str, Any]
+    number: int,
+    frames: int,
+    frozen: Mapping[str, Any],
+    deps: dict[str, Any],
+    revision: str,
 ) -> dict[str, Any]:
     """A spoken row whose whole length is a quote over the shared page picture."""
     base = number * 100
@@ -157,7 +162,7 @@ def _quote(
             "researchProjectId": uid(80),
             "ownerKind": "web_capture",
             "ownerId": uid(81),
-            "revisionId": uid(82),
+            "revisionId": revision,
             "original": {
                 "versionId": "retained-v1",
                 "sha256": "a" * 64,
@@ -243,6 +248,7 @@ def compile_script(
     bed: tuple[int, int, int] | None = None,
     trim: int | None = None,
     pinned_out: int | None = None,
+    cue: bool = False,
     note: tuple[int, int] | None = None,
     headings: Mapping[int, str] | None = None,
 ) -> tuple[Any, Any]:
@@ -250,17 +256,17 @@ def compile_script(
 
     ``bed`` is a song's first row, last row and length in frames; ``trim`` is
     where it starts in its file and ``pinned_out`` where it must end there
-    instead. ``note`` sits on the cut between two rows. ``headings`` go before
-    the numbered rows.
+    instead. A ``cue`` plays the song's own length, wherever that ends. ``note``
+    sits on the cut between two rows. ``headings`` go before the numbered rows.
     """
-    request = (tuple(rows), bed, trim, pinned_out, note, *(headings or {}).items())
+    request = (tuple(rows), bed, trim, pinned_out, cue, note, *(headings or {}).items())
     manifest, view = _compiled(request)
     return copy.deepcopy(manifest), copy.deepcopy(view)
 
 
 @cache
 def _compiled(request: tuple[Any, ...]) -> tuple[Any, Any]:
-    rows, bed, trim, pinned_out, note, *headings = request
+    rows, bed, trim, pinned_out, cue, note, *headings = request
     data = ROOT / "tests/data/authoring_v2/compiler-dependencies-v2.json"
     deps = json.loads(data.read_text())
     frozen = copy.deepcopy(deps)
@@ -292,7 +298,8 @@ def _compiled(request: tuple[Any, ...]) -> tuple[Any, Any]:
         if not kind:
             blocks.append(_slate(number, frames))
             continue
-        blocks.append(_quote(number, frames, frozen, deps))
+        page = uid(number * 100 + 11 if kind == ["own page"] else 82)
+        blocks.append(_quote(number, frames, frozen, deps, page))
     words = [block["text"] for block in blocks if block["type"] == "narration"]
     deps["document"]["textHash"] = _digest("\n".join(words))
     document: dict[str, Any] = {
@@ -359,6 +366,16 @@ def _compiled(request: tuple[Any, ...]) -> tuple[Any, Any]:
                 )
             )
             span["timing"][pin[0]] = pin[1]
+        if cue:
+            span["timing"] = {
+                "timelineIn": {
+                    "kind": "row_edge",
+                    "blockId": row_id(first),
+                    "edge": "start",
+                },
+                "sourceInFrame": 0,
+                "sourceOutFrame": frames,
+            }
         document["rowAudioSpans"] = [span]
         deps["musicBindings"] = [
             {

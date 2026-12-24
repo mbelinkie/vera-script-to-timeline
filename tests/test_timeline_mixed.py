@@ -361,6 +361,14 @@ def test_music_that_may_be_fixed_at_its_end_is_not_stretched() -> None:
         _project(THREE, after, {2}, after, bed=(1, 3, 60), pinned_out=50)
 
 
+def test_a_cue_ending_in_a_row_that_another_change_moves_waits_for_both() -> None:
+    """Cut to #2106: row 4 alone never moves the cue's end."""
+    before: list[Row] = [(1, 10), (2, 10), (3, 10), (4, 10)]
+    after: list[Row] = [(1, 10), (2, 12), (3, 10), (4, 14)]
+    with pytest.raises(MixedLayoutError, match="have to be updated together"):
+        _project(before, after, {4}, after, bed=(1, 3, 24), cue=True)
+
+
 def test_music_of_unknown_length_is_not_made_longer() -> None:
     changed = {"row-1": ("clip-row-1", 6), "row-2": ("clip-row-2", 14)}
     bm, bv, cm, cv = _pair(changed, bed="theme")
@@ -390,6 +398,16 @@ def test_quotes_that_share_a_picture_change_length_together_or_not_at_all() -> N
     for chosen in ({2}, {3}):
         with pytest.raises(MixedLayoutError, match="share one picture"):
             _project(QUOTES, after, chosen, after)
+
+
+def test_neighboring_quotes_with_their_own_pictures_are_updated_together() -> None:
+    """Cut to #2106: these could be chosen one at a time."""
+    before: list[Row] = [(1, 10), (2, 10, "own page"), (3, 10, "own page")]
+    after: list[Row] = [(1, 10), (2, 12, "own page"), (3, 16, "own page")]
+    _assert_as_compiled(before, after, {2, 3}, after)
+    for chosen in ({2}, {3}):
+        with pytest.raises(MixedLayoutError, match="may share one picture"):
+            _project(before, after, chosen, after)
 
 
 def test_a_row_put_between_or_taken_from_between_quotes_is_refused() -> None:
