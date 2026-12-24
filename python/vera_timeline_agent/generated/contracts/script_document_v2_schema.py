@@ -250,6 +250,15 @@ class YouTubePresentationPlayerRectV2(TypedDict):
     height: float
 
 
+class YouTubePresentationCommentRectV2(TypedDict):
+    revisionId: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+    textRight: NotRequired[float]
+
+
 class YouTubePresentationCapturePinV2(TypedDict):
     captureId: EntityId
     revisionId: EntityId
@@ -286,6 +295,7 @@ class YouTubePresentationFrameV2(TypedDict):
     last: YouTubePresentationWordV2
     crop: YouTubePresentationCropV2
     outgoing: Literal["ease", "linear", "cut"]
+    preset: NotRequired[Literal["whole_player", "video", "details", "top_comment"]]
 
 
 class YouTubePresentationBoxV2(TypedDict):
@@ -1048,6 +1058,7 @@ class YouTubePresentationV2(TypedDict):
     capture: YouTubePresentationCapturePinV2
     template: YouTubePresentationTemplatePinV2
     player: NotRequired[YouTubePresentationPlayerV2]
+    topComment: NotRequired[YouTubePresentationCommentRectV2]
     frames: list[YouTubePresentationFrameV2]
     groups: list[YouTubePresentationHighlightV2]
 

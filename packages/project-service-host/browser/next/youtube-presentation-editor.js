@@ -1,5 +1,5 @@
 import { mountYouTubeViewport } from "./youtube-viewport.js";
-import { mountYoutubeTimeline } from "./youtube-timeline.js";
+import { mountYoutubeTimeline, presetButton } from "./youtube-timeline.js";
 import { normalizedSupport, transitionTrimStatus } from "./youtube-trim-projection.js";
 import { overlaps, validateTimeline, wordAction } from "./youtube-timeline-model.js";
 import { appliedInspectorWidth, preferredInspectorWidth, selectionFromViewport,
@@ -30,7 +30,7 @@ export function createPresentationEditorController({ projection, current, publis
     ready = value.resolution?.status === "ready" ? value.resolution : null;
   };
   adopt(projection);
-  let edgeGesture = null, cameraDraft = null, cameraGuideX = null;
+  let edgeGesture = null, cameraDraft = null, cameraGuides = null;
   let draft = null, transaction = null, locked = false, message = "";
   const base = () => projection.timing.status === "word" ? projection.timing.sourceBasis : null;
   let imageSrc = null, selection = null, pending = null, gesture = null, disposed = false;
@@ -123,24 +123,27 @@ export function createPresentationEditorController({ projection, current, publis
     const sourceResolution = cropResolution(liveRect, projection.pageWidth, projection.pageHeight,
       projection.capture, projection.outputRaster);
     return {
-      selection, item, pending, transition, edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
+      selection, item, pending, transition, framings: projection.framings ?? [], edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
       cropResolution: sourceResolution,
       canUndo: editable() && historyAvailable("undo"), canRedo: editable() && historyAvailable("redo"),
       selectedLabel,
       viewport: { pageWidth: projection.pageWidth, pageHeight: projection.pageHeight, imageSrc,
-        sourceId: imageSrc ? saved.capture.rasterDigest : undefined, frames, highlights, draftRect: draft, cameraGuideX,
+        sourceId: imageSrc ? saved.capture.rasterDigest : undefined, frames, highlights, draftRect: draft,
+        cameraGuideX: cameraGuides?.guideX ?? null, cameraGuideY: cameraGuides?.guideY ?? null,
         ...viewportSelection(selection, saved), liveRect,
         editable: editable(), mode: pending?.kind === "highlight" && commit ? "draw" : "select" },
       timeline: timeline ? { ...edgeModel, highlights: draftHighlights, holds, pairs: layout?.pairs, sourceTimeSeconds: null, playing: false, clockAvailable: false,
+        framings: imageSrc && commit && projection.framings?.length ? { src: imageSrc, choices: projection.framings } : null,
         editable: editable(), selected: selection?.kind === "transition" ? selection : selection && { kind: selection.kind, id: selection.id } } : null,
     };
   };
+  const presetFor = key => projection.framings?.find(preset => preset.key === key && preset.crop);
   const change = () => { if (active()) publish(snapshot()); };
   const emit = value => { if (active()) intent({ identity: projection.identity, ...value }); };
   const cancel = () => {
     if (pending?.anchor && (pending.kind === "camera" || !commit)) emit({ type: "cancel-add", kind: pending.kind, anchor: pending.anchor });
     if (gesture?.target && !commit) emit({ type: "geometry", selection: gesture.target, sample: { ...gesture.sample, phase: "cancel" } });
-    pending = gesture = draft = edgeGesture = cameraDraft = cameraGuideX = null;
+    pending = gesture = draft = edgeGesture = cameraDraft = cameraGuides = null;
   };
   const select = next => {
     if (!active() || transaction || locked || !saved?.enabled || !imageSrc || !next) return;
@@ -151,7 +154,7 @@ export function createPresentationEditorController({ projection, current, publis
     if (!active() || !editable()) return;
     const token = {};
     const before = projection;
-    transaction = token; pending = gesture = draft = edgeGesture = cameraDraft = cameraGuideX = null; message = ""; change();
+    transaction = token; pending = gesture = draft = edgeGesture = cameraDraft = cameraGuides = null; message = ""; change();
     let result;
     try { result = await action(before); } catch { result = { ok: false, message: "Presentation save could not be confirmed. Reopen this footage." }; }
     if (!active() || transaction !== token) return;
@@ -211,6 +214,14 @@ export function createPresentationEditorController({ projection, current, publis
       cancel();
       saveCamera(changeCameraTransition(saved, base(), pair.from, pair.to, outgoing), "Change camera transition");
     },
+    /** Swap the selected frame's framing, or put an adjusted one back. */
+    setPreset(key) {
+      const preset = presetFor(key);
+      if (!preset || !active() || !editable() || !commit || selection?.kind !== "camera") return;
+      cancel();
+      saveCamera(structuredClone(saved.frames).map(frame => frame.id === selection.id
+        ? { ...frame, crop: { ...preset.crop }, preset: key } : frame), "Change framing");
+    },
     deleteCamera() {
       if (selection?.kind === "camera" && editable() && active()) {
         cancel();
@@ -247,9 +258,10 @@ export function createPresentationEditorController({ projection, current, publis
           emit({ type: "geometry", selection: g.target, sample }); return;
         }
         if (g.target?.kind === "camera") {
-          const { frames, guideX } = sample.phase === "cancel" ? { frames: null, guideX: null } : cameraCropProposal(saved, g.target.id, sample);
+          const { frames, ...guides } = sample.phase === "cancel" ? { frames: null } :
+            cameraCropProposal(saved, g.target.id, { ...sample, videoCenterY: projection.videoCenterY });
           cameraDraft = terminal ? null : frames;
-          cameraGuideX = terminal ? null : guideX;
+          cameraGuides = terminal ? null : guides;
           if (sample.phase === "end" && frames && !same(frames, saved.frames)) { saveCamera(frames, "Change camera crop"); return; }
           change(); return;
         }
@@ -312,7 +324,7 @@ export function createPresentationEditorController({ projection, current, publis
         if (phase === "move") { edgeGesture.proposal = proposal; change(); }
         else { edgeGesture = null; save(proposal, "Edit highlight timing"); change(); }
       },
-      onAdd({ kind, wordId }) {
+      onAdd({ kind, wordId, preset }) {
         if (!active() || !wordAction(timeline, wordId, kind, editable()) || projection.timing.status !== "word") return;
         const ordinal = base().holds.findIndex(hold => hold.ref.tokenId === wordId);
         const anchor = anchorAt(base(), ordinal);
@@ -320,7 +332,7 @@ export function createPresentationEditorController({ projection, current, publis
         cancel();
         if (kind === "camera" && commit) {
           const id = newId();
-          saveCamera(addCameraFrame(projection, wordId, id), "Add camera frame", { kind: "camera", id });
+          saveCamera(addCameraFrame(projection, wordId, id, presetFor(preset)), "Add camera frame", { kind: "camera", id });
           return;
         }
         pending = { kind, anchor };
@@ -349,7 +361,7 @@ export function createPresentationEditorController({ projection, current, publis
     resize(available) { return appliedInspectorWidth(width, available, MIN_CANVAS, DIVIDER); },
     setWidth(value) { if (active()) width = preferredInspectorWidth(value); return width; },
     done() { if (!active() || transaction) return; cancel(); disposed = true; close(); },
-    dispose() { disposed = true; transaction = pending = gesture = draft = edgeGesture = cameraDraft = cameraGuideX = null; },
+    dispose() { disposed = true; transaction = pending = gesture = draft = edgeGesture = cameraDraft = cameraGuides = null; },
   };
 }
 
@@ -417,14 +429,21 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       // Camera editing retains the exact versioned intent boundary.
       shell.dispatchEvent(new win.CustomEvent("vera:youtube-presentation-intent", { bubbles: true, detail }));
     } });
-  let lastSelectedCamera = null, lastTransitionSelection = null;
+  let lastSelectedCamera = null, lastTransitionSelection = null, revealFraming = false;
+  // Picking a framing brings its frame into view, even when it was already there.
+  const pickFraming = key => {
+    revealFraming = true;
+    controller.setPreset(key);
+    if (!controller.snapshot().busy) { revealFraming = false; viewport.revealSelection(); }
+  };
   function render(state) {
     if (disposed) return;
     const heldFocus = shell.contains(doc.activeElement);
     shell.setAttribute("aria-busy", String(state.busy));
     viewport?.update(state.viewport);
     const selectedCamera = state.selection?.kind === "camera" ? state.selection.id : null;
-    if (selectedCamera && selectedCamera !== lastSelectedCamera) viewport?.revealSelection();
+    if (selectedCamera && (selectedCamera !== lastSelectedCamera || revealFraming && !state.busy)) viewport?.revealSelection();
+    if (!state.busy) revealFraming = false;
     lastSelectedCamera = selectedCamera;
     sourceStatus.hidden = !!state.viewport.imageSrc;
     timeline?.update(state.timeline);
@@ -485,6 +504,28 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       const item = state.item;
       make("h3", "yt-editor__heading", details, (state.selection.kind === "camera" ? "Camera frame" : "Highlight") +
         (state.selectedLabel ? " " + state.selectedLabel.label : ""));
+      if (state.selection.kind === "camera" && commit && state.viewport.imageSrc && state.framings.length) {
+        const chosen = state.framings.find(preset => preset.key === item.preset && preset.crop);
+        const adjusted = chosen && !same(chosen.crop, item.crop);
+        make("p", "yt-editor__framing", details, "Framing" + (chosen ? " · " + chosen.name + (adjusted ? " (adjusted)" : "") : ""));
+        const grid = make("div", "yt-presets", details);
+        const framing = (node, key, action) => {
+          node.dataset.action = action;
+          // While saving, stay focusable so keyboard undo remains inside the editor.
+          node.setAttribute("aria-disabled", String(!state.viewport.editable));
+          listen(node, "click", () => { if (node.getAttribute("aria-disabled") !== "true") pickFraming(key); });
+        };
+        for (const preset of state.framings) {
+          const node = presetButton(doc, preset, state.viewport.imageSrc);
+          grid.append(node);
+          framing(node, preset.key, "preset:" + preset.key);
+          node.setAttribute("aria-pressed", String(preset === chosen && !adjusted));
+          node.disabled = !preset.crop;
+        }
+        const reason = state.framings.find(preset => preset.reason)?.reason;
+        if (reason) make("p", "yt-editor__hint", details, reason);
+        if (adjusted) framing(button(details, "Reset to " + chosen.name, () => {}), chosen.key, "reset-preset");
+      }
       if (!state.selectedLabel) make("p", "", details, "Timing needs review");
       if (state.selectedLabel?.status === "inactive") {
         const laneItem = state.timeline?.[state.selection.kind === "camera" ? "holds" : "highlights"]
@@ -496,7 +537,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
         make("p", "yt-editor__hint", details, "Shortened by the current trim. Extend the trim to restore the original timing automatically.");
       }
       if (state.selection.kind === "camera") {
-        make("p", "", details, "Crop: " + item.crop.width + " × " + item.crop.width * 9 / 16);
+        make("p", "", details, "Crop: " + Math.round(item.crop.width) + " × " + Math.round(item.crop.width * 9 / 16));
         if (commit) {
           const remove = button(details, "Delete camera frame", () => {
             if (remove.getAttribute("aria-disabled") !== "true") controller.deleteCamera();

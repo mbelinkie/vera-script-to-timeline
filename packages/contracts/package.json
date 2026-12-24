@@ -46,6 +46,7 @@
     "./authoring-v2-page": "./src/authoring-v2-page.ts",
     "./page-revision": "./src/page-revision.ts",
     "./youtube-page-composite": "./src/youtube-page-composite.ts",
+    "./youtube-camera-presets": "./src/youtube-camera-presets.ts",
     "./transition-menu-v2": "./src/transition-menu-v2.ts",
     "./highlight-appearance": "./src/highlight-appearance.ts",
     "./youtube-presentation-evaluator": "./src/youtube-presentation-evaluator.ts",
