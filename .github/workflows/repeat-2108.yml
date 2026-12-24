@@ -1,0 +1,35 @@
+name: Repeat live authoring tests
+on:
+  push:
+    branches: [claude/2108-repeat-live]
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: live-authoring at 2x, runs ${{ matrix.first }} to ${{ matrix.first + 4 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [1, 6, 11, 16]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Run the file 5 times
+        working-directory: packages/project-service-host
+        run: |
+          export SLOW=2 SLOW_LOG="$RUNNER_TEMP/pages.log"
+          : > "$SLOW_LOG"; failed=0
+          for i in 0 1 2 3 4; do
+            code=0; start=$SECONDS
+            NODE_OPTIONS="--import $PWD/test/slow-pages.mjs" npx vitest run --maxWorkers=1 test/live-authoring.browser.test.ts > "$RUNNER_TEMP/run.log" 2>&1 || code=$?
+            echo "RUN $((${{ matrix.first }} + i)) exit $code $((SECONDS - start))s slowed pages so far $(wc -l < "$SLOW_LOG") load $(cut -d' ' -f1 /proc/loadavg)"
+            grep -E "Tests " "$RUNNER_TEMP/run.log"
+            if [ $code != 0 ]; then failed=$((failed + 1)); grep -E "FAIL|Error|Waited|waiting for" "$RUNNER_TEMP/run.log" | head -20; fi
+          done
+          echo "RESULT failed $failed of 5"; [ $failed = 0 ]
