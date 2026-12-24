@@ -23,7 +23,8 @@ from .review_transitions import (
 
 Json = dict[str, Any]
 
-DECIDE = ["Accept Resolve", "Keep current script", "Defer"]
+KEEP = "Keep current script"
+DECIDE = ["Accept Resolve", KEEP, "Defer"]
 COMBINE = ["Accept Resolve", "Keep current script", "Combine both changes", "Defer"]
 IMAGE_PREFIXES = ("still-", "gfx-", "ph-")
 CROSS_HEADING = "One script visual cannot cross a section heading."
@@ -358,6 +359,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
     # Rows as they sit in Resolve now (non-music clips only).
     spans: dict[str, tuple[int, int]] = {}
     removed_rows: list[str] = []
+    slides: dict[str, int] = {}
     edited: dict[str, set[str]] = {}
     for row in saved:
         clips = [i for i in row["items"] if not is_music(i)]
@@ -371,7 +373,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         alive.sort(key=lambda pair: pair[0]["trackKind"] != "audio")
         deltas = Counter(p[0] - i["startFrame"] for i, p in alive)
         if alive:
-            slide = deltas.most_common(1)[0][0]
+            slide = slides[row["rowId"]] = deltas.most_common(1)[0][0]
             anchors = [p for i, p in alive if p[0] - i["startFrame"] == slide]
             spans[row["rowId"]] = (
                 min(p[0] for p in anchors),
@@ -453,7 +455,14 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
             covered = [
                 r for r in now_order if spans[r][0] < end and start < spans[r][1]
             ]
-            entry = {"item": item, "row": row["rowId"], "covers": covered}
+            earlier = [r for r in now_order if spans[r][1] <= start]
+            entry = {
+                "item": item,
+                "row": row["rowId"],
+                "covers": covered,
+                # The row a clip in a gap follows, or none before the first row.
+                "after": earlier[-1] if earlier and not covered else None,
+            }
             if is_music(item):
                 entry["kind"] = "music"
                 entry["owner"] = covered[0] if covered else row["rowId"]
@@ -462,9 +471,8 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
                 entry["owner"] = covered[0]
                 entry.update(_cover(item, covered[0], saved, spans, kinds, fixture))
             elif not covered:
-                before = [r for r in now_order if spans[r][1] <= start]
                 entry["kind"] = "new-row"
-                entry["owner"] = f"{before[-1]}b" if before else "r0b"
+                entry["owner"] = f"{earlier[-1]}b" if earlier else "r0b"
             elif len({sections.get(r) for r in covered}) > 1:
                 entry["kind"] = "crosses-heading"
                 entry["owner"] = covered[0]
@@ -512,6 +520,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "removed": removed_rows,
         "nowOrder": now_order,
         "starts": {key: span[0] for key, span in spans.items()},
+        "slides": slides,
         "moved": sorted(moved, key=now_order.index),
         "edited": edited,
         "trades": _trades(lost, gained, order),
@@ -602,7 +611,7 @@ def _merge_cards(cards: list[Json]) -> list[Json]:
         for other in [*matches[1:], card]:
             first["rows"].extend(r for r in other["rows"] if r not in first["rows"])
             first["kinds"] = sorted(set(first["kinds"]) | set(other["kinds"]))
-            for key in ("blockedReason", "dormant", "fulfils"):
+            for key in ("blockedReason", "dormant", "fulfils", "transitionReason"):
                 if other.get(key):
                     first[key] = other[key]
         for absorbed in matches[1:]:
@@ -936,11 +945,25 @@ def outbound_cards(
     for owner in owner_order:
         if owner in owners:
             raw.append(_card("outbound", [owner], kinds=["music"]))
+    corrections = future.get("corrections", [])
     cards = _merge_cards(raw)
     for marker in changes["markers"]:
         cards.append(_card("outbound", [marker], kinds=["marker"], marker=True))
     unproved, parted = unproved_neighbors(fixture, order, changes["added"])
     cards.extend(outbound_transition_cards(fixture, order, parted))
+    # Kept over Resolve's edit: the row goes back to the script on Update.
+    cards = _merge_cards(
+        cards
+        + [
+            _card(
+                "outbound",
+                c["rows"],
+                kinds=["resolve-correction"],
+                transitionReason=c["cannotUpdate"],
+            )
+            for c in corrections
+        ]
+    )
 
     offline = set(future.get("offline", []))
     source_rows = {
@@ -958,6 +981,7 @@ def outbound_cards(
         and e["provenance"].get("sourceId") in offline
     )
     resolve_rows = outbound_resolve_rows(fixture)
+    resolve_rows -= {row for c in corrections for row in c["rows"]}
     for card in cards:
         rows = set(card["rows"])
         if rows & resolve_rows:

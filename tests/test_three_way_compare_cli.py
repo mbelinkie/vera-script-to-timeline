@@ -429,6 +429,16 @@ def test_reconcile_to_new_script(case: dict[str, Any], tmp_path: Path) -> None:
     with pytest.raises(FileExistsError):
         cli.compare_offline(**kwargs)
 
+    # The next outbound review puts the row back, until Resolve changes it again.
+    given = _run(case)["outboundReviewInput"]
+    (queued,) = given["resolveCorrections"]
+    assert queued["rows"] == [row["rowId"]] and given["resolveChangedRows"] == []
+    item["changes"]["durationFrames"]["after"] = 80
+    case["observation_path"].write_text(json.dumps(observation))
+    given = _run(case)["outboundReviewInput"]
+    assert given["resolveCorrections"] == []
+    assert given["staleCorrections"] == given["resolveChangedRows"] == [row["rowId"]]
+
 
 def test_unplaced_clip_blocks_writes_but_keeps_the_inbound_cards(
     case: dict[str, Any], tmp_path: Path

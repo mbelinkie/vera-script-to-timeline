@@ -20,6 +20,7 @@ from .build_stage_receipt import canonical_json
 from .inbound_write import reconcile_script
 from .music_input import match_row_audio_treatment
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
+from .review_corrections import corrected_rows, current_corrections
 from .review_memory import last_review, memory_path, remember_review
 from .review_target_rules import inbound_review, outbound_resolve_rows
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
@@ -237,9 +238,9 @@ def compare_offline(
         "currentDocument": current,
     }
     review = {**snapshots, "baselineMap": saved, "observation": observed}
+    memory = memory_path(current, saved)
+    history = last_review(memory)
     if inbound:
-        memory = memory_path(current, saved)
-        history = last_review(memory)
         inbound_result = inbound_review(review, history, answers)
         comparison["inboundReview"] = inbound_result
         if reconciled_script is not None:
@@ -248,7 +249,7 @@ def compare_offline(
             )
             with reconciled_script.open("xb") as target:
                 target.write(replacement)
-            remember_review(memory, inbound_result)
+            remember_review(memory, inbound_result, review, history)
     if inbound and outbound and comparison["inboundReview"]["cannotTell"]:
         # Keep the inbound cards, but never offer an update over an unplaced clip.
         comparison["outboundReviewBlocked"] = (
@@ -256,15 +257,22 @@ def compare_offline(
         )
     elif outbound:
         comparison["outboundReviewInput"] = outbound_review_input(
-            review, offline_sources
+            review, offline_sources, last_review(memory)
         )
     return comparison
 
 
 def outbound_review_input(
-    review: dict[str, Any], offline_sources: Sequence[str] = ()
+    review: dict[str, Any],
+    offline_sources: Sequence[str] = (),
+    history: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Supply S05 with editorial conflicts and missing media by source identity."""
+    """Supply S05 with editorial conflicts and missing media by source identity.
+
+    A row answered Keep current script is no longer a conflict: it goes back to
+    the script. If Resolve changed it again since, it is a conflict once more.
+    """
+    corrections, stale = current_corrections(review, history or {})
     missing = {
         item["resolveItemId"]
         for row in review["observation"]["rows"]
@@ -288,7 +296,11 @@ def outbound_review_input(
         "baselineManifest": review["baselineManifest"],
         "currentDocument": review["currentDocument"],
         "currentManifest": review["currentManifest"],
-        "resolveChangedRows": sorted(outbound_resolve_rows(review)),
+        "resolveChangedRows": sorted(
+            outbound_resolve_rows(review) - corrected_rows(corrections)
+        ),
+        "resolveCorrections": corrections,
+        "staleCorrections": sorted(corrected_rows(stale)),
         "offlineSourceIds": sorted(sources),
     }
 

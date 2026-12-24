@@ -52,6 +52,16 @@ export interface OutboundReviewInput {
   readonly currentDocument: DocumentSnapshot;
   readonly baselineManifest: ManifestSnapshot;
   readonly currentManifest: ManifestSnapshot;
+  /** Resolve edits answered "Keep current script" in the last inbound review. */
+  readonly resolveCorrections?: readonly ResolveCorrection[];
+}
+
+export interface ResolveCorrection {
+  readonly rows: readonly string[];
+  readonly resolveItemIds: readonly string[];
+  /** For clips in a gap, which have no script row: the row they follow. */
+  readonly afterRowId: string | null;
+  readonly cannotUpdate: string | null;
 }
 
 interface VersionNotice {
@@ -241,6 +251,8 @@ function mergeCards(raw: OutboundReviewCard[]): OutboundReviewCard[] {
     for (const other of [...others, next]) {
       first.rows.push(...other.rows.filter((row) => !first.rows.includes(row)));
       first.kinds = [...new Set([...first.kinds, ...other.kinds])].sort();
+      const reason = first.cannotUpdate ?? other.cannotUpdate;
+      if (reason) first.cannotUpdate = reason;
     }
     for (const absorbed of others) merged.splice(merged.indexOf(absorbed), 1);
   }
@@ -357,7 +369,7 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
     owners.add(owner);
   }
 
-  const cards = mergeCards([
+  let cards = mergeCards([
     ...runs(added, after).map((rows) => card(rows, "rows-added")),
     ...runs(removed, before).map((rows) => card(rows, "rows-removed")),
     ...runs(moved, after).map((rows) => card(rows, "rows-moved")),
@@ -382,7 +394,16 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   for (const { boundary, kind, reason } of transitions.changes) {
     cards.push({ ...card([boundary], kind), ...(reason ? { cannotUpdate: reason } : {}) });
   }
+  // Kept over Resolve's edit: the row goes back to the script on Update.
+  const corrections = input.resolveCorrections ?? [];
+  cards = mergeCards([...cards, ...corrections.map(({ rows, cannotUpdate }) =>
+    ({ ...card([...rows], "resolve-correction"), ...(cannotUpdate ? { cannotUpdate } : {}) }))]);
   const order = presentationOrder(baselineDocument, currentDocument);
+  for (const { rows, afterRowId } of corrections) {
+    for (const row of rows) {
+      if (!row.includes("|") && !order.has(row)) order.set(row, afterRowId === null ? -0.5 : order.get(afterRowId)! + 0.25);
+    }
+  }
   // A transition sits on the divider just before its second row.
   const place = (row: string) => row.includes("|") ? order.get(row.slice(row.indexOf("|") + 1))! - 0.5 : order.get(row)!;
   const rank = (entry: OutboundReviewCard) => Math.min(...entry.rows.map(place));

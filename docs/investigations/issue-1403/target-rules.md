@@ -64,6 +64,8 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 - **T16. A Blocked card has no choices** and says why.
 - **T17. Deferred last review.** A row that was deferred in the last review and still differs is marked "Deferred last review" (I08). This needs VERA to remember Defers between reviews.
 
+- **T25. Keep current script queues a correction.** The next outbound review gives those rows one Selected card that puts them back to the script, sharing the card with any script change there. The correction remembers what Resolve held. If Resolve changes the row again, it lapses and the row is Blocked until it is reviewed. Correcting an unreadable transition, or a row beside a transition, stays Blocked.
+
 ### The outbound review (script → Resolve)
 
 - **T18. Every script change starts Selected.** That includes:

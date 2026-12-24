@@ -1,0 +1,152 @@
+"""#2067: Keep current script queues a Resolve correction for the next Update."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_review_transitions import case as with_transitions
+from test_review_transitions import native, plan
+from vera_timeline_agent.review_memory import last_review, remember_review
+from vera_timeline_agent.review_target_cli import DEFAULT_ROOT, scenario_history
+from vera_timeline_agent.review_target_rules import (
+    RESOLVE_FIRST,
+    inbound_review,
+    outbound_cards,
+)
+from vera_timeline_agent.review_transitions import NEIGHBOR_UNPROVED, UNKNOWN_EFFECT
+from vera_timeline_agent.three_way_compare_cli import outbound_review_input
+
+Json = dict[str, Any]
+KEEP = "Keep current script"
+
+
+def example(name: str) -> tuple[Json, Json]:
+    folder = DEFAULT_ROOT / name
+    return json.loads((folder / "inbound.json").read_text()), scenario_history(folder)
+
+
+def kept(data: Json, history: Json, folder: Path, choice: str = KEEP) -> Json:
+    """Answer every card, save the review and open it again."""
+    cards = inbound_review(data, history)["cards"]
+    answers = {c["rows"][0]: choice for c in cards if not c["blocked"]}
+    path = folder / "review.json"
+    remember_review(path, inbound_review(data, history, answers), data, history)
+    return {**history, **last_review(path)}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "C01",
+        "C02",
+        "C03a",
+        "C04",
+        "C05",
+        "C06",
+        "C07",
+        "C08",
+        "C11",
+        "C12",
+        "C13",
+        "C15a",
+        "C15b",
+        "C15c",
+        "C17a",
+        "C17b",
+        "C18",
+        "I02",
+        "I03",
+        "I09",
+    ],
+)
+def test_keep_queues_one_selected_correction_for_the_same_rows(
+    name: str, tmp_path: Path
+) -> None:
+    data, history = example(name)
+    before = inbound_review(data, history)["cards"]
+    after = kept(data, history, tmp_path)
+    (queued,) = after["corrections"]
+    assert queued["resolveItemIds"]
+    given = outbound_review_input(data, (), after)
+    assert given["resolveCorrections"] == [queued] and not given["staleCorrections"]
+    assert not set(given["resolveChangedRows"]) & set(queued["rows"])
+    (card,) = outbound_cards(data, after)[0]
+    assert set(before[0].get("coveredRows", before[0]["rows"])) == set(card["rows"])
+    assert "resolve-correction" in card["kinds"]
+    assert (card["disposition"], card["blockedReason"]) == ("selected", None)
+
+
+def test_defer_queues_nothing_and_the_row_stays_blocked(tmp_path: Path) -> None:
+    data, history = example("C17a")
+    after = kept(data, history, tmp_path, "Defer")
+    assert after["corrections"] == []
+    (card,) = outbound_cards(data, after)[0]
+    assert card["blockedReason"] == RESOLVE_FIRST
+
+
+def test_an_edit_made_after_the_answer_is_never_overwritten(tmp_path: Path) -> None:
+    data, history = example("C17a")
+    after = kept(data, history, tmp_path)
+    row = next(r for r in data["observation"]["rows"] if r["rowId"] == "r15")
+    clip = next(i for i in row["items"] if i.get("changes"))
+    clip["changes"]["durationFrames"]["after"] -= 1
+    given = outbound_review_input(data, (), after)
+    assert given["resolveCorrections"] == [] and given["staleCorrections"] == ["r15"]
+    assert given["resolveChangedRows"] == ["r15"]
+
+
+def test_a_ripple_from_another_row_keeps_the_correction(tmp_path: Path) -> None:
+    data, history = example("C18")
+    after = kept(data, history, tmp_path)
+    for row in data["baselineMap"]["rows"]:
+        if row["startFrame"] < 1500:
+            continue
+        items = next(
+            r["items"]
+            for r in data["observation"]["rows"]
+            if r["rowId"] == row["rowId"]
+        )
+        for item, saved in zip(items, row["items"], strict=False):
+            change = item.setdefault("changes", {}).setdefault(
+                "startFrame",
+                {"before": saved["startFrame"], "after": saved["startFrame"]},
+            )
+            change["after"] += 24
+            item["status"] = [s for s in item["status"] if s != "unchanged"] or [
+                "moved"
+            ]
+    given = outbound_review_input(data, (), after)
+    assert [c["rows"] for c in given["resolveCorrections"]] == [["r6"]]
+
+
+def test_an_older_memory_file_still_opens(tmp_path: Path) -> None:
+    path = tmp_path / "review.json"
+    path.write_text('["r13"]\n')
+    assert last_review(path) == {"deferred": ["r13"], "corrections": []}
+
+
+def test_keeping_a_cut_queues_an_added_transition_for_removal(tmp_path: Path) -> None:
+    data = with_transitions(seen=[native()])
+    after = kept(data, {}, tmp_path)
+    (queued,) = after["corrections"]
+    assert queued["rows"] == ["r13|r14"] and queued["resolveItemIds"] == ["native-t"]
+    (card,) = outbound_cards(data, after)[0]
+    assert card["disposition"] == "selected"
+
+
+def test_an_unreadable_transition_stays_blocked_after_keep(tmp_path: Path) -> None:
+    data = with_transitions(seen=[native(name=None)])
+    after = kept(data, {}, tmp_path)
+    (card,) = outbound_cards(data, after)[0]
+    assert card["blockedReason"] == UNKNOWN_EFFECT
+    given = outbound_review_input(data, (), after)
+    # Neither row beside it may be written.
+    assert given["resolveChangedRows"] == ["r13", "r14"]
+
+
+def test_correcting_a_row_beside_a_transition_is_blocked(tmp_path: Path) -> None:
+    data = with_transitions("C03b", built=[plan()], seen=[native()])
+    after = kept(data, {}, tmp_path)
+    (card,) = outbound_cards(data, after)[0]
+    assert card["rows"] == ["r13"] and card["blockedReason"] == NEIGHBOR_UNPROVED

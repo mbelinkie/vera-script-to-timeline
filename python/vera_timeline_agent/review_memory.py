@@ -1,10 +1,15 @@
-"""Last completed inbound review for a script and managed timeline (T17)."""
+"""Last completed inbound review for a script and managed timeline (T17).
+
+It keeps the rows answered Defer, and the Resolve corrections queued by Keep.
+"""
 
 import hashlib
 import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+from .review_corrections import corrections_for
 
 
 def deferred_rows(review: Mapping[str, Any]) -> list[str]:
@@ -31,15 +36,26 @@ def memory_path(document: Mapping[str, Any], saved: Mapping[str, Any]) -> Path:
     return Path.home() / ".local/state/vera/inbound-review" / f"{key}.json"
 
 
-def last_review(path: Path) -> dict[str, list[str]]:
+def last_review(path: Path) -> dict[str, list[Any]]:
     try:
-        rows = json.loads(path.read_bytes())
+        saved = json.loads(path.read_bytes())
     except FileNotFoundError:
-        rows = []
-    return {"deferred": rows}
+        saved = []
+    if isinstance(saved, list):
+        # Before corrections were queued, the file held only the deferred rows.
+        saved = {"deferred": saved}
+    return {"deferred": [], "corrections": [], **saved}
 
 
-def remember_review(path: Path, review: Mapping[str, Any]) -> None:
-    rows = deferred_rows(review)
+def remember_review(
+    path: Path,
+    review: Mapping[str, Any],
+    case: Mapping[str, Any],
+    history: Mapping[str, Any] | None = None,
+) -> None:
+    saved = {
+        "deferred": deferred_rows(review),
+        "corrections": corrections_for(case, history or {}, review["cards"]),
+    }
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path.write_text(json.dumps(rows) + "\n")
+    path.write_text(json.dumps(saved) + "\n")

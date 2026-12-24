@@ -6,6 +6,8 @@ import {
 /** outboundReviewInput from three_way_compare_cli --outbound. */
 export interface OutboundComparison extends OutboundReviewInput {
   readonly resolveChangedRows: readonly string[];
+  /** Rows whose "Keep current script" no longer matches Resolve. They need a new inbound review. */
+  readonly staleCorrections?: readonly string[];
   readonly offlineSourceIds: readonly string[];
 }
 
@@ -47,7 +49,11 @@ export function buildOutboundReview(
       : kinds[0] === "row-edited" ? "cut" : "structural";
     return {
       id: outboundHash({ rows, kinds }), order, kind, blocked,
-      edits: rows.map(rowId => ({ rowId, kinds: kinds.join(",") })),
+      edits: rows.map(rowId => {
+        const items = (input.resolveCorrections ?? []).filter(item => item.rows.includes(rowId))
+          .flatMap(item => item.resolveItemIds);
+        return { rowId, kinds: kinds.join(","), ...(items.length ? { resolveItemIds: items.join(",") } : {}) };
+      }),
     };
   });
   const chosen = selectOutbound(changes, selection);
