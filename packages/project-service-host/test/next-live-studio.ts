@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Page, type Route } from "playwright";
 import { expect } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
@@ -19,7 +19,7 @@ export function narration(text: string): NarrationBlockV2 {
     overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1 };
 }
 
-export interface Studio { h: Fixture; rows: string[]; open: (who: string, query?: string) => Promise<Page>; errors: string[] }
+export interface Studio { h: Fixture; rows: string[]; open: (who: string, query?: string, beforeLoad?: (page: Page) => Promise<void>) => Promise<Page>; errors: string[] }
 
 /** A saved script of plain rows, and one browser process for each person who opens it. */
 export async function studio(texts: string[], work: (s: Studio) => Promise<void>, started?: Fixture) {
@@ -37,7 +37,7 @@ export async function opened(h: Fixture, work: (s: Studio) => Promise<void>) {
   const browsers: Browser[] = [], errors: string[] = [];
   try {
     const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
-    await work({ h, errors, rows: document.activeDraft.blocks.map(row => row.id), async open(who, query = "") {
+    await work({ h, errors, rows: document.activeDraft.blocks.map(row => row.id), async open(who, query = "", beforeLoad) {
       const browser = await chromium.launch();
       browsers.push(browser);
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -54,6 +54,7 @@ export async function opened(h: Fixture, work: (s: Studio) => Promise<void>) {
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
       page.on("pageerror", error => errors.push(who + ": " + error.message));
+      await beforeLoad?.(page);
       await page.goto(h.origin + "/next/?project=" + h.projectId + query);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       return page;
@@ -107,3 +108,28 @@ export const place = (page: Page) => page.evaluate(() => {
   };
   return [root.getAttribute("data-prose"), offset(selection.anchorNode!, selection.anchorOffset), offset(selection.focusNode!, selection.focusOffset)];
 });
+
+// #2108: page.route() can resolve before a busy page's requests really go through it. A route added
+// just before the key that sends the request then never sees it, and its test waits for nothing.
+// So these pages have their route from before they load, and a test only says which request it wants.
+const wanted = new WeakMap<Page, Map<string, (route: Route) => void>>();
+export async function interceptable(page: Page) {
+  const next = new Map<string, (route: Route) => void>();
+  wanted.set(page, next);
+  await page.route(/\/(?:checkpoints|document)$/u, async route => {
+    const path = new URL(route.request().url()).pathname.split("/").at(-1)!, take = next.get(path);
+    if (!take) return route.continue();
+    next.delete(path);
+    take(route);
+  });
+}
+/** Press Enter and hold the next request to `path` that follows. The caller lets it go on, or ends it. */
+export async function enterAndHold(page: Page, path: "checkpoints" | "document", what: string) {
+  const held = new Promise<Route>(resolve => { wanted.get(page)!.set(path, resolve); });
+  await page.keyboard.press("Enter");
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { reject(new Error(`Waited 10 s after Enter, and the page never sent ${what} (…/${path}).`)); }, 10_000);
+  });
+  try { return await Promise.race([held, late]); } finally { clearTimeout(timer); }
+}
