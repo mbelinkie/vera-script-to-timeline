@@ -1,0 +1,40 @@
+/* #2046: the strip belongs to the dark frame, directly above the script (design rule 4). */
+#next-script-lock {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  min-height: 33px;
+  padding: 4px 14px;
+  border-bottom: 1px solid #262b33;
+  background: #14171c;
+  color: #e7e4dd;
+  font: 500 12.5px/1.4 Inter, sans-serif;
+}
+#next-script-lock strong {
+  font-weight: 700;
+}
+#next-script-lock label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  cursor: pointer;
+}
+#next-script-lock label[aria-busy="true"] {
+  cursor: progress;
+}
+#next-script-lock input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #c49b50;
+}
+#next-script-lock input:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+#next-script-lock [role="alert"] {
+  color: #efb0ad;
+}

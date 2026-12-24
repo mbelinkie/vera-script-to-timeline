@@ -335,6 +335,7 @@ export function createEdits({ document, status, remount }) {
     get live() { return !!writer?.live; },
     get request() { return writer?.request; },
     settledHead: () => writer?.settledHead?.(),
+    setScriptLock: on => writer?.setScriptLock?.(on) ?? Promise.resolve(false),
     get openPresence() { return writer?.openPresence; },
     onPaintedText(paint) { paintTyping = paint; },
     paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
@@ -343,7 +344,8 @@ export function createEdits({ document, status, remount }) {
     /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
     async refresh(restore) {
       if (!writer || writing || composing || redraws) return;
-      const rowId = activeRow();
+      // Nothing typed into a script that takes no edits is kept for later, as before the redraw.
+      const rowId = edits.writable ? activeRow() : null;
       await runWriting(rowId ?? null, async () => {
         let place = null;
         await redraw(taking => { place = restore(taking); });
@@ -802,6 +804,8 @@ export function mountTyping(root, edits, footer) {
     edits.composition(false);
     const prose = editableProse(event.target);
     if (prose && edits.writable) flush(prose);
+    // The script stopped taking edits while this was being composed: keep it to copy.
+    else if (prose && event.data) edits.retain(event.data);
   };
   const keydown = (event) => {
     const prose = editableProse(event.target);

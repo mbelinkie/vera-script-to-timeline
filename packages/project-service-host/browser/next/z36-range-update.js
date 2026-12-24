@@ -1,4 +1,4 @@
-import { canEditAuthoring } from "./authoring-role.js";
+import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
 import { footageOccurrences } from "./z31-footage-model.js";
 import { dismissOverlay } from "./z64-overlays.js";
 import { cardForUse, mediaFailed, mediaUnbuildable, messages, playedRange, playedText, rangeFailure, rangePair, rangeText,
@@ -40,7 +40,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   });
   // The script being drawn; a choice elsewhere can only follow a redraw.
   const script = () => mounted.saved.head.document;
-  const canChoose = () => canEditAuthoring(mounted?.saved.headerContext?.role) && !!mounted.edits?.writable;
+  const canChoose = () => canEditAuthoring(scriptPageRole(mounted?.saved)) && !!mounted.edits?.writable;
   const announce = text => { live.textContent = ""; window.setTimeout(() => { live.textContent = text; }, 80); };
 
   const signature = () => footageOccurrences(script()).filter(card => card.clipId)

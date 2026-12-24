@@ -86,6 +86,7 @@ export class CollaborationClient {
   private readonly drafts: RetainedRestoreDraft[] = [];
   private pendingDraft: RetainedRestoreDraft | undefined;
   private pendingDraftMissedRestore = false;
+  private refusedByLock = 0;
   private lockAsked = false;
   private finishing = false;
   private keptOfflineDraft = false;
@@ -194,6 +195,9 @@ export class CollaborationClient {
       toBase64(Y.encodeStateVector(this.doc)) === this.status.stateVector;
   }
 
+  /** How many times this client has kept a draft because the script was locked first. Earlier sessions do not count. */
+  get lockRefusals(): number { return this.refusedByLock; }
+
   /** The script is locked, or is about to be, and this person may not change it. */
   get lockedOut(): boolean { return this.finishing || (this.status?.scriptLock !== undefined && !this.canEdit); }
 
@@ -286,6 +290,7 @@ export class CollaborationClient {
       ...(this.draftBasis && { basis: this.draftBasis }) };
     this.drafts.push(draft);
     this.pendingDraft = draft;
+    if (reason) this.refusedByLock += 1;
     // Before this connection's first document update, the Restore was missed while away.
     this.pendingDraftMissedRestore = !this.handshaken && !reason;
     void this.saveRestoreDraft();

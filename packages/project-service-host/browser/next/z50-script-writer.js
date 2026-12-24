@@ -236,7 +236,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return { document: live.document() ?? document, settled: state.settled && !queued, revision: state.revision, digest: state.digest, undoEpoch,
       undo: live.labels("undo"), redo: live.labels("redo"),
       save: queued && state.save === "saved" ? "saving" : state.save,
-      message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && !sortingOwner && state.writable, sorting: !!sortingOwner, restoreLocked: false, restoreVerified: false };
+      message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && !sortingOwner && state.writable, lock: state.lock, refused: !!state.refused, sorting: !!sortingOwner, restoreLocked: false, restoreVerified: false };
   };
   const unsaved = () => !!(queued || saving || dirty || pending || trustedPending || placementPending);
   // `settled`: the document is exactly the saved revision named beside it.
@@ -860,6 +860,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     request: live?.send,
     settledHead: live?.settledHead,
     busy: () => queued > 0,
+    /** #2046: only a signed-in session has anyone to lock out. */
+    ...(live?.setScriptLock && { setScriptLock: on => live.setScriptLock(on) }),
     redrawSoon: () => live?.redrawSoon(),
     presentationHistoryAvailable(card, direction) {
       return read().save === "saved" && read().writable && presentationHistoryEntry(card, direction);

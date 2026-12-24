@@ -191,7 +191,7 @@ async function showComments(project, event, detail) {
     return;
   }
   const scrollTop = document.getElementById("next-page-scroller")?.scrollTop ?? 0;
-  const next = {project:project.project, head:project.head, headerContext:project.headerContext};
+  const next = {project:project.project, head:project.head, headerContext:project.headerContext, scriptLocked:project.scriptLocked};
   runtime.dispose();
   params.set("panel", "comments");
   const load = beginLoad(next);
