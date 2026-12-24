@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
-import { copyFile, mkdtemp, readFile, readdir, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,7 +23,8 @@ const make = (...args: string[]) => execFileSync("ffmpeg", ["-nostdin", "-v", "e
 const sha = async (path: string) => createHash("sha256").update(await readFile(path)).digest("hex");
 
 beforeAll(async () => {
-  media = await mkdtemp(join(tmpdir(), "vera-local-files-"));
+  // macOS reaches its temporary folder through a link; the app always checks the real folder.
+  media = await mkdtemp(join(await realpath(tmpdir()), "vera-local-files-"));
   make("-f", "lavfi", "-i", "testsrc=size=320x180:rate=25:duration=2", "-f", "lavfi", "-i", "sine=duration=2",
     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", at("harbor.mov"));
   make("-i", at("harbor.mov"), "-c", "copy", at("harbor.mkv"));
@@ -66,6 +67,29 @@ describe("checking the chosen file", () => {
     const { facts, derivatives } = await checkLocalFile(at("sideways.jpg"), tools, never);
     expect(facts).toMatchObject({ width: 48, height: 64 });
     expect([derivatives.thumbnail!.readUInt32BE(16), derivatives.thumbnail!.readUInt32BE(20)]).toEqual([48, 64]);
+  });
+
+  it("reads every camera direction, whichever way this FFmpeg reports it", async () => {
+    // Red in the top left corner only, so each turn and mirror puts it somewhere different.
+    make("-f", "lavfi", "-i", "color=blue:size=64x48,drawbox=0:0:24:16:red:fill", "-frames:v", "1", at("corner.jpg"));
+    const jpeg = await readFile(at("corner.jpg"));
+    const corners = ["", "top left", "top right", "bottom right", "bottom left", "top left", "top right", "bottom right", "bottom left"];
+    for (let orientation = 1; orientation <= 8; orientation += 1) {
+      const exif = Buffer.from(`4578696600004d4d002a00000008000101120003000000010${orientation.toString(16).padStart(3, "0")}000000000000`, "hex");
+      const app1 = Buffer.concat([Buffer.from([0xff, 0xe1, 0, exif.length + 2]), exif]);
+      await writeFile(at("turned.jpg"), Buffer.concat([jpeg.subarray(0, 2), app1, jpeg.subarray(2)]));
+      const { facts, derivatives } = await checkLocalFile(at("turned.jpg"), tools, never);
+      const [width, height] = orientation >= 5 ? [48, 64] : [64, 48];
+      expect(facts, `orientation ${orientation}`).toMatchObject({ width, height });
+      // The copy is already upright, and must not carry the note that would turn it again.
+      expect(derivatives.thumbnail!.includes("eXIf")).toBe(false);
+      await writeFile(at("turned.png"), derivatives.thumbnail!);
+      const pixels = execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-i", at("turned.png"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+      const red = (x: number, y: number) => pixels[(y * width + x) * 3]! > 128;
+      const found = [["top left", 4, 4], ["top right", width - 5, 4], ["bottom left", 4, height - 5],
+        ["bottom right", width - 5, height - 5]].filter(([, x, y]) => red(x as number, y as number)).map(([name]) => name);
+      expect(found, `orientation ${orientation}`).toEqual([corners[orientation]]);
+    }
   });
 
   it("makes a square-pixel preview no longer than the original, as Research requires", async () => {

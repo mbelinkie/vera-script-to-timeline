@@ -171,7 +171,7 @@ interface ProbeStream {
 interface Probe {
   format?: { format_name?: string; duration?: string };
   streams?: ProbeStream[];
-  frames?: { tags?: { Orientation?: string } }[];
+  frames?: { tags?: { Orientation?: string }; side_data_list?: { displaymatrix?: string }[] }[];
 }
 
 async function probe(tools: LocalFileTools, file: FileHandle, signal: AbortSignal, demuxers: string, args: readonly string[]): Promise<Probe | null> {
@@ -183,7 +183,24 @@ async function probe(tools: LocalFileTools, file: FileHandle, signal: AbortSigna
 
 const side = (value: number | undefined): value is number =>
   Number.isSafeInteger(value) && value! > 0 && value! <= MAX_SIDE;
+/** FFmpeg 8 carries a photo's Exif (its direction, and where it was taken) on the frame, past -map_metadata. */
+const bare = "sidedata=mode=delete";
 const fit = "scale=w='min(320,iw)':h='min(320,ih)':force_original_aspect_ratio=decrease";
+
+/** Exif orientations 1 to 8 as the signs of a display matrix's a, b, c and d. */
+const ORIENTATION_MATRICES = ["", "1,0,0,1", "-1,0,0,1", "-1,0,0,-1", "1,0,0,-1", "0,1,1,0", "0,1,-1,0", "0,-1,-1,0", "0,-1,1,0"];
+
+/** FFmpeg up to 7 reports the Exif note as a tag; FFmpeg 8 turns it into a display matrix. */
+function pictureOrientation(frame: NonNullable<Probe["frames"]>[number] | undefined): number {
+  const tag = frame?.tags?.Orientation?.trim();
+  if (tag) return Number(tag);
+  const matrix = frame?.side_data_list?.find((data) => data.displaymatrix)?.displaymatrix;
+  // Each line is an offset and three numbers: "00000000:  0  65536  0".
+  const rows = matrix?.trim().split("\n").map((line) => line.replace(/^\s*\d+:/, "").trim().split(/\s+/).map(Number));
+  if (!rows || rows.length < 2) return 1;
+  const signs = [rows[0]![0], rows[0]![1], rows[1]![0], rows[1]![1]].map((value) => Math.sign(value ?? 0) || 0).join(",");
+  return Math.max(1, ORIENTATION_MATRICES.indexOf(signs));
+}
 
 async function checkPicture(open: Opener, tools: LocalFileTools, signal: AbortSignal) {
   const found = await open((file) => probe(tools, file, signal, PICTURE_DEMUXERS,
@@ -195,12 +212,12 @@ async function checkPicture(open: Opener, tools: LocalFileTools, signal: AbortSi
     throw new LocalFileRefusal("picture_too_large", 422, "This picture is too large. Use one of 25 megapixels or fewer.");
   }
   // A camera's sideways photo is stored flat with a note saying which way is up.
-  const orientation = Number(found?.frames?.[0]?.tags?.Orientation?.trim() ?? 1);
+  const orientation = pictureOrientation(found?.frames?.[0]);
   const turn = ["", "", "hflip", "hflip,vflip", "vflip", "transpose=0", "transpose=1", "transpose=3", "transpose=2"][orientation] ?? "";
   const render = async (jpeg: boolean) => {
     const name = jpeg ? "thumbnail.jpg" : "thumbnail.png";
     const [bytes] = await open((file) => ffmpegToFiles(tools, file, signal, PICTURE_DEMUXERS, (folder) => ({
-      args: ["-noautorotate", "-i", "fd:", "-map", "0:v:0", "-map_metadata", "-1", "-vf", [turn, fit].filter(Boolean).join(","),
+      args: ["-noautorotate", "-i", "fd:", "-map", "0:v:0", "-map_metadata", "-1", "-vf", [turn, fit, bare].filter(Boolean).join(","),
         "-frames:v", "1", ...(jpeg ? ["-c:v", "mjpeg", "-q:v", "5"] : ["-c:v", "png", "-pix_fmt", "rgba"]), join(folder, name)],
       outputs: [[name, MAX_THUMBNAIL_BYTES]],
     })));
