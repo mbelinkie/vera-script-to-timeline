@@ -1,7 +1,10 @@
 import {
   applyProjectAuthorizationMigration,
   applySharedCatalogMigration,
+  applySharedDictionaryMigration,
   SHARED_CATALOG_MIGRATION_NAME,
+  SHARED_DICTIONARY_MIGRATION_DIGEST,
+  SHARED_DICTIONARY_MIGRATION_NAME,
   SHARED_CATALOG_MIGRATION_DIGEST,
   MIGRATION_DIGEST,
   MIGRATION_NAME,
@@ -18,6 +21,7 @@ import {
   applyProjectIdeasMigration,
   applyProjectPresenterRecordingsMigration,
   applyProjectSubtitleCopiesMigration,
+  applyProjectDictionaryMigration,
   PROJECT_COMMENTS_MIGRATION,
   PROJECT_COMMENTS_MIGRATION_DIGEST,
   PROJECT_CONTRIBUTION_REVIEW_MIGRATION,
@@ -32,6 +36,8 @@ import {
   PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST,
   PROJECT_SUBTITLE_COPIES_MIGRATION,
   PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
+  PROJECT_DICTIONARY_MIGRATION,
+  PROJECT_DICTIONARY_MIGRATION_DIGEST,
 } from "@vera/project-documents";
 import {
   applyProjectBuildsMigration,
@@ -39,10 +45,12 @@ import {
   BUILD_REFUSALS_MIGRATION_DIGEST,
   BUILD_BAR_RESULTS_MIGRATION, BUILD_BAR_RESULTS_MIGRATION_DIGEST,
   CATALOG_CREDENTIAL_MIGRATION, CATALOG_CREDENTIAL_MIGRATION_DIGEST,
+  FROZEN_BUILD_SOURCE_MIGRATION, FROZEN_BUILD_SOURCE_MIGRATION_DIGEST,
   LATEST_MUSIC_WARNINGS_MIGRATION,
   LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST,
   PROJECT_BUILDS_MIGRATION,
   PROJECT_BUILDS_MIGRATION_DIGEST,
+  RESOLVE_INVENTORY_MIGRATION, RESOLVE_INVENTORY_MIGRATION_DIGEST,
 } from "@vera/project-builds";
 
 import {
@@ -88,6 +96,7 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_presenter_analysis_recordings",
   "stt_presenter_takes",
   "stt_presenter_readings",
+  "stt_project_dictionary_words",
   "stt_build_pairing_offers",
   "stt_project_build_agents",
   "stt_build_submissions",
@@ -98,6 +107,9 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_build_preflight_refusals",
   "stt_project_latest_music_warnings",
   "stt_build_bar_results",
+  "stt_resolve_checks",
+  "stt_resolve_computers",
+  "stt_resolve_items",
   "stt_live_heads",
   "stt_live_updates",
   "stt_live_clients",
@@ -114,11 +126,14 @@ export const EXPECTED_MIGRATIONS = [
   { name: PROJECT_SUBTITLE_COPIES_MIGRATION, version: 5, checksum: PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST },
   { name: PROJECT_CONTRIBUTION_REVIEW_MIGRATION, version: 6, checksum: PROJECT_CONTRIBUTION_REVIEW_MIGRATION_DIGEST },
   { name: PROJECT_PRESENTER_RECORDINGS_MIGRATION, version: 7, checksum: PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST },
+  { name: PROJECT_DICTIONARY_MIGRATION, version: 8, checksum: PROJECT_DICTIONARY_MIGRATION_DIGEST },
   { name: PROJECT_BUILDS_MIGRATION, version: 1, checksum: PROJECT_BUILDS_MIGRATION_DIGEST },
   { name: BUILD_REFUSALS_MIGRATION, version: 1, checksum: BUILD_REFUSALS_MIGRATION_DIGEST },
   { name: LATEST_MUSIC_WARNINGS_MIGRATION, version: 1, checksum: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
   { name: BUILD_BAR_RESULTS_MIGRATION, version: 1, checksum: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
   { name: CATALOG_CREDENTIAL_MIGRATION, version: 1, checksum: CATALOG_CREDENTIAL_MIGRATION_DIGEST },
+  { name: FROZEN_BUILD_SOURCE_MIGRATION, version: 1, checksum: FROZEN_BUILD_SOURCE_MIGRATION_DIGEST },
+  { name: RESOLVE_INVENTORY_MIGRATION, version: 1, checksum: RESOLVE_INVENTORY_MIGRATION_DIGEST },
   { name: PROJECT_COLLABORATION_MIGRATION, version: 1, checksum: PROJECT_COLLABORATION_MIGRATION_DIGEST },
   { name: DOCUMENT_BASIS_MIGRATION, version: 1, checksum: DOCUMENT_BASIS_DIGEST },
 ] as const;
@@ -184,6 +199,7 @@ export async function applyQaMigrations(
     await applyProjectSubtitleCopiesMigration(db);
     await applyProjectContributionReviewMigration(db);
     await applyProjectPresenterRecordingsMigration(db);
+    await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
     await applyProjectCollaborationMigration(db);
     const receipts = await db.query<{
@@ -247,6 +263,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_presenter_analysis_recordings: APPEND,
   stt_presenter_takes: APPEND,
   stt_presenter_readings: APPEND,
+  stt_project_dictionary_words: ["SELECT", "INSERT", "DELETE"],
   stt_build_pairing_offers: HEAD,
   stt_project_build_agents: HEAD,
   stt_build_submissions: APPEND,
@@ -257,6 +274,9 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_build_preflight_refusals: APPEND,
   stt_project_latest_music_warnings: HEAD,
   stt_build_bar_results: APPEND,
+  stt_resolve_checks: APPEND,
+  stt_resolve_computers: HEAD,
+  stt_resolve_items: HEAD,
   stt_live_heads: HEAD,
   stt_live_updates: APPEND,
   stt_live_clients: APPEND,
@@ -265,6 +285,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
 export const SHARED_EXPECTED_MIGRATIONS = [
   ...EXPECTED_MIGRATIONS,
   { name: SHARED_CATALOG_MIGRATION_NAME, version: 3, checksum: SHARED_CATALOG_MIGRATION_DIGEST },
+  { name: SHARED_DICTIONARY_MIGRATION_NAME, version: 4, checksum: SHARED_DICTIONARY_MIGRATION_DIGEST },
 ] as const;
 
 export class SharedDatabaseRefusal extends Error {
@@ -397,9 +418,11 @@ export async function applySharedAuthoringMigrations(db: SqlClient): Promise<rea
   await applyProjectSubtitleCopiesMigration(db);
   await applyProjectContributionReviewMigration(db);
   await applyProjectPresenterRecordingsMigration(db);
+  await applyProjectDictionaryMigration(db);
   await applyProjectBuildsMigration(db);
   await applyProjectCollaborationMigration(db);
   await applySharedCatalogMigration(db);
+  await applySharedDictionaryMigration(db);
   await applySharedRuntimeGrants(db);
   return await verifySharedReceipts(db);
 }

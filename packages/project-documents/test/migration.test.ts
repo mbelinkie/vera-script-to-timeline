@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { PGlite } from "@electric-sql/pglite";
+import { projectDictionaryWordKey } from "@vera/contracts/project-dictionary";
 import { applyProjectAuthorizationMigration } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -10,6 +11,9 @@ import {
   applyProjectHistoryMigration,
   applyProjectPresenterRecordingsMigration,
   applyProjectSubtitleCopiesMigration,
+  applyProjectDictionaryMigration,
+  PROJECT_DICTIONARY_MIGRATION,
+  PROJECT_DICTIONARY_MIGRATION_DIGEST,
   PROJECT_COMMENTS_MIGRATION,
   PROJECT_COMMENTS_MIGRATION_DIGEST,
   PROJECT_DOCUMENTS_MIGRATION,
@@ -415,5 +419,60 @@ describe("forward-only STT comment schema 002", () => {
       "SELECT count(*)::integer AS count FROM stt_comment_events WHERE project_id=$1", [project],
     );
     expect(history.rows[0]?.count).toBe(1);
+  });
+});
+
+describe("forward-only STT project dictionary schema 008", () => {
+  it("requires project documents, pins the new receipt, preserves prior receipts, and stores typed words", async () => {
+    const db = await database();
+    await expect(applyProjectDictionaryMigration(db)).rejects.toThrow();
+    expect((await db.query("SELECT migration_name FROM vera_schema_migrations WHERE migration_name=$1",
+      [PROJECT_DICTIONARY_MIGRATION])).rows).toEqual([]);
+    await applyProjectDocumentsMigration(db);
+    const before = (await db.query("SELECT * FROM vera_schema_migrations ORDER BY migration_name")).rows;
+    const actor = randomUUID(), a = randomUUID(), b = randomUUID();
+    await db.query("INSERT INTO vera_identity_actors(id,issuer,subject) VALUES($1,'test','dictionary-owner')", [actor]);
+    for (const project of [a, b]) {
+      await db.query("INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
+        "VALUES($1,'Existing project',$2,$3,$4)", [project, actor, randomUUID(), "sha256:" + "a".repeat(64)]);
+    }
+    await applyProjectDictionaryMigration(db);
+    const typed = "\u0958".repeat(64);
+    const key = projectDictionaryWordKey(typed);
+    expect([...key]).toHaveLength(128);
+    const insert = "INSERT INTO stt_project_dictionary_words(project_id,word_key,word) VALUES($1,$2,$3)";
+    await db.query(insert, [a, key, typed]);
+    await db.query(insert, [b, key, typed]);
+    await expect(db.query(insert, [a, key, typed])).rejects.toThrow();
+    await expect(db.query(insert, [randomUUID(), key, typed])).rejects.toThrow();
+    for (const [badKey, badWord] of [["", "a"], ["a".repeat(193), "a"], ["z", ""], ["z", "a".repeat(65)]] as const) {
+      await expect(db.query(insert, [a, badKey, badWord])).rejects.toThrow();
+    }
+    await db.query(insert, [a, "z".repeat(192), "z"]);
+    await applyProjectDictionaryMigration(db);
+    expect((await db.query("SELECT word_key,word FROM stt_project_dictionary_words WHERE project_id=$1 AND word_key=$2",
+      [a, key])).rows).toEqual([{ word_key: key, word: typed }]);
+    const receipt = await db.query("SELECT schema_version,encode(checksum,'hex') AS checksum FROM vera_schema_migrations WHERE migration_name=$1",
+      [PROJECT_DICTIONARY_MIGRATION]);
+    expect(receipt.rows).toEqual([{ schema_version: 8, checksum: PROJECT_DICTIONARY_MIGRATION_DIGEST }]);
+    expect((await db.query("SELECT * FROM vera_schema_migrations WHERE migration_name<>$1 ORDER BY migration_name",
+      [PROJECT_DICTIONARY_MIGRATION])).rows).toEqual(before);
+    await db.query("DELETE FROM stt_project_dictionary_words WHERE project_id=$1 AND word_key=$2", [a, key]);
+    expect((await db.query("SELECT project_id FROM stt_project_dictionary_words WHERE word_key=$1", [key])).rows)
+      .toEqual([{ project_id: b }]);
+  });
+
+  it("refuses tampered checksum and version without replacing the receipt", async () => {
+    const db = await database();
+    await applyProjectDocumentsMigration(db);
+    await applyProjectDictionaryMigration(db);
+    await db.query("UPDATE vera_schema_migrations SET checksum=decode($1,'hex') WHERE migration_name=$2",
+      ["0".repeat(64), PROJECT_DICTIONARY_MIGRATION]);
+    await expect(applyProjectDictionaryMigration(db)).rejects.toThrow("project dictionary migration checksum mismatch");
+    await db.query("UPDATE vera_schema_migrations SET checksum=decode($1,'hex'),schema_version=7 WHERE migration_name=$2",
+      [PROJECT_DICTIONARY_MIGRATION_DIGEST, PROJECT_DICTIONARY_MIGRATION]);
+    await expect(applyProjectDictionaryMigration(db)).rejects.toThrow("project dictionary migration checksum mismatch");
+    expect((await db.query("SELECT schema_version FROM vera_schema_migrations WHERE migration_name=$1",
+      [PROJECT_DICTIONARY_MIGRATION])).rows).toEqual([{ schema_version: 7 }]);
   });
 });

@@ -27,10 +27,12 @@ const migrationSql = [
   "project-documents/migrations/005_stt_subtitle_copies.sql",
   "project-documents/migrations/006_stt_contribution_review.sql",
   "project-documents/migrations/007_stt_presenter_recordings.sql",
+  "project-documents/migrations/008_stt_project_dictionary.sql",
   "project-builds/migrations/001_project_builds.sql",
   "project-builds/migrations/002_preflight_refusals.sql",
   "project-builds/migrations/003_latest_music_warnings.sql",
   "project-builds/migrations/004_build_bar_results.sql",
+  "project-builds/migrations/008_resolve_inventory.sql",
   "project-collaboration/migrations/001_stt_live_collaboration.sql",
   "project-collaboration/migrations/002_document_basis.sql",
 ].map((file) => readFileSync(join(root, "packages", file), "utf8")).join("\n");
@@ -199,8 +201,8 @@ touch '${join(scratch, "restored")}'`;
     expect(size("unsized")).toEqual(["The size of saved history could not be checked"]);
   }, testTimeout);
 
-  it("fails restore verification when the archive is missing rows of any covered table", () => {
-    writeFileSync(join(fakeTools, "pg_dump"), fakeDump("stt_live_updates"), { mode: 0o700 });
+  it.each(["stt_live_updates", "stt_project_dictionary_words"])("fails restore verification when archive omits rows from %s", (table) => {
+    writeFileSync(join(fakeTools, "pg_dump"), fakeDump(table), { mode: 0o700 });
     expect(run("backup").status).toBe(0);
     expect(run("restore").status).not.toBe(0);
   }, testTimeout);

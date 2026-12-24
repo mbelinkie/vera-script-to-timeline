@@ -31,6 +31,7 @@ export const MAX_PROJECT_API_BODY_BYTES = 512 * 1024;
 export const MAX_SCRIPT_SAVE_BODY_BYTES = 16 * 1024 * 1024 + 64 * 1024;
 export const PROJECT_COMMENTS_PATH = /^\/v1\/projects\/([^/]+)\/comments(?:\/(operations|mention-targets))?$/u;
 export const PROJECT_CONTRIBUTIONS_PATH = /^\/v1\/projects\/([^/]+)\/contributions(?:\/(review))?$/u;
+export const PROJECT_DICTIONARY_PATH = /^\/v1\/projects\/([^/]+)\/dictionary(?:\/(words)(?:\/([^/]+))?)?$/u;
 const headers = {
   "Cache-Control": "no-store",
   "Content-Type": "application/json; charset=utf-8",
@@ -558,6 +559,26 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           recordHistory: data.recordHistory,
           ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
         }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead)));
+      }
+      const dictionary = PROJECT_DICTIONARY_PATH.exec(path);
+      if (dictionary) {
+        queryFields(url, []);
+        const projectId = requireUuid(dictionary[1]);
+        if (request.method === "GET" && dictionary[2] === undefined) {
+          return response(200, await deps.documents.getDictionary(projectId, principal));
+        }
+        if (request.method === "POST" && dictionary[2] === "words" && dictionary[3] === undefined) {
+          const data = fields(await jsonBody(request), ["word"], ["word"]);
+          return response(200, await deps.documents.addDictionaryWord(projectId, principal, data.word));
+        }
+        if (request.method === "DELETE" && dictionary[3] !== undefined) {
+          if (request.body !== null) throw new ProjectDocumentInputError("Unexpected request body.");
+          let word: string;
+          try { word = decodeURIComponent(dictionary[3]); }
+          catch { throw new ProjectDocumentInputError("Invalid dictionary word encoding."); }
+          return response(200, await deps.documents.removeDictionaryWord(projectId, principal, word));
+        }
+        return response(404, { error: "not_found" });
       }
       const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
       if (!project) return response(404, { error: "not_found" });
