@@ -259,6 +259,17 @@ export function presenterWordChoicesV2(row: Row): Map<string, PresenterWordChoic
   return chosen;
 }
 
+/**
+ * Which word of the row stands at each position of a saved run, by word ID;
+ * null for a word that is gone. A reading's run starts at its own `from`.
+ */
+export function presenterRunTokenIdsV2(row: Row, words: Pick<Words, "startTokenId" | "wordMarks">): (string | null)[] {
+  return locate(words, markIndex(row.tokens)).map((place) => {
+    const token = place === null ? undefined : row.tokens[place]!;
+    return token && token.spoken !== false ? token.id : null;
+  });
+}
+
 interface SpokenPlace { tokenId: string; readingId: string | null; position: number; end: number }
 
 /** Every word that says something, in script order, with the reading chosen for it. */
