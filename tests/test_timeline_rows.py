@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from vera_timeline_agent.timeline_rows import (
     misplaced_hand_moves,
     mixed_document,
@@ -135,6 +136,17 @@ def test_a_merged_row_goes_with_the_row_that_took_its_words() -> None:
         row: {"a", "b", "c"} for row in "abc"
     }
     assert not row_changes(before, document({"a": "one", "d": "four"})).units
+    # Said twice in the row that took them, or merged past a row that was cut:
+    # removing the row alone would still lose its words.
+    before = document({"a": "go now go", "b": "go", "c": "three", "d": "four"})
+    for after, unit in (
+        ({"a": "go now go go", "c": "three", "d": "four"}, {"a", "b"}),
+        ({"a": "go now go three", "d": "four"}, {"a", "c"}),
+    ):
+        units = row_changes(before, document(after)).units
+        assert {row: set(members) for row, (members, _) in units.items()} == {
+            row: unit for row in unit
+        }
 
 
 def test_a_new_row_that_opens_a_section_takes_the_heading() -> None:
@@ -208,7 +220,64 @@ def test_a_clip_he_moved_over_another_row_is_named_when_they_part() -> None:
     comparison = with_own_spans({"rows": rows}, old, new)
     assert [own_span(row) for row in comparison["rows"]] == [(0, 10), (10, 20)]
     assert [row["ownLength"] for row in comparison["rows"]] == [14, 10]
-    moved = {"status": ["moved"], "changes": {"startFrame": {"after": 3}}}
-    assert len(misplaced_hand_moves(_seen(moved), comparison)) == 1
-    inside = {"status": ["moved"], "changes": {"startFrame": {"after": 12}}}
-    assert misplaced_hand_moves(_seen(inside), comparison) == []
+    saved = _saved(b=(10, 10))
+    moved = {"eventId": "b", "changes": {"startFrame": {"after": 3}}}
+    assert len(misplaced_hand_moves(_seen(moved), comparison, saved)) == 1
+    inside = {"eventId": "b", "changes": {"startFrame": {"after": 12}}}
+    assert misplaced_hand_moves(_seen(inside), comparison, saved) == []
+
+
+def _saved(**clips: tuple[int, int]) -> dict[str, Any]:
+    """Where the last build put each row's one clip, as (start, length)."""
+    return {
+        "rows": [
+            {
+                "rowId": row,
+                "items": [
+                    {"eventId": row, "startFrame": start, "durationFrames": length}
+                ],
+            }
+            for row, (start, length) in clips.items()
+        ]
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"startFrame": {"after": 12}, "durationFrames": {"after": 4}},  # Over b.
+        {"durationFrames": {"after": 14}},  # Run on under b, as in an L-cut.
+    ],
+)
+@pytest.mark.parametrize(
+    ("new", "parts"),
+    [
+        ([A, C], True),  # b goes, so the clip would end up over c.
+        ([A, D, B, C], True),  # d would open under it.
+        ([A, ("b", "b", 3), C], True),  # b no longer holds it.
+        ([A, ("b", "b", 14), C], False),
+        ([D, A, B, C], False),  # They travel together.
+    ],
+)
+def test_a_clip_he_carried_over_another_row_never_ends_up_over_a_third(
+    changes: dict[str, Any], new: list[tuple[str, str, int]], parts: bool
+) -> None:
+    _, old_manifest, _ = _script("1", [A, B, C])
+    _, new_manifest, _ = _script("2", new)
+    starts = {
+        event["provenance"]["blockId"]: event["recordRange"]["startFrame"]
+        for event in new_manifest["events"]
+    }
+    rows = [
+        {
+            "rowId": row,
+            "scriptChange": "unchanged" if row in starts else "removed",
+            "baselineStartFrame": index * 10,
+            "shiftFrames": starts.get(row, index * 10) - index * 10,
+        }
+        for index, row in enumerate("abc")
+    ]
+    comparison = with_own_spans({"rows": rows}, old_manifest, new_manifest)
+    seen = _seen({"eventId": "a", "changes": changes}, row="a")
+    found = misplaced_hand_moves(seen, comparison, _saved(a=(0, 10)))
+    assert bool(found) == parts, found

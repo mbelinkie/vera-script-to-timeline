@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
-from test_update_timeline_cli import V212, Case, _hand_clip
-from vera_timeline_agent import timeline_baseline
+from test_update_timeline_cli import LONGER, V212, Case, _hand_clip
+from vera_timeline_agent import timeline_baseline, update_timeline_cli
+from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
 from vera_timeline_agent.observe_timeline_cli import observe_current
 from vera_timeline_agent.timeline_mixed import project_mixed
 from vera_timeline_agent.timeline_update_baseline import (
+    STARTED_NAME,
     discard_baseline,
     write_baseline,
 )
@@ -107,3 +110,50 @@ def test_a_discarded_folder_is_no_baseline(
     discard_baseline(case.output)
     with pytest.raises(ValueError, match="no row-timeline-map"):
         timeline_baseline.load_baseline(case.output)
+
+
+def _where(case: Case) -> list[tuple[str, int, int]]:
+    return sorted(
+        (item.uid, item.start, item.duration)
+        for members in case.timeline.tracks.values()
+        for item in members
+    )
+
+
+def test_after_a_half_finished_update_its_moves_are_not_taken_for_his(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Row 3 had moved when it stopped; a rerun moved it a second time."""
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    untouched = copy.deepcopy(case.timeline.tracks)
+    case.clip("row-2").resize_ok = False
+    with pytest.raises(UncertainResult):
+        case.run("safe")
+    case.clip("row-2").resize_ok = True
+    left = _where(case)
+    case.output = tmp_path / "again"
+    with pytest.raises(NeedsAction, match="stopped partway"):
+        case.run("safe")
+    assert _where(case) == left and len(case.project.timelines) == 2
+
+    # Once Resolve holds what it held before that update, it can run.
+    case.timeline.tracks = untouched
+    case.timeline.length = 30
+    case.output = tmp_path / "restored"
+    assert case.run("safe")["status"] == "updated"
+    assert not (case.baseline / STARTED_NAME).exists()
+
+
+def test_nothing_is_edited_when_the_start_cannot_be_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    before = _where(case)
+
+    def full(*_: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(update_timeline_cli, "mark_started", full, raising=False)
+    with pytest.raises(UncertainResult, match="VERA did not edit any clip"):
+        case.run("safe")
+    assert _where(case) == before

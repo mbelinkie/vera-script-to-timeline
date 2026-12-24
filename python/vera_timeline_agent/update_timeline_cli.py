@@ -52,7 +52,14 @@ from .timeline_rows import (
     row_changes,
     with_own_spans,
 )
-from .timeline_update_baseline import discard_baseline, publish, write_baseline
+from .timeline_update_baseline import (
+    clear_started,
+    discard_baseline,
+    mark_started,
+    publish,
+    unfinished_update,
+    write_baseline,
+)
 from .transition_delivery_v2 import is_edge_wipe
 from .workflow_v2 import (
     VerifiedPackageV2,
@@ -201,6 +208,14 @@ def update_once(
             )
 
         manager, timeline, observation, before = read()
+        stopped = unfinished_update(baseline, native.fingerprint(before))
+        if stopped is not None:
+            raise NeedsAction(
+                "an earlier update from this folder stopped partway and this "
+                f"timeline is not as it was before it; its report is in {stopped}. "
+                "Bring the project back to how it was before that update, or build "
+                "the timeline afresh"
+            )
         takes = {row["id"]: row["takes"] for row in before["items"]}
 
         def make_plan(
@@ -324,7 +339,9 @@ def update_once(
             if structural:
                 editor, problems = planning.editor_moves(observation, chosen_comparison)
                 blockers += problems + planning.global_gaps_for_group(chosen_comparison)
-                blockers += misplaced_hand_moves(observation, chosen_comparison)
+                blockers += misplaced_hand_moves(
+                    observation, chosen_comparison, saved
+                )
                 for plan in chosen_plans:
                     # A row that was not chosen and has no clip to change cannot
                     # stand in the way of the rows that were.
@@ -565,6 +582,7 @@ def update_once(
             # Handles do not survive closing the project; keep the IDs.
             media_ids = {key: item.GetMediaId() for key, item in media.items()}
             native.select(project, timeline)
+            mark_started(baseline, output, native.fingerprint(before))
         except Exception as error:
             # VERA has not edited a clip, but Resolve is not as it was found.
             raise UncertainResult(
@@ -606,6 +624,7 @@ def update_once(
                     items=native.live_items(timeline),
                     archive_name=archive_name,
                 )
+                clear_started(baseline)
             except Exception as error:
                 baseline_saved = False
                 discard_baseline(output)
