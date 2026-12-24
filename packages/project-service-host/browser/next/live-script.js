@@ -220,6 +220,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   const view = document.defaultView;
   const lifetime = new AbortController(), { signal } = lifetime;
   let binding, writer, ended = false, lease = null, presenceEnded = null, endedForGood = false, renewing = false, renewTimer;
+  // A clean demotion is temporary; denial and held unsent work still require reload.
+  let demoted = false;
   let head = { revision: project.head.revision, digest: project.head.digest };
   let applying = false, connected = false;
   // What the page shows, which can be ahead of the document it was drawn from.
@@ -285,7 +287,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   async function renew(fresh) {
     const previous = binding, unsentEdits = previous.readState().hasUnsyncedChanges;
     const before = previous.readDocument();
-    if (unsentEdits || editors.has(access.role) && !editors.has(fresh.role)) ended = true;
+    if (unsentEdits) ended = true;
+    if (editors.has(access.role) && !editors.has(fresh.role)) demoted = true;
     access = { ...access, ...fresh };
     headers = { ...headers, "X-VERA-CSRF": fresh.csrfToken };
     lease = null;
@@ -353,7 +356,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // ---- the writer's side ---------------------------------------------------------
 
   const ready = () => !!binding?.readState().ready;
-  const writable = () => ready() && !ended && !binding.readState().held && editors.has(access.role);
+  const writable = () => ready() && !ended && !demoted && !binding.readState().held && editors.has(access.role);
   /** The saved revision that is exactly the shared script, or null while anything is newer. */
   function savedHead() {
     const { status, acknowledged, failure } = binding.readState();
@@ -368,7 +371,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       settled: at?.revision === head.revision && at.digest === head.digest };
     if (live.keptOfflineRestoreDraft) status.message = keptDraft;
     if (unproven.size) return { ...status, save: "failed", message: accessHeld };
-    if (ended || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
+    if (ended || demoted || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
     if (live.failure !== undefined || live.hasUnsyncedChanges && ["offline", "sync failed"].includes(live.state))
       return { ...status, save: "failed", message: unsent };
     if (live.status?.materialization === "unstorable") return { ...status, save: "failed", message: unstorable };
@@ -814,6 +817,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   function changed() {
     if (signal.aborted || applying) return;
     if (!connected) return;
+    // Only the current replacement binding can restore clean editability.
+    if (demoted && ready() && !binding.readState().held && editors.has(access.role)) demoted = false;
     writer?.refresh();
     if (!ready()) return;
     keepUnproven();
