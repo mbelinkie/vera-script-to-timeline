@@ -287,6 +287,34 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     } finally { await browser.close(); }
   }, 60_000);
 
+it("Chromium: draws the center guide only while a camera frame drag is caught", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await mount(page);
+    await fitAndCheck(page);
+    const guide = page.locator(".yt-viewport__camera-guide");
+    await update(page, { cameraGuideX: 640 });
+    expect(await guide.isVisible()).toBe(false);
+    const start = await screenPoint(page, 700, 1935);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 5, start.y);
+    // The editor answers each move with new props; the guide is drawn from those.
+    await update(page, { cameraGuideX: 640 });
+    expect(await guide.isVisible()).toBe(true);
+    const line = await rect(page, ".yt-viewport__camera-guide");
+    expect(Math.abs(line.x + line.width / 2 - (await screenPoint(page, 640, 0)).x)).toBeLessThanOrEqual(1);
+    await update(page, { cameraGuideX: null });
+    expect(await guide.isVisible()).toBe(false);
+    await update(page, { cameraGuideX: 640 });
+    expect(await guide.isVisible()).toBe(true);
+    await page.mouse.up();
+    await update(page, { cameraGuideX: 640 });
+    expect(await guide.isVisible()).toBe(false);
+  } finally { await browser.close(); }
+});
+
 it("Chromium: draw, pan, resume, cancel, read-only, source swap and dispose", async () => {
   const browser = await chromium.launch({ headless: true });
   try {

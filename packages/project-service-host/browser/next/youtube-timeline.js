@@ -418,15 +418,16 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       node.setAttribute("aria-disabled", String(!state?.editable));
       node.setAttribute("aria-pressed", String(state?.selected?.kind === kind && state.selected.id === itemId));
     }
+    // While saving, stay focusable so keyboard undo remains inside the editor.
     for (const { node, pair } of pairNodes) {
-      node.disabled = !state?.editable;
+      node.setAttribute("aria-disabled", String(!state?.editable));
       node.setAttribute("aria-pressed", String(state?.selected?.kind === "transition" &&
         state.selected.from === pair.from && state.selected.to === pair.to));
     }
     for (const { node, id, kind } of edgeNodes) {
       const selected = state?.selected?.kind === kind && state.selected.id === id;
       node.tabIndex = state?.editable && selected ? 0 : -1;
-      node.disabled = !state?.editable;
+      node.setAttribute("aria-disabled", String(!state?.editable));
       node.classList.toggle("is-selected", selected);
     }
   }

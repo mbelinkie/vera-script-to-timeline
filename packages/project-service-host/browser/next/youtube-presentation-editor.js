@@ -420,6 +420,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   let lastSelectedCamera = null, lastTransitionSelection = null;
   function render(state) {
     if (disposed) return;
+    const heldFocus = shell.contains(doc.activeElement);
     shell.setAttribute("aria-busy", String(state.busy));
     viewport?.update(state.viewport);
     const selectedCamera = state.selection?.kind === "camera" ? state.selection.id : null;
@@ -548,6 +549,11 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       const replacement = [...inspector.querySelectorAll("[data-action]")].find(node => node.dataset.action === focusedKey);
       // Deleting the selection removes its controls. Keep keyboard undo inside the editor.
       (replacement ?? details).focus({ preventScroll: true });
+    }
+    // A control that is removed or disabled drops focus to the page, where
+    // Cmd+Z belongs to the script behind this editor.
+    if (heldFocus && (!shell.contains(doc.activeElement) || doc.activeElement.matches(":disabled"))) {
+      details.focus({ preventScroll: true });
     }
   }
   const initial = controller.snapshot();

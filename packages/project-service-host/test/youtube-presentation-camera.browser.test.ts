@@ -422,6 +422,102 @@ it("restores both authored lanes with one Undo and Redo per unselected edge drag
   } finally { await browser.close(); }
 });
 
+/** Every save lets the page render, when a disabled control loses focus. `press` fails if the script behind the editor would take the key (z50-typing.js mountUndoKeys). */
+async function mountKeyboardHistory(page: Page) {
+  const { authored, historyDepth } = await mount(page);
+  await page.evaluate(() => {
+    const rendered = () => new Promise(resolve => setTimeout(resolve, 60));
+    const { saveCamera, stepCameraHistory } = window;
+    window.saveCamera = async (...args) => { await rendered(); return saveCamera(...args); };
+    window.stepCameraHistory = async (...args) => { await rendered(); return stepCameraHistory(...args); };
+    const counted = window as unknown as { scriptUndo: number };
+    counted.scriptUndo = 0;
+    document.addEventListener("keydown", event => {
+      if (/^z$/iu.test(event.key) && !(event.target as Element).closest(".yt-editor")) counted.scriptUndo++;
+    }, true);
+  });
+  const idle = () => page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+  const press = async (key: string, expected: Authored) => {
+    await page.keyboard.press(key);
+    expect(await page.evaluate(() => (window as unknown as { scriptUndo: number }).scriptUndo)).toBe(0);
+    await expect.poll(authored).toEqual(expected);
+    await idle();
+  };
+  const nudge = async () => {
+    const before = authored();
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(authored).not.toEqual(before);
+    await idle();
+    return authored();
+  };
+  return { authored, historyDepth, idle, press, nudge };
+}
+
+for (const { name, kind, target } of [
+  { name: "camera", kind: "camera", target: 2 }, { name: "highlight", kind: "highlight", target: 0 },
+] as const) {
+  it(`keeps repeated undo and redo keys in the editor after a ${name} edge moves`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const { authored, historyDepth, idle, press, nudge } = await mountKeyboardHistory(page);
+      const initial = authored();
+      const id = kind === "camera" ? initial.frames[1]!.id : initial.groups[0]!.id;
+      const lane = page.getByLabel(kind === "camera" ? "Camera lane" : "Highlight lane", { exact: true });
+      const edge = lane.locator(`[data-${kind === "camera" ? "hold" : "highlight"}-id="${id}"][data-edge="start"]`);
+      const focused = () => edge.evaluate(node => node === document.activeElement);
+      // Undo, Redo, Undo, then one more Undo with nothing left to undo.
+      const cycle = async () => {
+        const after = authored();
+        expect(after).not.toEqual(initial);
+        expect(await focused()).toBe(true);
+        await press("Meta+z", initial);
+        await press("Meta+Shift+z", after);
+        await press("Meta+z", initial);
+        await press("Meta+z", initial);
+        expect(historyDepth()).toEqual({ undo: 0, redo: 1 });
+        expect(await focused()).toBe(true);
+      };
+      await lane.locator(`[data-item-id="${id}"]`).click();
+      const box = (await edge.boundingBox())!;
+      const word = (await page.locator(`[data-word-id="${anchor(target).ref.tokenId}"]`).boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(word.x + 1, box.y + box.height / 2, { steps: 3 });
+      await page.mouse.up();
+      await expect.poll(authored).not.toEqual(initial);
+      await idle();
+      await cycle();
+      await nudge();
+      await cycle();
+    } finally { await browser.close(); }
+  });
+}
+
+it("keeps undo and redo keys in the editor after its Undo button and on a selected connector", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const { authored, idle, press, nudge } = await mountKeyboardHistory(page);
+    const initial = authored();
+    const [a, b] = initial.frames;
+    const camera = page.getByLabel("Camera lane", { exact: true });
+    await camera.locator(`[data-item-id="${b!.id}"]`).click();
+    await camera.getByRole("button", { name: "Frame B start edge" }).focus();
+    const nudged = await nudge();
+    // The button is disabled while saving and once nothing is left to undo.
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect.poll(authored).toEqual(initial);
+    await idle();
+    await press("Meta+Shift+z", nudged);
+    const connector = camera.locator(`[data-from="${a!.id}"][data-to="${b!.id}"]`);
+    await connector.click();
+    await press("Meta+z", initial);
+    expect(await connector.evaluate(node => node === document.activeElement)).toBe(true);
+    await press("Meta+Shift+z", nudged);
+  } finally { await browser.close(); }
+});
+
 // The editor is bounded by the script workspace, not the entire browser.
 // Check the actual four corner hit targets after Fit all in a compact workspace.
 it("keeps a full-page-width camera frame editable when the timeline crowds a bounded workspace", async () => {
