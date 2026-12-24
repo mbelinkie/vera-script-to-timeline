@@ -214,6 +214,8 @@
       "test/account.browser.test.ts",
       "test/authoring.browser.test.ts",
       "test/backup-guards.test.ts",
+      "test/build-source.postgres.test.ts",
+      "test/build-source.test.ts",
       "test/clip-breaker-model.test.ts",
       "test/clip-breaker-physics.test.ts",
       "test/clip-breaker.browser.test.ts",

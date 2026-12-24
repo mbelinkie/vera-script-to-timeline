@@ -308,11 +308,6 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
-    const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
-      submissions: new ProjectBuildSubmissionService(pool, auth, infrastructure.acceptedSources),
-      status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
-        undefined, infrastructure.evidenceInspector),
-      resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     // Live collaboration (#384). Saved revisions are written at most every two
     // seconds while people type, and immediately whenever a request below
     // needs the saved script to be current.
@@ -323,6 +318,15 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         onMaterializerUncertain: () => drain.stopAccepting(),
       }),
     });
+    // Preview refuses typed changes that are accepted but not yet saved and, when the
+    // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
+    const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
+      submissions: new ProjectBuildSubmissionService(pool, auth,
+        (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
+        infrastructure.acceptedSources),
+      status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
+        undefined, infrastructure.evidenceInspector),
+      resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     const live = hub = new CollaborationHub(collaboration);
     if (shared) await collaboration.resumePending();
     else await collaboration.recover();

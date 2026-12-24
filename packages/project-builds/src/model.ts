@@ -10,8 +10,7 @@ export interface SourcePin {
 }
 
 /** Client expectation only: the server must bind each field to trusted stored records. */
-export interface BuildIntent {
-  readonly buildClass: BuildClass;
+interface BuildIntentFields {
   readonly mode: BuildMode;
   readonly expectedRevision: number;
   readonly expectedDigest: string;
@@ -20,6 +19,19 @@ export interface BuildIntent {
   readonly render: false;
   readonly delivery: false;
 }
+/** Expects the current saved script to be this revision and digest. */
+export interface PreviewBuildIntent extends BuildIntentFields {
+  readonly buildClass: "preview";
+  /** The live edit the requesting page last heard was saved. The live editor always sends it;
+   * without it, the saved revision and digest alone say which script is meant. */
+  readonly expectedLiveSequence?: number;
+}
+/** Expects this checkpoint to have been made from this revision and digest. */
+export interface ReleaseBuildIntent extends BuildIntentFields {
+  readonly buildClass: "release";
+  readonly checkpointId: string;
+}
+export type BuildIntent = PreviewBuildIntent | ReleaseBuildIntent;
 
 export class BuildInputRefusal extends Error {
   override readonly name = "BuildInputRefusal";
@@ -57,7 +69,11 @@ function digest(value: unknown): value is string {
 
 /** No authorization or source verification takes place at this input boundary. */
 export function parseBuildIntent(raw: unknown): BuildIntent {
-  if (!ownObject(raw) || !exactKeys(raw, INTENT_KEYS) ||
+  if (!ownObject(raw)) throw new BuildInputRefusal();
+  const live = raw.buildClass === "preview" && Object.hasOwn(raw, "expectedLiveSequence");
+  if (!exactKeys(raw, [...INTENT_KEYS, ...(raw.buildClass === "release" ? ["checkpointId"] : []),
+        ...(live ? ["expectedLiveSequence"] : [])]) ||
+      (live && (!Number.isSafeInteger(raw.expectedLiveSequence) || (raw.expectedLiveSequence as number) < 0)) ||
       (raw.buildClass !== "preview" && raw.buildClass !== "release") ||
       (raw.mode !== "free" && raw.mode !== "studio") ||
       typeof raw.expectedRevision !== "number" ||
@@ -90,8 +106,7 @@ export function parseBuildIntent(raw: unknown): BuildIntent {
   }
   // Source selection is a set; input order must not alter retry identity.
   selectedSources.sort((a, b) => a.sourceId < b.sourceId ? -1 : a.sourceId > b.sourceId ? 1 : 0);
-  return Object.freeze({
-    buildClass: raw.buildClass,
+  const fields: BuildIntentFields = {
     mode: raw.mode,
     expectedRevision: raw.expectedRevision,
     expectedDigest: raw.expectedDigest,
@@ -99,7 +114,13 @@ export function parseBuildIntent(raw: unknown): BuildIntent {
     selectedSources: Object.freeze(selectedSources),
     render: false,
     delivery: false,
-  });
+  };
+  if (raw.buildClass === "preview") {
+    return Object.freeze({ buildClass: raw.buildClass, ...fields,
+      ...(live && { expectedLiveSequence: raw.expectedLiveSequence as number }) });
+  }
+  if (!uuid(raw.checkpointId)) throw new BuildInputRefusal();
+  return Object.freeze({ buildClass: raw.buildClass, checkpointId: raw.checkpointId.toLowerCase(), ...fields });
 }
 
 /** Digest of normalized intent, NOT a substitute for project/actor-scoped authorization. */
