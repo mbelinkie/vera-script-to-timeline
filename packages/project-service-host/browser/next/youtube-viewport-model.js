@@ -23,6 +23,31 @@ export function validPage(page) {
     page.width > 0 && page.height > 0 && page.width * MIN_SCALE > 0 && page.height * MIN_SCALE > 0;
 }
 
+// The PDF wrapper is measured in registered capture logical units, while
+// the raster and saved boxes share the fixed presentation page coordinates.
+export function textPageScale(logical, page) {
+  if (!validPage(logical) || !validPage(page)) return null;
+  const sx = page.width / logical.width, sy = page.height / logical.height;
+  return finite(sx, sy) && sx > 0 && sy > 0 && Math.abs(sx / sy - 1) <= 1e-7 ? sx : null;
+}
+
+// No persisted provenance: suppress only stacked, horizontally overlapping
+// boxes in the same group. A separate manual box retains its own badge.
+export function stackedHighlightLabels(boxes) {
+  const ordered = boxes.filter(validRect).slice().sort((a,b) => a.y - b.y || a.x - b.x);
+  const hidden = new Set();
+  for (let i = 1; i < ordered.length; i++) {
+    const box = ordered[i];
+    if (ordered.slice(0, i).some(above => {
+      const gap = box.y - (above.y + above.height);
+      return box.y > above.y && gap >= -Math.min(above.height, box.height) / 2 &&
+        gap <= Math.max(above.height, box.height) &&
+        Math.min(above.x + above.width, box.x + box.width) > Math.max(above.x, box.x);
+    })) hidden.add(box.id);
+  }
+  return hidden;
+}
+
 export function validRect(r) {
   return validPoint(r) && finite(r.width, r.height, r.x + r.width, r.y + r.height) &&
     r.width > 0 && r.height > 0 && r.x + r.width > r.x && r.y + r.height > r.y;

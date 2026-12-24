@@ -1,4 +1,5 @@
-import type { YouTubePresentationProjection } from "../../src/youtube-presentation-projection.js";
+import type { CapturePdfStatus, CapturePageSize } from "./capture-pdf-selection.js";
+import type { PresentationPdf, YouTubePresentationProjection } from "../../src/youtube-presentation-projection.js";
 import type { YouTubePresentationV2 } from "@vera/contracts/v2";
 import type { PresentationWordRef } from "@vera/contracts/research-presentation-timing";
 import type { YouTubeViewportProps, YouTubeViewportCallbacks, YouTubeViewportEditIntent } from "./youtube-viewport.js";
@@ -29,6 +30,9 @@ type Snapshot = {
   selection: EditorSelection | null;
   item: YouTubePresentationV2["frames"][number] | YouTubePresentationV2["groups"][number] | null;
   pending: DraftPending | null;
+  textStatus: CapturePdfStatus;
+  textMode: "text" | "draw";
+  textShape: "lines" | "one";
   busy: boolean;
   locked: boolean;
   message: string;
@@ -55,6 +59,9 @@ export function createPresentationEditorController(args: {
 } & Editing): {
   snapshot(): Snapshot;
   capture(src: string | null): void;
+  setTextStatus(status: CapturePdfStatus, logical?: CapturePageSize | null): void;
+  setTextMode(mode: "text" | "draw"): void;
+  setTextShape(shape: "lines" | "one"): void;
   viewportCallbacks: Required<YouTubeViewportCallbacks>;
   timelineCallbacks: YoutubeTimelineCallbacks;
   setEdge(id: string, edge: CameraHoldEdge, position: number): void;
@@ -77,4 +84,5 @@ export function mountYouTubePresentationEditor(args: {
   projection: YouTubePresentationProjection;
   current: () => boolean;
   onDone: () => void;
+  readPdf?: (before: YouTubePresentationProjection, signal: AbortSignal) => Promise<PresentationPdf | null>;
 } & Editing): () => void;

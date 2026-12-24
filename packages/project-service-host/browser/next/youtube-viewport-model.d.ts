@@ -11,6 +11,8 @@ export function overlayAppearance(overlay: { inactive?: boolean; trimStatus?: "a
     state: "selected" | "active" | "inactive"; trimStatus: "active" | "clipped" | "inactive" | "unknown"; visible: boolean;
   };
 export function validPage(page: Page | null | undefined): page is Page;
+export function textPageScale(logical: Page | null | undefined, page: Page | null | undefined): number | null;
+export function stackedHighlightLabels(boxes: readonly (Rect & { id: string })[]): Set<string>;
 export function validRect(rect: Rect | null | undefined): rect is Rect;
 export function rectOnPage(rect: Rect | null | undefined, page: Page | null | undefined): rect is Rect;
 export function validTransform(transform: Transform | null | undefined): transform is Transform;

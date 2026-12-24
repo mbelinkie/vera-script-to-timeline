@@ -467,6 +467,11 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     trim.close(false);
     const editorCard = projectionCard;
     disposeEditor = mountYouTubePresentationEditor({ frame, card: editorCard, projection, current, onDone: closeEditor,
+      readPdf: edits.presentationPdf ? async (before, signal) => {
+        if (!current() || signal.aborted) return null;
+        const pdf = await edits.presentationPdf(editorCard, before, signal);
+        return current() && !signal.aborted ? pdf : null;
+      } : undefined,
       commit: (before, frames, groups, label) => transact(before,
         () => edits.setAuthoredPresentation(editorCard, before, frames, groups, label, focus)),
       history: (before, direction) => transact(before, () => edits.presentationHistory(editorCard, before, direction)),

@@ -416,6 +416,7 @@ export function createEdits({ document, status, remount }) {
       if (footage?.card === card) await redraw();
     },
     presentation: (card, signal) => writer?.presentation(card, signal),
+    presentationPdf: (card, projection, signal) => writer?.presentationPdf(card, projection, signal),
     async togglePresentation(card, projection, enabled, focus) {
       const owner = writer, selection = footage;
       const result = await owner.togglePresentation(card, projection, enabled, focus);

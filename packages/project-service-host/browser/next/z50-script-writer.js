@@ -1016,6 +1016,20 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return !signal?.aborted && read().writable && read().save === "saved" &&
         matchesPresentationProjection(live ? at : headNow(), card, projection) ? projection : null;
     },
+    async presentationPdf(card, projection, signal) {
+      await settled();
+      if (signal?.aborted || !read().writable || read().save !== "saved") return null;
+      const at = live ? await live.shownHead() : headNow();
+      if (!matchesPresentationProjection(at, card, projection)) return null;
+      const body = presentationReadBody(projectId, at, card);
+      const response = await send("/authoring/research-media", "POST", { ...body, action: "presentation_pdf" }, signal, 125_000);
+      if (!response.ok) return null;
+      const pdf = await response.json();
+      const after = live ? await live.shownHead() : headNow();
+      return !signal?.aborted && read().writable && read().save === "saved" &&
+        matchesPresentationProjection(after, card, projection) &&
+        pdf?.status === "ready" && same(pdf.identity, projection.identity) ? pdf : null;
+    },
     togglePresentation(card, projection, enabled, focus) {
       return run(async () => {
         const prior = presentationOf(document, card);

@@ -97,7 +97,7 @@ async function mount(page: Page, mutateModule?: (source: string) => string) {
       return route.fulfill({ contentType: "image/svg+xml", body:
         '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="4320" viewBox="0 0 1920 4320"><rect width="1920" height="4320" fill="#ddd"/><rect x="480" y="1200" width="144" height="81" fill="#267"/><rect x="960" y="2880" width="120" height="67.5" fill="#827"/><path d="M1020 2880v67.5M960 2913.75h120" stroke="white"/></svg>' });
     }
-    if (["/next/youtube-viewport.js", "/next/youtube-viewport-model.js", "/next/youtube-viewport.css"].includes(url.pathname)) {
+    if (["/next/youtube-viewport.js", "/next/youtube-viewport-model.js", "/next/youtube-viewport.css", "/next/capture-pdf-selection.js"].includes(url.pathname)) {
       const response = await serveNextAsset(new Request(request.url()));
       const body = url.pathname === "/next/youtube-viewport.js" && mutateModule
         ? mutateModule(await response!.text()) : Buffer.from(await response!.arrayBuffer());

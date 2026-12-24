@@ -55,7 +55,7 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
     "youtube-highlight-editor-model.js", "youtube-highlight-box.js", "youtube-highlight-timing.js",
     "youtube-camera-editor-model.js", "youtube-camera-holds.js", "youtube-camera-crop.js",
     "youtube-timeline.js", "youtube-timeline-model.js", "youtube-timeline.css", "youtube-trim-projection.js", "youtube-trim-impact.js",
-    "youtube-viewport.js", "youtube-viewport-model.js", "youtube-viewport.css",
+    "youtube-viewport.js", "youtube-viewport-model.js", "youtube-viewport.css", "capture-pdf-selection.js",
   ]) assets.set(base + name, await readFile(new URL("../browser/next/" + name, import.meta.url), "utf8"));
   assets.set("/packages/contracts/browser/authoring-v2-json.js",
     await readFile(new URL("../../contracts/browser/authoring-v2-json.js", import.meta.url), "utf8"));

@@ -1028,6 +1028,76 @@ describe("mounted presentation parent controller", () => {
     expect(commit).toHaveBeenCalledTimes(4);
     expect(commit.mock.lastCall?.[2]).toEqual(projection.saved!.groups);
   });
+  it("selects a batch in one save, then appends one union box preserving the acknowledged timing", async () => {
+    const { controller, commit, projection, start } = editableSetup();
+    controller.setTextStatus("ready", { width: 640, height: 1440 });
+    start();
+    expect(controller.snapshot()).toMatchObject({ textMode: "text", textShape: "lines", viewport: { mode: "text" } });
+    const epoch = controller.snapshot().viewport.textEpoch;
+    const text = { text: "first\nsecond", rectangles: [
+      { x: 30, y: 50, width: 40, height: 10 }, { x: 30, y: 62, width: 55, height: 10 },
+    ] };
+    controller.viewportCallbacks.onTextTerminal(epoch, text);
+    controller.viewportCallbacks.onTextTerminal(epoch, text);
+    expect(commit).toHaveBeenCalledTimes(1);
+    const groups = commit.mock.lastCall![2];
+    const group = groups.at(-1)!;
+    expect(groups.slice(0, -1)).toEqual(projection.saved!.groups);
+    expect(commit.mock.lastCall![1]).toEqual(projection.saved!.frames);
+    expect(group).toMatchObject({ on: anchor(1), boxes: [
+      { x: 60, y: 100, width: 80, height: 20 }, { x: 60, y: 124, width: 110, height: 20 },
+    ] });
+    expect(group).not.toHaveProperty("text");
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().viewport.highlights?.find(b => b.id === group.boxes[1]!.id)?.hideLabel).toBe(true);
+    controller.addBox();
+    controller.setTextShape("one");
+    controller.viewportCallbacks.onTextTerminal(epoch, text);
+    expect(commit).toHaveBeenCalledTimes(1);
+    controller.viewportCallbacks.onTextTerminal(controller.snapshot().viewport.textEpoch, text);
+    expect(commit).toHaveBeenCalledTimes(2);
+    const appended = commit.mock.lastCall![2].at(-1)!;
+    expect(appended).toEqual({ ...group, boxes: [...group.boxes,
+      expect.objectContaining({ x: 58, y: 98, width: 114, height: 48 })] });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().locked).toBe(false);
+  });
+
+  it("refuses unavailable, canceled, switched, empty, duplicate and stale text terminals without interrupting drawing", async () => {
+    const { controller, commit, start, draw, sample, stale } = editableSetup();
+    const text = { text: "word", rectangles: [{ x: 30, y: 50, width: 40, height: 10 }] };
+    const terminal = (epoch = controller.snapshot().viewport.textEpoch) => controller.viewportCallbacks.onTextTerminal(epoch, text);
+    start();
+    controller.setTextMode("text");
+    terminal();
+    expect(controller.snapshot().viewport.mode).toBe("draw");
+    controller.setTextStatus("loading");
+    controller.viewportCallbacks.onEditIntent(sample);
+    controller.setTextStatus("ready", { width: 640, height: 1440 });
+    expect(controller.snapshot().viewport.mode).toBe("draw");
+    controller.cancel();
+    start();
+    const first = controller.snapshot().viewport.textEpoch;
+    controller.cancel();
+    terminal(first);
+    start();
+    terminal(first);
+    const second = controller.snapshot().viewport.textEpoch;
+    controller.setTextShape("one");
+    terminal(second);
+    controller.viewportCallbacks.onTextTerminal(controller.snapshot().viewport.textEpoch, { text: "", rectangles: [] });
+    controller.setTextMode("draw");
+    terminal();
+    expect(commit).not.toHaveBeenCalled();
+    draw();
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(1);
+    start();
+    stale();
+    terminal();
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
+
   it("cancels drafts and ignores late terminal samples, then locks after a refused save", async () => {
     const { controller, commit, start, draw, sample, stale } = editableSetup();
     start(); controller.viewportCallbacks.onEditIntent(sample);

@@ -5,8 +5,10 @@ import { overlaps, validateTimeline, wordAction } from "./youtube-timeline-model
 import { appliedInspectorWidth, preferredInspectorWidth, selectionFromViewport,
   selectionFromTimeline, viewportSelection, reconcileSelection, cropResolution } from "./youtube-presentation-model.js";
 
-import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight, highlightTiming, reviseHighlightTiming } from "./youtube-highlight-editor-model.js";
+import { anchorAt, anchorIndex, selectionBoxes, selectHighlight, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight, highlightTiming, reviseHighlightTiming } from "./youtube-highlight-editor-model.js";
 import { fadeSeconds } from "./youtube-highlight-timing.js";
+import { stackedHighlightLabels, textPageScale } from "./youtube-viewport-model.js";
+import { registeredCapturePdf } from "./capture-pdf-selection.js";
 import { drawBox } from "./youtube-highlight-box.js";
 import { addCameraFrame, cameraLayout, changeCameraEdge, changeCameraTransition, cameraCropProposal, deleteCameraFrame } from "./youtube-camera-editor-model.js";
 
@@ -35,6 +37,9 @@ export function createPresentationEditorController({ projection, current, publis
   const base = () => projection.timing.status === "word" ? projection.timing.sourceBasis : null;
   let imageSrc = null, selection = null, pending = null, gesture = null, disposed = false;
   let width = preferredInspectorWidth(preferred);
+  let textStatus = "unavailable", textPage = null, textMode = "draw", textShape = "lines", textEpoch = 0;
+  const resetText = () => { textEpoch++; textMode = textStatus === "ready" ? "text" : "draw"; textShape = "lines"; };
+  const textPending = () => pending?.kind === "highlight" && !!commit;
   const active = () => !disposed && current();
   const editable = () => !!(saved?.enabled && ready && timeline && imageSrc && !transaction && !locked);
   // Bind handles to the full saved word witnesses, not support endpoints.
@@ -109,7 +114,8 @@ export function createPresentationEditorController({ projection, current, publis
     });
     const highlights = (imageSrc ? saved?.groups ?? [] : []).flatMap(group => {
       const label = labelFor(ready?.groups, group.id);
-      return group.boxes.map(box => ({ id: box.id, rect: box, label: label?.label, inactive: label ? label.status === "inactive" : undefined, trimStatus: label?.status }));
+      const hiddenLabels = stackedHighlightLabels(group.boxes);
+      return group.boxes.map(box => ({ id: box.id, rect: box, label: label?.label, hideLabel: hiddenLabels.has(box.id), inactive: label ? label.status === "inactive" : undefined, trimStatus: label?.status }));
     });
     const item = selection?.kind === "camera" ? displayedFrames.find(frame => frame.id === selection.id)
       : selection?.kind === "highlight" ? saved.groups.find(group => group.id === selection.id) : null;
@@ -123,14 +129,14 @@ export function createPresentationEditorController({ projection, current, publis
     const sourceResolution = cropResolution(liveRect, projection.pageWidth, projection.pageHeight,
       projection.capture, projection.outputRaster);
     return {
-      selection, item, pending, transition, edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
+      selection, item, pending, textStatus, textMode, textShape, transition, edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
       cropResolution: sourceResolution,
       canUndo: editable() && historyAvailable("undo"), canRedo: editable() && historyAvailable("redo"),
       selectedLabel,
       viewport: { pageWidth: projection.pageWidth, pageHeight: projection.pageHeight, imageSrc,
         sourceId: imageSrc ? saved.capture.rasterDigest : undefined, frames, highlights, draftRect: draft, cameraGuideX,
         ...viewportSelection(selection, saved), liveRect,
-        editable: editable(), mode: pending?.kind === "highlight" && commit ? "draw" : "select" },
+        editable: editable(), mode: textPending() ? textMode : "select", textEpoch, textShape },
       timeline: timeline ? { ...edgeModel, highlights: draftHighlights, holds, pairs: layout?.pairs, sourceTimeSeconds: null, playing: false, clockAvailable: false,
         editable: editable(), selected: selection?.kind === "transition" ? selection : selection && { kind: selection.kind, id: selection.id } } : null,
     };
@@ -141,6 +147,7 @@ export function createPresentationEditorController({ projection, current, publis
     if (pending?.anchor && (pending.kind === "camera" || !commit)) emit({ type: "cancel-add", kind: pending.kind, anchor: pending.anchor });
     if (gesture?.target && !commit) emit({ type: "geometry", selection: gesture.target, sample: { ...gesture.sample, phase: "cancel" } });
     pending = gesture = draft = edgeGesture = cameraDraft = cameraGuideX = null;
+    resetText();
   };
   const select = next => {
     if (!active() || transaction || locked || !saved?.enabled || !imageSrc || !next) return;
@@ -151,7 +158,7 @@ export function createPresentationEditorController({ projection, current, publis
     if (!active() || !editable()) return;
     const token = {};
     const before = projection;
-    transaction = token; pending = gesture = draft = edgeGesture = cameraDraft = cameraGuideX = null; message = ""; change();
+    transaction = token; pending = gesture = draft = edgeGesture = cameraDraft = cameraGuideX = null; resetText(); message = ""; change();
     let result;
     try { result = await action(before); } catch { result = { ok: false, message: "Presentation save could not be confirmed. Reopen this footage." }; }
     if (!active() || transaction !== token) return;
@@ -219,20 +226,49 @@ export function createPresentationEditorController({ projection, current, publis
     },
     capture(src) {
       if (!active() || transaction || locked || projection.captureStatus !== "ready" || !projection.capture || !saved?.enabled) return;
-      if (src !== imageSrc) cancel();
+      if (src !== imageSrc) { textStatus = "unavailable"; textPage = null; cancel(); }
       imageSrc = src; change();
     },
+    setTextStatus(status, logical = null) {
+      if (!active() || !imageSrc) return;
+      const valid = status === "ready" && textPageScale(logical, { width: projection.pageWidth, height: projection.pageHeight }) !== null;
+      textStatus = valid ? "ready" : status === "ready" ? "unavailable" : status;
+      textPage = valid ? logical : null;
+      if (!valid && textMode === "text") { textMode = "draw"; textEpoch++; }
+      change();
+    },
+    setTextMode(mode) {
+      if (!active() || !editable() || !textPending() || !["draw", "text"].includes(mode) ||
+          (mode === "text" && textStatus !== "ready") || mode === textMode) return;
+      gesture = draft = null; textMode = mode; textEpoch++; change();
+    },
+    setTextShape(shape) {
+      if (!active() || !editable() || !textPending() || textMode !== "text" ||
+          !["lines", "one"].includes(shape) || textShape === shape) return;
+      textShape = shape; textEpoch++; change();
+    },
     viewportCallbacks: {
+      onTextTerminal(epoch, selectedText) {
+        if (!active() || !editable() || !textPending() || textMode !== "text" ||
+            textStatus !== "ready" || !textPage || epoch !== textEpoch || gesture || edgeGesture) return;
+        const rects = selectionBoxes(selectedText, textPage, { width: projection.pageWidth, height: projection.pageHeight }, textShape);
+        if (!rects) return;
+        const target = pending.draw ?? { kind: "new", anchor: pending.anchor };
+        const proposal = selectHighlight(saved, base(), target, rects, rects.map(() => newId()),
+          target.kind === "new" ? newId() : undefined);
+        if (proposal) save(proposal, "Select highlight text");
+        else { message = "This selection cannot fit in the highlight. Try fewer words or One box."; change(); }
+      },
       onSelect(hit) { select(selectionFromViewport(hit, saved)); },
       onEditIntent(sample) {
         if (!active() || !editable()) return;
         const target = selectionFromViewport(sample.hit, saved);
         if (sample.phase === "start") {
           if (gesture || edgeGesture) return;
-          if (!sample.hit && pending?.kind === "highlight" && commit) {
+          if (!sample.hit && textPending() && textMode === "draw") {
             gesture = { pointerId: sample.pointerId, draw: pending.draw ?? { kind: "new", anchor: pending.anchor }, sample };
           } else {
-            if (!sameTarget(target, selection) || sample.hit.role === "badge" || pending?.kind === "highlight") return;
+            if (!sample.hit || !sameTarget(target, selection) || sample.hit.role === "badge" || pending?.kind === "highlight") return;
             gesture = { pointerId: sample.pointerId, target, sample, role: sample.hit.role };
           }
         }
@@ -323,7 +359,7 @@ export function createPresentationEditorController({ projection, current, publis
           saveCamera(addCameraFrame(projection, wordId, id), "Add camera frame", { kind: "camera", id });
           return;
         }
-        pending = { kind, anchor };
+        pending = { kind, anchor }; resetText(); message = "";
         selection = null; change();
         if (kind === "camera" || !commit) emit({ type: "add", ...pending });
       },
@@ -331,7 +367,7 @@ export function createPresentationEditorController({ projection, current, publis
     timingEdit,
     addBox() {
       if (!active() || !editable() || !commit || selection?.kind !== "highlight") return;
-      cancel(); pending = { kind: "highlight", draw: { kind: "existing", id: selection.id } }; change();
+      cancel(); pending = { kind: "highlight", draw: { kind: "existing", id: selection.id } }; resetText(); message = ""; change();
     },
     remove(boxOnly) {
       if (!active() || !editable() || !commit || selection?.kind !== "highlight") return;
@@ -354,7 +390,7 @@ export function createPresentationEditorController({ projection, current, publis
 }
 
 // Position within the script workspace, not over or in the existing Library.
-export function mountYouTubePresentationEditor({ frame, card, projection, current, onDone, commit, history, historyAvailable }) {
+export function mountYouTubePresentationEditor({ frame, card, projection, current, onDone, commit, history, historyAvailable, readPdf }) {
   const doc = frame.ownerDocument, win = doc.defaultView;
   const abort = new win.AbortController();
   const listen = (node, type, fn) => node.addEventListener(type, fn, { signal: abort.signal });
@@ -380,7 +416,16 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   const done = button(actions, "Done", () => controller.done());
   const upper = make("div", "yt-editor__upper", shell);
   const source = make("section", "yt-editor__source", upper);
-  make("h3", "yt-editor__heading", source, "Source page");
+  const sourceHeading = make("div", "yt-editor__source-heading", source);
+  make("h3", "yt-editor__heading", sourceHeading, "Source page");
+  const modes = make("div", "yt-editor__text-controls", sourceHeading);
+  modes.setAttribute("role", "group"); modes.setAttribute("aria-label", "Highlight input");
+  const selectWords = button(modes, "Select words", () => controller.setTextMode("text"));
+  const drawWords = button(modes, "Draw box", () => controller.setTextMode("draw"));
+  const shapes = make("div", "yt-editor__text-controls", sourceHeading);
+  shapes.setAttribute("role", "group"); shapes.setAttribute("aria-label", "Text highlight shape");
+  const lines = button(shapes, "Follow lines", () => controller.setTextShape("lines"));
+  const one = button(shapes, "One box", () => controller.setTextShape("one"));
   const sourceMount = make("div", "yt-editor__viewport", source);
   const sourceStatus = make("p", "yt-editor__hint", source, "Capture unavailable");
   sourceStatus.setAttribute("role", "status");
@@ -423,6 +468,14 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     const heldFocus = shell.contains(doc.activeElement);
     shell.setAttribute("aria-busy", String(state.busy));
     viewport?.update(state.viewport);
+    modes.hidden = !(state.pending?.kind === "highlight" && commit);
+    shapes.hidden = modes.hidden || state.textMode !== "text";
+    selectWords.disabled = state.textStatus !== "ready" || !state.viewport.editable;
+    drawWords.disabled = !state.viewport.editable;
+    selectWords.setAttribute("aria-pressed", String(state.textMode === "text"));
+    drawWords.setAttribute("aria-pressed", String(state.textMode === "draw"));
+    lines.setAttribute("aria-pressed", String(state.textShape === "lines"));
+    one.setAttribute("aria-pressed", String(state.textShape === "one"));
     const selectedCamera = state.selection?.kind === "camera" ? state.selection.id : null;
     if (selectedCamera && selectedCamera !== lastSelectedCamera) viewport?.revealSelection();
     lastSelectedCamera = selectedCamera;
@@ -477,7 +530,10 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       make("h3", "yt-editor__heading", details, state.pending.kind === "camera" ? "Add camera frame" : "Add highlight");
       if (state.pending.anchor) make("p", "", details, 'Starting at “' + state.pending.anchor.text + '”.');
       make("p", "yt-editor__hint", details, state.pending.kind === "highlight" && commit
-        ? "Draw a box on the source page." : "Creating and saving geometry is not available yet.");
+        ? state.textStatus === "ready" ? "Select words or draw a box on the source page."
+          : state.textStatus === "loading" ? "Checking selectable text. You can draw a box now."
+          : "Text can't be selected on this capture. Draw a box on the source page."
+        : "Creating and saving geometry is not available yet.");
       button(details, "Cancel", () => controller.cancel());
     } else if (state.selection?.kind === "transition" && state.transition) {
       // Connector controls are displayed above the preview.
@@ -644,11 +700,41 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
         if (disposed || !current()) return;
         if (shot.naturalWidth !== capture.width || shot.naturalHeight !== capture.height) throw new Error("Capture size changed");
         controller.capture(url);
+        if (readPdf) void loadText();
         const crop = projection.staticPreview?.crop;
         if (!crop) { previewStatus.textContent = "Camera preview needs verified timing"; return; }
 
       }).catch(() => { if (!disposed && current()) previewStatus.textContent = sourceStatus.textContent = "Capture unavailable"; });
     } catch { previewStatus.textContent = sourceStatus.textContent = "Capture unavailable"; }
+  }
+
+  async function loadText() {
+    controller.setTextStatus("loading");
+    try {
+      const pdf = await readPdf(projection, abort.signal);
+      if (disposed || !current() || abort.signal.aborted) return;
+      const pin = pdf?.pin, manifest = pdf?.manifest, logical = manifest?.logicalRegion;
+      if (!pin || !logical || pin.captureId !== capture.pin.captureId || pin.revisionId !== capture.pin.revisionId ||
+          pin.rasterDigest !== capture.pin.rasterDigest || typeof pdf.base64 !== "string" ||
+          pdf.base64.length > Math.ceil(16 * 1024 * 1024 / 3) * 4) throw new Error("PDF unavailable");
+      const page = { width: logical.width, height: logical.height, rasterWidth: capture.width, rasterHeight: capture.height,
+        rasterArtifactId: pin.rasterArtifactId, rasterDigest: capture.pin.rasterDigest };
+      const bytes = Uint8Array.from(win.atob(pdf.base64), char => char.charCodeAt(0));
+      if (!registeredCapturePdf(manifest, pin, page, bytes) ||
+          textPageScale(page, { width: projection.pageWidth, height: projection.pageHeight }) === null) throw new Error("PDF registration unavailable");
+      const pdfjs = await import("./pdf.mjs");
+      if (disposed || !current() || abort.signal.aborted) return;
+      viewport.mountText({ pin, page, pdfjs, readPinned: async (_, signal) => {
+        signal.throwIfAborted(); abort.signal.throwIfAborted();
+        return { manifest, bytes };
+      }, createWorker() {
+        const port = new win.Worker("/next/pdf.worker.mjs", { type: "module" });
+        try {
+          const worker = new pdfjs.PDFWorker({ port });
+          return { worker, dispose() { try { worker.destroy(); } finally { port.terminate(); } } };
+        } catch (error) { port.terminate(); throw error; }
+      }, onStatus: status => controller.setTextStatus(status, page) }, selectionBoxes);
+    } catch { if (!disposed && current()) controller.setTextStatus("unavailable"); }
   }
 
   return () => {

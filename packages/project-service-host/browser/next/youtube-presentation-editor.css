@@ -68,3 +68,9 @@
 .yt-editor__transition p { margin: 0 0 6px; }
 .yt-editor__transition-types { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .yt-editor__transition-types button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; }
+
+.yt-editor__source-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.yt-editor__source-heading .yt-editor__heading { flex: none; }
+.yt-editor__text-controls { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 5px; }
+.yt-editor__text-controls .yt-editor__button { font-size: 12px; padding: 3px 6px; }
+.yt-editor__text-controls .yt-editor__button[aria-pressed="true"] { border-color: #e4c792; background: #41454e; }

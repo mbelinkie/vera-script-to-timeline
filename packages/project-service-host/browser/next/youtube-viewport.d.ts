@@ -1,10 +1,13 @@
 import type { TimelineTrimStatus } from "./youtube-timeline-model.js";
-import type { Point, Rect, Transform } from "./youtube-viewport-model.js";
+import type { CapturePdfWorker, CapturePdfViewport, CapturePdfRuntime, CaptureTextSelection, RegisteredCapturePage, CapturePdfStatus } from "./capture-pdf-selection.js";
+import type { PdfPagePinV1, PdfPageRepresentationManifestV1 } from "@vera/contracts/pdf-page-representation";
+import type { Point, Rect, Transform, Page } from "./youtube-viewport-model.js";
 
 export interface YouTubeViewportOverlay {
   readonly id: string;
   readonly rect: Rect;
   readonly label?: string;
+  readonly hideLabel?: boolean;
   /** Defaults to inactive when not selected. */
   readonly inactive?: boolean;
   /** Resolver status is independent of selection; omitted for unresolved timing. */
@@ -26,7 +29,9 @@ export interface YouTubeViewportProps {
   readonly cameraGuideX?: number | null;
   readonly editable?: boolean;
   /** Draw uses page interiors; explicit badge and corner hits still work. */
-  readonly mode?: "select" | "draw";
+  readonly mode?: "select" | "draw" | "text";
+  readonly textEpoch?: number;
+  readonly textShape?: "lines" | "one";
 }
 export interface YouTubeViewportSelection {
   readonly id: string;
@@ -52,12 +57,20 @@ export interface YouTubeViewportEditIntent {
   readonly metaKey?: boolean;
 }
 export interface YouTubeViewportCallbacks {
+  readonly onTextTerminal?: (epoch: number | undefined, selection: CaptureTextSelection) => void;
   readonly onSelect?: (selection: YouTubeViewportSelection) => void;
   readonly onEditIntent?: (intent: YouTubeViewportEditIntent) => void;
 }
 export interface YouTubeViewport {
   /** Replace the entire readonly snapshot, retaining local navigation. */
   update(props: YouTubeViewportProps): void;
+  mountText<W extends CapturePdfWorker, V extends CapturePdfViewport, T>(options: {
+    pin: PdfPagePinV1; page: RegisteredCapturePage;
+    readPinned(pin: PdfPagePinV1, signal: AbortSignal): Promise<{ manifest: PdfPageRepresentationManifestV1; bytes: Uint8Array }>;
+    pdfjs: CapturePdfRuntime<NoInfer<W>, V, T>;
+    createWorker(): { worker: W; dispose(): void };
+    onStatus?(status: CapturePdfStatus): void;
+  }, preview: (selection: CaptureTextSelection, logical: Page, page: Page, shape: "lines" | "one") => readonly Rect[] | null): void;
   fitAll(): void;
   revealSelection(): void;
   /** Copy of current local CSS transform; null when source or layout invalid. */

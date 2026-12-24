@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   anchorAt, center, clampView, clientPoint, fitHorizontal, fitRects, panBy, project, overlayAppearance,
   rectCenter, rectOnPage, rectUnion, revealRect, resizeView, safeBounds, unproject,
-  validPage, validRect, validTransform, zoomAt, wheelPixels, pinchMetrics,
+  validPage, validRect, validTransform, zoomAt, wheelPixels, pinchMetrics, textPageScale, stackedHighlightLabels,
 } from "../browser/next/youtube-viewport-model.js";
 import type { Bounds, Point, Rect, Transform } from "../browser/next/youtube-viewport-model.js";
 
@@ -22,6 +22,30 @@ const expectInside = (t: Transform, rect: Rect, b: Bounds, padding = 20) => {
 };
 
 describe("YouTube source viewport coordinates", () => {
+  it("uses the identical page transform for registered PDF logical units at fit and 400%", () => {
+    const logical = { width: 640, height: 1440 };
+    expect(textPageScale(logical, page)).toBe(2);
+    expect(textPageScale({ ...logical, height: 1439 }, page)).toBeNull();
+    expect(textPageScale({ width: 0, height: 1 }, page)).toBeNull();
+    for (const scale of [0.55, 4]) {
+      const t = { tx: -38, ty: 15, scale };
+      const point = { x: 84, y: 120 };
+      const saved = project(t, { x: point.x * 2, y: point.y * 2 });
+      expect(saved).toEqual({ x: t.tx + point.x * scale * 2, y: t.ty + point.y * scale * 2 });
+    }
+  });
+
+  it("suppresses only stacked horizontally overlapping labels within one group in visual order", () => {
+    const boxes = [
+      { id: "second", x: 10, y: 23, width: 20, height: 10 },
+      { id: "first", x: 8, y: 10, width: 30, height: 10 },
+      { id: "other-column", x: 70, y: 23, width: 20, height: 10 },
+      { id: "far", x: 10, y: 90, width: 20, height: 10 },
+    ];
+    expect([...stackedHighlightLabels(boxes)]).toEqual(["second"]);
+    expect(boxes[0]!.id).toBe("second");
+  });
+
   it("keeps exact trim status independent of selection and hide inactive", () => {
     const inactive = { trimStatus: "inactive" } as const;
     expect(overlayAppearance(inactive, false, false)).toEqual({ state: "inactive", trimStatus: "inactive", visible: true });

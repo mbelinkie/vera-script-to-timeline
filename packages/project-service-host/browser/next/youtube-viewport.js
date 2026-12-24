@@ -1,8 +1,9 @@
 import {
   MIN_SCALE, MAX_SCALE, validPage, rectOnPage, safeBounds, center, rectCenter,
   clientPoint, project, unproject, anchorAt, zoomAt, panBy, resizeView,
-  fitHorizontal, fitRects, revealRect, wheelPixels, pinchMetrics, overlayAppearance,
+  fitHorizontal, fitRects, revealRect, wheelPixels, pinchMetrics, overlayAppearance, textPageScale,
 } from "./youtube-viewport-model.js";
+import { mountCapturePdfTextLayer } from "./capture-pdf-selection.js";
 
 // The badge is at most 80px wide, centered above its frame; handles are
 // 12px square. The clearance therefore covers their complete hit targets.
@@ -39,7 +40,10 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   const image = make("img", "yt-viewport__image", canvas);
   image.alt = "Captured YouTube page";
   image.draggable = false;
+  const textHost = make("div", "yt-viewport__text-page", canvas);
+  textHost.hidden = true;
   const layer = make("div", "yt-viewport__overlays", canvas);
+  const textDraft = make("div", "yt-viewport__text-draft", layer);
   const live = make("div", "yt-viewport__live", layer);
   const draft = make("div", "yt-viewport__draft", layer);
   const cameraGuide = make("div", "yt-viewport__camera-guide", layer);
@@ -68,6 +72,45 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   let props = initialProps, page = null, view = null, bounds = null, lastBounds = null;
   let fitMode = true, hideInactive = false, disposed = false, raf = null, space = false;
   let gesture = null, pinch = null;
+  let textLayer = null, textLogical = null, textSelection = null, textEnabled = false, textPreview = null;
+  function syncText(reset = false) {
+    const enabled = !!(textLayer && textLogical && props.imageSrc && props.editable &&
+      props.mode === "text" && !space && canNavigate());
+    if (reset || enabled !== textEnabled) {
+      textEnabled = false;
+      textLayer?.setEnabled(false);
+      textSelection = null;
+      textDraft.replaceChildren();
+      textEnabled = enabled;
+      if (enabled) textLayer.setEnabled(true);
+    }
+    canvas.dataset.mode = textEnabled ? "text" : props.editable && props.mode === "draw" ? "draw" : "select";
+  }
+  function disposeText() {
+    textEnabled = false;
+    textLayer?.dispose(); textLayer = textLogical = textSelection = textPreview = null;
+    textHost.hidden = true; textDraft.replaceChildren();
+  }
+  function mountText(options, preview) {
+    if (disposed || !props.imageSrc) return;
+    disposeText();
+    if (textPageScale(options.page, page) === null) { options.onStatus?.("unavailable"); return; }
+    textLogical = options.page;
+    textPreview = preview;
+    textHost.style.width = px(textLogical.width);
+    textHost.style.height = px(textLogical.height);
+    textHost.hidden = false;
+    textLayer = mountCapturePdfTextLayer(textHost, { ...options, strictStart: true,
+      onTerminal: selection => {
+        if (!disposed && textEnabled) callbacks.onTextTerminal?.(props.textEpoch, selection);
+      }
+    }, selection => {
+      textSelection = textEnabled ? selection : null;
+      schedule();
+    });
+    syncText();
+    schedule();
+  }
   const pointers = new Map();
   const nodes = new Map();
   const sourceIdentity = p => p.sourceId ?? p.imageSrc;
@@ -89,6 +132,7 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   const setView = (next, fit = false) => {
     if (!next || disposed) return;
     view = next;
+    if (textEnabled) syncText(true);
     if (gesture?.type === "edit") gesture.paused = true;
     fitMode = fit;
     schedule();
@@ -161,13 +205,22 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     zoomOut.disabled = !ready || view.scale <= MIN_SCALE;
     zoomIn.disabled = !ready || view.scale >= MAX_SCALE;
     hide.setAttribute("aria-pressed", String(hideInactive));
-    canvas.dataset.mode = props.editable && props.mode === "draw" ? "draw" : "select";
+    syncText();
     image.hidden = !ready || !props.imageSrc;
     layer.hidden = !ready;
     if (!ready) return;
     image.style.width = px(page.width);
     image.style.height = px(page.height);
     image.style.transform = `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`;
+    if (textLogical) {
+      const ratio = textPageScale(textLogical, page);
+      if (ratio !== null) textHost.style.transform = `translate(${view.tx}px, ${view.ty}px) scale(${view.scale * ratio})`;
+    }
+    textDraft.replaceChildren();
+    if (textEnabled && textSelection) {
+      const boxes = textPreview?.(textSelection, textLogical, page, props.textShape) ?? [];
+      for (const rect of boxes) if (rectOnPage(rect, page)) position(make("div", "yt-viewport__draft", textDraft), rect);
+    }
     live.hidden = !rectOnPage(props.liveRect, page);
     if (!live.hidden) position(live, props.liveRect);
     draft.hidden = !rectOnPage(props.draftRect, page);
@@ -205,6 +258,9 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
       const p = project(view, o.rect);
       const w = o.rect.width * view.scale, h = o.rect.height * view.scale;
       const label = o.label ?? o.id;
+      outline.setAttribute("aria-label", label);
+      outline.title = label;
+      badge.hidden = !!o.hideLabel;
       if (badge.textContent !== label) {
         badge.textContent = label;
         badge.title = label;
@@ -228,12 +284,14 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
       if (!view || fitMode) view = fitHorizontal(page, next);
       else if (lastBounds && (lastBounds.right !== next.right || lastBounds.bottom !== next.bottom)) {
         view = resizeView(view, lastBounds, next, page);
+        if (textEnabled) syncText(true);
         if (gesture?.type === "edit") gesture.paused = true;
       }
       lastBounds = next;
     }
     bounds = next;
     if (!bounds) cancelAll();
+    syncText();
     schedule();
   }
 
@@ -288,6 +346,12 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
 
   function down(e) {
     if (!canNavigate() || ![0, 1].includes(e.button) || pointers.has(e.pointerId)) return;
+    if (textEnabled && e.button === 0 && !space && textHost.contains(e.target)) {
+      // Native Range owns this press; preventDefault or canvas capture would
+      // destroy the shared layer's word hit and drag.
+      canvas.focus({ preventScroll: true });
+      return;
+    }
     const p = local(e);
     if (!p) return;
     const touch = e.pointerType === "touch";
@@ -432,16 +496,17 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   listen(canvas, "lostpointercapture", e => finish(e, true));
   listen(canvas, "wheel", wheel, { passive: false });
   listen(canvas, "keydown", e => {
-    if (e.code === "Space") { space = true; e.preventDefault(); }
+    if (e.code === "Space") { space = true; syncText(); e.preventDefault(); }
     else if (e.key === "Escape") { cancelAll(); e.preventDefault(); }
     else modifierChange(e);
   });
   listen(canvas, "keyup", e => {
-    if (e.code === "Space") { space = false; e.preventDefault(); }
+    if (e.code === "Space") { space = false; syncText(); e.preventDefault(); }
     else modifierChange(e);
   });
-  const blur = () => {
-    space = false;
+  const blur = event => {
+    const wasSpace = space; space = false;
+    if (wasSpace || event.currentTarget === win) syncText(true);
     if (gesture?.hit?.kind === "frame") cancelAll();
   };
   listen(canvas, "blur", blur);
@@ -453,7 +518,8 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     if (disposed) return;
     const changed = sourceIdentity(next) !== sourceIdentity(props) ||
       next.pageWidth !== props.pageWidth || next.pageHeight !== props.pageHeight;
-    const modeChanged = next.mode !== props.mode || next.editable !== props.editable;
+    const modeChanged = next.mode !== props.mode || next.editable !== props.editable || next.textEpoch !== props.textEpoch;
+    if (changed) disposeText();
     if (changed || modeChanged) cancelAll();
     if (disposed) return;
     props = next;
@@ -472,11 +538,13 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
       if (!o || !visible(o)) cancelAll();
     }
     measure();
+    syncText(modeChanged);
   }
 
   update(initialProps);
   return {
     update,
+    mountText,
     fitAll,
     revealSelection,
     // Snapshot, not a reference to mutable navigation state.
@@ -487,6 +555,7 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
       try {
         cancelAll();
       } finally {
+        disposeText();
         observer.disconnect();
         if (raf !== null) win.cancelAnimationFrame(raf);
         for (const unlisten of listeners) unlisten();

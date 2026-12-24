@@ -133,3 +133,13 @@
   filter: drop-shadow(0 0 1px #171717);
   pointer-events: none;
 }
+
+/* Logical PDF page is registered to the exact raster and shares its transform. */
+.yt-viewport__text-page {
+  position: absolute; top: 0; left: 0; transform-origin: 0 0;
+  pointer-events: none; user-select: none;
+}
+.yt-viewport__canvas[data-mode="text"] { cursor: text; user-select: text; }
+.yt-viewport__canvas[data-mode="text"] .yt-viewport__text-page { pointer-events: auto; user-select: text; }
+.yt-viewport__canvas[data-mode="text"] .yt-viewport__overlays * { pointer-events: none; }
+.yt-viewport__text-draft { pointer-events: none; }
