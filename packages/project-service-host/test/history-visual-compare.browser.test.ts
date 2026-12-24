@@ -1,0 +1,112 @@
+import { randomUUID } from "node:crypto";
+import { chromium } from "playwright";
+import { expect, it } from "vitest";
+import type { NarrationBlockV2 } from "@vera/contracts/v2";
+import { accountFixture } from "./account-fixture.js";
+import { narration } from "./next-live-studio.js";
+
+it("#690 compares two immutable checkpoints in rebuilt History for all three roles at both sizes", async () => {
+  const h = await accountFixture();
+  try {
+    const owner = h.actors.owner!;
+    const original = await h.documents.getDocument(h.projectId, owner);
+    const draft = structuredClone(original.document);
+    const rows = Array.from({ length: 24 }, (_, i) => narration("Original word " + i));
+    // Use stable ordered row positions for this disposable fixture.
+    rows.forEach((row, i) => { row.orderKey = String(i + 100); });
+    const boundary = (row: NarrationBlockV2, i: number) => ({
+      kind: "spoken_word" as const, anchor: { blockId: row.id, tokenId: row.tokens[i]!.id,
+        affinity: "before" as const, quotedWord: row.tokens[i]!.value, anchorVersion: 1 },
+    });
+    rows[0]!.primaryVisualSequence!.slots.push({
+      id: randomUUID(), kind: "content", relation: { kind: "sequential" }, boundaryBefore: boundary(rows[0]!, 1),
+      payload: { kind: "visual", payloadId: randomUUID(), pictureKind: "intentional_placeholder",
+        source: { kind: "intentional_placeholder", text: "Map to come" }, sourceUsage: null,
+        audioPolicy: "mute", framingPolicy: "contain" },
+      playoutPolicy: "match_structural_interval", version: 1,
+    });
+    draft.activeDraft.blocks = rows;
+    const save = (expectedRevision: number, document: typeof draft) => h.documents.putDocument(h.projectId, owner,
+      { expectedRevision, clientMutationId: randomUUID(), document });
+    const first = await save(original.revision, draft);
+    const cut = (name: string, sourceRevision: number) => h.documents.createCheckpoint(h.projectId, owner,
+      { checkpointId: randomUUID(), clientMutationId: randomUUID(), name, sourceRevision });
+    const a = await cut("Earlier cut", first.revision);
+    await h.documents.approveCheckpoint(h.projectId, owner, a.checkpointId, { clientMutationId: randomUUID() });
+    const edited = structuredClone(draft);
+    const changed = structuredClone(rows).map(row => ({ ...row, text: row.text.replace("Original", "Modified"),
+      tokens: row.tokens.map((token, i) => i === 0 ? { ...token, value: "Modified" } : token), version: row.version + 1 }));
+    const visual = changed[0]!.primaryVisualSequence!.slots[1]!;
+    if (visual.kind !== "content") throw Error("Expected the saved visual slot");
+    visual.boundaryBefore = boundary(changed[0]!, 2);
+    changed.splice(2, 0, changed.pop()!);
+    changed.forEach((row, i) => { row.orderKey = String(i + 100); });
+    edited.activeDraft.blocks = changed;
+    const second = await save(first.revision, edited);
+    const b = await cut("Current cut", second.revision);
+    const head = await h.documents.getDocument(h.projectId, owner);
+    const frozen = await Promise.all([a, b].map(cp => h.documents.getCheckpoint(h.projectId, owner, cp.checkpointId)));
+    const browser = await chromium.launch();
+    try {
+      for (const who of ["owner", "editor", "viewer"] as const) {
+        const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+        try {
+          await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
+            url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+          const page = await context.newPage();
+          const writes: string[] = [], errors: string[] = [];
+          page.on("pageerror", error => errors.push(error.message));
+          page.on("request", request => {
+            const path = new URL(request.url()).pathname;
+            if (request.method() !== "GET" && (path.endsWith("/document") || path.includes("/checkpoints"))) writes.push(path);
+          });
+          await page.goto(h.origin + "/next/?project=" + h.projectId + "&float=history");
+          const root = page.locator('[data-z62-history="available"]');
+          const compare = root.locator("[data-z62-comparison]");
+          const button = (id: string) => root.locator('[data-r32cp-compare="' + id + '"]');
+          await button(a.checkpointId).click();
+          const picker = compare.getByRole("combobox", { name: "Saved checkpoint", exact: true });
+          await expect.poll(() => compare.innerText()).toContain("25 changes");
+          expect(await picker.inputValue()).toBe(a.checkpointId);
+          expect(await picker.evaluate(el => document.activeElement === el)).toBe(true);
+          const facts = compare.locator(".history-visual-fact-pair");
+          const factText = async () => (await facts.allInnerTexts()).join("\n");
+          await expect.poll(factText).toContain("Original word 0");
+          expect(await factText()).toContain("Modified word 0");
+          expect(await factText()).toContain("Boundary: before “word”");
+          expect(await factText()).toContain("Boundary: before “0”");
+          const next = compare.getByRole("button", { name: "Next passage" });
+          await next.click();
+          await expect.poll(factText).toContain("Modified word 1");
+          const passage = compare.getByRole("combobox", { name: "Changed passage" });
+          const moved = passage.locator("option").filter({ hasText: "Moved" });
+          expect(await moved.count()).toBeGreaterThan(0);
+          await passage.selectOption((await moved.first().getAttribute("value"))!);
+          await expect.poll(() => compare.locator(".history-visual-fact").first().innerText()).toContain("Moved");
+          const surrounding = compare.getByRole("button", { name: "Show surrounding rows" });
+          await surrounding.click();
+          await compare.getByRole("button", { name: "Hide surrounding rows" }).focus();
+          await page.setViewportSize({ width: 1024, height: 768 });
+          await expect.poll(() => root.getAttribute("data-df-variant")).toBe("1024x768");
+          await expect.poll(() => compare.getByRole("button", { name: "Hide surrounding rows" }).getAttribute("aria-pressed")).toBe("true");
+          expect(await compare.getByRole("button", { name: "Hide surrounding rows" }).evaluate(el => document.activeElement === el)).toBe(true);
+          expect(await root.evaluate(el => {
+            const box = el.getBoundingClientRect();
+            return box.left >= 0 && box.top >= 0 && box.right <= innerWidth + 1 && box.bottom <= innerHeight + 1;
+          })).toBe(true);
+          expect(await root.locator("[data-r32cp-restore], [data-r32cp-approve], [data-r32cp-save]").count()).toBe(0);
+          await picker.focus();
+          await picker.selectOption(b.checkpointId);
+          await expect.poll(() => compare.innerText()).toContain("No supported saved Script changes between these revisions.");
+          expect(await picker.evaluate(el => document.activeElement === el)).toBe(true);
+          await page.keyboard.press("Escape");
+          await expect.poll(() => button(b.checkpointId).evaluate(el => document.activeElement === el)).toBe(true);
+          expect(writes).toEqual([]);
+          expect(errors).toEqual([]);
+        } finally { await context.close(); }
+      }
+    } finally { await browser.close(); }
+    expect(await h.documents.getDocument(h.projectId, owner)).toEqual(head);
+    for (const cp of frozen) expect(await h.documents.getCheckpoint(h.projectId, owner, cp.checkpointId)).toEqual(cp);
+  } finally { await h.stop(); }
+}, 120_000);

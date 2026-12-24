@@ -32,7 +32,7 @@ class Element {
   }
   prepend(...nodes) { for (const node of nodes) node.parent = this; this.children.unshift(...nodes); }
   remove() {
-    if (this.document?.activeElement && this.querySelectorAll("button, input").includes(this.document.activeElement))
+    if (this.document?.activeElement && this.querySelectorAll("button, input, select").includes(this.document.activeElement))
       this.document.activeElement = null;
     if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this);
   }
@@ -421,7 +421,7 @@ test("actual mount binds saved writer controls, retains name on resize, retries 
     if (suffix==="/checkpoints?limit=20") return reply({projectId,checkpoints,nextBeforeCheckpointId:null});
     if (suffix==="/checkpoints/"+checkpoints[0]?.checkpointId) return reply({...checkpoints[0],projectId,document});
     if (suffix==="/history/4") return reply({...head,attribution:revision});
-    if (suffix==="/history/compare?fromRevision=4&toRevision=4") return reply({projectId,from:revision,to:revision,changes:[],totalChanges:0,truncated:false});
+    if (suffix==="/history/compare?fromRevision=4&toRevision=4&detail=structured") return reply({projectId,from:revision,to:revision,changes:[],totalChanges:0,truncated:false,structured:{changes:[],totalChanges:0,truncated:false}});
     assert.fail("Unexpected path "+path);
   };
   const activate = (node,event) => node.events.find(([name])=>name===event)[1]();
@@ -454,8 +454,12 @@ test("actual mount binds saved writer controls, retains name on resize, retries 
   assert.match(f.root().textContent,/Named cut/);
   assert.equal(f.root().querySelector("[data-r32cp-restore]").attrs.disabled,"");
   await activate(f.root().querySelector("[data-r32cp-compare]"),"click");
-  assert.match(f.root().textContent,/Compare saved revision 4 with saved revision 4/);
-  assert.match(f.root().textContent,/No changes between these saved revisions/);
+  assert.match(f.root().textContent,/Named cut · Revision 4 · Not approved → Current saved revision 4/);
+  assert.match(f.root().textContent,/No supported saved Script changes between these revisions/);
+  assert.equal(f.ctx.document.activeElement, f.root().querySelector("[data-z62-compare-picker]"));
+  assert.equal(f.root().querySelector("[data-r32cp-restore]"), null);
+  activate(f.root().querySelector("[data-z62-compare-back]"), "click");
+  assert.equal(f.ctx.document.activeElement, f.root().querySelector("[data-r32cp-compare]"));
   assert.equal(calls.filter(call=>call.options.method==="POST").length,2);
   assert.deepEqual(state,{...head,writable:true,save:"saved"});
   f.dispose();
@@ -1014,6 +1018,82 @@ test("approving a checkpoint beyond the first 80 shows its approval, also when s
     assert.match(cards[110].textContent, /Approved by Dana/u);
     assert.equal(cards[110].querySelector("[data-r32cp-approve]"), null);
     assert.equal(f.requests.length - before, 5, "four pages and the one approved row");
+    f.dispose();
+  }
+});
+
+test("visual picker preserves exact selection and focus across redraw, serializes cancellation and rejects detached controls", async () => {
+  for (const role of ["viewer", "editor", "producer"]) {
+    const f = fixture();
+    const document = { projectId, id: projectId, title: "Saved", activeDraft: { blocks: [], supportingItems: [] } };
+    const head = { ...saved.head, document };
+    const attribution = { ...available.revisions[0], revision: head.revision, digest: head.digest,
+      expectedRevision: 3, clientMutationId: "mutation", restoreOrigin: null };
+    const checkpoints = [2, 1, 0].map(n => ({
+      projectId, checkpointId: "12345678-1234-1234-1234-123456789ab" + n, documentId: projectId,
+      sourceRevision: head.revision, sourceDigest: head.digest, name: "Saved cut " + n,
+      createdBy: "actor", createdAt: attribution.createdAt, approval: null,
+    }));
+    f.ctx.savedProject = { ...saved, head, headerContext: { mode: "local", role } };
+    const held = deferred();
+    let hold = true, heldSignal, calls = [];
+    const reply = body => ({ status: 200, ok: true, json: async () => body });
+    f.ctx.document.defaultView.fetch = async (path, options) => {
+      calls.push(path);
+      assert.equal(options.method, "GET");
+      assert.equal(options.body, undefined);
+      if (path.endsWith("/checkpoints?limit=20&beforeCheckpointId=" + checkpoints[1].checkpointId))
+        return reply({ projectId, checkpoints: [checkpoints[2]], nextBeforeCheckpointId: null });
+      if (path.endsWith("/checkpoints/" + checkpoints[0].checkpointId) && hold) {
+        hold = false; heldSignal = options.signal; await held.promise;
+      }
+      const cp = checkpoints.find(row => path.endsWith("/checkpoints/" + row.checkpointId));
+      if (cp) return reply({ ...cp, document });
+      if (path.endsWith("/history/4")) return reply({ ...head, attribution });
+      if (path.endsWith("/history/compare?fromRevision=4&toRevision=4&detail=structured"))
+        return reply({ projectId, from: attribution, to: attribution, structured: { changes: [], totalChanges: 0, truncated: false } });
+      assert.fail(path);
+    };
+    await openWith(f, async () => ({ ...available, revisions: [attribution], checkpoints: checkpoints.slice(0, 2),
+      nextBeforeCheckpointId: checkpoints[1].checkpointId }));
+    const first = f.root().querySelectorAll("[data-r32cp-compare]")[0];
+    first.focus();
+    const opening = activate(first);
+    await settle();
+    const picker = f.root().querySelector("[data-z62-compare-picker]");
+    assert.equal(picker.value, checkpoints[0].checkpointId);
+    assert.equal(f.ctx.document.activeElement, picker);
+    assert.equal(calls.length, 1);
+    picker.value = checkpoints[1].checkpointId;
+    const switching = activate(picker, "change");
+    await settle();
+    assert.equal(heldSignal.aborted, true);
+    assert.equal(calls.length, 1, "no new authorized request until the cancelled request settles");
+    assert.equal(f.root().querySelector("[data-r32cp-restore]"), null);
+    f.resize("1024x768");
+    assert.equal(f.root().querySelector("[data-z62-compare-picker]").value, checkpoints[1].checkpointId);
+    assert.equal(f.ctx.document.activeElement, f.root().querySelector("[data-z62-compare-picker]"));
+    await activate(first); // detached opening button must be inert
+    held.resolve();
+    await Promise.all([opening, switching]);
+    assert.equal(calls.length, 4);
+    assert.match(f.root().textContent, /Saved cut 1 · Revision 4 · Not approved → Current saved revision 4/);
+    assert.match(f.root().textContent, /No supported saved Script changes/);
+    const loadMore = f.root().querySelector('[data-z62-more="checkpoints"]');
+    activate(loadMore);
+    await settle();
+    const currentPicker = f.root().querySelector("[data-z62-compare-picker]");
+    assert.equal(currentPicker.value, checkpoints[1].checkpointId);
+    assert.equal(currentPicker.querySelectorAll("option").length, 3);
+    assert.match(f.root().textContent, /No supported saved Script changes/);
+    assert.equal(calls.length, 5);
+    currentPicker.value = "unverified";
+    await activate(currentPicker, "change");
+    assert.equal(calls.length, 5);
+    activate(f.root().querySelector("[data-z62-compare-back]"));
+    assert.equal(f.ctx.document.activeElement, f.root().querySelectorAll("[data-r32cp-compare]")[1]);
+    assert.equal(f.root().querySelector("[data-z62-comparison]"), null);
+    if (role === "viewer") assert.equal(f.root().querySelector("[data-r32cp-restore]"), null);
     f.dispose();
   }
 });
