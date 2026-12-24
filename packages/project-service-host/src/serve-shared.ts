@@ -179,6 +179,8 @@ async function main(): Promise<void> {
   const running: QaRunningServer = await startSharedCatalogServer(config, infrastructure).catch(() => {
     throw new SharedStartRefusal(["the service refused to start after every check passed: the gate or the database changed meanwhile"]);
   });
+  if (!infrastructure.problemReports?.token) process.stdout.write("Report a problem is not set up, so every report will be refused. " +
+    "To turn it on, save the GitHub token as Research's shared catalog runbook says, then stop and start.\n");
   process.stdout.write(`Authoring (shared) listening on 127.0.0.1:${config.port}\n`);
   let stopping = false;
   const stop = () => { stopping = true; void running.stop().then(() => { process.exit(0); }, () => { process.exit(1); }); };

@@ -136,6 +136,7 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
       run.child.kill("SIGTERM");
       expect(await run.exited, run.output()).toBe(0);
       expect(run.output()).not.toContain(token);
+      expect(run.output().includes("Report a problem is not set up")).toBe(answer.status === 503);
       return { status: answer.status, body: await answer.json() as { error?: string } };
     };
     expect(await report({})).toMatchObject({ status: 503, body: { error: "problem_reports_unavailable" } });

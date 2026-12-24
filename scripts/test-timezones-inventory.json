@@ -297,6 +297,7 @@
       "test/research-stash-audio.test.ts",
       "test/research-still-panel.browser.test.ts",
       "test/role-write-denial.test.ts",
+      "test/front-door-routes.postgres.test.ts",
       "test/front-door.test.ts",
       "test/serve-shared.postgres.test.ts",
       "test/shared-front-door.postgres.test.ts",
