@@ -303,6 +303,8 @@
       "test/resolve-inventory-transitions.test.ts",
       "test/role-write-denial.test.ts",
       "test/script-preview-media.test.ts",
+      "test/script-preview-player.browser.test.ts",
+      "test/script-preview-player.test.ts",
       "test/serve.test.ts",
       "test/shared-admission-fence.test.ts",
       "test/shared-catalog.test.ts",

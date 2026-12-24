@@ -1,7 +1,9 @@
+import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, statfs } from "node:fs/promises";
 import { request as nodeRequest } from "node:http";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ProjectAuthorizationService } from "@vera/project-authorization";
 import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient, decodeMessage,
@@ -13,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { checkedDocument } from "../../project-documents/src/model.js";
 import { extrasDocumentFor, initialProject } from "../../project-documents/test/helpers.js";
+import { readHistorySize } from "../src/history-size.js";
 import { applyQaMigrations, assertSharedDatabaseTarget } from "../src/migrate.js";
 import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "../src/pg-pool.js";
 import type { QaConfig, SharedCatalogConfig } from "../src/qa-config.js";
@@ -24,6 +27,11 @@ import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from ".
 import { unusedLoopbackPort } from "./loopback-port.js";
 import { migrateShared, ownAuthoringSchema, provisionCatalog, seedPerson } from "./shared-postgres-fixture.js";
 
+// Only free disk space is made up, so the size warnings do not depend on this computer.
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  return { ...real, statfs: vi.fn(real.statfs) };
+});
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 120_000 });
 const CATALOG = "vera_catalog_synthetic", LEGACY = "vera_stt_qa_legacy";
 const people = ["owner", "administrator", "editor", "second", "researcher", "viewer", "outsider"] as const;
@@ -561,5 +569,82 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       await admin.query(undo);
     }
     await check();
+  });
+
+  it("checks the size of saved history at startup and once a day while people only edit live, without holding up an edit", async () => {
+    const free = (bytes: number) => { vi.mocked(statfs).mockResolvedValue({ bavail: bytes, bsize: 1 } as never); };
+    await server.stop();
+    const lines: string[] = [];
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation((line) => { lines.push(String(line)); return true; });
+    const clock = vi.spyOn(Date, "now");
+    const blocker = new pg.Client({ connectionString: postgres.url("operator", CATALOG) });
+    await blocker.connect();
+    try {
+      free(500e9);
+      // Nothing here asks for the check: the shared server makes it by itself.
+      server = await start();
+      await vi.waitFor(() => { expect(lines).toEqual([expect.stringMatching(/^Saved history: (?:less than 1|[\d.]+) MB\. Free disk space: 500 GB\.\n$/u)]); }, 5000);
+      const writer = await join_("editor", rolesId), reader = await join_("researcher", rolesId);
+      expect(lines.splice(0)).toEqual([expect.stringContaining("Saved history")]);
+
+      // A day later nobody loads a page; the only traffic is typing. The check cannot finish yet.
+      free(3e9);
+      await blocker.query("BEGIN; LOCK TABLE stt_authoring.stt_settings_revisions IN ACCESS EXCLUSIVE MODE");
+      const tomorrow = Date.now() + 86_400_000;
+      clock.mockImplementation(() => tomorrow);
+      type(writer.client, " Typed a day later.");
+      await vi.waitFor(async () => {
+        expect((await admin.query("SELECT 1 FROM pg_locks WHERE relation='stt_authoring.stt_settings_revisions'::regclass AND NOT granted")).rows).toHaveLength(1);
+        expect(JSON.stringify(reader.client.read())).toContain("Typed a day later.");
+      }, 5000);
+      expect(lines).toEqual([]);
+      await blocker.query("ROLLBACK");
+      const warning = ["WARNING: This computer is low on disk space: 3.0 GB free.\n",
+        "Nothing has been deleted. For the details, run: npm run history:size\n"];
+      await vi.waitFor(() => { expect(lines).toEqual(warning); }, 5000);
+
+      type(writer.client, " And again.");
+      await vi.waitFor(() => { expect(JSON.stringify(reader.client.read())).toContain("And again."); }, 5000);
+      for (const c of [writer, reader]) { c.socket.close(); await c.closed; }
+      await server.stop(); // Waits for any check still running.
+      expect(lines).toEqual(warning);
+    } finally {
+      await blocker.end();
+      clock.mockRestore(); stderr.mockRestore(); vi.mocked(statfs).mockReset();
+    }
+    server = await start();
+  });
+
+  it("reports the shared database's saved history from npm run history:size, and an error when a table is missing", async () => {
+    const report = (env: Record<string, string>) => new Promise<{ code: number; out: string; err: string }>((resolve) => {
+      execFile(process.execPath, ["--import", "tsx", "src/history-size.ts"], {
+        cwd: fileURLToPath(new URL("../", import.meta.url)), env: { PATH: process.env.PATH, HOME: root, ...env },
+      }, (error, out, err) => { resolve({ code: error ? Number(error.code) : 0, out, err }); });
+    });
+    const shared = { VERA_STT_SHARED_DATABASE_URL: config.databaseUrl };
+    const good = await report(shared);
+    expect(good).toMatchObject({ code: 0, err: "" });
+    expect(good.out).toMatch(/^Saved history takes (?:less than 1|[\d.]+) MB\. The whole database takes [\d.]+ MB\.\n/u);
+    expect(good.out).toMatch(/ {2}Synthetic \(\d+ saved versions?, /u);
+    expect(good.out).toContain("Nothing was changed or deleted.");
+
+    const refused = [
+      await report({ ...shared, VERA_STT_QA_DATABASE_URL: postgres.url("legacy_app", LEGACY) }), // Which one?
+      await report({ VERA_STT_SHARED_DATABASE_URL: postgres.url("operator", CATALOG) }),
+      await report({}),
+    ];
+    for (const { code, out, err } of refused) {
+      expect({ code, out }).toEqual({ code: 1, out: "" });
+      expect(err).toContain("VERA_STT_SHARED_DATABASE_URL");
+      expect(err).not.toContain("synthetic");
+    }
+
+    await admin.query("ALTER TABLE stt_authoring.stt_live_clients RENAME TO moved_away");
+    try {
+      await expect(readHistorySize(runtime, root)).rejects.toThrow("history tables missing");
+      const missing = await report(shared);
+      expect(missing).toMatchObject({ code: 1, out: "" });
+      expect(missing.err).toContain("The size of saved history could not be read.");
+    } finally { await admin.query("ALTER TABLE stt_authoring.moved_away RENAME TO stt_live_clients"); }
   });
 });
