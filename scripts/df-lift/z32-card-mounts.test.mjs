@@ -5,6 +5,7 @@ import { URL } from "node:url";
 import { mountZ32Cards } from "../../packages/project-service-host/browser/next/z32-card-mounts.js";
 import { createZ20Block } from "../../packages/project-service-host/browser/next/z20-row-frame.js";
 import region from "../../packages/project-service-host/browser/next/72-z32-cards.region.js";
+import { bracketEndpoints } from "../../packages/project-service-host/browser/next/z22-data.js";
 import { z32Rows } from "../../packages/project-service-host/browser/next/z32-card-model.js";
 import { z32Template } from "../../packages/project-service-host/browser/next/z32-card-renderer.js";
 
@@ -191,4 +192,52 @@ test("Reselect range shows on exact word-anchored Still cards, never waiting or 
   fire("focusin", cards(invalid.r1.children[1])[0]);
   assert.equal(invalid.root.querySelectorAll("button").filter(b => b.hasAttribute("data-reselect")).length, 0);
   inert.dispose();
+});
+
+test("Reselect range never shows on Web Capture, placeholder, need-to-find, undefined, waiting, wordless or standalone cards", () => {
+  const saved = JSON.parse(readFileSync(new URL("../../tests/data/authoring_v2/issue_173/compiler/root-child-overlay-return.input.golden.json", import.meta.url), "utf8")).document;
+  const row = saved.activeDraft.blocks[0], [parent, child] = row.primaryVisualSequence.slots;
+  // Saved ids are UUIDs; a row with any other id has no brackets and would refuse Reselect for the wrong reason.
+  const id = n => "00000000-0000-4000-8000-0000000009" + n;
+  parent.payload.pictureKind = "image";
+  const wordless = JSON.parse(JSON.stringify(row));
+  Object.assign(wordless, { id: id("01"), text: "", tokens: [] });
+  wordless.primaryVisualSequence.slots = [{ ...parent, id: id("02"), payload: still(id("03")) }];
+  row.unattachedVisuals = [{ slotId: id("04"), payload: still(id("05")) }];
+  saved.activeDraft.blocks = [row, wordless, { type: "visual_only", id: id("06"), payload: still(id("07")) }];
+  const mount = payload => {
+    child.payload = payload;
+    const root = new Element(document, "div"); root.id = "z20-script";
+    for (const b of saved.activeDraft.blocks) {
+      root.append(createZ20Block(document, { id: b.id, type: b.type, kind: "row", label: b.id, sectionId: null }, "1280x800"));
+    }
+    const mounted = mountZ32Cards(root, saved, "1280x800", "producer");
+    const card = slotId => root.children.flatMap(band => cards(band.children[1])).find(el => el.getAttribute("data-z32-occurrence") === slotId);
+    const shown = slotId => {
+      assert.ok(card(slotId), slotId + " card is mounted");
+      fire("pointerover", card(slotId));
+      return root.querySelectorAll("button").filter(b => b.hasAttribute("data-reselect")).length;
+    };
+    return { mounted, shown };
+  };
+  // Control: the same words and slot do offer it when the card is a Still, so each refusal below is about the card.
+  const control = mount(still(id("08")));
+  assert.equal(control.shown(child.id), 1);
+  for (const other of [id("04"), id("02"), id("07")]) {
+    assert.equal(control.shown(parent.id), 1);
+    assert.equal(control.shown(other), 0, other);
+  }
+  control.mounted.dispose();
+  for (const payload of [
+    visual(id("08"), "capture", { kind: "capture_revision", captureId: "c", revisionId: "v" }),
+    visual(id("08"), "intentional_placeholder", { kind: "intentional_placeholder", text: "literal" }),
+    visual(id("08"), "unresolved_visual", { kind: "unresolved_visual", description: "search" }),
+    { kind: "undefined", payloadId: id("08") },
+  ]) {
+    const { mounted, shown } = mount(payload);
+    assert.equal(shown(parent.id), 1);
+    assert.ok(bracketEndpoints(row).some(b => b.slotId === child.id), "the refused card has its own words");
+    assert.equal(shown(child.id), 0, payload.pictureKind ?? payload.kind);
+    mounted.dispose();
+  }
 });
