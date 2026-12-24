@@ -9,7 +9,7 @@ import type {
 import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
 import { accountFixture } from "./account-fixture.js";
-import { caret, prose, savedTexts, shows, studio, texts } from "./next-live-studio.js";
+import { caret, enterAndHold, interceptable, prose, savedTexts, shows, studio, texts } from "./next-live-studio.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 type Actor = "owner" | "editor" | "viewer";
@@ -598,7 +598,7 @@ it("#896 someone else's save leaves the checkpoint name, Approve and Restore und
     const checkpointId = randomUUID();
     await h.documents.createCheckpoint(h.projectId, h.actors.editor!, {
       checkpointId, clientMutationId: randomUUID(), sourceRevision: first.revision, name: "Early cut" });
-    const [editor, producer] = await Promise.all([open("editor"), open("owner")]);
+    const [editor, producer] = await Promise.all([open("editor", "", interceptable), open("owner")]);
     for (const page of [editor, producer]) {
       await page.locator("button[data-r32hist-btn]").click();
       await page.locator('[data-z62-history="available"]').waitFor();
@@ -660,27 +660,17 @@ it("#896 someone else's save leaves the checkpoint name, Approve and Restore und
     expect(await hands(editor)).toEqual({ on: "r32-cp-name", value: full, caret: [full.length, full.length] });
 
     // The name is stored, and a colleague's save lands before the answer does.
-    let answer!: () => void;
-    const answered = new Promise<void>(resolve => { answer = resolve; });
-    const stored = new Promise<void>(resolve => {
-      void editor.route("**/checkpoints", async route => {
-        const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
-        expect(response.status()).toBe(201);
-        resolve();
-        await answered;
-        await route.fulfill({ response });
-      }, { times: 1 });
-    });
     const source = head.revision;
-    await editor.keyboard.press("Enter");
-    await stored;
+    const naming = await enterAndHold(editor, "checkpoints", "the named checkpoint");
+    const response = await naming.fetch({ headers: { ...await naming.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+    expect(response.status()).toBe(201);
     await caret(producer, rows[1]!, line.length);
     await producer.keyboard.type(" sharp");
     line += " sharp";
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["The harbour opens at dawn", line]);
     head = await h.documents.getDocument(h.projectId, h.actors.owner!);
     await settled(editor, head.revision);
-    answer();
+    await naming.fulfill({ response });
     await historyRoot(editor).getByText(`Named checkpoint “${full}” (revision ${source}).`).waitFor();
     expect(await historyRoot(editor).innerText()).not.toContain("uncertain");
     expect((await send<CheckpointPage>(h, "editor", "/checkpoints")).checkpoints.map(row => row.name)).toEqual([full, "Early cut"]);
