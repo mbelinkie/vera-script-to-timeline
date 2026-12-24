@@ -280,12 +280,17 @@ describe("the remaining r14 review examples on the live script rows", () => {
 
 // Changes that r14 has no example of, but that the marks above can meet together.
 describe("changes in combination", () => {
-  it("mounts outbound review when a heading and its first row are removed together", async () => {
-    const older = bank({ order: [9, 3001, 10, 11], m1: null, m2: null });
-    const newer = bank({ order: [9, 11], m1: null, m2: null });
+  it.each([
+    { size: "1280" as const, leading: false }, { size: "1024" as const, leading: false },
+    { size: "1280" as const, leading: true }, { size: "1024" as const, leading: true },
+  ])("mounts outbound review when a heading and its first row are removed together ($size, leading=$leading)", async ({ size, leading }) => {
+    const prefix = leading ? [] : [9];
+    const older = bank({ order: [...prefix, 3001, 10, 11], m1: null, m2: null });
+    const newer = bank({ order: [...prefix, 11], m1: null, m2: null });
     expect(reviewChange(older, newer)).toMatchObject({ structure: { kind: "removed", rowIds: [id(10)] },
       marks: [{ kind: "section", id: id(3001), change: "removed", oldRowId: id(11), rowIds: [id(11)] }] });
-    const page = await open("O08", "outbound", "Closed");
+    const page = await open("O08", "outbound", "Closed", size), writes: string[] = [];
+    page.on("request", request => { if (request.method() !== "GET") writes.push(request.url()); });
     try {
       await page.evaluate(async change => {
         const host = document.getElementById("next-frame")!;
@@ -303,9 +308,11 @@ describe("changes in combination", () => {
           ids: [...shadow.querySelectorAll("[data-z20-block]")].map(row => row.getAttribute("data-z20-block")!) }];
       }));
       const current = (n: number) => ({ kind: "current", ids: [id(n)] });
-      const marked = [current(9), { kind: "heading", ids: [id(3001)] }, { kind: "old-place", ids: [id(10)] }, current(11)];
+      const marked = [...prefix.map(current), { kind: "heading", ids: [id(3001)] }, { kind: "old-place", ids: [id(10)] }, current(11)];
       const checkMarked = async () => {
         expect(await order()).toEqual(marked);
+        expect(await fits(page)).toBe(true);
+        expect(await page.evaluate(() => document.body.dataset.failed ?? "")).toBe("");
         expect(await drawn(page)).toEqual(["old removed 10", "old removed 3001"]);
         expect(await page.locator(".review-old-heading h2").textContent()).toContain("Following the Evidence");
         expect(await page.locator(".review-old-heading h2").textContent()).toContain("Removed");
@@ -320,11 +327,12 @@ describe("changes in combination", () => {
       await checkMarked();
       await view(page, "RESOLVE");
       expect(await include.isChecked()).toBe(true);
-      expect(await order()).toEqual([9, 3001, 10, 11].map(current));
+      expect(await order()).toEqual([...prefix, 3001, 10, 11].map(current));
       expect(await drawn(page)).toEqual([]);
       await view(page, "SCRIPT");
       expect(await include.isChecked()).toBe(true);
       await checkMarked();
+      expect(writes).toEqual([]);
     } finally { await page.close(); }
   }, 60_000);
 
