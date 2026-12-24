@@ -15,6 +15,7 @@ from .build_composition import (
 )
 from .build_jobs import BuildJobError, StageContext, publish_immutable_output
 from .local_media_import import IMAGE_SUFFIXES
+from .ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
 
 
 class CompileStagePort:
@@ -53,6 +54,19 @@ class CompileStagePort:
         expected = copy.deepcopy(needs)
         original = json.loads(snapshot.file("dependencies").read_bytes())
         prepared = json.loads(self.dependencies(context, snapshot).read_bytes())
+        if original.get("ordinaryPdfDeliveries") != prepared.get(
+            "ordinaryPdfDeliveries"
+        ):
+            raise BuildJobError("ordinary PDF delivery differs from frozen inputs")
+        verify_ordinary_pdf_artifacts(
+            prepared,
+            snapshot.inputs,
+            tuple(
+                path.parent
+                for name, path in snapshot.inputs.items()
+                if name.startswith("ordinary-pdf:")
+            ),
+        )
         for row in expected["requirements"]:
             matches = [
                 d
@@ -110,6 +124,11 @@ class CompileStagePort:
                 inputs={
                     "document": snapshot.file("document"),
                     "preparedDependencies": self.dependencies(context, snapshot),
+                    **{
+                        name: path
+                        for name, path in snapshot.inputs.items()
+                        if name.startswith("ordinary-pdf:")
+                    },
                     "mediaNeeds": snapshot.write_root
                     / context.job_id
                     / "resolving_media"

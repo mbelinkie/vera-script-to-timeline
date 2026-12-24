@@ -12,7 +12,7 @@ import { PNG } from "pngjs";
 /* eslint-disable @typescript-eslint/require-await -- Async fakes match the service's asynchronous authorization ports. */
 
 import { inspectPublicUrl } from "../src/policy.js";
-import { bindVerifiedPageOccurrence, preparePublicWebpageVisuals, ProjectWebpageStillStore, type WebpagePrepMediaOptions } from "../src/prep-media.js";
+import { bindVerifiedOrdinaryPdfOccurrence, bindVerifiedPageOccurrence, preparePublicWebpageVisuals, ProjectWebpageStillStore, type WebpagePrepMediaOptions } from "../src/prep-media.js";
 import { intakeSuppliedPicture, ProjectSuppliedPictureStore } from "../src/supplied-picture.js";
 import { CAPTURE_PROFILE_V2 } from "../src/profile.js";
 import { PdfSequenceBuildBudget } from "../src/pdf-spotlight-sequence.js";
@@ -510,6 +510,21 @@ describe("exact Research PDF attachment through Prep Media", () => {
     expect(mask.data[(12 * mask.width + 12) * 4 + 3]).toBe(0);
     expect(mask.data[3]).toBe(191);
     expect(renderedPages).toHaveLength(1);
+    const fixture = JSON.parse(await readFile(new URL("../../../tests/data/authoring_v2/issue_173/compiler/visual-only-capture-still-25fps-default.input.golden.json", import.meta.url), "utf8")) as { dependencies: CompilerDependenciesV2 };
+    const descriptor = fixture.dependencies.occurrenceResolutions[0]!;
+    descriptor.sourceSnapshot.contentHash = hash(raster);
+    const frozen = await bindVerifiedOrdinaryPdfOccurrence(result.captures[0]!, descriptor);
+    expect(frozen.descriptor.selectedPage).toEqual(h.source);
+    expect(frozen.delivery.pin).toMatchObject({ selectedPage: h.source, pageIndex: 2,
+      manifestDigest: h.pin.manifestDigest, pdfDigest: h.pin.pdfDigest });
+    expect(frozen.delivery.segments[0]).toMatchObject({ kind: "still",
+      picture: { digest: segment.picture.verified.digest, ...output },
+      frames: [{ frame: 0, geometry }], mattes: [{ pictureDigest: segment.picture.verified.digest,
+        artifact: { digest: matte.digest, ...output } }] });
+    expect(Object.values(frozen.mediaPaths).sort()).toEqual([segment.picture.path, matte.path].sort());
+    await expect(bindVerifiedOrdinaryPdfOccurrence(result.captures[0]!, {
+      ...descriptor, selectedPage: { ...h.source, revision: 2 },
+    })).rejects.toThrow("identity mismatch");
     const networkCalls = h.request.mock.calls.length;
     const { researchPages, ...offline } = h.opts;
     void researchPages;
@@ -517,6 +532,7 @@ describe("exact Research PDF attachment through Prep Media", () => {
       ordinaryPdf: ordinaryPdf(false, "retained") });
     expect(replay.captures[0]?.ordinaryPdfDelivery?.segments[0]).toMatchObject({ kind: "still",
       picture: { path: segment.picture.path, reused: true }, mattes: [{ path: matte.path, digest: matte.digest }] });
+    expect(await bindVerifiedOrdinaryPdfOccurrence(replay.captures[0]!, descriptor)).toEqual(frozen);
     expect(renderedPages).toHaveLength(1);
     expect(h.request).toHaveBeenCalledTimes(networkCalls);
     expect(h.service.create).not.toHaveBeenCalled();

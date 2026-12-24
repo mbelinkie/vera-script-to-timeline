@@ -15,7 +15,7 @@ import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import type {
   LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2, NarratedVisualPayloadV2,
   ScriptDocumentV2, OccurrenceMediaResolutionV2,
-  StandaloneVisualPayloadV2, YouTubePresentationCapturePinV2,
+  StandaloneVisualPayloadV2, YouTubePresentationCapturePinV2, OrdinaryPdfDeliveryV1,
 } from "@vera/contracts/v2";
 
 import { isDeepStrictEqual } from "node:util";
@@ -569,6 +569,10 @@ export async function bindVerifiedPageOccurrence(
 ): Promise<OccurrenceMediaResolutionV2> {
   if (capture.researchPdf) throw new Error("A pinned Research PDF requires the PDF Spotlight media preparation path.");
   if (capture.ordinaryPdfDelivery) throw new Error("A pinned local PDF requires the PDF Spotlight media preparation path.");
+  return bindQualifiedPage(capture, descriptor);
+}
+
+async function bindQualifiedPage(capture: WebpageCaptureResult, descriptor: OccurrenceMediaResolutionV2): Promise<OccurrenceMediaResolutionV2> {
   const page = capture.selectedPage;
   if (!page || !capture.owner || !capture.rasterPath ||
       (capture.status !== "ready" && capture.status !== "reused") ||
@@ -583,4 +587,55 @@ export async function bindVerifiedPageOccurrence(
     throw new Error("Verified Page raster changed before binding.");
   }
   return { ...descriptor, selectedPage: structuredClone(page) };
+}
+
+/** Path-free compiler data plus exact project-local locators for the trusted
+ * frozen Build snapshot. The raster remains the independent source descriptor. */
+export async function bindVerifiedOrdinaryPdfOccurrence(
+  capture: WebpageCaptureResult, descriptor: OccurrenceMediaResolutionV2,
+): Promise<{ descriptor: OccurrenceMediaResolutionV2; delivery: OrdinaryPdfDeliveryV1; mediaPaths: Record<string, string> }> {
+  const prepared = capture.ordinaryPdfDelivery;
+  if (!prepared) throw new Error("Missing verified ordinary PDF delivery.");
+  const bound = await bindQualifiedPage(capture, descriptor);
+  const selectedPage = bound.selectedPage!;
+  const pin = prepared.pin;
+  const research = "researchPin" in pin ? pin.researchPin : undefined;
+  if (research ? !isDeepStrictEqual(research.source, selectedPage) || !capture.researchPdf ||
+      !isDeepStrictEqual(research, capture.researchPdf.pin) :
+      !("revisionId" in selectedPage) || !("revisionId" in pin) ||
+      pin.captureId !== selectedPage.captureId || pin.revisionId !== selectedPage.revisionId ||
+      pin.rasterArtifactId !== selectedPage.artifactId || pin.rasterDigest !== selectedPage.rasterDigest ||
+      pin.projectId !== selectedPage.projectId) throw new Error("Ordinary PDF and registered Page pin differ.");
+  const representation = "researchPin" in pin ? pin.researchPin : pin;
+  const mediaPaths: Record<string, string> = {};
+  const artifact = (key: string, path: string, picture: { digest: string; width: number; height: number }) => {
+    mediaPaths[key] = path;
+    return { digest: picture.digest, width: picture.width, height: picture.height };
+  };
+  const segments: OrdinaryPdfDeliveryV1["segments"] = prepared.segments.map(segment => {
+    const { firstFrame, endFrame } = segment;
+    const prefix = `ordinary-pdf:${capture.payloadId}:${firstFrame}`;
+    const frames = prepared.cameraFrames.slice(firstFrame, endFrame).map(sample => structuredClone(sample));
+    if (segment.kind === "fill") return { kind: "fill", firstFrame, endFrame, frames };
+    const mattes = segment.mattes.map(matte => ({
+      firstFrame: matte.firstFrame, endFrame: matte.endFrame,
+      pictureDigest: matte.receipt.picture.hash,
+      receiptDigest: digest(canonicalJson(matte.receipt as unknown as JsonValue)),
+      artifact: artifact(`${prefix}:matte:${matte.firstFrame}`, matte.path, matte),
+    }));
+    if (segment.kind === "still") return { kind: "still", firstFrame, endFrame, frames, mattes,
+      sourceToDerived: segment.sourceToDerived, sourceCoverage: segment.sourceCoverage,
+      picture: artifact(`${prefix}:picture`, segment.picture.path, segment.picture.verified) };
+    mediaPaths[`${prefix}:manifest`] = segment.picture.manifestPath;
+    return { kind: "sequence", firstFrame, endFrame, cameraBaked: true, manifestDigest: segment.picture.manifestDigest, mattes,
+      frames: segment.picture.manifest.frames.map(frame => ({
+        frame: frame.frame, geometry: structuredClone(frame.geometry),
+        picture: artifact(`${prefix}:frame:${frame.frame}`, join(segment.picture.path, frame.name), frame),
+      })) };
+  });
+  return { descriptor: bound, mediaPaths, delivery: { payloadId: bound.payloadId, pin: {
+    projectId: pin.projectId, selectedPage, rasterArtifactId: representation.rasterArtifactId,
+    pdfArtifactId: representation.pdfArtifactId, pdfDigest: representation.pdfDigest,
+    manifestDigest: representation.manifestDigest, pageIndex: research?.pageIndex ?? 1,
+  }, clock: prepared.clock, output: prepared.output, boundaryFill: prepared.boundaryFill, segments } };
 }

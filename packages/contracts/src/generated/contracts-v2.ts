@@ -603,6 +603,7 @@ export type TimelineEventV2 = {
           | "motion_route_unproven"
           | "unsupported_picture_kind";
       };
+  ordinaryPdfComposite?: OrdinaryPdfCompositeV1;
   youtubePageComposite?: YouTubePageCompositeV1;
   music?: MusicEventV2;
   pictureTreatment?:
@@ -2200,6 +2201,10 @@ export interface CompilerDependenciesV2 {
   occurrenceResolutions: OccurrenceMediaResolutionV2[];
   preparedMedia: PreparedMediaBindingV1[];
   /**
+   * Trusted frozen, exact-pin ordinary PDF deliveries; absent for legacy raster Builds.
+   */
+  ordinaryPdfDeliveries?: OrdinaryPdfDeliveryV1[];
+  /**
    * Verified page pictures for enabled YouTube presentations. Absent when none is enabled.
    */
   youtubePages?: YouTubePageInputV1[];
@@ -2509,6 +2514,98 @@ export interface PreparedBlurredCopyStillBackgroundV1 {
   width: number;
   height: number;
 }
+export interface OrdinaryPdfDeliveryV1 {
+  payloadId: string;
+  pin: OrdinaryPdfPinV1;
+  clock: {
+    in: RationalTime;
+    out: RationalTime;
+    fps: RationalRate;
+  };
+  output: PixelSizeV1;
+  boundaryFill: "black" | "transparent";
+  segments: (
+    | {
+        firstFrame: number;
+        endFrame: number;
+        kind: "still";
+        picture: OrdinaryPdfArtifactV1;
+        sourceToDerived: OrdinaryPdfAffineV1;
+        sourceCoverage: OrdinaryPdfRectV1;
+        frames: OrdinaryPdfCameraFrameV1[];
+        mattes: OrdinaryPdfMatteV1[];
+      }
+    | {
+        firstFrame: number;
+        endFrame: number;
+        kind: "sequence";
+        cameraBaked: true;
+        manifestDigest: string;
+        frames: OrdinaryPdfSequenceFrameV1[];
+        mattes: OrdinaryPdfMatteV1[];
+      }
+    | {
+        firstFrame: number;
+        endFrame: number;
+        kind: "fill";
+        frames: OrdinaryPdfCameraFrameV1[];
+      }
+  )[];
+}
+export interface OrdinaryPdfPinV1 {
+  projectId: string;
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  rasterArtifactId: string;
+  pdfArtifactId: string;
+  pdfDigest: string;
+  manifestDigest: string;
+  pageIndex: number;
+}
+export interface PixelSizeV1 {
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfArtifactV1 {
+  digest: string;
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfAffineV1 {
+  scaleX: number;
+  scaleY: number;
+  translateX: number;
+  translateY: number;
+}
+export interface OrdinaryPdfRectV1 {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfCameraFrameV1 {
+  frame: number;
+  geometry: OrdinaryPdfGeometryV1;
+}
+export interface OrdinaryPdfGeometryV1 {
+  source: OrdinaryPdfRectV1;
+  compositor: OrdinaryPdfRectV1;
+  footprint: OrdinaryPdfRectV1;
+}
+export interface OrdinaryPdfMatteV1 {
+  firstFrame: number;
+  endFrame: number;
+  pictureDigest: string;
+  receiptDigest: string;
+  artifact: OrdinaryPdfArtifactV1;
+}
+export interface OrdinaryPdfSequenceFrameV1 {
+  frame: number;
+  geometry: OrdinaryPdfGeometryV1;
+  picture: OrdinaryPdfArtifactV1;
+}
 /**
  * raster is the decoded size of the pinned page picture; clip is the clip's display size after any pixel aspect ratio.
  */
@@ -2518,10 +2615,6 @@ export interface YouTubePageInputV1 {
   raster: PixelSizeV1;
   clip: PixelSizeV1;
   framing?: YouTubePresentationCropV21;
-}
-export interface PixelSizeV1 {
-  width: number;
-  height: number;
 }
 /**
  * Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.
@@ -2836,6 +2929,16 @@ export interface EventProvenanceV2 {
    */
   boundaryEvidenceMethod?:
     "reviewed_audio_boundaries/v1" | "measured_audio_boundaries/v1";
+}
+/**
+ * Original camera stays available to overlays; background samples are rebased into delivered PNG space.
+ */
+export interface OrdinaryPdfCompositeV1 {
+  delivery: OrdinaryPdfDeliveryV1;
+  backgroundFrames: {
+    frame: number;
+    geometry: OrdinaryPdfGeometryV1 | null;
+  }[];
 }
 /**
  * Present when this clip plays inside its frozen YouTube page. The clip, trim and sound stay on the event.

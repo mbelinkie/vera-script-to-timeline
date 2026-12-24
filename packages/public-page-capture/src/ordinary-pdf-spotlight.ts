@@ -4,7 +4,7 @@
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { isDeepStrictEqual } from "node:util";
-import { planPdfSpotlightRaster, type RasterPlannerInput, type EvaluatedRasterGeometry,
+import { planPdfSpotlightRaster, rasterFrameSourceSeconds, type RasterPlannerInput, type EvaluatedRasterGeometry,
   type StillRaster, type RasterRect } from "@vera/contracts/pdf-spotlight-raster-planner";
 import type { PageAffine } from "@vera/contracts/pdf-page-representation";
 import { derivePdfSpotlightMatte, type PdfMatteInput, type PdfWordRect, type DerivationParameters } from "@vera/spotlight-matte";
@@ -45,6 +45,8 @@ export interface OrdinaryPdfSpotlightDelivery {
   readonly pin: CropSourcePin;
   readonly clock: RasterPlannerInput["clock"];
   readonly output: RasterPlannerInput["output"];
+  readonly boundaryFill: RasterPlannerInput["boundaryFill"];
+  readonly cameraFrames: readonly { readonly frame: number; readonly geometry: EvaluatedRasterGeometry }[];
   readonly segments: readonly OrdinaryPdfSegment[];
 }
 
@@ -74,6 +76,8 @@ export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuth
   const plannerInput = structuredClone(input.plannerInput), selections = structuredClone(input.mattes);
   const plan = planPdfSpotlightRaster(plannerInput);
   if (!plan.ok) throw new Error(`Ordinary PDF Spotlight: ${plan.reason}`);
+  // Bound the per-frame frozen compiler payload before allocating its sample list.
+  if (plan.plan.frameCount > 6000) throw new Error("Ordinary PDF Spotlight exceeds the 6000-frame compiler delivery envelope; split the occurrence.");
   const manifest = await inspectPinnedPdfCropSource(authority);
   if (!isDeepStrictEqual(plannerInput.authorizedSource, { x: 0, y: 0, width: manifest.raster.width, height: manifest.raster.height }))
     throw new Error("Ordinary PDF Spotlight source extent differs from the registered page.");
@@ -118,6 +122,13 @@ export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuth
       throw error;
     }
   };
+  // Lock the exact evaluator samples once. In particular a reused sequence
+  // must not be evaluated differently from the original background and overlays.
+  const explicit = new Map(plannerInput.intervals.flatMap(interval => interval.kind === "frames"
+    ? interval.frames.map(sample => [sample.frame, sample.geometry] as const) : []));
+  const cameraFrames = Array.from({ length: plan.plan.frameCount }, (_, frame) => ({
+    frame, geometry: structuredClone(explicit.get(frame) ?? input.evaluateFrame(rasterFrameSourceSeconds(plannerInput.clock, frame), frame)),
+  }));
   const segments: OrdinaryPdfSegment[] = [];
   for (const segment of plan.plan.intervals) {
     authority.signal?.throwIfAborted();
@@ -142,7 +153,7 @@ export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuth
       segments.push({ ...frames, kind: "still", picture, sourceToDerived, sourceCoverage, mattes });
     } else {
       const picture = await materializePinnedPdfSequence({ ...authority, plannerInput, firstFrame: segment.firstFrame,
-        evaluateFrame: input.evaluateFrame, budget });
+        evaluateFrame: (_seconds, frame) => cameraFrames[frame]!.geometry, budget });
       const mattes: OrdinaryPdfMatte[] = [];
       for (const frame of picture.manifest.frames) {
         const selected = selections.find(s => s.firstFrame <= frame.frame && frame.frame < s.endFrame);
@@ -154,5 +165,5 @@ export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuth
     }
   }
   await inspectPinnedPdfCropSource(authority);
-  return { pin, clock: plannerInput.clock, output: plannerInput.output, segments };
+  return { pin, clock: plannerInput.clock, output: plannerInput.output, boundaryFill: plannerInput.boundaryFill, cameraFrames, segments };
 }
