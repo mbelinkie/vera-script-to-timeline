@@ -156,11 +156,29 @@ class SolidStillBackgroundV1(TypedDict):
     color: str
 
 
-class PreparedStillBackgroundV1(TypedDict):
+class BlurredCopyStillBackgroundV1(TypedDict):
+    mode: Literal["blurred_copy"]
+
+
+type StillBackgroundV1 = SolidStillBackgroundV1 | BlurredCopyStillBackgroundV1
+
+
+class PreparedSolidStillBackgroundV1(TypedDict):
     mode: Literal["solid"]
     color: str
     width: PositiveSafeInteger
     height: PositiveSafeInteger
+
+
+class PreparedBlurredCopyStillBackgroundV1(TypedDict):
+    mode: Literal["blurred_copy"]
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
+type PreparedStillBackgroundV1 = (
+    PreparedSolidStillBackgroundV1 | PreparedBlurredCopyStillBackgroundV1
+)
 
 
 class Ev24SemanticInputs(TypedDict):
