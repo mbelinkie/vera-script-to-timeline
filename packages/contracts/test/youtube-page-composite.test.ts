@@ -6,7 +6,7 @@ import type {
 } from "../src/generated/contracts-v2.js";
 import {
   fitClipInPlayer, pageRectToRaster, resolveYouTubePlayer, youTubeEndFraming, youTubePageComposite,
-  youTubePlayerFromLogical, youTubeStillFraming, YOUTUBE_TEMPLATE_PLAYER,
+  youTubeCommentFromRaster, youTubePlayerFromLogical, youTubeStillFraming, YOUTUBE_TEMPLATE_PLAYER,
 } from "../src/youtube-page-composite.js";
 import { researchOccurrence } from "./issue-367-fixture.js";
 
@@ -46,6 +46,18 @@ describe("player rectangle", () => {
       .toMatchObject({ y: 200, origin: "correction", reviewRequired: true });
     expect(pick({ measured: rect(before, 300) })).toEqual({ ...YOUTUBE_TEMPLATE_PLAYER, origin: "template", reviewRequired: true });
     expect(pick()).toEqual({ ...YOUTUBE_TEMPLATE_PLAYER, origin: "template", reviewRequired: true });
+  });
+});
+
+describe("top comment measurement", () => {
+  const raster = { width: 1920, height: 4320 }, box = { x: 48, y: 2265, width: 1800, height: 405 };
+  it("converts the comment and its widest line from capture pixels, keeping an unmeasured line out", () => {
+    const comment = { x: 32, y: 1510, width: 1200, height: 270 };
+    expect(youTubeCommentFromRaster(box, 690, raster)).toEqual({ ...comment, textRight: 460 });
+    expect(youTubeCommentFromRaster(box, null, raster)).toEqual(comment);
+    expect(youTubeCommentFromRaster(box, 40, raster)).toEqual(comment);
+    expect(youTubeCommentFromRaster({ ...box, y: 4300 }, 690, raster)).toBeNull();
+    expect(youTubeCommentFromRaster(box, 690, { width: 1920, height: 1080 })).toBeNull();
   });
 });
 
@@ -206,6 +218,17 @@ describe.each(FIXTURES)("compiled composite: %s", (name) => {
 });
 
 describe("compiled composite details", () => {
+  it("builds a framing past the page exactly as saved, over white, and says so only then", () => {
+    const crop = { x: -579.047619047619, y: 0, width: 2438.095238095238 };
+    const state = presentation({ player: { measured: rect(id(901)) }, frames: [{ id: id(1), crop, preset: "whole_player", outgoing: "ease",
+      ...Object.fromEntries(["first", "last"].map(edge => [edge, { ref: { transcriptVersionId: "t", trackId: id(5), trackVersion: 1, tokenId: id(6) },
+        text: "word", ordinal: 0 }])) as Pick<YouTubePresentationV2["frames"][number], "first" | "last"> }] });
+    const { composed, payloadId } = withPage(read(FIXTURES[0]), state, { framing: crop });
+    const composite = manifestOf(composed).events.find(e => e.kind === "primary_visual" && e.provenance.payloadId === payloadId)!.youtubePageComposite!;
+    expect([composite.framing, composite.beyondPage]).toEqual([crop, "#FFFFFF"]);
+    expect(youTubePageComposite(state, pageInput(payloadId, state))).not.toHaveProperty("beyondPage");
+  });
+
   it("keeps encoded bars in a composite even when the project hides them", () => {
     const input = read(FIXTURES[0]);
     input.dependencies.authoringDefaults.hideEncodedBars = true;

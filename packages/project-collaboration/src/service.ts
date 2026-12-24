@@ -86,6 +86,11 @@ export interface LiveHistoryEntry {
   createdAt: string;
 }
 
+/** Rolls back a save its caller turned out not to want. */
+class UnwantedSave extends Error {
+  constructor(readonly status: LiveStatus) { super("unwanted_save"); }
+}
+
 export class CollaborationError extends Error {
   override readonly name = "CollaborationError";
   constructor(readonly code: "update_refused" | "update_too_large" | "client_identity_conflict" | "not_found" |
@@ -892,6 +897,26 @@ export class ProjectCollaborationService {
     const projectId = requireUuid(projectIdInput);
     const timer = this.timers.get(projectId);
     if (timer) { clearTimeout(timer); this.timers.delete(projectId); }
+    return await this.saveLive(projectId);
+  }
+
+  /**
+   * Save as `flush` does, but only if the script would then stand where
+   * `wanted` needs it. Otherwise nothing is stored, the text stays waiting for
+   * its scheduled save, and `status` says where that save would have left it.
+   */
+  async flushIf(projectIdInput: string, wanted: (status: LiveStatus) => boolean):
+    Promise<{ saved: boolean; status: LiveStatus } | null> {
+    try {
+      const status = await this.saveLive(requireUuid(projectIdInput), wanted);
+      return status && { saved: true, status };
+    } catch (error) {
+      if (error instanceof UnwantedSave) return { saved: false, status: error.status };
+      throw error;
+    }
+  }
+
+  private async saveLive(projectId: string, wanted?: (status: LiveStatus) => boolean): Promise<LiveStatus | null> {
     return await this.serial(projectId, () => this.retry(projectId, async () => {
       const updates: Uint8Array[] = [];
       const result = await this.transaction(async (db) => {
@@ -901,6 +926,10 @@ export class ProjectCollaborationService {
         const before = this.stamp(room);
         await this.reconcile(db, projectId, room, updates);
         if (room.materialization !== "current") await this.materialize(db, projectId, room);
+        if (wanted) {
+          const status = this.statusOf(projectId, room);
+          if (!wanted(status)) throw new UnwantedSave(status);
+        }
         const changed = this.stamp(room) !== before;
         if (changed) await this.save(db, projectId, room);
         return { room, changed };

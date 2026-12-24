@@ -1281,6 +1281,11 @@ export function createAuthoringHandler(
           const existing = owner.payload.youtubePresentation;
           const pins: import("./youtube-presentation-projection.js").PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
           if (!pins) return researchResponse(422, { error: "youtube_presentation_selection_unavailable" });
+          // Turning a page back on measures it again, for one saved before VERA measured its player or comment.
+          const measured = existing && command.edit.kind === "set_enabled"
+            ? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId) : pins;
+          const measurements = measured?.capture.revisionId === pins.capture.revisionId &&
+            measured.capture.rasterDigest === pins.capture.rasterDigest ? measured : undefined;
           const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
             command.rowId, command.payloadId, request.signal);
           evidence = { documentId: head.document.id, rowEditRevision: body.expectedRowEditRevision,
@@ -1288,7 +1293,8 @@ export function createAuthoringHandler(
             sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
             researchClip: owner.researchClip, frameBinding: owner.frameBinding,
             selectedSourceRange: owner.selectedSourceRange, capture: pins.capture, template: pins.template,
-            ...(pins.measuredPlayer ? { measuredPlayer: pins.measuredPlayer } : {}), timing };
+            ...(measurements?.measuredPlayer ? { measuredPlayer: measurements.measuredPlayer } : {}),
+            ...(measurements?.measuredComment ? { measuredComment: measurements.measuredComment } : {}), timing };
         }
         await authorizeTimelineProject(projectId, "edit_document");
         const latest = await read();

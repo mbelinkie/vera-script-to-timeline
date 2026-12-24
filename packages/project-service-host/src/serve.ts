@@ -117,6 +117,13 @@ export interface QaHostInfrastructure {
   localFiles?: LocalFilesConfig;
 }
 
+/** Routes whose answer never comes from the current saved script: builds freeze their own
+ * source and save for themselves, and numbered revisions and checkpoints never change. What is
+ * recorded (`presenter-recordings/status`) is worked out from the current script, so it is not one. */
+const NEEDS_NO_SAVE = new RegExp("^/v1/projects/[^/]+(?:/(?:builds|agent-pairing-offers|agent-readiness|agents|members|" +
+  "write-session|quote-template-options|countdown|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
+const READS_NEEDING_NO_SAVE = /^\/v1\/projects\/[^/]+\/(?:access|checkpoints|music-warnings|settings)$/u;
+
 /**
  * The production routing seam: `handleApi` flushes a pending live edit into a saved revision before
  * document consumers read; `readSavedHead` is the plain authenticated read the Library count uses, so
@@ -126,6 +133,8 @@ export function createProjectApiWiring(
   route: (request: Request) => Promise<Response>,
   collaboration: Pick<ProjectCollaborationService, "hasPending" | "flush" | "isActive">,
   live: Pick<CollaborationHub, "revalidate">,
+  /** False when this person may not read (GET) or write the project, so the route will refuse. */
+  mayAsk: (request: Request, projectId: string) => Promise<boolean> = () => Promise.resolve(true),
 ): { handleApi: (request: Request) => Promise<Response>; readSavedHead: (request: Request) => Promise<Response> } {
   const handleApi = async (request: Request) => {
     const { pathname } = new URL(request.url);
@@ -135,14 +144,15 @@ export function createProjectApiWiring(
     if (!projectId || PROJECT_COMMENTS_PATH.test(pathname) || PROJECT_CONTRIBUTIONS_PATH.test(pathname) ||
         isDictionaryBrowserRoute(pathname.slice("/v1".length), request.method)) return await route(request);
     // Guarded writes must observe pending state inside their transaction.
-    // Document consumers retain flush-before-read. The authorization-only
-    // access probe (including the browser's per-edit check) has no saved
-    // document dependency and must not force a revision on every keystroke.
-    const accessProbe = request.method === "GET" &&
-      /^\/v1\/projects\/[^/]+\/access$/u.test(new URL(request.url).pathname);
+    // Document consumers retain flush-before-read. A route with no saved
+    // document dependency (the browser's per-edit access check, its build poll)
+    // must not force a revision, nor may a request that will be refused.
+    const needsNoSave = NEEDS_NO_SAVE.test(pathname) ||
+      request.method === "GET" && READS_NEEDING_NO_SAVE.test(pathname);
+    const build = /^\/v1\/projects\/[^/]+\/builds(?:\/|$)/u.test(pathname);
     // Restore must never materialize pending edits before its guard can refuse.
     const restore = request.method === "POST" && /\/checkpoints\/[^/]+\/restore$/u.test(pathname);
-    if (!accessProbe && !restore && collaboration.hasPending(projectId)) {
+    if (!needsNoSave && collaboration.hasPending(projectId) && await mayAsk(request, projectId)) {
       const scoped = request.method !== "GET" &&
         /\/document(?:\/extras-operations)?$/u.test(pathname);
       const body = scoped ? await request.clone().json().catch(() => null) as { liveHead?: unknown } | null : null;
@@ -151,7 +161,7 @@ export function createProjectApiWiring(
     const localRestore = restore && !(await request.clone().json().catch(() => null) as { liveHead?: unknown } | null)?.liveHead;
     const response = await route(request);
     // A save or membership change made here reaches the people editing live.
-    if (request.method !== "GET" && !localRestore && response.ok && collaboration.isActive(projectId)) {
+    if (request.method !== "GET" && !build && !localRestore && response.ok && collaboration.isActive(projectId)) {
       await live.revalidate(projectId).catch(() => undefined);
       await collaboration.flush(projectId).catch(() => undefined);
     }
@@ -356,7 +366,18 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       submissions: new ProjectBuildSubmissionService(pool, auth,
         (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
-        infrastructure.acceptedSources),
+        infrastructure.acceptedSources, undefined,
+        async (projectId, intent) => {
+          // Words another server process holds are that process's to save.
+          const result = collaboration.hasPending(projectId) ? await collaboration.flushIf(projectId, (head) =>
+            head.materialization === "current" && head.documentRevision === intent.expectedRevision &&
+            head.documentDigest === intent.expectedDigest &&
+            (intent.expectedLiveSequence === undefined || head.liveSequence === intent.expectedLiveSequence),
+          ).catch(() => undefined) : undefined;
+          if (!result) return "saved_head_pending";
+          if (result.saved) return "saved";
+          return result.status.materialization === "unstorable" ? "saved_head_unstorable" : "stale_snapshot";
+        }),
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector),
       resolveInventory: new ProjectResolveInventoryService(auth, agents) });
@@ -393,7 +414,16 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           /^\/v1\/agent\/projects\/[^/]+\/(jobs\/|queue$|resolve-inventory$)/u.test(path)) return builds(request);
       return projects(request);
     };
-    const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live);
+    const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live, async (request, projectId) => {
+      try {
+        await auth.authorizeRequest(projectId, await auth.authenticateRequest(request, identity),
+          request.method === "GET" ? "view_document" : "edit_document");
+        return true;
+      } catch (error) {
+        // Only a real refusal skips the save; a database failure must not turn into an older script.
+        return !(error instanceof ProjectAuthError && error.status < 500);
+      }
+    });
     const authorizeTimelineProject = async (projectId: string, action: "view_document" | "work_beside_script" | "edit_document" = "view_document"): Promise<void> => {
       const request = new Request(origin, { headers: { authorization: authorization! } });
       const principal = await auth.authenticateRequest(request, identity);
@@ -403,6 +433,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       catalog: infrastructure.researchCatalog, authorizeTimelineProject,
     } : undefined;
     const saveFootageReplacementAs = async (principal: PrincipalRef, projectId: string, input: FootageReplacementSave) => {
+      await auth.authorizeRequest(projectId, principal, "edit_document");
       if (collaboration.hasPending(projectId)) await collaboration.flush(projectId);
       const saved = await documents.saveFootageReplacement(projectId, principal, input);
       if (collaboration.isActive(projectId)) {

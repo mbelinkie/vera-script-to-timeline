@@ -51,8 +51,10 @@ export default {
     // control (DF-41) asks for it with { clipId, index }; index counts uses in script order.
     const document = root.ownerDocument;
     const jump = event => jumpToFootage(root, event.detail?.clipId, event.detail?.index);
-    document.addEventListener("vera:footage-jump", jump);
-    ctx.defer(() => document.removeEventListener("vera:footage-jump", jump));
+    if (!ctx.isolated) {
+      document.addEventListener("vera:footage-jump", jump);
+      ctx.defer(() => document.removeEventListener("vera:footage-jump", jump));
+    }
     ctx.onResize(() => mounted.resize(ctx.viewport()));
   },
 };

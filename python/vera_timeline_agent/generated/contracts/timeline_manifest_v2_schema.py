@@ -51,6 +51,7 @@ class YouTubePageCompositeV1(TypedDict):
     player: Player
     clip: Clip
     fill: Literal["#000000"]
+    beyondPage: NotRequired[Literal["#FFFFFF"]]
     framing: script_document_v2_schema.YouTubePresentationCropV2
 
 
