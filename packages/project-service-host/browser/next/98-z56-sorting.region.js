@@ -106,8 +106,9 @@ export default {
       ctx.defer(() => document.removeEventListener("keydown", keys, true));
       ctx.defer(trial.subscribe(render));
     }
-    // A view opened in place already has the page's fonts: draw its rows at once.
-    measurable = !!ctx.opensView?.("sorting") && measuredFonts.every(font => ctx.document.fonts.check(font + " Inter"));
+    // A view opened in place often has the page's fonts already: draw its rows at once.
+    // While any font is loading, check() also says yes to one that has not arrived.
+    measurable = !!ctx.opensView?.("sorting") && ctx.document.fonts.status === "loaded" && measuredFonts.every(font => ctx.document.fonts.check(font + " Inter"));
     // Replace chrome immediately; the controller survives every redraw.
     render();
     ctx.onResize(render);
