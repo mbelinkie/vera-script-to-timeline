@@ -186,6 +186,34 @@ it("an Editor can read, open the panels and comment while it is locked, and edit
   }, h);
 }, 90_000);
 
+it("an Editor sorting rows when it is locked is told, keeps the order, and can accept it after the unlock", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async (s) => {
+    const { h, rows, open } = s;
+    const alex = await open("editor", "&z56-state=sorting");
+    const order = () => alex.locator("[data-orow]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-orow")));
+    await expect.poll(order).toEqual(rows);
+    await says(alex, unlocked);
+    await alex.locator(`[data-ohandle="${rows[2]!}"]`).click();
+    await alex.locator(`[data-z56-dialog] [data-before-row-id="${rows[0]!}"]`).click();
+    const sorted = [rows[2], rows[0], rows[1]];
+    await expect.poll(order, { timeout: 15_000 }).toEqual(sorted);
+    await lock(s, true);
+    await says(alex, "Locked by a Producer. You can read and comment.");
+    const accept = async () => {
+      if (await alex.locator("[data-z56-dialog]").count() === 0) await alex.locator("[data-oback]").click();
+      await alex.locator("[data-z56-dialog] [data-oaccept]").click();
+    };
+    await accept();
+    await expect.poll(() => alex.locator("#next-frame").innerText()).toContain("The script is locked, so that change was not made.");
+    expect(await order()).toEqual(sorted);
+    expect(await savedTexts(h)).toEqual(["alpha one", "beta two", "gamma three"]);
+    await lock(s, false);
+    await says(alex, unlocked);
+    await accept();
+    await expect.poll(() => savedTexts(h), { timeout: 15_000 }).toEqual(["gamma three", "alpha one", "beta two"]);
+  });
+}, 90_000);
+
 it("the classic editor follows the lock too, and keeps refused words to copy", async () => {
   await studio(["Classic row"], async (s) => {
     const { h, open } = s;
