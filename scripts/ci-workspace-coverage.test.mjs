@@ -30,8 +30,8 @@ test("every workspace with a test script is covered by exactly one CI job group"
   assert.deepEqual(excluded, [HOST], "only service-host may be excluded from the catch-all job");
   // service-host is covered by the sharded job, once per shard, and not by the catch-all.
   const sharded = job("service-host");
-  assert.match(sharded, /shard: \[1, 2\]/);
-  assert.match(sharded, new RegExp(`npm run test -w ${HOST} -- --shard=\\$\\{\\{ matrix\\.shard \\}\\}/2`));
+  assert.match(sharded, /shard: \[1, 2, 3\]/);
+  assert.match(sharded, new RegExp(`npm run test -w ${HOST} -- --shard=\\$\\{\\{ matrix\\.shard \\}\\}/3`));
   assert.doesNotMatch(others, /project-service-host/);
 });
 
@@ -41,8 +41,8 @@ test("the service-host shards together run every test file exactly once", async 
   const files = readdirSync(`${host}/test`, { recursive: true }).filter((name) => name.endsWith(".test.ts"))
     .map((name) => ({ moduleId: `${host}/test/${name}` }));
   assert.ok(files.length > 50);
-  const shards = await Promise.all([1, 2].map((index) =>
-    new BalancedSequencer({ config: { root: host, shard: { index, count: 2 } } }).shard(files)));
+  const shards = await Promise.all([1, 2, 3].map((index) =>
+    new BalancedSequencer({ config: { root: host, shard: { index, count: 3 } } }).shard(files)));
   assert.ok(shards.every((shard) => shard.length));
   assert.deepEqual(shards.flat().map((file) => file.moduleId).sort(), files.map((file) => file.moduleId).sort());
 });

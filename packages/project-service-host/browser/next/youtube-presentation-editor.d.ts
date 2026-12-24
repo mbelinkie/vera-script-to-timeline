@@ -36,7 +36,9 @@ type Snapshot = {
   canRedo: boolean;
   preferredWidth: number;
   cropResolution: CropResolution | null;
+  /** Explicit connector, or selected camera incoming (first camera outgoing). */
   transition: (CameraHoldPair & { fromLabel?: string; toLabel?: string; status: "active" | "inactive"; duration: number }) | null;
+  /** Authored editable edges; excludes display-only outer endpoints. */
   edgeControls: { id: string; edge: CameraHoldEdge; position: number; min: number; max: number; label?: string; word: string }[];
   selectedLabel: { label: string; status: string } | null | undefined;
   viewport: YouTubeViewportProps;

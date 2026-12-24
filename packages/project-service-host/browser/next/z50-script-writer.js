@@ -63,6 +63,9 @@ const saveRetryMs = 1000;
 // Tokens must not collide even if a different writer is attached in this page.
 let historyEpoch = 0;
 const failedSave = "Couldn’t save the script. Your unsaved changes are still here.";
+// The host answered that this script cannot be saved: sending the same one again cannot help.
+const refusedSave = "VERA can’t save this script as it is. Your unsaved changes are only on this page. Copy anything you want to keep before you reload or close it.";
+const refusedStatuses = new Set([400, 413, 422]);
 const conflictSave = "A newer script was saved elsewhere. Your unsaved changes are still here. Reload to see it.";
 const uncertainPlacement = "The Stash save outcome is unknown. Reload the saved script before editing again.";
 const uncertainRange = "The range change could not be confirmed. Reload the saved script before editing again.";
@@ -116,7 +119,7 @@ export function pasteBlocks(text) {
 
 // The smallest valid empty row (classic rows-editor createBlankNarrationRow), and
 // the gap after or before a row inside its section (rows-editor rowGaps).
-function blankRow(id, newId) {
+export function blankRow(id, newId) {
   return { type: "narration", id, orderKey: `row-${id}`, text: "", tokens: [],
     primaryVisualSequence: { id: newId(), version: 1, slots: [{ id: newId(), kind: "content", relation: { kind: "base" },
       boundaryBefore: { kind: "row_start" }, payload: { kind: "on_camera", presenterChoiceId: null },
@@ -214,7 +217,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
   let sortingOwner = null;
   const queuedEdits = new Map();
-  let saving = null, dirty = false, failure = null, refusal = "", trustedPending = false, pendingTrim = null;
+  let saving = null, dirty = false, failure = null, saveRefused = false, refusal = "", trustedPending = false, pendingTrim = null;
   let group = null, placementPending = false, quotePending = false, gapPending = false, undoEpoch = ++historyEpoch;
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
@@ -243,7 +246,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const read = () => live ? readLive() : ({
     document, settled: !failure && !unsaved(), revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
     save: failure ?? (unsaved() ? "saving" : "saved"),
-    message: blocked() ? blockedMessage() : failure === "failed" ? failedSave : refusal,
+    message: blocked() ? blockedMessage() : failure === "failed" ? (saveRefused ? refusedSave : failedSave) : refusal,
     writable: !blocked() && !restoreLock && !sortingOwner,
     restoreLocked: !!restoreLock, restoreVerified,
   });
@@ -315,6 +318,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     }
     if (!dirty && !pending) return Promise.resolve();
     clearRetry();
+    // A refused script was not saved, so a later edit may go in its place and be accepted.
+    if (saveRefused && dirty) pending = undefined;
     if (!pending) {
       pending = { expectedRevision: revision, clientMutationId: newId(), document };
       dirty = false;
@@ -332,6 +337,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const receipt = response.ok ? await response.json() : null;
         if (!Number.isSafeInteger(receipt?.revision) || typeof receipt.digest !== "string") {
           failure = "failed";
+          saveRefused = refusedStatuses.has(response.status);
           // A lost/malformed success receipt or transient server response can be ambiguous.
           retryable = response.ok || response.status === 408 || response.status === 429 || response.status >= 500;
           return;
@@ -341,8 +347,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         digest = receipt.digest;
         pending = undefined;
         failure = null;
+        saveRefused = false;
       } catch {
         failure = "failed";
+        saveRefused = false;
         retryable = true;
       } finally {
         saving = null;
