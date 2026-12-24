@@ -395,7 +395,7 @@ it("resumes writing on the same saved page after Editor becomes Viewer and then 
       if (response.url().endsWith("/collaboration-ticket")) tickets.push(response.status());
     });
     await change("viewer");
-    await expect.poll(() => chip.getAttribute("aria-label"), { timeout: 15_000 }).toBe("Your role: Viewer");
+    await expect.poll(() => chip.getAttribute("aria-label"), { timeout: 15_000 }).toBe("Your role: Viewer, read only");
     await expect.poll(() => tickets.includes(200), { timeout: 15_000 }).toBe(true);
     await caret(a, rows[1]!, 6);
     await a.keyboard.type(" V");
