@@ -7,11 +7,10 @@ import {
   PDF_RASTER_LIMITS, planPdfSpotlightRaster, rasterFrameSourceSeconds,
   type EvaluatedRasterGeometry, type RasterPlannerInput, type RasterRect, type RasterSize,
 } from "@vera/contracts/pdf-spotlight-raster-planner";
-import type { PdfPageRepresentationManifestV1 } from "@vera/contracts/pdf-page-representation";
 import { canonicalJson, sha256, type JsonValue } from "./crypto.js";
 import { PDF_CROP_LIMITS, PdfCropRefusal, type PdfCropSandbox } from "./pdf-crop-sandbox.js";
 import { inspectPinnedPdfCropSource, PDF_CROP_PROFILE, PDF_CROP_RENDERER_VERSION,
-  planPdfCrop, renderPinnedPdfCrop, type PdfCropAuthority, type PdfCropRequest } from "./pdf-crop-worker.js";
+  planPdfCrop, renderPinnedPdfCrop, cropSourcePin, snapshotCropAuthority, type AnyPdfCropAuthority, type CropSourcePin, type QualifiedPdfCropManifest, type PdfCropAuthority, type PdfCropRequest } from "./pdf-crop-worker.js";
 import { verifyPng } from "./raster.js";
 
 const PROFILE = "pdf-spotlight-output-sequence/v1";
@@ -53,7 +52,7 @@ export class PdfSequenceBuildBudget {
   }
 }
 
-export interface MaterializePdfSequenceOptions extends PdfCropAuthority {
+interface PdfSequencePlanOptions {
   readonly plannerInput: RasterPlannerInput;
   readonly firstFrame: number;
   /** Same trusted evaluator used by the overlay/inset, never interpolation of
@@ -67,14 +66,16 @@ export interface MaterializePdfSequenceOptions extends PdfCropAuthority {
   readonly estimatedEncodedBytes?: number;
 }
 
-type QualifiedManifest = Extract<PdfPageRepresentationManifestV1, { outcome: "pdf" }>;
+export type MaterializePdfSequenceOptions = PdfCropAuthority & PdfSequencePlanOptions;
+export type AnyMaterializePdfSequenceOptions = AnyPdfCropAuthority & PdfSequencePlanOptions;
+type QualifiedManifest = QualifiedPdfCropManifest;
 type FrameSample = Readonly<{ frame: number; sourceSeconds: number; geometry: EvaluatedRasterGeometry }>;
 type FrameReceipt = FrameSample & Readonly<{
   name: string; digest: string; byteLength: number; width: number; height: number;
 }>;
 type SequenceIdentity = Readonly<{
   profile: typeof PROFILE; renderer: string; rendererVersion: string; runtime: string;
-  pin: PdfCropAuthority["saved"]["pin"]; page: number;
+  pin: CropSourcePin; page: number;
   clock: RasterPlannerInput["clock"]; output: RasterSize;
   authorizedSource: RasterRect; sampling: RasterPlannerInput["sampling"];
   boundaryFill: RasterPlannerInput["boundaryFill"]; firstFrame: number; frameCount: number;
@@ -99,7 +100,7 @@ const validRect = (r: RasterRect): boolean => [r.x, r.y, r.width, r.height, r.x 
 const contains = (r: RasterRect, x: number, y: number): boolean =>
   x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
 
-function lockedSamples(options: MaterializePdfSequenceOptions): { identityInput: Omit<SequenceIdentity,
+function lockedSamples(options: AnyMaterializePdfSequenceOptions): { identityInput: Omit<SequenceIdentity,
   "profile" | "renderer" | "rendererVersion" | "runtime" | "pin" | "page">; samples: FrameSample[] } {
   const input = structuredClone(options.plannerInput);
   const planned = planPdfSpotlightRaster(input);
@@ -172,7 +173,7 @@ function frameCrop(sample: FrameSample, identity: SequenceIdentity, manifest: Qu
 /** Background pixels only. Sample the original camera at each output pixel
  * centre. The crop's effective mapping accounts for Poppler's grid rounding.
  * Opaque source with transparent margins is filtered in premultiplied space. */
-async function renderFrame(authority: PdfCropAuthority, manifest: QualifiedManifest, identity: SequenceIdentity,
+async function renderFrame(authority: AnyPdfCropAuthority, manifest: QualifiedManifest, identity: SequenceIdentity,
   sample: FrameSample, request: PdfCropRequest | null, check: () => void):
   Promise<{ bytes: Buffer; peakParserBytes: number }> {
   const { output, boundaryFill, authorizedSource, sampling } = identity;
@@ -296,7 +297,7 @@ async function readSequence(directory: string, key: string, identity: SequenceId
 /** The sequence directory is the atomic commit point. No still cache per
  * frame, no Resolve write, and no path returned before the whole bundle verifies.
  * The caller must pin the returned manifest digest through its Build lifecycle. */
-export async function materializePinnedPdfSequence(options: MaterializePdfSequenceOptions): Promise<MaterializedPdfSequence> {
+export async function materializePinnedPdfSequence(options: AnyMaterializePdfSequenceOptions): Promise<MaterializedPdfSequence> {
   const start = performance.now();
   const { sandbox, budget } = options;
   requireSequence(sandbox !== undefined && digestPattern.test(sandbox.runtimeDigest), "renderer_unavailable",
@@ -313,8 +314,7 @@ export async function materializePinnedPdfSequence(options: MaterializePdfSequen
     requireSequence(!options.signal?.aborted, "cancelled", "PDF sequence cancelled.");
     requireSequence(!deadline.aborted && performance.now() - start < wall, "sequence_timeout", "PDF sequence exceeded its wall budget; shorten the move.");
   };
-  const authority: PdfCropAuthority = { ...options, saved: structuredClone(options.saved),
-    reference: structuredClone(options.reference), principal: structuredClone(options.principal), signal };
+  const authority = snapshotCropAuthority({ ...options, signal });
   const { identityInput, samples } = lockedSamples(options);
   const estimate = options.estimatedEncodedBytes ?? samples.length * 67;
   requireSequence(Number.isSafeInteger(estimate) && estimate >= samples.length * 67 && estimate <= cap,
@@ -328,7 +328,7 @@ export async function materializePinnedPdfSequence(options: MaterializePdfSequen
     requireSequence(isDeepStrictEqual(identityInput.authorizedSource, { x: 0, y: 0, width: source.raster.width, height: source.raster.height }),
       "source_extent_mismatch", "PDF sequence requires the qualified full registered page extent.");
     const identity: SequenceIdentity = { profile: PROFILE, renderer: PDF_CROP_PROFILE,
-      rendererVersion: PDF_CROP_RENDERER_VERSION, runtime: sandbox.runtimeDigest, pin: authority.saved.pin,
+      rendererVersion: PDF_CROP_RENDERER_VERSION, runtime: sandbox.runtimeDigest, pin: cropSourcePin(authority),
       page: source.pdf.pageIndex, ...identityInput };
     const key = sha256(json(identity));
     const requests = samples.map(sample => frameCrop(sample, identity, source));
