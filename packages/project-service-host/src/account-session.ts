@@ -8,7 +8,7 @@ import type { FootageReplacementSave, ProjectDocumentService } from "@vera/proje
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
-import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type ResolveComputersPort, type TransitionEvidenceConfig,
+import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
@@ -166,7 +166,6 @@ export interface AccountAuthoring {
   research?: AuthoringResearchAccess;
   researchMedia?: ResearchMediaConfig;
   youtubePresentation?: YouTubePresentationHostPort;
-  resolveComputers?: ResolveComputersPort;
   /** #84: put back the script from before this person's own changed-range choice. */
   saveRangeUndo?: (projectId: string, input: FootageReplacementSave) => ReturnType<ProjectDocumentService["saveFootageReplacement"]>;
 }
@@ -323,8 +322,7 @@ export function createAccountAuthoringHandler(
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
         cached = { authorization: session.authorization, catalog: own?.research?.catalog,
           handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
-            own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, undefined, own?.youtubePresentation,
-            undefined, own?.resolveComputers) };
+            own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, undefined, own?.youtubePresentation) };
         handlers.set(session.sessionId, cached);
       }
       return await cached.handler.handle(authorizedRequest);

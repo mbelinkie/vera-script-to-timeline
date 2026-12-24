@@ -14,8 +14,7 @@ import {
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
-import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, transitionMenuIdsV2, transitionMenuRequestAvailabilityV2, transitionTestRefusalV2, type TestedTransitionV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
-import { testedTransitionsForProject, unreadableTestedTransitions, type ResolveComputer } from "@vera/project-builds";
+import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import type { AuthoringProjectSettingsV1, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
@@ -832,20 +831,6 @@ export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "
   resolveTarget?: (document: ScriptDocumentV2) => TransitionBuildTargetV2 | undefined;
 };
 
-/** The project's stored Resolve checks (#1317), read as the person making the request. */
-export type ResolveComputersPort = (projectId: string) => Promise<readonly ResolveComputer[]>;
-type TransitionTests = (target?: TransitionBuildTargetV2) => readonly TestedTransitionV2[] | undefined;
-
-/** The effects a command newly chooses. Removing, cutting and reordering choose none. */
-function chosenTransitions(document: ScriptDocumentV2, command: RowEditCommandV2): string[] {
-  if (command.kind === "add_row_transition") return [command.choice?.menuId ?? CROSS_DISSOLVE_MENU_ID];
-  if (command.kind === "edit_row_transition") return [CROSS_DISSOLVE_MENU_ID];
-  if (command.kind !== "set_transition_menu") return [];
-  const before = transitionMenuIdsV2(document.scriptSettings);
-  return [...command.menu.filter(id => !before.includes(id)), ...command.removals.flatMap(removal =>
-    removal.actions.flatMap(action => action.kind === "replace" ? [action.menuId] : []))];
-}
-
 /** A server-owned selection from the existing capture/template system.
  * No implementation may take these pins from the gesture request. */
 export type YouTubePresentationHostPort = import("./youtube-presentation-projection.js").PresentationReadPort & {
@@ -871,25 +856,7 @@ export function createAuthoringHandler(
   readSavedHead: (request: Request) => Promise<Response> = projects,
   youtubePresentation?: YouTubePresentationHostPort,
   scriptPreview?: ScriptPreviewPort,
-  resolveComputers?: ResolveComputersPort,
 ) {
-  // Read once per request, then applied to each target that request considers.
-  const readTransitionTests = async (projectId: string): Promise<TransitionTests> => {
-    if (!resolveComputers) return () => undefined;
-    try {
-      const computers = await resolveComputers(projectId);
-      return target => testedTransitionsForProject(computers, target);
-    } catch (error) {
-      // Not a member, or not saved yet: there is no check to apply, and the
-      // project's own permission check already refuses to save the script.
-      if (error instanceof ProjectAuthError && error.status === 403) return () => undefined;
-      return unreadableTestedTransitions;
-    }
-  };
-  const withTransitionTests = (target: TransitionBuildTargetV2 | undefined, tests: TransitionTests) => {
-    const testedTransitions = target && tests(target);
-    return testedTransitions ? { ...target, testedTransitions } : target;
-  };
   // #84: a signed-in session has only the changed-range Undo, not the older whole-clip replacement.
   const replaceFootage = trustedAccountBrowser ? undefined : saveFootageReplacement;
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
@@ -2213,7 +2180,6 @@ export function createAuthoringHandler(
         // may use scoped host facts, only for the current authorized saved head.
         let target: TransitionBuildTargetV2 | undefined;
         let inputs: unknown;
-        let tests: TransitionTests = () => undefined;
         let editable = false;
         if (!trustedAccountBrowser) {
           try {
@@ -2224,8 +2190,7 @@ export function createAuthoringHandler(
               const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
               editable = isDeepStrictEqual(head.document, document);
               if (editable) {
-                tests = await readTransitionTests(document.projectId);
-                target = withTransitionTests(resolveTransitionTarget(head.document), tests);
+                target = resolveTransitionTarget(head.document);
                 if (divider && transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
                   try {
                     const frozen: unknown = JSON.parse(await readFile(join(transitionEvidence.preparedInputs, "compiler-dependencies.json"), "utf8"));
@@ -2242,16 +2207,12 @@ export function createAuthoringHandler(
               }
             }
           } catch { /* Missing or stale head is unavailable. */ }
-        } else tests = await readTransitionTests(document.projectId);
-        // Results count even when no Build target is known.
-        const tested = tests(target);
-        const testRefusal = (id: string) => transitionTestRefusalV2(id, tested);
-        const crossRefused = testRefusal(CROSS_DISSOLVE_MENU_ID) !== undefined;
+        }
         const menu = projectTransitionMenuV2(document.scriptSettings, target);
         const selectedDivider = divider;
         const logicalDefault = divider && inputs !== undefined
           ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
-        const legacyDefault = !crossRefused && target === undefined && document.scriptSettings?.transitionMenu === undefined &&
+        const legacyDefault = target === undefined && document.scriptSettings?.transitionMenu === undefined &&
           logicalDefault?.ok ? logicalDefault.settings : undefined;
         // Editing names an existing active Cross Dissolve at exactly this divider.
         const saved = divider ? document.rowTransitions?.find(item => item.id === divider.transitionId) : undefined;
@@ -2278,7 +2239,7 @@ export function createAuthoringHandler(
         // same final-candidate qualification when a target adapter is configured.
         const editQualified = transitionEvidence?.resolveTarget !== undefined;
         const editRecoveries = editing?.fromRowId && divider && inputs !== undefined
-          ? crossRefused ? [] : (["center", "left", "right"] as const).flatMap(alignment => {
+          ? (["center", "left", "right"] as const).flatMap(alignment => {
             const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
             for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
               const settings = { durationFrames, alignment };
@@ -2286,22 +2247,16 @@ export function createAuthoringHandler(
                   !resolveAuthoringTransitionSettingsV2(document, inputs, divider, settings).ok) continue;
               const candidate: ScriptDocumentV2 = { ...document, rowTransitions: document.rowTransitions!.map(item =>
                 item.id === editing.id ? { ...item, settings } : item) };
-              if (editQualified && !validateTransitionMenuCandidateV2(document, candidate, inputs,
-                withTransitionTests(resolveTransitionTarget(candidate), tests),
+              if (editQualified && !validateTransitionMenuCandidateV2(document, candidate, inputs, resolveTransitionTarget(candidate),
                 [{ transitionId: editing.id, choice: { menuId: CROSS_DISSOLVE_MENU_ID, settings } }]).ok) continue;
               legal.push(settings);
             }
             return legal;
           }) : undefined;
-        const refusedByTest = (entry: (typeof menu.inMenu)[number]) => {
-          const reason = entry.descriptor && testRefusal(entry.id);
-          return reason === undefined ? undefined : { available: false as const, reason };
-        };
         // The short default comes from current geometry, never from a target
         // preset or a browser-supplied handle count. Other options stay exact.
         const withChoices = (entry: (typeof menu.inMenu)[number]) => ({
           ...entry,
-          availability: refusedByTest(entry) ?? entry.availability,
           choices: (["opening", "adjacent"] as const).flatMap(placement => {
             const short = entry.id === CROSS_DISSOLVE_MENU_ID && target?.build === "21.1.1.10" &&
               placement === "adjacent" && divider?.fromRowId && logicalDefault?.ok
@@ -2309,7 +2264,7 @@ export function createAuthoringHandler(
             return (placement === "opening" ? [24] : [...new Set([short, 12, 24])]).map(durationFrames => {
               const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
                 ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
-              return { placement, settings, availability: refusedByTest(entry) ?? transitionMenuRequestAvailabilityV2(entry.id, target,
+              return { placement, settings, availability: transitionMenuRequestAvailabilityV2(entry.id, target,
                 { placement, ...settings }, []) };
             });
           }),
@@ -2325,8 +2280,7 @@ export function createAuthoringHandler(
                   id: selectedDivider.transitionId, fromRowId: selectedDivider.fromRowId!, toRowId: selectedDivider.toRowId,
                   effect: "Cross Dissolve", state: "active", settings,
                 }] };
-                if (validateTransitionMenuCandidateV2(document, candidate, inputs,
-                  withTransitionTests(resolveTransitionTarget(candidate), tests),
+                if (validateTransitionMenuCandidateV2(document, candidate, inputs, resolveTransitionTarget(candidate),
                   [{ transitionId: selectedDivider.transitionId, choice: { menuId: entry.id, settings } }]).ok) legal.push(settings);
               }
               return legal;
@@ -2530,9 +2484,6 @@ export function createAuthoringHandler(
             return refuseMenu("Transition menu changes require a single-writer saved script; live collaboration cannot confirm them atomically.");
           }
           let currentMenuHead = false;
-          const chosen = chosenTransitions(document, rowCommand);
-          const tests: TransitionTests = chosen.length && body.expectedRowEditRevision === (document.rowEditRevision ?? 0)
-            ? await readTransitionTests(document.projectId) : () => undefined;
           let target: TransitionBuildTargetV2 | undefined;
           if ((menuCommand || legacyGeometry && transitionEvidence?.projectId === document.projectId &&
               transitionEvidence.preparedInputs) && body.expectedRowEditRevision === (document.rowEditRevision ?? 0)) {
@@ -2551,7 +2502,7 @@ export function createAuthoringHandler(
                       frozen = JSON.parse(await readFile(join(scoped.preparedInputs, "compiler-dependencies.json"), "utf8")) as unknown;
                     } catch { /* Menu-only actions do not need timing. */ }
                   }
-                  if (menuCommand || legacyGeometry) target = withTransitionTests(resolveTransitionTarget(head.document), tests);
+                  if (menuCommand || legacyGeometry) target = resolveTransitionTarget(head.document);
                   const latest = await readProject("document");
                   if (latest.ok) {
                     const current = await latest.json() as typeof head;
@@ -2578,15 +2529,8 @@ export function createAuthoringHandler(
               ...(target === undefined ? {} : { target }),
               validateCandidate: (original, candidate, choices) =>
                 validateTransitionMenuCandidateV2(original, candidate, transitionInputs,
-                  withTransitionTests(resolveTransitionTarget(candidate), tests), choices),
+                  resolveTransitionTarget(candidate), choices),
             } : undefined);
-          // The test result refuses the choice with or without a known Build
-          // target. Any other refusal, such as a stale row, keeps its own reason.
-          const tested = tests(target);
-          const refusal = chosen.map(id => transitionTestRefusalV2(id, tested)).find(reason => reason !== undefined);
-          if (refusal !== undefined && (result.ok || result.diagnostics[0]?.code === "ROW_TRANSITION_UNAVAILABLE")) {
-            return refuseMenu(refusal);
-          }
           if (result.ok) lastSplit = null;
           return Response.json(result);
         }

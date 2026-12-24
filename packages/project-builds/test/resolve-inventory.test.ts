@@ -13,7 +13,7 @@ import { createProjectBuildHttpHandler } from "../src/http-builds.js";
 import { applyProjectBuildsMigration } from "../src/migration.js";
 import { AGENT_PROTOCOL_VERSION, ProjectAgentPairingService } from "../src/pairing.js";
 import {
-  ProjectResolveInventoryService, type ResolveComputer, type ResolveInventoryItem, testedTransitionsForBuild,
+  ProjectResolveInventoryService, type ResolveComputer, type ResolveInventoryItem,
 } from "../src/resolve-inventory.js";
 import type { ProjectBuildStatusService } from "../src/status.js";
 import type { ProjectBuildSubmissionService } from "../src/submission.js";
@@ -290,14 +290,5 @@ describe("what Resolve on each paired computer offers (#1317)", () => {
       "title_template: EV24 Lower Third": "selectable", "title_template: Harbor Name Strap": "no_field_map",
       "title_template: Harbor Quote Card": "no_field_map", "title_template: Ready Quote": "quote_not_installed",
     });
-  });
-
-  it("gives Build exactly the transitions this computer may use", async () => {
-    const agent = await pair();
-    await report(agent, checked(1));
-    expect(testedTransitionsForBuild(await only())).toEqual([
-      { id: CROSS, selectable: true },
-      { id: FUSION_CROSS, selectable: false, reason: "Not tested on this computer yet." },
-    ]);
   });
 });

@@ -11,7 +11,7 @@ import { AGENT_PROTOCOL_VERSION, ProjectResolveInventoryService } from "@vera/pr
 import type { DocumentView } from "@vera/project-documents";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { TransitionEvidenceConfig } from "../src/authoring.js";
+import type { AuthoringResearchCatalog, TransitionEvidenceConfig } from "../src/authoring.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { accountFixture } from "./account-fixture.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
@@ -22,11 +22,11 @@ const V = "21.2.0.6";
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-interface MenuEntry { id: string; availability: { available: boolean; reason?: string };
-  choices: { availability: { available: boolean; reason?: string } }[]; recoveries: unknown[] }
-interface Menu { transitionMenu: { inMenu: MenuEntry[]; outsideMenu: MenuEntry[] }; legacyTransitionDefault?: unknown }
 interface Edit { ok: boolean; document: ScriptDocumentV2; diagnostics: { code: string; message: string }[] }
+interface Inventory { computers: { name: string; items: { id: string; selectable: boolean; reason: { code: string } | null }[] }[] }
 type Outcome = "passed" | "failed" | "untested";
+const noResearch: AuthoringResearchCatalog = { projects: () => Promise.resolve([]),
+  clips: () => Promise.reject(new Error("unused")), clip: () => Promise.reject(new Error("unused")) };
 
 /** The production host over HTTP with a real (in-process) database. Only the
  * prepared timing is a fixture. No Resolve is involved: the checks are invented. */
@@ -53,7 +53,9 @@ async function app(resolveTarget?: TransitionEvidenceConfig["resolveTarget"], me
   const media: ResearchMediaConfig & TransitionEvidenceConfig = { projectId: seed.projectId, preparedInputs: dir,
     mediaRoot: dir, python: "unused", cwd: dir, ...(resolveTarget && { resolveTarget }) };
   const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, !account,
-    undefined, undefined, { researchMedia: media }, seed);
+    undefined, undefined, { researchMedia: media,
+      // A signed-in host reads the prepared timing only when the account has Research.
+      ...(account && { accountResearchCatalog: () => noResearch }) }, seed);
   cleanups.push(() => h.stop());
   const headers = { "x-vera-authoring": "1", "sec-fetch-site": "same-origin", origin: h.origin, "content-type": "application/json" };
   const proof: Record<string, string> = {};
@@ -126,129 +128,69 @@ async function app(resolveTarget?: TransitionEvidenceConfig["resolveTarget"], me
     };
   };
   const readMenu = async (current = document) => await send("/projection", "POST",
-    { document: current, includeTransitionMenu: true, transitionDivider: pair }) as Menu;
-  const entry = (from: Menu, id = cross) =>
-    [...from.transitionMenu.inMenu, ...from.transitionMenu.outsideMenu].find(item => item.id === id)!;
+    { document: current, includeTransitionMenu: true, transitionDivider: pair });
   const command = async (edit: Record<string, unknown>, current = document) => await send("/command", "POST",
     { document: current, expectedRowEditRevision: current.rowEditRevision ?? 0, command: edit }) as Edit;
   const add = { kind: "add_row_transition", ...pair, ...versions };
-  return { h, document, pair, versions, add, save, pairMac, readMenu, entry, command };
+  const stored = async () => Object.fromEntries((await send(`/projects/${h.projectId}/resolve-inventory`, "GET") as Inventory)
+    .computers.map(({ name, items }) => [name, items.find(({ id }) => id === cross)?.reason?.code ?? (items.length ? "selectable" : "none")]));
+  return { document, pair, add, save, head, pairMac, readMenu, command, stored };
 }
 
-const REFUSED = "Edit bay Mac: Resolve refused to apply it.";
-const refusal = (document: ScriptDocumentV2, message: string) =>
-  ({ ok: false, document, diagnostics: [{ code: "ROW_TRANSITION_UNAVAILABLE", message }] });
-
-describe("a computer's Resolve check decides which transitions can be selected (#1317)", () => {
-  it("offers and saves Cross Dissolve after it passed, and refuses both with the server's reason after it failed", async () => {
-    const t = await app();
-    // Nobody has paired, then checked: exactly as before this feature.
-    const before = await t.readMenu();
-    expect(before.legacyTransitionDefault).toBeDefined();
-    expect((await t.command(t.add)).ok).toBe(true);
+describe("a stored Resolve check changes nothing about choosing or saving a transition (#1317)", () => {
+  it.each([
+    { host: "a local host", account: false, qualified: false },
+    { host: "a local host that knows its Build computer", account: false, qualified: true },
+    { host: "a signed-in host", account: true, qualified: false },
+  ])("$host gives the same menu, answers and saved script whatever was stored", async ({ account, qualified }) => {
+    const t = await app(qualified ? transitionTargetFixture : undefined, qualified ? [cross, wipe] : undefined, account);
+    const settings = { durationFrames: 24, alignment: "center" };
+    const add = qualified ? { ...t.add, choice: { menuId: cross, settings } } : t.add;
     const mac = await t.pairMac();
-    await mac.closed();
-    expect(await t.readMenu()).toEqual(before);
-    expect((await t.command(t.add)).ok).toBe(true);
+    // A second paired computer, so one that can't take the Build is covered too.
+    const laptop = await t.pairMac("Laptop");
+    const sameForEveryCheck = async <T>(observe: () => Promise<T>): Promise<T> => {
+      const before = await observe();
+      const states: [string, () => Promise<void>, string][] = [
+        ["closed", mac.closed, "none"],
+        ["untested", () => mac.check("untested"), "not_tested"],
+        ["passed", () => mac.check("passed"), "selectable"],
+        ["another version", () => mac.check("passed", "21.3.0.2"), "build_not_cleared"],
+        ["second computer untested", () => laptop.check("untested"), "build_not_cleared"],
+        ["failed", () => mac.check("failed"), "not_accepted"],
+      ];
+      const hadCheck = (await t.stored())["Edit bay Mac"] !== "none";
+      for (const [name, change, stored] of states) {
+        await change();
+        // The check really was stored and can be read back. It just has no say here.
+        if (name !== "closed" || !hadCheck) expect((await t.stored())["Edit bay Mac"], name).toBe(stored);
+        expect(await observe(), name).toEqual(before);
+      }
+      const view = vi.spyOn(ProjectResolveInventoryService.prototype, "view").mockRejectedValue(new Error("database"));
+      try { expect(await observe(), "unreadable").toEqual(before); } finally { view.mockRestore(); }
+      return before;
+    };
+    const ok = (edit: Edit) => { expect(edit.ok, JSON.stringify(edit.diagnostics)).toBe(true); return edit.document; };
 
-    await mac.check("failed");
-    const failed = await t.readMenu();
-    expect(failed.legacyTransitionDefault).toBeUndefined();
-    expect(t.entry(failed).availability).toEqual({ available: false, reason: REFUSED });
-    expect(await t.command(t.add)).toMatchObject(refusal(t.document, REFUSED));
-
-    await mac.check("untested");
-    expect(await t.command(t.add)).toMatchObject(refusal(t.document, "Edit bay Mac: Not tested on this computer yet."));
-
-    await mac.check("passed");
-    const passed = await t.readMenu();
-    expect(passed.legacyTransitionDefault).toEqual(before.legacyTransitionDefault);
-    expect(t.entry(passed)).toEqual(t.entry(before));
-    const added = await t.command(t.add);
-    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
-    const saved = await t.save(added.document);
+    // The first reading is with no check at all; the last leaves a failed one stored.
+    const unsaved = await sameForEveryCheck(async () => ({ menu: await t.readMenu(), add: await t.command(add), script: await t.head() }));
+    const saved = await t.save(ok(unsaved.add));
     expect(saved.rowTransitions).toMatchObject([{ id: t.pair.transitionId, effect: "Cross Dissolve", state: "active" }]);
 
-    // A later failure keeps what is saved, but offers and accepts no new choice for it.
-    expect(t.entry(await t.readMenu(saved)).recoveries.length).toBeGreaterThan(0);
-    await mac.check("failed");
-    expect(t.entry(await t.readMenu(saved)).recoveries).toEqual([]);
-    const edit = { ...t.add, kind: "edit_row_transition", settings: { durationFrames: 6, alignment: "center" } };
-    expect(await t.command(edit, saved)).toMatchObject(refusal(saved, REFUSED));
-    expect((await t.command({ ...t.add, kind: "remove_row_transition" }, saved)).ok).toBe(true);
-  });
-
-  it("applies to explicit choices, menu changes and replacements on a qualified Build target", async () => {
-    const t = await app(transitionTargetFixture, [cross]);
-    const choice = { menuId: cross, settings: { durationFrames: 24, alignment: "center" } };
-    const before = await t.readMenu();
-    expect(t.entry(before).availability).toEqual({ available: true });
-    const mac = await t.pairMac();
-    await mac.check("failed");
-    const failed = t.entry(await t.readMenu());
-    for (const { availability } of [failed, ...failed.choices]) expect(availability).toEqual({ available: false, reason: REFUSED });
-    expect(await t.command({ ...t.add, choice })).toMatchObject(refusal(t.document, REFUSED));
-
-    await mac.check("passed");
-    const passed = await t.readMenu();
-    expect(t.entry(passed)).toEqual(t.entry(before));
-    // This check didn't list Edge Wipe at all, so nothing says it works here.
-    const untested = "Edit bay Mac: Not tested on this computer yet.";
-    expect(t.entry(passed, wipe).availability).toEqual({ available: false, reason: untested });
-    expect(await t.command({ kind: "set_transition_menu", expectedMenu: [cross], menu: [cross, wipe], removals: [] }))
-      .toMatchObject(refusal(t.document, untested));
-    const added = await t.command({ ...t.add, choice });
-    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
-    const saved = await t.save(added.document);
-    // Taking a failed effect off the menu, or cutting its uses, is always allowed.
-    await mac.check("failed");
-    const removal = await t.command({ kind: "set_transition_menu", expectedMenu: [cross], menu: [], removals: [{ menuId: cross,
-      expectedUses: transitionUseSnapshotsV2(saved, cross), actions: [{ kind: "cut", transitionId: t.pair.transitionId }] }] }, saved);
-    expect(removal.ok, JSON.stringify(removal.diagnostics)).toBe(true);
-  });
-
-  it("needs every paired computer that has checked to accept it, because any of them can take the Build", async () => {
-    const t = await app();
-    const [edit, laptop] = [await t.pairMac(), await t.pairMac("Laptop")];
-    await edit.check("passed");
-    // The laptop has never completed a check, so it says nothing either way.
-    expect((await t.command(t.add)).ok).toBe(true);
-    await laptop.check("failed");
-    const reason = "Laptop: Resolve refused to apply it.";
-    expect(t.entry(await t.readMenu()).availability).toEqual({ available: false, reason });
-    expect(await t.command(t.add)).toMatchObject(refusal(t.document, reason));
-    await laptop.check("passed");
-    expect((await t.command(t.add)).ok).toBe(true);
-  });
-
-  it("holds for a signed-in editor too", async () => {
-    const t = await app(undefined, undefined, true);
-    expect((await t.command(t.add)).ok).toBe(true);
-    const mac = await t.pairMac();
-    await mac.check("failed");
-    expect(t.entry(await t.readMenu()).availability).toEqual({ available: false, reason: REFUSED });
-    expect(await t.command(t.add)).toMatchObject(refusal(t.document, REFUSED));
-    await mac.check("passed");
-    expect((await t.command(t.add)).ok).toBe(true);
-  });
-
-  it("counts only checks of the Resolve that the host says will build", async () => {
-    const t = await app(transitionTargetFixture, [cross]);
-    const mac = await t.pairMac();
-    await mac.check("passed", "21.1.1.10");
-    expect(t.entry(await t.readMenu()).availability)
-      .toEqual({ available: false, reason: `No paired computer has checked Resolve ${V} yet.` });
-    await (await t.pairMac("Laptop")).check("passed");
-    expect(t.entry(await t.readMenu()).availability).toEqual({ available: true });
-  });
-
-  it("refuses when the stored checks can't be read", async () => {
-    const t = await app();
-    const view = vi.spyOn(ProjectResolveInventoryService.prototype, "view").mockRejectedValue(new Error("database"));
-    try {
-      const reason = "VERA couldn't read which transitions passed their test. Try again.";
-      expect(t.entry(await t.readMenu()).availability).toEqual({ available: false, reason });
-      expect(await t.command(t.add)).toMatchObject(refusal(t.document, reason));
-    } finally { view.mockRestore(); }
+    const change = (action: Record<string, unknown>) => ({ kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe],
+      removals: [{ menuId: cross, expectedUses: transitionUseSnapshotsV2(saved, cross),
+        actions: [{ transitionId: t.pair.transitionId, ...action }] }] });
+    const after = await sameForEveryCheck(async () => ({ menu: await t.readMenu(saved), script: await t.head(),
+      edit: await t.command({ ...t.add, kind: "edit_row_transition", settings: { durationFrames: 6, alignment: "center" } }, saved),
+      ...(qualified && {
+        replace: await t.command(change({ kind: "replace", menuId: wipe, settings: { ...settings, angle: 180 } }), saved),
+        cut: await t.command(change({ kind: "cut" }), saved),
+      }) }));
+    expect(after.script.document).toEqual(saved);
+    // A known Studio 21.2 Build takes only its one Cross Dissolve length, so replace there and edit elsewhere.
+    if (after.cut) ok(after.cut);
+    const changed = await t.save(ok(after.replace ?? after.edit));
+    expect(changed.rowTransitions).toMatchObject([{ state: "active",
+      ...(qualified ? { effect: "Edge Wipe" } : { id: t.pair.transitionId, settings: { durationFrames: 6 } }) }]);
   });
 });

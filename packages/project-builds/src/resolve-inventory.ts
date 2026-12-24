@@ -1,4 +1,4 @@
-import { transitionBuildRouteVersionsV2, transitionCatalogIdsV2, type TestedTransitionV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
+import { transitionMenuAvailabilityV2, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
 import type { ProjectAuthorizationService, SqlClient } from "@vera/project-authorization";
 
 import type { AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
@@ -202,7 +202,16 @@ interface ComputerRow {
   lists: Partial<Record<ResolveItemKind, ReportedList & { readAt: string | null }>> | null;
 }
 
-/** The single rule for "can this be selected here?". Null means yes. */
+/** Whether Build can place this transition on this Resolve version at its best,
+ * asked of the menu's own rule so the versions are kept in one place. */
+function buildPlaces(id: string, version: string): boolean {
+  return transitionMenuAvailabilityV2(id, { edition: "studio", build: version, selectedIdentityVerified: true,
+    scripting: "Local", route: "qualified_external_cli", freshProject: true, frameRate: { numerator: 24, denominator: 1 },
+    directCompositionQualified: true, edgeWipeCompositionQualified: true }).available;
+}
+
+/** The single rule for "did this pass here, and could Build use it?". Null means
+ * yes. It is reported only: the transition menu and saving do not read it. */
 function blocked(item: ItemRow, version: string): ResolveReason | null {
   if (item.missing_since !== null) return reason("missing");
   if (item.unsupported) return reason(item.unsupported.code, item.unsupported.missing);
@@ -213,9 +222,8 @@ function blocked(item: ItemRow, version: string): ResolveReason | null {
   if (test.fingerprint !== item.fingerprint) return reason("item_changed");
   if (test.outcome === "failed") return reason(test.reason ?? "not_accepted");
   if (item.kind === "builtin_transition" || item.kind === "fusion_transition") {
-    const cleared = transitionBuildRouteVersionsV2(item.item_id);
-    if (cleared.length === 0) return reason("no_build_route");
-    if (!cleared.includes(version)) return reason("build_not_cleared");
+    if (!transitionMenuDescriptorV2(item.item_id)) return reason("no_build_route");
+    if (!buildPlaces(item.item_id, version)) return reason("build_not_cleared");
   }
   return null;
 }
@@ -362,44 +370,4 @@ function attemptReason(outcome: ResolveCheckOutcome, hasList: boolean): ResolveR
   const found = reason(outcome);
   return hasList ? found : { ...found,
     message: found.message.replace("This is the list from the last check.", "This computer hasn't completed a check yet.") };
-}
-
-/** What a trusted host puts in TransitionBuildTargetV2.testedTransitions. */
-export function testedTransitionsForBuild(computer: ResolveComputer): readonly TestedTransitionV2[] {
-  return computer.items.filter((item) => item.kind === "builtin_transition" || item.kind === "fusion_transition")
-    .map((item) => ({ id: item.id, selectable: item.selectable,
-      ...(item.reason ? { reason: item.reason.message } : {}) }));
-}
-
-/** The transitions a project may use now, from every paired computer's last check.
- *
- * Any paired computer can take the next Build, so a transition needs to pass on
- * each one that has completed a check. A computer that never has says nothing,
- * and with no check at all the answer is undefined: no results to apply. When the
- * host attests which Resolve will build, only checks of that same Resolve count. */
-export function testedTransitionsForProject(
-  computers: readonly ResolveComputer[], target?: Pick<TransitionBuildTargetV2, "edition" | "build">,
-): readonly TestedTransitionV2[] | undefined {
-  const checked = computers.filter((computer) => computer.lastCheck !== null);
-  if (checked.length === 0) return undefined;
-  const counted = checked.filter(({ lastCheck }) => !target ||
-    lastCheck!.version === target.build && lastCheck!.edition === target.edition);
-  const results = counted.map((computer) => ({ name: computer.name, transitions: testedTransitionsForBuild(computer) }));
-  const ids = new Set([...transitionCatalogIdsV2(), ...results.flatMap(({ transitions }) => transitions.map(({ id }) => id))]);
-  return [...ids].map((id) => {
-    if (results.length === 0) {
-      return { id, selectable: false, reason: `No paired computer has checked Resolve ${target!.build} yet.` };
-    }
-    for (const { name, transitions } of results) {
-      const found = transitions.find((entry) => entry.id === id);
-      if (!found?.selectable) return { id, selectable: false, reason: `${name}: ${found?.reason ?? REASONS.not_tested!}` };
-    }
-    return { id, selectable: true };
-  });
-}
-
-/** Used when the stored checks can't be read: refuse, never guess. */
-export function unreadableTestedTransitions(): readonly TestedTransitionV2[] {
-  return transitionCatalogIdsV2().map((id) => ({ id, selectable: false,
-    reason: "VERA couldn't read which transitions passed their test. Try again." }));
 }
