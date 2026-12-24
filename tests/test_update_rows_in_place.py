@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from test_timeline_rows import A, B, C, D, _script
 from test_update_timeline_cli import (
     DOCUMENT,
     ROWS,
@@ -37,7 +38,7 @@ from vera_timeline_agent.row_timeline_map import (
     make_row_timeline_map,
     observe_item_details,
 )
-from vera_timeline_agent.timeline_rows import mixed_document, row_changes
+from vera_timeline_agent.timeline_rows import row_changes
 from vera_timeline_agent.workflow_v2 import _MARKER_COLORS, _marker_stamp, _stamp
 
 SCENARIOS = Path(__file__).parent / "data" / "review_scenarios"
@@ -398,110 +399,6 @@ def test_one_row_change_is_applied_while_another_is_refused(
 # Smaller cases, on three ten-frame rows.
 
 
-def _script(
-    build: str,
-    rows: list[tuple[str, str, int]],
-    *,
-    sections: dict[str, str] | None = None,
-) -> tuple[Any, Any, Any]:
-    """Rows of (id, picture, frames). ``sections`` puts a heading before a row."""
-    sections = sections or {}
-    events, view_events, markers, blocks, sources, start = [], [], [], [], {}, 0
-    for row, picture, length in rows:
-        if row in sections:
-            heading = sections[row]
-            blocks.append({"type": "section", "id": heading, "title": heading})
-            marker = {
-                "eventId": f"marker-{heading}",
-                "kind": "script_marker",
-                "trackId": "mk",
-                "trackRole": "marker",
-                "provenance": {"documentId": DOCUMENT, "blockId": heading},
-                "recordRange": {"startFrame": start, "endFrame": start + 1},
-                "marker": {"supportingItemId": heading, "text": heading},
-            }
-            events.append(marker)
-            markers.append(
-                {
-                    "id": marker["eventId"],
-                    "frame": start,
-                    "color": "BLUE",
-                    "name": "Section",
-                    "note": heading,
-                    "provenance": marker,
-                }
-            )
-        blocks.append({"type": "visual_only", "id": row, "text": f"About {row}"})
-        event = {
-            "eventId": f"event-{row}",
-            "kind": "primary_visual",
-            "trackId": "v",
-            "provenance": {
-                "documentId": DOCUMENT,
-                "blockId": row,
-                "sourceId": f"src-{picture}",
-                "deliveredSourceHash": f"sha256:{picture}",
-            },
-            "recordRange": {"startFrame": start, "endFrame": start + length},
-            "sourceRange": {"startFrame": 0, "endFrame": length},
-        }
-        events.append(event)
-        view_events.append(
-            {
-                "id": event["eventId"],
-                "sourceId": f"src-{picture}",
-                "kind": "primary_visual",
-                "trackId": "v",
-                "trackKind": "video",
-                "recordRange": {"startFrame": start, "durationFrames": length},
-                "sourceRange": {"startFrame": 0, "durationFrames": length},
-                "v2Event": event,
-            }
-        )
-        sources[f"src-{picture}"] = {
-            "id": f"src-{picture}",
-            "kind": "video",
-            "path": f"Media/Resolved/{picture}.mp4",
-            "contentHash": f"sha256:{picture}",
-        }
-        start += length
-    document = {
-        "schemaVersion": "script-document/v2",
-        "id": DOCUMENT,
-        "projectId": "project-1",
-        "activeDraft": {"blocks": blocks},
-    }
-    manifest = {
-        "schemaVersion": "timeline-manifest/v2",
-        "id": f"manifest-{build}",
-        "buildId": build,
-        "document": {
-            "documentId": DOCUMENT,
-            "projectId": "project-1",
-            "revision": 1,
-            "contentHash": f"sha256:{build}",
-        },
-        "tracks": [{"id": "v"}, {"id": "mk"}],
-        "events": events,
-        "transitions": [],
-    }
-    view = {
-        "timeline": {
-            "startFrame": 0,
-            "durationFrames": start,
-            "frameRate": {"numerator": 24, "denominator": 1},
-        },
-        "tracks": [{"id": "v", "kind": "video", "index": 1, "name": "Video"}],
-        "events": view_events,
-        "sources": list(sources.values()),
-        "markers": markers,
-    }
-    return document, manifest, view
-
-
-A, B, C, D = (("a", "a", 10), ("b", "b", 10), ("c", "c", 10), ("d", "d", 10))
-
-
 def _finished(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -569,22 +466,6 @@ def test_a_moved_passage_must_be_chosen_whole(
     _holds(case.timeline, case.view)
     # Two clips step aside, three move up, two come back.
     assert _calls(case) == [("move", 2), ("move", 3), ("move", 2)]
-
-
-def test_a_merged_row_goes_with_the_row_that_took_its_words() -> None:
-    def document(rows: dict[str, str]) -> dict[str, Any]:
-        value, _, _ = _script("x", [(row, row, 10) for row in rows])
-        for block in value["activeDraft"]["blocks"]:
-            block["text"] = rows[block["id"]]
-        return dict(value)
-
-    before = document({"a": "one", "b": "two", "c": "three", "d": "four"})
-    changes = row_changes(before, document({"a": "one two three", "d": "four"}))
-    assert changes.removed == {"b", "c"}
-    assert {row: set(unit[0]) for row, unit in changes.units.items()} == {
-        row: {"a", "b", "c"} for row in "abc"
-    }
-    assert not row_changes(before, document({"a": "one", "d": "four"})).units
 
 
 def test_a_row_resolve_changed_too_is_not_removed_or_moved(
@@ -677,29 +558,6 @@ def test_headings_follow_the_row_they_open(
     case = _finished(tmp_path, monkeypatch, [A, B, C], new, **headings)
     assert case.run(chosen)["status"] == "updated"
     assert {m["note"]: f for f, m in case.timeline.markers.items()} == frames
-
-
-def test_a_new_row_that_opens_a_section_takes_the_heading() -> None:
-    before, _, _ = _script("1", [A, B, C], sections={"b": "two"})
-    after, _, _ = _script("2", [A, D, B, C], sections={"d": "two"})
-    mixed = mixed_document(before, after, {"d"})
-    order = [block["id"] for block in mixed["activeDraft"]["blocks"]]
-    assert order == ["a", "two", "d", "b", "c"]
-
-
-def test_a_new_row_goes_after_the_nearest_row_that_is_really_there() -> None:
-    before, _, _ = _script("1", [A, B, C, D])
-    e, f = ("e", "e", 10), ("f", "f", 10)
-    after, _, _ = _script("2", [A, C, D, B, e, f])  # b moves later, e and f are new.
-
-    def order(chosen: set[str]) -> list[str]:
-        mixed = mixed_document(before, after, chosen)
-        return [block["id"] for block in mixed["activeDraft"]["blocks"]]
-
-    assert order({"f"}) == ["a", "b", "c", "d", "f"]
-    assert order({"e", "f"}) == ["a", "b", "c", "d", "e", "f"]
-    assert order({"b", "e", "f"}) == ["a", "c", "d", "b", "e", "f"]
-    assert order(set()) == ["a", "b", "c", "d"]
 
 
 def test_a_new_row_that_does_not_arrive_is_uncertain_and_leaves_no_baseline(

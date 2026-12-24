@@ -12,11 +12,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from test_timeline_rows import A, B, C, D
 from test_update_rows_in_place import (
-    A,
-    B,
-    C,
-    D,
     Finished,
     RowItem,
     _blade,

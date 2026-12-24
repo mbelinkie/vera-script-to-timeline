@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from vera_timeline_agent import timeline_baseline
+from vera_timeline_agent import timeline_retime_native as retime
 from vera_timeline_agent import timeline_update as planning
 from vera_timeline_agent import update_timeline_cli as cli
 from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
@@ -1474,8 +1475,8 @@ def test_two_clips_are_never_put_on_top_of_each_other(
     case = Case(tmp_path, monkeypatch, SWAP, version=V212)
     _hand_clip(case, "stays", 6, 4)
     _hand_clip(case, "moves", 10, 4)
-    with pytest.raises(cli.retime.RetimePrecheckError, match="on top of each other"):
-        cli.retime.precheck(case.timeline, [], {"moves": -4}, [])
+    with pytest.raises(retime.RetimePrecheckError, match="on top of each other"):
+        retime.precheck(case.timeline, [], {"moves": -4}, [])
 
 
 def test_a_clip_he_added_that_a_shorter_row_cannot_hold_is_refused(
