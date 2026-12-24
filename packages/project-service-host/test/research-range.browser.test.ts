@@ -241,8 +241,12 @@ it("names its controls, keeps the page behind out of reach, and never strands th
       const style = getComputedStyle(document.activeElement!);
       return [document.activeElement!.matches(":focus-visible"), style.outlineStyle, style.outlineWidth];
     });
-    // Reached by a real key press from the control before it, not only by script.
+    // Reselect is now the next keyboard stop on an eligible narrated Footage card.
+    // Reach both controls by real Tab presses, not by focusing the flag directly.
     await card(page, f).locator("[data-vmore]").focus();
+    const reselect = card(page, f).getByRole("button", { name: "Reselect the words this footage covers", exact: true });
+    await page.keyboard.press("Tab");
+    expect(await reselect.evaluate(element => element === document.activeElement)).toBe(true);
     await page.keyboard.press("Tab");
     expect(await opener.evaluate(element => element === document.activeElement)).toBe(true);
     expect(await ring()).toEqual([true, "solid", "2px"]);

@@ -77,6 +77,17 @@ describe("camera hold handles", () => {
     expect(snap(repeated, "right", "end", 0, words.length)).toBeNull();
   });
 
+  it("extends only an explicit last-start proposal past its saved end", () => {
+    const options = { extendLastStart: true };
+    expect(snap(frames, "c", "start", 99, 10, options)).toEqual(hold("c", 9, 9, "cut"));
+    expect(snap(frames, "c", "start", 7, 10, options)).toBeNull();
+    expect(snap(frames, "c", "start", -99, 10, options)).toEqual(hold("c", 6, 7, "cut"));
+    expect(snap(frames, "c", "start", 99, 10)).toBeNull();
+    expect(snap(frames, "b", "start", 99, 10, options)).toEqual(hold("b", 5, 5));
+    expect(snap([c], "c", "start", 99, 10, options)).toBeNull();
+    expect(frames).toEqual([c, a, b]);
+  });
+
   it("returns null for ineffective, already clamped, or stale edits", () => {
     expect(snap(frames, "b", "start", 4, 10)).toBeNull();
     expect(snap(frames, "a", "start", -10, 10)).toBeNull();

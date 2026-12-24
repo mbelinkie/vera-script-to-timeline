@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.vera.video/contracts/authoring-project-dictionary-v1.schema.json",
+  "title": "AuthoringProjectDictionaryV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "words"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "authoring-project-dictionary/v1"
+    },
+    "projectId": {
+      "$ref": "#/$defs/ProjectId"
+    },
+    "words": {
+      "type": "array",
+      "maxItems": 5000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/DictionaryWord"
+      }
+    }
+  },
+  "$defs": {
+    "ProjectId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "DictionaryWord": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^['’\\-‐‑]*\\p{L}[\\p{L}\\p{M}'’\\-‐‑]*$"
+    },
+    "AddProjectDictionaryWordV1": {
+      "title": "AddProjectDictionaryWordV1",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "word"
+      ],
+      "properties": {
+        "word": {
+          "$ref": "#/$defs/DictionaryWord"
+        }
+      }
+    },
+    "ProjectDictionaryMutationV1": {
+      "title": "ProjectDictionaryMutationV1",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projectId",
+        "word",
+        "changed"
+      ],
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "word": {
+          "$ref": "#/$defs/DictionaryWord"
+        },
+        "changed": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

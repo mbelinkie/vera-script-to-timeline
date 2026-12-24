@@ -15,6 +15,7 @@ type QaPoolTarget = Pick<QaConfig, "databaseUrl"> & Partial<Pick<QaConfig, "depl
 function createPgPool(
   config: QaPoolTarget | SharedCatalogConfig,
   onIdleError: () => void = () => undefined,
+  options?: string,
 ): QaPgPool {
   const backend = new pg.Pool({
     connectionString: config.databaseUrl,
@@ -22,6 +23,7 @@ function createPgPool(
     max: 5,
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 10_000,
+    ...(options !== undefined && { options }),
   });
   // A disconnected idle client otherwise becomes an unhandled EventEmitter
   // error. The outer server can choose to stop/reconcile on this signal.
@@ -62,4 +64,11 @@ export function createQaPgPool(config: QaPoolTarget, onIdleError?: () => void): 
 
 export function createSharedCatalogPgPool(config: SharedCatalogConfig, onIdleError?: () => void): QaPgPool {
   return createPgPool(config, onIdleError);
+}
+
+/** For the size report only: it has the service's address but not the pinned database identity, so
+ * PostgreSQL holds every connection to reading. Same schema order as the service. */
+export function createSharedReportPgPool(databaseUrl: string): QaPgPool {
+  return createPgPool({ databaseUrl }, undefined,
+    "-c search_path=pg_catalog,stt_authoring,pg_temp -c default_transaction_read_only=on");
 }

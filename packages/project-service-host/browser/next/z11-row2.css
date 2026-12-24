@@ -64,3 +64,24 @@
   background: #2e2717;
   border-top-color: #f4e1b9;
 }
+
+/* Closed reuses the Stash template's geometry. Match the inactive Stash
+   button and label from the captured default template at both sizes. */
+#next-z11-row2 [data-z11-sidebar-closed] [data-stash-btn] {
+  background-color: #1c2028;
+  box-shadow: none;
+}
+#next-z11-row2 [data-z11-sidebar-closed] [data-stash-btn],
+#next-z11-row2 [data-z11-sidebar-closed] [data-stash-btn] > [data-df-node="0.6.1.0"] {
+  color: #e7e4dd;
+  border-color: #e7e4dd;
+  outline-color: #e7e4dd;
+  text-decoration-color: #e7e4dd;
+  text-emphasis-color: #e7e4dd;
+}
+#next-z11-row2 [data-z11-sidebar-closed] [data-stash-btn]:hover {
+  background: #232833;
+}
+#next-z11-row2 [data-z11-sidebar-closed] [data-stash-btn]:focus-visible {
+  outline-color: #f4e1b9;
+}

@@ -583,6 +583,22 @@ def _build(
         "events": events,
         "transitions": transitions or [],
     }
+    if bed:  # The file is long, unless the bed is short because the file is.
+        manifest["timeline"] = {
+            "frameRate": {"numerator": 24, "denominator": 1},
+            "startFrame": 0,
+            "durationFrames": start,
+        }
+        manifest["sources"] = [
+            {
+                "id": f"src-{bed}",
+                "musicAudio": {
+                    "displayFilename": f"{bed}.wav",
+                    "durationSamples": 2000 * (6 if short_bed else 1000),
+                    "sampleRate": 48000,
+                },
+            }
+        ]
     view = {
         "timeline": {"startFrame": 0, "durationFrames": start},
         "tracks": [
