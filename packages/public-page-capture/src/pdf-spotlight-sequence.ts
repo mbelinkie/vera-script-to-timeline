@@ -158,8 +158,12 @@ function frameCrop(sample: FrameSample, identity: SequenceIdentity, manifest: Qu
   const gy1 = Math.min(pageHeight, Math.ceil(y1 / map.scaleY * density) + pad);
   const raster = { width: gx1 - gx0, height: gy1 - gy0 };
   const x = gx0 / density, y = gy0 / density;
-  const crop = { x, y, width: Math.min(raster.width / density, manifest.logicalRegion.width - x),
-    height: Math.min(raster.height / density, manifest.logicalRegion.height - y) };
+  // Keep the integer grid extent, not a subtraction of nearly equal logical
+  // coordinates. Only clip if conversion itself rounds past the page edge.
+  const width = raster.width / density, height = raster.height / density;
+  const crop = { x, y,
+    width: x + width > manifest.logicalRegion.width ? manifest.logicalRegion.width - x : width,
+    height: y + height > manifest.logicalRegion.height ? manifest.logicalRegion.height - y : height };
   const request = { crop, raster };
   planPdfCrop(manifest, request); // preflight the same worker geometry and caps before any render
   return request;

@@ -130,20 +130,20 @@ async function sequenceFixture(output = sequenceOutput) {
 
 /** Synthetic registered-page fiducial; this observes the real crop command's
  * density/offset, not the sequence's claimed geometry or expected pixels. */
-function markCrop(sandbox: FixtureSandbox): void {
+function markCrop(sandbox: FixtureSandbox, mark = { x: 835, y: 465, width: 10, height: 10 }): void {
   const command = sandbox.commands.at(-1)!;
   const argument = (flag: string) => Number(command.args[command.args.indexOf(flag) + 1]);
   const density = argument("-r") / 96, left = argument("-x"), top = argument("-y");
   const png = new PNG({ width: argument("-W"), height: argument("-H") });
   png.data.fill(255);
-  for (let y = Math.max(0, Math.floor(465 / 3 * density - top)); y < png.height; y++) {
+  for (let y = Math.max(0, Math.floor(mark.y / 3 * density - top)); y < png.height; y++) {
     const sy = (top + y + 0.5) / density * 3;
-    if (sy >= 475) break;
-    if (sy < 465) continue;
-    for (let x = Math.max(0, Math.floor(835 / 3 * density - left)); x < png.width; x++) {
+    if (sy >= mark.y + mark.height) break;
+    if (sy < mark.y) continue;
+    for (let x = Math.max(0, Math.floor(mark.x / 3 * density - left)); x < png.width; x++) {
       const sx = (left + x + 0.5) / density * 3;
-      if (sx >= 845) break;
-      if (sx < 835) continue;
+      if (sx >= mark.x + mark.width) break;
+      if (sx < mark.x) continue;
       const i = (y * png.width + x) * 4;
       png.data[i] = 0; png.data[i + 1] = 0;
     }
@@ -152,6 +152,32 @@ function markCrop(sandbox: FixtureSandbox): void {
 }
 
 describe("bounded PDF Spotlight sequence producer", () => {
+  it("renders and registers a qualified 4K sequence touching the right edge at density 48", async () => {
+    const output = { width: 3840, height: 2160 };
+    const f = await sequenceFixture(output);
+    const clock = { ...sequenceClock, out: q(5 * 24000 + 1001, 24000) };
+    const source = { x: 1679.875, y: 450, width: 240.125, height: 135.125 };
+    const compositor = { x: 0, y: 0, ...output };
+    const plannerInput: RasterPlannerInput = { ...f.options.plannerInput, clock,
+      intervals: [{ kind: "frames", start: clock.in, end: clock.out,
+        frames: [{ frame: 0, geometry: geometry(source, compositor) }] }] };
+    expect(planPdfSpotlightRaster(plannerInput)).toMatchObject({ ok: true, plan: { intervals: [{ kind: "sequence" }] } });
+    f.sandbox.onRender = () => markCrop(f.sandbox, { x: 1909, y: 510, width: 10, height: 10 });
+    const result = await materializePinnedPdfSequence({ ...f.options, plannerInput });
+    expect(result.manifest.frames).toHaveLength(1);
+    const frame = result.manifest.frames[0]!;
+    const bytes = await readFile(join(result.path, frame.name));
+    expect(sha256(bytes)).toBe(frame.digest);
+    const png = PNG.sync.read(bytes);
+    expect({ width: png.width, height: png.height }).toEqual(output);
+    expect(f.sandbox.commands.at(-1)?.args).toEqual(["-r", "4608", "-x", "26878", "-y", "7200", "-W", "3842", "-H", "2162", "-singlefile", "-png", "-"]);
+    const pixel = (x: number, y: number) => [...png.data.subarray((y * png.width + x) * 4, (y * png.width + x) * 4 + 4)];
+    const y = Math.floor((515 - source.y) / source.height * png.height);
+    expect(pixel(Math.floor((1914 - source.x) / source.width * png.width), y)).toEqual([0, 0, 255, 255]);
+    expect(pixel(png.width - 1, y)).toEqual([255, 255, 255, 255]);
+    expect(await readdir(f.root)).toEqual([result.manifest.key.slice(7)]);
+  }, 30_000);
+
   it("rejects the 299 MP union, streams rational-clock frames in output space and keeps overlay registration", async () => {
     const f = await sequenceFixture();
     const plan = planPdfSpotlightRaster(f.options.plannerInput);
@@ -275,6 +301,17 @@ async function setup(bytes = pdf) {
 }
 
 describe("bounded PDF crop Build entry point", () => {
+  it("normalizes only density-cap roundoff and still refuses genuine excess", async () => {
+    const f = await setup();
+    const x = 26878 / 48;
+    const raster = { width: 3842, height: 2162 };
+    const crop = { x, y: 150, width: 640 - x, height: raster.height / 48 };
+    expect(planPdfCrop(f.manifest, { crop, raster })).toMatchObject({ dpi: 4608, pixelX: 26878, pixelY: 7200 });
+    const density = 48.000001;
+    expect(() => planPdfCrop(f.manifest, { raster, crop: { ...crop, width: raster.width / density,
+      height: raster.height / density } })).toThrow(expect.objectContaining({ code: "unsupported_crop_density_or_aspect" }));
+  });
+
   it("uses the pinned logical mapping at output density for 160-unit and wide crops", async () => {
     const f = await setup();
     expect(planPdfCrop(f.manifest, tight)).toMatchObject({ dpi: 2304, pixelX: 384, pixelY: 960, effectiveCrop: tight.crop });

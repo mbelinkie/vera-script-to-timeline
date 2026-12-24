@@ -46,7 +46,12 @@ export function planPdfCrop(manifest: QualifiedManifest, request: PdfCropRequest
       crop.y + crop.height > manifest.logicalRegion.height) throw new PdfCropRefusal("invalid_crop");
   if (![width, height].every(v => Number.isSafeInteger(v) && v > 0 && v <= MAX_SIDE) ||
       width * height > MAX_PIXELS) throw new PdfCropRefusal("resource_limit");
-  const density = width / crop.width;
+  const rawDensity = width / crop.width;
+  // Logical coordinates clipped at a page edge can differ from the exact
+  // pixel-grid extent by a few floating-point ULPs. Use the actual cap for
+  // rendering in that case; never send a density above the qualified limit.
+  const density = rawDensity > MAX_DENSITY && rawDensity - MAX_DENSITY <= 4 * Number.EPSILON * MAX_DENSITY
+    ? MAX_DENSITY : rawDensity;
   if (!Number.isFinite(density) || density > MAX_DENSITY || Math.abs(crop.height * density - height) > 1e-7)
     throw new PdfCropRefusal("unsupported_crop_density_or_aspect");
   // Rounding the start up can push a crop that touches the page's far edge one
