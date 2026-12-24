@@ -15,10 +15,15 @@ export const FILTERS = Object.freeze([
   { key: "more", name: "More", any: "No other filter", options: [
     { value: "pickup", label: KINDS.pickup, test: entry => entry.pickups.length > 0 },
     { value: "takes", label: "Has takes", test: entry => entry.hasTakes },
-    { value: "offline", label: "Recording offline", test: entry => entry.availability === "offline" },
+    { value: "offline", label: "Recording offline", test: entry => entry.availability === "offline",
+      // Until something can say where a recording is, this would only ever answer "none".
+      offered: entries => entries.some(({ availability }) => availability === "offline" || availability === "available") },
   ] },
 ]);
 export const chosenOption = (filter, chosen) => filter.options.find(({ value }) => value === chosen[filter.key]);
+/** The options worth showing for this list. One already chosen stays, so it can be seen and changed. */
+export const offeredOptions = (filter, chosen, entries) =>
+  filter.options.filter(option => option === chosenOption(filter, chosen) || (option.offered?.(entries) ?? true));
 export const filtering = chosen => FILTERS.some(filter => chosenOption(filter, chosen));
 export const filterEntries = (entries, chosen) => {
   const tests = FILTERS.flatMap(filter => chosenOption(filter, chosen)?.test ?? []);

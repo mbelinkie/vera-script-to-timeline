@@ -312,6 +312,23 @@ it.each([1400, 1024])("every filter menu is whole at %i wide, also with the long
   await page.context().close();
 });
 
+it("the page's saved project can be copied, and Recording offline is offered only where it can be answered", async () => {
+  const options = async (page: Page) => {
+    await entries(page).first().waitFor();
+    await page.locator('[data-z75-filter="more"]').click();
+    return page.locator(".z75-menu [data-z75-option]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-z75-option")));
+  };
+  const [some, unshot] = await Promise.all([open(hosts.some), open(hosts.unshot)]);
+  expect(await options(some)).toEqual(["any", "pickup", "takes", "offline"]);
+  // Nothing was recorded, so nothing can be offline.
+  expect(await options(unshot)).toEqual(["any", "pickup", "takes"]);
+  for (const page of [some, unshot]) {
+    // As text, because Vitest rewrites import() in a function sent to the page.
+    expect(await page.evaluate('import("/next/app.js").then(app => structuredClone(app.currentProject()).project.projectId)')).toMatch(/^[0-9a-f-]{36}$/u);
+    await page.context().close();
+  }
+});
+
 it("a list of 100 entries stays quick to scroll and filter", async () => {
   const h = await recordedScript("unshot");
   try {

@@ -4,6 +4,12 @@ const isStatus = value => Array.isArray(value?.entries) && Array.isArray(value.s
 
 const AFTER_SAVE_MS = 400;
 
+// The saved project is plain data that can be copied; a read in progress is not. So a read is
+// kept beside it, by the project's own object, which every redraw of the script passes on.
+const reads = new WeakMap();
+export const keepRecordingRead = (saved, read) => { reads.set(saved.project, read); };
+export const recordingRead = saved => reads.get(saved?.project);
+
 export function startRecordingRead(get, projectId) {
   const path = `/authoring/projects/${projectId}/presenter-recordings/status`;
   const listeners = new Set();

@@ -1,6 +1,6 @@
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
-import { startRecordingRead } from "./recording-read.js";
+import { keepRecordingRead, recordingRead, startRecordingRead } from "./recording-read.js";
 import { closeExtrasAddress, rememberArrival, row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
 import { cssZoom } from "./z34-connectors.js";
@@ -20,10 +20,10 @@ export default {
   sharedStyles: ["z40-library-header.generated.css", "z40-library.css"],
   read(ctx, get) {
     // Not awaited: the script never waits for its recording status.
-    ctx.savedProject.recordingRead = startRecordingRead(get, ctx.savedProject.project.projectId);
+    keepRecordingRead(ctx.savedProject, startRecordingRead(get, ctx.savedProject.project.projectId));
   },
   mount(ctx) {
-    const saved = ctx.savedProject, read = saved.recordingRead, { document } = ctx, view = document.defaultView;
+    const saved = ctx.savedProject, read = recordingRead(saved), { document } = ctx, view = document.defaultView;
     if (!read) return;
     // The page's own headers: a refreshed sign-in replaces the ones of the first read.
     const request = path => view.fetch(path, { method: "GET", headers: { ...saved.requestHeaders }, credentials: "same-origin",

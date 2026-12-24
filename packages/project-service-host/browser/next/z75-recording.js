@@ -2,7 +2,7 @@
 import { cssZoom } from "./z34-connectors.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import {
-  bySection, chosenOption, entryKey, entryNote, FILTERS, filterEntries, filtering, KINDS, pictureName, plural, quoteParts,
+  bySection, chosenOption, entryKey, entryNote, FILTERS, filterEntries, filtering, KINDS, offeredOptions, pictureName, plural, quoteParts,
 } from "./z75-recording-model.js";
 
 const FONT = "400 12.5px Inter";
@@ -98,7 +98,7 @@ export function createRecordingList(document, { read, view, retry, select }) {
     element.setAttribute("role", "menu");
     element.setAttribute("aria-label", filter.name);
     const chosen = chosenOption(filter, view.filters);
-    for (const { value, label } of [{ value: null, label: filter.any }, ...filter.options]) {
+    for (const { value, label } of [{ value: null, label: filter.any }, ...offeredOptions(filter, view.filters, read.status?.entries ?? [])]) {
       const item = el("button", "", label);
       item.type = "button";
       item.tabIndex = -1;

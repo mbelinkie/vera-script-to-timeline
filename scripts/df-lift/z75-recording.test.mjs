@@ -2,11 +2,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  bySection, dayName, entryKey, entryNote, filterEntries, filtering, firstAndLast, pictureName, quoteParts,
+  bySection, dayName, entryKey, entryNote, filterEntries, filtering, firstAndLast, FILTERS, offeredOptions, pictureName, quoteParts,
 } from "../../packages/project-service-host/browser/next/z75-recording-model.js";
-import { startRecordingRead } from "../../packages/project-service-host/browser/next/recording-read.js";
+import { recordingRead, startRecordingRead } from "../../packages/project-service-host/browser/next/recording-read.js";
 import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "../../packages/project-service-host/browser/next/sidebar-navigation.js";
-import { recordingBindings } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
+import { recordingBindings, row2Counts } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
+import recordingRegion from "../../packages/project-service-host/browser/next/98-z75-recording.region.js";
 
 const entry = (fields = {}) => ({ kind: "never_recorded", sectionId: "s1", rowId: "r", startTokenId: "a", endTokenId: "b", sentences: 5,
   picture: "on_camera", hasTakes: false, pickups: [], cutaway: null, quote: "One two.", changed: [], availability: null, changedAt: null, addedAt: null, ...fields });
@@ -32,6 +33,17 @@ test("filters combine, and an unknown one is ignored", () => {
   assert.deepEqual(found({ needs: "video_missing" }), [3]);
   assert.deepEqual([found({ more: "pickup" }), found({ more: "takes" }), found({ more: "offline" })], [[2], [0], [0]]);
   assert.deepEqual([found({}), filtering({}), filtering({ needs: "nothing" }), filtering({ needs: "changed" })], [[0, 1, 2, 3], false, false, true]);
+});
+
+test("Recording offline is offered only once something can say where a recording is", () => {
+  const more = FILTERS.find(({ key }) => key === "more");
+  const offered = (availabilities, chosen = {}) =>
+    offeredOptions(more, chosen, availabilities.map(availability => entry({ availability }))).map(({ value }) => value);
+  assert.deepEqual(offered([]), ["pickup", "takes"]);
+  assert.deepEqual(offered([null, "unknown"]), ["pickup", "takes"]);
+  assert.deepEqual(offered([null, "available"]), ["pickup", "takes", "offline"]);
+  assert.deepEqual(offered(["unknown", "offline"]), ["pickup", "takes", "offline"]);
+  assert.deepEqual(offered(["unknown"], { more: "offline" }), ["pickup", "takes", "offline"]);
 });
 
 test("entries are grouped by section in script order, with those above the first section named", () => {
@@ -102,6 +114,18 @@ test("the Recording tab opens for everyone who can read the script, and Stash st
   assert.equal(label("default", "0.6.2", 11), "Recording, 11 passages to record. Opens the recording list in the sidebar.");
   assert.equal(label("recording", "0.6.2", 1), "Recording, 1 passage to record. Closes the recording list in the sidebar.");
   assert.equal(label("viewer-recording", "0.4.2", null), "Recording, count unavailable. Closes the recording list in the sidebar.");
+});
+
+test("the saved project stays plain data that can be copied, and a redraw still finds its read", async () => {
+  const saved = { project: { projectId: "p" }, head: { document: null } };
+  const reply = { script: { revision: 1 }, sections: [], entries: [entry()] };
+  recordingRegion.read({ savedProject: saved }, async () => ({ ok: true, json: async () => reply }));
+  await recordingRead(saved).refresh();
+  assert.deepEqual(globalThis.structuredClone(saved), saved);
+  const redrawn = { ...saved, head: { document: null } };
+  assert.equal(recordingRead(redrawn), recordingRead(saved));
+  assert.equal(row2Counts(redrawn).recording, 1);
+  assert.equal("recording" in row2Counts({ project: { projectId: "p" } }), false);
 });
 
 test("a failed or older read never replaces a newer list, and one asked for meanwhile runs after it", async () => {

@@ -1,3 +1,4 @@
+import { recordingRead } from "./recording-read.js";
 import { row2Tab } from "./sidebar-navigation.js";
 export { row2States, row2State, row2Selected, row2Tab, sidebarPanel, tabAddress, closeExtrasAddress } from "./sidebar-navigation.js";
 
@@ -44,13 +45,14 @@ export function activeCommentCount(panelView) {
 // Counts the row shows. `null` is unknown, never guessed.
 // Show contributions has no read route yet (#356), so its count stays unknown.
 export function row2Counts(savedProject, quotes = null, hiddenLibraryCounts = undefined) {
+  const recording = recordingRead(savedProject);
   return {
     library: hiddenLibraryCounts === undefined ? libraryCount(savedProject?.libraryFootage, quotes) :
       libraryBadgeCount(hiddenLibraryCounts),
     stash: savedStashCount(savedProject?.head?.document),
     comments: activeCommentCount(savedProject?.commentPanelView),
     contributions: null,
-    ...(savedProject?.recordingRead && { recording: savedProject.recordingRead.count }),
+    ...(recording && { recording: recording.count }),
   };
 }
 
