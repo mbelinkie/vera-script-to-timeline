@@ -32,6 +32,7 @@ export const MAX_PROJECT_API_BODY_BYTES = 512 * 1024;
 export const MAX_SCRIPT_SAVE_BODY_BYTES = 16 * 1024 * 1024 + 64 * 1024;
 export const PROJECT_COMMENTS_PATH = /^\/v1\/projects\/([^/]+)\/comments(?:\/(operations|mention-targets))?$/u;
 export const PROJECT_SCRIPT_LOCK_PATH = /^\/v1\/projects\/([^/]+)\/script-lock$/u;
+export const PROJECT_CONTRIBUTIONS_PATH = /^\/v1\/projects\/([^/]+)\/contributions(?:\/(review))?$/u;
 export const PROJECT_DICTIONARY_PATH = /^\/v1\/projects\/([^/]+)\/dictionary(?:\/(words)(?:\/([^/]+))?)?$/u;
 const headers = {
   "Cache-Control": "no-store",
@@ -131,6 +132,11 @@ export interface ProjectApiDependencies {
   authorization: ProjectAuthorizationService;
   documents: ProjectDocumentService;
   comments?: ProjectCommentService;
+  /** Trusted host adapter. No configured adapter means these routes are absent. */
+  contributions?: {
+    read(projectId: string, principal: PrincipalRef, query: Readonly<Record<string, string>>): Promise<unknown>;
+    review(projectId: string, principal: PrincipalRef, input: { boundaryToken: string; clientMutationId: string }): Promise<unknown>;
+  };
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
   pageAuthoring?: PageAuthoringService;
@@ -164,11 +170,30 @@ function savedHeadCheck(
 export function createProjectApiHandler(deps: ProjectApiDependencies): (request: Request) => Promise<Response> {
   return async (request: Request): Promise<Response> => {
     try {
+      const url = new URL(request.url);
+      const path = url.pathname;
+      const contributionPath = PROJECT_CONTRIBUTIONS_PATH.exec(path);
+      if (contributionPath && !deps.contributions) return response(404, { error: "not_found" });
       if (!deps.identity) throw new ProjectAuthError("authentication_required", 401);
       // Authenticate even for malformed or oversize bodies: no anonymous bypass.
       const principal = await deps.authorization.authenticateRequest(request, deps.identity);
-      const url = new URL(request.url);
-      const path = url.pathname;
+      if (contributionPath) {
+        if (!deps.contributions) return response(404, { error: "not_found" });
+        const projectId = requireUuid(contributionPath[1]);
+        if (request.method === "GET" && !contributionPath[2]) {
+          const query = queryFields(url, ["viewToken", "range", "actorId", "showRemoved", "from", "to", "afterReferenceId", "limit"]);
+          return response(200, await deps.contributions.read(projectId, principal, query));
+        }
+        if (request.method === "POST" && contributionPath[2] === "review") {
+          queryFields(url, []);
+          const body = fields(await jsonBody(request), ["boundaryToken", "clientMutationId"], ["boundaryToken", "clientMutationId"]);
+          if (typeof body.boundaryToken !== "string" || body.boundaryToken.length > 8192) throw new ProjectDocumentInputError("Invalid contribution boundary.");
+          return response(200, await deps.contributions.review(projectId, principal, {
+            boundaryToken: body.boundaryToken, clientMutationId: requireUuid(body.clientMutationId),
+          }));
+        }
+        return response(404, { error: "not_found" });
+      }
       const writeSession = /^\/v1\/projects\/([^/]+)\/write-session$/u.exec(path);
       if (writeSession) {
         if (request.method !== "POST") return response(404, { error: "not_found" });

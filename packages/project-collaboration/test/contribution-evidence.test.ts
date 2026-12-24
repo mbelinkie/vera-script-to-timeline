@@ -136,6 +136,102 @@ describe("authorized contribution evidence", () => {
     expect(resumed.records).toEqual([records[2]]);
   });
 
+  it("resolves requested targets at the signed live cutoff, not the later room head", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change(text => { text.insert(6, "wet "); });
+    const frozen = await h.reader.capture(h.projectId, h.viewer);
+    await a.change(text => { text.delete(6, 4); text.insert(6, "dry "); });
+    const requested = [{ collection: "row", semanticId: h.rowIds[0]! },
+      { collection: "row", semanticId: randomUUID() }, { collection: "unknown", semanticId: randomUUID() }];
+    const result = await h.reader.readTargets(h.projectId, h.viewer, frozen.boundaryToken, requested);
+    expect(result.gaps).toEqual([]);
+    expect(result.targets).toMatchObject([{ state: "present", text: { value: "hello wet world" } },
+      { state: "absent" }, { state: "unknown" }]);
+    await expect(h.reader.readTargets(h.projectId, h.editor, frozen.boundaryToken, requested)).rejects.toThrow();
+  });
+
+  it("uses a verified replay base for targets beyond 512 live rows", async () => {
+    const h = await project();
+    const a = await writer(h, h.owner);
+    await a.change(text => { text.insert(6, "wet "); });
+    // Extend the disposable log with valid empty Yjs updates; the state is
+    // unchanged, but the ordinary replay distance is now over its row budget.
+    const empty = new Y.Doc();
+    const update = Buffer.from(Y.encodeStateAsUpdate(empty)).toString("base64");
+    empty.destroy();
+    await h.db.query("INSERT INTO stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64,document_basis) " +
+      "SELECT $1,n,$2,'client',$3,0 FROM generate_series(3,514) n", [h.projectId, h.owner.principalId, update]);
+    await h.db.query("UPDATE stt_live_heads SET live_sequence=514 WHERE project_id=$1", [h.projectId]);
+    const boundary = await h.reader.capture(h.projectId, h.viewer);
+    const request = [{ collection: "row", semanticId: h.rowIds[0]! }];
+    let token: string | null = null;
+    do {
+      const page: ContributionPage = await h.reader.readPage(h.projectId, h.viewer, { ...boundary,
+        ...(token !== null && { pageToken: token }) });
+      expect(page.gaps).toEqual([]);
+      token = page.nextPageToken;
+    } while (token !== null);
+    expect(await h.reader.readTargets(h.projectId, h.viewer, boundary.boundaryToken, request)).toMatchObject({
+      targets: [{ state: "present", text: { value: "hello wet world" } }], gaps: [],
+    });
+  }, 90_000);
+
+  it("reads the newest live edit after a long log that nothing has replayed yet", async () => {
+    const h = await project();
+    await h.collaboration.open(h.projectId, h.owner);
+    const doc = new Y.Doc();
+    documents.push(doc);
+    Y.applyUpdate(doc, await h.collaboration.encodeState(h.projectId));
+    const empty = new Y.Doc();
+    const update = Buffer.from(Y.encodeStateAsUpdate(empty)).toString("base64");
+    empty.destroy();
+    const { rows } = await h.db.query<{ head: string }>(
+      "SELECT live_sequence::text AS head FROM stt_live_heads WHERE project_id=$1", [h.projectId]);
+    await h.db.query("INSERT INTO stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64,document_basis) " +
+      "SELECT $1,n,$2,'client',$3,0 FROM generate_series($4::int,1100) n", [h.projectId, h.owner.principalId, update, Number(rows[0]!.head) + 1]);
+    const before = Y.encodeStateVector(doc);
+    doc.transact(() => { findDraftRowText(doc, h.rowIds[0]!)!.insert(6, "wet "); });
+    await h.db.query("INSERT INTO stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64,document_basis) " +
+      "VALUES($1,1101,$2,'client',$3,0)", [h.projectId, h.owner.principalId, Buffer.from(Y.encodeStateAsUpdate(doc, before)).toString("base64")]);
+    await h.db.query("UPDATE stt_live_heads SET live_sequence=1101 WHERE project_id=$1", [h.projectId]);
+    const boundary = await h.reader.capture(h.projectId, h.viewer);
+    const request = [{ collection: "row", semanticId: h.rowIds[0]! }];
+    // Each reader starts with no replay base, as after a restart.
+    const page = await new ContributionEvidenceReader(h.auth, key).readPage(h.projectId, h.viewer, { ...boundary,
+      after: { ...boundary.cutoff, liveSequence: 1100 } });
+    expect(page.gaps).toEqual([]);
+    expect(page.records).toMatchObject([{ origin: "user", semanticId: h.rowIds[0], sourceCursor: { stream: "live", position: 1101 } }]);
+    expect(await new ContributionEvidenceReader(h.auth, key).readTargets(h.projectId, h.viewer, boundary.boundaryToken, request))
+      .toMatchObject({ targets: [{ state: "present", text: { value: "hello wet world" } }], gaps: [] });
+  }, 90_000);
+
+  it("locates folded comment threads at earlier and current frozen cutoffs", async () => {
+    const h = await project();
+    const first = randomUUID(), second = randomUUID();
+    let earlier: ContributionBoundary | undefined;
+    for (const [index, threadId] of [first, second].entries()) {
+      await h.comments.applyOperation(h.projectId, h.viewer, { expectedCommentRevision: index, clientMutationId: randomUUID(),
+        operation: { kind: "create", threadId, messageId: randomUUID(), body: "Comment", mentionActorIds: [],
+          anchor: { kind: "block", blockId: h.rowIds[0] } } });
+      if (index === 0) earlier = await h.reader.capture(h.projectId, h.viewer);
+    }
+    const latest = await h.reader.capture(h.projectId, h.viewer);
+    const { state_json } = (await h.db.query<{ state_json: string }>(
+      "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!;
+    const folded = serializeCommentStateV2(compactCommentStateV2(deserializeCommentStateV2(state_json), false,
+      new Map([[1, "digest-1"], [2, "digest-2"]])));
+    await h.db.query("UPDATE stt_comment_heads SET state_json=$2,state_digest=$3 WHERE project_id=$1",
+      [h.projectId, folded, sha256(folded)]);
+    const request = [first, second].map(semanticId => ({ collection: "comment", semanticId }));
+    expect(await h.reader.readTargets(h.projectId, h.viewer, latest.boundaryToken, request)).toMatchObject({
+      targets: [{ state: "present", location: { index: 0 } }, { state: "present", location: { index: 1 } }], gaps: [],
+    });
+    expect(await h.reader.readTargets(h.projectId, h.viewer, earlier!.boundaryToken, request)).toMatchObject({
+      targets: [{ state: "present", location: { index: 0 } }, { state: "absent", location: null }], gaps: [],
+    });
+  }, 90_000);
+
   it("counts direct saved Script and Stash changes exactly once and flags ambiguous reconciliations", async () => {
     const h = await project();
     const rowId = h.rowIds[0]!;
@@ -310,6 +406,12 @@ describe("authorized contribution evidence", () => {
     const h = await project();
     const baseline = await h.reader.capture(h.projectId, h.viewer);
     expect(baseline.cutoff).toEqual({ liveSequence: null, documentRevision: 0, commentRevision: null });
+    const rowTarget = { collection: "row", semanticId: h.rowIds[0]! };
+    const firstThread = randomUUID();
+    const secondThread = randomUUID();
+    const commentTargets = [firstThread, secondThread].map(semanticId => ({ collection: "comment", semanticId }));
+    expect((await h.reader.readTargets(h.projectId, h.viewer, baseline.boundaryToken, commentTargets)).targets)
+      .toMatchObject([{ state: "absent" }, { state: "absent" }]);
     expect(await h.reader.readPage(h.projectId, h.viewer, baseline)).toMatchObject({
       records: [], coverage: "complete", nextPageToken: null,
     });
@@ -320,6 +422,8 @@ describe("authorized contribution evidence", () => {
       expectedRevision: 0, clientMutationId: randomUUID(), document,
     });
     const saved = await h.reader.capture(h.projectId, h.viewer);
+    expect((await h.reader.readTargets(h.projectId, h.viewer, baseline.boundaryToken, [rowTarget])).targets)
+      .toMatchObject([{ state: "present", text: { value: "hello world" } }]);
     expect((await allPages(h, saved, baseline.cutoff)).records).toMatchObject([{
       actorId: h.editor.principalId, origin: "user", sourceCursor: { stream: "document", position: 1 },
       evidence: { beforeText: { value: "hello world" }, afterText: { value: "direct saved prose" } },
@@ -327,6 +431,20 @@ describe("authorized contribution evidence", () => {
 
     // A save with no live stamp carries no live basis.
     expect((await allPages(h, saved, baseline.cutoff)).records[0]).not.toHaveProperty("liveBasis");
+
+    const comment = await h.comments.applyOperation(h.projectId, h.viewer, {
+      expectedCommentRevision: 0, clientMutationId: randomUUID(),
+      operation: { kind: "create", threadId: firstThread, messageId: randomUUID(), body: "First",
+        mentionActorIds: [], anchor: { kind: "block", blockId: h.rowIds[0] } },
+    });
+    const commentBoundary = await h.reader.capture(h.projectId, h.viewer);
+    await h.comments.applyOperation(h.projectId, h.viewer, {
+      expectedCommentRevision: comment.commentRevision, clientMutationId: randomUUID(),
+      operation: { kind: "create", threadId: secondThread, messageId: randomUUID(), body: "Second",
+        mentionActorIds: [], anchor: { kind: "block", blockId: h.rowIds[0] } },
+    });
+    expect((await h.reader.readTargets(h.projectId, h.viewer, commentBoundary.boundaryToken, commentTargets)).targets)
+      .toMatchObject([{ state: "present" }, { state: "absent" }]);
 
     // Model unavailable history on the disposable fixture, preserving the captured head.
     await h.db.exec("ALTER TABLE stt_document_revisions DISABLE TRIGGER tr_stt_document_revision_immutable");
@@ -338,6 +456,9 @@ describe("authorized contribution evidence", () => {
     expect(await h.reader.readPage(h.projectId, h.viewer, saved)).toMatchObject({
       records: [], coverage: "unavailable", nextPageToken: null,
       gaps: [{ stream: "document", position: 1, reason: "missing_history" }],
+    });
+    expect(await h.reader.readTargets(h.projectId, h.viewer, baseline.boundaryToken, [rowTarget])).toMatchObject({
+      targets: [{ state: "unknown" }], gaps: [{ stream: "document", position: 0, reason: "missing_history" }],
     });
   });
 

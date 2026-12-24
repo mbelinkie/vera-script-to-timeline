@@ -485,28 +485,35 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     // Round 1 has no lock row yet and round 2 does: they are held apart in different ways.
     for (const round of [1, 2]) {
       const start = await saved();
+      let finished = false;
       const attempts = Array.from({ length: 12 }, async (_, i) => {
         await new Promise(resolve => setTimeout(resolve, i * 4));
+        let stored = 0;
         for (let revision = start.revision; ;) {
           try {
-            return (await documents.putDocument(projectId, editor, { expectedRevision: revision, clientMutationId: randomUUID(),
-              document: { ...start.document, title: `Round ${round} save ${i}` }, writeSessionId: id })).revision;
+            ({ revision } = await documents.putDocument(projectId, editor, { expectedRevision: revision, clientMutationId: randomUUID(),
+              document: { ...start.document, title: `Round ${round} save ${i} after ${revision}` }, writeSessionId: id }));
+            stored = revision;
+            // The last one goes on saving until it is refused, so the lock always lands among saves.
+            if (i < 11 || finished) return { stored, locked: false };
           } catch (error) {
             const { code, metadata } = error as { code?: string; metadata?: { currentRevision?: number } };
-            if (code === "script_locked") return "locked";
+            if (code === "script_locked") return { stored, locked: true };
+            if (finished) return { stored, locked: false };
             if (metadata?.currentRevision === undefined) { await new Promise(resolve => setTimeout(resolve, 5)); continue; }
             revision = metadata.currentRevision;
           }
         }
       });
       await new Promise(resolve => setTimeout(resolve, 20));
-      expect(await lock(true)).toMatchObject({ lockedBy: ids.owner });
+      const locked = await lock(true).finally(() => { setTimeout(() => { finished = true; }, 2_000); });
+      expect(locked).toMatchObject({ lockedBy: ids.owner });
       const atLock = await saved();
       const results = await Promise.all(attempts);
       const after = await saved();
       expect(after.revision, "nothing is stored after the lock was confirmed").toBe(atLock.revision);
-      for (const result of results) if (result !== "locked") expect(result).toBeLessThanOrEqual(atLock.revision);
-      expect(results).toContain("locked");
+      for (const { stored } of results) expect(stored).toBeLessThanOrEqual(atLock.revision);
+      expect(results.at(-1)!.locked).toBe(true);
       expect(await lock(false)).toBeNull();
     }
   });

@@ -150,6 +150,19 @@ export class ContributionReviewService {
       }));
   }
 
+  /** Filters and continuations reuse the original visit; read current review
+   * progress without updating either cursor. Reverify the frozen view first. */
+  async readReviewed(projectIdInput: string, principal: PrincipalRef, boundaryToken: string): Promise<ContributionReviewCutoff> {
+    const projectId = requireUuid(projectIdInput);
+    return await retry(async () => await this.auth.withAuthorizedMutation(projectId, principal, "view_document",
+      async (db, actorId) => {
+        await this.verifier.verifyBoundaryInTransaction(db, projectId, principal, boundaryToken);
+        const row = await current(db, projectId, actorId);
+        if (!row) throw conflict();
+        return reviewed(row);
+      }));
+  }
+
   /** Mark all reviewed through the exact frozen token, independently of filters.
    * A viewer may record visits, but only a current editing role can acknowledge. */
   async review(projectIdInput: string, principal: PrincipalRef,

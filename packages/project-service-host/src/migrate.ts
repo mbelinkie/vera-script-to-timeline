@@ -17,6 +17,7 @@ import {
 } from "@vera/project-authorization";
 import {
   applyProjectCommentsMigration,
+  applyProjectContributionReviewMigration,
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
@@ -25,6 +26,8 @@ import {
   applyProjectDictionaryMigration,
   PROJECT_COMMENTS_MIGRATION,
   PROJECT_COMMENTS_MIGRATION_DIGEST,
+  PROJECT_CONTRIBUTION_REVIEW_MIGRATION,
+  PROJECT_CONTRIBUTION_REVIEW_MIGRATION_DIGEST,
   PROJECT_DOCUMENTS_MIGRATION,
   PROJECT_DOCUMENTS_MIGRATION_DIGEST,
   PROJECT_HISTORY_MIGRATION,
@@ -91,6 +94,8 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_ideas_mutation_receipts",
   "stt_subtitle_copy_heads",
   "stt_subtitle_copy_revisions",
+  "stt_contribution_review",
+  "stt_contribution_review_requests",
   "stt_presenter_recordings",
   "stt_presenter_analyses",
   "stt_presenter_analysis_recordings",
@@ -126,6 +131,7 @@ export const EXPECTED_MIGRATIONS = [
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
   { name: PROJECT_IDEAS_MIGRATION, version: 4, checksum: PROJECT_IDEAS_MIGRATION_DIGEST },
   { name: PROJECT_SUBTITLE_COPIES_MIGRATION, version: 5, checksum: PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST },
+  { name: PROJECT_CONTRIBUTION_REVIEW_MIGRATION, version: 6, checksum: PROJECT_CONTRIBUTION_REVIEW_MIGRATION_DIGEST },
   { name: PROJECT_PRESENTER_RECORDINGS_MIGRATION, version: 7, checksum: PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST },
   { name: PROJECT_DICTIONARY_MIGRATION, version: 8, checksum: PROJECT_DICTIONARY_MIGRATION_DIGEST },
   { name: PROJECT_BUILDS_MIGRATION, version: 1, checksum: PROJECT_BUILDS_MIGRATION_DIGEST },
@@ -198,6 +204,7 @@ export async function applyQaMigrations(
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectContributionReviewMigration(db);
     await applyProjectPresenterRecordingsMigration(db);
     await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
@@ -257,6 +264,8 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_ideas_mutation_receipts: APPEND,
   stt_subtitle_copy_heads: HEAD,
   stt_subtitle_copy_revisions: APPEND,
+  stt_contribution_review: HEAD,
+  stt_contribution_review_requests: APPEND,
   stt_presenter_recordings: APPEND,
   stt_presenter_analyses: APPEND,
   stt_presenter_analysis_recordings: APPEND,
@@ -415,6 +424,7 @@ export async function applySharedAuthoringMigrations(db: SqlClient): Promise<rea
   await applyProjectHistoryMigration(db);
   await applyProjectIdeasMigration(db);
   await applyProjectSubtitleCopiesMigration(db);
+  await applyProjectContributionReviewMigration(db);
   await applyProjectPresenterRecordingsMigration(db);
   await applyProjectDictionaryMigration(db);
   await applyProjectBuildsMigration(db);
