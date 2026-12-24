@@ -227,6 +227,13 @@ it("lets everyone go on reading and commenting while it is locked, for every rol
       await comment("editor", { kind: "reply", threadId, messageId: randomUUID(), body: "Seen", mentionActorIds: [] });
       await comment("editor", { kind: "resolve", threadId });
     }
+    // #1351: deleting your own comment is commenting too. A Viewer has no write session and still may.
+    for (const who of ["editor", "viewer"]) {
+      const threadId = randomUUID(), messageId = randomUUID();
+      await comment(who, { kind: "create", threadId, messageId, body: "Take this back", mentionActorIds: [], anchor, anchorCapture });
+      await comment(who, { kind: "delete", threadId, messageId });
+    }
+    expect(await (await direct(h, "viewer", { method: "GET", path: "/comments" })).text()).not.toContain("Take this back");
     // Naming a saved version changes no words, so an Editor may still do it.
     expect((await direct(h, "editor", { method: "POST", path: "/checkpoints", body: { checkpointId: randomUUID(),
       clientMutationId: randomUUID(), sourceRevision: 0, name: "Before the build" } })).status).toBe(201);
