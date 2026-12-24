@@ -5,7 +5,8 @@ import type { PrincipalRef } from "@vera/contracts";
 import { deserializeAuthoringDocumentV2, isRedactedCommentOperationV2, type CommentOperationV2, type CommentRecordV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectSerializationConflictError, type ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
-import { fingerprint, MAX_SAVED_COMMENT_OPERATIONS, ProjectDocumentError, requireUuid, sha256 } from "@vera/project-documents";
+import { fingerprint, MAX_SAVED_COMMENT_OPERATIONS, ProjectDocumentError, requireUuid, SavedVersions, sha256,
+  type StoredVersion } from "@vera/project-documents";
 import * as Y from "yjs";
 
 import { documentContributionFacts, EvidenceLimitError, type ContributionFact } from "./contribution-evidence-normalize.js";
@@ -316,13 +317,24 @@ async function readCutoff(db: SqlClient, projectId: string): Promise<Pick<Bounda
   } };
 }
 
-async function documentRow(db: SqlClient, projectId: string, lower: number, upper: number): Promise<DocumentRow | undefined> {
-  return (await db.query<DocumentRow>(
+async function documentRow(db: SqlClient, projectId: string, lower: number, upper: number,
+  versions: SavedVersions): Promise<DocumentRow | undefined> {
+  const row = (await db.query<DocumentRow & Pick<StoredVersion, "document_delta" | "base_revision">>(
     "SELECT revision::text AS position,expected_revision::text AS expected,actor_id,created_at AS occurred_at," +
-    " CASE WHEN octet_length(document_json)<=$4 THEN document_json END AS payload,content_digest " +
+    " CASE WHEN octet_length(document_json)<=$4 THEN document_json END AS payload,content_digest,document_delta," +
+    "base_revision::text AS base_revision " +
     "FROM stt_document_revisions WHERE project_id=$1 AND revision>$2 AND revision<=$3 ORDER BY revision LIMIT 1",
     [projectId, lower, upper, maxRowBytes],
   )).rows[0];
+  if (!row || row.base_revision === null) return row;
+  try {
+    const { document_json: payload } = await versions.open({ ...row, document_json: null });
+    return { ...row, payload: Buffer.byteLength(payload) <= maxRowBytes ? payload : null };
+  } catch (error) {
+    if (!(error instanceof ProjectDocumentError)) throw error;
+    // One damaged version is a gap here, not a failed request. Empty text never matches its digest.
+    return { ...row, payload: "" };
+  }
 }
 
 async function liveRows(db: SqlClient, projectId: string, lower: number, upper: number, limit: number, budget: number) {
@@ -372,8 +384,10 @@ function commentFact(row: CommentRow): ContributionFact | null {
 /** Only the application event table counts for discussion. Verify actual gaps
  * against the bounded state history, which also includes internal replaces. */
 async function commentHistory(db: SqlClient, projectId: string): Promise<{
-  operations: { kind: string }[] | null;
   reason: ContributionGap["reason"];
+  /** Zero when the history cannot be read. */
+  revision: number;
+  kindAt(position: number): string | undefined;
 }> {
   const { rows } = await db.query<{ payload: string | null; state_digest: string; revision: string }>(
     "SELECT comment_revision::text AS revision,state_digest," +
@@ -381,16 +395,21 @@ async function commentHistory(db: SqlClient, projectId: string): Promise<{
     [projectId, maxCommentStateBytes],
   );
   const row = rows[0];
-  if (!row) return { operations: null, reason: "missing_history" };
-  if (row.payload === null) return { operations: null, reason: "payload_limit" };
+  if (!row) return { revision: 0, kindAt: () => undefined, reason: "missing_history" };
+  if (row.payload === null) return { revision: 0, kindAt: () => undefined, reason: "payload_limit" };
   try {
     if (sha256(row.payload) !== row.state_digest) throw unavailable();
-    const { operations } = JSON.parse(row.payload) as { operations?: { kind: string }[] };
-    if (!Array.isArray(operations) || operations.length !== number(row.revision) ||
-        operations.length > MAX_SAVED_COMMENT_OPERATIONS) throw unavailable();
-    return { operations, reason: "missing_history" };
+    const saved = JSON.parse(row.payload) as { operations?: { kind: string }[];
+      compacted?: { revision: number; operations: { revision: number; operation: { kind: string } }[] } };
+    const revision = number(row.revision), folded = saved.compacted;
+    if (!Array.isArray(saved.operations) || saved.operations.length + (folded?.revision ?? 0) !== revision ||
+        saved.operations.length + (folded?.operations.length ?? 0) > MAX_SAVED_COMMENT_OPERATIONS) throw unavailable();
+    // Folding older history keeps every comment operation with its revision; the rest were document edits.
+    const comments = new Map(folded?.operations.map((entry) => [entry.revision, entry.operation.kind]));
+    return { reason: "missing_history", revision, kindAt: (position) => comments.get(position) ??
+      (position <= (folded?.revision ?? 0) ? "replace_document" : saved.operations![position - (folded?.revision ?? 0) - 1]?.kind) };
   } catch {
-    return { operations: null, reason: "invalid_history" };
+    return { revision: 0, kindAt: () => undefined, reason: "invalid_history" };
   }
 }
 
@@ -595,12 +614,13 @@ export class ContributionEvidenceReader {
     limit: number, records: ContributionRecord[],
   ): Promise<number> {
     const start = page.position.document;
-    let previous = await documentRow(db, projectId, start - 1, start);
+    const versions = new SavedVersions(db, projectId);
+    let previous = await documentRow(db, projectId, start - 1, start, versions);
     let before = previous && savedDocument(previous, projectId, documentId);
     let scanned = 0;
     while (page.position.document < upper && scanned < limit) {
       const expected = page.position.document;
-      const row = await documentRow(db, projectId, expected, upper);
+      const row = await documentRow(db, projectId, expected, upper, versions);
       scanned++;
       if (!row) {
         gap(page, "document", expected + 1, "missing_history");
@@ -677,12 +697,12 @@ export class ContributionEvidenceReader {
     async function checkGap(from: number, to: number): Promise<void> {
       if (from > to) return;
       history ??= await commentHistory(db, projectId);
-      if (!history.operations || to > history.operations.length) {
+      if (to > history.revision) {
         gap(page, "comment", from, history.reason);
         return;
       }
       for (let i = from; i <= to; i++) {
-        const kind = history.operations[i - 1]?.kind;
+        const kind = history.kindAt(i);
         if (kind !== "replace_document" && kind !== "undo_document") {
           gap(page, "comment", i, "missing_history");
           return;

@@ -1,6 +1,11 @@
+import { createHash } from "node:crypto";
+
 import type { PrincipalRef } from "@vera/contracts";
 import {
   applyCommentOperationV2,
+  commentOperationCountV2,
+  commentStatePartsV2,
+  compactCommentStateV2,
   createCommentStateV2,
   deserializeCommentStateV2,
   isRedactedCommentOperationV2,
@@ -8,6 +13,7 @@ import {
   serializeCommentStateV2,
   type CommentAnchorCaptureV2,
   type CommentOperationV2,
+  type CommentRecordV2,
   type CommentMessageV2,
   type CommentStateV2,
   type CommentThreadV2,
@@ -34,7 +40,7 @@ import {
 } from "./model.js";
 
 export const MAX_COMMENT_OPERATIONS = 5_000;
-/** Deleting always stays possible: each message can be deleted once, however long the history already is. */
+/** Deletions do not count towards the limit, so deleting always stays possible: at most one for each message. */
 export const MAX_SAVED_COMMENT_OPERATIONS = 2 * MAX_COMMENT_OPERATIONS;
 const MAX_STATE_BYTES = 8 * 1024 * 1024;
 
@@ -181,27 +187,82 @@ async function readCommentState(
   } catch {
     throw unavailable();
   }
-  if (safeInt(row.comment_revision) !== state.revision || state.history.length > MAX_SAVED_COMMENT_OPERATIONS ||
+  if (safeInt(row.comment_revision) !== state.revision || commentOperationCountV2(state) > MAX_COMMENT_OPERATIONS ||
       state.document.projectId !== projectId || state.document.id !== document.id ||
       fingerprint(state.document) !== fingerprint(document)) throw unavailable();
   return { state, row };
 }
 
-async function persistCommentState(
-  db: SqlClient, projectId: string, documentId: string, documentRevision: number,
-  previous: CommentRow | undefined, state: CommentStateV2, actorId: string,
-): Promise<string> {
-  if (state.history.length > (state.history.at(-1)?.kind === "delete" ? MAX_SAVED_COMMENT_OPERATIONS : MAX_COMMENT_OPERATIONS)) {
-    throw new ProjectDocumentInputError("Comment history limit exceeded.");
-  }
-  let json: string;
+/** Folded comment operations keep the revision they made; the rest follow on from the fold. */
+function savedOperations(state: CommentStateV2): { revision: number; operation: CommentRecordV2 }[] {
+  return [...state.compacted?.operations ?? [],
+    ...state.history.map((operation, index) => ({ operation, revision: (state.compacted?.revision ?? 0) + index + 1 }))];
+}
+
+/** The digest of the state each comment operation in `history` was saved in, by revision. */
+function receiptDigests(state: CommentStateV2): Map<number, string> {
+  const { head, operations, tail } = commentStatePartsV2(state);
+  const digests = new Map<number, string>();
+  const hash = createHash("sha256").update(head);
+  const before = state.compacted?.revision ?? 0;
+  operations.forEach((json, i) => {
+    hash.update((i ? "," : "") + json);
+    if ("threadId" in state.history[i]!) {
+      digests.set(before + i + 1, "sha256:" + hash.copy().update(tail).digest("hex"));
+    }
+  });
+  return digests;
+}
+
+/** The same digest for a first answer and for every replay of it. */
+function receiptDigest(state: CommentStateV2, revision: number): string {
+  const digest = state.compacted?.operations.find((entry) => entry.revision === revision)?.digest ??
+    receiptDigests({ ...state, history: state.history.slice(0, revision - (state.compacted?.revision ?? 0)) }).get(revision);
+  if (!digest) throw unavailable();
+  return digest;
+}
+
+function overLimit(state: CommentStateV2): string | null {
+  if (commentOperationCountV2(state) > MAX_COMMENT_OPERATIONS) return "Comment history limit exceeded.";
+  const { head, operations, tail } = commentStatePartsV2(state);
+  const json = [head, ...operations, tail];
+  const bytes = json.reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), Math.max(0, operations.length - 1));
+  return bytes > MAX_STATE_BYTES ? "Comment state size limit exceeded." : null;
+}
+
+/**
+ * The state as it will be stored. Each document save adds a whole copy of the script, so a
+ * long script reaches the limits after a few saves (#2033). The older copies are folded away
+ * then; if that is not enough, the latest edit is too, which only ends its comment Undo.
+ */
+function storableState(state: CommentStateV2): CommentStateV2 {
+  if (!overLimit(state)) return state;
+  let folded: CommentStateV2;
   try {
-    json = serializeCommentStateV2(state);
+    const digests = receiptDigests(state);
+    // A comment already answered must keep its receipt's digest, so it is never left outside the fold.
+    const edit = state.history.findLastIndex((op) => op.kind === "replace_document");
+    const answered = state.history.slice(edit + 1, -1).some((op) => "threadId" in op);
+    folded = compactCommentStateV2(state, !answered, digests);
+    if (overLimit(folded)) folded = compactCommentStateV2(state, false, digests);
   } catch {
     throw unavailable();
   }
-  if (Buffer.byteLength(json, "utf8") > MAX_STATE_BYTES) {
-    throw new ProjectDocumentInputError("Comment state size limit exceeded.");
+  const refusal = overLimit(folded);
+  if (refusal) throw new ProjectDocumentInputError(refusal);
+  return folded;
+}
+
+async function persistCommentState(
+  db: SqlClient, projectId: string, documentId: string, documentRevision: number,
+  previous: CommentRow | undefined, state: CommentStateV2, actorId: string,
+): Promise<CommentStateV2> {
+  const stored = storableState(state);
+  let json: string;
+  try {
+    json = serializeCommentStateV2(stored);
+  } catch {
+    throw unavailable();
   }
   const digest = sha256(json);
   if (previous) {
@@ -220,7 +281,7 @@ async function persistCommentState(
       [projectId, documentId, documentRevision, state.revision, json, digest, actorId],
     );
   }
-  return digest;
+  return stored;
 }
 
 /** Called within the document PUT's authorized transaction, with its document head locked.
@@ -347,18 +408,19 @@ export class ProjectCommentService {
           const savedAt = await eventTimes(db, projectId);
           // Each message's save times in order: posted, then every edit.
           const times = new Map<string, (string | undefined)[]>();
-          state.history.forEach((operation, index) => {
-            if (!("messageId" in operation)) return;
+          const saved = savedOperations(state);
+          for (const { operation, revision } of saved) {
+            if (!("messageId" in operation)) continue;
             const list = times.get(operation.messageId) ?? [];
-            list.push(savedAt.get(index + 1));
+            list.push(savedAt.get(revision));
             times.set(operation.messageId, list);
-          });
+          }
           const threads: CommentThreadView[] = structuredClone(state.threads).map(thread => ({ ...thread, history: [],
             messages: thread.messages.map(message => messageView(message, times.get(message.id) ?? [])) }));
           const historyByThread = new Map(threads.map(thread => [thread.id, thread.history]));
           // Project the replayed log without exposing document edits or selection evidence.
           const present = new Set(threads.flatMap(thread => thread.messages.map(({ id }) => id)));
-          for (const operation of state.history) {
+          for (const { operation } of saved) {
             // An edit is shown with its message, as its earlier versions. A deleted reply leaves no trace.
             if ("threadId" in operation && operation.kind !== "edit" && operation.kind !== "delete" &&
                 !(operation.kind === "reply" && !present.has(operation.messageId))) {
@@ -439,19 +501,18 @@ export class ProjectCommentService {
           if (event) {
             if (event.request_digest !== requestDigest) throw reused();
             const revision = safeInt(event.comment_revision);
-            const original = state.history[revision - 1];
+            const folded = state.compacted?.operations.find(entry => entry.revision === revision);
+            const original = folded?.operation ?? state.history[revision - (state.compacted?.revision ?? 0) - 1];
             if (revision === 0 || safeInt(event.expected_comment_revision) !== expected ||
                 safeInt(event.document_revision) > doc.revision ||
                 JSON.stringify(original) !== event.operation_json || JSON.stringify(original) !== JSON.stringify(
                 original && isRedactedCommentOperationV2(original) && "body" in operation
                   ? redactCommentOperationV2(operation) : operation)) throw unavailable();
             // Reconstitute the exact original saved-state digest, not the
-            // possibly newer comment head digest. Once a message in that
-            // history is deleted, this is the digest of what is left of it.
-            const historicJson = JSON.stringify({ schemaVersion: "authoring-comments/v1",
-              initialDocument: state.initialDocument, operations: state.history.slice(0, revision) });
+            // possibly newer comment head digest. Deleting a message changes
+            // the digest of what follows it, except where history is folded.
             return { projectId, clientMutationId: mutationId, commentRevision: revision,
-              digest: sha256(historicJson), duplicateDelivery: true };
+              digest: receiptDigest(state, revision), duplicateDelivery: true };
           }
           const own = operation.kind === "edit" || operation.kind === "delete" ? state.threads.find(({ id }) => id === operation.threadId)
             ?.messages.find(({ id }) => id === operation.messageId) : undefined;
@@ -492,16 +553,17 @@ export class ProjectCommentService {
           }
           const result = applyCommentOperationV2(state, expected, operation);
           if (!result.ok) throw new ProjectDocumentInputError(result.error);
-          const digest = await persistCommentState(
+          const stored = await persistCommentState(
             db, projectId, doc.document.id, doc.revision, row, result.state, actor,
           );
           if (operation.kind === "delete") {
             // The log holds its own copy of every text: remove it in the same transaction as the state's.
-            for (const [index, record] of result.state.history.entries()) {
-              if (record === state.history[index] || !isRedactedCommentOperationV2(record)) continue;
+            const before = new Map(savedOperations(state).map(({ revision, operation }) => [revision, operation]));
+            for (const { revision, operation: record } of savedOperations(result.state)) {
+              if (record === before.get(revision) || !isRedactedCommentOperationV2(record)) continue;
               const erased = await db.query<{ project_id: string }>(
                 "UPDATE stt_comment_events SET operation_json=$3 WHERE project_id=$1 AND comment_revision=$2 RETURNING project_id",
-                [projectId, index + 1, JSON.stringify(record)]);
+                [projectId, revision, JSON.stringify(record)]);
               if (!erased.rows[0]) throw unavailable();
             }
           }
@@ -513,7 +575,7 @@ export class ProjectCommentService {
               requestDigest, JSON.stringify(operation)],
           );
           return { projectId, clientMutationId: mutationId, commentRevision: result.state.revision,
-            digest, duplicateDelivery: false };
+            digest: receiptDigest(stored, result.state.revision), duplicateDelivery: false };
         } catch (error) {
           if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError ||
               error instanceof UncheckedMentions) throw error;

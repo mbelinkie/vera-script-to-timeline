@@ -1,4 +1,4 @@
-/* global URL, fetch */
+/* global Buffer, URL, fetch */
 // DF-03 (#1111): the committed seed data still says what the S03 r36 design shows
 // (DESIGN-FIDELITY-PLAN.md section 8.1). `node scripts/design-seed-extract.mjs --check`
 // re-reads the design itself; this test needs no browser.
@@ -139,6 +139,33 @@ test("Library fixture logging order keeps the locked card parts' positions and p
   assert.deepEqual(cards.filter(card => card.labels.length === 0).map(card => card.id), ["horizon", "ctk"]);
   assert.equal(labelColors(cards).get("Tide change"), "oklch(0.56 0.12 235)");
   assert.deepEqual(seed.library.footage.map(clip => clip.key), originalOrder, "the locked seed is not mutated");
+});
+
+test("clips logged in the same millisecond keep the order they were logged in (#1984)", async (context) => {
+  // The Library lists newest first. Tied times would fall back to the title, and move every card below.
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-04T20:00:00.000Z") });
+  const { ResearchApi, footageEntries, seedResearch } = await import("./seed-design-research.mjs");
+  const { footageCatalogCards } = await import("../packages/project-service-host/browser/next/z41-library-data.js");
+  const standin = new ResearchStandin();
+  const user = "00000000-0000-4000-8000-000000000001";
+  const headers = { authorization: `Bearer ${user}|dev` };
+  const post = async (path, body) => (await standin.route({ method: "POST", headers },
+    new URL(`http://127.0.0.1${path}`), Buffer.from(JSON.stringify(body)))).body;
+  const project = await post("/api/projects", { name: "Tied" });
+  // seedResearch sends each clip with ResearchApi.call; keep only its clip requests.
+  class ClipsOnly extends ResearchApi {
+    async call(person, path, { body } = {}) {
+      if (path.endsWith("/clips")) return post(`/api/projects/${project.id}/clips`, body);
+      if (path === "/api/projects") return { id: project.id };
+      if (/\/(register|members)$/u.test(path)) return null;
+      throw new Error("clips are logged");
+    }
+  }
+  await assert.rejects(seedResearch(new ClipsOnly("http://127.0.0.1:1"), seed, ""), /clips are logged/u);
+  const { body } = await standin.route({ method: "GET", headers },
+    new URL(`http://127.0.0.1/api/authoring/projects/${project.id}/clip-catalog`), Buffer.alloc(0));
+  assert.deepEqual(footageCatalogCards(project.id, body.clips).map(card => card.title),
+    footageEntries(seed).map(entry => entry.title).reverse());
 });
 
 test("the inventory marks a missing layer as missing, not as a match", async () => {

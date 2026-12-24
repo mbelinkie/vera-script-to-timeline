@@ -1,20 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { URL, fileURLToPath } from "node:url";
-import { buildTimezonePlan } from "./test-timezones-plan.mjs";
+import { buildTimezonePlan, discoverTests } from "./test-timezones-plan.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
-test("timezone plan covers every audited root/workspace file once, or explicitly excludes it", () => {
+test("timezone plan covers every root/workspace test file once, or explicitly excludes it", () => {
   const { suites, skipped } = buildTimezonePlan(root);
   const inventory = JSON.parse(readFileSync(join(root, "scripts/test-timezones-inventory.json"), "utf8"));
-  const audited = [...inventory.root, ...Object.entries(inventory.workspaces)
-    .flatMap(([dir, files]) => files.map(file => "packages/" + dir + "/" + file))].sort();
+  const onDisk = discoverTests(root, ["scripts", "tools", ...Object.keys(inventory.workspaces).map(dir => "packages/" + dir)]).sort();
   const covered = [...suites.flatMap(s => s.files), ...skipped.filter(s => !s.test).map(s => s.file)].sort();
-  assert.deepEqual(covered, audited);
+  assert.deepEqual(covered, onDisk);
   assert.equal(new Set(suites.map(s => s.id)).size, suites.length);
   assert.equal(suites.filter(s => s.kind === "vitest" && !s.expectedTests).length, 10);
   assert.ok(suites.find(s => s.id === "root").files.includes("scripts/long-script.test.mjs"));
@@ -36,8 +35,8 @@ test("timezone plan covers every audited root/workspace file once, or explicitly
 test("mixed host and capture suites select the pure cases, never the known real browser cases", () => {
   const { suites, skipped } = buildTimezonePlan(root);
   const mixed = suites.filter(s => s.expectedTests);
-  assert.equal(mixed.length, 6);
-  assert.equal(mixed.reduce((n, s) => n + s.expectedTests, 0), 25);
+  assert.equal(mixed.length, 7);
+  assert.equal(mixed.reduce((n, s) => n + s.expectedTests, 0), 26);
   for (const suite of mixed) {
     const pattern = new RegExp(suite.args.at(-1), "u");
     for (const omission of skipped.filter(s => s.file === suite.files[0] && s.test)) {
@@ -46,6 +45,10 @@ test("mixed host and capture suites select the pure cases, never the known real 
     const main = suites.find(s => s.id === suite.id.split("/test/")[0]);
     assert.ok(main.args.includes(suite.files[0].split("/").slice(2).join("/")));
   }
+  const acceptance = mixed.find(s => s.id.endsWith("/history-acceptance.browser.test.ts"));
+  const acceptancePattern = new RegExp(acceptance.args.at(-1), "u");
+  assert.ok(acceptancePattern.test("#896 authenticated saved History seam: three real roles, exclusive paging and immutable approved checkpoint"));
+  assert.ok(!acceptancePattern.test("#896 Chromium rebuilt account History: three roles, paginated read, reload/restart and denied access"));
   const history = mixed.find(s => s.id.endsWith("/history-panel.test.ts"));
   const pattern = new RegExp(history.args.at(-1), "u");
   assert.ok(pattern.test("#1090 refreshes the newest page without consuming the older cursor, even during an older-page read"));
@@ -54,23 +57,62 @@ test("mixed host and capture suites select the pure cases, never the known real 
   const lift = suites.find(s => s.id === "root/lift");
   const skipPattern = new RegExp(lift.args[1].slice("--test-skip-pattern=".length), "u");
   const omissions = skipped.filter(s => s.reason === "real Chromium case imported by lift");
-  assert.equal(omissions.length, 8);
+  // One line per case, so two PRs that each add one don't share a count. Listing a case here stops it
+  // running in every zone: only add a case that really drives Chromium.
+  assert.deepEqual(omissions.map(s => s.file.slice("scripts/df-lift/".length) + " :: " + s.test).sort(), [
+    "z10-account.test.mjs :: live account menu: keyboard, resize, outside dismissal and fake signout",
+    "z10-header-failed-color.test.mjs :: Z10 failed dot is red in the enrolled synthetic capture at both sizes, with inert retry",
+    "z10-report.test.mjs :: Report a problem survives a script remount and a viewport switch",
+    "z10-report.test.mjs :: live header accepts keyboard input throughout a held script redraw",
+    "z10-report.test.mjs :: the header's bug button opens the panel, sends to the endpoint and shows each state",
+    "z10-row1-tips.test.mjs :: header long title truncates before the switch and role at both sizes",
+    "z10-row1-tips.test.mjs :: row 1 shows the gear tooltip and 'Not available yet' only on hover or focus",
+    "z50-history-pointer.test.mjs :: first native pointer click after acknowledged typing reaches History and row2",
+  ].sort());
+  assert.equal(lift.expectedExcluded.length, omissions.length);
   assert.ok(omissions.some(s => s.file === "scripts/df-lift/z50-history-pointer.test.mjs" &&
     s.test === "first native pointer click after acknowledged typing reaches History and row2"));
   for (const omitted of omissions) assert.ok(skipPattern.test(omitted.test));
   assert.ok(!skipPattern.test("Report a problem picks the r3 state from its data; offline wins over a failure"));
 });
 
-test("new root tests fail closed until reviewed, and stale inventory fails closed", t => {
+test("unlisted tests run with a warning, unlisted browser tests are skipped, and deleted entries only warn", t => {
   const scratch = mkdtempSync(join(tmpdir(), "timezone-plan-"));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  for (const dir of ["scripts", "tools", "packages"]) mkdirSync(join(scratch, dir));
-  const path = join(scratch, "scripts", "test-timezones-inventory.json");
-  writeFileSync(path, JSON.stringify({ workspaces: {}, root: [] }));
-  writeFileSync(join(scratch, "scripts", "unknown.test.mjs"), "");
-  assert.throws(() => buildTimezonePlan(scratch), /unaudited=scripts\/unknown\.test\.mjs/u);
-  writeFileSync(path, JSON.stringify({ workspaces: {}, root: ["scripts/unknown.test.mjs", "scripts/missing.test.mjs"] }));
-  assert.throws(() => buildTimezonePlan(scratch), /stale=scripts\/missing\.test\.mjs/u);
+  const put = (file, text = "") => {
+    mkdirSync(dirname(join(scratch, file)), { recursive: true });
+    writeFileSync(join(scratch, file), text);
+  };
+  const listFile = "scripts/test-timezones-inventory.json";
+  const inventory = JSON.parse(readFileSync(join(root, listFile), "utf8"));
+  const packages = Object.keys(inventory.workspaces).map(dir => "packages/" + dir);
+  for (const dir of packages) put(dir + "/package.json", readFileSync(join(root, dir, "package.json"), "utf8"));
+  const present = discoverTests(root, ["scripts", "tools", ...packages]);
+  for (const file of present) put(file);
+  inventory.root = present.filter(file => !file.startsWith("packages/"));
+  for (const dir of packages) {
+    inventory.workspaces[dir.slice("packages/".length)] = present.filter(file => file.startsWith(dir + "/")).map(file => file.slice(dir.length + 1));
+  }
+  put(listFile, JSON.stringify(inventory));
+  assert.deepEqual(buildTimezonePlan(scratch).warnings, []);
+
+  const host = "packages/project-service-host/test/";
+  const runs = ["scripts/new-unit.test.mjs", "scripts/df-lift/new-value.test.mjs", host + "new-unit.test.ts"];
+  const browser = ["scripts/df-lift/new-screen.browser.test.mjs", host + "new-screen.browser.test.ts"];
+  for (const file of [...runs, ...browser]) put(file);
+  inventory.root.push("scripts/deleted.test.mjs");
+  put(listFile, JSON.stringify(inventory));
+  const { suites, skipped, warnings } = buildTimezonePlan(scratch);
+  const running = suites.flatMap(suite => suite.files);
+  for (const file of runs) assert.equal(running.filter(name => name === file).length, 1, file);
+  for (const file of browser) {
+    assert.ok(!running.includes(file), file);
+    assert.ok(skipped.some(entry => entry.file === file && !entry.test), file);
+  }
+  assert.ok(suites.find(suite => suite.id === "@vera/project-service-host").args.includes("test/new-screen.browser.test.ts"));
+  const text = warnings.join("\n");
+  for (const file of [...runs, ...browser].map(file => file.replace("packages/project-service-host/", ""))) assert.ok(text.includes(file), file);
+  assert.match(text, /in the inventory but deleted: scripts\/deleted\.test\.mjs/u);
 });
 
 test("audited discovery includes the two new units without recursion and lists real skips", () => {
@@ -81,5 +123,4 @@ test("audited discovery includes the two new units without recursion and lists r
   const lift = plan.suites.find(suite => suite.id === "root/lift");
   assert.ok(lift.files.includes("scripts/df-lift/authoring-content-stress.test.mjs"));
   assert.ok(lift.expectedExcluded.includes("first native pointer click after acknowledged typing reaches History and row2"));
-  assert.equal(lift.expectedExcluded.length, 8);
 });

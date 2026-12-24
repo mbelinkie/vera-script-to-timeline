@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { URL } from "node:url";
 import { seedId } from "../seed-design-script.mjs";
 import { selectText } from "./select-text.mjs";
+import { assertStatusKeepsPlace } from "./status-line.mjs";
 import { assertNamedFocus } from "./z81-focus-order.mjs";
 
 export function unusedWord(saved, threads) {
@@ -116,6 +117,7 @@ export async function accountDiscussionSeed({browser,account,projectId,viewports
       const composer = page.locator("[data-cmt-composer]");
       await composer.waitFor();
       await assertNamedFocus(page, { locator: composer, role: "textbox", name: "Reply…" }, "Comments reply");
+      await assertStatusKeepsPlace(page, "Comments reply");
       assert.ok((await page.locator("[data-cmt-msgs]").innerText()).split("\n").includes(note));
       const beforeBlank = await read();
       await page.keyboard.press("ControlOrMeta+Enter");

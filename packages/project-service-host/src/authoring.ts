@@ -31,14 +31,17 @@ import {
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type YouTubePresentationSave, type ProjectDocumentService } from "@vera/project-documents";
+import { createLocalFileAuthoring, isLocalFileRoute } from "./local-file-authoring.js";
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
 import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
+import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { serveNextAsset } from "./next-assets.js";
+import { createScriptPreviewHttp, PREVIEW_ROUTE, type ScriptPreviewPort } from "./script-preview-http.js";
 import { PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
@@ -115,6 +118,16 @@ export function isHistoryBrowserRoute(path: string, method: string): boolean {
   return method === "GET" ? !match[2] : method === "POST" && (!match[1] || !!match[2]);
 }
 
+// Dictionary operations are independent of script writes. Keep method and path
+// matching shared across the browser gateway and the collaboration routing seam.
+export function isDictionaryBrowserRoute(path: string, method: string): boolean {
+  const match = /^\/projects\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/dictionary(?:\/(words)(?:\/([^/]+))?)?$/u.exec(path);
+  if (!match) return false;
+  return (method === "GET" && match[1] === undefined) ||
+    (method === "POST" && match[1] === "words" && match[2] === undefined) ||
+    (method === "DELETE" && match[2] !== undefined);
+}
+
 const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document|\/settings|\/quote-template-options)?$/u;
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 // Read only: recordings are published by the local import, never by the page.
@@ -129,6 +142,7 @@ const RESEARCH_MUSIC = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12
 const RESEARCH_AUDIO = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/audio(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/iu;
 const BUILD_DISPLAY = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/builds\/latest-display$/u;
 const MUSIC_WARNINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/music-warnings$/u;
+const RESOLVE_INVENTORY = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/resolve-inventory$/u;
 const RESEARCH_QUOTE_PICTURE = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quote-pictures\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu;
 const PROMPTER_EXPORT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/prompter-export$/u;
 const SORTING_TRIAL = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/sorting-trial$/u;
@@ -852,7 +866,11 @@ export function createAuthoringHandler(
   // count must never turn a pending live edit into a saved revision as a side effect.
   readSavedHead: (request: Request) => Promise<Response> = projects,
   youtubePresentation?: YouTubePresentationHostPort,
+  scriptPreview?: ScriptPreviewPort,
+  localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
 ) {
+  // #84: a signed-in session has only the changed-range Undo, not the older whole-clip replacement.
+  const replaceFootage = trustedAccountBrowser ? undefined : saveFootageReplacement;
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
     try {
       return transitionEvidence?.projectId === document.projectId ? transitionEvidence.resolveTarget?.(document) : undefined;
@@ -887,6 +905,7 @@ export function createAuthoringHandler(
         !isDeepStrictEqual(transitionBasis(view.document), transitionBasis(head.document))) return undefined;
     return { ...frozen, document: { ...frozen.document, revision: head.revision } };
   };
+  const preview = !trustedAccountBrowser && scriptPreview ? createScriptPreviewHttp(scriptPreview, origin) : undefined;
   const launchProof = randomBytes(32);
   const clipAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin);
   const stashAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin, "stash");
@@ -991,6 +1010,9 @@ export function createAuthoringHandler(
     if (url.pathname === "/next" || url.pathname.startsWith("/next/")) return await serveNextAsset(request);
     const reportsProblem = url.pathname === PROBLEM_REPORT_BROWSER_PATH;
     if (!reportsProblem && !url.pathname.startsWith("/authoring/")) return undefined;
+    if (url.pathname.startsWith(PREVIEW_ROUTE + "/bytes/")) {
+      return preview ? preview.media(request) : researchResponse(404, { error: "preview_unconfigured" });
+    }
     const path = reportsProblem ? "/problem-reports" : url.pathname.slice("/authoring".length);
     if (path === "/account" && request.method === "GET" && !trustedAccountBrowser) {
       return Response.json({ mode: "local" }, { status: 404 });
@@ -1023,6 +1045,7 @@ export function createAuthoringHandler(
     const isExtrasOperation = EXTRAS.test(path) && request.method === "POST";
     const isPageAuthoring = /^\/projects\/[0-9a-f-]{36}\/document\/page-authoring\/(?:compare|operations|acquire|job|preview)$/iu.test(path) && request.method === "POST";
     const startsSession = path === "/session" && request.method === "POST";
+    const isScriptPreview = url.pathname === PREVIEW_ROUTE && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";
     const isResearchLibraryMedia = path === "/research-library-media" && request.method === "POST";
     const isResearchOverlap = path === "/research-footage-overlap" && request.method === "POST";
@@ -1046,16 +1069,18 @@ export function createAuthoringHandler(
     const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
+    const localFileRoute = !trustedAccountBrowser && isLocalFileRoute(path, request.method);
     const isProblemReport = reportsProblem && request.method === "POST";
-    const allowed = countdownRoute || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const researchRange = isResearchRangeRoute(path, request.method);
+    const allowed = isDictionaryBrowserRoute(path, request.method) || countdownRoute || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
-      visualHoldDefault || (musicWarnings && request.method === "GET") ||
+      visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
       (PRESENTER_RECORDINGS.test(path) && request.method === "GET" && request.body === null) ||
-      (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
+      ((BUILD_DISPLAY.test(path) || RESOLVE_INVENTORY.test(path)) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
-        !isResearchMedia && !isResearchLibraryMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
+        !isScriptPreview && !isResearchMedia && !isResearchLibraryMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
@@ -1076,6 +1101,7 @@ export function createAuthoringHandler(
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
     }
+    if (localFileRoute) return await localFiles(request, path);
     if (restoreRoute && !trustedAccountBrowser) {
       // Local enrollment is not a live write session. Do not accept a browser
       // supplied live basis or session; the API applies the durable room guard.
@@ -1112,6 +1138,16 @@ export function createAuthoringHandler(
     }
     if (isExtrasOperation && request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       return Response.json({ error: "invalid_request" }, { status: 400 });
+    }
+    if (isScriptPreview) return preview ? preview.command(request) : researchResponse(404, { error: "preview_unconfigured" });
+    if (researchRange) {
+      const response = await handleResearchRange(request, path, { origin, authorization, projects, media: researchMedia,
+        authorizeEdit: authorizeTimelineProject && ((projectId) => authorizeTimelineProject(projectId, "edit_document")),
+        saveUndo: saveFootageReplacement,
+        signUndo: (...basis) => footageUndoProof(...basis).toString("hex"),
+        verifyUndo: (proof, ...basis) => matchesProof(proof, footageUndoProof(...basis)) });
+      if (request.method === "POST" && response.ok && !/\/(?:preview|prepare)$/u.test(path)) lastSplit = null;
+      return response;
     }
     if (isResearchLibraryMedia) {
       if (!research) return researchResponse(503, { error: "research_unavailable" });
@@ -1159,8 +1195,8 @@ export function createAuthoringHandler(
               !matchesProof(body.undoProof, footageUndoProof(projectId, body.originalRevision, body.expectedDigest))) {
             return researchResponse(409, { error: "This Undo no longer matches the saved replacement." });
           }
-          if (!saveFootageReplacement) return researchResponse(503, { error: "Footage save is unavailable." });
-          const saved = await saveFootageReplacement(projectId, {
+          if (!replaceFootage) return researchResponse(503, { error: "Footage save is unavailable." });
+          const saved = await replaceFootage(projectId, {
             ...basis, edit: { kind: "undo", originalRevision: body.originalRevision },
           });
           lastSplit = null;
@@ -1182,8 +1218,8 @@ export function createAuthoringHandler(
           () => projects(new Request(`${origin}/v1/projects/${projectId}/document`, { headers: { authorization } })),
           () => projectVisualHoldMs(projectId));
         if (verified instanceof Response) return verified;
-        if (!saveFootageReplacement) return researchResponse(503, { error: "Footage save is unavailable." });
-        const saved = await saveFootageReplacement(projectId, { ...basis, edit: { kind: "replace", verified } });
+        if (!replaceFootage) return researchResponse(503, { error: "Footage save is unavailable." });
+        const saved = await replaceFootage(projectId, { ...basis, edit: { kind: "replace", verified } });
         lastSplit = null;
         return researchResponse(200, { ...saved,
           undoProof: footageUndoProof(projectId, basis.expectedRevision, saved.digest).toString("hex"),
@@ -2592,5 +2628,5 @@ export function createAuthoringHandler(
       body: request.body ? await request.arrayBuffer() : null,
     }));
   };
-  return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody };
+  return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody, closePreview: () => preview?.close() };
 }

@@ -3,6 +3,7 @@
 // left the script and kept its original gap (section and anchor row). No sample
 // content from the design is a source of anything here.
 import { projectZ44, clipPresentation } from "./z44-stash-model.js";
+import { rowHasApproximateTimes } from "./approximate-times.js";
 
 // TL1107 r4's helpers (FMT, OPEN, Q), the same words for the same input.
 const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
@@ -109,6 +110,7 @@ export function projectZ68(document) {
       badge: group ? members.length + " ROWS" : clip ? "CLIP" : visual ? "VISUAL ROW" : "ROW",
       text: group ? "" : clip ? line.title : visual ? line.text : row.text,
       ...(clip ? { duration: line.duration } : {}),
+      approximateTimes: clip ? line.approximateTimes : visual && rowHasApproximateTimes(row),
       first: group ? members[0].row.text ?? "" : "", last: group ? members.at(-1).row.text ?? "" : "",
       sum, where: plain,
       restore: restoreOne ? "Restore" : "Restore in Sorting…",

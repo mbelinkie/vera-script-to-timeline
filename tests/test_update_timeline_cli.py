@@ -830,6 +830,39 @@ def test_nothing_agreed_changes_nothing(
     assert not (case.output / "update-plan.json").exists()
 
 
+def test_update_says_when_an_accepted_narration_trim_was_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    prepare = case.prepare
+
+    def prepare_with_report(options: cli.UpdateOptions, timings: Any) -> Any:
+        current = prepare(options, timings)
+        (options.output / "build-report.json").write_text(
+            json.dumps(
+                {
+                    "diagnostics": [
+                        {
+                            "code": "SOURCE_MAPPING_MISMATCH",
+                            "severity": "warning",
+                            "message": "It plays in full.",
+                            "entity": {
+                                "kind": "block",
+                                "id": "row-2",
+                                "path": "resolveCut",
+                            },
+                        }
+                    ]
+                }
+            )
+        )
+        return current
+
+    monkeypatch.setattr(case, "prepare", prepare_with_report)
+    case.run(None)
+    assert "Narration trim not used: row row-2: It plays in full." in case.said
+
+
 def test_same_length_swap_updates_one_row_and_keeps_the_rest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

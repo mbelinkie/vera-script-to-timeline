@@ -7,6 +7,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "review:pilot": "node --import tsx test/review-pilot/server.ts",
     "lint": "eslint src test --max-warnings=0",
     "typecheck": "tsc --project tsconfig.json",
     "test": "vitest run --maxWorkers=1",
@@ -14,6 +15,7 @@
     "serve:qa": "tsx src/serve.ts",
     "shared:migrate": "tsx src/migrate-shared.ts",
     "export:script": "tsx src/export-authoring.ts",
+    "measure:preview": "tsx test/preview-player-measure.ts",
     "smoke:qa": "tsx src/qa-smoke.ts",
     "history:size": "tsx src/history-size.ts",
     "smoke:research-range": "tsx test/research-range-runtime-check.ts",

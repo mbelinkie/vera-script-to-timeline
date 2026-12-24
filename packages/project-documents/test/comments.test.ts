@@ -723,5 +723,8 @@ describe("deleting your own comments (#1351)", () => {
     await operation(h, h.editor, MAX_COMMENT_OPERATIONS, remove(threadId, messageId));
     expect((await h.comments.getComments(h.projectId, h.owner)).threads).toEqual([]);
     expect(await everything(h)).not.toMatch(/SECRET/u);
+    // The deletion does not use up the history that saving the script needs.
+    await h.service.putDocument(h.projectId, h.owner, { expectedRevision: 0, clientMutationId: id(), document: { ...h.document, title: "Still saving" } });
+    expect(await h.comments.getComments(h.projectId, h.owner)).toMatchObject({ documentRevision: 1, threads: [] });
   });
 });
