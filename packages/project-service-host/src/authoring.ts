@@ -67,6 +67,7 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/clip-breaker-observer.js", ["clip-breaker-observer.js", "text/javascript; charset=utf-8"]],
   ["/account-panel.js", ["account-panel.js", "text/javascript; charset=utf-8"]],
   ["/live-authoring.js", ["live-authoring.js", "text/javascript; charset=utf-8"]],
+  ["/typed-drafts.js", ["typed-drafts.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.js", ["collaboration-panel.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.css", ["collaboration-panel.css", "text/css; charset=utf-8"]],
   ["/history-panel.css", ["history-panel.css", "text/css; charset=utf-8"]],

@@ -1,0 +1,81 @@
+// #2046: some fields in this editor have their own Save button, so what is typed there is not in the
+// script yet. Before a lock takes hold it is saved the way that button would; whatever could not be
+// saved is handed back, so the person can still copy it.
+const fields = "textarea, input:not([type]), input[type=text], input[type=number]";
+const wall = "[data-wall-copy]", quote = ".visual-card__quote-editor", savedRows = ".stash-row-editor";
+
+export function trackTypedDrafts(roots, signal) {
+  const typed = new Map(); // field -> what it held before the person typed
+  const held = new Map(); // field -> its words, for one that a redraw may take away before they are saved
+  const dialogs = new Set(); // saved rows being edited on their own, with one Save for them all
+  const value = field => field.value;
+  const changed = field => value(field).trim() !== "" && value(field) !== typed.get(field);
+  for (const root of roots) {
+    const seen = event => {
+      const field = event.target;
+      if (field.matches?.(fields) && !typed.has(field)) typed.set(field, field.dataset.savedValue ?? value(field));
+    };
+    root.addEventListener("focusin", seen, { capture: true, signal });
+    root.addEventListener("input", event => {
+      seen(event);
+      const dialog = event.target.closest?.(savedRows);
+      if (dialog) dialogs.add(dialog);
+    }, { capture: true, signal });
+  }
+  const open = () => {
+    for (const field of typed.keys()) if (!field.isConnected) typed.delete(field);
+    return [...typed.keys()].filter(changed);
+  };
+  const hold = () => { for (const field of open()) held.set(field, value(field)); };
+  // Saving one half of a quote box redraws it, which would drop the other half.
+  const quotePlace = field => {
+    const box = field.closest(quote), overlay = box?.closest("[data-overlay-id]")?.dataset.overlayId;
+    return overlay && { overlay, index: [...box.querySelectorAll("textarea")].indexOf(field), text: value(field) };
+  };
+  function saveQuote({ overlay, index, text }) {
+    const field = roots.flatMap(root => [...root.querySelectorAll(`[data-overlay-id="${CSS.escape(overlay)}"] ${quote}`)])[0]
+      ?.querySelectorAll("textarea")[index];
+    if (!field) return;
+    if (value(field) !== text) {
+      field.value = text;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    field.closest("label").nextElementSibling.click();
+  }
+  function save(field) {
+    if (field.closest(wall)) field.closest(wall).querySelector("[data-wall-copy-save]").click();
+    else if (field.closest("form")) field.closest("form").requestSubmit();
+    else if (!field.closest(savedRows)) field.blur();
+  }
+  return {
+    /** Save each open field in turn. `settle` resolves once the change it caused is in the script. */
+    async save(settle) {
+      hold();
+      // A section name goes first: any other save redraws the rows, which drops its form.
+      const rank = field => field.closest("[data-section-title-form]") ? 0 : 1;
+      const quotes = [], others = [];
+      for (const field of open().sort((a, b) => rank(a) - rank(b))) (quotePlace(field) ? quotes : others).push(field);
+      const saveOther = others.map(field => () => { if (field.isConnected && changed(field)) save(field); });
+      const first = others.filter(field => rank(field) === 0).length;
+      for (const step of [...saveOther.slice(0, first), ...quotes.map(quotePlace).map(place => () => saveQuote(place)),
+        ...saveOther.slice(first)]) {
+        step();
+        if (!await settle()) return;
+      }
+      for (const dialog of dialogs) {
+        dialogs.delete(dialog);
+        if (dialog.open) dialog.querySelector(".stash-row-editor__save").click();
+        if (!await settle()) return;
+      }
+    },
+    /** Remember what the open fields hold now, in case a redraw takes them away. */
+    hold,
+    /** The words that were last seen only in a field. */
+    texts() {
+      hold();
+      return [...held].filter(([field]) => field.type !== "number").map(([, text]) => text);
+    },
+    release() { held.clear(); },
+    forget() { typed.clear(); held.clear(); dialogs.clear(); },
+  };
+}

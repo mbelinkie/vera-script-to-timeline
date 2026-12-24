@@ -3,6 +3,8 @@ import { lowerThirdForm } from "./lower-third.js";
 import { openLiveAuthoring } from "./live-authoring.js";
 import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
+import { trackTypedDrafts } from "./typed-drafts.js";
+import { mountScriptLock } from "./next/z59-script-lock.js";
 import { canAddWallOfText, isWallOfText, mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
 import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMusicBrackets,
@@ -277,9 +279,16 @@ let liveAuthoring;
 let drawnLocked = false;
 // #2046: the host waits up to two seconds for this before it locks the script.
 async function finishTyping() {
-  for (let waited = 0; waited < 2_000 && (commandsPending || composingRows.size); waited += 20)
-    await new Promise(resolve => setTimeout(resolve, 20));
+  const stopAt = performance.now() + 2_000;
+  const settle = async () => {
+    do await new Promise(resolve => setTimeout(resolve, 20));
+    while (performance.now() < stopAt && (commandsPending || extrasRunning || composingRows.size));
+    return performance.now() < stopAt;
+  };
+  if (await settle()) await typedDrafts.save(settle);
 }
+const typedDrafts = trackTypedDrafts([element("script-rows"), element("stash-panel")]);
+let scriptLock;
 let collaborationPanel;
 let liveSavedHead;
 let observedRestoreRevision;
@@ -306,6 +315,9 @@ function closeLiveAuthoring() {
   clipBreaker.stop();
   collaborationPanel?.destroy();
   collaborationPanel = undefined;
+  scriptLock?.();
+  scriptLock = undefined;
+  typedDrafts.forget();
   projectLifetime?.abort();
   projectLifetime = undefined;
   clearTimeout(projectionTimer);
@@ -334,6 +346,25 @@ function mountLivePanel(binding, signal) {
         .find(card => card.dataset.slotId === id)?.getAttribute("aria-label");
     },
   });
+  // A Producer's checkbox. Everyone else reads the lock beside the save status above.
+  scriptLock?.();
+  scriptLock = mountScriptLock(authoring, {
+    state: () => {
+      const { scriptLock: on, state } = binding.readState();
+      return { lock: accountRole === "producer" && state !== "offline" ? { role: "producer", on: !!on } : null };
+    },
+    subscribe: listener => binding.subscribe(listener),
+    async setScriptLock(on) {
+      const response = await accountFetch(`/authoring/projects/${binding.projectId}/script-lock`, { method: "PUT",
+        headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
+        body: JSON.stringify({ locked: on }), signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
+      for (const stopAt = performance.now() + 5_000; response.ok && performance.now() < stopAt;) {
+        if (!!binding.readState().scriptLock === on) return true;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return false;
+    },
+  }, strip => root.parentElement.before(strip));
   let previous = "";
   function announce(target) {
     if (signal.aborted || binding !== liveAuthoring || accountHold) return;
@@ -440,6 +471,9 @@ function liveHeadReady() {
 function observeLiveAuthoring(binding) {
   if (binding !== liveAuthoring || applyingLiveChange || accountHold) return;
   const live = binding.read();
+  // Before anything below redraws the rows. Once all is saved and unlocked there is nothing to hand back.
+  if (live.lockedOut || live.state !== "synced") typedDrafts.hold();
+  else typedDrafts.release();
   const wasReady = liveReadReady;
   liveReadReady = Boolean(live.documentReady && live.document);
   if (liveReadReady && (!wasReady || JSON.stringify(scriptDocument) !== JSON.stringify(live.document))) {
@@ -455,6 +489,13 @@ function observeLiveAuthoring(binding) {
   const locked = Boolean(live.scriptLock && live.lockedOut);
   if (locked !== drawnLocked) {
     drawnLocked = locked;
+    if (locked) {
+      // Compared as JSON text, so it is found wherever in the script it was saved.
+      const saved = JSON.stringify(live.document);
+      const lost = typedDrafts.texts().filter(text => !saved.includes(JSON.stringify(text.trim()).slice(1, -1)));
+      typedDrafts.forget();
+      if (lost.length) binding.keepWords(lost);
+    }
     updateAccountAccess({ role: accountRole });
     renderEditor();
   }
@@ -5130,7 +5171,8 @@ comments = mountAuthoringComments({
       ["producer", "editor", "researcher", "viewer"].includes(accountRole) && scriptDocument?.projectId === activeProjectId;
     return {
       projectId: activeProjectId, actorId: accountAccess?.actorId,
-      canComment: Boolean(member), canEdit: Boolean(member && canEditAccount()),
+      // Resolving a comment changes no words, so an Editor may while the script is locked (#2046).
+      canComment: Boolean(member), canEdit: Boolean(member && mayEditAccount()),
       liveSequence: liveAuthoring?.read().status?.liveSequence,
     };
   },

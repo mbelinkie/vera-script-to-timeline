@@ -11,7 +11,8 @@ export function scriptLockView(lock) {
   return lock.role === "editor" ? { text: "You can edit this script." } : null;
 }
 
-export function mountScriptLock(frame, edits) {
+/** `place` puts the strip above the script: here, below both header rows. */
+export function mountScriptLock(frame, edits, place = strip => frame.ownerDocument.getElementById("next-status").before(strip)) {
   const document = frame.ownerDocument;
   const strip = document.createElement("div");
   strip.id = "next-script-lock";
@@ -40,7 +41,7 @@ export function mountScriptLock(frame, edits) {
       if (words.parentNode !== strip) strip.replaceChildren(words);
     }
     // Below both header rows, which it leaves as they are, and above the script and side panel.
-    if (!strip.isConnected) document.getElementById("next-status").before(strip);
+    if (!strip.isConnected) place(strip);
   }
   async function change() {
     // Not `disabled`: that would drop keyboard focus from the box for a moment.

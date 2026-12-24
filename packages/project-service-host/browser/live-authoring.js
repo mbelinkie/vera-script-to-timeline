@@ -45,6 +45,10 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     for (const [rowId, text] of wordsIn(client.retainedRestoreDrafts.at(-1).root.document))
       if (text && was.get(rowId) !== text) refusedWords.push({ rowId, text });
   }
+  function keepWords(texts) {
+    refusedWords.push(...texts.map(text => ({ text })));
+    notify();
+  }
   const forget = () => { projected = undefined; };
   function readDocument() {
     if (watched !== client.doc) {
@@ -253,6 +257,8 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   void connect();
   return {
     projectId: access.projectId, generation, read, readDocument,
+    /** Words a lock came before that were never in the script. They are offered to copy with the refused ones. */
+    keepWords,
     // The save state alone, without projecting the document.
     readState: () => ({
       ready: client.isDocumentReady, held, status: client.status, failure: client.failure,

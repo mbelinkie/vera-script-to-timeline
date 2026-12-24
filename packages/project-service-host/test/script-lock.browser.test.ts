@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
-import { caret, narration, prose, savedTexts, shows, status, studio, type Studio } from "./next-live-studio.js";
+import { caret, narration, opened, prose, savedTexts, shows, status, studio, type Studio } from "./next-live-studio.js";
 
 // #2046 on the rebuilt screen: each person in their own Chromium, on the real host and database.
 const named = () => accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined,
@@ -262,3 +262,119 @@ it("the classic editor follows the lock too, and keeps refused words to copy", a
     expect(await savedTexts(h)).toEqual(["Classic row typed"]);
   });
 }, 120_000);
+
+/** The classic editor open on its own page, as it is at a script's usual address. */
+const classic = async ({ h, open }: Studio, who: string) => {
+  const page = await open(who);
+  await page.goto(`${h.origin}/?project=${h.projectId}`);
+  await expect.poll(() => page.locator(".collaboration-panel__sync").innerText(), { timeout: 40_000 }).toBe("Synced");
+  return page;
+};
+
+it("a Producer locks from the classic editor, and an Editor there can still resolve and reopen comments", async () => {
+  await studio(["Classic row"], async (s) => {
+    const { h, rows } = s, anchor = { kind: "block", blockId: rows[0]! };
+    const { revision } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const added = await h.request(`/authoring/projects/${h.projectId}/comments/operations`, "owner", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedCommentRevision: 0, clientMutationId: randomUUID(),
+        operation: { kind: "create", threadId: randomUUID(), messageId: randomUUID(), body: "Check this", mentionActorIds: [],
+          anchor, anchorCapture: { projectId: h.projectId, documentRevision: revision, anchor } } }) });
+    expect(added.status, await added.text()).toBe(200);
+    const [dana, alex] = [await classic(s, "owner"), await classic(s, "editor")];
+    await mark(alex);
+    expect(await box(alex).count()).toBe(0);
+    await box(dana).check();
+    await expect.poll(() => alex.locator(".collaboration-panel__lock-notice").innerText()).toBe("Locked by a Producer. You can read and comment.");
+    await expect.poll(() => alex.locator("[data-narration-editor]").count()).toBe(0);
+    expect(await dana.locator("[data-narration-editor]").count()).toBe(1);
+    expect(await box(dana).isChecked()).toBe(true);
+
+    await alex.locator("#open-comments").click();
+    const panel = alex.locator("#comments-panel");
+    await panel.getByText("Check this").first().click();
+    await panel.getByRole("button", { name: "Resolve", exact: true }).click();
+    await panel.getByRole("button", { name: "Reopen", exact: true }).click();
+    await panel.getByRole("button", { name: "Resolve", exact: true }).waitFor();
+
+    await box(dana).uncheck();
+    await expect.poll(() => alex.locator("[data-narration-editor]").count()).toBe(1);
+    expect(await sameLoad(alex)).toBe(true);
+  });
+}, 120_000);
+
+/** A Wall of Text, a section and a narration row: each has words typed in a field with its own Save button. */
+const withDrafts = async (work: (s: Studio, wall: string) => Promise<void>) => {
+  const h = await accountFixture(), wall = randomUUID();
+  const saved = await h.documents.getDocument(h.projectId, h.actors.owner!), document = structuredClone(saved.document);
+  document.activeDraft.blocks = [{ type: "section", id: randomUUID(), title: "Act I", orderKey: "a", version: 1 }, { ...narration("Row"), orderKey: "b" },
+    { type: "visual_only", id: wall, orderKey: "c", version: 1, visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+      payload: { kind: "visual", payloadId: randomUUID(), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Old copy" }, audioPolicy: "mute" } }];
+  await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: saved.revision, clientMutationId: randomUUID(), document });
+  await opened(h, (s) => work(s, wall));
+};
+const typeDrafts = async (page: Page, wall: string) => {
+  await page.locator("#open-stash").click();
+  await page.locator("#stash-note").fill("A note not added yet");
+  const copy = page.locator(`[data-row-id="${wall}"] [data-wall-copy]`);
+  await copy.locator("summary").click();
+  await copy.locator("textarea").fill("New \"copy\"\nnot saved yet");
+  // Last, because a click anywhere else cancels a rename.
+  await page.getByRole("button", { name: /Section actions for/u }).click();
+  await page.getByRole("menuitem", { name: "Rename section" }).click();
+  await page.getByRole("textbox", { name: "Rename section title" }).fill("Act One");
+};
+
+it("the classic editor saves what is still in fields with their own Save button before the lock", async () => {
+  await withDrafts(async (s, wall) => {
+    const alex = await classic(s, "editor");
+    await typeDrafts(alex, wall);
+    await lock(s, true);
+    const { document } = await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!);
+    const words = JSON.stringify(document);
+    for (const text of ["A note not added yet", "Act One", 'New "copy"\nnot saved yet'])
+      expect(words, text).toContain(JSON.stringify(text).slice(1, -1));
+    await expect.poll(() => alex.locator(".collaboration-panel__lock-notice").innerText()).toBe("Locked by a Producer. You can read and comment.");
+  });
+}, 120_000);
+
+it("the classic editor hands back what was in those fields when the lock came while it was offline", async () => {
+  await withDrafts(async (s, wall) => {
+    const alex = await classic(s, "editor");
+    await cutNetwork(alex);
+    await expect.poll(() => alex.locator(".collaboration-panel__sync").innerText()).toBe("Offline");
+    await typeDrafts(alex, wall);
+    const before = JSON.stringify((await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!)).document);
+    await lock(s, true);
+    await alex.context().setOffline(false);
+    const notice = alex.locator(".collaboration-panel__lock-notice");
+    await expect.poll(() => notice.innerText(), { timeout: 45_000 }).toContain("The script was locked before this was saved. Copy it here:");
+    for (const text of ["A note not added yet", "Act One", 'New "copy" not saved yet']) expect(await notice.innerText()).toContain(text);
+    expect(JSON.stringify((await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!)).document)).toBe(before);
+  });
+}, 120_000);
+
+it("saves both halves of a quote box, though saving the first redraws the second", async () => {
+  await studio(["Classic row"], async (s) => {
+    const page = await classic(s, "editor");
+    await page.route("**/quote-test.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
+      import { trackTypedDrafts } from "/typed-drafts.js";
+      const root = document.body.appendChild(document.createElement("div")), saved = ["Old words", "Old citation"];
+      const all = name => [...root.querySelectorAll(name)];
+      const draw = () => {
+        root.innerHTML = '<figure data-overlay-id="q"><details open class="visual-card__quote-editor">' +
+          "<label><textarea></textarea></label><button></button>".repeat(2) + "</details></figure>";
+        all("textarea").forEach((field, i) => { field.value = saved[i]; });
+        all("button").forEach((button, i) => { button.onclick = () => { saved[i] = all("textarea")[i].value; draw(); }; });
+      };
+      draw();
+      const drafts = trackTypedDrafts([root]);
+      all("textarea").forEach((field, i) => {
+        field.focus(); field.value = ["New words", "New citation"][i]; field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await drafts.save(async () => true);
+      root.remove();
+      window.savedQuote = saved;` }));
+    await page.addScriptTag({ type: "module", url: "/quote-test.js" });
+    await expect.poll(() => page.evaluate(() => (window as unknown as { savedQuote?: string[] }).savedQuote)).toEqual(["New words", "New citation"]);
+  });
+}, 60_000);
