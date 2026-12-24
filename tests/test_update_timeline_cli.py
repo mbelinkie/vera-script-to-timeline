@@ -1776,6 +1776,37 @@ def test_a_marker_that_belongs_to_nothing_ties_the_length_changes_together(
     assert _places(case) == [(0, 14), (14, 10), (24, 6)]
 
 
+def test_rows_tied_together_are_not_held_back_by_a_clip_that_moves_with_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, TWO, version=V212)
+    for manifest, view in (
+        (case.package.manifest, case.package.view),
+        (case.manifest, case.view),
+    ):
+        _attach_music_warning_marker(manifest, view, 26, "Loose")
+        manifest["events"][-1]["provenance"]["blockId"] = None
+    his = _hand_clip(case, "his", 14, 4)  # Over row 2, which only moves.
+    report = case.run("safe")
+    assert report["status"] == "updated" and his.start == 18, case.said
+    assert case.said[0].count("Also moves: Row 2") == 1
+
+
+def test_one_row_tied_to_the_whole_timeline_needs_no_companion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    for manifest, view in (
+        (case.package.manifest, case.package.view),
+        (case.manifest, case.view),
+    ):
+        _attach_music_warning_marker(manifest, view, 26, "Loose")
+        manifest["events"][-1]["provenance"]["blockId"] = None
+    assert case.run(["2"])["status"] == "updated"
+    assert "together with" not in case.said[0]
+    assert "Also moves: Row 3" in case.said[0]
+
+
 def test_a_swap_that_keeps_the_length_is_chosen_without_the_length_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1108,8 +1108,13 @@ def analyze_selection(
     everyone = [plan["rowId"] for plan in group]
     blocked = [plan for plan in group if plan["refusal"]]
     reasons = [f"{blocked[0]['label']} cannot be updated"] if blocked else []
+    whole: dict[str, dict[str, Any]] = {}
+    along: list[dict[str, Any]] = []
     if not reasons:
-        reasons = evaluate(frozenset(everyone)).blockers[:1]
+        result = evaluate(frozenset(everyone))
+        reasons = result.blockers[:1]
+        whole = {plan["rowId"]: plan for plan in result.plans}
+        along = result.moved_along
     for plan in group:
         if plan["refusal"] is not None or not (
             plan["lengthDelta"] or plan["structure"]
@@ -1123,11 +1128,17 @@ def analyze_selection(
             plan["edits"] = []
             plan["selection"] = {"kind": "refused"}
         else:
-            plan["selection"] = {
-                "kind": "together",
-                "with": [row for row in everyone if row != plan["rowId"]],
-                "reason": together_reason,
-            }
+            # As above: what conflicts depends on where the neighbours end up.
+            for key in ("state", "conflict", "conflictReason", "hazards", "warnings"):
+                plan[key] = whole.get(plan["rowId"], plan)[key]
+            others = [row for row in everyone if row != plan["rowId"]]
+            plan["selection"] = (
+                {"kind": "together", "with": others, "reason": together_reason}
+                if others
+                else {"kind": "independent"}
+            )
+            # Say once, on the first of them, which rows move along.
+            plan["selection"]["moves"], along = along, []
 
 
 def _name(plan: Mapping[str, Any]) -> str:
