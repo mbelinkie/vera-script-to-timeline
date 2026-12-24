@@ -26,6 +26,8 @@
 #review-stage [data-review-mark="gone-edge"] { margin-inline: 5px; }
 #review-stage [data-review-mark="gone-time"] { justify-self: start; padding: 0 3px; }
 #review-stage [data-review-mark="gone-chip"] { outline: 3px solid var(--gone); outline-offset: 3px; position: relative; }
+/* Each History column is half as wide as a script row, so a badge on the card's right would be cut off. */
+#review-stage.review-half-width [data-slot] > .review-new { right: auto; left: 10px; }
 .review-gone-words { color: #6b2a24; text-decoration: line-through 1.5px var(--gone); }
 .review-changed-words { margin-inline: 3px; outline: 2px solid var(--gone); outline-offset: 2px; border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 #review-stage [data-review-moved][data-review-tone="removed"] { background: rgb(163 38 29 / 7%) !important; }

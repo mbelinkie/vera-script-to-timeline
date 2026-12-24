@@ -204,7 +204,7 @@ async function mountSavedRows({ document, host, view, marks, revision, current, 
   const [{ regions }, { ROW_REGIONS }] = await Promise.all([import("./regions-index.js"), import("./review-surface.js")]);
   if (!current()) return;
   const shadow = host.attachShadow({ mode: "open" });
-  const stage = node(document, "div", null, { id: "review-stage", class: "review-stage" });
+  const stage = node(document, "div", null, { id: "review-stage", class: "review-stage review-half-width" });
   shadow.append(stage);
   const chosen = ROW_REGIONS.map(id => {
     const region = regions.find(item => item.id === id);

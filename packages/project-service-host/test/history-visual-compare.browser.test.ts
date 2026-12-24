@@ -199,6 +199,14 @@ it("#690 marks what is new on the current side and what has gone on the checkpoi
         expect(await card(checkpoint, gone).evaluate(el => getComputedStyle(el).outlineColor)).toBe("rgb(163, 38, 29)");
         expect(await card(current, fresh).evaluate(el => getComputedStyle(el).outlineColor)).toBe("rgb(45, 106, 69)");
 
+        // Each badge shows whole inside its half-width column.
+        for (const side of [checkpoint, current]) expect(await side.evaluate(el => {
+          const edge = el.querySelector(".history-visual-stage")!;
+          const sheet = edge.shadowRoot!.querySelector(".review-sheet")!.getBoundingClientRect();
+          const badge = edge.shadowRoot!.querySelector(".review-new")!.getBoundingClientRect();
+          return badge.width > 0 && badge.left >= sheet.left && badge.right <= sheet.right;
+        })).toBe(true);
+
         // The drawn rows are hidden from a screen reader, so the same facts are a named list.
         const said = (name: string) => page.getByRole("list", { name }).getByRole("listitem").allInnerTexts();
         const old = await said("Removed or changed since this checkpoint"), now = await said("New or changed since the checkpoint");
