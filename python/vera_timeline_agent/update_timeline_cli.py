@@ -339,9 +339,7 @@ def update_once(
             if structural:
                 editor, problems = planning.editor_moves(observation, chosen_comparison)
                 blockers += problems + planning.global_gaps_for_group(chosen_comparison)
-                blockers += misplaced_hand_moves(
-                    observation, chosen_comparison, saved
-                )
+                blockers += misplaced_hand_moves(observation, chosen_comparison, saved)
                 for plan in chosen_plans:
                     # A row that was not chosen and has no clip to change cannot
                     # stand in the way of the rows that were.
