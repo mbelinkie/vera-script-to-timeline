@@ -46,8 +46,18 @@ def _summary_counts(text: str) -> dict[str, int]:
     return {word: int(n) for n, word in re.findall(r"(\d+) ([a-z]+)", text)}
 
 
+def _split_cards(want: Mapping[str, Any], cards: Sequence[Json]) -> list[str]:
+    """``cards`` in a design lists the rows that share one decision."""
+    made = [sorted(card["rows"]) for card in cards]
+    return [
+        f"{'+'.join(rows)}: design has one card; rules split it or add other rows"
+        for rows in want.get("cards", [])
+        if sorted(rows) not in made
+    ]
+
+
 def judge_inbound(want: Mapping[str, Any], cards: Sequence[Json]) -> list[str]:
-    notes: list[str] = []
+    notes = _split_cards(want, cards)
     got = _rows(cards)
     expected_rows = set(want["rows"])
     for row in sorted(set(got) - expected_rows):
@@ -93,7 +103,7 @@ def judge_inbound(want: Mapping[str, Any], cards: Sequence[Json]) -> list[str]:
 def judge_outbound(
     want: Mapping[str, Any], cards: Sequence[Json], extra: Mapping[str, Any]
 ) -> list[str]:
-    notes: list[str] = []
+    notes = _split_cards(want, cards)
     if want["disposition"] == "none":
         return [f"rules make {len(cards)} card(s); design none"] if cards else []
     got = _rows(cards)

@@ -1054,14 +1054,14 @@ def define() -> None:
             ["r11", "r12", "r13"],
             [script_C05],
             [resolve_C05],
-            {},
+            {"cards": [["r11", "r12", "r13"]]},
         ),
         "C06": (
             "Three-row passage moved",
             ["r11", "r12", "r13"],
             [script_C06],
             [resolve_C06],
-            {},
+            {"cards": [["r11", "r12", "r13"]]},
         ),
         "C07": (
             "Row moved plus Footage cut point, one decision",
@@ -1098,7 +1098,7 @@ def define() -> None:
             ["r6", "r7"],
             [script_C13],
             [resolve_C13],
-            {},
+            {"cards": [["r6", "r7"]]},
         ),
         "C14": (
             "Voice Over to On Camera; two Footage removed",
@@ -1156,10 +1156,12 @@ def define() -> None:
                 m["music"]["M1"] = base_model()["music"]["M1"]
 
             outbound_script = [add_m1]
+        # Rows one decision covers, so two cards for one change can't pass.
+        together = {"cards": extra["cards"]} if "cards" in extra else {}
         design = _design(
             story,
-            inbound=in_row(rows),
-            outbound=out_rows(rows),
+            inbound=in_row(rows, **together),
+            outbound=out_rows(rows, **together),
             not_expressible=extra.get("notExpressible"),
             note=extra.get("inboundNote"),
         )
@@ -1216,6 +1218,7 @@ def define() -> None:
                 ["r9", "r10"],
                 blocked=True,
                 reason="One script visual cannot cross a section heading.",
+                cards=[["r9", "r10"]],
             ),
         ),
     )
@@ -1331,6 +1334,7 @@ def define() -> None:
             "Frozen CR-O run: partial failure and Retry",
             outbound={
                 "rows": ["r5", "r11", "r12", "r13", "r18", "r19"],
+                "cards": [["r11", "r12", "r13"]],
                 "disposition": "mixed",
                 "perRow": {
                     "r5": "selected",
@@ -1367,6 +1371,7 @@ def define() -> None:
             "Combined inbound review: C01, C03a, C08, C17a, I01 (Blocked), I08",
             inbound={
                 "rows": ["r18", "r6", "r3", "r15", "r9", "r10", "r13"],
+                "cards": [["r9", "r10"]],
                 "perRow": {
                     "r18": "decide",
                     "r6": "decide",
@@ -1401,6 +1406,7 @@ def define() -> None:
             "Combined outbound review: C09, C05, C01, C16 (Blocked)",
             outbound={
                 "rows": ["r5", "r11", "r12", "r13", "r18", "r19"],
+                "cards": [["r11", "r12", "r13"]],
                 "disposition": "mixed",
                 "perRow": {
                     "r5": "selected",

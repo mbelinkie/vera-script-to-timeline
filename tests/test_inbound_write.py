@@ -421,25 +421,11 @@ def test_round_trip() -> None:
                 assert script == original
                 continue
             if name == "C13":
-                assert script == reconcile_script(
-                    original, case, dict(reversed(answers.items())), history
-                )
-                for first, second in (("r6", "r7"), ("r7", "r6")):
-                    partial = reconcile_script(
-                        original,
-                        case,
-                        {uid(first): choice, uid(second): "Defer"},
-                        history,
-                    )
-                    remaining = dict(case, currentDocument=json.loads(partial))
-                    assert (
-                        reconcile_script(
-                            partial,
-                            remaining,
-                            {uid(first): "Keep current script", uid(second): choice},
-                            history,
-                        )
-                        == script
+                # One decision covers both rows; half of it can't be answered.
+                assert list(answers) == [uid("r6")]
+                with pytest.raises(ValueError, match="No decidable card"):
+                    reconcile_script(
+                        original, case, {**answers, uid("r7"): "Defer"}, history
                     )
             if name.startswith("C17"):
                 side = (

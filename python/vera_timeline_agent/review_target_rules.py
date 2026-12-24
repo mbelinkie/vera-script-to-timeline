@@ -96,6 +96,21 @@ def _runs(rows: Iterable[str], order: Sequence[str]) -> list[list[str]]:
     return runs
 
 
+def _trades(
+    lost: Mapping[str, set[str]], gained: Mapping[str, set[str]], order: Sequence[str]
+) -> list[list[str]]:
+    """T13: two rows that each took a clip the other gave up are one change (C13)."""
+    return [
+        [a, b]
+        for i, a in enumerate(order)
+        for b in order[i + 1 :]
+        if (to_b := lost.get(a, set()) & gained.get(b, set()))
+        and (to_a := lost.get(b, set()) & gained.get(a, set()))
+        # The same media on both sides is not an exchange.
+        and to_a != to_b
+    ]
+
+
 # --------------------------------------------------------------------------
 # Script side: what the script changed since the last agreed version
 
@@ -170,6 +185,20 @@ def _row_starts(manifest: Mapping[str, Any]) -> dict[str, int]:
     }
 
 
+def _sources(events: Sequence[Mapping[str, Any]]) -> set[str]:
+    """The media a row's own clips show. A prepared file is cut per use."""
+    return {
+        str(source)
+        for e in events
+        if e["kind"] != "narration"
+        and (
+            source := e["provenance"].get("originalSourceHash")
+            or e["provenance"].get("sourceId")
+            or (e.get("resolveClip") or {}).get("mediaId")
+        )
+    }
+
+
 def script_changes(fixture: Mapping[str, Any]) -> Json:
     """The script's own edits, row by row (T1-T7)."""
     b_doc, c_doc = fixture["baselineDocument"], fixture["currentDocument"]
@@ -197,6 +226,14 @@ def script_changes(fixture: Mapping[str, Any]) -> Json:
             touched.add(f"{row}:text")
         if touched:
             changed[row] = touched
+
+    used = {r: _sources(b_events.get(r, [])) for r in changed}
+    uses = {r: _sources(c_events.get(r, [])) for r in changed}
+    trades = _trades(
+        {r: used[r] - uses[r] for r in changed},
+        {r: uses[r] - used[r] for r in changed},
+        [r for r in b_rows if r in changed],
+    )
 
     # T5: a removed row whose words now sit in the row before it was merged.
     merged: dict[str, str] = {}
@@ -236,6 +273,7 @@ def script_changes(fixture: Mapping[str, Any]) -> Json:
         "merged": merged,
         "moved": sorted(moved, key=c_rows.index),
         "changed": changed,
+        "trades": trades,
         "music": music,
         "markers": markers,
         "baselineRows": b_rows,
@@ -352,6 +390,21 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
     for row in moved:
         edited.setdefault(row, set()).add(f"{row}:row")
 
+    # T13: which row gave up which media, and which row has it now.
+    lost: dict[str, set[str]] = {}
+    gained: dict[str, set[str]] = {}
+    for item_id, (owner, item) in base_items.items():
+        place = now(item_id)
+        if is_music(item) or kinds.get(item["eventId"]) == "narration" or not place:
+            continue
+        before = item.get("mediaId")
+        media = observed.get(item_id, {}).get("changes", {}).get("mediaId", {})
+        after = media.get("after", before)
+        holder = next((r for r in spans if spans[r][0] <= place[0] < spans[r][1]), "")
+        if before and after and (before, owner) != (after, holder):
+            lost.setdefault(owner, set()).add(before)
+            gained.setdefault(holder, set()).add(after)
+
     # T6: music beds belong to the row they start in.
     music: dict[str, str] = {}
     for item_id, (owner, item) in base_items.items():
@@ -451,6 +504,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "starts": {key: span[0] for key, span in spans.items()},
         "moved": sorted(moved, key=now_order.index),
         "edited": edited,
+        "trades": _trades(lost, gained, order),
         "music": music,
         "added": added,
         "unplaced": sorted(unplaced),
@@ -668,6 +722,8 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
             else:
                 raw[-1]["rows"].append(row)
             previous = row
+    for pair in resolve["trades"]:
+        raw.append(_card("inbound", pair, kinds=["clips-traded"]))
     for row in order:
         if row in resolve["edited"] and row not in resolve["moved"]:
             raw.append(_card("inbound", [row], kinds=["row-edited"]))
@@ -795,6 +851,8 @@ def outbound_cards(
         raw.append(_card("outbound", run, kinds=["rows-removed"]))
     for run in _runs(changes["moved"], order):
         raw.append(_card("outbound", run, kinds=["rows-moved"]))
+    for pair in changes["trades"]:
+        raw.append(_card("outbound", pair, kinds=["clips-traded"]))
     for row in b_order:
         if row in changes["changed"] and row not in changes["moved"]:
             raw.append(_card("outbound", [row], kinds=["row-edited"]))

@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.observe_timeline_cli import _item_change
-from vera_timeline_agent.review_target_cli import DEFAULT_ROOT
+from vera_timeline_agent.review_target_cli import DEFAULT_ROOT, judge_inbound
 from vera_timeline_agent.review_target_rules import (
     _stable_order,
     inbound_review,
@@ -22,6 +22,12 @@ def case(name: str) -> dict[str, Any]:
         (DEFAULT_ROOT / name / "inbound.json").read_text()
     )
     return data
+
+
+def seen(data: dict[str, Any], row: str, track: str) -> dict[str, Any]:
+    items = next(r for r in data["observation"]["rows"] if r["rowId"] == row)["items"]
+    found: dict[str, Any] = next(i for i in items if f"-{track}-" in i["eventId"])
+    return found
 
 
 def test_minimum_against_all_subsets() -> None:
@@ -40,12 +46,62 @@ def test_minimum_against_all_subsets() -> None:
     [
         ("C06", [["r11", "r12", "r13"]]),
         ("C07", [["r5"]]),
-        ("C13", [["r6"], ["r7"]]),
+        ("C13", [["r6", "r7"]]),
         ("C04", [["r4b"]]),
     ],
 )
 def test_passage_trim_trade_and_gap(name: str, expected: list[list[str]]) -> None:
     assert [c["rows"] for c in inbound_review(case(name))["cards"]] == expected
+
+
+def test_c13_the_rules_check_catches_two_cards() -> None:
+    folder = DEFAULT_ROOT / "C13"
+    want = json.loads((folder / "design.json").read_text())["inbound"]
+    (card,) = inbound_review(case("C13"))["cards"]
+    assert judge_inbound(want, [card]) == []
+    split = [{**card, "rows": [row]} for row in card["rows"]]
+    assert judge_inbound(want, split) == [
+        "r6+r7: design has one card; rules split it or add other rows"
+    ]
+
+
+def test_c13_clips_dragged_into_each_others_rows_are_one_card() -> None:
+    """The same trade made by moving the clips instead of replacing their media."""
+    data = case("C13")
+    for row, by in (("r6", 300), ("r7", -300)):
+        clip = seen(data, row, "v2")
+        before = next(
+            i["startFrame"]
+            for r in data["baselineMap"]["rows"]
+            for i in r["items"]
+            if i["eventId"] == clip["eventId"]
+        )
+        clip.update(
+            status=["moved"],
+            changes={"startFrame": {"before": before, "after": before + by}},
+        )
+    assert [c["rows"] for c in inbound_review(data)["cards"]] == [["r6", "r7"]]
+
+
+def test_two_replacements_that_are_not_a_trade_stay_two_cards() -> None:
+    data = case("C13")
+    change = seen(data, "r7", "v2")["changes"]
+    change["mediaId"]["after"], change["name"]["after"] = "media-other", "other"
+    assert [c["rows"] for c in inbound_review(data)["cards"]] == [["r6"], ["r7"]]
+
+
+def test_accepting_c13_records_both_pairings_from_one_answer() -> None:
+    data = case("C13")
+    script = json.dumps(data["currentDocument"]).encode()
+    result = json.loads(reconcile_script(script, data, {"r6": "Accept Resolve"}))
+    rows = {b["id"]: b for b in result["activeDraft"]["blocks"]}
+    names = {
+        row: [c["name"] for c in rows[row]["resolveCut"]["clips"]]
+        for row in ("r6", "r7")
+    }
+    assert "channel-light_0818" in names["r6"]
+    assert "sensor-opening_0817" in names["r7"]
+    assert "sensor-opening_0817" not in names["r6"]
 
 
 def test_move_into_gap_and_duplicate_media() -> None:

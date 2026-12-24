@@ -26,7 +26,7 @@ interface ReviewEvent {
   readonly trackId: string;
   readonly recordRange: FrameRange;
   readonly sourceRange: FrameRange | null;
-  readonly provenance: { readonly blockId: string; readonly sourceId?: string | null; readonly deliveredSourceHash?: string | null };
+  readonly provenance: { readonly blockId: string; readonly sourceId?: string | null; readonly originalSourceHash?: string | null; readonly deliveredSourceHash?: string | null };
   readonly pictureTreatment?: unknown;
   readonly youtubePageComposite?: unknown;
   readonly trackRole?: string;
@@ -160,6 +160,24 @@ function shapeChanged(before: readonly ReviewEvent[], after: readonly ReviewEven
     [...oldShape].some(([id, shape]) => newShape.get(id) !== shape);
 }
 
+// T13: the media a row's own clips show. A prepared file is cut per use, so
+// compare the original, never the delivered file.
+function sources(events: readonly ReviewEvent[]): Set<string> {
+  const found = events.filter((event) => event.kind !== "narration").map(({ provenance, resolveClip }) =>
+    provenance.originalSourceHash || provenance.sourceId || (resolveClip as { mediaId?: string } | null | undefined)?.mediaId);
+  return new Set(found.filter((source): source is string => Boolean(source)));
+}
+
+/** T13: two rows that each took a clip the other gave up are one change (C13). */
+function clipTrades(rows: readonly string[], before: Map<string, ReviewEvent[]>, after: Map<string, ReviewEvent[]>): string[][] {
+  const moves = rows.map((row) => {
+    const old = sources(before.get(row) ?? []), now = sources(after.get(row) ?? []);
+    return { row, lost: [...old].filter((item) => !now.has(item)), gained: new Set([...now].filter((item) => !old.has(item))) };
+  });
+  return moves.flatMap((a, index) => moves.slice(index + 1).flatMap((b) =>
+    a.lost.some((item) => b.gained.has(item)) && b.lost.some((item) => a.gained.has(item)) ? [[a.row, b.row]] : []));
+}
+
 function card(rows: string[], kind: string): OutboundReviewCard {
   return { rows, kinds: [kind], disposition: "selected" };
 }
@@ -205,17 +223,20 @@ function headingShapes(document: DocumentSnapshot): Map<string, string> {
   return result;
 }
 
-// T13: preserve the prototype's first-overlap grouping and sorted kind union.
+// T13: changes that touch the same row are one card. A trade can join two groups.
 function mergeCards(raw: OutboundReviewCard[]): OutboundReviewCard[] {
   const merged: OutboundReviewCard[] = [];
   for (const next of raw) {
-    const previous = merged.find((existing) => existing.rows.some((row) => next.rows.includes(row)));
-    if (!previous) {
+    const [first, ...others] = merged.filter((existing) => existing.rows.some((row) => next.rows.includes(row)));
+    if (!first) {
       merged.push(next);
       continue;
     }
-    previous.rows.push(...next.rows.filter((row) => !previous.rows.includes(row)));
-    previous.kinds = [...new Set([...previous.kinds, ...next.kinds])].sort();
+    for (const other of [...others, next]) {
+      first.rows.push(...other.rows.filter((row) => !first.rows.includes(row)));
+      first.kinds = [...new Set([...first.kinds, ...other.kinds])].sort();
+    }
+    for (const absorbed of others) merged.splice(merged.indexOf(absorbed), 1);
   }
   return merged;
 }
@@ -328,6 +349,7 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
     ...runs(added, after).map((rows) => card(rows, "rows-added")),
     ...runs(removed, before).map((rows) => card(rows, "rows-removed")),
     ...runs(moved, after).map((rows) => card(rows, "rows-moved")),
+    ...clipTrades(changed, beforeEvents, afterEvents).map((rows) => card(rows, "clips-traded")),
     // Moved rows already have their structural card, even if also edited.
     ...changed.filter((row) => !moved.has(row)).map((row) => card([row], "row-edited")),
     ...[...before, ...after.filter((row) => !beforeSet.has(row))]

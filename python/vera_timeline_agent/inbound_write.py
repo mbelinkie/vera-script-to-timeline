@@ -609,6 +609,7 @@ def reconcile_script(
             structural = True
             continue
         if card_kinds - {
+            "clips-traded",
             "row-edited",
             "inside",
             "merge",

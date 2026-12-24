@@ -47,6 +47,7 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 - **T11. A full-row picture added on top hides what's beneath, and keeps it.** If a new opaque picture covers a whole row above its visuals, the hidden visuals are kept as dormant alternatives (I02). Transparent Graphics and cutaways that don't cover the whole row are ordinary added clips (C09, C10).
 - **T12. A picture placed over a Need to Find fulfils it.** If the only thing hidden is a Need to Find placeholder, the card offers to fulfil it rather than keep it dormant (I03).
 - **T13. Changes that touch the same row are one card.** For example, I01's trimmed footage and its crossing visual are one Blocked card.
+  - Two rows that each took a clip the other gave up are one card (C13), whether the media was replaced in place or the clips were dragged. An example's `cards` in `design.json` lists the rows one decision covers, so the check fails if they split.
 
 ### The inbound review (Resolve → script)
 
