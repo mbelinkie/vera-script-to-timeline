@@ -368,7 +368,7 @@ def test_music_pinned_where_a_row_ends_is_not_stretched_past_its_pin() -> None:
     """Source Out is 30, which is also where row 3 ends in both builds."""
     after: list[Row] = [(1, 10), (2, 15), (3, 5)]
     mixed: list[Row] = [(1, 10), (2, 15), (3, 10)]
-    song: dict[str, Any] = {"bed": (1, 3, 30), "cue": True}
+    song: dict[str, Any] = {"bed": (1, 3, 60), "cue": 30}
     wanted, _ = compile_script(mixed, **song)
     bed = next(e for e in wanted["events"] if e["kind"] == "music")
     assert bed["recordRange"] == {"startFrame": 0, "endFrame": 30}
@@ -383,8 +383,8 @@ def test_music_pinned_where_a_row_ends_is_not_stretched_past_its_pin() -> None:
 def test_a_pin_moved_along_with_its_row_is_still_a_pin() -> None:
     """Source Out goes from 30 to 40 while the rows under it grow as much."""
     after: list[Row] = [(1, 10), (2, 15), (3, 15)]
-    base = compile_script(THREE, bed=(1, 3, 30), cue=True)
-    current = compile_script(after, bed=(1, 3, 40), cue=True)
+    base = compile_script(THREE, bed=(1, 3, 60), cue=30)
+    current = compile_script(after, bed=(1, 3, 60), cue=40)
     with pytest.raises(MixedLayoutError, match="how the script fixes this music"):
         project_mixed(*base, *current, {row_id(2)}, _ids(THREE), fixed_music={uid(62)})
 

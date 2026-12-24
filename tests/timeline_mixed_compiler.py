@@ -248,7 +248,7 @@ def compile_script(
     bed: tuple[int, int, int] | None = None,
     trim: int | None = None,
     pinned_out: int | None = None,
-    cue: bool = False,
+    cue: bool | int = False,
     note: tuple[int, int] | None = None,
     headings: Mapping[int, str] | None = None,
 ) -> tuple[Any, Any]:
@@ -256,7 +256,8 @@ def compile_script(
 
     ``bed`` is a song's first row, last row and length in frames; ``trim`` is
     where it starts in its file and ``pinned_out`` where it must end there
-    instead. A ``cue`` plays the song's own length, wherever that ends. ``note``
+    instead. A ``cue`` plays the song's own length, wherever that ends, or as
+    many frames as it is given. ``note``
     sits on the cut between two rows. ``headings`` go before the numbered rows.
     """
     request = (tuple(rows), bed, trim, pinned_out, cue, note, *(headings or {}).items())
@@ -374,7 +375,7 @@ def _compiled(request: tuple[Any, ...]) -> tuple[Any, Any]:
                     "edge": "start",
                 },
                 "sourceInFrame": 0,
-                "sourceOutFrame": frames,
+                "sourceOutFrame": frames if cue is True else cue,
             }
         document["rowAudioSpans"] = [span]
         deps["musicBindings"] = [
