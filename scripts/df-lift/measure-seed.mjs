@@ -48,6 +48,13 @@ export function isNextLibraryRead(request, origin) {
   } catch { return false; }
 }
 
+// A signed-in page reads new comments every 2.5 s while it is visible (#1075). That read has its
+// own clock, so it can land during any click. A check that counts requests holds it, as a hidden page
+// does: then every request it counts, a comment read included, was caused by what the check did.
+export const holdCommentRefresh = page => page.addInitScript(() => {
+  Object.defineProperty(globalThis.document, "hidden", { get: () => true });
+});
+
 const recorders = new WeakMap();
 
 // Records /next/ traffic. The two exact read-only media exceptions are tracked
