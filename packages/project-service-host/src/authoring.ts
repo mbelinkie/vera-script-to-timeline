@@ -100,6 +100,11 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/visual-selection.js", ["visual-selection.js", "text/javascript; charset=utf-8"]],
   ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-core.js", ["spellcheck-core.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-preference.js", ["spellcheck-preference.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-worker.js", ["spellcheck-worker.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-vendor.js", ["spellcheck-vendor.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-dictionary-key.js", ["spellcheck-dictionary-key.js", "text/javascript; charset=utf-8"]],
 ]);
 /** Page files read from the checkout. They use no account, API or database, so
  * shared mode serves them without a maintenance lease. Anything not listed
@@ -996,7 +1001,7 @@ export function createAuthoringHandler(
       const contents = await readFile(new URL(`../browser/${file}`, import.meta.url), "utf8");
       return new Response(contents, { headers: {
         "Content-Type": mime,
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; " +
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; " +
           "connect-src 'self'; frame-src https://www.youtube-nocookie.com; " +
           (researchMedia ? "media-src blob:; " : "") +
           "img-src 'self' data: blob: https://i.ytimg.com; font-src 'self' data:; " +

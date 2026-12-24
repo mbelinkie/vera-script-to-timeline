@@ -38,6 +38,8 @@
     "@electric-sql/pglite": "0.5.8",
     "@types/pg": "8.23.1",
     "@types/pngjs": "6.0.5",
+    "dictionary-en": "4.0.0",
+    "nspell": "2.1.5",
     "playwright": "1.63.0"
   }
 }

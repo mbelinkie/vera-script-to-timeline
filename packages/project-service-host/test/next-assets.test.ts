@@ -78,6 +78,22 @@ it("serves the rebuilt divider controller, planner and shared row helper", async
   }
 });
 
+it("serves only the shared spelling modules and allows same-origin module workers in both shells", async () => {
+  for (const shell of ["/", "/next/"]) {
+    const response = await get(shell);
+    expect(response?.headers.get("content-security-policy")).toContain("worker-src 'self';");
+  }
+  for (const name of ["spellcheck-core", "spellcheck-preference", "spellcheck-worker",
+    "spellcheck-vendor", "spellcheck-dictionary-key"]) {
+    const response = await get("/" + name + ".js");
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(response?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+    expect(await response?.text()).toBe(await readFile(new URL("../browser/" + name + ".js", import.meta.url), "utf8"));
+  }
+  expect(await get("/spellcheck-vendor.LICENSE.txt")).toBeUndefined();
+});
+
 it("refuses missing, nonpublic, encoded, nested and non-GET assets", async () => {
   for (const path of ["/next/missing.js", "/next/index.html", "/next/read-project.d.ts", "/next/app.js.map",
     "/next/.hidden.js", "/next/nested/app.js", "/next/%2e%2e%2fapp.js", "/next/..%5capp.js",
