@@ -474,7 +474,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
 }
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
-  it(`quotes nothing from gap to gap inside lines at ${viewport.width}×${viewport.height}`, async () => {
+  it(`quotes from and into the gaps inside a line at ${viewport.width}×${viewport.height}`, async () => {
     const browser = await chromium.launch({ headless: true });
     try {
       const context = await browser.newContext({ viewport: logical, deviceScaleFactor: 1, serviceWorkers: "block" });
@@ -482,13 +482,14 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       const raster = await (await context.newPage()).screenshot();
       // 12px letters, 20px tall: each left piece ends at 176, and a 16px gap
       // follows, narrow enough that both pieces read as one printed line.
-      const rows = [[80, 100, "Left one"], [80, 130, "Left two"], [192, 100, "Right one"], [192, 130, "Right two"]] as const;
+      // The last row is ordinary words with 8px spaces, each its own piece.
+      const rows = [[80, 100, "Left one"], [80, 130, "Left two"], [192, 100, "Right one"], [192, 130, "Right two"],
+        [80, 200, "Market"], [160, 200, "hours"], [228, 200, "today"]] as const;
       const { drag, quote } = await mountPdf(context, viewport, put,
         scriptPdf(rows.map(([x, y, visual]) => ({ x, y, size: 20, visual }))), raster);
       const cases: [name: string, from: Point, to: Point, expected: string | null][] = [
-        ["gap to gap", { x: 178, y: 110 }, { x: 190, y: 140 }, null],
-        ["gap to gap, backward", { x: 190, y: 140 }, { x: 178, y: 110 }, null],
-        ["gap to gap, just below the letters", { x: 178, y: 124 }, { x: 190, y: 156 }, null],
+        ["one word, from the space before it to the space after", { x: 158, y: 210 }, { x: 222, y: 210 }, "hours"],
+        ["the same word, backward", { x: 222, y: 210 }, { x: 158, y: 210 }, "hours"],
         ["letters into the gap", { x: 80.5, y: 110 }, { x: 179, y: 110 }, "Left one"],
         ["margin into the gap", { x: 50, y: 110 }, { x: 179, y: 110 }, "Left one"],
         ["gap onto letters", { x: 189, y: 110 }, { x: 251.5, y: 110 }, "Right"],
