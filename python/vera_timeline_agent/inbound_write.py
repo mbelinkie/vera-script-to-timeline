@@ -16,6 +16,7 @@ from .review_target_rules import (
     resolve_changes,
     script_changes,
 )
+from .review_transitions import settle_transitions, write_transition
 from .v2_package import _compiler_hash
 
 Json = dict[str, Any]
@@ -580,7 +581,8 @@ def reconcile_script(
     changes = resolve_changes(case, history)
     starts = changes["starts"]
     structural = False
-    for card in writes:
+    transitions = [c for c in writes if "boundaryRows" in c]
+    for card in (c for c in writes if "boundaryRows" not in c):
         keys = card["rows"]
         card_kinds = set(card["kinds"])
         edits: dict[str, Json] = {}
@@ -771,6 +773,10 @@ def reconcile_script(
                 cut["clips"].append(_clip(top, starts[key]))
             if edits:
                 _refuse_overlap(cut["clips"])
+    for card in transitions:
+        write_transition(document, card["rows"][0], card["after"])
+    if structural or transitions:
+        settle_transitions(document, {c["rows"][0] for c in transitions if c["after"]})
     if structural:
         for index, block in enumerate(blocks):
             block["orderKey"] = f"a{index:08d}"

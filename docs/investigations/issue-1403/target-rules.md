@@ -49,6 +49,12 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 - **T13. Changes that touch the same row are one card.** For example, I01's trimmed footage and its crossing visual are one Blocked card.
   - Two rows that each took a clip the other gave up are one card (C13), whether the media was replaced in place or the clips were dragged. An example's `cards` in `design.json` lists the rows one decision covers, so the check fails if they split.
 
+- **T24. A transition belongs to the divider between two rows** and has its own card, named after both ("r14|r15"). This is the accepted [#137 addendum](https://github.com/mbelinkie/vera-script-to-timeline/issues/137#issuecomment-7385479670), T1 to T8.
+  - Only a built-in Cross Dissolve can be accepted. Any other effect, or one Resolve won't describe, offers Keep or Defer and says why.
+  - When its two rows part, the old transition goes with the row's card and is kept for review. The new divider starts as Cut.
+  - Outbound, adding or removing one is Selected. Changing one, one that doesn't fit, and any change to a row beside one are Blocked until they are proved.
+  - An Edge Wipe's angle can't be read from the timeline, so the review lists it under `notChecked`.
+
 ### The inbound review (Resolve → script)
 
 - **T14. A row only Resolve changed:** Accept Resolve, Keep current script, Defer. It starts Undecided.

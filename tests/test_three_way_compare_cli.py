@@ -89,6 +89,7 @@ def verified(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             }
             for row in saved["rows"]
         ],
+        "transitions": [],
     }
     build = package.root / "Builds" / saved["buildId"]
     return {

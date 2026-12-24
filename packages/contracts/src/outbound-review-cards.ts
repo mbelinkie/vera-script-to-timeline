@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
+import { transitionChanges, type TransitionPlanSnapshot } from "./outbound-review-transitions.js";
+
 // The review snapshots need only the fields read by review_target_rules.py.
 interface Block {
   readonly id: string;
@@ -12,6 +14,7 @@ interface DocumentSnapshot {
   readonly id?: string;
   readonly projectId?: string;
   readonly rowAudioSpans?: readonly { readonly startRowId: string }[];
+  readonly rowTransitions?: readonly { readonly fromRowId?: string; readonly toRowId: string }[];
   readonly activeDraft: { readonly blocks: readonly Block[] };
 }
 
@@ -20,7 +23,7 @@ interface FrameRange {
   readonly endFrame: number;
 }
 
-interface ReviewEvent {
+export interface ReviewEvent {
   readonly eventId: string;
   readonly kind: string;
   readonly trackId: string;
@@ -39,8 +42,9 @@ interface ReviewEvent {
   };
 }
 
-interface ManifestSnapshot {
+export interface ManifestSnapshot {
   readonly events: readonly ReviewEvent[];
+  readonly transitions?: readonly TransitionPlanSnapshot[];
 }
 
 export interface OutboundReviewInput {
@@ -60,6 +64,8 @@ export interface OutboundReviewCard extends VersionNotice {
   rows: string[];
   kinds: string[];
   disposition: "selected";
+  /** Why VERA can't carry this change out yet, whatever Resolve holds. */
+  cannotUpdate?: string;
 }
 
 export interface OutboundReviewResult {
@@ -277,6 +283,12 @@ function newerRows(opened: DocumentSnapshot, latest: DocumentSnapshot): Set<stri
   for (const row of new Set([...before.keys(), ...after.keys()])) {
     if (!isDeepStrictEqual(before.get(row), after.get(row))) changed.add(row);
   }
+  const transitions = (doc: DocumentSnapshot) => new Map((doc.rowTransitions ?? [])
+    .map((pair) => [`${pair.fromRowId ?? ""}|${pair.toRowId}`, pair]));
+  const oldPairs = transitions(opened), newPairs = transitions(latest);
+  for (const key of new Set([...oldPairs.keys(), ...newPairs.keys()])) {
+    if (!isDeepStrictEqual(oldPairs.get(key), newPairs.get(key))) changed.add(key);
+  }
   return changed;
 }
 
@@ -360,8 +372,20 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   for (const id of [...new Set([...oldHeadings.keys(), ...newHeadings.keys()])].sort()) {
     if (oldHeadings.get(id) !== newHeadings.get(id)) cards.push(card([id], "marker"));
   }
+  const transitions = transitionChanges(baselineManifest, currentManifest, after, added);
+  for (const entry of cards) {
+    if (entry.kinds.some((kind) => kind !== "marker" && kind !== "music") &&
+        entry.rows.some((row) => transitions.unprovedRows.has(row))) {
+      entry.cannotUpdate = "Changing a row next to a transition is not proved yet.";
+    }
+  }
+  for (const { boundary, kind, reason } of transitions.changes) {
+    cards.push({ ...card([boundary], kind), ...(reason ? { cannotUpdate: reason } : {}) });
+  }
   const order = presentationOrder(baselineDocument, currentDocument);
-  const rank = (entry: OutboundReviewCard) => Math.min(...entry.rows.map((row) => order.get(row)!));
+  // A transition sits on the divider just before its second row.
+  const place = (row: string) => row.includes("|") ? order.get(row.slice(row.indexOf("|") + 1))! - 0.5 : order.get(row)!;
+  const rank = (entry: OutboundReviewCard) => Math.min(...entry.rows.map(place));
   cards.sort((a, b) => rank(a) - rank(b));
   return {
     cards: latest ? flagNewerScriptRows(cards, currentDocument, latest) : cards,

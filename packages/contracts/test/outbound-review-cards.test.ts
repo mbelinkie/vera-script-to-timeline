@@ -122,10 +122,11 @@ describe("outbound review — complete saved #137 examples", () => {
 
   it("keeps a trade with a moved row as one card, with no row on two cards", () => {
     const input = structuredClone(fixture("C13"));
-    const { blocks } = input.currentDocument.activeDraft as { blocks: { id: string }[] };
+    const blocks = [...input.currentDocument.activeDraft.blocks];
     const [row] = blocks.splice(blocks.findIndex(({ id }) => id === "r7"), 1);
     blocks.splice(blocks.findIndex(({ id }) => id === "r12"), 0, row!);
-    expect(buildOutboundReviewCards(input).cards.map(({ rows }) => [...rows].sort())).toEqual([["r6", "r7"]]);
+    const moved = { ...input, currentDocument: { ...input.currentDocument, activeDraft: { blocks } } };
+    expect(buildOutboundReviewCards(moved).cards.map(({ rows }) => [...rows].sort())).toEqual([["r6", "r7"]]);
   });
 
   it("covers every live outbound fixture exactly once", () => {

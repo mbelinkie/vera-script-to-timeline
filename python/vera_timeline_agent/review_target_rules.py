@@ -11,6 +11,16 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from .review_transitions import (
+    NEIGHBOR_UNPROVED,
+    boundary_id,
+    inbound_transition_cards,
+    outbound_transition_cards,
+    resolve_transitions,
+    script_transition_changes,
+    unproved_neighbors,
+)
+
 Json = dict[str, Any]
 
 DECIDE = ["Accept Resolve", "Keep current script", "Defer"]
@@ -509,7 +519,22 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "added": added,
         "unplaced": sorted(unplaced),
         "sections": sections,
+        "transitions": resolve_transitions(
+            fixture["observation"],
+            fixture["baselineManifest"],
+            now_order,
+            spans,
+            [
+                (e["item"]["startFrame"], _end(e["item"]))
+                for e in added
+                if e["kind"] == "new-row"
+            ],
+        ),
     }
+
+
+def _end(item: Mapping[str, Any]) -> int:
+    return int(item["startFrame"] + item["durationFrames"])
 
 
 def _base_start(saved: Sequence[Mapping[str, Any]], row_id: str) -> int:
@@ -692,13 +717,21 @@ def inbound_review(
         decisions.append(card["decision"])
     if pending:
         raise ValueError(f"No decidable card for {sorted(pending)}")
-    unplaced = resolve_changes(case, history or {})["unplaced"]
+    resolve = resolve_changes(case, history or {})
+    transitions = resolve["transitions"]
+    unplaced = resolve["unplaced"] + transitions["unplaced"]
+    unchecked = [
+        f"the angle of the Edge Wipe at {k}" for k in transitions["unreadAngles"]
+    ]
+    if transitions["unread"]:
+        unchecked.append("transitions")
     return {
         "cards": cards,
         "offline": offline,
         # Added clips whose timing Resolve could not report. They have no card,
         # so reconciling now would silently leave them out of the script.
         "cannotTell": unplaced,
+        **({"notChecked": unchecked} if unchecked else {}),
         # Blocked cards never hold Reconcile back (I01 has only those).
         "canReconcile": bool(cards) and "Undecided" not in decisions and not unplaced,
     }
@@ -784,6 +817,28 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
             # sole card key so the UI and decision map still show one choice.
             card["coveredRows"] = sorted(rows, key=resolve["nowOrder"].index)
             card["rows"] = [card["coveredRows"][0]]
+        parted = [
+            key
+            for key in resolve["transitions"]["parted"]
+            if set(key.split("|")) & {*rows, *card["rows"]}
+        ]
+        if parted:
+            # Its rows no longer meet, so the new dividers start as Cut (T5).
+            card["partedTransitions"] = parted
+    for card in inbound_transition_cards(
+        resolve["transitions"],
+        resolve["nowOrder"],
+        set(
+            script_transition_changes(
+                fixture["baselineManifest"], fixture["currentManifest"]
+            )
+        ),
+        DECIDE,
+    ):
+        card["carriedOver"] = bool(deferred & set(card["rows"]))
+        if card["carriedOver"]:
+            card["badge"] = "Deferred last review"
+        cards.append(card)
     return cards
 
 
@@ -815,13 +870,22 @@ def _newer_rows(opened: Mapping[str, Any], latest: Mapping[str, Any]) -> set[str
 
     before, after = contents(opened), contents(latest)
     changed = {r for r in before.keys() | after.keys() if before.get(r) != after.get(r)}
-    return changed | _stable_order(list(before), list(after))
+    changed |= _stable_order(list(before), list(after))
+
+    def transitions(doc: Mapping[str, Any]) -> Json:
+        return {
+            boundary_id(p.get("fromRowId"), p["toRowId"]): p
+            for p in doc.get("rowTransitions", [])
+        }
+
+    old, new = transitions(opened), transitions(latest)
+    return changed | {k for k in old.keys() | new.keys() if old.get(k) != new.get(k)}
 
 
 def outbound_resolve_rows(fixture: Mapping[str, Any]) -> set[str]:
     # Framing read back from Resolve belongs to the inbound review only.
     resolve = resolve_changes(fixture, {})
-    if resolve["unplaced"]:
+    if resolve["unplaced"] or resolve["transitions"]["unplaced"]:
         raise ValueError("Cannot place added clip without readable timing")
     resolve_rows = (
         set(resolve["edited"]) | set(resolve["removed"]) | set(resolve["moved"])
@@ -830,7 +894,12 @@ def outbound_resolve_rows(fixture: Mapping[str, Any]) -> set[str]:
     resolve_rows |= {
         r for e in resolve["added"] for r in [e.get("owner"), *e["covers"]] if r
     }
-    return resolve_rows
+    for key, change in resolve["transitions"]["changes"].items():
+        resolve_rows.add(key)
+        if (change["after"] or {}).get("cannotAccept"):
+            # Nothing may be written beside an effect VERA can't read (T8).
+            resolve_rows.update(key.split("|"))
+    return resolve_rows - {""}
 
 
 def outbound_cards(
@@ -870,6 +939,8 @@ def outbound_cards(
     cards = _merge_cards(raw)
     for marker in changes["markers"]:
         cards.append(_card("outbound", [marker], kinds=["marker"], marker=True))
+    unproved, parted = unproved_neighbors(fixture, order, changes["added"])
+    cards.extend(outbound_transition_cards(fixture, order, parted))
 
     offline = set(future.get("offline", []))
     source_rows = {
@@ -893,6 +964,10 @@ def outbound_cards(
             card.update(disposition="blocked", blockedReason=RESOLVE_FIRST)
         elif rows & source_rows:
             card.update(disposition="blocked", blockedReason=OFFLINE)
+        elif reason := card.pop("transitionReason", None):
+            card.update(disposition="blocked", blockedReason=reason)
+        elif rows & unproved and set(card["kinds"]) - {"marker", "music"}:
+            card.update(disposition="blocked", blockedReason=NEIGHBOR_UNPROVED)
         else:
             card.update(disposition="selected", blockedReason=None)
     newer = (

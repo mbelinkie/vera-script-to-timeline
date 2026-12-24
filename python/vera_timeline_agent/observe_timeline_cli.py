@@ -15,6 +15,7 @@ from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import (
     LATER_FRAMING,
     SCHEMA_VERSION_V2,
+    _optional_get,
     observe_item_details,
     validate_saved_row_map,
 )
@@ -112,6 +113,33 @@ def _read_items(
                     **({"copyOf": copy_of} if copy_of is not None else {}),
                 }
     return current
+
+
+def _observe_transitions(timeline: Any) -> list[dict[str, Any]]:
+    """Each picture transition's span and name. ``None`` is what Resolve withheld."""
+
+    def frame(value: Any) -> int | None:
+        return value if type(value) is int and value >= 0 else None
+
+    found = []
+    for index in range(1, timeline.GetTrackCount("video") + 1):
+        for item in _read_track_items(timeline, "video", index):
+            if item.GetType() != "transition":
+                continue
+            name = _optional_get(item, "GetName")
+            comps = _optional_get(item, "GetFusionCompCount")
+            found.append(
+                {
+                    "resolveItemId": item.GetUniqueId(),
+                    "trackIndex": index,
+                    "startFrame": frame(_optional_get(item, "GetStart")),
+                    "endFrame": frame(_optional_get(item, "GetEnd")),
+                    "name": name if isinstance(name, str) and name.strip() else None,
+                    # Built-in and Fusion transitions share names (RK-40).
+                    "builtIn": comps == 0 if type(comps) is int else None,
+                }
+            )
+    return found
 
 
 def _source_length(item: Mapping[str, Any]) -> int:
@@ -308,6 +336,7 @@ def observe_current(
         timeline_uid=saved["timelineId"],
     )
     current = _read_items(timeline, saved_items, stamps, allow_copies=allow_copies)
+    transitions = _observe_transitions(timeline)
     _assert_readback_target(manager, project_uid, timeline_uid)
 
     rows = [
@@ -360,6 +389,7 @@ def observe_current(
             "inspector settings outside readable framing properties",
         ],
         "rows": rows,
+        "transitions": transitions,
     }
 
 

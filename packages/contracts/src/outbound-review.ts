@@ -39,9 +39,9 @@ export function buildOutboundReview(
   }
 
   const grouped = buildOutboundReviewCards(input).cards;
-  const changes = grouped.map(({ rows, kinds }, order): OutboundChange => {
+  const changes = grouped.map(({ rows, kinds, cannotUpdate }, order): OutboundChange => {
     const blocked = rows.some(row => conflicts.has(row)) ? resolveFirst
-      : rows.some(row => offlineRows.has(row)) ? offline : null;
+      : rows.some(row => offlineRows.has(row)) ? offline : cannotUpdate ?? null;
     const kind = kinds.length > 1 ? "structural"
       : kinds[0] === "music" ? "spanning-audio"
       : kinds[0] === "row-edited" ? "cut" : "structural";
