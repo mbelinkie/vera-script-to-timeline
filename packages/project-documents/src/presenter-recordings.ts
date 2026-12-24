@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 
 import type { PrincipalRef } from "@vera/contracts";
 import type {
-  AnalysisSummary, CatalogueRecording, PresenterAnalysisSubmissionV1, PresenterAnalysisV1,
+  AnalysisSummary, CatalogueRecording, NarrationBlockV2, PresenterAnalysisSubmissionV1, PresenterAnalysisV1,
   PresenterReadingRecordV1, PresenterRecordingsV1, PublishedTake, ReadingEvidence, Recording,
   RecordingFacts, ScriptDocumentV2, ScriptSentence,
 } from "@vera/contracts/v2";
@@ -29,8 +29,8 @@ export const MAX_PRESENTER_ANALYSIS_BODY_BYTES = 16 * 1024 * 1024;
 export const SAME_READING_FRAMES = 2;
 const MAX_READING_IDS = 5_000;
 const EPSILON_MS = 1e-3;
-/** How far back to look for a sentence that was changed and typed back while its recording is offline. */
-const MAX_EARLIER_SCRIPTS = 100;
+/** Saved scripts read at a time when looking for a sentence that was changed and typed back. */
+const EARLIER_SCRIPTS_PAGE = 50;
 
 /** Which recordings' files are there. One left out is unknown. Only a computer holding the files can answer. */
 export type PresenterAvailabilityPort =
@@ -431,16 +431,34 @@ export class PresenterRecordingsService {
     };
   }
 
-  private async earlierScripts(projectId: string, principal: PrincipalRef, after: number, before: number): Promise<SavedScriptV2[]> {
-    return await this.authorized(projectId, principal, "view_document", async (db) => {
-      const found = await db.query<{ revision: string; document_json: string; content_digest: string }>(
+  /** All of them: leaving some out could bring back a sentence whose offline recording must wait. */
+  private async earlierScripts(
+    projectId: string, principal: PrincipalRef, after: number, before: number,
+  ): Promise<{ revision: number; rows: NarrationBlockV2[] }[]> {
+    const scripts: { revision: number; rows: NarrationBlockV2[] }[] = [];
+    // Most rows stay the same from one save to the next, so each version is kept once.
+    const versions = new Map<string, NarrationBlockV2>();
+    for (let from = after; ;) {
+      const page = await this.authorized(projectId, principal, "view_document", async (db) => (await db.query<{
+        revision: string; document_json: string; content_digest: string;
+      }>(
         "SELECT revision::text,document_json,content_digest FROM stt_document_revisions " +
-          "WHERE project_id=$1 AND revision>$2 AND revision<$3 ORDER BY stt_document_revisions.revision DESC LIMIT $4",
-        [projectId, after, before, MAX_EARLIER_SCRIPTS],
-      );
-      return found.rows.map((row) => ({ revision: Number(row.revision),
-        document: verified<ScriptDocumentV2>(row.document_json, row.content_digest) }));
-    });
+          "WHERE project_id=$1 AND revision>$2 AND revision<$3 ORDER BY stt_document_revisions.revision LIMIT $4",
+        [projectId, from, before, EARLIER_SCRIPTS_PAGE],
+      )).rows);
+      for (const row of page) {
+        const { activeDraft } = verified<ScriptDocumentV2>(row.document_json, row.content_digest);
+        scripts.push({ revision: Number(row.revision), rows: activeDraft.blocks.flatMap((block) => {
+          if (block.type !== "narration") return [];
+          const key = JSON.stringify([block.id, block.state, block.plainDirection, block.text, block.tokens]);
+          const known = versions.get(key) ?? block;
+          versions.set(key, known);
+          return [known];
+        }) });
+      }
+      if (page.length < EARLIER_SCRIPTS_PAGE) return scripts;
+      from = scripts.at(-1)!.revision;
+    }
   }
 
   async getAnalysis(

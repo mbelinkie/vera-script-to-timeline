@@ -37,7 +37,7 @@ async function setup(availability?: PresenterAvailabilityPort) {
   const euros = () => save(rewordedScript);
   const dollars = () => save(script);
   const states = async () => (await recordings.status(PROJECT, h.viewer)).sentences.map(({ state }) => state);
-  return { ...h, recordings, head, euros, dollars, states, submission: submissions[0] };
+  return { ...h, recordings, head, save, euros, dollars, states, submission: submissions[0] };
 }
 
 describe("recording status of the saved script", () => {
@@ -71,6 +71,10 @@ describe("recording status of the saved script", () => {
     await h.euros();
     await h.dollars();
     expect((await h.recordings.status(PROJECT, h.viewer)).sentences[1]).toMatchObject({ state: "changed", waitingForRecording: true });
+    expect(await h.states()).toEqual(["recorded", "changed", "recorded", "recorded"]);
+    // More saves than one page of history do not make it forget.
+    const { document } = await h.head();
+    for (let save = 0; save < 55; save += 1) await h.save({ ...document, title: `Harbor gate ${save}` });
     expect(await h.states()).toEqual(["recorded", "changed", "recorded", "recorded"]);
     state = "available";
     expect(await h.states()).toEqual(["recorded", "recorded", "recorded", "recorded"]);

@@ -3,7 +3,7 @@ import type {
   CatalogueRecording, NarrationBlockV2, PresenterReadingChoiceV2, PresenterReadingRecordV1, PresenterRemovedSentenceV2,
   ScriptDocumentV2,
 } from "./generated/contracts-v2.js";
-import { presenterRunWordsV2 } from "./presenter-choices.js";
+import { presenterRunTokenIdsV2 } from "./presenter-choices.js";
 import {
   matchPresenterSentence, presenterScript, presenterWords, sameSpokenWords, spokenWords,
   type PresenterReadingUse, type PresenterReadingWord, type PresenterScript, type PresenterSentence, type PresenterWord,
@@ -164,10 +164,12 @@ export interface PresenterRecordingStatusInputV2 {
    */
   recordedScripts?: ReadonlyMap<string, SavedScriptV2>;
   /**
-   * Saved scripts since the recordings. Needed only when a recording is offline:
-   * they show whether a sentence was changed and then typed back.
+   * The narration rows of every script saved since the recordings. Needed only
+   * when a recording is offline: they show whether a sentence was changed and
+   * then typed back. Rows that stayed the same should be the same object, so
+   * a long history is read once.
    */
-  earlier?: readonly SavedScriptV2[];
+  earlier?: readonly { revision: number; rows: readonly NarrationBlockV2[] }[];
 }
 
 export interface SavedScriptV2 { revision: number; document: ScriptDocumentV2 }
@@ -179,8 +181,8 @@ type Row = NarrationBlockV2;
 interface Known {
   record: PresenterReadingRecordV1;
   words: PresenterReadingWord[];
-  /** Someone read the sentence from its first word to its last. */
-  wholeSentence: boolean;
+  /** The word was said as the script had it. */
+  asWritten: boolean[];
   recording: CatalogueRecording | undefined;
   availability: PresenterAvailabilityV2;
 }
@@ -189,6 +191,8 @@ interface Catalogue {
   byId: ReadonlyMap<string, Known>;
   /** Best first: with picture, not offline, then the latest. */
   byWord: ReadonlyMap<string, readonly Known[]>;
+  /** Script words a recording with picture was matched to. */
+  pictured: ReadonlySet<string>;
   /** Script words some take has. */
   heard: ReadonlySet<string>;
   recordedRevision: (analysisId: string) => number;
@@ -219,11 +223,20 @@ function saidByWord({ reading }: PresenterReadingRecordV1, words: readonly Prese
   return said;
 }
 
-/** A word nobody says, such as a lone dash, is never heard and never missed. */
-function readsWholeSentence({ reading }: PresenterReadingRecordV1, words: readonly PresenterWord[]): boolean {
-  const saying = words.flatMap((word, index) => spokenWords(word.text).length > 0 ? [index] : []);
-  return saying.length > 0 && [saying[0]!, saying.at(-1)!].every((edge) =>
-    !reading.differences.some(({ scriptFrom, scriptTo }) => scriptFrom <= edge && edge < scriptTo));
+/** A take must say this share of the words as written... */
+const TOLERANCE = 0.75;
+/** ...and miss or change fewer than this many at either end. Both are the take finder's own limits. */
+const EDGE_WORDS = 2;
+
+/**
+ * Did the take say words `from` to `to` well enough to use without anyone
+ * choosing it? A word nobody says, such as a lone dash, is not missed.
+ */
+function saysWell({ words, asWritten }: Known, { from, to }: { from: number; to: number }): boolean {
+  const said = asWritten.slice(from, to + 1).filter((_written, offset) => spokenWords(words[from + offset]!.text).length > 0);
+  const lead = said.indexOf(true);
+  return lead >= 0 && lead < EDGE_WORDS && said.length - 1 - said.lastIndexOf(true) < EDGE_WORDS &&
+    said.filter(Boolean).length >= TOLERANCE * said.length;
 }
 
 function readCatalogue(input: PresenterRecordingStatusInputV2): Catalogue {
@@ -238,7 +251,8 @@ function readCatalogue(input: PresenterRecordingStatusInputV2): Catalogue {
     const said = record.reading.differences.length > 0 ? saidByWord(record, words) : null;
     return {
       record, words: words.map((word, index) => said ? { ...word, said: said[index]! } : word),
-      wholeSentence: readsWholeSentence(record, words), recording: recordings.get(record.recordingId),
+      asWritten: words.map((_word, index) => !record.reading.differences.some(({ scriptFrom, scriptTo }) => scriptFrom <= index && index < scriptTo)),
+      recording: recordings.get(record.recordingId),
       availability: input.availability?.get(record.recordingId) ?? "unknown",
     };
   });
@@ -248,12 +262,13 @@ function readCatalogue(input: PresenterRecordingStatusInputV2): Catalogue {
     (right.recording?.importOrder ?? 0) - (left.recording?.importOrder ?? 0));
   const byWord = new Map<string, Known[]>();
   const heard = new Set<string>();
+  const pictured = new Set(known.flatMap(({ recording, words }) => recording?.hasPicture ? words.map(({ wordId }) => wordId) : []));
   for (const one of known) {
     for (const { wordId } of one.words) byWord.set(wordId, [...byWord.get(wordId) ?? [], one]);
     for (const word of one.record.reading.words) if (word.heard) heard.add(word.scriptWordId);
   }
   return {
-    byId: new Map(known.map((one) => [one.record.reading.readingId, one])), byWord, heard,
+    byId: new Map(known.map((one) => [one.record.reading.readingId, one])), byWord, heard, pictured,
     recordedRevision: (analysisId) => input.recordedScripts?.get(analysisId)?.revision ?? -1,
   };
 }
@@ -298,16 +313,19 @@ interface ReadScript {
   judge: (sentence: PresenterSentence) => Judged;
 }
 
-function readableRows(document: ScriptDocumentV2): { rows: Row[]; unreadableRowIds: string[] } {
+const readableRows = (document: ScriptDocumentV2) =>
+  readable(document.activeDraft.blocks.filter((block) => block.type === "narration"));
+
+function readable(narration: readonly Row[]): { rows: Row[]; unreadableRowIds: string[] } {
   const rows: Row[] = [];
   const unreadableRowIds: string[] = [];
-  for (const block of document.activeDraft.blocks) {
-    if (block.type !== "narration" || block.state !== "active") continue;
+  for (const row of narration) {
+    if (row.state !== "active") continue;
     try {
-      presenterWords(block);
-      rows.push(block);
+      presenterWords(row);
+      rows.push(row);
     } catch {
-      unreadableRowIds.push(block.id);
+      unreadableRowIds.push(row.id);
     }
   }
   return { rows, unreadableRowIds };
@@ -320,9 +338,8 @@ function readableRows(document: ScriptDocumentV2): { rows: Row[]; unreadableRowI
  * has it.
  */
 function chosenUses(row: Row, script: PresenterScript, catalogue: Catalogue): { uses: LinkedUse[]; missing: Map<string, string[]> } {
-  const spoken = new Set(row.tokens.flatMap((token) => token.spoken === false ? [] : [token.id]));
   const places = new Map((row.presenterReadings ?? []).map((item) =>
-    [item, presenterRunWordsV2(row, item.words).map((id) => id !== null && spoken.has(id) ? id : null)] as const));
+    [item, presenterRunTokenIdsV2(row, item.words)] as const));
   const owner = new Map<string, PresenterReadingChoiceV2>();
   for (const [item, ids] of places) for (const id of ids) if (id !== null) owner.set(id, item);
   const uses: LinkedUse[] = [];
@@ -386,11 +403,9 @@ function* combinations(script: PresenterScript, sentence: PresenterSentence, cat
   for (const { wordId } of sentence.words) {
     for (const known of catalogue.byWord.get(wordId) ?? []) {
       if (!allowed(known)) continue;
+      const { words } = known;
       // Takes that say the same words are one option; the first is the best.
-      const words = known.wholeSentence ? known.words
-        // A take that stopped short counts only for what was really said.
-        : known.words.map((word) => ({ wordId: word.wordId, text: word.said ?? word.text }));
-      const key = JSON.stringify(words);
+      const key = JSON.stringify([words, known.asWritten]);
       if (seen.has(key)) continue;
       seen.add(key);
       const places = words.flatMap((word) => {
@@ -427,26 +442,96 @@ function* combinations(script: PresenterScript, sentence: PresenterSentence, cat
   yield* from(0, [...chosen]);
 }
 
+/**
+ * Does this other version of the script word the sentence in one of these ways?
+ * Only its own words count, so a join, a split or a neighbour's change does not.
+ * New words written against it do. Null when none of its words are there.
+ */
+function stillSays(there: PresenterScript, sentence: PresenterSentence, here: PresenterScript, texts: readonly string[]): boolean | null {
+  const spans: { rowId: string; from: number; to: number }[] = [];
+  for (const { wordId } of sentence.words) {
+    const place = there.wordPlaces.get(wordId);
+    if (!place) continue;
+    const at = place.sentence.startWord + place.position;
+    const open = spans.at(-1);
+    if (open?.rowId === place.sentence.rowId) {
+      open.from = Math.min(open.from, at);
+      open.to = Math.max(open.to, at);
+    } else spans.push({ rowId: place.sentence.rowId, from: at, to: at });
+  }
+  if (spans.length === 0) return null;
+  const words = spans.flatMap(({ rowId, from, to }) => {
+    const inRow = there.sentences.filter((one) => one.rowId === rowId);
+    const around = (at: number) => inRow.find((one) => one.startWord <= at && at < one.endWordExclusive)!;
+    const all = inRow.flatMap((one) => one.words);
+    const added = (at: number) => !here.wordPlaces.has(all[at]!.wordId);
+    const [first, last] = [around(from).startWord, around(to).endWordExclusive - 1];
+    while (from > first && added(from - 1)) from -= 1;
+    while (to < last && added(to + 1)) to += 1;
+    return all.slice(from, to + 1);
+  });
+  return texts.some((text) => sameSpokenWords(joined(words), text));
+}
+
+/** Every version of the script saved since the recordings, reading each version of a row once. */
+interface History {
+  /** The different versions of the rows holding any of the sentence's words. */
+  versionsOf: (sentence: PresenterSentence, after: number) => PresenterScript[];
+}
+
+function readHistory(saved: NonNullable<PresenterRecordingStatusInputV2["earlier"]>): History {
+  const rowsOf = new Map<string, Set<Row>>();
+  const order = new Map<Row, number>();
+  const versions = saved.map(({ revision, rows }) => ({ revision, rows: new Set(rows) }));
+  for (const { rows } of versions) {
+    for (const row of rows) {
+      if (order.has(row)) continue;
+      order.set(row, order.size);
+      for (const token of row.tokens) {
+        const holding = rowsOf.get(token.id) ?? new Set();
+        rowsOf.set(token.id, holding.add(row));
+      }
+    }
+  }
+  const scripts = new Map<string, PresenterScript>();
+  return { versionsOf: (sentence, after) => {
+    const holding = [...new Set(sentence.words.flatMap(({ wordId }) => [...rowsOf.get(wordId) ?? []]))];
+    const found = new Set<PresenterScript>();
+    for (const { revision, rows } of versions) {
+      if (revision <= after) continue;
+      const here = holding.filter((row) => rows.has(row));
+      const key = here.map((row) => order.get(row)).join(" ");
+      const script = scripts.get(key) ?? presenterScript(readable(here).rows);
+      scripts.set(key, script);
+      found.add(script);
+    }
+    return [...found];
+  } };
+}
+
 function readScript(
-  document: ScriptDocumentV2, catalogue: Catalogue, earlier: () => readonly { revision: number; read: ReadScript }[], before?: PresenterScript,
+  document: ScriptDocumentV2, catalogue: Catalogue, history: () => History, before?: PresenterScript,
 ): ReadScript {
   const { rows, unreadableRowIds } = readableRows(document);
   const script = presenterScript(rows, before);
   const chosen = new Map(rows.map((row) => [row.id, chosenUses(row, script, catalogue)]));
 
-  const matched = (sentence: PresenterSentence, uses: readonly LinkedUse[]): PresenterReadingEvidenceV2[] | "changed" | "not_linked" => {
+  const matched = (sentence: PresenterSentence, uses: readonly LinkedUse[]): LinkedUse[] | "changed" | "not_linked" => {
     const match = matchPresenterSentence(script, sentence, uses.map(({ use }) => use));
     if (match.kind !== "matches") return match.kind === "changed" ? "changed" : "not_linked";
-    return match.pieces.map((piece) => evidence(uses.find(({ use }) => use.readingId === piece.readingId)!, piece));
+    return match.pieces.map(({ readingId, from, to }) => {
+      const { known, use } = uses.find((one) => one.use.readingId === readingId && one.use.from <= from && to <= one.use.to)!;
+      return { known, use: { ...use, from, to } };
+    });
   };
 
-  /** Was this sentence changed after these readings were recorded, in a script saved since? */
+  const evidenceOf = (uses: readonly LinkedUse[]) => uses.map((one) => evidence(one));
+  /** Was this sentence worded otherwise after these readings were recorded, in a script saved since? */
   const changedSince = (sentence: PresenterSentence, uses: readonly LinkedUse[]): boolean => {
     const recorded = Math.max(...uses.map(({ known }) => catalogue.recordedRevision(known.record.analysisId)));
-    const ids = new Set([...sentence.words, ...uses.flatMap(({ use }) => use.words.slice(use.from, use.to + 1))].map(({ wordId }) => wordId));
-    return earlier().some(({ revision, read }) => revision > recorded &&
-      [...new Set([...ids].flatMap((id) => read.script.wordPlaces.get(id)?.sentence ?? []))]
-        .some((then) => read.judge(then).state === "changed"));
+    const readings = evidenceOf(uses);
+    const texts = [joined(sentence.words), joined(readings.map(({ scriptText }) => scriptText)), joined(readings.map(({ saidText }) => saidText))];
+    return history().versionsOf(sentence, recorded).some((then) => stillSays(then, sentence, script, texts) === false);
   };
 
   const judge = (sentence: PresenterSentence): Judged => {
@@ -465,9 +550,9 @@ function readScript(
     if (chosenHere.length > 0) {
       const readings = matched(sentence, chosenHere);
       if (typeof readings !== "string") {
-        const answer: Judged = { state: "recorded", choice: "chosen", uses: chosenHere, readings, suspended: [], missingReadingIds, waitingForRecording: false };
-        if (!waits(chosenHere)) return answer;
-        waiting = { ...answer, state: "changed", choice: "suspended", suspended: readings, waitingForRecording: true };
+        const answer: Judged = { state: "recorded", choice: "chosen", uses: readings, readings: evidenceOf(readings), suspended: [], missingReadingIds, waitingForRecording: false };
+        if (!waits(readings)) return answer;
+        waiting = { ...answer, state: "changed", choice: "suspended", suspended: answer.readings, waitingForRecording: true };
       }
     }
     const saying = sentence.words.filter((word) => spokenWords(word.text).length > 0);
@@ -478,24 +563,37 @@ function readScript(
       !anyChosen ? "none" : partly && state === "recorded" ? "partly" : "suspended";
 
     let nearest: LinkedUse[] | null = null;
+    const pictured = (list: readonly LinkedUse[]) => list.every(({ known }) => known.recording?.hasPicture);
     const any = () => true;
     const there = ({ availability }: Known) => availability !== "offline";
-    for (const [allowed, start] of [...partly ? [[any, chosenHere] as const] : [], [any, []] as const, [there, []] as const]) {
+    const passes: [(known: Known) => boolean, LinkedUse[]][] = [...partly ? [[any, chosenHere]] as [typeof any, LinkedUse[]][] : [], [any, []], [there, []]];
+    for (const [allowed, start] of passes) {
       if (allowed === there && waiting === null) break;
       let tried = 0;
+      let best: LinkedUse[] | null = null;
       for (const uses of combinations(script, sentence, catalogue, allowed, start)) {
         if ((tried += 1) > MAX_COMBINATIONS) break;
-        const readings = matched(sentence, uses);
-        if (typeof readings !== "string") {
-          const answer: Judged = { state: "recorded", choice: choice("recorded"), uses, readings,
-            suspended: choice("recorded") === "suspended" ? shares() : [], missingReadingIds, waitingForRecording: false };
-          if (!waits(uses)) return answer;
-          waiting ??= { ...answer, state: "changed", choice: choice("changed"), suspended: shares(), waitingForRecording: true };
-          break;
+        const found = matched(sentence, uses);
+        const unchosen = uses.filter((one) => !start.includes(one));
+        if (found === "changed" && nearest === null) {
+          const near = unchosen.filter((one) => saysWell(one.known, shareOf(one, script, sentence) ?? one.use));
+          if (near.length > 0) nearest = near;
         }
-        if (readings === "changed" && nearest === null && uses.some(({ known }) => known.wholeSentence)) {
-          nearest = uses.filter(({ known }) => known.wholeSentence);
-        }
+        if (typeof found === "string") continue;
+        // A take that skipped too much counts only when the script now has just what was said.
+        const usable = found.every(({ known, use }) => start.some((one) => one.known === known) || saysWell(known, use)) ||
+          sameSpokenWords(evidenceOf(found).map(({ saidText }) => saidText).join(" "), joined(sentence.words));
+        if (!usable) continue;
+        // Any usable reading with picture counts, so look on for one without a gap.
+        if (best === null || pictured(found) && !pictured(best)) best = found;
+        if (pictured(best) || !uses.some(({ use }) => use.words.some(({ wordId }) => catalogue.pictured.has(wordId)))) break;
+      }
+      if (best) {
+        const state = choice("recorded");
+        const answer: Judged = { state: "recorded", choice: state, uses: best, readings: evidenceOf(best),
+          suspended: state === "suspended" ? shares() : [], missingReadingIds, waitingForRecording: false };
+        if (!waits(best)) return answer;
+        waiting ??= { ...answer, state: "changed", choice: choice("changed"), suspended: shares(), waitingForRecording: true };
       }
     }
     if (waiting) return waiting;
@@ -517,13 +615,26 @@ function readScript(
 
 // ---- the read --------------------------------------------------------------
 
-/** For each word of a recorded sentence, the reading that has it. A word typed back follows the one beside it. */
+/**
+ * For each word of a recorded sentence, the reading that has it. A word typed
+ * back has a new ID: where two readings meet, the first one has as many of
+ * them as it is missing at its end.
+ */
 function readingOfWords(sentence: PresenterSentence, uses: readonly LinkedUse[]): { hasPicture: boolean; camera: string }[] {
-  const byWord = new Map(uses.flatMap(({ known, use }) => use.words.slice(use.from, use.to + 1).map((word, offset) =>
-    [word.wordId, { hasPicture: known.recording?.hasPicture ?? false, camera: known.record.reading.words[use.from + offset]!.camera }] as const)));
-  const found = sentence.words.map(({ wordId }) => byWord.get(wordId));
-  let last = found.find((one) => one !== undefined) ?? { hasPicture: false, camera: "unknown" };
-  return found.map((one) => last = one ?? last);
+  const places = new Map(uses.flatMap((one) => one.use.words.slice(one.use.from, one.use.to + 1).map((word, offset) =>
+    [word.wordId, { one, at: one.use.from + offset }] as const)));
+  const found = sentence.words.map(({ wordId }) => places.get(wordId));
+  const answer = found.map((place, index) => {
+    if (place) return place;
+    let before = index - 1;
+    while (before >= 0 && !found[before]) before -= 1;
+    const last = found[before];
+    const next = found.slice(index).find((one) => one !== undefined);
+    if (!last || !next || last.one === next.one) return last ?? next;
+    return last.at + index - before <= last.one.use.to ? last : next;
+  });
+  return answer.map((place) => ({ hasPicture: place?.one.known.recording?.hasPicture ?? false,
+    camera: place?.one.known.record.reading.words[place.at]!.camera ?? "unknown" }));
 }
 
 const pictureOf = (states: readonly (ProjectedTokenV2["hostState"] | undefined)[]): PresenterRecordingEntryV2["picture"] =>
@@ -545,10 +656,9 @@ export function presenterRecordingStatusV2(input: PresenterRecordingStatusInputV
 function readStatus(input: PresenterRecordingStatusInputV2) {
   const { document } = input;
   const catalogue = readCatalogue(input);
-  let past: { revision: number; read: ReadScript }[] | undefined;
-  const earlier = () => past ??= (input.earlier ?? []).map((saved) =>
-    ({ revision: saved.revision, read: readScript(saved.document, catalogue, () => []) }));
-  const read = readScript(document, catalogue, earlier);
+  let past: History | undefined;
+  const history = () => past ??= readHistory(input.earlier ?? []);
+  const read = readScript(document, catalogue, history);
   const screen = screenOf(document);
   const statusOf = new Map<PresenterSentence, PresenterSentenceStatusV2>();
   const entries: PresenterRecordingEntryV2[] = [];
@@ -566,7 +676,7 @@ function readStatus(input: PresenterRecordingStatusInputV2) {
     const marks: PresenterPickupMarkV2[] = [];
     const markWords = new Map<string, ReadonlySet<string>>();
     for (const { id, note, words } of row.presenterPickups ?? []) {
-      const here = presenterRunWordsV2(row, words).filter((word) => word !== null);
+      const here = presenterRunTokenIdsV2(row, words).filter((word) => word !== null);
       if (here.length === 0) pickupsWithoutWords.push({ rowId: row.id, id, note });
       else {
         marks.push({ id, note, startTokenId: here[0]!, endTokenId: here.at(-1)! });
@@ -607,7 +717,7 @@ function readStatus(input: PresenterRecordingStatusInputV2) {
     nothingRecorded: input.recordings.length === 0, sentences: [...statusOf.values()], entries, sections, removed,
     pickupsWithoutWords, unreadableRowIds: read.unreadableRowIds,
   };
-  return { status, statusOf, read, catalogue };
+  return { status, statusOf, read, catalogue, history };
 }
 
 function sentenceStatus(
@@ -728,19 +838,21 @@ export interface TouchedRecordedSentenceV2 {
 /**
  * The recorded sentences a proposed edit would switch to temporary voiceover or
  * remove, in script order. `proposed` is the whole script as it would become.
- * An edit that changes no spoken word touches none, even one that joins a
- * recorded sentence to one that was never recorded.
+ * A sentence switches as a whole, so two recorded ones joined while one of
+ * them changes are both named. A join or split that changes no spoken word
+ * touches none, even one that joins a recorded sentence to an unrecorded one.
  */
 export function recordedSentencesTouchedV2(input: PresenterRecordingStatusInputV2, proposed: ScriptDocumentV2): TouchedRecordedSentenceV2[] {
-  const { statusOf, read, catalogue } = readStatus(input);
-  const after = readScript(proposed, catalogue, () => [], read.script);
-  const said = (script: PresenterScript) => JSON.stringify(script.sentences.flatMap(({ spoken }) => spoken));
-  if (said(read.script) === said(after.script)) return [];
+  const { statusOf, read, catalogue, history } = readStatus(input);
+  const after = readScript(proposed, catalogue, history, read.script);
+  const reworded = (then: PresenterSentence) =>
+    [...new Set(then.words.flatMap(({ wordId }) => read.script.wordPlaces.get(wordId)?.sentence ?? []))]
+      .some((now) => stillSays(after.script, now, read.script, [joined(now.words)]) === false);
   return [...statusOf].flatMap(([sentence, status]): TouchedRecordedSentenceV2[] => {
     if (status.state !== "recorded") return [];
     const then = new Set(sentence.words.filter((word) => spokenWords(word.text).length > 0)
       .flatMap(({ wordId }) => after.script.wordPlaces.get(wordId)?.sentence ?? []));
     if (then.size === 0) return [{ sentence: status, effect: "removed" }];
-    return [...then].every((one) => after.judge(one).state === "recorded") ? [] : [{ sentence: status, effect: "changed" }];
+    return [...then].some((one) => after.judge(one).state !== "recorded" && reworded(one)) ? [{ sentence: status, effect: "changed" }] : [];
   });
 }

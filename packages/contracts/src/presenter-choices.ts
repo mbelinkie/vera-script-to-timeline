@@ -259,11 +259,15 @@ export function presenterWordChoicesV2(row: Row): Map<string, PresenterWordChoic
   return chosen;
 }
 
-/** The word now standing at each place of a saved run, by ID; null where it is gone from the row. */
-export function presenterRunWordsV2(
-  row: Row, words: { startTokenId: string; endTokenId: string; wordMarks: string },
-): (string | null)[] {
-  return locate(words, markIndex(row.tokens)).map((place) => place === null ? null : row.tokens[place]!.id);
+/**
+ * Which word of the row stands at each position of a saved run, by word ID;
+ * null for a word that is gone. A reading's run starts at its own `from`.
+ */
+export function presenterRunTokenIdsV2(row: Row, words: Pick<Words, "startTokenId" | "wordMarks">): (string | null)[] {
+  return locate(words, markIndex(row.tokens)).map((place) => {
+    const token = place === null ? undefined : row.tokens[place]!;
+    return token && token.spoken !== false ? token.id : null;
+  });
 }
 
 interface SpokenPlace { tokenId: string; readingId: string | null; position: number; end: number }
