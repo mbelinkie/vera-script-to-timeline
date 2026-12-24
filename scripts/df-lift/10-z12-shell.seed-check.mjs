@@ -48,8 +48,10 @@ async function assertRegions(next, saved, viewport, projectId) {
   assert.equal(await scroller.locator("#next-script-change").getAttribute("aria-label"), saved.document.title + " — Draft");
   assert.equal(await scroller.locator("#next-script-panel").getAttribute("aria-labelledby"), "next-script-change");
   assert.equal(await scroller.locator("#next-doc-body").count(), 1);
-  // Rows belong to separate drafts; this shell clones no prototype rows. Only the saved-project Z20 mount lives here.
-  assert.deepEqual(await scroller.locator("#next-doc-body").evaluate((el) => [...el.children].map((child) => child.id)), ["z20-script"]);
+  // Rows belong to separate drafts; this shell clones no prototype rows. Only the saved-project Z20 mount lives here,
+  // with + Add row below it while a script has no rows at all (#2034).
+  assert.deepEqual(await scroller.locator("#next-doc-body").evaluate((el) => [...el.children].map((child) => child.id)),
+    rows.length ? ["z20-script"] : ["z20-script", "z20-first-row"]);
   assert.equal(await next.locator("#next-status").innerText(), "");
   // The locked default: the scroller, a splitter and an empty side panel shell share one flex row.
   const row = next.locator("#next-body-row");

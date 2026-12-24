@@ -2548,7 +2548,8 @@ lands in `DECISIONS.md`.
 
 | Decision | Phase | Recommended default |
 | -------- | ----- | ------------------- |
-| Presence/cursor performance targets and history-retention limits | 3 | Measure on representative scripts during Slice 3.2, then set; retention must preserve checkpoint replay and attribution |
+| Presence/cursor performance targets | 3 | Measure on representative scripts during Slice 3.2, then set |
+| History-retention limits | 3 | **Decided by the Producer, December 22, 2026 ([#540](https://github.com/mbelinkie/vera-script-to-timeline/issues/540)):** keep every saved edit for now. Nothing is deleted or trimmed; the services warn when saved history takes too much space. Any later limit must preserve checkpoint replay and attribution |
 | Webpage capture viewport, settle policy, consent-banner treatment | 5 | 1920×1080 viewport, fixed settle timeout, banners handled by profile where safe, else visible in preview for manual region choice |
 | Contain-background treatment for mismatched stills | 5 | Project background preset; start with black, revisit with brand |
 | Initial transition library and default duration | 5 | Cut, cross-dissolve, dip-to-color; 12-frame default; picture-only |
