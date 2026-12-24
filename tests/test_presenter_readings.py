@@ -640,8 +640,12 @@ def _media(path: Path, *picture: str) -> Path:
 
 @pytest.fixture
 def engines(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_engines(monkeypatch, FIRST)
+
+
+def _stub_engines(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
     """Stands in for the speech engines, which are not installed here."""
-    spoken = _said(FIRST, 2.1)
+    spoken = _said(text, 2.1)
     recognition, alignment = _artifacts(spoken)
     for token, unit, (word, start, end) in zip(
         recognition["tokens"], alignment["words"], spoken, strict=True
@@ -665,10 +669,14 @@ def engines(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _run(
-    media: Path, out: Path, capsys: pytest.CaptureFixture[str], *extra: str
+    media: Path,
+    out: Path,
+    capsys: pytest.CaptureFixture[str],
+    *extra: str,
+    script_data: Json = SCRIPT,
 ) -> tuple[int, list[Json], str]:
     script = out.parent / "script.json"
-    script.write_text(json.dumps(SCRIPT))
+    script.write_text(json.dumps(script_data))
     code = pr.main([str(media), "--script", str(script), "--out", str(out), *extra])
     printed = capsys.readouterr()
     return code, [json.loads(line) for line in printed.out.splitlines()], printed.err
@@ -700,6 +708,47 @@ def test_a_sound_only_recording_is_read_on_the_given_frame_grid(
     assert recording["shotOn"] is None and recording["sync"]["state"] == "not_needed"
     (take,) = json.loads(text)["takes"]
     assert take["readings"][0]["cut"] is not None
+
+
+@pytest.mark.slow
+def test_cli_reports_ambiguous_pickup_without_a_definite_reading(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _stub_engines(monkeypatch, REPEAT)
+    media, out = _media(tmp_path / "repeat.wav"), tmp_path / "out"
+    code, events, error = _run(
+        media,
+        out,
+        capsys,
+        "--frame-rate",
+        "30/1",
+        script_data=_script([REPEAT, REPEAT]),
+    )
+    assert code == 0, error
+    assert events[-1] == {
+        "event": "finished",
+        "takes": 1,
+        "readings": 0,
+        "sentences": 2,
+        "sentencesNotRead": 2,
+    }
+    submission = json.loads((out / "presenter-analysis.json").read_text())
+    pr.checked(submission)
+    (take,) = submission["takes"]
+    assert take["readings"] == []
+    assert take["recordingSha256"] == submission["recordings"][0]["file"]["sha256"]
+    notes = json.loads((out / "analysis-notes.json").read_text())
+    assert notes["sentencesNotRead"] == [0, 1]
+    assert notes["takesThatFitOtherSentences"] == [
+        {
+            "order": 1,
+            "rowId": _id(9001),
+            "sentenceIndices": [0, 1],
+            "heardRanges": [[0, 4]],
+        }
+    ]
 
 
 def test_a_recording_with_a_picture_uses_its_own_size_and_rate(
