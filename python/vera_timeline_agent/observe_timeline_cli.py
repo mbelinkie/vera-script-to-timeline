@@ -127,6 +127,26 @@ def _source_length(item: Mapping[str, Any]) -> int:
     return duration if 0 < duration - length <= most else length
 
 
+def _compare_framing(
+    before: Mapping[str, Any], after: Mapping[str, Any]
+) -> tuple[bool, dict[str, Any] | None]:
+    """Compare recorded inspector values, tolerating newly recorded legacy keys."""
+    old, new = before.get("framing", {}), after.get("framing", {})
+    common = old.keys() & new.keys()
+    unreadable = bool(
+        (old.keys() ^ new.keys()) - (LATER_FRAMING - old.keys() if old else set())
+    )
+    change = (
+        {
+            "before": {key: old[key] for key in common},
+            "after": {key: new[key] for key in common},
+        }
+        if any(old[key] != new[key] for key in common)
+        else None
+    )
+    return unreadable, change
+
+
 def _item_change(
     before: Mapping[str, Any], after: Mapping[str, Any] | None
 ) -> dict[str, Any]:
@@ -151,15 +171,11 @@ def _item_change(
         del changes["sourceEndFrame"]
     if after.get("offline"):
         result["offline"] = True
-    old, new = before.get("framing", {}), after.get("framing", {})
-    common = old.keys() & new.keys()
-    if (old.keys() ^ new.keys()) - (LATER_FRAMING - old.keys() if old else set()):
+    unreadable_framing, framing_change = _compare_framing(before, after)
+    if unreadable_framing:
         unknown.append("framing")
-    if any(old[key] != new[key] for key in common):
-        changes["framing"] = {
-            "before": {key: old[key] for key in common},
-            "after": {key: new[key] for key in common},
-        }
+    if framing_change is not None:
+        changes["framing"] = framing_change
     statuses = []
     if (
         "durationFrames" in changes

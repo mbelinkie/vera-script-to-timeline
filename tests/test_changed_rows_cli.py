@@ -290,6 +290,54 @@ def test_untouched_timeline_has_five_unchanged_rows(
     assert all(line.endswith(": unchanged") for line in lines)
 
 
+def test_split_still_reframe_is_not_hidden(sample: tuple[Editor, Report]) -> None:
+    editor, report = sample
+    editor.split(500, only=("video", 1))
+    assert len(lines := report()) == 5
+    assert all(line.endswith(": unchanged") for line in lines)
+
+    right = editor.at("video", 1, 500)
+    right.zoom = 2.0
+    line = _only(report(), 3)
+    assert "edit not understood" in line
+    assert "reframed" in line
+    assert "Proposed:" not in line
+
+    right.zoom = 1.0
+    assert all(line.endswith(": unchanged") for line in report())
+
+
+def test_split_still_checks_last_of_multiple_pieces(
+    sample: tuple[Editor, Report],
+) -> None:
+    editor, report = sample
+    editor.split(500, only=("video", 1))
+    editor.split(550, only=("video", 1))
+    assert all(line.endswith(": unchanged") for line in report())
+    editor.at("video", 1, 550).zoom = 2.0
+    line = _only(report(), 3)
+    assert "edit not understood" in line and "reframed" in line
+    assert "Proposed:" not in line
+
+
+def test_split_still_unreadable_and_legacy_framing(
+    sample: tuple[Editor, Report], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    editor, report = sample
+    editor.split(500, only=("video", 1))
+    right = editor.at("video", 1, 500)
+    monkeypatch.setattr(
+        right,
+        "GetProperty",
+        lambda: {"ZoomX": 1.0, "Scaling": 0, "DynamicZoomEnabled": False},
+    )
+    assert all(line.endswith(": unchanged") for line in report())
+    monkeypatch.setattr(right, "GetProperty", lambda: {})
+    line = _only(report(), 3)
+    assert "edit not understood" in line and "framing" in line
+    assert "Proposed:" not in line
+
+
 def test_moved_picture_boundary_names_the_word_it_now_starts_on(
     sample: tuple[Editor, Report],
 ) -> None:
