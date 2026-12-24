@@ -61,6 +61,27 @@ function carry(reviewed: Item[], accepted: Item[], live: Item[], stale: string[]
   return result;
 }
 
+const mentions = (value: unknown, ids: ReadonlySet<string>): string[] =>
+  typeof value === "string" ? ids.has(value) ? [value] : []
+    : Array.isArray(value) ? value.flatMap((entry) => mentions(entry, ids))
+      : value !== null && typeof value === "object" ? Object.values(value).flatMap((entry) => mentions(entry, ids)) : [];
+
+/** Active transitions that share a divider, or whose rows don't meet. */
+function brokenTransitions(blocks: Item[], transitions: Item[]): Map<string, string[]> {
+  const rows = blocks.filter(({ type }) => type !== "section").map(({ id }) => id);
+  const dividers = new Set(rows.map((id, index) => `${rows[index - 1] ?? ""}|${id}`));
+  const taken = new Set<string>();
+  const broken = new Map<string, string[]>();
+  for (const { fromRowId, toRowId, state } of transitions) {
+    if (state !== "active") continue;
+    const ends = [fromRowId, toRowId].filter((id): id is string => typeof id === "string");
+    const divider = `${ends.length === 2 ? ends[0]! : ""}|${ends.at(-1) ?? ""}`;
+    if (!dividers.has(divider) || taken.has(divider)) broken.set(divider, ends);
+    taken.add(divider);
+  }
+  return broken;
+}
+
 /**
  * Write an accepted Resolve review into the shared script as one change.
  *
@@ -85,6 +106,17 @@ export function acceptReviewedScript(client: CollaborationClient, reviewed: Json
   const supporting = carry(items(draft(reviewed).supportingItems), items(draft(accepted).supportingItems),
     items(draft(live).supportingItems), stale);
   const lists = LISTS.map((key) => [key, carry(items(reviewed[key]), items(accepted[key]), items(live[key]), stale)] as const);
+  // Each list can be sound alone and still disagree with the other person's edit.
+  const transitions = lists.find(([key]) => key === "rowTransitions")![1];
+  const already = brokenTransitions(items(draft(live).blocks), items(live.rowTransitions));
+  for (const [divider, rows] of brokenTransitions(blocks, transitions)) if (!already.has(divider)) stale.push(...rows);
+  const kept = new Set(blocks.map(({ id }) => id));
+  const gone = new Set(items(draft(live).blocks).map(({ id }) => id).filter((id) => !kept.has(id)));
+  const reviewedItems = (document: JsonObject) => [...items(draft(document).supportingItems), ...LISTS.flatMap((key) => items(document[key]))];
+  const seen = new Map(reviewedItems(accepted).map((item) => [item.id, item]));
+  for (const item of [...supporting, ...lists.flatMap(([, value]) => value)]) {
+    if (!sameJson(seen.get(item.id), item)) stale.push(...mentions(item, gone));
+  }
   if (stale.length) {
     throw new ReviewAcceptError("Someone changed this part of the script since the review opened. Refresh the review.", [...new Set(stale)]);
   }

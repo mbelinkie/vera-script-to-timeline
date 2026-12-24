@@ -177,3 +177,20 @@ def test_a_read_of_another_timeline_is_refused() -> None:
     case, _ = example("C06")
     with pytest.raises(ValueError, match="another build or timeline"):
         changed_again(read(case), {**read(case), "timelineId": "other"})
+
+
+@pytest.mark.parametrize("name", ["C04", "I02"])
+@pytest.mark.parametrize(
+    "field", ["mediaId", "sourceStartFrame", "sourceEndFrame", "trackIndex"]
+)
+def test_an_added_clip_read_in_part_is_blocked(name: str, field: str) -> None:
+    case, history = example(name)
+    clip = next(
+        i
+        for r in case["observation"]["rows"]
+        for i in r["items"]
+        if "added" in i["status"]
+    )
+    clip.update({field: None, "cannotRead": [field]})
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["blockedReason"] == UNREADABLE_CLIP and card["choices"] == []

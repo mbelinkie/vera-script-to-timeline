@@ -156,6 +156,46 @@ describe("#2067 accepting a Resolve review in the shared script", () => {
     expect(rowsOf(second).map(({ id }) => id)).toEqual([first, cut, third, added.id, last]);
   });
 
+  const dissolve = (id: string, fromRowId: string, toRowId: string) => ({
+    id, fromRowId, toRowId, effect: "Cross Dissolve", settings: { durationFrames: 12, alignment: "center" }, state: "active",
+  });
+  const refusal = (work: () => void): readonly string[] => {
+    try { work(); } catch (error) { if (error instanceof ReviewAcceptError) return error.rowIds; throw error; }
+    throw new Error("Nothing was refused");
+  };
+
+  it("refuses a transition whose rows a second person has since parted", async () => {
+    const { reviewer, second, rowIds } = await open();
+    const [first, cut] = rowIds as [string, string];
+    const reviewed = structuredClone(documentOf(reviewer)) as JsonObject;
+    const accepted = { ...reviewed, rowTransitions: [dissolve("00000000-0000-4000-8000-0000000000a1", first, cut)] } as JsonObject;
+    const added = { ...structuredClone(rowsOf(second)[0]!), id: "00000000-0000-4000-8000-00000000beef", text: "Added.", tokens: [] };
+    second.change((root) => {
+      const { blocks } = (root.document as unknown as ScriptDocumentV2).activeDraft;
+      blocks.splice(blocks.findIndex(({ id }) => id === cut), 0, added);
+    });
+    await settle(...links);
+    const before = documentOf(reviewer);
+    expect(refusal(() => { acceptReviewedScript(reviewer, reviewed, accepted); })).toEqual([first, cut]);
+    expect(documentOf(reviewer)).toEqual(before);
+  });
+
+  it("refuses a second transition on one divider, and a removed row somebody now points at", async () => {
+    const { reviewer, second, rowIds } = await open();
+    const [first, cut] = rowIds as [string, string];
+    const reviewed = structuredClone(documentOf(reviewer)) as JsonObject;
+    const transition = { ...reviewed, rowTransitions: [dissolve("00000000-0000-4000-8000-0000000000a1", first, cut)] } as JsonObject;
+    const removed = structuredClone(reviewed) as JsonObject & ScriptDocumentV2;
+    removed.activeDraft.blocks = removed.activeDraft.blocks.filter(({ id }) => id !== cut);
+    second.change((root) => {
+      (root.document as JsonObject).rowTransitions = [dissolve("00000000-0000-4000-8000-0000000000b2", first, cut)];
+    });
+    await settle(...links);
+    expect(refusal(() => { acceptReviewedScript(reviewer, reviewed, transition); })).toEqual([first, cut]);
+    expect(refusal(() => { acceptReviewedScript(reviewer, reviewed, removed); })).toEqual([first, cut]);
+    expect(reviewer.undoManager.undoStack).toEqual([]);
+  });
+
   it("refuses another script's review", async () => {
     const { reviewer } = await open();
     const reviewed = structuredClone(documentOf(reviewer));

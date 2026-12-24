@@ -8,12 +8,13 @@ Rule numbers (T1, T2 ...) match the TL#1403 target-rules write-up.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from .review_narration import (
     UNVERIFIED_AUDIO,
     narration_changes,
+    still_playing,
     unexplained_speech,
 )
 from .review_presenter import PRESENTER_UNCLEAR, on_camera, presenter_visibility
@@ -23,6 +24,7 @@ from .review_transitions import (
     inbound_transition_cards,
     outbound_transition_cards,
     resolve_transitions,
+    root_track,
     script_transition_changes,
     unproved_neighbors,
 )
@@ -527,6 +529,10 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
     narration = narration_changes(fixture, observed, list(spans))
     speech = {e["owner"] for e in unexplained_speech(fixture, added)}
     unverified = {r for r, c in narration.items() if not c["verified"]} | speech
+    cut = [r for r, c in narration.items() if c.get("tokenIds")]
+    for row_id in still_playing(fixture, cut, added):
+        narration[row_id] = {"verified": False}
+        unverified.add(row_id)
     for row_id in unverified & spans.keys():
         edited.setdefault(row_id, set()).add(f"{row_id}:text")
     for row_id, change in narration.items():
@@ -546,6 +552,12 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         elif blind & {"mediaId", "sourceStartFrame", "sourceEndFrame"}:
             unreadable.add(owner)
             edited.setdefault(owner, set()).add(item["eventId"])
+    for entry in added:
+        if any(
+            entry["item"].get(f) is None
+            for f in ("mediaId", "trackIndex", "sourceStartFrame", "sourceEndFrame")
+        ):
+            unreadable.add(entry["owner"])
     presenter = presenter_visibility(
         fixture,
         spans,
@@ -563,6 +575,15 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "order": order,
         "removed": removed_rows,
         "nowOrder": now_order,
+        # Clips in a gap sit between rows, so they sort after the row they follow.
+        "places": {
+            **{r: float(i) for i, r in enumerate(now_order)},
+            **{
+                e["owner"]: (now_order.index(e["after"]) if e["after"] else -1) + 0.5
+                for e in added
+                if e["kind"] == "new-row"
+            },
+        },
         "starts": {key: span[0] for key, span in spans.items()},
         "slides": slides,
         "narration": narration,
@@ -580,7 +601,12 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
             fixture["observation"],
             fixture["baselineManifest"],
             now_order,
-            spans,
+            {
+                row: _picture_edges(
+                    fixture["baselineManifest"], saved, row, now, added, spans[row]
+                )
+                for row in now_order
+            },
             [
                 (e["item"]["startFrame"], _end(e["item"]))
                 for e in added
@@ -592,6 +618,36 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
 
 def _end(item: Mapping[str, Any]) -> int:
     return int(item["startFrame"] + item["durationFrames"])
+
+
+def _picture_edges(
+    manifest: Mapping[str, Any],
+    saved: Sequence[Mapping[str, Any]],
+    row_id: str,
+    now: Callable[[str], tuple[int, int] | None],
+    added: Sequence[Mapping[str, Any]],
+    span: tuple[int, int],
+) -> tuple[int, int]:
+    """Where a row's main pictures start and end. A transition sits on their cut,
+    which narration moved on its own does not touch."""
+    track = root_track(manifest)
+    places = [
+        place
+        for row in saved
+        if row["rowId"] == row_id
+        for i in row["items"]
+        if i["trackKind"] == "video" and i["trackIndex"] == track
+        if (place := now(i["resolveItemId"]))
+    ] + [
+        (e["item"]["startFrame"], e["item"]["durationFrames"])
+        for e in added
+        if e["owner"] == row_id
+        and e["item"].get("trackKind") == "video"
+        and e["item"].get("trackIndex") == track
+    ]
+    if not places:
+        return span
+    return min(s for s, _ in places), max(s + d for s, d in places)
 
 
 def _base_start(saved: Sequence[Mapping[str, Any]], row_id: str) -> int:
@@ -623,6 +679,8 @@ def _cover(
     )
     if not (full and opaque):
         return {}
+    if item.get("trackIndex", 1) is None:
+        return {}  # Nobody can say what it covers. Its card is Blocked.
     level = int(item.get("trackIndex", 1))
     hidden = [
         i
@@ -883,7 +941,7 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
         if card["carriedOver"]:
             card["badge"] = "Deferred last review"
         if card["blocked"]:
-            rows.sort(key=resolve["nowOrder"].index)
+            rows.sort(key=lambda r: resolve["places"].get(r, -1.0))
         elif "merge" in card["kinds"]:
             # Keep the full set for the writer, but make the surviving row the
             # sole card key so the UI and decision map still show one choice.

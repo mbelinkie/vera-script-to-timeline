@@ -94,7 +94,9 @@ def _correction(
     card: Mapping[str, Any],
 ) -> Json:
     facts, items = _what_resolve_holds(case, history, resolve, card)
-    state = json.dumps([_covered(card), card["kinds"], facts], sort_keys=True)
+    # A new build starts from new clips, so an answer never outlives its own.
+    build = case["baselineMap"].get("buildId")
+    state = json.dumps([build, _covered(card), card["kinds"], facts], sort_keys=True)
     reason = None
     if "boundaryRows" in card:
         if card.get("cannotAccept"):

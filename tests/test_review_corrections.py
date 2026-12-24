@@ -154,3 +154,14 @@ def test_correcting_a_row_beside_a_transition_is_blocked(tmp_path: Path) -> None
     after = kept(data, {}, tmp_path)
     (card,) = outbound_cards(data, after)[0]
     assert card["rows"] == ["r13"] and card["blockedReason"] == NEIGHBOR_UNPROVED
+
+
+def test_a_correction_never_outlives_its_build(tmp_path: Path) -> None:
+    """The editor deletes the transition again after an update put it back."""
+    data = with_transitions(built=[plan()])
+    after = kept(data, {}, tmp_path)
+    assert outbound_review_input(data, (), after)["resolveCorrections"]
+    data["baselineMap"]["buildId"] = "the-next-build"
+    given = outbound_review_input(data, (), after)
+    assert given["resolveCorrections"] == []
+    assert given["staleCorrections"] == given["resolveChangedRows"] == ["r13|r14"]

@@ -346,3 +346,25 @@ console.log(JSON.stringify(check(JSON.parse(readFileSync(0, 'utf8')))));
     )
     assert json.loads(checked.stdout)["valid"], checked.stdout[:600]
     assert json.loads(result)["rowTransitions"][0]["toRowId"] == uid("r14")
+
+
+def test_moving_only_the_narration_leaves_the_transition_alone() -> None:
+    data = case(built=[plan()], seen=[native()])
+    row = next(r for r in data["observation"]["rows"] if r["rowId"] == "r14")
+    voice = next(i for i in row["items"] if "-a1-" in i["eventId"])
+    voice.update(
+        status=["moved"], changes={"startFrame": {"before": CUT, "after": CUT + 10}}
+    )
+    assert [c["rows"] for c in inbound_review(data)["cards"]] == [["r14"]]
+
+
+def test_a_transition_that_lost_its_cut_is_unknown_not_removed() -> None:
+    data = case(built=[plan()], seen=[native()])
+    row = next(r for r in data["observation"]["rows"] if r["rowId"] == "r14")
+    picture = next(i for i in row["items"] if "-v1-" in i["eventId"])
+    picture.update(
+        status=["moved"], changes={"startFrame": {"before": CUT, "after": CUT + 3}}
+    )
+    cards = inbound_review(data)["cards"]
+    (card,) = [c for c in cards if "boundaryRows" in c]
+    assert card["rows"] == ["r13|r14"] and card["kinds"] == ["transition-unknown"]

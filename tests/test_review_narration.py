@@ -363,3 +363,30 @@ def test_the_sentence_left_behind_reads_as_a_sentence(
     text: str, cut: str, expected: str
 ) -> None:
     assert edits(text, cut) == expected
+
+
+@pytest.mark.parametrize("track", [1, 3])
+def test_words_still_playing_in_a_moved_piece_are_not_cut(track: int) -> None:
+    """The editor cut the tail off and put it somewhere else on the timeline."""
+    case, history = example("C02")
+    saved = next(r for r in case["baselineMap"]["rows"] if r["rowId"] == "r8")
+    voice = next(i for i in saved["items"] if i["eventId"] == "r8-a1-vo-r8")
+    new_speech(case)
+    case["observation"]["rows"][-1]["items"][0].update(
+        mediaId=voice["mediaId"],
+        trackIndex=track,
+        startFrame=2400,
+        durationFrames=33,
+        sourceStartFrame=267,
+        sourceEndFrame=300,
+    )
+    cards = inbound_review(case, history)["cards"]
+    card = next(c for c in cards if "r8" in c["rows"])
+    assert card["blockedReason"] == UNVERIFIED_AUDIO and "cutWords" not in card
+
+
+def test_speech_in_a_gap_is_blocked_without_losing_the_review() -> None:
+    case, history = example("C04")
+    case["observation"]["rows"][-1]["items"][0]["trackKind"] = "audio"
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["rows"] == ["r4b"] and card["blockedReason"] == UNVERIFIED_AUDIO

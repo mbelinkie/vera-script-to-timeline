@@ -150,6 +150,30 @@ def narration_changes(
     return out
 
 
+def still_playing(
+    case: Mapping[str, Any], cut: Sequence[str], added: Sequence[Mapping[str, Any]]
+) -> set[str]:
+    """Rows whose cut words may still be heard in a piece placed elsewhere."""
+    narration = {
+        e["eventId"]
+        for e in case["baselineManifest"]["events"]
+        if e["kind"] == "narration"
+    }
+    sounds = [e["item"] for e in added if e["item"].get("trackKind") == "audio"]
+    return {
+        row["rowId"]
+        for row in case["baselineMap"]["rows"]
+        for item in row["items"]
+        if row["rowId"] in cut
+        and item["eventId"] in narration
+        # Either ID missing means nobody can say it isn't the same recording.
+        and any(
+            not item.get("mediaId") or s.get("mediaId") in (None, item["mediaId"])
+            for s in sounds
+        )
+    }
+
+
 def unexplained_speech(
     case: Mapping[str, Any], added: Sequence[Mapping[str, Any]]
 ) -> list[Mapping[str, Any]]:

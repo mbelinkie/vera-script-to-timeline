@@ -14,6 +14,7 @@ from .observe_timeline_cli import _source_length
 from .review_target_rules import (
     _events_by_row,
     _kinds,
+    _runs,
     inbound_review,
     resolve_changes,
     script_changes,
@@ -758,10 +759,13 @@ def reconcile_script(
         if "rows-moved" in card_kinds:
             current = {b["id"]: b for b in blocks}
             # A row the script deleted is restored from the baseline.
-            passage = [current.get(k) or deepcopy(baseline[k]) for k in keys]
-            blocks[:] = [b for b in blocks if b["id"] not in keys]
+            # A row that only traded a clip with a moved one stays where it is.
+            moved = [k for k in keys if k in changes["moved"]]
+            blocks[:] = [b for b in blocks if b["id"] not in moved]
             structural = True
-            _insert(blocks, passage, starts[keys[0]], starts)
+            for run in _runs(moved, changes["nowOrder"]):
+                passage = [current.get(k) or deepcopy(baseline[k]) for k in run]
+                _insert(blocks, passage, starts[run[0]], starts)
         for key in card["rows"]:
             index = next((i for i, b in enumerate(blocks) if b["id"] == key), None)
             if index is None:

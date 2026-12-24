@@ -63,7 +63,7 @@ def _values(transition: Mapping[str, Any] | None) -> Json | None:
     return {k: transition[k] for k in _VALUES if k in transition}
 
 
-def _root_track(manifest: Mapping[str, Any]) -> int:
+def root_track(manifest: Mapping[str, Any]) -> int:
     root = manifest.get("roles", {}).get("primaryRootTrackId")
     return next((t["index"] for t in manifest.get("tracks", []) if t["id"] == root), 1)
 
@@ -124,7 +124,7 @@ def resolve_transitions(
         if any(end <= s and e <= start for s, e in new_rows):
             continue
         cuts[boundary_id(left, right)] = start if start == end else None
-    root = _root_track(manifest)
+    root = root_track(manifest)
     now: dict[str, list[Json]] = {}
     for found in observation["transitions"]:
         start, end = found.get("startFrame"), found.get("endFrame")
@@ -152,7 +152,15 @@ def resolve_transitions(
             "durationFrames": end - start,
             "cannotAccept": NOT_AT_A_DIVIDER,
         }
-        now.setdefault(boundary_id(row, row), []).append(value)
+        # Perhaps a built one whose cut has moved away under it: never "removed".
+        built = [
+            key
+            for key in before
+            if key in cuts and cuts[key] is None and row in boundary_rows(key)
+        ]
+        if built and found["trackIndex"] == root:
+            value["cannotAccept"] = UNKNOWN_EFFECT
+        now.setdefault(built[0] if built else boundary_id(row, row), []).append(value)
     for key in before.keys() - cuts.keys():
         out["parted"].append(key)
     for key in sorted(before.keys() | now.keys()):

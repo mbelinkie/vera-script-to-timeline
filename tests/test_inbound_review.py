@@ -104,6 +104,31 @@ def test_accepting_c13_records_both_pairings_from_one_answer() -> None:
     assert "sensor-opening_0817" not in names["r6"]
 
 
+def test_accepting_a_trade_with_a_moved_row_moves_only_that_row() -> None:
+    data = case("C13")
+    order = ["r7", "r8", "r6"]
+    for row in data["observation"]["rows"]:
+        if row["rowId"] not in order:
+            continue
+        saved = next(
+            r for r in data["baselineMap"]["rows"] if r["rowId"] == row["rowId"]
+        )
+        by = 1500 + 300 * order.index(row["rowId"]) - saved["startFrame"]
+        for item, before in zip(row["items"], saved["items"], strict=True):
+            item["status"] = ["moved"]
+            item.setdefault("changes", {})["startFrame"] = {
+                "before": before["startFrame"],
+                "after": before["startFrame"] + by,
+            }
+    (card,) = inbound_review(data)["cards"]
+    assert sorted(card["rows"]) == ["r6", "r7"]
+    script = json.dumps(data["currentDocument"]).encode()
+    answers = {card["rows"][0]: "Accept Resolve"}
+    blocks = json.loads(reconcile_script(script, data, answers))["activeDraft"]
+    ids = [b["id"] for b in blocks["blocks"] if b["type"] != "section"]
+    assert ids[4:9] == ["r5", "r7", "r8", "r6", "r9"]
+
+
 def test_move_into_gap_and_duplicate_media() -> None:
     data = case("C04")
     rows = data["observation"]["rows"]
