@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
+import { pdfPageManifestDigest, readPdfPageManifest, verifyPdfPagePin,
+  type PdfPagePinV1, type PdfPageRepresentationManifestV1 } from "@vera/contracts/pdf-page-representation";
+import { CaptureServiceError, readPinnedLocalPdfCapture, type CaptureService } from "@vera/public-page-capture";
 import { findYouTubePresentationOwnerV2, resolveYouTubePresentationV2, evaluateYouTubePresentation,
   DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT, validateScriptDocumentV2, type YouTubePresentationResolutionV2 } from "@vera/contracts/authoring-v2";
 import type { ResearchPresentationTiming, PresentationTime } from "@vera/contracts/research-presentation-timing";
@@ -13,12 +17,26 @@ export type PresentationPins = Pick<YouTubePresentationV2, "capture" | "template
 export type PresentationHead = { revision: number; digest: string; document: ScriptDocumentV2 };
 export type PresentationEvidence = { timing: ResearchPresentationTiming; footage: SourceSpan | null; durationSeconds?: number };
 export type CaptureRaster = { pin: YouTubePresentationV2["capture"]; png: Uint8Array };
+/** Original protected selection association, supplied only by the trusted provider. */
+export type PresentationCaptureSelection = {
+  reference: DraftOccurrenceReference;
+  rasterArtifactId: string;
+  useDecisionId?: string;
+};
+export type PresentationCaptureSelectionPort = (principal: PrincipalRef, document: ScriptDocumentV2,
+  rowId: string, payloadId: string, pin: YouTubePresentationV2["capture"],
+  signal: AbortSignal) => Promise<PresentationCaptureSelection | undefined>;
+export type PresentationPdf = { pin: PdfPagePinV1; manifest: PdfPageRepresentationManifestV1; base64: string };
+type PresentationPdfService = Parameters<typeof readPinnedLocalPdfCapture>[0] &
+  Pick<CaptureService, "readPageRepresentationManifest" | "validateAuthoringReference">;
 /** Host-owned only. Must authorize the immutable raster for this exact placement;
  * a pin alone proves neither availability nor access to the bytes. */
 export type PresentationReadPort = {
   selectedPins?: (document: ScriptDocumentV2, rowId: string, payloadId: string) => Promise<PresentationPins | undefined>;
   readCapture?: (document: ScriptDocumentV2, rowId: string, payloadId: string,
     pin: YouTubePresentationV2["capture"], signal: AbortSignal) => Promise<CaptureRaster | undefined>;
+  readSelectedPdf?: (document: ScriptDocumentV2, rowId: string, payloadId: string,
+    raster: CaptureRaster, signal: AbortSignal) => Promise<PresentationPdf | undefined>;
 };
 
 export function presentationOwner(document: ScriptDocumentV2, rowId: string, payloadId: string) {
@@ -46,6 +64,85 @@ export function verifiedCapture(pin: YouTubePresentationV2["capture"] | undefine
   if (!width || !height || width > 8192 || height > 16384 ||
       width * PAGE_HEIGHT !== height * PAGE_WIDTH) return null;
   return { pin, width, height, mimeType: "image/png" as const, base64: bytes.toString("base64") };
+}
+
+/** Both the saved occurrence and original protected selection pass the
+ * CaptureService reference boundary; a matching digest is not a grant. */
+export async function readSelectedPresentationPdf(service: PresentationPdfService, select: PresentationCaptureSelectionPort,
+  principal: PrincipalRef, document: ScriptDocumentV2, rowId: string, payloadId: string,
+  raster: CaptureRaster, signal: AbortSignal): Promise<PresentationPdf | undefined> {
+  signal.throwIfAborted();
+  const saved = presentationOwner(document, rowId, payloadId)?.payload.youtubePresentation;
+  if (!saved?.enabled) return undefined;
+  const verified = verifiedCapture(saved.capture, raster);
+  if (!verified) return undefined;
+  const selection = await select(principal, document, rowId, payloadId, saved.capture, signal);
+  signal.throwIfAborted();
+  if (!selection) return undefined;
+  const reference: DraftOccurrenceReference = { kind: "draft_occurrence", projectId: document.projectId,
+    resourceId: document.id, resourceVersionDigest: document.liveContentHash, occurrenceId: payloadId };
+  const original = selection.reference;
+  if (original.kind !== reference.kind || original.projectId !== reference.projectId ||
+      original.resourceId !== reference.resourceId || original.occurrenceId !== reference.occurrenceId ||
+      !/^sha256:[0-9a-f]{64}$/u.test(original.resourceVersionDigest)) {
+    throw new CaptureServiceError("resource_not_found", "Unknown selected occurrence.");
+  }
+  const { captureId, revisionId, rasterDigest } = saved.capture;
+  const { projectId } = reference;
+  try {
+    await service.validateAuthoringReference(projectId, reference, principal);
+    const { revision } = await service.getRevision(projectId, revisionId, principal);
+    if (revision.projectId !== projectId || revision.revisionId !== revisionId || revision.captureId !== captureId ||
+        revision.artifact.artifactId !== selection.rasterArtifactId ||
+        revision.artifact.digest !== rasterDigest || revision.artifact.width !== verified.width ||
+        revision.artifact.height !== verified.height || revision.artifact.byteLength !== raster.png.byteLength)
+      throw new CaptureServiceError("version_conflict", "Selected capture identity changed.");
+    if (revision.status === "review_required") {
+      if (!selection.useDecisionId) throw new CaptureServiceError("revision_requires_review", "Selected capture requires review.");
+      await service.verifyAuthoringUseDecision(projectId, revisionId, selection.useDecisionId, reference, principal);
+    } else if (selection.useDecisionId) {
+      throw new CaptureServiceError("version_conflict", "Unexpected selected capture use decision.");
+    }
+    signal.throwIfAborted();
+    const retained = await service.readPageRepresentationManifest(projectId, revisionId, original, principal);
+    signal.throwIfAborted();
+    if (!retained) return undefined;
+    let manifest: PdfPageRepresentationManifestV1;
+    try { manifest = readPdfPageManifest(retained.manifest); }
+    catch { return undefined; }
+    if (manifest.projectId !== projectId || manifest.captureId !== captureId || manifest.revisionId !== revisionId ||
+        manifest.raster.artifactId !== selection.rasterArtifactId || manifest.raster.digest !== rasterDigest ||
+        manifest.raster.width !== verified.width || manifest.raster.height !== verified.height ||
+        manifest.raster.byteLength !== raster.png.byteLength ||
+        pdfPageManifestDigest(manifest) !== retained.manifestDigest) {
+      throw new CaptureServiceError("version_conflict", "Selected representation identity changed.");
+    }
+    if (manifest.outcome !== "pdf" || manifest.logicalRegion.x !== 0 || manifest.logicalRegion.y !== 0 ||
+        manifest.logicalRegion.width * PAGE_HEIGHT !== manifest.logicalRegion.height * PAGE_WIDTH) return undefined;
+    const pin: PdfPagePinV1 = { projectId, captureId, revisionId, rasterArtifactId: selection.rasterArtifactId,
+      rasterDigest, manifestDigest: retained.manifestDigest, pdfArtifactId: manifest.pdf.artifactId, pdfDigest: manifest.pdf.digest };
+    const result = await readPinnedLocalPdfCapture(service, { pin, selectionReferenceDigest: original.resourceVersionDigest,
+      ...(selection.useDecisionId && { useDecisionId: selection.useDecisionId }) }, reference, principal);
+    try { verifyPdfPagePin(result.manifest, pin, result.bytes); }
+    catch { return undefined; }
+    await service.validateAuthoringReference(projectId, reference, principal);
+    signal.throwIfAborted();
+    return { pin, manifest: result.manifest, base64: Buffer.from(result.bytes).toString("base64") };
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof CaptureServiceError && error.code === "object_verification_unavailable") return undefined;
+    throw error;
+  }
+}
+
+export function presentationIdentity(head: PresentationHead, rowId: string, payloadId: string,
+  owner: NonNullable<ReturnType<typeof presentationOwner>>) {
+  return { projectId: head.document.projectId, documentId: head.document.id, revision: head.revision,
+      digest: head.digest, rowEditRevision: head.document.rowEditRevision ?? 0, rowId, payloadId,
+      placementId: owner.slot?.id ?? rowId, rowVersion: owner.row.version,
+      sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
+      researchProjectId: owner.researchClip.researchProjectId, clipId: owner.researchClip.clipId,
+      clipVersion: owner.researchClip.clipVersion };
 }
 
 export type YouTubePresentationProjection = {
@@ -130,12 +227,7 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
   } : null;
   const capture = validCandidate ? verifiedCapture(pins?.capture, raster) : null;
   return {
-    identity: { projectId: head.document.projectId, documentId: head.document.id, revision: head.revision,
-      digest: head.digest, rowEditRevision: head.document.rowEditRevision ?? 0, rowId, payloadId,
-      placementId: owner.slot?.id ?? rowId, rowVersion: owner.row.version,
-      sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
-      researchProjectId: owner.researchClip.researchProjectId, clipId: owner.researchClip.clipId,
-      clipVersion: owner.researchClip.clipVersion },
+    identity: presentationIdentity(head, rowId, payloadId, owner),
     saved, timing, resolution, timeline, cameraSamples, staticPreview, trimRange,
     pageWidth: PAGE_WIDTH, pageHeight: PAGE_HEIGHT, capture,
     captureStatus: capture ? "ready" as const : pins ? "unavailable" as const : "selection_unavailable" as const,

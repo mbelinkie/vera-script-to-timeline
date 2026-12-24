@@ -14,10 +14,11 @@ import type {
 } from "@vera/contracts/v2";
 
 import { ProjectAuthError } from "@vera/project-authorization";
+import { CaptureServiceError } from "@vera/public-page-capture";
 import { videoFormatTimeline, type SettingsView } from "@vera/project-documents";
 
 import type { AuthoringResearchAccess } from "./authoring.js";
-import { presentationOwner, projectYouTubePresentation,
+import { presentationOwner, presentationIdentity, projectYouTubePresentation, verifiedCapture,
   type PresentationEvidence, type PresentationReadPort } from "./youtube-presentation-projection.js";
 
 export interface ResearchMediaConfig {
@@ -543,6 +544,21 @@ async function handlePresentationRead(request: Request, value: Record<string, un
     const owner = presentationOwner(head.document, value.rowId, value.payloadId);
     if (!owner) return response(404, { error: "research_occurrence_unavailable" });
     await authorizePresentationPin(research, config.projectId, owner.researchClip);
+    if (value.action === "presentation_pdf") {
+      const saved = owner.payload.youtubePresentation;
+      const raster = saved?.enabled && port.readSelectedPdf ?
+        await port.readCapture?.(head.document, value.rowId, value.payloadId, saved.capture, request.signal) : undefined;
+      const pdf = raster && saved && verifiedCapture(saved.capture, raster) ?
+        await port.readSelectedPdf?.(head.document, value.rowId, value.payloadId, raster, request.signal) : undefined;
+      await authorizePresentationPin(research, config.projectId, owner.researchClip);
+      const latest = await read();
+      if (!latest.ok) return latest;
+      if (!matches(await latest.json() as SavedHead)) return stale();
+      request.signal.throwIfAborted();
+      return response(200, { status: pdf ? "ready" : "unavailable",
+        identity: presentationIdentity(head, value.rowId, value.payloadId, owner),
+        ...(pdf ?? {}) });
+    }
     const evidence = await readYouTubePresentationEvidence(research, config, head.document,
       value.rowId, value.payloadId, request.signal);
     const pins = owner.payload.youtubePresentation ??
@@ -576,6 +592,9 @@ async function handlePresentationRead(request: Request, value: Record<string, un
   } catch (error) {
     request.signal.throwIfAborted();
     if (error instanceof ProjectAuthError) throw error;
+    if (error instanceof CaptureServiceError) {
+      return response(error.status === 401 ? 403 : error.status, { error: "youtube_presentation_pdf_refused" });
+    }
     if (error instanceof ResearchReadError) {
       return response(error.status === 401 ? 403 : error.status, { error: "youtube_presentation_evidence_unavailable" });
     }
@@ -590,7 +609,7 @@ export async function handleResearchMedia(
   const input: unknown = await request.json().catch(() => null);
   if (!input || typeof input !== "object" || Array.isArray(input)) return response(400, { error: "invalid_request" });
   const value = input as Record<string, unknown>;
-  if (value.action === "presentation") {
+  if (value.action === "presentation" || value.action === "presentation_pdf") {
     if (!presentation) return response(503, { error: "youtube_presentation_unavailable" });
     return handlePresentationRead(request, value, config, research, projects, authorization, presentation);
   }

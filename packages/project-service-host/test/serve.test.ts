@@ -36,6 +36,8 @@ import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "..
 import { unusedLoopbackPort } from "./loopback-port.js";
 import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
+import { presentationPdfFixture } from "./youtube-presentation-pdf-fixture.js";
+import type { CaptureService } from "@vera/public-page-capture";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
 
@@ -4321,6 +4323,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     const pins = { capture: raster.pin, template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
     const selectedPins = vi.fn<NonNullable<YouTubePresentationHostPort["selectedPins"]>>().mockResolvedValue(pins);
     const readCapture = vi.fn<NonNullable<YouTubePresentationHostPort["readCapture"]>>().mockResolvedValue(raster);
+    const pdf = presentationPdfFixture(f.head.document, row.payload.payloadId, raster);
     const fake = fakeResearchCatalog();
     fake.state.clipExtras = { version: OLD_VERSION };
     confirmTranscript({ fake });
@@ -4352,7 +4355,11 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     }] as never[] }) : member(sql));
     const server = await startQaServer({ ...config, authoringToken: privateToken }, {
       ...h, researchCatalog: fake.catalog, researchMedia: cut.config,
-      ...(injected ? { youtubePresentationSelection: selectedPins, youtubePresentationCapture: readCapture } : {}),
+      ...(injected ? { youtubePresentationSelection: selectedPins, youtubePresentationCapture: readCapture,
+        youtubePresentationPdfSelection: pdf.select,
+        // Isolated byte-port fixture; all invoked CaptureService methods are typed mocks.
+        pageAuthoring: { capture: pdf.service as unknown as CaptureService },
+      } : {}),
     });
     running.push(server);
     const origin = `http://127.0.0.1:${config.port}`;
@@ -4361,13 +4368,15 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       headers: { ...headers, "X-VERA-Launch": server.authoringLaunchCode! } });
     expect(enrollment.status).toBe(200);
     const { sessionProof } = await enrollment.json() as { sessionProof: string };
-    const read = () => fetch(`${origin}/authoring/research-media`, { method: "POST",
+    const read = (action = "presentation") => fetch(`${origin}/authoring/research-media`, { method: "POST",
       headers: { ...headers, "X-VERA-Session": sessionProof }, body: JSON.stringify({
         timelineProjectId: TIMELINE_PROJECT, expectedRevision: f.head.revision,
         expectedDigest: f.head.digest, expectedRowEditRevision: f.head.document.rowEditRevision ?? 0,
-        rowId: row.id, payloadId: row.payload.payloadId, action: "presentation",
+        rowId: row.id, payloadId: row.payload.payloadId, action,
       }) });
     expect((await read()).status).toBe(403);
+    expect((await read("presentation_pdf")).status).toBe(403);
+    expect(pdf.select).not.toHaveBeenCalled();
     expect(selectedPins).not.toHaveBeenCalled();
     expect(readCapture).not.toHaveBeenCalled();
     active = true;
@@ -4404,6 +4413,22 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       expect(selectedPins).toHaveBeenCalledTimes(1);
       expect(readCapture).toHaveBeenCalledExactlyOnceWith(f.head.document, row.id, row.payload.payloadId, raster.pin, expect.any(AbortSignal));
     } else expect(readCapture).not.toHaveBeenCalled();
+    const pdfResponse = await read("presentation_pdf");
+    expect(pdfResponse.status).toBe(200);
+    expect(pdfResponse.headers.get("cache-control")).toBe("no-store");
+    expect(await pdfResponse.json()).toMatchObject({ status: injected ? "ready" : "unavailable",
+      identity: { rowId: row.id, payloadId: row.payload.payloadId, revision: f.head.revision },
+      ...(injected && { pin: pdf.pin, manifest: pdf.manifest, base64: pdf.bytes.toString("base64") }),
+    });
+    if (injected) {
+      expect(pdf.select).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ principalKind: "user", principalId: expect.any(String) }),
+        f.head.document, row.id, row.payload.payloadId, raster.pin, expect.any(AbortSignal));
+      const principal = pdf.select.mock.calls[0]![0];
+      expect(pdf.service.readPinnedPdfArtifact).toHaveBeenCalledExactlyOnceWith(pdf.pin, pdf.selection.reference, principal);
+    } else expect(pdf.select).not.toHaveBeenCalled();
+    active = false;
+    expect((await read("presentation_pdf")).status).toBe(403);
   }, 120_000);
 
   it("accepts a saved YouTube gesture only with the verified cut and trusted selected pins", async () => {

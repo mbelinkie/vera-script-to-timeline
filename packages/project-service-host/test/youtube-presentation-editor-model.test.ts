@@ -3,12 +3,15 @@ import { compareTrim } from "../browser/next/youtube-trim-impact.js";
 import { compareTrimProjections, normalizedSupport, previewTrim, proposedInterval, proposedUse,
   trimItems, trimSnapshot } from "../browser/next/youtube-trim-projection.js";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
+import { presentationPdfFixture } from "./youtube-presentation-pdf-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import { createResearchClipOccurrenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { presentationTimeBase, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
 import type { ResearchWordEvidence } from "@vera/contracts/research-clip-client";
 import type { YouTubePresentationV2 } from "@vera/contracts/v2";
 import { ProjectAuthError } from "@vera/project-authorization";
+import { CaptureServiceError } from "@vera/public-page-capture";
+import type { PrincipalRef } from "@vera/contracts";
 import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport, cropResolution,
   viewportSelection, selectionFromTimeline, reconcileSelection, presentationReadBody,
@@ -19,7 +22,7 @@ import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighligh
 import { addCameraFrame, cameraLayout, changeCameraCrop, changeCameraEdge, changeCameraTransition, deleteCameraFrame } from "../browser/next/youtube-camera-editor-model.js";
 import { evaluateYouTubeCamera } from "@vera/contracts/youtube-presentation-evaluator";
 import { layoutLane, validateTimeline, wordAction, wordSeek } from "../browser/next/youtube-timeline-model.js";
-import { projectYouTubePresentation, verifiedCapture, type PresentationEvidence } from "../src/youtube-presentation-projection.js";
+import { projectYouTubePresentation, verifiedCapture, readSelectedPresentationPdf, type PresentationEvidence, type PresentationReadPort } from "../src/youtube-presentation-projection.js";
 import { handleResearchMedia } from "../src/research-media-authoring.js";
 import type { AuthoringResearchAccess } from "../src/authoring.js";
 
@@ -368,6 +371,43 @@ describe("guarded presentation read and immutable capture", () => {
     expect(verifiedCapture(raster.pin, { ...raster, png: Buffer.from("other") })).toBeNull();
     expect(verifiedCapture(raster.pin, undefined)).toBeNull();
   });
+  it("reads only the selected registered PDF through the current and original saved references", async () => {
+    const { head, row, card } = fixture();
+    const raster = captureFixture(pins().capture);
+    row.payload.youtubePresentation = { ...pins(), capture: raster.pin, enabled: true, frames: [], groups: [] };
+    const { service, select, selection, pin, manifest, bytes } = presentationPdfFixture(head.document, card.payloadId, raster);
+    const principal: PrincipalRef = { principalKind: "user", principalId: researchId(999900) };
+    const signal = new AbortController().signal;
+    const read = () => readSelectedPresentationPdf(service, select, principal, head.document, row.id, card.payloadId, raster, signal);
+    const current = { ...selection.reference, resourceVersionDigest: head.document.liveContentHash };
+    expect(await read()).toEqual({ pin, manifest, base64: bytes.toString("base64") });
+    expect(select).toHaveBeenCalledExactlyOnceWith(principal, head.document, row.id, card.payloadId, raster.pin, signal);
+    expect(service.readPageRepresentationManifest).toHaveBeenCalledExactlyOnceWith(head.document.projectId,
+      raster.pin.revisionId, selection.reference, principal);
+    expect(service.readPinnedPdfArtifact).toHaveBeenCalledExactlyOnceWith(pin, selection.reference, principal);
+    expect(service.validateAuthoringReference).toHaveBeenCalledWith(head.document.projectId, current, principal);
+
+    select.mockResolvedValueOnce(undefined);
+    expect(await read()).toBeUndefined();
+    service.readPageRepresentationManifest.mockResolvedValueOnce(null);
+    expect(await read()).toBeUndefined();
+    select.mockResolvedValueOnce({ ...selection, reference: { ...selection.reference, occurrenceId: researchId(999999) } });
+    await expect(read()).rejects.toMatchObject({ code: "resource_not_found" });
+    select.mockResolvedValueOnce({ ...selection, rasterArtifactId: researchId(999999) });
+    await expect(read()).rejects.toMatchObject({ code: "version_conflict" });
+    service.validateAuthoringReference.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    await expect(read()).rejects.toMatchObject({ status: 403 });
+    service.readPinnedPdfArtifact.mockRejectedValueOnce(new CaptureServiceError("object_verification_unavailable", "Unavailable"));
+    expect(await read()).toBeUndefined();
+    service.readPinnedPdfArtifact.mockResolvedValueOnce({ manifest, bytes: Buffer.from("changed") });
+    expect(await read()).toBeUndefined();
+    service.readPinnedPdfArtifact.mockRejectedValueOnce(new CaptureServiceError("resource_not_found", "Refused"));
+    await expect(read()).rejects.toMatchObject({ status: 404 });
+    const abort = new AbortController();
+    select.mockImplementationOnce(async () => { abort.abort(); return selection; });
+    await expect(readSelectedPresentationPdf(service, select, principal, head.document,
+      row.id, card.payloadId, raster, abort.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
   it("checks permission, exact saved head and owner, and missing provider without worker calls", async () => {
     const doc = researchStashFixture(false).doc;
     const row = researchOccurrence(990100, false);
@@ -385,7 +425,7 @@ describe("guarded presentation read and immutable capture", () => {
     const config = { projectId: doc.projectId, cwd: "/not-used", mediaRoot: "/not-used", python: "/not-used" };
     const body = { timelineProjectId: doc.projectId, expectedRevision: 4, expectedDigest: hash,
       expectedRowEditRevision: 0, rowId: row.id, payloadId: row.payload.payloadId, action: "presentation" };
-    const post = (input: unknown = body, port = {}) => handleResearchMedia(new Request("http://localhost/authoring/research-media", {
+    const post = (input: unknown = body, port: PresentationReadPort = {}) => handleResearchMedia(new Request("http://localhost/authoring/research-media", {
       method: "POST", body: JSON.stringify(input),
     }), config, research, projects, "synthetic", port);
     authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
@@ -417,6 +457,39 @@ describe("guarded presentation read and immutable capture", () => {
       return Promise.resolve(raster);
     });
     await expect(post(body, { readCapture: revoke })).rejects.toMatchObject({ status: 403 });
+    const pdfBody = { ...body, action: "presentation_pdf" };
+    const absent = await post(pdfBody);
+    expect(absent.status).toBe(200);
+    expect(absent.headers.get("cache-control")).toBe("no-store");
+    expect(await absent.json()).toMatchObject({ status: "unavailable" });
+    const pdf = presentationPdfFixture(doc, row.payload.payloadId, raster);
+    const principal: PrincipalRef = { principalKind: "user", principalId: researchId(999900) };
+    const readSelectedPdf: NonNullable<PresentationReadPort["readSelectedPdf"]> =
+      (...args) => readSelectedPresentationPdf(pdf.service, pdf.select, principal, ...args);
+    const pdfPort = { readCapture, readSelectedPdf };
+    expect((await post({ ...pdfBody, pin: pdf.pin }, pdfPort)).status).toBe(400);
+    const readyPdf = await post(pdfBody, pdfPort);
+    expect(readyPdf.status).toBe(200);
+    expect(readyPdf.headers.get("cache-control")).toBe("no-store");
+    expect(await readyPdf.json()).toMatchObject({ status: "ready", pin: pdf.pin, manifest: pdf.manifest,
+      base64: pdf.bytes.toString("base64"), identity: { rowId: row.id, payloadId: row.payload.payloadId, revision: 4 } });
+    pdf.service.readPinnedPdfArtifact.mockImplementationOnce(async () => {
+      latest = { ...head, revision: 5 };
+      return { manifest: pdf.manifest, bytes: pdf.bytes };
+    });
+    const stalePdf = await post(pdfBody, pdfPort);
+    expect(stalePdf.status).toBe(409);
+    expect(await stalePdf.json()).not.toHaveProperty("base64");
+    latest = head;
+    pdf.service.readPinnedPdfArtifact.mockImplementationOnce(async () => {
+      authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+      return { manifest: pdf.manifest, bytes: pdf.bytes };
+    });
+    await expect(post(pdfBody, pdfPort)).rejects.toMatchObject({ status: 403 });
+    pdf.service.readPageRepresentationManifest.mockRejectedValueOnce(new CaptureServiceError("action_not_allowed", "Refused"));
+    const deniedPdf = await post(pdfBody, pdfPort);
+    expect(deniedPdf.status).toBe(403);
+    expect(await deniedPdf.json()).not.toHaveProperty("base64");
     expect(projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
   });
 });

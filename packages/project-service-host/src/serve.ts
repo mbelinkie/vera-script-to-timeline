@@ -24,6 +24,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, 
 
 import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { readSelectedPresentationPdf, type PresentationCaptureSelectionPort } from "./youtube-presentation-projection.js";
 import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
@@ -99,6 +100,8 @@ export interface QaHostInfrastructure {
   youtubePresentationSelection?: NonNullable<YouTubePresentationHostPort["selectedPins"]>;
   /** Optional authorized reader of an immutable pinned capture. No acquisition here. */
   youtubePresentationCapture?: NonNullable<YouTubePresentationHostPort["readCapture"]>;
+  /** Original protected occurrence association from a configured capture provider. */
+  youtubePresentationPdfSelection?: PresentationCaptureSelectionPort;
   /** Without a token, Report a problem answers that it is not set up. */
   problemReports?: ProblemReportConfig;
   /** Trusted, already-validated quote registry; absent means legacy EV24 only. */
@@ -423,10 +426,17 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     };
     const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) => savePresentationAs(
       await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity), projectId, input);
-    const presentationPorts = {
+    const presentationPorts = (principalFor: () => Promise<PrincipalRef>) => ({
       ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
       ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
-    };
+      ...(infrastructure.youtubePresentationPdfSelection && {
+        readSelectedPdf: async (...args: Parameters<NonNullable<YouTubePresentationHostPort["readSelectedPdf"]>>) => {
+          const service = infrastructure.pageAuthoring?.capture, select = infrastructure.youtubePresentationPdfSelection;
+          if (!service || !select) return undefined;
+          return readSelectedPresentationPdf(service, select, await principalFor(), ...args);
+        },
+      }),
+    });
     const accountAuthoringFor = (principal: PrincipalRef): AccountAuthoring => {
       const authorizeTimelineProject = async (projectId: string, action: "view_document" | "edit_document" = "view_document") => {
         await auth.authorizeRequest(projectId, principal, action);
@@ -436,11 +446,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
-        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
+        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts(() => Promise.resolve(principal)) } };
     };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts },
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts(() => auth.authenticateRequest(
+          new Request(origin, { headers: { authorization } }), identity)) },
         infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
           readSavedHead, origin, authorization) : undefined,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
