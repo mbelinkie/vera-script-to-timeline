@@ -574,6 +574,23 @@ describe("cuts", () => {
     expect(presenterEdit(withFootageBetween(broken), takes)).toMatchObject({ plays: [{}, {}], cuts: [{ withinTake: true, playsOn: false, picture: "hidden" }] });
   });
 
+  it("a row VERA can't read breaks the take too, and a heading does not", () => {
+    const { document, takes } = straightThrough(1000, false);
+    const withBetween = (block: object) => {
+      const between = structuredClone(document);
+      between.activeDraft.blocks.splice(1, 0, block as never);
+      return presenterEdit(between, takes);
+    };
+    const damaged = rowOf(9, "Seven eight nine.");
+    damaged.tokens[1]!.spoken = false;
+    const result = withBetween(damaged);
+    expect(result.rowsNotRead).toEqual([damaged.id]);
+    expect(result.plays).toHaveLength(2);
+    expect(result.cuts).toMatchObject([{ playsOn: false, picture: "unknown", jumpCut: null }]);
+    const heading = withBetween({ type: "section", id: id(78), orderKey: "m", title: "Next", version: 1 });
+    expect(heading).toMatchObject({ plays: [{}], cuts: [{ playsOn: true }] });
+  });
+
   it("footage in a row of its own between them hides the join", () => {
     const start = rowsOf(2);
     const takes = madeTakes(start, [{ row: 0, reads: "R" }, { row: 1, reads: "R" }]);

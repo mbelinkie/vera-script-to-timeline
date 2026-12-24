@@ -810,9 +810,9 @@ interface Stretch { pieces: Piece[] | null; line: Line; playsOn: boolean }
 /**
  * A cut is a change of take, a jump inside one, or the edit between two rows,
  * even where the recording runs on there. Only one take split by a row break
- * plays straight across it, unless a row of footage comes between.
+ * plays straight across it, unless another row plays between.
  */
-function stretchesOf(lines: readonly Line[], apart: ReadonlySet<string>): Stretch[] {
+function stretchesOf(lines: readonly Line[], apart: ReadonlyMap<string, Between>): Stretch[] {
   const stretches: Stretch[] = [];
   for (const line of lines) {
     if (!line.pieces) stretches.push({ pieces: null, line, playsOn: false });
@@ -875,22 +875,32 @@ function savedReadings(rows: readonly NarrationBlockV2[]) {
 const sameCut = (left: PresenterCutV2["at"], right: PresenterCutV2["at"]): boolean =>
   left.tokenId === right.tokenId && left.fromReadingId === right.fromReadingId && left.toReadingId === right.toReadingId;
 
-/** Pairs of neighbouring rows with footage in a row of its own between them. */
-function rowsSetApart(document: ScriptDocumentV2): Set<string> {
-  const apart = new Set<string>();
-  let footage = false;
+type Between = "footage" | "unread_row";
+
+/**
+ * What plays between a row and the one before it, by the later row's ID. Only
+ * rows of footage and narration take time in the build; headings and
+ * directions do not. An unread row's words play, but nobody can say how.
+ */
+function betweenRowsOf(document: ScriptDocumentV2, rowsNotRead: readonly string[]): Map<string, Between> {
+  const found = new Map<string, Between>();
+  let between: Between | null = null;
   for (const block of document.activeDraft.blocks) {
-    if (block.type === "visual_only") footage = true;
+    if (block.type === "visual_only") between ??= "footage";
     if (block.type !== "narration" || block.state !== "active" || !block.tokens.some((token) => token.spoken !== false)) continue;
-    if (footage) apart.add(block.id);
-    footage = false;
+    if (rowsNotRead.includes(block.id)) {
+      between = "unread_row";
+      continue;
+    }
+    if (between) found.set(block.id, between);
+    between = null;
   }
-  return apart;
+  return found;
 }
 
 function cutsOf(
   document: ScriptDocumentV2, rows: readonly NarrationBlockV2[], stretches: readonly Stretch[],
-  pictures: ReadonlyMap<string, WordPicture>, apart: ReadonlySet<string>,
+  pictures: ReadonlyMap<string, WordPicture>, apart: ReadonlyMap<string, Between>,
 ): (PresenterCut | null)[] {
   const atWord = savedReadings(rows);
   const unfilled = unfilledPayloads(document);
@@ -916,7 +926,8 @@ function cutsOf(
     const from = side(last, before);
     const to = side(first, next);
     const shown = [before.shows, next.shows];
-    const picture = shown.includes("visual") || (betweenRows && apart.has(into.rowId)) ? "hidden" : shown.includes("unknown") ? "unknown" : "visible";
+    const other = betweenRows ? apart.get(into.rowId) : undefined;
+    const picture = shown.includes("visual") || other === "footage" ? "hidden" : shown.includes("unknown") || other ? "unknown" : "visible";
     const jumps = !right.playsOn && picture === "visible" && from?.hasPicture === true && to?.hasPicture === true && from.framing === to.framing;
     // Two people can decide about one cut at the same instant; `set_cut` puts the records together the same way.
     const record = (right.line.row.presenterCuts ?? []).filter((cut) => sameCut(cut.at, at))
@@ -1045,7 +1056,7 @@ export function presenterEdit(document: ScriptDocumentV2, takes: PresenterTakes,
   const wanted = options.rowIds && new Set(options.rowIds);
   const include = (rowId: string) => wanted === undefined || wanted.has(rowId);
 
-  const apart = rowsSetApart(document);
+  const apart = betweenRowsOf(document, rowsNotRead);
   const stretches = stretchesOf(lines, apart);
   const allCuts = cutsOf(document, activeRows(document), stretches, pictures, apart);
   const cuts = allCuts.filter((cut) => cut !== null && include(cut.rowId)) as PresenterCut[];
