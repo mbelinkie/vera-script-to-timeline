@@ -130,7 +130,7 @@ export function createEdits({ document, status, remount }) {
   const listeners = new Set(), receiptListeners = new Set();
   let retainedInput = "";
   // Why the page is closing (Research #286), in front of any words still here to copy.
-  let notice = "";
+  let notice = () => "";
   let receiptSequence = 0;
   const publish = receipt => { for (const listener of receiptListeners) listener(receipt); };
   async function actionReceipt(owner, sequence, result, message) {
@@ -146,7 +146,7 @@ export function createEdits({ document, status, remount }) {
   const notify = () => {
     const state = writer?.read();
     // Preserve pending input and the writer's explanation; invalidate an obsolete trim receipt.
-    if (state) status.textContent = [notice || state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
+    if (state) status.textContent = [notice() || state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };

@@ -250,6 +250,11 @@ describe.skipIf(!hasPostgres)("closing a catalog project from Authoring", () => 
     // One person is looking, the other has the panel open. Both are told.
     const [writer, reader] = [await open("editor", id), await open("viewer", id)];
     await writer.page.locator("[data-gear]").click();
+    // The list takes a moment to answer. A page on its way there opens no new live connection either.
+    for (const { page } of [writer, reader]) await page.route(url => url.pathname === "/", async route => {
+      await new Promise(done => { setTimeout(done, 800); });
+      await route.fulfill({ contentType: "text/html", body: "<title>Projects</title>" });
+    });
     const writes: string[] = [];
     for (const { page } of [writer, reader]) page.on("request", request => {
       if (!["GET", "HEAD"].includes(request.method())) writes.push(request.method() + " " + request.url());

@@ -90,22 +90,26 @@ function openSettings(options, loading) {
 
 // The project closed under this page (Research #286): say so, and go to the project list. Nothing typed
 // from here on is sent. Words that were never saved stay on the page if the person chooses not to leave.
-let leaving = false;
+// Settles only for someone who stayed: until then the page opens no new live connection.
+let leaving;
 function leaveProject(left) {
-  if (leaving) return;
-  leaving = true;
+  if (leaving) return leaving;
+  let stayed;
+  leaving = new Promise(resolve => { stayed = resolve; });
   const say = staying => {
     // Kept words follow this in the same narrow line, so nothing more goes in front of them.
-    const text = leavingText(left.kind, left.name, staying) +
+    // They can also come back after this, so each redraw asks again.
+    const text = () => leavingText(left.kind, left.name, staying) +
       (staying && !edits.hasRetainedInput() ? " Copy anything you want to keep, then reload the page." : "");
-    status.textContent = text;
+    status.textContent = text();
     edits.setNotice(text);
   };
   status.setAttribute("role", "alert");
   say(false);
   leaveForProjects(window, { actorId, ...left });
   // Still here: the browser asked, and this person chose to stay.
-  setTimeout(() => say(true), 1500);
+  setTimeout(() => { say(true); stayed(); }, 1500);
+  return leaving;
 }
 // Access ended for good. Only the catalog can say that the project itself is closed to this person;
 // a sign-in that ended, or no answer, keeps the page and its own message.
@@ -130,7 +134,7 @@ function regionReceipt(project) {
     accessEnded: () => void explainEnd(),
     refreshPresenceAccess(fresh) {
       // Archived while it was open here. A project opened while archived stays, to be looked at.
-      if (fresh.archived && !receipt.headerContext.archived && projectSettings?.closure)
+      const left = fresh.archived && !receipt.headerContext.archived && projectSettings?.closure &&
         leaveProject({ kind: "archived", name: savedProject?.project.title ?? project.project.title, interrupted: true });
       receipt.headerContext.archived = fresh.archived === true;
       // Only the guarded, same-actor presence refresh reaches this callback.
@@ -157,6 +161,7 @@ function regionReceipt(project) {
         // This lightweight refresh does not read the producer roster.
         context.memberCount = null;
       }
+      return left;
     } };
   if (liveScript) receipt.freshComment = capture => liveScript.freshComment(capture, commentAccount);
   return receipt;
