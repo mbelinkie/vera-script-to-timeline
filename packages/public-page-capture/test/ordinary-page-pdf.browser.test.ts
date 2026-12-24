@@ -113,6 +113,7 @@ describe("ordinary guarded browser PDF qualification", () => {
 
   it.each([
     { name: "off-region text", html: fixture('<p style="position:absolute;top:1500px">Off-region text</p>') },
+    { name: "tall article with embedded video", html: fixture('<video width="200" height="120"></video><article style="height:2800px">Tall article</article>') },
     { name: "canvas", html: fixture('<canvas width="40" height="40"></canvas>', "", 'document.querySelector("canvas").getContext("2d").fillRect(0,0,40,40)') },
     { name: "iframe", html: fixture('<iframe srcdoc="<p>Frame text</p>"></iframe>') },
     ...["open", "closed"].map(mode => ({ name: `a canvas inside a shadow tree, ${mode}`, html: fixture('<div id="host"></div>', "", `

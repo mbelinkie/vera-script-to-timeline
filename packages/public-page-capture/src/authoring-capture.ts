@@ -10,7 +10,7 @@ import { PDF_PAGE_MAX_BYTES, readResearchPdfPagePin, verifyResearchPdfPageBytes,
 import { sha256, stableUuid } from "./crypto.js";
 import { CaptureServiceError } from "./errors.js";
 import { validateProvenance } from "./contracts.js";
-import { CAPTURE_PROFILE_V1, CAPTURE_PROFILE_V2 } from "./profile.js";
+import { CAPTURE_PROFILE_V1, CAPTURE_PROFILE_V2, ORDINARY_PAGE_ENGINE_PROFILE } from "./profile.js";
 import { verifyPng } from "./raster.js";
 import type { CaptureArtifactRead, CaptureService } from "./service.js";
 
@@ -32,13 +32,15 @@ const commandIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
  * Never set conditional selection for an authoring candidate. */
 export async function acquireAuthoringCapture(service: AcquirePort, projectId: string, principal: PrincipalRef,
   input: { commandId: string; url: string; regionIntent: CreateCaptureRequest["regionIntent"] } |
-    { commandId: string; captureId: string; expectedCaptureRowVersion: number }) {
+    { commandId: string; captureId: string; expectedCaptureRowVersion: number },
+  qualification?: "ordinary_page_engine") {
   if (!commandIdPattern.test(input.commandId)) throw new Error("Invalid acquisition command identity.");
+  const profile = qualification === "ordinary_page_engine" ? ORDINARY_PAGE_ENGINE_PROFILE : CAPTURE_PROFILE_V2;
   const captureId = "url" in input ? (await service.createCapture({
     schemaVersion: "public-page-capture-api/v1", messageType: "create_capture", projectId,
     clientRequestId: randomUUID(), idempotencyKey: stableUuid(["authoring-create", input.commandId]),
     requestedUrl: input.url, regionIntent: input.regionIntent, acquisitionPolicy: { kind: "now" },
-    captureProfileId: CAPTURE_PROFILE_V2.profileId, captureProfileVersion: CAPTURE_PROFILE_V2.profileVersion,
+    captureProfileId: profile.profileId, captureProfileVersion: profile.profileVersion,
   }, principal)).capture.captureId : input.captureId;
   return (await service.requestCaptureJob({
     schemaVersion: "public-page-capture-api/v1", messageType: "request_capture_job", projectId, captureId,

@@ -34,6 +34,7 @@ import {
 import {
   CAPTURE_PROFILE_V1_DIGEST,
   CAPTURE_PROFILE_V2_DIGEST,
+  ORDINARY_PAGE_ENGINE_PROFILE,
   OUTPUT_HEIGHT,
   OUTPUT_WIDTH,
   YOUTUBE_WATCH_CAPTURE_PROFILE,
@@ -42,6 +43,8 @@ import { locatePassage, type PassageRect } from "./passage.js";
 import { observationProfileName, observationSchemaVersion, type CaptureObservationProvenance } from "./observation-provenance.js";
 import { qualifiedWatchVideoId, youTubeWatchAdapter } from "./youtube-watch.js";
 import type { PdfObservation, PdfObservationQualification } from "./pdf-observation.js";
+import { createOrdinaryPageEngineCapture, isOrdinaryPageEngineUrl, type OrdinaryPageEngineQualification, type OrdinaryPageGeometry } from "./ordinary-page-engine.js";
+import { ordinaryPagePdfAdapter } from "./ordinary-page-pdf.js";
 import type { CaptureService } from "./service.js";
 
 export type CaptureWorkerProtocolPort = Pick<
@@ -73,6 +76,7 @@ export interface LocalCaptureWorkerDependencies {
   readonly protocol: CaptureWorkerProtocolPort;
   readonly runtime: CaptureWorkerRuntime;
   readonly youtubePdfQualification?: PdfObservationQualification;
+  readonly ordinaryPageQualification?: OrdinaryPageEngineQualification & { readonly chrome?: PdfObservationQualification };
   readonly browserType?: typeof chromium;
   readonly delay?: (milliseconds: number) => Promise<void>;
   readonly id?: () => string;
@@ -111,6 +115,8 @@ interface BrowserObservation {
   readonly highlightRects: readonly PassageRect[];
   readonly raster: Buffer;
   readonly pdfObservation?: PdfObservation;
+  readonly engineGeometry?: OrdinaryPageGeometry;
+  readonly pageEngine?: { name: string; version: string };
   readonly title: string | null;
   readonly warnings: readonly string[];
 }
@@ -170,7 +176,7 @@ function leaseProof(
   };
 }
 
-function stagedDescriptor(staged: StagedObject, profile?: CaptureProfileV1): StagedObjectDescriptor {
+function stagedDescriptor(staged: StagedObject, profile?: CaptureProfileV1, geometry?: OrdinaryPageGeometry): StagedObjectDescriptor {
   if (staged.purpose === "pdf") throw new Error("PDF staging requires the internal representation path.");
   if (staged.purpose === "raster") {
     return {
@@ -180,8 +186,8 @@ function stagedDescriptor(staged: StagedObject, profile?: CaptureProfileV1): Sta
       digest: staged.digest,
       byteLength: staged.byteLength,
       mimeType: "image/png",
-      width: profile ? profile.render.viewportWidth * profile.render.deviceScaleFactor : OUTPUT_WIDTH,
-      height: profile ? profile.render.viewportHeight * profile.render.deviceScaleFactor : OUTPUT_HEIGHT,
+      width: geometry ? Math.round(geometry.viewport.width * geometry.deviceScaleFactor) : profile ? profile.render.viewportWidth * profile.render.deviceScaleFactor : OUTPUT_WIDTH,
+      height: geometry ? Math.round(geometry.viewport.height * geometry.deviceScaleFactor) : profile ? profile.render.viewportHeight * profile.render.deviceScaleFactor : OUTPUT_HEIGHT,
       encoding: "png",
       color: "srgb",
       alpha: "opaque",
@@ -495,6 +501,13 @@ function buildRevisionProvenance(
     startedMonotonic,
   } = input;
   const duration = elapsedMilliseconds(startedMonotonic);
+  const geometry = observation.engineGeometry ?? {
+    viewport: { width: assignment.profile.render.viewportWidth, height: assignment.profile.render.viewportHeight },
+    deviceScaleFactor: assignment.profile.render.deviceScaleFactor,
+  };
+  const width = Math.round(geometry.viewport.width * geometry.deviceScaleFactor);
+  const height = Math.round(geometry.viewport.height * geometry.deviceScaleFactor);
+
   const warnings = observation.warnings.map((code) => ({
     code,
     message: "The capture policy blocked or bounded a page behavior.",
@@ -518,7 +531,7 @@ function buildRevisionProvenance(
     authorization: workerAuthorization(runtime, decisionId, finishedAt),
     request: workerRequest(assignment, finishedAt),
     network: revisionNetwork(input),
-    runtime: runtimeRecord(runtime, assignment.profile, cleanProfileId),
+    runtime: { ...runtimeRecord(runtime, assignment.profile, cleanProfileId), ...(observation.pageEngine ? { browser: "synthetic_fixture", browserVersion: observation.pageEngine.version, pageEngine: observation.pageEngine, ...geometry } : {}) },
     timing: provenanceTiming(
       assignment,
       runtime,
@@ -534,13 +547,13 @@ function buildRevisionProvenance(
         mediaType: "image/png",
       },
       encoding: "png",
-      width: assignment.profile.render.viewportWidth * assignment.profile.render.deviceScaleFactor,
-      height: assignment.profile.render.viewportHeight * assignment.profile.render.deviceScaleFactor,
+      width,
+      height,
       capturedRegion: {
         x: 0,
         y: 0,
-        width: assignment.profile.render.viewportWidth * assignment.profile.render.deviceScaleFactor,
-        height: assignment.profile.render.viewportHeight * assignment.profile.render.deviceScaleFactor,
+        width,
+        height,
       },
       highlightRects: observation.highlightRects,
       decoder: "pngjs-7",
@@ -708,9 +721,11 @@ export class LocalPublicPageCaptureWorker {
   private readonly id: () => string;
   private readonly now: () => Date;
   private active = 0;
+  private readonly ordinaryCapture: ReturnType<typeof createOrdinaryPageEngineCapture> | undefined;
 
   constructor(private readonly dependencies: LocalCaptureWorkerDependencies) {
     this.browserType = dependencies.browserType ?? chromium;
+    this.ordinaryCapture = dependencies.ordinaryPageQualification ? createOrdinaryPageEngineCapture(dependencies.ordinaryPageQualification) : undefined;
     this.delay =
       dependencies.delay ??
       (async (milliseconds) =>
@@ -720,7 +735,7 @@ export class LocalPublicPageCaptureWorker {
   }
 
   async runOnce(): Promise<CaptureWorkerRunResult> {
-    if (this.active >= (this.dependencies.youtubePdfQualification ? 1 : 2)) {
+    if (this.active >= (this.dependencies.youtubePdfQualification || this.ordinaryCapture ? 1 : 2)) {
       throw new Error("The worker concurrency limit is already reached.");
     }
     this.active += 1;
@@ -736,6 +751,7 @@ export class LocalPublicPageCaptureWorker {
     // Watch provenance v2 is synthetic only, so a live worker never offers the
     // profile. The PDF is a further opt-in; without it the capture keeps its PNG.
     const watchAdmitted = runtime.evidenceClass === "synthetic" && runtime.sandbox === "synthetic_fixture";
+    const ordinaryAdmitted = watchAdmitted && this.ordinaryCapture !== undefined;
     const qualification = watchAdmitted ? this.dependencies.youtubePdfQualification : undefined;
     const claimed = await protocol.claimLease({
       schemaVersion: "public-page-capture-worker/v1",
@@ -746,13 +762,15 @@ export class LocalPublicPageCaptureWorker {
         CAPTURE_PROFILE_V1_DIGEST,
         CAPTURE_PROFILE_V2_DIGEST,
         ...(watchAdmitted ? [YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest] : []),
+        ...(ordinaryAdmitted ? [ORDINARY_PAGE_ENGINE_PROFILE.profileDigest] : []),
       ],
     });
     const assignment = claimed.assignment;
     if (
       assignment.profile.profileDigest !== CAPTURE_PROFILE_V1_DIGEST &&
       assignment.profile.profileDigest !== CAPTURE_PROFILE_V2_DIGEST &&
-      !(watchAdmitted && assignment.profile.profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest)
+      !(watchAdmitted && assignment.profile.profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest) &&
+      !(ordinaryAdmitted && assignment.profile.profileDigest === ORDINARY_PAGE_ENGINE_PROFILE.profileDigest)
     ) {
       throw new Error("The claimed capture profile is not supported.");
     }
@@ -795,12 +813,15 @@ export class LocalPublicPageCaptureWorker {
 
     try {
       const watch = assignment.profile.profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest;
+      const ordinary = assignment.profile.profileDigest === ORDINARY_PAGE_ENGINE_PROFILE.profileDigest;
       const videoId = watch ? qualifiedWatchVideoId(assignment.exactRequestedUrl) : null;
       if (watch && !videoId) throw new CaptureDenied("invalid_url", "The watch qualification URL is not admitted.", "url_parse");
-      const adapter = videoId ? youTubeWatchAdapter(videoId, () => undefined, qualification) : undefined;
+      const chromeQualification = ordinary ? this.dependencies.ordinaryPageQualification?.chrome : undefined;
+      const adapter = videoId ? youTubeWatchAdapter(videoId, () => undefined, qualification) : chromeQualification ? ordinaryPagePdfAdapter(chromeQualification) : undefined;
       const guard = this.dependencies.guardFactory(assignment.profile);
       // Fetch and validate every redirect before untrusted bytes reach Chromium.
       const topLevel = await guard.fetch(assignment.exactRequestedUrl);
+      if (ordinary && (!isOrdinaryPageEngineUrl(assignment.exactRequestedUrl) || !isOrdinaryPageEngineUrl(topLevel.finalUrl) || inspectPublicUrl(assignment.exactRequestedUrl).canonicalUrl !== inspectPublicUrl(topLevel.finalUrl).canonicalUrl)) throw new CaptureDenied("invalid_url", "The fixture engine requires an unchanged ordinary page URL.", "url_parse");
       if (runtime.evidenceClass === "live") {
         realConnectionCount += topLevel.trace.actualConnectionCount;
       }
@@ -820,14 +841,8 @@ export class LocalPublicPageCaptureWorker {
           : new Error("Lease heartbeat failed.");
       }
 
-      browser = await launchCaptureBrowser(this.browserType);
-      browserLaunched = true;
-      context = await newCaptureContext(browser, assignment.profile);
-      const captured = await new PublicPageBrowserCapture(
-        assignment.profile,
-        this.delay, undefined, adapter,
-        startedMonotonic + assignment.profile.stability.hardDeadlineMilliseconds,
-      ).capture(context, guard, topLevel, assignment.regionIntent, async () => {
+      const recordNavigation = async () => {
+        if (navigationStarted) return;
         await protocol.recordNavigationStart({
           schemaVersion: "public-page-capture-worker/v1",
           messageType: "record_navigation_start",
@@ -839,7 +854,36 @@ export class LocalPublicPageCaptureWorker {
           ),
         });
         navigationStarted = true;
-      });
+      };
+      const region = assignment.regionIntent;
+      const engineResult = ordinary && this.ordinaryCapture ? await this.ordinaryCapture({
+        url: assignment.exactRequestedUrl, widthPoints: assignment.profile.render.viewportWidth * 0.75,
+        ...(region?.kind === "passage" ? { quote: { text: region.exact,
+          surroundingWords: { ...(region.prefix === undefined ? {} : { before: region.prefix }),
+            ...(region.suffix === undefined ? {} : { after: region.suffix }) } } } : {}),
+      }, assignment.profile.stability.hardDeadlineMilliseconds - (performance.now() - startedMonotonic), recordNavigation) : undefined;
+      if (engineResult?.kind === "refused") {
+        const code = engineResult.reason === "blocked_address" ? "blocked_destination" :
+          engineResult.reason === "timed_out" ? "attempt_deadline" : "page_engine_refused";
+        throw new CaptureDenied(code, "The ordinary page engine did not retain an observation.", "response", navigationStarted);
+      }
+      let captured: { observation: BrowserObservation; network: NetworkObservation };
+      if (engineResult?.kind === "engine") {
+        captured = { observation: { raster: engineResult.raster, title: safeTitle(engineResult.title),
+          warnings: engineResult.warnings, highlightRects: engineResult.highlightRects,
+          pdfObservation: engineResult.pdfObservation, engineGeometry: engineResult.geometry, pageEngine: engineResult.engine },
+          network: { frames: [], responses: [topLevel], subresources: [], topLevel } };
+      } else {
+        browser = await launchCaptureBrowser(this.browserType);
+        browserLaunched = true;
+        context = await newCaptureContext(browser, assignment.profile);
+        captured = await new PublicPageBrowserCapture(
+          assignment.profile, this.delay, undefined, adapter,
+          startedMonotonic + assignment.profile.stability.hardDeadlineMilliseconds,
+        ).capture(context, guard, topLevel, assignment.regionIntent, recordNavigation);
+        if (engineResult?.kind === "chrome" && !captured.observation.pdfObservation)
+          captured = { ...captured, observation: { ...captured.observation, pdfObservation: { outcome: "raster_only", reason: engineResult.reason } } };
+      }
       if (runtime.evidenceClass === "live") {
         realConnectionCount += captured.network.responses
           .slice(1)
@@ -855,9 +899,9 @@ export class LocalPublicPageCaptureWorker {
           : new Error("Lease heartbeat failed.");
       }
       this.assertWithinDeadline(startedMonotonic, assignment.profile);
-      await context.close();
+      await context?.close();
       context = null;
-      await browser.close();
+      await browser?.close();
       browser = null;
 
       const finishedAt = this.now();
@@ -893,14 +937,14 @@ export class LocalPublicPageCaptureWorker {
         clientRequestId: this.id(),
         lease: proof,
         commitNonce: assignment.commitNonce,
-        raster: stagedDescriptor(rasterStaged, assignment.profile),
+        raster: stagedDescriptor(rasterStaged, assignment.profile, captured.observation.engineGeometry),
         provenanceObject: stagedDescriptor(provenanceStaged),
         warningCodes: [...captured.observation.warnings],
         reviewClassification:
           captured.observation.warnings.length === 0
             ? "ready"
             : "review_required",
-      }, watch ? captured.observation.pdfObservation ?? { outcome: "raster_only", reason: "not_qualified" } : undefined);
+      }, watch || ordinary ? captured.observation.pdfObservation ?? { outcome: "raster_only", reason: "not_qualified" } : undefined);
       return {
         kind: "committed",
         response,

@@ -7,7 +7,7 @@ import { PNG } from "pngjs";
 
 import type { ProjectAuthorizationPort } from "../../src/authorization.js";
 import { CapabilitySigner, sha256 } from "../../src/crypto.js";
-import { applyPdfRepresentationMigration, applyPublicCaptureMigration, SingleClientCaptureDatabase } from "../../src/database.js";
+import { applyOrdinaryPageEngineMigration, applyPdfRepresentationMigration, applyPublicCaptureMigration, SingleClientCaptureDatabase } from "../../src/database.js";
 import { RestrictedRequestCipher } from "../../src/envelope.js";
 import { MemoryImmutableObjectStore, type ImmutableObjectStorePort } from "../../src/object-store.js";
 import type { PdfObservationQualification } from "../../src/pdf-observation.js";
@@ -70,6 +70,7 @@ export interface WatchServiceOptions {
   readonly inspect?: PdfObservationQualification["inspect"];
   /** False leaves out the opt-in representation migration. */
   readonly representation?: boolean;
+  readonly ordinaryEngine?: boolean;
   readonly authorization?: ProjectAuthorizationPort;
 }
 
@@ -84,12 +85,13 @@ export async function watchService(options: WatchServiceOptions = {}) {
   const db = options.db ?? new PGlite();
   await db.waitReady;
   if (!options.reopened) {
-    await (options.representation === false ? applyPublicCaptureMigration : applyPdfRepresentationMigration)(db);
+    await (options.ordinaryEngine ? applyOrdinaryPageEngineMigration : options.representation === false ? applyPublicCaptureMigration : applyPdfRepresentationMigration)(db);
   }
   await db.query("UPDATE public_page_capture_settings SET enabled = true WHERE setting_name = 'public_page_capture_execution'");
   const objects = options.objects ?? new MemoryImmutableObjectStore();
   const service = new CaptureService({
     authorization: options.authorization ?? everyone,
+    ...(options.ordinaryEngine && { ordinaryPageEngineQualificationEnabled: true }),
     ...(options.inspect && { inspectQualifiedPdf: options.inspect }),
     capabilities: new CapabilitySigner(Buffer.alloc(32, 2)),
     cipher: new RestrictedRequestCipher(Buffer.alloc(32, 1)),
@@ -122,9 +124,11 @@ export async function requestWatchCapture(service: CaptureService): Promise<stri
 /** The real leased worker, in Chromium, with the synthetic transport. */
 export function watchWorker(service: CaptureService, transport: PinnedTransport,
   youtubePdfQualification?: PdfObservationQualification,
-  settle: () => Promise<void> = () => Promise.resolve()): LocalPublicPageCaptureWorker {
+  settle: () => Promise<void> = () => Promise.resolve(),
+  ordinaryPageQualification?: import("../../src/worker.js").LocalCaptureWorkerDependencies["ordinaryPageQualification"]): LocalPublicPageCaptureWorker {
   return new LocalPublicPageCaptureWorker({
     protocol: service,
+    ...(ordinaryPageQualification && { ordinaryPageQualification }),
     ...(youtubePdfQualification && { youtubePdfQualification }),
     guardFactory: (profile) => new PublicEgressGuard(
       { resolve: () => Promise.resolve([{ address: "8.8.8.8", family: 4 }]) }, transport, {

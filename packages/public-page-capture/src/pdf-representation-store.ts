@@ -3,6 +3,7 @@ import {
   PDF_PAGE_MANIFEST_SCHEMA, PDF_PAGE_MAX_BYTES, pdfPageManifestDigest, readPdfPageManifest,
   type PdfFallbackReason, type PdfPageRepresentationManifestV1,
 } from "@vera/contracts/pdf-page-representation";
+import type { OrdinaryPageGeometry } from "./ordinary-page-engine.js";
 import { sha256 } from "./crypto.js";
 import type { SqlClient } from "./database.js";
 import { ObjectStoreError, type ImmutableObjectStorePort } from "./object-store.js";
@@ -34,13 +35,14 @@ function storageFailureCode(error: unknown): string {
  */
 export async function verifyOptionalPdf(
   observation: PdfObservation, raster: Buffer, profile: CaptureProfileV1,
-  inspect: PdfObservationQualification["inspect"],
+  inspect: PdfObservationQualification["inspect"], geometry?: OrdinaryPageGeometry,
 ): Promise<PdfObservation> {
   if (observation.outcome === "raster_only") return observation;
   const refuse = (reason: PdfFallbackReason): RasterOnly => ({ ...fallback(reason), printed: {
     byteLength: observation.bytes.length, printMilliseconds: observation.printMilliseconds } });
-  const { viewportWidth: width, viewportHeight: height, deviceScaleFactor } = profile.render;
-  const viewport = { width, height };
+  const viewport = geometry?.viewport ?? { width: profile.render.viewportWidth, height: profile.render.viewportHeight };
+  const { width, height } = viewport;
+  const deviceScaleFactor = geometry?.deviceScaleFactor ?? profile.render.deviceScaleFactor;
   const playerRect = observation.playerRect;
   if (!Buffer.isBuffer(observation.bytes)) return fallback("resource_limit");
   if (observation.bytes.length <= 0 || observation.bytes.length > PDF_PAGE_MAX_BYTES) return refuse("resource_limit");
@@ -52,7 +54,8 @@ export async function verifyOptionalPdf(
       observation.deviceScaleFactor !== deviceScaleFactor ||
       ![playerRect.x, playerRect.y, playerRect.width, playerRect.height].every(Number.isFinite) ||
       playerRect.x < 0 || playerRect.y < 0 || playerRect.width <= 0 || playerRect.height <= 0 ||
-      playerRect.x + playerRect.width > width || playerRect.y + playerRect.height > height)
+      playerRect.x + playerRect.width > width || playerRect.y + playerRect.height > height ||
+      (geometry !== undefined && (playerRect.x !== 0 || playerRect.y !== 0 || playerRect.width !== width || playerRect.height !== height)))
     return refuse("unsupported_geometry");
   try {
     const verified = await inspect({ bytes: Buffer.from(bytes), raster: Buffer.from(raster),
@@ -68,12 +71,13 @@ export async function verifyOptionalPdf(
 export type PdfRepresentationScope = Readonly<{
   projectId: string; captureId: string; revisionId: string; jobId: string; attemptId: string;
   leaseEpoch: number; sourceDigest: string; profile: CaptureProfileV1;
-  raster: PdfPageRepresentationManifestV1["raster"];
+  raster: PdfPageRepresentationManifestV1["raster"]; geometry?: OrdinaryPageGeometry;
 }>;
 
 function manifestFor(scope: PdfRepresentationScope, outcome: RasterOnly | PdfCandidate,
   pdfArtifactId?: string): PdfPageRepresentationManifestV1 {
-  const { viewportWidth: width, viewportHeight: height, deviceScaleFactor } = scope.profile.render;
+  const { width, height } = scope.geometry?.viewport ?? { width: scope.profile.render.viewportWidth, height: scope.profile.render.viewportHeight };
+  const deviceScaleFactor = scope.geometry?.deviceScaleFactor ?? scope.profile.render.deviceScaleFactor;
   const base = {
     schema: PDF_PAGE_MANIFEST_SCHEMA, sourceDigest: scope.sourceDigest,
     projectId: scope.projectId, captureId: scope.captureId, revisionId: scope.revisionId,
@@ -87,7 +91,7 @@ function manifestFor(scope: PdfRepresentationScope, outcome: RasterOnly | PdfCan
     ...base, outcome: "pdf",
     pdf: { version: 1, mimeType: "application/pdf", artifactId: pdfArtifactId,
       digest: outcome.digest, byteLength: outcome.byteLength, pageIndex: 1,
-      pageBox: outcome.pageBox, rotation: 0, userUnit: 1, playerRect: outcome.playerRect,
+      pageBox: outcome.pageBox, rotation: 0, userUnit: 1, playerRect: scope.geometry ? null : outcome.playerRect,
       logicalToRaster: { scaleX: deviceScaleFactor, scaleY: deviceScaleFactor, translateX: 0, translateY: 0 },
       logicalToPdf: { scaleX: 0.75, scaleY: 0.75, translateX: 0, translateY: 0 },
     },

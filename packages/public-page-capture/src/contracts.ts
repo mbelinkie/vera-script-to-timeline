@@ -21,6 +21,7 @@ const schemas = [
   readSchema("public-page-capture-worker-v1.schema.json"),
   readSchema("public-page-capture-provenance-v1.schema.json"),
   readSchema("public-page-capture-provenance-v2.schema.json"),
+  readSchema("public-page-capture-provenance-v3.schema.json"),
 ];
 const ajv = new Ajv2020({
   allErrors: true,
@@ -45,6 +46,9 @@ const validators = {
   ),
   qualifiedProvenance: requiredValidator(
     "https://schemas.vera.video/contracts/public-page-capture-provenance-v2.schema.json",
+  ),
+  ordinaryProvenance: requiredValidator(
+    "https://schemas.vera.video/contracts/public-page-capture-provenance-v3.schema.json",
   ),
   worker: requiredValidator(
     "https://schemas.vera.video/contracts/public-page-capture-worker-v1.schema.json",
@@ -102,5 +106,9 @@ export function validateCaptureObservationProvenance(value: unknown): void {
       value.schemaVersion === "public-page-capture-provenance/v2") {
     if (!validators.qualifiedProvenance(value)) throw new ContractValidationError(
       "qualifiedProvenance", safeFieldPaths(validators.qualifiedProvenance.errors));
+  } else if (value && typeof value === "object" && "schemaVersion" in value &&
+      value.schemaVersion === "public-page-capture-provenance/v3") {
+    if (!validators.ordinaryProvenance(value)) throw new ContractValidationError(
+      "ordinaryProvenance", safeFieldPaths(validators.ordinaryProvenance.errors));
   } else validateProvenance(value);
 }

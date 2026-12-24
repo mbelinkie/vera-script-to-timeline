@@ -176,6 +176,19 @@ export const YOUTUBE_WATCH_CAPTURE_PROFILE = deepFreeze({
   profileDigest: sha256(youTubeWatchProfile),
 }) as unknown as Readonly<CaptureProfileV1>;
 
+// Qualification only: the bounded engine chooses actual page height and raster
+// scale. The frozen profile describes the guarded Chrome fallback viewport.
+const ordinaryEngineProfile = {
+  ...profileV2WithoutDigest,
+  profileVersion: 5,
+  adapterVersion: "ordinary_page_engine_v1",
+  limits: { ...profileV2WithoutDigest.limits, retries: 0, workerConcurrency: 1, outputPixels: 24_000_000 },
+} as const;
+export const ORDINARY_PAGE_ENGINE_PROFILE = deepFreeze({
+  ...ordinaryEngineProfile,
+  profileDigest: sha256(ordinaryEngineProfile),
+}) as unknown as Readonly<CaptureProfileV1>;
+
 export const OUTPUT_WIDTH =
   profileWithoutDigest.render.viewportWidth *
   profileWithoutDigest.render.deviceScaleFactor;

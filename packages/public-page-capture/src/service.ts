@@ -60,7 +60,8 @@ import {
   type CapabilityClaims,
   type JsonValue,
 } from "./crypto.js";
-import type { CaptureDatabase, SqlClient } from "./database.js";
+import { ORDINARY_ENGINE_MIGRATION_NAME, type CaptureDatabase, type SqlClient } from "./database.js";
+import { isOrdinaryPageEngineUrl, type OrdinaryPageGeometry } from "./ordinary-page-engine.js";
 import { pdfPageManifestDigest, readPdfPageManifest, verifyPdfPagePin,
   type PdfPagePinV1, type PdfPageRepresentationManifestV1 } from "@vera/contracts/pdf-page-representation";
 import type { PdfObservation, PdfObservationQualification } from "./pdf-observation.js";
@@ -85,8 +86,9 @@ import {
   CAPTURE_PROFILE_V2,
   CAPTURE_PROFILE_V2_DIGEST,
   YOUTUBE_WATCH_CAPTURE_PROFILE,
+  ORDINARY_PAGE_ENGINE_PROFILE,
 } from "./profile.js";
-import { RasterVerificationError, verifyPng } from "./raster.js";
+import { RasterVerificationError, verifyPng, verifyPngWithinBounds } from "./raster.js";
 import { validateCaptureObservationProvenance } from "./contracts.js";
 import { observationProfileName, observationSchemaVersion, type CaptureObservationProvenance } from "./observation-provenance.js";
 import { qualifiedWatchVideoId } from "./youtube-watch.js";
@@ -116,6 +118,7 @@ function profileFor(
   ) {
     return CAPTURE_PROFILE_V2;
   }
+  if (profileId === ORDINARY_PAGE_ENGINE_PROFILE.profileId && profileVersion === 5) return ORDINARY_PAGE_ENGINE_PROFILE;
   if (profileId === YOUTUBE_WATCH_CAPTURE_PROFILE.profileId && profileVersion === 4) return YOUTUBE_WATCH_CAPTURE_PROFILE;
   return null;
 }
@@ -123,6 +126,7 @@ function profileFor(
 function profileForDigest(profileDigest: string): SupportedCaptureProfile | null {
   if (profileDigest === CAPTURE_PROFILE_V1_DIGEST) return CAPTURE_PROFILE_V1;
   if (profileDigest === CAPTURE_PROFILE_V2_DIGEST) return CAPTURE_PROFILE_V2;
+  if (profileDigest === ORDINARY_PAGE_ENGINE_PROFILE.profileDigest) return ORDINARY_PAGE_ENGINE_PROFILE;
   if (profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest) return YOUTUBE_WATCH_CAPTURE_PROFILE;
   return null;
 }
@@ -131,6 +135,7 @@ function assertRegionForProfile(
   profileVersion: number,
   region: CreateCaptureRequest["regionIntent"],
 ): void {
+  if (profileVersion === 5 && region.kind !== "full_viewport" && region.kind !== "passage") throw new CaptureServiceError("request_invalid", "Ordinary engine qualification requires full viewport or passage.", false);
   if (profileVersion === 4 && region.kind !== "full_viewport") throw new CaptureServiceError("request_invalid", "The qualified watch profile requires a full viewport.", false);
   const isPassageText = (
     value: unknown,
@@ -369,6 +374,7 @@ export interface CaptureServiceDependencies {
   readonly references: AuthoringReferencePort;
   readonly workerAuthorization: WorkerAuthorizationPort;
   /** Explicit internal qualification; the normal v1 wire/worker cannot opt in. */
+  readonly ordinaryPageEngineQualificationEnabled?: boolean;
   readonly inspectQualifiedPdf?: PdfObservationQualification["inspect"];
   readonly id?: () => string;
   readonly now?: () => Date;
@@ -519,6 +525,7 @@ export class CaptureService {
       request.regionIntent,
     );
     const inspected = this.inspectOrDeny(request.requestedUrl);
+    if (request.captureProfileVersion === 5 && !isOrdinaryPageEngineUrl(inspected.canonicalUrl)) throw new CaptureServiceError("request_invalid", "YouTube uses its separate capture profile.", false);
     if (request.captureProfileVersion === 4 && !qualifiedWatchVideoId(inspected.canonicalUrl)) throw new CaptureServiceError("request_invalid", "The qualified watch profile requires an exact public watch URL.", false);
     const captureId = this.id();
     const settings = this.captureSettings(
@@ -698,6 +705,7 @@ export class CaptureService {
       request.regionIntent,
     );
     const inspected = this.inspectOrDeny(request.requestedUrl);
+    if (request.captureProfileVersion === 5 && !isOrdinaryPageEngineUrl(inspected.canonicalUrl)) throw new CaptureServiceError("request_invalid", "YouTube uses its separate capture profile.", false);
     if (request.captureProfileVersion === 4 && !qualifiedWatchVideoId(inspected.canonicalUrl)) throw new CaptureServiceError("request_invalid", "The qualified watch profile requires an exact public watch URL.", false);
     const keyDigest = sha256(request.idempotencyKey);
     const fingerprint = sha256({
@@ -1035,6 +1043,7 @@ export class CaptureService {
             ["/captureProfileId"],
           );
         }
+        if (profile.profileVersion === 5 && (!this.dependencies.ordinaryPageEngineQualificationEnabled || request.trigger.kind !== "now")) throw new CaptureServiceError("request_invalid", "Ordinary engine qualification is not enabled for this trigger.", false);
         const triggerReference =
           request.trigger.kind === "now"
             ? {
@@ -2027,8 +2036,10 @@ export class CaptureService {
           manifest.captureId !== provenance.identity.captureId ||
           manifest.sourceDigest !== provenance.request.requestedUrlDigest ||
           !profile || manifest.profile.id !== profile.profileId || manifest.profile.version !== profile.profileVersion ||
-          manifest.viewport.width !== profile.render.viewportWidth || manifest.viewport.height !== profile.render.viewportHeight ||
-          manifest.deviceScaleFactor !== profile.render.deviceScaleFactor ||
+          manifest.viewport.width !== (profile.profileVersion === 5 ? provenance.runtime.viewport.width : profile.render.viewportWidth) ||
+          manifest.viewport.height !== (profile.profileVersion === 5 ? provenance.runtime.viewport.height : profile.render.viewportHeight) ||
+          manifest.deviceScaleFactor !== (profile.profileVersion === 5 ? provenance.runtime.deviceScaleFactor : profile.render.deviceScaleFactor) ||
+          (profile.profileVersion === 5 && manifest.outcome === "pdf" && manifest.pdf.playerRect !== null) ||
           manifest.profile.digest !== provenance.request.captureProfileDigest ||
           manifest.raster.artifactId !== actual.artifactId || manifest.raster.digest !== actual.digest ||
           manifest.raster.byteLength !== actual.byteLength || manifest.raster.width !== actual.width ||
@@ -2046,7 +2057,7 @@ export class CaptureService {
       request.workerInstallationId,
     );
     const now = this.now();
-    const supported = request.supportedProfileDigests.map((digest) => {
+    const supported = request.supportedProfileDigests.filter(digest => this.dependencies.ordinaryPageEngineQualificationEnabled || digest !== ORDINARY_PAGE_ENGINE_PROFILE.profileDigest).map((digest) => {
       digestBytes(digest);
       return digest.slice("sha256:".length);
     });
@@ -2775,16 +2786,35 @@ export class CaptureService {
         false,
       );
     }
+    let geometry: OrdinaryPageGeometry | undefined;
     let verifiedRaster: ReturnType<typeof verifyPng>;
     let provenance: CaptureObservationProvenance;
     try {
-      verifiedRaster = verifyPng(rasterCandidate.bytes, {
+      provenance = this.parseProvenance(provenanceCandidate.bytes);
+      if (expectedProfile.profileVersion === 5) {
+        if (!this.dependencies.ordinaryPageEngineQualificationEnabled ||
+            provenance.schemaVersion !== "public-page-capture-provenance/v3" ||
+            provenance.network.evidenceClass !== "synthetic" ||
+            provenance.runtime.sandbox !== "synthetic_fixture")
+          throw new RasterVerificationError("ordinary_engine_not_qualified");
+        const { viewport, deviceScaleFactor } = provenance.runtime;
+        geometry = { viewport, deviceScaleFactor };
+        verifiedRaster = verifyPngWithinBounds(rasterCandidate.bytes, {
+          maxWidth: 8192, maxHeight: 8192, maxBytes: expectedProfile.limits.rasterBytes,
+          maxPixels: expectedProfile.limits.outputPixels,
+        });
+        if (verifiedRaster.alpha !== "opaque" || viewport.width !== expectedProfile.render.viewportWidth ||
+            Math.abs(verifiedRaster.width - viewport.width * deviceScaleFactor) > 1e-6 ||
+            Math.abs(verifiedRaster.height - viewport.height * deviceScaleFactor) > 1e-6 ||
+            (provenance.runtime.browser === "chromium" && (viewport.height !== expectedProfile.render.viewportHeight ||
+              deviceScaleFactor !== expectedProfile.render.deviceScaleFactor)))
+          throw new RasterVerificationError("ordinary_engine_geometry");
+      } else verifiedRaster = verifyPng(rasterCandidate.bytes, {
         expectedWidth: expectedProfile.render.viewportWidth * expectedProfile.render.deviceScaleFactor,
         expectedHeight: expectedProfile.render.viewportHeight * expectedProfile.render.deviceScaleFactor,
         maxBytes: expectedProfile.limits.rasterBytes,
         maxPixels: expectedProfile.limits.outputPixels,
       });
-      provenance = this.parseProvenance(provenanceCandidate.bytes);
     } catch (error) {
       if (
         error instanceof RasterVerificationError ||
@@ -2809,9 +2839,9 @@ export class CaptureService {
 
     // This argument is only available to the internal in-process worker, not
     // the v1 wire. Never publish an unqualified or non-full-viewport PDF.
-    const representation = expectedProfile.profileVersion === 4
+    const representation = expectedProfile.profileVersion === 4 || expectedProfile.profileVersion === 5
       ? this.dependencies.inspectQualifiedPdf
-        ? await verifyOptionalPdf(optionalPdf ?? { outcome: "raster_only", reason: "not_qualified" }, rasterCandidate.bytes, expectedProfile, this.dependencies.inspectQualifiedPdf)
+        ? await verifyOptionalPdf(optionalPdf ?? { outcome: "raster_only", reason: "not_qualified" }, rasterCandidate.bytes, expectedProfile, this.dependencies.inspectQualifiedPdf, geometry)
         : { outcome: "raster_only", reason: "not_qualified" } as const
       : undefined;
     const job = await this.loadJobForCapability(claims);
@@ -3059,7 +3089,7 @@ export class CaptureService {
           await insertPdfRepresentation(client, this.dependencies.objects, {
             projectId: claims.projectId, captureId: claims.captureId, revisionId,
             jobId: claims.jobId, attemptId: claims.plannedAttemptId, leaseEpoch: claims.leaseEpoch,
-            sourceDigest: finalProvenance.request.requestedUrlDigest, profile: expectedProfile,
+            sourceDigest: finalProvenance.request.requestedUrlDigest, profile: expectedProfile, ...(geometry ? { geometry } : {}),
             raster: { artifactId: rasterArtifact.artifact_id, digest: verifiedRaster.digest,
               byteLength: verifiedRaster.byteLength, width: verifiedRaster.width, height: verifiedRaster.height },
           }, representation, now, this.id);
@@ -5040,9 +5070,14 @@ export class CaptureService {
    * not need a PDF inspector: without one, a watch capture keeps only its PNG. */
   private async assertProfileAdmitted(profileId: string, profileVersion: number): Promise<void> {
     this.assertProfile(profileId, profileVersion);
-    if (profileVersion !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileVersion) return;
-    const installed = await this.dependencies.database.transaction(
-      client => this.representationTableInstalled(client));
+    if (profileVersion !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileVersion && profileVersion !== 5) return;
+    const installed = await this.dependencies.database.transaction(async client => {
+      if (!await this.representationTableInstalled(client)) return false;
+      if (profileVersion !== 5) return true;
+      if (!this.dependencies.ordinaryPageEngineQualificationEnabled) return false;
+      const migration = await client.query("SELECT 1 FROM vera_schema_migrations WHERE migration_name = $1", [ORDINARY_ENGINE_MIGRATION_NAME]);
+      return migration.rows.length === 1;
+    });
     if (!installed) throw new CaptureServiceError(
       "request_invalid", "The capture profile is not supported.", false, ["/captureProfileId"]);
   }

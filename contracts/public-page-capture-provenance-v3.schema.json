@@ -1,0 +1,615 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.vera.video/contracts/public-page-capture-provenance-v3.schema.json",
+  "title": "Qualified ordinary page engine capture provenance v3",
+  "description": "Internal synthetic qualification only. Actual registered page geometry is recorded independently of the frozen Chrome fallback viewport.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ProvenanceRecord"
+    }
+  ],
+  "$defs": {
+    "SchemaVersion": {
+      "const": "public-page-capture-provenance/v3"
+    },
+    "RequestRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "triggerKind",
+        "requestedUrl",
+        "redactedRequestedUrl",
+        "requestedUrlDigest",
+        "requestedUrlFingerprint",
+        "queryKeyNames",
+        "settingsDigest",
+        "captureProfileId",
+        "captureProfileDigest",
+        "regionIntent",
+        "idempotencyScopeDigest",
+        "idempotencyKeyDigest",
+        "requestedAt",
+        "enqueuedAt"
+      ],
+      "properties": {
+        "triggerKind": {
+          "enum": [
+            "now",
+            "on_build"
+          ]
+        },
+        "requestedUrl": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/RawPublicUrl"
+        },
+        "redactedRequestedUrl": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/RedactedUrl"
+        },
+        "requestedUrlDigest": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/Digest"
+        },
+        "requestedUrlFingerprint": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/HmacFingerprint"
+        },
+        "queryKeyNames": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.~-]{1,128}$"
+          }
+        },
+        "settingsDigest": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/Digest"
+        },
+        "captureProfileId": {
+          "const": "vera-public-page-capture-v5"
+        },
+        "captureProfileDigest": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/Digest"
+        },
+        "regionIntent": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "full_viewport"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "exact"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "passage"
+                },
+                "exact": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "pattern": "^[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]+$"
+                },
+                "prefix": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 512,
+                  "pattern": "^[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]*$"
+                },
+                "suffix": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 512,
+                  "pattern": "^[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]*$"
+                }
+              }
+            }
+          ]
+        },
+        "idempotencyScopeDigest": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/Digest"
+        },
+        "idempotencyKeyDigest": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/Digest"
+        },
+        "requestedAt": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/Timestamp"
+        },
+        "enqueuedAt": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/Timestamp"
+        }
+      }
+    },
+    "NetworkRecord": {
+      "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v2.schema.json#/$defs/NetworkRecord"
+    },
+    "RuntimeRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workerBuildId",
+        "workerBuildDigest",
+        "installationId",
+        "os",
+        "sandbox",
+        "browser",
+        "browserVersion",
+        "adapterVersion",
+        "policyDigest",
+        "cleanProfileId",
+        "importedState",
+        "initialCookieCount",
+        "finalCookieCount",
+        "persistedStateDiscarded",
+        "javascriptMode",
+        "locale",
+        "timezone",
+        "userAgentProfile",
+        "viewport",
+        "deviceScaleFactor",
+        "colorProfile",
+        "outputFormat",
+        "blockedCapabilities"
+      ],
+      "properties": {
+        "workerBuildId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "workerBuildDigest": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/Digest"
+        },
+        "installationId": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/EntityId"
+        },
+        "os": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sandbox": {
+          "const": "synthetic_fixture"
+        },
+        "browser": {
+          "enum": [
+            "chromium",
+            "synthetic_fixture"
+          ]
+        },
+        "browserVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "adapterVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "policyDigest": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/Digest"
+        },
+        "cleanProfileId": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/EntityId"
+        },
+        "importedState": {
+          "const": false
+        },
+        "initialCookieCount": {
+          "const": 0
+        },
+        "finalCookieCount": {
+          "const": 0
+        },
+        "persistedStateDiscarded": {
+          "const": true
+        },
+        "javascriptMode": {
+          "enum": [
+            "disabled",
+            "sandboxed_bounded"
+          ]
+        },
+        "locale": {
+          "const": "en-US"
+        },
+        "timezone": {
+          "const": "UTC"
+        },
+        "userAgentProfile": {
+          "const": "vera-public-page-capture-v5"
+        },
+        "viewport": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "width",
+            "height"
+          ],
+          "properties": {
+            "width": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1920
+            },
+            "height": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 19200
+            }
+          }
+        },
+        "deviceScaleFactor": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 4
+        },
+        "colorProfile": {
+          "const": "srgb"
+        },
+        "outputFormat": {
+          "const": "png"
+        },
+        "blockedCapabilities": {
+          "type": "array",
+          "minItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "downloads",
+              "file_access",
+              "local_network",
+              "popups",
+              "printing",
+              "web_rtc",
+              "web_sockets",
+              "write_clipboard",
+              "forms",
+              "permissions"
+            ]
+          }
+        },
+        "pageEngine": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "version"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "browser": {
+                "const": "synthetic_fixture"
+              }
+            },
+            "required": [
+              "browser"
+            ]
+          },
+          "then": {
+            "required": [
+              "pageEngine"
+            ],
+            "properties": {
+              "pageEngine": {}
+            }
+          },
+          "else": {
+            "properties": {
+              "pageEngine": false
+            }
+          }
+        }
+      ]
+    },
+    "TimingRecord": {
+      "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v2.schema.json#/$defs/TimingRecord"
+    },
+    "OutputRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "raster",
+        "encoding",
+        "width",
+        "height",
+        "capturedRegion",
+        "decoder",
+        "byteIdentity",
+        "baselineRevisionId",
+        "reusedRasterArtifactId",
+        "stagedAt",
+        "committedAt"
+      ],
+      "properties": {
+        "raster": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/ArtifactDescriptor"
+        },
+        "encoding": {
+          "const": "png"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "capturedRegion": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ],
+          "properties": {
+            "x": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "y": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8192
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8192
+            }
+          }
+        },
+        "highlightRects": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8192
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8192
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8192
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8192
+              }
+            }
+          }
+        },
+        "decoder": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "byteIdentity": {
+          "enum": [
+            "new_raster",
+            "exact_byte_reuse"
+          ]
+        },
+        "baselineRevisionId": {
+          "oneOf": [
+            {
+              "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/EntityId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reusedRasterArtifactId": {
+          "oneOf": [
+            {
+              "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/EntityId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stagedAt": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/Timestamp"
+        },
+        "committedAt": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/Timestamp"
+        }
+      }
+    },
+    "ProvenanceRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordType",
+        "identity",
+        "authorization",
+        "request",
+        "network",
+        "runtime",
+        "timing",
+        "output",
+        "change",
+        "honesty",
+        "terminal"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "recordType": {
+          "enum": [
+            "revision_observation",
+            "terminal_attempt_evidence"
+          ]
+        },
+        "identity": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/IdentityRecord"
+        },
+        "authorization": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/AuthorizationRecord"
+        },
+        "request": {
+          "$ref": "#/$defs/RequestRecord"
+        },
+        "network": {
+          "$ref": "#/$defs/NetworkRecord"
+        },
+        "runtime": {
+          "$ref": "#/$defs/RuntimeRecord"
+        },
+        "timing": {
+          "$ref": "#/$defs/TimingRecord"
+        },
+        "output": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/OutputRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "change": {
+          "oneOf": [
+            {
+              "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/ChangeSignal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "honesty": {
+          "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/HonestyRecord"
+        },
+        "terminal": {
+          "oneOf": [
+            {
+              "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/TerminalRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "recordType": {
+                "const": "revision_observation"
+              }
+            },
+            "required": [
+              "recordType"
+            ]
+          },
+          "then": {
+            "properties": {
+              "identity": {
+                "type": "object",
+                "properties": {
+                  "revisionId": {
+                    "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/EntityId"
+                  }
+                },
+                "required": [
+                  "revisionId"
+                ]
+              },
+              "output": {
+                "$ref": "#/$defs/OutputRecord"
+              },
+              "change": {
+                "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/ChangeSignal"
+              },
+              "terminal": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "identity": {
+                "type": "object",
+                "properties": {
+                  "revisionId": {
+                    "type": "null"
+                  }
+                },
+                "required": [
+                  "revisionId"
+                ]
+              },
+              "output": {
+                "type": "null"
+              },
+              "change": {
+                "type": "null"
+              },
+              "terminal": {
+                "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/TerminalRecord"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
