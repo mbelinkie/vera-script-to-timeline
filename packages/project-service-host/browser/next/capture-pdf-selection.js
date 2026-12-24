@@ -17,44 +17,12 @@ const sameLine = (a, b) => {
 };
 const sharedHeight = (a, b) => Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
 const gapBetween = (a, b) => Math.max(b.x - a.x - a.width, a.x - b.x - b.width, 0);
-// How far a coordinate lies outside [start, start + size]; zero inside it.
-const outside = (value, start, size) => Math.max(start - value, value - start - size, 0);
 const extendLine = (line, box) => {
   const right = Math.max(line.x + line.width, box.x + box.width);
   const bottom = Math.max(line.y + line.height, box.y + box.height);
   line.x = Math.min(line.x, box.x); line.y = Math.min(line.y, box.y);
   line.width = right - line.x; line.height = bottom - line.y;
 };
-const copyBox = ({ x, y, width, height }) => ({ x, y, width, height });
-
-/** The larger text a superscript or subscript belongs to: right beside it,
- * sharing over a quarter of the small text's height. A small initial also has
- * smaller text beside it, but that text is a long line, not a short mark. */
-function bodyOf(box, boxes) {
-  const middle = box.x + box.width / 2;
-  return boxes.filter(body => box.height < .8 * body.height && body.height <= 2 * box.height &&
-    box.width <= Math.max(body.width, 2 * body.height) && outside(middle, body.x, body.width) > 0 &&
-    gapBetween(box, body) <= body.height && sharedHeight(box, body) > .25 * box.height)
-    .sort((a, b) => gapBetween(box, a) - gapBetween(box, b) || sharedHeight(box, b) - sharedHeight(box, a))[0];
-}
-
-/** Group items, each with a `box`, into printed lines. A superscript or
- * subscript is placed at the height of its body text, as is the next one in a
- * row of them; the line's own bounds still cover every box. */
-function printedLines(items) {
-  const lines = [], marks = [], boxes = items.map(item => item.box);
-  for (const item of [...items].sort((a, b) => a.box.x - b.box.x)) {
-    const { box } = item;
-    const body = bodyOf(box, boxes) ?? marks.find(mark => sameLine(box, mark.box))?.body;
-    if (body) marks.push({ box, body });
-    const level = copyBox(box);
-    if (body) { level.y = body.y; level.height = body.height; }
-    const line = lines.find(other => sameLine(level, other.level));
-    if (line) { extendLine(line, box); extendLine(line.level, level); line.items.push(item); }
-    else lines.push({ ...copyBox(box), level, items: [item] });
-  }
-  return lines;
-}
 
 /** Range fragment bounds, not the bounding box of the whole DOM selection.
  * Map to the existing logical page grid, independently of display zoom/DPR.
@@ -80,13 +48,32 @@ export function capturePdfSelection(text, pageBounds, fragments, page) {
     if (right > x && bottom > y) boxes.push({ x, y, width: right - x, height: bottom - y });
   }
   if (!boxes.length) return null;
-  const lines = printedLines(boxes.map(box => ({ box }))).map(copyBox);
+  boxes.sort((a, b) => a.y - b.y || a.x - b.x);
+  const lines = [];
+  for (const box of boxes) {
+    const line = lines.find(other => sameLine(box, other));
+    if (line) extendLine(line, box); else lines.push({ ...box });
+  }
   return { text, rectangles: lines.sort((a, b) => a.y - b.y || a.x - b.x) };
 }
 
 const textSpans = layer => [...layer.querySelectorAll("span:not(.markedContent)")]
   .filter(span => span.textContent.trim())
   .map(span => ({ span, box: span.getBoundingClientRect() })).filter(({ box }) => validBounds(box));
+
+function textLines(layer) {
+  const lines = [];
+  for (const { span, box } of textSpans(layer).sort((a, b) => a.box.x - b.box.x)) {
+    let line = lines.find(other => sameLine(box, other));
+    if (line) extendLine(line, box);
+    else lines.push(line = { x: box.x, y: box.y, width: box.width, height: box.height, spans: [] });
+    line.spans.push({ span, box });
+  }
+  return lines;
+}
+
+// How far a coordinate lies outside [start, start + size]; zero inside it.
+const outside = (value, start, size) => Math.max(start - value, value - start - size, 0);
 
 /** The column of `start`: read up and down from it, keeping each line that
  * lies under or over the column so far. Where a line spanning the page meets
@@ -123,22 +110,10 @@ const nearestTo = ({ x, y }, items) => items.reduce((best, item) => {
   return nearer < 0 ? item : best;
 });
 
-/** Where a drag begins: the nearest line within one line height sets the
- * column, so a line that is merely level with the press but far to the side
- * does not. Within that column the line level with the press comes first, as
- * for a release; this keeps the blank after a short line on that line. */
-function startLine(lines, press) {
-  const inReach = lines.filter(line => outside(press.y, line.y, line.height) <= line.height);
-  if (!inReach.length) return nearestTo(press, lines);
-  const away = line => Math.hypot(outside(press.x, line.x, line.width), outside(press.y, line.y, line.height));
-  const nearest = inReach.reduce((best, line) => away(line) < away(best) ? line : best);
-  return nearestTo(press, columnOf(inReach, nearest, press.x));
-}
-
 /** The caret between two letters of `line` closest to x. Measured, not hit
  * tested: a hit test can find a neighbouring space or a control on top. */
 function caretOn(line, x) {
-  const { span } = line.items.reduce((best, item) =>
+  const { span } = line.spans.reduce((best, item) =>
     outside(x, item.box.x, item.box.width) < outside(x, best.box.x, best.box.width) ? item : best);
   const node = span.firstChild, range = span.ownerDocument.createRange();
   const letters = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(node.data);
@@ -151,22 +126,69 @@ function caretOn(line, x) {
   return { node, offset };
 }
 
-/** One rule for both ends of a drag. An end on letters is the browser's own
- * caret. An end in blank space goes to the nearest line, at the letter
- * closest to the pointer, if that line is within one line height; a release
- * only considers the column the drag started in. An end with no such line
- * has no caret, and then there is no quote.
- * `anchor` and `focus` are the browser's carets, given only when usable. */
-function landDrag(layer, press, release, anchor, focus) {
-  const lines = printedLines(textSpans(layer));
-  if (!lines.length) return null;
-  const start = startLine(lines, press);
-  // The smaller of the two lines, so a drop cap or headline has no long reach.
-  const land = (point, line) => outside(point.y, line.y, line.height) > Math.min(line.height, start.height)
-    ? null : caretOn(line, point.x);
-  const from = anchor ?? land(press, start);
-  const to = focus ?? land(release, nearestTo(release, columnOf(lines, start, press.x)));
-  return from && to && { from, to };
+const inReach = (point, line) => outside(point.y, line.y, line.height) <= line.height;
+
+// A line across a gutter from every line of the column. A footnote marker or
+// drop cap right beside one of its lines belongs with it.
+const isApart = (line, column) => !column.includes(line) && !column.some(other =>
+  sharedHeight(line, other) > 0 && gapBetween(line, other) <= Math.min(line.height, other.height));
+
+/** The line a point in blank space clearly belongs to, or null: none is
+ * within reach, or another column is just as plausible because it lies on the
+ * point's other side or between the point and the line. */
+function clearLine(lines, point) {
+  const reach = lines.filter(line => inReach(point, line));
+  if (!reach.length) return null;
+  const away = line => outside(point.x, line.x, line.width);
+  const side = line => away(line) && Math.sign(line.x - point.x);
+  const column = columnOf(lines, reach.reduce((best, line) => away(line) < away(best) ? line : best), point.x);
+  const line = nearestTo(point, column);
+  const rival = other => isApart(other, column) &&
+    (side(other) === side(line) ? away(other) < away(line) : reach.includes(other));
+  return inReach(point, line) && !(side(line) && lines.some(rival)) ? line : null;
+}
+
+/** Finish a drag; false means it is not clear what was meant, so there is no
+ * quote. An end on letters (one with a `caret`) stays there. The first
+ * end that clearly landed sets the column, and an end in blank space goes to the
+ * nearest line of that column, at the letter closest to the pointer, if that
+ * line is within one line height. */
+function finishSelection(selection, layer, press, release) {
+  const lines = textLines(layer);
+  if (!lines.length) return false;
+  const [start, stop] = [press, release].map(end => end.caret ? nearestTo(end, lines) : clearLine(lines, end));
+  const home = start ?? stop;
+  if (!home) return false;
+  const column = columnOf(lines, home, (start ? press : release).x);
+  const elsewhere = stop && !column.includes(stop);
+  if (elsewhere && !press.caret && !release.caret) return false;
+  if (!press.caret || !release.caret) {
+    const [from, to] = [press, release].map(end => {
+      if (end.caret) return end.caret;
+      const line = nearestTo(end, column);
+      // The smaller of the two lines, so a drop cap or headline has no long reach.
+      return outside(end.y, line.y, line.height) > Math.min(line.height, home.height) ? null : caretOn(line, end.x);
+    });
+    if (!from || !to) return false;
+    selection.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
+  }
+  if (elsewhere && release.caret) return true; // a deliberate drag into another column
+  // The PDF may store its text across columns: refuse words from another one.
+  const chosen = new Set(selectedText(selection.getRangeAt(0), layer).map(({ node }) => node));
+  return !lines.some(line => line.spans.some(({ span }) => chosen.has(span.firstChild)) && isApart(line, column));
+}
+
+/** The part of each text node that a range covers. */
+function selectedText(range, layer) {
+  const walker = layer.ownerDocument.createTreeWalker(layer, 4 /* SHOW_TEXT */);
+  const parts = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!range.intersectsNode(node)) continue;
+    const start = node === range.startContainer ? range.startOffset : 0;
+    const end = node === range.endContainer ? range.endOffset : node.textContent.length;
+    if (end > start) parts.push({ node, start, end });
+  }
+  return parts;
 }
 
 /** Both endpoints must be inside this exact layer. Retain DOM selection
@@ -177,15 +199,9 @@ export function readCapturePdfSelection(pageElement, layer, page) {
   if (!selection || selection.isCollapsed || selection.rangeCount !== 1 ||
       !selection.anchorNode || !selection.focusNode ||
       !layer.contains(selection.anchorNode) || !layer.contains(selection.focusNode)) return null;
-  const range = selection.getRangeAt(0);
-  const walker = doc.createTreeWalker(layer, 4 /* SHOW_TEXT */);
   const fragment = doc.createRange();
   const rects = [];
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!range.intersectsNode(node)) continue;
-    const start = node === range.startContainer ? range.startOffset : 0;
-    const end = node === range.endContainer ? range.endOffset : node.textContent.length;
-    if (end <= start) continue;
+  for (const { node, start, end } of selectedText(selection.getRangeAt(0), layer)) {
     fragment.setStart(node, start); fragment.setEnd(node, end);
     rects.push(...fragment.getClientRects());
     if (rects.length > 200) return null;
@@ -282,12 +298,10 @@ export function mountCapturePdfTextLayer(pageElement, options, onSelection = () 
     const page = layer.getBoundingClientRect();
     let start = { x: page.left + press.x, y: page.top + press.y };
     stopDrag();
-    if (pressedLetters && releasedLetters) return; // includes word and line clicks
     const selection = doc.getSelection();
     const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
-    const extending = shift && layer.contains(anchorNode);
-    const keepAnchor = extending || pressedLetters && layer.contains(anchorNode);
-    if (extending) { // Shift+click continues from the existing selection.
+    const anchored = layer.contains(anchorNode) && (shift || pressedLetters);
+    if (anchored && shift) { // Shift+click continues from the existing selection.
       const caret = doc.createRange();
       caret.setStart(anchorNode, anchorOffset);
       const box = caret.getBoundingClientRect();
@@ -296,11 +310,9 @@ export function mountCapturePdfTextLayer(pageElement, options, onSelection = () 
     // Just outside the page counts as its edge.
     const release = { x: Math.min(Math.max(event.clientX, page.left), page.right),
       y: Math.min(Math.max(event.clientY, page.top), page.bottom) };
-    const landed = landDrag(layer, start, release,
-      keepAnchor ? { node: anchorNode, offset: anchorOffset } : null,
-      releasedLetters && layer.contains(focusNode) ? { node: focusNode, offset: focusOffset } : null);
-    if (!landed) { clear(); return; }
-    selection.setBaseAndExtent(landed.from.node, landed.from.offset, landed.to.node, landed.to.offset);
+    if (anchored) start.caret = { node: anchorNode, offset: anchorOffset };
+    if (releasedLetters && layer.contains(focusNode)) release.caret = { node: focusNode, offset: focusOffset };
+    if (!finishSelection(selection, layer, start, release)) clear();
   };
   layer.addEventListener("pointerdown", startDrag);
   doc.addEventListener("pointerup", finishDrag);

@@ -247,7 +247,6 @@ const columns: readonly (readonly [id: string, x: number, y: number, markup: str
   ["C1", 140, 420, "n the quay the old cranes still turn"],
   ["C2", 140, 447, "slowly above the water, and the crews"],
   ["C3", 140, 474, "still meet there before every dawn"],
-  ["D1", 700, 500, 'Every stall was let by June<sup class="high">3</sup>'],
   ["E1", 640, 690, "Printed at the very edge of the page"],
 ];
 
@@ -257,7 +256,6 @@ async function mountedColumns(context: BrowserContext, viewport: { width: number
     .source p { font: 18px/27px Inter, sans-serif; white-space: nowrap; }
     ${columns.map(([name, x, y]) => `.source #${name} { left: ${x}px; top: ${y}px; }`).join("\n")}
     .source #H { font-size: 28px; } .source sup { font-size: 11px; line-height: 0; }
-    .source .high { vertical-align: 13px; }
     .source .cap { font-size: 81px; line-height: 81px; }
   `);
   put("/columns-source", "text/html", html('<link rel="stylesheet" href="/next/columns.css"><main class="source">' +
@@ -355,6 +353,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
         // B5 is level with these presses but 560px away; A5 is just below them.
         ["pressed just above a line, level with the far sidebar", { x: 70, y: above("A5", 6) }, spot({ line: "A5", at: 9 }), text("A5", 0, 9)],
         ["the same, released on the next line", { x: 60, y: above("A5", 9) }, spot({ line: "A6", at: 9 }), text("A5") + "\n" + text("A6", 0, 9)],
+        ["pressed and released between the lines of one column", { x: printed.A2!.edges[4]!, y: above("A2", 3) },
+          { x: printed.A3!.edges[9]!, y: above("A3", 3) }, text("A2", 4) + "\n" + text("A3", 0, 9)],
         ["pressed in far-away blank space", { x: 900, y: 600 }, spot({ line: "A6", at: 9 }), null],
         // Letters are always taken at their word, in any column.
         ["on another column's letters", { line: "B1", at: 0 }, spot({ line: "B2", at: 5 }), text("B1") + "\n" + text("B2", 0, 5)],
@@ -370,12 +370,6 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       await drag({ x: 60, y: middle("C1") }, { x: 600, y: middle("C2") });
       await quote();
       expect.soft(await page.evaluate(() => window.captureSelection?.rectangles.length), "drop cap boxes").toBe(3);
-
-      // A high footnote marker is part of its printed line, for both the
-      // landing and the box.
-      await drag(spot({ line: "D1", at: 0 }), { x: 1100, y: middle("D1") });
-      expect.soft(await quote(), "footnote marker").toBe(text("D1"));
-      expect.soft(await page.evaluate(() => window.captureSelection?.rectangles.length), "footnote marker boxes").toBe(1);
 
       // The browser's own word selection and keyboard still work, including
       // after a blank-space release has placed the endpoint.
@@ -469,6 +463,47 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
         ["Arabic", { x: right - .5, y: y(2) }, { x: 200, y: y(2) }, arabic],
         ["Japanese", { x: 80.5, y: y(3) }, { x: 500, y: y(3) - 13 }, japanese],
         ["Japanese into accented Latin, Greek and Cyrillic", { x: 80.5, y: y(3) }, { x: 500, y: y(4) + 14 }, japanese + "\n" + mixed],
+      ];
+      for (const [name, from, to, expected] of cases) {
+        await drag(from, to);
+        expect.soft(await quote(), name).toBe(expected);
+      }
+      expect(outside).toEqual([]);
+    } finally { await browser.close(); }
+  }, 30_000);
+}
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+  it(`quotes only a clear column at ${viewport.width}×${viewport.height}`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: logical, deviceScaleFactor: 1, serviceWorkers: "block" });
+      const { put, outside } = await assetsFor(context);
+      const raster = await (await context.newPage()).screenshot();
+      const size = 20, advance = size * .6;
+      const row = (visual: string, x: number, y: number) => ({ x, y, size, visual });
+      // Two columns stored row by row, then an article whose short last line
+      // is beside a sidebar that starts 10px lower.
+      const rows = [row("Left one", 80, 100), row("Right one", 500, 100), row("Left two", 80, 130), row("Right two", 500, 130),
+        row("The article goes on", 80, 300), row("and ends.", 80, 330), row("Sidebar one", 400, 340), row("Sidebar two", 400, 370), row("Sidebar three", 400, 400)];
+      const { drag, quote } = await mountPdf(context, viewport, put, scriptPdf(rows), raster);
+      const y = (index: number) => rows[index]!.y + size / 2;
+      const at = (index: number, letters: number): Point => ({ x: rows[index]!.x + letters * advance + (letters ? -.5 : .5), y: y(index) });
+      const cases: [name: string, from: Point, to: Point, expected: string | null][] = [
+        ["row by row, into the blank beside the second line", at(0, 0), { x: 300, y: y(2) }, null],
+        ["row by row, letter to letter down one column", at(0, 0), at(2, 8), null],
+        ["row by row, backward up one column", at(2, 8), at(0, 0), null],
+        ["row by row, margin to blank", { x: 40, y: y(0) }, { x: 300, y: y(2) }, null],
+        ["row by row, one line", at(0, 0), { x: 300, y: y(0) }, "Left one"],
+        ["row by row, on purpose into the next column", at(0, 0), at(1, 9), "Left one Right one"],
+        ["from the margin, on purpose onto the next column's letters", { x: 40, y: y(5) }, at(6, 7), "and ends. Sidebar"],
+        ["backward from the blank nearer the sidebar to the margin", { x: 380, y: y(5) }, { x: 40, y: y(5) }, "and ends."],
+        ["forward from the margin to the blank nearer the sidebar", { x: 40, y: y(5) }, { x: 380, y: y(5) }, "and ends."],
+        ["from that blank onto the article's letters", { x: 380, y: y(5) }, at(4, 0), "The article goes on\nand ends."],
+        ["from that blank onto the sidebar's letters", { x: 380, y: y(5) + 5 }, at(6, 7), "Sidebar"],
+        ["down the article's margin, below it but level with the sidebar", { x: 40, y: y(7) }, { x: 40, y: y(8) }, null],
+        ["from blank to blank between two columns", { x: 380, y: y(5) }, { x: 250, y: y(5) }, null],
+        ["from one column's margin to the other's", { x: 40, y: y(5) }, { x: 700, y: y(6) }, null],
       ];
       for (const [name, from, to, expected] of cases) {
         await drag(from, to);
