@@ -50,20 +50,19 @@ from .timeline_rows import (
     misplaced_hand_moves,
     mixed_document,
     row_changes,
+    stale_copies,
     with_own_spans,
 )
+from .timeline_rows_native import RowPlacer
 from .timeline_update_baseline import discard_baseline, publish, write_baseline
 from .transition_delivery_v2 import is_edge_wipe
 from .workflow_v2 import (
     VerifiedPackageV2,
     _current_readback_target,
+    _marker_stamp,
     _package_path,
     _stamp,
 )
-
-# Planned here; carrying these out in Resolve comes in the next step of #593.
-PLAN_ONLY = "adding, removing or moving a row is not carried out in place yet"
-TOGETHER_FOR_NOW = "a change of length is carried out for every changed row at once"
 
 Choice = Sequence[str] | str | None
 Chooser = Callable[[Sequence[Mapping[str, Any]]], Choice]
@@ -196,7 +195,8 @@ def update_once(
             return (
                 manager,
                 timeline,
-                observe_current(resolve, saved, baseline.view),
+                # A clip he cut in two is his work, not a reason to stop.
+                observe_current(resolve, saved, baseline.view, allow_copies=True),
                 native.snapshot(timeline),
             )
 
@@ -242,6 +242,10 @@ def update_once(
             )
             return comparison, plans
 
+        script_stamps = {
+            marker["frame"]: _marker_stamp(marker)
+            for marker in baseline.view.get("markers", [])
+        }
         row_edits = row_changes(baseline_document, current_document)
         comparison, plans = make_plan(
             current.manifest, current.view, current_document, row_edits
@@ -253,7 +257,7 @@ def update_once(
             "and follow the whole timeline's length"
             if timeline_wide(baseline.manifest, baseline.view)
             or timeline_wide(current.manifest, current.view)
-            else TOGETHER_FOR_NOW
+            else None
         )
 
         def evaluate(
@@ -314,15 +318,17 @@ def update_once(
                 "comparison": chosen_comparison,
                 "structural": structural,
                 "editor": {},
+                "rulers": {},
+                "copies": stale_copies(observation, baseline.view, view),
                 "batch": Batch([], [], [], []),
                 "checked": {"expect": {}, "bonds": [], "end": 0},
             }
-            if structural and any(map(changes.kind, chosen)):
-                blockers.append(PLAN_ONLY)
-            elif structural and not full:
-                blockers.append(TOGETHER_FOR_NOW)
             if structural:
                 editor, problems = planning.editor_moves(observation, chosen_comparison)
+                rulers, lost = planning.ruler_moves(
+                    before["markers"], script_stamps, chosen_comparison
+                )
+                problems += lost
                 blockers += problems + planning.global_gaps_for_group(chosen_comparison)
                 blockers += misplaced_hand_moves(observation, chosen_comparison)
                 for plan in chosen_plans:
@@ -352,8 +358,12 @@ def update_once(
                             batch.transitions,
                             view.get("markers", []),
                             baseline.view.get("markers", []),
+                            removed=batch.removed,
+                            placed=batch.placed,
+                            copies=extra["copies"],
+                            rulers=rulers,
                         )
-                        extra.update(batch=batch, editor=editor)
+                        extra.update(batch=batch, editor=editor, rulers=rulers)
                     except retime.RetimePrecheckError as error:
                         blockers.append(str(error))
                 if not blockers and editor:
@@ -646,7 +656,17 @@ def update_once(
                     old_markers=baseline.view.get("markers", []),
                     new_markers=shape["view"].get("markers", []),
                     bonds=checked["bonds"],
+                    removed=batch.removed,
+                    placed=batch.placed,
+                    place=RowPlacer(
+                        resolve, project, timeline, shape["view"], media
+                    ).place
+                    if batch.placed
+                    else None,
+                    copies=shape["copies"],
+                    rulers=shape["rulers"],
                 )
+                uid_by_event.update(made["placed"])
                 for old_uid, new_uid in made["created"].items():
                     for event_id, uid in uid_by_event.items():
                         if uid == old_uid:
@@ -665,6 +685,11 @@ def update_once(
                             (edit["startFrame"], edit["endFrame"])
                             for edit in batch.transitions
                         ],
+                        placed={
+                            made["placed"][edit["eventId"]]: edit
+                            for edit in batch.placed
+                        },
+                        rulers=shape["rulers"],
                     )
                     live = native.live_items(target)
                     for op in (*ops, *batch.placed):
@@ -726,6 +751,12 @@ def update_once(
                 attempt = planning.record_outcome(attempt, row_id, "uncertain")
                 publish(output / "update-attempt.json", attempt)
                 items = native.live_items(timeline)
+                if position == 0:
+                    copied: dict[str, str | None] = shape["copies"]
+                    native.restamp_copies(
+                        {uid: items[uid][2] for uid in copied}, copied, stamps
+                    )
+                    replaced.update(dict.fromkeys(copied, False))
                 for edit in next(p for p in evaluation.plans if p["rowId"] == row_id)[
                     "edits"
                 ]:
