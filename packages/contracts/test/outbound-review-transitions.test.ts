@@ -109,6 +109,21 @@ describe("#2067 outbound transition cards", () => {
     expect(review([])).toEqual([["r14", null]]);
   });
 
+  it.each([["r14", "r15"], ["r15", "r14"]])("keeps both rows together when only some words join %s to %s", (from, to) => {
+    const saved = input("O01b", [], []);
+    const text = (id: string) => saved.currentDocument.activeDraft.blocks.find((block) => block.id === id)!.text!.split(" ");
+    const down = from < to, moved = down ? text(from).slice(-2) : text(from).slice(0, 2);
+    const texts: Record<string, string[]> = {
+      [from]: down ? text(from).slice(0, -2) : text(from).slice(2),
+      [to]: down ? [...moved, ...text(to)] : [...text(to), ...moved],
+    };
+    const blocks = saved.currentDocument.activeDraft.blocks.map((block) =>
+      texts[block.id] ? { ...block, text: texts[block.id]!.join(" ") } : block);
+    const { cards } = buildOutboundReview({ ...saved, currentDocument: { ...saved.currentDocument, activeDraft: { blocks } },
+      cannotUpdateRows: { r13: neighbor, r14: neighbor } }, context);
+    expect(cards.map(({ rows, blockedReason }) => [rows[0], blockedReason])).toEqual([["r14", neighbor], ["r15", neighbor]]);
+  });
+
   it("puts a transition just before its second row and flags a newer choice", () => {
     const review = input("CR-O", [], [plan({ fromRowId: "r17", toRowId: "r18" })]);
     const latest = { ...review.currentDocument, rowTransitions: [{ fromRowId: "r17", toRowId: "r18" }] };

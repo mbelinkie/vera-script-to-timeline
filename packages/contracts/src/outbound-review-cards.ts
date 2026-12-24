@@ -198,31 +198,50 @@ function clipTrades(rows: readonly string[], before: Map<string, ReviewEvent[]>,
     a.lost.some((item) => b.gained.has(item)) && b.lost.some((item) => a.gained.has(item)) ? [[a.row, b.row]] : []));
 }
 
-/** The words alone, so a changed capital or full stop doesn't hide a split. */
-function plainWords(text: string | null | undefined): string {
-  const words = (text ?? "").toLowerCase().split(/\s+/u).map((word) => word.replace(/^[.,;:!?"'()“”‘’…–—-]+|[.,;:!?"'()“”‘’…–—-]+$/gu, ""));
-  return ` ${words.filter(Boolean).join(" ")} `;
+/** The words alone, so a changed capital or full stop doesn't hide a move. */
+function plainWords(text: string | null | undefined): string[] {
+  return (text ?? "").toLowerCase().split(/\s+/u)
+    .map((word) => word.replace(/^[.,;:!?"'()“”‘’…–—-]+|[.,;:!?"'()“”‘’…–—-]+$/gu, "")).filter(Boolean);
+}
+
+/** The words in one list that the other has fewer of. */
+function extraWords(words: readonly string[], than: readonly string[]): Set<string> {
+  const left = new Map<string, number>();
+  for (const word of than) left.set(word, (left.get(word) ?? 0) + 1);
+  return new Set(words.filter((word) => {
+    const count = left.get(word) ?? 0;
+    left.set(word, count - 1);
+    return count <= 0;
+  }));
 }
 
 /**
- * Rows one script edit changed together: a join, or a split, either way.
- * One or two words can turn up anywhere, so those only count beside the row.
+ * Rows one script edit moved words between: a join or a split, whole or part.
+ * Rows beside each other are linked by any word one lost and the other gained.
+ * Single words turn up anywhere, so rows further apart need three in a row.
  */
 function sharedWords(before: readonly string[], after: readonly string[],
   old: ReadonlyMap<string, string | null>, current: ReadonlyMap<string, string | null>): [string, string][] {
-  const was = new Map(before.map((row) => [row, plainWords(old.get(row))]));
-  const now = new Map(after.map((row) => [row, plainWords(current.get(row))]));
-  type Words = ReadonlyMap<string, string>;
-  const pairs = (rows: readonly string[], others: Words, text: Words, has: Words, had: Words) =>
-    rows.flatMap((row) => {
-      const words = text.get(row)!;
-      if (others.has(row) || !words.trim()) return [];
-      const kept = rows.filter((id) => id === row || others.has(id)), at = kept.indexOf(row);
-      const near = words.trim().split(" ").length < 3
-        ? [...kept.slice(Math.max(0, at - 1), at), ...kept.slice(at + 1, at + 2)] : kept.filter((id) => id !== row);
-      return near.filter((id) => has.get(id)!.includes(words) && !had.get(id)!.includes(words)).map((id): [string, string] => [row, id]);
-    });
-  return [...pairs(before, now, was, now, was), ...pairs(after, was, now, was, now)];
+  const was = new Set(before), is = new Set(after);
+  const beside = new Set<string>();
+  for (const [order, other] of [[before, is], [after, was]] as const) {
+    for (const row of order) {
+      const kept = order.filter((id) => id === row || other.has(id)), at = kept.indexOf(row);
+      for (const id of [kept[at - 1], kept[at + 1]]) if (id !== undefined) beside.add(JSON.stringify([row, id])).add(JSON.stringify([id, row]));
+    }
+  }
+  const runs = (words: readonly string[]) => new Set(words.slice(2).map((_, index) => words.slice(index, index + 3).join(" ")));
+  const minus = (one: ReadonlySet<string>, two: ReadonlySet<string>) => new Set([...one].filter((item) => !two.has(item)));
+  const meet = (one: ReadonlySet<string>, two: ReadonlySet<string>) => [...one].some((item) => two.has(item));
+  const changed = [...new Set([...before, ...after])].flatMap((row) => {
+    const from = plainWords(was.has(row) ? old.get(row) : null), to = plainWords(is.has(row) ? current.get(row) : null);
+    return from.join(" ") === to.join(" ") ? [] : [{
+      row, lost: extraWords(from, to), gained: extraWords(to, from),
+      lostRuns: minus(runs(from), runs(to)), gainedRuns: minus(runs(to), runs(from)),
+    }];
+  });
+  return changed.flatMap((a) => changed.filter((b) => a !== b && (meet(a.lostRuns, b.gainedRuns) ||
+    (beside.has(JSON.stringify([a.row, b.row])) && meet(a.lost, b.gained)))).map((b): [string, string] => [a.row, b.row]));
 }
 
 function card(rows: string[], kind: string): OutboundReviewCard {

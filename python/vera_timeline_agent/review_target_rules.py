@@ -245,11 +245,11 @@ def _sources(events: Sequence[Mapping[str, Any]]) -> set[str]:
     }
 
 
-def _plain_words(text: str | None) -> str:
-    """The words alone, so a changed capital or full stop doesn't hide a split."""
+def _plain_words(text: str | None) -> list[str]:
+    """The words alone, so a changed capital or full stop doesn't hide a move."""
     marks = ".,;:!?\"'()\u201c\u201d\u2018\u2019\u2026\u2013\u2014-"
     words = (w.strip(marks) for w in (text or "").lower().split())
-    return f" {' '.join(w for w in words if w)} "
+    return [w for w in words if w]
 
 
 def _shared_words(
@@ -258,33 +258,39 @@ def _shared_words(
     old: Mapping[str, str | None],
     new: Mapping[str, str | None],
 ) -> list[tuple[str, str]]:
-    """Rows one script edit changed together: a join, or a split, either way.
+    """Rows one script edit moved words between: a join or a split, whole or part.
 
-    One or two words can turn up anywhere, so those only count beside the row.
+    Rows beside each other are linked by any word one lost and the other gained.
+    Single words turn up anywhere, so rows further apart need three in a row.
     """
-    was = {r: _plain_words(old.get(r)) for r in before}
-    now = {r: _plain_words(new.get(r)) for r in after}
+    rows = [*before, *(r for r in after if r not in before)]
+    was = {r: _plain_words(old.get(r)) if r in before else [] for r in rows}
+    now = {r: _plain_words(new.get(r)) if r in after else [] for r in rows}
 
-    def pairs(
-        rows: Sequence[str],
-        others: Mapping[str, str],
-        text: Mapping[str, str],
-        has: Mapping[str, str],
-        had: Mapping[str, str],
-    ) -> list[tuple[str, str]]:
-        found = []
-        for row in rows:
-            words = text[row]
-            if row in others or not words.strip():
-                continue
-            kept = [r for r in rows if r == row or r in others]
+    def runs(words: Sequence[str]) -> set[tuple[str, ...]]:
+        return {tuple(words[i : i + 3]) for i in range(len(words) - 2)}
+
+    beside: set[tuple[str, str]] = set()
+    for order, other in ((before, after), (after, before)):
+        for row in order:
+            kept = [r for r in order if r == row or r in other]
             at = kept.index(row)
-            beside = [*kept[max(0, at - 1) : at], *kept[at + 1 : at + 2]]
-            near = beside if len(words.split()) < 3 else [r for r in kept if r != row]
-            found += [(row, r) for r in near if words in has[r] and words not in had[r]]
-        return found
-
-    return [*pairs(before, now, was, now, was), *pairs(after, was, now, was, now)]
+            near = [*kept[max(0, at - 1) : at], *kept[at + 1 : at + 2]]
+            beside |= {pair for r in near for pair in ((row, r), (r, row))}
+    changed = [r for r in rows if was[r] != now[r]]
+    lost = {r: Counter(was[r]) - Counter(now[r]) for r in changed}
+    gained = {r: Counter(now[r]) - Counter(was[r]) for r in changed}
+    lost_runs = {r: runs(was[r]) - runs(now[r]) for r in changed}
+    gained_runs = {r: runs(now[r]) - runs(was[r]) for r in changed}
+    return [
+        (a, b)
+        for a in changed
+        for b in changed
+        if a != b
+        and (
+            lost_runs[a] & gained_runs[b] or ((a, b) in beside and lost[a] & gained[b])
+        )
+    ]
 
 
 def script_changes(fixture: Mapping[str, Any]) -> Json:

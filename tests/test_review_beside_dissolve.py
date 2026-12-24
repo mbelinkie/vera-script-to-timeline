@@ -327,3 +327,44 @@ def test_an_unrelated_edit_still_goes() -> None:
     split(data, "r19")
     cards = shown(data)
     assert cards["r17"] == cards["r19"] == cards["r19-half"] == SELECTED
+
+
+def move_words(data: Json, source: str, target: str, count: int) -> None:
+    """Join only the selected words to the row beside, as the script page can."""
+    rows = {b["id"]: b for b in rows_of(data)}
+    parts = rows[source]["text"].split(" ")
+    if at(data, source) < at(data, target):
+        rows[source]["text"] = " ".join(parts[:-count])
+        rows[target]["text"] = " ".join([*parts[-count:], rows[target]["text"]])
+    else:
+        rows[source]["text"] = " ".join(parts[count:])
+        rows[target]["text"] += " " + " ".join(parts[:count])
+
+
+@pytest.mark.parametrize("count", [1, 2, 4])
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [("r14", "r15"), ("r15", "r14"), ("r13", "r12"), ("r12", "r13")],
+)
+def test_joining_only_some_words_waits_on_both_rows(
+    source: str, target: str, count: int
+) -> None:
+    data = case(seen=[native()])
+    move_words(data, source, target, count)
+    assert shown(data) == {source: BLOCKED, target: BLOCKED}
+
+
+def test_moved_words_are_found_when_the_row_was_also_reworded() -> None:
+    data = case(seen=[native()])
+    move_words(data, "r14", "r15", 4)
+    rows_of(data)[at(data, "r14")]["text"] = "First " + words(data, "r14")
+    reword(data, "r15")
+    assert shown(data) == {"r14": BLOCKED, "r15": BLOCKED}
+
+
+def test_separate_edits_to_neighbours_do_not_wait_for_each_other() -> None:
+    data = case(seen=[native()])
+    rows = {b["id"]: b for b in rows_of(data)}
+    rows["r14"]["text"] = " ".join(words(data, "r14").split(" ")[:-2])
+    reword(data, "r15")
+    assert shown(data) == {"r14": BLOCKED, "r15": SELECTED}
