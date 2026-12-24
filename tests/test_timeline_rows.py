@@ -311,3 +311,33 @@ def test_music_is_fixed_by_a_source_out_or_by_having_no_end_pin() -> None:
     assert fixed_music(before, after) == {"a_plain", "a_window", "b_whole_file"}
     plain, _, _ = _script("1", [A])
     assert "rowAudioSpans" not in mixed_document(plain, plain, {"a"})
+
+
+@pytest.mark.parametrize(
+    ("new", "over_new"),
+    [([A, B, C], True), ([A, C, B], False), ([A, ("b", "b", 14)], False)],
+)
+def test_a_clip_he_ran_past_the_end_never_ends_up_over_a_new_last_row(
+    new: list[tuple[str, str, int]], over_new: bool
+) -> None:
+    _, old_manifest, _ = _script("1", [A, B])
+    _, new_manifest, _ = _script("2", new)
+    starts = {
+        event["provenance"]["blockId"]: event["recordRange"]["startFrame"]
+        for event in new_manifest["events"]
+    }
+    rows = [
+        {
+            "rowId": row,
+            "scriptChange": "added" if old is None else "unchanged",
+            "baselineStartFrame": old,
+            "shiftFrames": 0 if old is None else starts[row] - old,
+        }
+        for row, old in (("a", 0), ("b", 10), ("c", None))
+        if row in starts
+    ]
+    comparison = with_own_spans({"rows": rows}, old_manifest, new_manifest)
+    ran_on = _seen({"eventId": "b", "changes": {"durationFrames": {"after": 16}}})
+    # When c opens before b, both travel and b is still last.
+    found = misplaced_hand_moves(ran_on, comparison, _saved(b=(10, 10)))
+    assert bool(found) == over_new, found

@@ -23,6 +23,7 @@ from .timeline_rows import (
     ROUTE_REMOVE,
     RowChanges,
     added_row_edits,
+    newly_under,
     own_span,
     removed_row_edits,
     resolve_first,
@@ -558,8 +559,18 @@ def editor_moves(
                     f"a clip you added on {where} at frame {start} sits over a "
                     "row that becomes too short to hold it"
                 )
-            elif delta := shifts.pop():
-                moves[item["resolveItemId"]] = delta
+            else:
+                delta = shifts.pop()
+                stop = start + duration
+                if newly_under(
+                    comparison, (start, stop), (start + delta, stop + delta)
+                ):
+                    problems.append(
+                        f"a clip you added on {where} at frame {start} would end "
+                        "up over a row it was not over"
+                    )
+                elif delta:
+                    moves[item["resolveItemId"]] = delta
     return moves, problems
 
 
