@@ -274,6 +274,12 @@ let accountGeneration = 0;
 let accountAccess;
 let projectLifetime;
 let liveAuthoring;
+let drawnLocked = false;
+// #2046: the host waits up to two seconds for this before it locks the script.
+async function finishTyping() {
+  for (let waited = 0; waited < 2_000 && (commandsPending || composingRows.size); waited += 20)
+    await new Promise(resolve => setTimeout(resolve, 20));
+}
 let collaborationPanel;
 let liveSavedHead;
 let observedRestoreRevision;
@@ -307,6 +313,7 @@ function closeLiveAuthoring() {
   cancelScheduledRender();
   liveAuthoring?.close();
   liveAuthoring = liveSavedHead = undefined;
+  drawnLocked = false;
   observedRestoreRevision = undefined;
   observedLibraryHead = undefined;
   liveReadReady = false;
@@ -412,6 +419,13 @@ function observeLiveAuthoring(binding) {
   } else if (wasReady && !liveReadReady) {
     renderEditor();
   }
+  // A lock is drawn like a read-only role, and lifted again, without a reload (#2046).
+  const locked = Boolean(live.scriptLock && live.lockedOut);
+  if (locked !== drawnLocked) {
+    drawnLocked = locked;
+    updateAccountAccess({ role: accountRole });
+    renderEditor();
+  }
   const status = live.status;
   // Status carries the saved revision and its digest from the same transaction.
   // Observing it must not read /document: that endpoint deliberately flushes.
@@ -454,7 +468,8 @@ function observeLiveAuthoring(binding) {
   comments?.sync();
 }
 const canEditAccount = () => !accountPanel.accountMode() ||
-  !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
+  !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor") &&
+  !liveAuthoring?.readState().lockedOut;
 const canRename = () => !accountPanel.accountMode() || accountRole === "producer" && !accountPanel.catalogManaged();
 const accountPanel = mountAccountPanel({
   root: element("account-panel"), request: api,
@@ -884,7 +899,7 @@ async function showScript(projectId) {
   if (accountPanel.accountMode()) {
     const binding = await openLiveAuthoring({ ...accountAccess, projectId,
       csrfToken: accountPanel.headers()["X-VERA-CSRF"] }, generationForProject, {
-      signal: lifetime.signal,
+      signal: lifetime.signal, beforeLock: finishTyping,
       onAccessEnded(denied) {
         updateAccountAccess({ role: denied ? null : accountRole, denied, changed: !denied });
         void accountPanel.refresh();
