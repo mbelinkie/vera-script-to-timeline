@@ -13,11 +13,11 @@ const content = row => (row?.primaryVisualSequence?.slots ?? []).filter(slot => 
 
 // A full-frame cutaway that only the newer side has, inside a visual that carries on after it
 // (C09). Every other added visual is an ordinary new card (rowMarks).
-export function cutawayMarks(older, newer) {
+export function cutawayMarks(older, newer, onlyRowId = null) {
   const before = new Map(older.activeDraft.blocks.map(row => [row.id, row]));
   return newer.activeDraft.blocks.flatMap(row => {
     const old = before.get(row.id);
-    if (row.type !== "narration" || !old) return [];
+    if (row.type !== "narration" || !old || (onlyRowId !== null && row.id !== onlyRowId)) return [];
     const known = new Set(content(old).filter(slot => isFootage(slot.payload)).map(slot => slot.id));
     const spoken = row.tokens.filter(token => token.spoken !== false);
     const { cards } = projectReturnCards(row, newer.activeDraft.blocks);
@@ -408,6 +408,16 @@ function rowMarks(olds, row, older, newer, cutaway) {
     if (!isCamera(slot.payload) || !marks.some(mark => mark.kind !== "words" && mark.kind !== "frame")) refuse();
   }
   return marks;
+}
+
+// History compares exact saved rows, not a whole reconciliation scenario.
+// A removed-card copy belongs to the checkpoint side, not a synthetic ghost.
+export function reviewPassageMarks(older, newer, rowId) {
+  const old = older.activeDraft.blocks.find(row => row.id === rowId);
+  const row = newer.activeDraft.blocks.find(row => row.id === rowId);
+  if (!old || !row || row.type === "section" || old.type === "section") return [];
+  const cutaway = cutawayMarks(older, newer, rowId)[0];
+  return [...(cutaway ? [cutaway] : []), ...rowMarks([old], row, older, newer, cutaway)];
 }
 
 // A section heading that was removed, renamed or moved to a different row.
