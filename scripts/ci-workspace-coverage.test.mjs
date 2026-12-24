@@ -9,6 +9,7 @@ import { testWorkspaces } from "./ci-workspace-tests.mjs";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const workflow = readFileSync(new URL("../.github/workflows/validate.yml", import.meta.url), "utf8");
 const HOST = "@vera/project-service-host";
+const CAPTURE = "@vera/public-page-capture";
 
 function job(id) {
   const match = workflow.match(new RegExp(`^  ${id}:\\n([\\s\\S]*?)(?=^  \\S|(?![\\s\\S]))`, "m"));
@@ -22,7 +23,11 @@ test("every workspace with a test script is covered by exactly one CI job group"
   const others = job("checks");
   // The first job runs every workspace except the excluded ones, by exclusion.
   const root_script = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts;
-  assert.match(others, /npm run test:typescript:others/);
+  // Its two shares are page capture alone, and everything but page capture.
+  assert.ok(workspaces.includes(CAPTURE));
+  assert.deepEqual([...others.matchAll(/^ {12}run: (.+)$/gm)].map((m) => m[1]),
+    [`npm run test -w ${CAPTURE}`, `npm run test:typescript:others -- --except ${CAPTURE}`]);
+  assert.match(others, /run: VITEST_MAX_WORKERS=1 \$\{\{ matrix\.run \}\}$/m);
   const excluded = [...root_script["test:typescript:others"].matchAll(/--except (\S+)/g)].map((m) => m[1]);
   assert.equal(root_script["test:typescript"],
     `npm run test --workspaces --if-present && ${root_script["test:typescript:root"]}`,

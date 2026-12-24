@@ -19,6 +19,7 @@ import type { AuthoringResearchCatalog } from "../src/authoring.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import type { PageAuthoringInfrastructure } from "../src/page-authoring.js";
 import type { ResearchReaders } from "../src/research-readers.js";
+import type { LocalFilesConfig } from "../src/local-file-authoring.js";
 import type { ProblemReportConfig } from "../src/problem-reports.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
@@ -34,7 +35,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
   database?: { db: PGlite; pool: QaPgPool },
   accountResearch?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture">,
-  seed?: ScriptDocumentV2) {
+  seed?: ScriptDocumentV2, localFiles?: LocalFilesConfig) {
   const localMode = qaAuthoring !== undefined || localIdentity;
   // A measurement may bring its own disposable database and real connection pool.
   const db = database?.db ?? new PGlite(); await db.waitReady;
@@ -105,6 +106,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(problemReports && { problemReports }),
       ...(pageAuthoring && { pageAuthoring }),
       ...(countdownRoot && { countdownRoot }),
+      ...(localFiles && { localFiles }),
       ...accountResearch,
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {

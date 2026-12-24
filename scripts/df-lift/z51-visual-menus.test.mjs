@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { URL } from "node:url";
 import { addMenu, cardMenu, menuAction, mountVisualMenus, placeMenu, selectionMenu, typeMenu, visualOf } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
 import { captureSelection, resolveSelection, selectionHeading, selectionAction, selectionTypeAvailable } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
@@ -523,7 +525,7 @@ test("optimistic capture refuses an intervening queued non-typing action", async
 });
 
 // Minimal DOM contract: exercise the actual menu owner without launching a browser.
-function mountMenuFixture(savedDocument, controls = [], { withFootage = false } = {}) {
+function mountMenuFixture(savedDocument, controls = [], { withFootage = false, onReselect } = {}) {
   const listeners = new Map(), calls = [], footageCalls = [];
   const focusState = { active: undefined };
   let holds = 0;
@@ -598,7 +600,7 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false } 
       };
     }, visual: (...args) => { holdEvents.push("visual:" + holds); calls.push(args); } };
   if (withFootage) edits.openFootage = (...args) => footageCalls.push(args);
-  const owner = mountVisualMenus({ root, frame, edits, savedDocument, viewport: () => "1280x800" });
+  const owner = mountVisualMenus({ root, frame, edits, savedDocument, viewport: () => "1280x800", onReselect });
   return { owner, frame, scroller, edits, buttons, listeners, calls, footageCalls,
     get active() { return focusState.active; }, get holds() { return holds; }, holdEvents, Element };
 }
@@ -923,4 +925,31 @@ test("quote selection capture refuses an intervening non-typing action", async (
   assert.equal(await capture, null);
   await visual;
   await writer.settled();
+});
+
+test("eligible Still and Footage menu navigation hands off once without committing a visual action", async t => {
+  const prior = globalThis.CSS; globalThis.CSS = { escape: value => value };
+  t.after(() => { if (prior === undefined) delete globalThis.CSS; else globalThis.CSS = prior; });
+  for (const still of [false, true]) {
+    const saved = JSON.parse(readFileSync(new URL("../../tests/data/authoring_v2/issue_173/compiler/root-child-overlay-return.input.golden.json", import.meta.url), "utf8")).document;
+    const row = saved.activeDraft.blocks[0], slot = row.primaryVisualSequence.slots[0];
+    if (still) slot.payload.pictureKind = "image";
+    const navigations = [];
+    const f = mountMenuFixture(saved, [{ rowId: row.id, id: slot.id }], {
+      onReselect: (...args) => { assert.ok(f.holds > 0); navigations.push(args); },
+    });
+    try {
+      const button = f.buttons[0];
+      const click = target => f.listeners.get("click")({ target, detail: 1 });
+      click(button);
+      const item = f.frame.children[0].querySelector("[data-z51-action=reselect]");
+      assert.ok(item);
+      click(item); click(item);
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      assert.deepEqual(navigations, [[row.id, slot.id, button]]);
+      assert.deepEqual(f.calls, []);
+      assert.equal(f.frame.children.length, 0);
+      assert.equal(f.holds, 0);
+    } finally { f.owner(); }
+  }
 });
