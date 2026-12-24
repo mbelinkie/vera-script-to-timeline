@@ -424,3 +424,25 @@ it("saves both halves of a quote box, though saving the first redraws the second
     await expect.poll(() => page.evaluate(() => (window as unknown as { savedQuote?: string[] }).savedQuote)).toEqual(["New words", "New citation"]);
   });
 }, 60_000);
+
+it("counts words as saved only when the row they were typed in gained them", async () => {
+  await studio(["Classic row"], async (s) => {
+    const page = await classic(s, "editor");
+    await page.route("**/draft-test.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
+      import { trackTypedDrafts } from "/typed-drafts.js";
+      const handedBack = savedIn => {
+        const root = document.body.appendChild(document.createElement("div"));
+        const rows = [{ id: "typed-in", text: "Old" }, { id: "elsewhere", text: "Old" }];
+        root.innerHTML = '<div data-row-id="typed-in"><textarea>Old</textarea></div>';
+        const drafts = trackTypedDrafts([root], () => ({ rows })), field = root.querySelector("textarea");
+        field.focus(); field.value = "New"; field.dispatchEvent(new Event("input", { bubbles: true }));
+        drafts.hold();
+        root.remove();
+        rows.find(row => row.id === savedIn).text = "New";
+        return drafts.unsaved();
+      };
+      window.handedBack = [handedBack("typed-in"), handedBack("elsewhere")];` }));
+    await page.addScriptTag({ type: "module", url: "/draft-test.js" });
+    await expect.poll(() => page.evaluate(() => (window as unknown as { handedBack?: string[][] }).handedBack)).toEqual([[], ["New"]]);
+  });
+}, 60_000);
