@@ -121,7 +121,8 @@ export async function requestWatchCapture(service: CaptureService): Promise<stri
 
 /** The real leased worker, in Chromium, with the synthetic transport. */
 export function watchWorker(service: CaptureService, transport: PinnedTransport,
-  youtubePdfQualification?: PdfObservationQualification): LocalPublicPageCaptureWorker {
+  youtubePdfQualification?: PdfObservationQualification,
+  settle: () => Promise<void> = () => Promise.resolve()): LocalPublicPageCaptureWorker {
   return new LocalPublicPageCaptureWorker({
     protocol: service,
     ...(youtubePdfQualification && { youtubePdfQualification }),
@@ -133,7 +134,7 @@ export function watchWorker(service: CaptureService, transport: PinnedTransport,
     runtime: { browserBuild: "chromium-playwright-1.63", evidenceClass: "synthetic", installationId: WORKER_ID,
       os: "test", resolverName: "synthetic-fixture-v1", sandbox: "synthetic_fixture",
       workerBuildDigest: sha256("watch-pdf-test-worker"), workerBuildId: "watch-pdf-test-worker" },
-    delay: () => Promise.resolve(),
+    delay: settle,
   });
 }
 

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const migrations = vi.hoisted(() => ({
-  auth: vi.fn(), docs: vi.fn(), comments: vi.fn(), history: vi.fn(), ideas: vi.fn(), subtitle: vi.fn(), presenter: vi.fn(), builds: vi.fn(), collaboration: vi.fn(),
+  auth: vi.fn(), docs: vi.fn(), comments: vi.fn(), history: vi.fn(), ideas: vi.fn(), subtitle: vi.fn(), presenter: vi.fn(), dictionary: vi.fn(), builds: vi.fn(), collaboration: vi.fn(),
 }));
 vi.mock("@vera/project-authorization", async (importOriginal) => ({
   ...await importOriginal<object>(),
@@ -15,6 +15,7 @@ vi.mock("@vera/project-documents", async (importOriginal) => ({
   applyProjectIdeasMigration: migrations.ideas,
   applyProjectSubtitleCopiesMigration: migrations.subtitle,
   applyProjectPresenterRecordingsMigration: migrations.presenter,
+  applyProjectDictionaryMigration: migrations.dictionary,
 }));
 vi.mock("@vera/project-builds", async (importOriginal) => ({
   ...await importOriginal<object>(),
@@ -33,11 +34,14 @@ import { PROJECT_DOCUMENTS_MIGRATION, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
 import { PROJECT_HISTORY_MIGRATION, PROJECT_HISTORY_MIGRATION_DIGEST,
   PROJECT_IDEAS_MIGRATION, PROJECT_IDEAS_MIGRATION_DIGEST } from "@vera/project-documents";
 import { PROJECT_SUBTITLE_COPIES_MIGRATION, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST } from "@vera/project-documents";
+import { PROJECT_VERSION_STORAGE_MIGRATION, PROJECT_VERSION_STORAGE_MIGRATION_DIGEST } from "@vera/project-documents";
 import { PROJECT_PRESENTER_RECORDINGS_MIGRATION, PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST } from "@vera/project-documents";
+import { PROJECT_DICTIONARY_MIGRATION, PROJECT_DICTIONARY_MIGRATION_DIGEST } from "@vera/project-documents";
 import { PROJECT_BUILDS_MIGRATION, PROJECT_BUILDS_MIGRATION_DIGEST,
   BUILD_REFUSALS_MIGRATION, BUILD_REFUSALS_MIGRATION_DIGEST,
   BUILD_BAR_RESULTS_MIGRATION, BUILD_BAR_RESULTS_MIGRATION_DIGEST,
   CATALOG_CREDENTIAL_MIGRATION, CATALOG_CREDENTIAL_MIGRATION_DIGEST,
+  FROZEN_BUILD_SOURCE_MIGRATION, FROZEN_BUILD_SOURCE_MIGRATION_DIGEST,
   LATEST_MUSIC_WARNINGS_MIGRATION, LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST,
   RESOLVE_INVENTORY_MIGRATION, RESOLVE_INVENTORY_MIGRATION_DIGEST } from "@vera/project-builds";
 
@@ -57,16 +61,19 @@ const receipts = [
   { name: RESEARCHER_ROLE_MIGRATION, version: 2, checksum: RESEARCHER_ROLE_MIGRATION_DIGEST },
   { name: SCRIPT_LOCK_MIGRATION, version: 5, checksum: SCRIPT_LOCK_MIGRATION_DIGEST },
   { name: PROJECT_DOCUMENTS_MIGRATION, version: 1, checksum: PROJECT_DOCUMENTS_MIGRATION_DIGEST },
+  { name: PROJECT_VERSION_STORAGE_MIGRATION, version: 9, checksum: PROJECT_VERSION_STORAGE_MIGRATION_DIGEST },
   { name: PROJECT_COMMENTS_MIGRATION, version: 2, checksum: PROJECT_COMMENTS_MIGRATION_DIGEST },
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
   { name: PROJECT_IDEAS_MIGRATION, version: 4, checksum: PROJECT_IDEAS_MIGRATION_DIGEST },
   { name: PROJECT_SUBTITLE_COPIES_MIGRATION, version: 5, checksum: PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST },
   { name: PROJECT_PRESENTER_RECORDINGS_MIGRATION, version: 7, checksum: PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST },
+  { name: PROJECT_DICTIONARY_MIGRATION, version: 8, checksum: PROJECT_DICTIONARY_MIGRATION_DIGEST },
   { name: PROJECT_BUILDS_MIGRATION, version: 1, checksum: PROJECT_BUILDS_MIGRATION_DIGEST },
   { name: BUILD_REFUSALS_MIGRATION, version: 1, checksum: BUILD_REFUSALS_MIGRATION_DIGEST },
   { name: LATEST_MUSIC_WARNINGS_MIGRATION, version: 1, checksum: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
   { name: BUILD_BAR_RESULTS_MIGRATION, version: 1, checksum: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
   { name: CATALOG_CREDENTIAL_MIGRATION, version: 1, checksum: CATALOG_CREDENTIAL_MIGRATION_DIGEST },
+  { name: FROZEN_BUILD_SOURCE_MIGRATION, version: 1, checksum: FROZEN_BUILD_SOURCE_MIGRATION_DIGEST },
   { name: RESOLVE_INVENTORY_MIGRATION, version: 1, checksum: RESOLVE_INVENTORY_MIGRATION_DIGEST },
   { name: PROJECT_COLLABORATION_MIGRATION, version: 1, checksum: PROJECT_COLLABORATION_MIGRATION_DIGEST },
   { name: DOCUMENT_BASIS_MIGRATION, version: 1, checksum: DOCUMENT_BASIS_DIGEST },
@@ -96,6 +103,7 @@ describe("QA target preflight and ordered migrations", () => {
     migrations.ideas.mockResolvedValue(undefined);
     migrations.subtitle.mockResolvedValue(undefined);
     migrations.presenter.mockResolvedValue(undefined);
+    migrations.dictionary.mockResolvedValue(undefined);
     migrations.builds.mockResolvedValue(undefined);
     migrations.collaboration.mockResolvedValue(undefined);
   });
@@ -115,6 +123,7 @@ describe("QA target preflight and ordered migrations", () => {
       { schema_name: "public", table_name: "stt_subtitle_copy_heads" },
       { schema_name: "public", table_name: "stt_subtitle_copy_revisions" },
       { schema_name: "public", table_name: "stt_presenter_readings" },
+      { schema_name: "public", table_name: "stt_project_dictionary_words" },
     ] });
     await expect(assertQaDatabaseTarget(h.client, config)).resolves.toBeUndefined();
     expect(h.query).toHaveBeenCalledTimes(2);
@@ -182,13 +191,17 @@ describe("QA target preflight and ordered migrations", () => {
       calls.push("presenter"); expect(db).toBe(h.client);
       return Promise.resolve();
     });
+    migrations.dictionary.mockImplementation((db: SqlClient) => {
+      calls.push("dictionary"); expect(db).toBe(h.client);
+      return Promise.resolve();
+    });
     migrations.builds.mockImplementation((db: SqlClient) => {
       calls.push("builds"); expect(db).toBe(h.client);
       return Promise.resolve();
     });
     const h = harness();
     expect(await applyQaMigrations(h.pool, config)).toEqual(receipts);
-    expect(calls).toEqual(["auth", "docs", "comments", "history", "ideas", "subtitle", "presenter", "builds"]);
+    expect(calls).toEqual(["auth", "docs", "comments", "history", "ideas", "subtitle", "presenter", "dictionary", "builds"]);
     expect(h.query.mock.calls.map(([sql]) => sql.includes("FROM vera_schema_migrations")))
       .toEqual([false, false, true]);
     expect(h.release).toHaveBeenCalledOnce();
@@ -209,6 +222,11 @@ describe("QA target preflight and ordered migrations", () => {
         { ...row, checksum: "0".repeat(64) } : row),
       receipts.filter((row) => row.name !== PROJECT_IDEAS_MIGRATION),
       receipts.filter((row) => row.name !== PROJECT_SUBTITLE_COPIES_MIGRATION),
+      receipts.filter((row) => row.name !== PROJECT_DICTIONARY_MIGRATION),
+      receipts.map((row) => row.name === PROJECT_DICTIONARY_MIGRATION ?
+        { ...row, checksum: "0".repeat(64) } : row),
+      receipts.map((row) => row.name === PROJECT_DICTIONARY_MIGRATION ?
+        { ...row, version: 7 } : row),
       [receipts[0]!],
       [...receipts, { name: "unexpected", version: 1, checksum: "c".repeat(64) }],
     ]) {

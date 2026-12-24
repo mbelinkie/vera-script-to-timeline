@@ -485,7 +485,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         if (reply?.projectId !== access.projectId || reply.clientMutationId !== sent.clientMutationId ||
             reply.revision !== at.revision + 1) return { ok: false, message: unknownOutcome };
         await arrived(reply.revision);
-        return { ok: true, clientMutationId: sent.clientMutationId, operation: sent.operation };
+        return { ok: true, clientMutationId: sent.clientMutationId, operation: sent.operation, warnings: reply.warnings };
       }
       if (response.status === 409 && reply?.operationCode !== "EXTRAS_HISTORY_INCOMPATIBLE") {
         if (reply?.error !== "version_conflict") return { ok: false, message: unknownOutcome };

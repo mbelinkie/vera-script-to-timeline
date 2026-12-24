@@ -131,6 +131,40 @@ it("#1963 frames a run of words over both command routes and refuses anything bu
   }
 });
 
+it("#1965 saves take choices through the command route, for editors only", async () => {
+  const { document, narrated } = pictureMoveFixture();
+  const token = narrated.tokens[0]!.id;
+  const command = { kind: "edit_presenter_choices", changes: [
+    { kind: "use_reading", rowId: narrated.id, id: randomUUID(), words: { startTokenId: token, endTokenId: token },
+      readingId: randomUUID(), from: 0, to: 0, chosenBy: "editor" },
+    { kind: "set_shortlist", rowId: narrated.id, takeId: randomUUID(), shortlisted: true },
+  ] };
+  const body = { document, command, expectedRowEditRevision: document.rowEditRevision ?? 0 };
+  const { authorized } = await authoringRequests();
+  const result = await (await authorized("command", body)).json() as { ok: boolean; document: ScriptDocumentV2 };
+  expect(result.ok).toBe(true);
+  expect(result.document.activeDraft.blocks.find((block) => block.id === narrated.id)).toMatchObject({
+    presenterReadings: [{ id: command.changes[0]!.id }], presenterShortlist: [{ id: command.changes[1]!.takeId }] });
+  expect((await authorized("command", { document, command })).status).toBe(400);
+  for (const bad of [{ changes: [] }, { changes: [{ ...command.changes[0], from: 1 }] }, { extra: 1 }]) {
+    expect((await authorized("command", { ...body, command: { ...command, ...bad } })).status).toBe(400);
+  }
+
+  const asked: unknown[] = [];
+  const origin = "http://127.0.0.1:38429";
+  const viewer = createAuthoringHandler(origin, `Bearer ${privateToken}`, vi.fn(), undefined, false, (projectId, action) => {
+    asked.push([projectId, action]);
+    return Promise.reject(new ProjectAuthError("action_not_allowed", 403));
+  });
+  const post = async (path: string, value: unknown, headers: Record<string, string>) => await viewer.handle(new Request(`${origin}/authoring/${path}`, {
+    method: "POST", body: JSON.stringify(value),
+    headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin, ...headers },
+  })) as Response;
+  const { sessionProof } = await (await post("session", {}, { "X-VERA-Launch": viewer.launchCode })).json() as { sessionProof: string };
+  expect((await post("command", body, { "X-VERA-Session": sessionProof })).status).toBe(403);
+  expect(asked).toEqual([[document.projectId, "edit_document"]]);
+});
+
 it("bridges only the exact passive build display GET after local browser proof", async () => {
   const projectId = randomUUID();
   const origin = "http://127.0.0.1:38429";

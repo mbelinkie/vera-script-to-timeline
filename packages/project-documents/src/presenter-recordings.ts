@@ -19,6 +19,7 @@ import * as formatsModule from "ajv-formats";
 import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.json" with { type: "json" };
 
 import { fingerprint, ProjectDocumentError, requireUuid, sha256 } from "./model.js";
+import { SavedVersions, STORED_VERSION_COLUMNS, type StoredVersion } from "./version-storage.js";
 
 /** A whole shoot day of word times; far larger than an ordinary request. */
 export const MAX_PRESENTER_ANALYSIS_BODY_BYTES = 16 * 1024 * 1024;
@@ -431,15 +432,17 @@ export class PresenterRecordingsService {
   }
 
   private async checkScript(db: SqlClient, projectId: string, { script, sentences }: PresenterAnalysisSubmissionV1): Promise<void> {
-    const found = await db.query<{ document_id: string; document_json: string; content_digest: string }>(
-      "SELECT document_id,document_json,content_digest FROM stt_document_revisions WHERE project_id=$1 AND revision=$2",
+    const found = await db.query<StoredVersion & { document_id: string }>(
+      "SELECT r.document_id," + STORED_VERSION_COLUMNS +
+        " FROM stt_document_revisions r WHERE r.project_id=$1 AND r.revision=$2",
       [projectId, script.revision],
     );
     const saved = found.rows[0];
     if (!saved || saved.document_id !== requireUuid(script.documentId) || saved.content_digest !== script.digest) {
       return mismatch("script_revision");
     }
-    checkSentences(sentences, verified<ScriptDocumentV2>(saved.document_json, saved.content_digest));
+    checkSentences(sentences, verified<ScriptDocumentV2>(
+      (await new SavedVersions(db, projectId).open(saved)).document_json, saved.content_digest));
   }
 
   private async add(
