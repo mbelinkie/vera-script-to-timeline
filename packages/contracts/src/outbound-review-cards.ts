@@ -54,6 +54,8 @@ export interface OutboundReviewInput {
   readonly currentManifest: ManifestSnapshot;
   /** Resolve edits answered "Keep current script" in the last inbound review. */
   readonly resolveCorrections?: readonly ResolveCorrection[];
+  /** Rows and dividers beside a transition only Resolve has, and why their change waits. */
+  readonly cannotUpdateRows?: Readonly<Record<string, string>>;
 }
 
 export interface ResolveCorrection {
@@ -333,6 +335,7 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   const afterSet = new Set(after);
   const added = new Set(after.filter((row) => !beforeSet.has(row)));
   const removed = new Set(before.filter((row) => !afterSet.has(row)));
+  const merged = new Map<string, string>();
   const moved = movedRows(before, after);
   const beforeText = new Map(baselineDocument.activeDraft.blocks.map((block) => [block.id, block.text ?? null]));
   const afterText = new Map(currentDocument.activeDraft.blocks.map((block) => [block.id, block.text ?? null]));
@@ -350,6 +353,7 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
     const neighbour = before[index - 1];
     if (words && neighbour !== undefined && (afterText.get(neighbour) ?? "").includes(words)) {
       removed.delete(row);
+      merged.set(row, neighbour);
     }
   }
 
@@ -384,15 +388,21 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   for (const id of [...new Set([...oldHeadings.keys(), ...newHeadings.keys()])].sort()) {
     if (oldHeadings.get(id) !== newHeadings.get(id)) cards.push(card([id], "marker"));
   }
-  const transitions = transitionChanges(baselineManifest, currentManifest, after, added);
-  for (const entry of cards) {
-    if (entry.kinds.some((kind) => kind !== "marker" && kind !== "music") &&
-        entry.rows.some((row) => transitions.unprovedRows.has(row))) {
-      entry.cannotUpdate = "Changing a row next to a transition is not proved yet.";
-    }
-  }
+  const transitions = transitionChanges(baselineManifest, currentManifest, after, new Set([...added, ...moved]));
+  // A row merged away is shown on the card of the row that took its words.
+  for (const [row, owner] of merged) if (transitions.unprovedRows.has(row)) transitions.unprovedRows.add(owner);
   for (const { boundary, kind, reason } of transitions.changes) {
     cards.push({ ...card([boundary], kind), ...(reason ? { cannotUpdate: reason } : {}) });
+  }
+  const refused = new Map([
+    ...[...transitions.unprovedRows].map((row) => [row, "Changing a row next to a transition is not proved yet."] as const),
+    ...Object.entries(input.cannotUpdateRows ?? {}),
+  ]);
+  for (const entry of cards) {
+    const row = entry.rows.find((id) => refused.has(id));
+    if (row !== undefined && entry.kinds.some((kind) => kind !== "marker" && kind !== "music")) {
+      entry.cannotUpdate ??= refused.get(row)!;
+    }
   }
   // Kept over Resolve's edit: the row goes back to the script on Update.
   const corrections = input.resolveCorrections ?? [];

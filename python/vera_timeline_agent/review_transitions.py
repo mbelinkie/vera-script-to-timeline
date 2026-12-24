@@ -259,9 +259,12 @@ def _edge(manifest: Mapping[str, Any], row: str, track: str) -> list[tuple[Any, 
 
 
 def unproved_neighbors(
-    fixture: Mapping[str, Any], order: Sequence[str], added: Sequence[str]
+    fixture: Mapping[str, Any], order: Sequence[str], placed: Sequence[str]
 ) -> tuple[set[str], set[str]]:
-    """T5 outbound: rows whose change touches a transition, and parted boundaries."""
+    """T5 outbound: rows whose change touches a transition, and parted boundaries.
+
+    ``placed`` are the rows the script added or moved.
+    """
     old, new = fixture["baselineManifest"], fixture["currentManifest"]
     rows: set[str] = set()
     parted: set[str] = set()
@@ -279,11 +282,59 @@ def unproved_neighbors(
             rows.update(ends)
             if len(place) == len(ends):
                 first = place[before] + 1 if before else 0
-                rows.update(r for r in order[first : place[after]] if r in added)
+                rows.update(r for r in order[first : place[after]] if r in placed)
         for row in ends:
             if _edge(old, row, plan["trackId"]) != _edge(new, row, plan["trackId"]):
                 rows.add(row)
     return rows, parted
+
+
+def _row_before(resolve: Mapping[str, Any], row: str) -> list[str | None]:
+    now = resolve["nowOrder"]
+    return [now[now.index(row) - 1] if now.index(row) else None]
+
+
+def beside_resolve_transitions(
+    fixture: Mapping[str, Any],
+    resolve: Mapping[str, Any],
+    order: Sequence[str],
+    placed: Sequence[str],
+) -> dict[str, str]:
+    """Why script changes next to a transition the editor added or changed wait.
+
+    ``order`` is the script's rows now and ``placed`` those it added or moved. Such
+    a row would part the two joined rows if nothing that stays put lies between.
+    """
+    refused: dict[str, str] = {}
+    # Rows a new one can't be told apart from, because Resolve has none there.
+    loose = {*placed, *resolve["moved"]} | (set(order) - set(resolve["nowOrder"]))
+    script = script_transition_changes(
+        fixture["baselineManifest"], fixture["currentManifest"]
+    )
+    # A clip put in a gap has no divider yet, so its transition is named by a row.
+    gaps = {e["after"] for e in resolve["added"] if e["kind"] == "new-row"}
+    for key, change in resolve["transitions"]["changes"].items():
+        if change["after"] is None:
+            continue
+        before, _, after = key.partition("|")
+        refused.update(dict.fromkeys(boundary_rows(key), NEIGHBOR_UNPROVED))
+        if before == after and not gaps & {before, *_row_before(resolve, before)}:
+            continue  # Inside one row, so nothing goes between.
+        for row, step in ((before, 1), (after, -1)):
+            if row not in order:
+                continue
+            place = order.index(row) + step
+            while 0 <= place < len(order) and order[place] in loose:
+                if order[place] in placed:
+                    refused[order[place]] = NEIGHBOR_UNPROVED
+                place += step
+        for other, (_, new) in script.items():
+            left, _, right = other.partition("|")
+            if new and other == key:
+                refused[other] = REPLACEMENT_UNPROVED
+            elif (before and left == before) or right == after:
+                refused[other] = NEIGHBOR_UNPROVED
+    return refused
 
 
 def outbound_transition_cards(

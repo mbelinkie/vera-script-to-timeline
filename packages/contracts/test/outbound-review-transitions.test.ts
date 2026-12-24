@@ -5,6 +5,7 @@ import { buildOutboundReviewCards } from "../src/outbound-review-cards.js";
 import type { TransitionPlanSnapshot } from "../src/outbound-review-transitions.js";
 
 const context = { source: "script", target: "timeline", baseline: "original" };
+const neighbor = "Changing a row next to a transition is not proved yet.";
 const plan = (change: Partial<TransitionPlanSnapshot> = {}): TransitionPlanSnapshot => ({
   fromRowId: "r13", toRowId: "r14", trackId: "v1", effectIdentity: { name: "Cross Dissolve" },
   requestedDurationFrames: 12, alignment: "center", disposition: "apply", ...change,
@@ -46,6 +47,39 @@ describe("#2067 outbound transition cards", () => {
       rows: ["r11", "r12", "r13"], disposition: "blocked", blockedReason: "Changing a row next to a transition is not proved yet.",
     }]);
     expect(review.plan).toBeNull();
+  });
+
+  // #2100
+  it("blocks a row the script moved between two joined rows", () => {
+    const saved = input("O01b", [plan()], []);
+    const blocks = [...saved.currentDocument.activeDraft.blocks];
+    const [moved] = blocks.splice(blocks.findIndex(({ id }) => id === "r17"), 1);
+    blocks.splice(blocks.findIndex(({ id }) => id === "r14"), 0, moved!);
+    const { cards } = buildOutboundReview({ ...saved, currentDocument: { ...saved.currentDocument, activeDraft: { blocks } } }, context);
+    expect(cards).toMatchObject([{ rows: ["r17"], kinds: ["rows-moved"], blockedReason: neighbor }]);
+  });
+
+  it("blocks the row that took the words of a joined row", () => {
+    const saved = input("O01b", [plan()], []);
+    const words = saved.currentDocument.activeDraft.blocks.find(({ id }) => id === "r13")!.text!;
+    const blocks = saved.currentDocument.activeDraft.blocks.filter(({ id }) => id !== "r13")
+      .map((block) => block.id === "r12" ? { ...block, text: `${block.text} ${words}` } : block);
+    const { cards } = buildOutboundReview({ ...saved, currentDocument: { ...saved.currentDocument, activeDraft: { blocks } } }, context);
+    expect(cards.find(({ rows }) => rows.includes("r12"))).toMatchObject({ disposition: "blocked", blockedReason: neighbor });
+  });
+
+  it("blocks rows and dividers beside a transition only Resolve has", () => {
+    const saved = input("O01b", [], [plan()]);
+    const blocks = saved.currentDocument.activeDraft.blocks.map((block) =>
+      ["r12", "r13"].includes(block.id) ? { ...block, text: `${block.text} Again.` } : block);
+    const review = buildOutboundReview({
+      ...saved, currentDocument: { ...saved.currentDocument, activeDraft: { blocks } },
+      cannotUpdateRows: { r13: neighbor, r14: neighbor, "r13|r14": "Replacing a transition in Resolve is not proved yet." },
+    }, context);
+    expect(review.cards.map(({ rows, disposition, blockedReason }) => [rows[0], disposition, blockedReason])).toEqual([
+      ["r12", "selected", null], ["r13", "blocked", neighbor],
+      ["r13|r14", "blocked", "Replacing a transition in Resolve is not proved yet."],
+    ]);
   });
 
   it("puts a transition just before its second row and flags a newer choice", () => {

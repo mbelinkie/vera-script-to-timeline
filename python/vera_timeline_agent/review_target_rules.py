@@ -20,6 +20,7 @@ from .review_narration import (
 from .review_presenter import PRESENTER_UNCLEAR, on_camera, presenter_visibility
 from .review_transitions import (
     NEIGHBOR_UNPROVED,
+    beside_resolve_transitions,
     boundary_id,
     inbound_transition_cards,
     outbound_transition_cards,
@@ -1052,6 +1053,22 @@ def outbound_resolve_rows(fixture: Mapping[str, Any]) -> set[str]:
     return resolve_rows - {""}
 
 
+def outbound_refused_rows(fixture: Mapping[str, Any]) -> dict[str, str]:
+    """Rows and dividers beside a transition only Resolve has, and why they wait."""
+    changes = script_changes(fixture)
+    refused = beside_resolve_transitions(
+        fixture,
+        resolve_changes(fixture, {}),
+        changes["currentRows"],
+        [*changes["added"], *changes["moved"]],
+    )
+    # A row merged away is shown on the card of the row that took its words.
+    for row, owner in changes["merged"].items():
+        if row in refused:
+            refused.setdefault(owner, refused[row])
+    return refused
+
+
 def outbound_cards(
     fixture: Mapping[str, Any],
     future: Mapping[str, Any],
@@ -1090,7 +1107,14 @@ def outbound_cards(
     cards = _merge_cards(raw)
     for marker in changes["markers"]:
         cards.append(_card("outbound", [marker], kinds=["marker"], marker=True))
-    unproved, parted = unproved_neighbors(fixture, order, changes["added"])
+    unproved, parted = unproved_neighbors(
+        fixture, order, [*changes["added"], *changes["moved"]]
+    )
+    unproved |= {o for row, o in changes["merged"].items() if row in unproved}
+    refused = {
+        **dict.fromkeys(unproved, NEIGHBOR_UNPROVED),
+        **outbound_refused_rows(fixture),
+    }
     cards.extend(outbound_transition_cards(fixture, order, parted))
     # Kept over Resolve's edit: the row goes back to the script on Update.
     cards = _merge_cards(
@@ -1131,8 +1155,10 @@ def outbound_cards(
             card.update(disposition="blocked", blockedReason=OFFLINE)
         elif reason := card.pop("transitionReason", None):
             card.update(disposition="blocked", blockedReason=reason)
-        elif rows & unproved and set(card["kinds"]) - {"marker", "music"}:
-            card.update(disposition="blocked", blockedReason=NEIGHBOR_UNPROVED)
+        elif (reasons := [refused[r] for r in card["rows"] if r in refused]) and (
+            set(card["kinds"]) - {"marker", "music"}
+        ):
+            card.update(disposition="blocked", blockedReason=reasons[0])
         else:
             card.update(disposition="selected", blockedReason=None)
     skipped = set(future.get("skipped", []))
