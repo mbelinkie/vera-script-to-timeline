@@ -615,6 +615,27 @@ test("permanent save rejection does not schedule a retry", async () => {
   assert.equal(fake.calls.filter(call => call.method === "PUT").length, 1);
 });
 
+// #2033: a host that will not take this script says so for good; a later edit may still be savable.
+test("a refused script says so plainly, keeps every word, and gives way to the next edit", async () => {
+  const { w, fake, timers } = writer({ failSave: 2, failureStatus: 400 });
+  const puts = () => fake.calls.filter(call => call.method === "PUT").map(call => call.body);
+  await w.edit("r1", "The harbor light", "The harbor lights");
+  await w.settled();
+  assert.equal(w.read().save, "failed");
+  assert.match(w.read().message, /can’t save this script.*only on this page.*Copy anything/u);
+  assert.equal(timers.size, 0);
+  await w.retry();
+  assert.equal(puts()[1].clientMutationId, puts()[0].clientMutationId, "the same script is the same save");
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "The harbor lights");
+  await w.edit("r1", "The harbor lights", "The harbor lights up");
+  await w.settled();
+  assert.equal(w.read().save, "saved");
+  assert.equal(w.read().message, "");
+  assert.equal(puts().length, 3);
+  assert.notEqual(puts()[2].clientMutationId, puts()[0].clientMutationId);
+  assert.equal(puts()[2].document.activeDraft.blocks[0].text, "The harbor lights up");
+});
+
 test("cleared narration is restored only with its empty basis; exact undo retains the cleared identity", async () => {
   const { w, fake } = writer({ convertCleared: true });
   const original = w.read().document;
