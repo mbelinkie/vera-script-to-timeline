@@ -1290,7 +1290,9 @@ def define() -> None:
         outbound=([script_C03b, script_C01], []),
         design=_design(
             "Second update after C03b was skipped; C01 is new; both Selected",
-            outbound=out_rows(["r13", "r18"]),
+            outbound=out_rows(
+                ["r13", "r18"], rowFlags={"r13": {"skippedLastUpdate": True}}
+            ),
         ),
     )
     example(
@@ -1442,6 +1444,7 @@ FUTURE: dict[str, Json] = {
     "C01": {"framing": {KEEPER: {"before": "wide", "after": "tight"}}},
     "CR-I": {"framing": {KEEPER: {"before": "wide", "after": "tight"}}},
     "CR-O": {"offline": ["src-harbor-lights-theme"]},
+    "O02": {"skipped": ["r13"]},
     "O09": {"offline": ["src-harbor-lights-theme"]},
 }
 

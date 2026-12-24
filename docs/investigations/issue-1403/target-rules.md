@@ -78,6 +78,7 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 - **T19. Blocked if Resolve changed the row too.** The reason is "Review Resolve changes first" (C17a).
 - **T20. Blocked if the change's media is offline** (C16 inside CR-O and O09).
 - **T21. Summaries count cards, not rows.** C05's three removed rows are "1 selected".
+- **T26. Skipped last update.** A row skipped in the last finished update and still different is marked `skippedLastUpdate` (O02). Blocked rows were never skipped, and an unfinished update changes nothing. See `outbound-review-memory.ts`.
 - **T22. Newer script version.** If the script changed after the review was opened, the review says "Newer script version available" (O03).
 
 ## Where the design needs a decision or a fix

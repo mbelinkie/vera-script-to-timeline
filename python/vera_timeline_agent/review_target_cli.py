@@ -130,6 +130,9 @@ def judge_outbound(
             notes.append(
                 f"{row}: design reason {reason!r}, rules {card['blockedReason']!r}"
             )
+        skipped = want.get("rowFlags", {}).get(row, {}).get("skippedLastUpdate")
+        if bool(skipped) != bool(card.get("skippedLastUpdate")):
+            notes.append(f"{row}: design skippedLastUpdate={bool(skipped)}")
         if bool(want.get("marker")) != bool(card.get("marker")):
             notes.append(f"{row}: design marker={bool(want.get('marker'))}")
     if bool(want.get("newerVersion")) != bool(extra.get("newerVersion")):

@@ -19,6 +19,8 @@ export function buildOutboundReview(
   input: OutboundComparison,
   context: Pick<OutboundPlan, "source" | "target" | "baseline">,
   selection: readonly string[] | "safe" | "clear" = "safe",
+  /** Rows skipped in the last finished update, from outbound-review-memory. */
+  skippedLastUpdate: readonly string[] = [],
 ) {
   const conflicts = new Set(input.resolveChangedRows);
   const missing = new Set(input.offlineSourceIds);
@@ -65,7 +67,10 @@ export function buildOutboundReview(
     const disposition: OutboundPlan["changes"][number]["disposition"] =
       plan?.changes[index]?.disposition ?? (blocked ? "blocked" : "skipped");
     counts[disposition]++;
-    return { id, rows, kinds, disposition, blockedReason: blocked };
+    return {
+      id, rows, kinds, disposition, blockedReason: blocked,
+      ...(rows.some(row => skippedLastUpdate.includes(row)) ? { skippedLastUpdate: true as const } : {}),
+    };
   });
   return { cards, counts, plan };
 }

@@ -994,6 +994,10 @@ def outbound_cards(
             card.update(disposition="blocked", blockedReason=NEIGHBOR_UNPROVED)
         else:
             card.update(disposition="selected", blockedReason=None)
+    skipped = set(future.get("skipped", []))
+    for card in cards:
+        if skipped & set(card["rows"]):
+            card["skippedLastUpdate"] = True
     newer = (
         _newer_rows(fixture["currentDocument"], latest_document)
         if latest_document is not None
