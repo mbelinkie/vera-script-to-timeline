@@ -127,25 +127,36 @@ def _handed_over(
 
     both = set(old) & set(new)
     was, now = stream(old, old_text), stream(new, new_text)
-    matcher = SequenceMatcher(
-        None, [word for word, _ in was], [word for word, _ in now], autojunk=False
-    )
-    runs: list[tuple[str, str, int]] = []
+    spoken, says = [word for word, _ in was], [word for word, _ in now]
+    matcher = SequenceMatcher(None, spoken, says, autojunk=False)
+    runs: list[tuple[str, str, Words]] = []
     still: Counter[str] = Counter()
     for block in matcher.get_matching_blocks():
         pairs = [
-            (was[block.a + at][1], now[block.b + at][1]) for at in range(block.size)
+            (was[block.a + at][1], now[block.b + at][1], was[block.a + at][0])
+            for at in range(block.size)
         ]
-        still.update(source for source, _ in pairs)
-        for (source, taker), run in groupby(pairs):
-            runs.append((source, taker, len(list(run))))
+        still.update(source for source, _, _ in pairs)
+        for (source, taker), run in groupby(pairs, key=lambda pair: pair[:2]):
+            runs.append((source, taker, tuple(word for _, _, word in run)))
     return [
         (source, taker)
-        for source, taker, size in runs
+        for source, taker, words in runs
         if source != taker
+        # A phrase both rows had, such as a greeting, went nowhere. When no word
+        # was written or cut, only the rows were, every word is known to have moved.
         and (
-            size >= 3
-            or size in (len(old_text[source]), len(new_text[taker]))
+            spoken == says
+            or (
+                _times(words, new_text.get(source, ()))
+                < _times(words, old_text[source])
+                and _times(words, old_text.get(taker, ()))
+                < _times(words, new_text[taker])
+            )
+        )
+        and (
+            len(words) >= 3
+            or len(words) in (len(old_text[source]), len(new_text[taker]))
             or still[source] == len(old_text[source])
         )
     ]
