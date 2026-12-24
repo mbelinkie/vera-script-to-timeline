@@ -1,13 +1,23 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 import type { PrincipalRef } from "@vera/contracts";
-import type { ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
-import type { SqlClient } from "@vera/project-authorization";
-import { checkedDocument, SavedVersions, STORED_VERSION_COLUMNS, sha256, type StoredVersion } from "@vera/project-documents";
+import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
+import type { ContentSlot, NarratedVisualPayloadV2, NarrationBlockV2, PresenterAnalysisSubmissionV1, ScriptDocumentV2,
+  VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import { applyProjectAuthorizationMigration, type SqlClient } from "@vera/project-authorization";
+import { checkedDocument, PageAuthoringService, PresenterRecordingsService, PROJECT_DOCUMENTS_MIGRATION,
+  PROJECT_DOCUMENTS_MIGRATION_DIGEST, SavedVersions, STORED_VERSION_COLUMNS, sha256, type PageOperation,
+  type StoredVersion } from "@vera/project-documents";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { buildBaseHistory, ids as pageIds } from "../../contracts/test/page-revision-scenario.js";
+
 import { readHistorySize } from "../src/history-size.js";
-import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from "./disposable-postgres.js";
+import { hasPostgres, postgresTools, startDisposablePostgres, type DisposablePostgres } from "./disposable-postgres.js";
 import { createDatabase, openVersions, packHistory, randomEdit, saveAsBefore, script, seeded, type Versions } from "./version-storage-fixture.js";
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
@@ -133,6 +143,25 @@ describe.skipIf(!hasPostgres)("reading versions stored as differences", () => {
     expect(projects.get(projectId)!.bytes / projects.get(other)!.bytes).toBeCloseTo(bytes.get(projectId)! / bytes.get(other)!, 0);
   });
 
+  it("makes and restores a checkpoint of a packed version exactly", async () => {
+    // 27 is a difference in the packed history; the script has changed a great deal since.
+    const { rows } = await packed.operator.query<{ packed: boolean }>(
+      "SELECT document_json IS NULL AS packed FROM stt_document_revisions WHERE project_id=$1 AND revision=27", [projectId]);
+    expect(rows[0]!.packed).toBe(true);
+    const id = randomUUID(), made = randomUUID(), clientMutationId = randomUUID();
+    const restored = await both(async (h) => {
+      await h.documents.createCheckpoint(projectId, actor, { checkpointId: id, name: "From a packed version", sourceRevision: 27, clientMutationId: made });
+      return await h.documents.restoreCheckpoint(projectId, actor, id, { expectedRevision: LAST, clientMutationId });
+    });
+    expect(restored).toMatchObject({ revision: LAST + 1, digest: sha256(saved[27]!) });
+    for (const table of ["stt_document_heads", "stt_document_revisions"]) {
+      const { rows: [head] } = await packed.operator.query<{ text: string }>(
+        `SELECT document_json AS text FROM ${table} WHERE project_id=$1 AND revision=$2`, [projectId, LAST + 1]);
+      expect(head!.text).toBe(saved[27]);
+    }
+    await both(async (h) => (await h.documents.getDocumentRevision(projectId, actor, LAST + 1)).document);
+  });
+
   it("only accepts a full copy or a difference from an earlier version", async () => {
     // Text, difference and base for version 0, whose earlier version cannot exist.
     for (const [text, delta, base] of [[null, null, null], [null, "x", null], [null, null, 0], ["{}", "x", null],
@@ -184,5 +213,199 @@ describe.skipIf(!hasPostgres)("reading versions stored as differences", () => {
   it("refuses a difference whose starting point is itself a difference", async () => {
     await damage("UPDATE stt_document_revisions SET base_revision=11 WHERE project_id=$1 AND revision=12", [projectId]);
     await expect(packed.documents.getDocumentRevision(projectId, actor, 12)).rejects.toMatchObject(isDamaged);
+  });
+});
+
+/** Work that looks back at saved versions, on a history that is one full copy and then only differences. */
+describe.skipIf(!hasPostgres)("everyday work on a mostly packed history", () => {
+  let postgres: DisposablePostgres, h: Versions, actor: PrincipalRef;
+  beforeAll(async () => {
+    postgres = await startDisposablePostgres();
+    await createDatabase(postgres, "versions_work");
+    h = await openVersions(postgres, "versions_work");
+    await h.migrate();
+    actor = await h.actor();
+  });
+  afterAll(async () => { await h?.close(); postgres?.stop(); });
+
+  const create = async (document: ScriptDocumentV2) => await h.documents.createProject(actor,
+    { projectId: document.projectId, title: document.title, clientRequestId: randomUUID(), document });
+  const save = async (document: ScriptDocumentV2) => await h.documents.putDocument(document.projectId, actor, {
+    expectedRevision: (await h.documents.getDocument(document.projectId, actor)).revision, clientMutationId: randomUUID(), document });
+  /** Everything after the first version becomes a difference. */
+  const packAll = async (projectId: string) => {
+    const packed = await packHistory(h, projectId, 1000);
+    const { rows } = await h.operator.query<{ full: string }>("SELECT count(document_json)::text AS full" +
+      " FROM stt_document_revisions WHERE project_id=$1", [projectId]);
+    expect(rows[0]!.full).toBe("1");
+    return packed;
+  };
+
+  /** A script with one Research page on its first words, saved through the real page commands. */
+  const pageScript = async () => {
+    const projectId = randomUUID(), payloadId = randomUUID(), revision = buildBaseHistory().revisions.at(-1)!;
+    const document = script(projectId, seeded(7), 40), words = document.activeDraft.blocks[0] as NarrationBlockV2;
+    Object.assign(words.primaryVisualSequence!.slots[0]!, { payload: { kind: "visual", payloadId, pictureKind: "capture",
+      audioPolicy: "mute", sourceUsage: null, framingPolicy: "contain", source: { kind: "url", url: "https://example.org/article" } } });
+    await create(document);
+    const pages = new PageAuthoringService(h.documents, { stageLocal: vi.fn(), latestResearch: vi.fn().mockResolvedValue(revision),
+      readResearch: vi.fn().mockResolvedValue(revision) });
+    const head = async () => (await h.documents.getDocument(projectId, actor)).document;
+    const payloadOf = (from: ScriptDocumentV2) => ((from.activeDraft.blocks[0] as NarrationBlockV2)
+      .primaryVisualSequence!.slots[0] as ContentSlot).payload as NarratedVisualPayloadV2;
+    const command = async (next: PageOperation["command"]) => {
+      const saved = await h.documents.getDocument(projectId, actor);
+      await pages.apply(projectId, actor, { occurrenceId: payloadId, expectedRevision: saved.revision, expectedDigest: saved.digest,
+        clientMutationId: randomUUID(), command: next });
+    };
+    await command({ kind: "insert_research", target: { researchProjectId: randomUUID(), sourceId: revision.sourceId, pageId: revision.pageId,
+      revision: revision.revision, revisionHash: revision.revisionHash }, framing: { startPercent: 0, endPercent: 100, target: { kind: "auto" } } });
+    const pin = payloadOf(await head()).pagePin!, token = words.tokens[0]!;
+    await command({ kind: "cues", cues: [{ id: randomUUID(), changes: [{ groupId: pageIds.revenue, direction: "on" }],
+      anchor: { blockId: words.id, tokenId: token.id, affinity: "before", quotedWord: token.value, anchorVersion: words.version } }],
+      expectedPin: { revision: pin.revision, revisionHash: pin.revisionHash, placementVersion: pin.placementVersion, cuedGroupIds: pin.cuedGroupIds } });
+    return { projectId, head, payloadOf, cued: await head() };
+  };
+  const refused = { metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } };
+
+  it("undoes a page cue lost to a text edit, and refuses one that was never saved", async () => {
+    const { projectId, head, payloadOf, cued } = await pageScript();
+    const words = cued.activeDraft.blocks[0] as NarrationBlockV2;
+    const edited = applyRowEditV2(cued, cued.rowEditRevision ?? 0, { kind: "edit_narration_text", rowId: words.id,
+      startOffset: 0, endOffset: words.tokens[0]!.endOffset, insertedText: "new", editId: randomUUID() });
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    await save(edited.document);
+    expect(payloadOf(await head()).pageCues).toEqual([]);
+    // Other saves in between, so the cue is found by walking back through several differences.
+    for (const title of ["One", "Two", "Three"]) await save({ ...await head(), title });
+    expect(await packAll(projectId)).toBe(6);
+    const undone = { ...cued, title: "Three" }, forged = structuredClone(undone);
+    payloadOf(forged).pageCues![0]!.id = randomUUID();
+    await expect(save(forged)).rejects.toMatchObject(refused);
+    await save(undone);
+    expect(payloadOf(await head())).toEqual(payloadOf(cued));
+  });
+
+  it("puts a deleted page back as it was last saved, and refuses any other", async () => {
+    const { projectId, head, cued } = await pageScript();
+    await save({ ...cued, activeDraft: { ...cued.activeDraft, blocks: cued.activeDraft.blocks.slice(1) } });
+    await save({ ...await head(), title: "Without the page" });
+    expect(await packAll(projectId)).toBe(4);
+    const forged = structuredClone(cued);
+    (((forged.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0] as ContentSlot)
+      .payload as NarratedVisualPayloadV2).pageFraming = { startPercent: 0, endPercent: 10, target: { kind: "auto" } };
+    await expect(save(forged)).rejects.toMatchObject(refused);
+    await save(cued);
+    expect(await head()).toEqual(cued);
+  });
+
+  it("takes a presenter analysis of a packed version, and refuses words it does not hold", async () => {
+    const example = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../tests/data/presenter_recordings/example.v1.json"), "utf8")) as
+      { script: ScriptDocumentV2; rewordedScript: ScriptDocumentV2; submissions: PresenterAnalysisSubmissionV1[] };
+    const { projectId } = example.script, submission = example.submissions[1]!;
+    expect(submission.script.revision).toBe(1);
+    await create(example.script);
+    await save(example.rewordedScript);
+    expect(await packAll(projectId)).toBe(1);
+    const recordings = new PresenterRecordingsService(h.auth);
+    const other = structuredClone(submission);
+    other.sentences = structuredClone(example.submissions[0]!.sentences);
+    await expect(recordings.publish(projectId, actor, other)).rejects.toMatchObject({ status: 409 });
+    const { analysis } = await recordings.publish(projectId, actor, submission);
+    expect(analysis.takes).toHaveLength(submission.takes.length);
+    expect((await recordings.list(projectId, actor)).recordings.length).toBeGreaterThan(0);
+  });
+});
+
+describe.skipIf(!hasPostgres)("the upgrade and a backup", () => {
+  const LAST = 24;
+  let postgres: DisposablePostgres;
+  beforeAll(async () => { postgres = await startDisposablePostgres(); });
+  afterAll(() => { postgres?.stop(); });
+  /** Every row as PostgreSQL holds it: its place on disk, the transaction that wrote it, and its columns. */
+  const stored = async (h: Versions, columns: string) => (await h.operator.query<Record<string, unknown>>(
+    `SELECT ctid::text AS place,xmin::text AS written,${columns} FROM stt_document_revisions ORDER BY project_id,revision`)).rows;
+  const openedTexts = async (h: Versions, projectId: string) => await h.inTransaction(async (db) => {
+    const { rows } = await db.query<StoredVersion>("SELECT " + STORED_VERSION_COLUMNS +
+      " FROM stt_document_revisions r WHERE r.project_id=$1 ORDER BY r.revision", [projectId]);
+    const versions = new SavedVersions(db, projectId), texts = [];
+    for (const row of rows) texts.push((await versions.open(row)).document_json);
+    return texts;
+  });
+  const write = async (h: Versions, projectId: string, actor: PrincipalRef) => {
+    const random = seeded(8), saved: string[] = [];
+    let document = script(projectId, random, 40);
+    await h.documents.createProject(actor, { projectId, title: "Before", clientRequestId: randomUUID(), document });
+    saved.push(checkedDocument(document, projectId).documentJson);
+    while (saved.length <= LAST) saved.push(await saveAsBefore(h, projectId, actor, document = randomEdit(document, random)));
+    return saved;
+  };
+
+  it("leaves versions saved before the upgrade untouched, and opens them byte for byte", async () => {
+    await createDatabase(postgres, "versions_upgrade");
+    const h = await openVersions(postgres, "versions_upgrade");
+    try {
+      // The tables as the release before this one made them: migration 001 and nothing from 008.
+      const db = await h.pool.connect();
+      try {
+        await applyProjectAuthorizationMigration(db);
+        await db.query(readFileSync(resolve(import.meta.dirname, "../../project-documents/migrations/001_stt_projects_documents.sql"), "utf8"));
+        await db.query("INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,1,decode($2,'hex'))",
+          [PROJECT_DOCUMENTS_MIGRATION, PROJECT_DOCUMENTS_MIGRATION_DIGEST]);
+      } finally { db.release?.(); }
+      const columns = (await h.operator.query<{ name: string }>("SELECT column_name AS name FROM information_schema.columns" +
+        " WHERE table_name='stt_document_revisions' ORDER BY ordinal_position")).rows.map(({ name }) => name).join(",");
+      expect(columns).not.toContain("document_delta");
+      const actor = await h.actor(), projectId = randomUUID(), saved = await write(h, projectId, actor);
+      const before = await stored(h, columns);
+      expect(before.map(({ document_json: text }) => text)).toEqual(saved);
+      await h.migrate();
+      expect(await stored(h, columns)).toEqual(before);
+      expect((await stored(h, "document_delta,base_revision")).every((row) => row.document_delta === null && row.base_revision === null)).toBe(true);
+      expect(await openedTexts(h, projectId)).toEqual(saved);
+      for (const revision of [0, 11, LAST]) {
+        expect((await h.documents.getDocumentRevision(projectId, actor, revision)).document).toEqual(JSON.parse(saved[revision]!));
+      }
+    } finally { await h.close(); }
+  });
+
+  it("backs up and restores full and packed versions with the real command", async () => {
+    const source = "vera_stt_qa_versions", target = "vera_stt_qa_restore_versions";
+    await createDatabase(postgres, source);
+    await createDatabase(postgres, target);
+    const h = await openVersions(postgres, source), projectId = randomUUID();
+    let saved: string[], rows: unknown;
+    const form = "revision,document_json,document_delta,base_revision,content_digest";
+    try {
+      await h.migrate();
+      saved = await write(h, projectId, await h.actor());
+      expect(await packHistory(h, projectId, 10)).toBeGreaterThan(15);
+      rows = (await h.operator.query(`SELECT ${form} FROM stt_document_revisions ORDER BY revision`)).rows;
+    } finally { await h.close(); }
+    const scratch = mkdtempSync(join(realpathSync(tmpdir()), "vera-2031-backup-")), root = resolve(import.meta.dirname, "../../..");
+    try {
+      const run = (operation: "backup" | "restore") => {
+        const result = spawnSync("bash", [join(root, "scripts", `stt-qa-${operation}.sh`)], { cwd: root, encoding: "utf8", timeout: 60_000,
+          env: { ...process.env, PATH: `${postgresTools}:${process.env.PATH}`, VERA_STT_MODE: "development-qa",
+            VERA_STT_SOURCE_SHA: execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(),
+            VERA_STT_QA_ARCHIVE_DIR: join(scratch, "archive"), VERA_STT_QA_DATABASE_URL: h.config.databaseUrl,
+            VERA_STT_QA_RESTORE_DATABASE_URL: h.config.databaseUrl.replace(source, target) } });
+        return { status: result.status, stderr: result.stderr, stdout: result.stdout };
+      };
+      // The command refuses while anyone is connected, and closed connections take a moment to go.
+      const admin = await openVersions(postgres, "postgres");
+      try {
+        await expect.poll(async () => (await admin.operator.query("SELECT 1 FROM pg_stat_activity WHERE datname=$1", [source])).rows.length).toBe(0);
+      } finally { await admin.close(); }
+      expect(run("backup")).toMatchObject({ status: 0, stderr: "" });
+      expect(run("restore")).toMatchObject({ status: 0, stderr: "", stdout: expect.stringContaining("restore verified") as string });
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+    const restored = await openVersions(postgres, target);
+    try {
+      expect((await restored.operator.query(`SELECT ${form} FROM stt_document_revisions ORDER BY revision`)).rows).toEqual(rows);
+      expect(await openedTexts(restored, projectId)).toEqual(saved);
+      const actor = await restored.actor();
+      expect((await restored.documents.getDocumentRevision(projectId, actor, 15)).document).toEqual(JSON.parse(saved[15]!));
+    } finally { await restored.close(); }
   });
 });

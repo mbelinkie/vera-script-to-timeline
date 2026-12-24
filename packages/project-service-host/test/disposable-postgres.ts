@@ -16,6 +16,8 @@ function serverBinaries(): string | undefined {
 }
 const binaries = serverBinaries();
 export const hasPostgres = binaries !== undefined;
+/** Where this server's own psql, pg_dump and pg_restore are, for tests that run the real backup command. */
+export const postgresTools = binaries;
 
 async function freePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
