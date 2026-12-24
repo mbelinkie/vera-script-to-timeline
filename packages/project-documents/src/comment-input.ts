@@ -11,6 +11,7 @@ export const MAX_COMMENT_MENTIONS = 25;
 const SHAPES = {
   create: ["kind", "threadId", "messageId", "body", "mentionActorIds", "anchor"],
   reply: ["kind", "threadId", "messageId", "body", "mentionActorIds"],
+  edit: ["kind", "threadId", "messageId", "body", "mentionActorIds"],
   resolve: ["kind", "threadId"],
   reopen: ["kind", "threadId"],
   reattach: ["kind", "threadId", "anchor"],
@@ -105,7 +106,7 @@ export function trustedCommentOperation(
     throw new ProjectDocumentInputError("Duplicate comment mentions.");
   }
   const message = { id, actorId, threadId, messageId, body: input.body, mentionActorIds };
-  if (kind === "reply") return { ...message, kind };
+  if (kind === "reply" || kind === "edit") return { ...message, kind };
   if (kind === "create") {
     if (hasType && !isCommentTypeV2(input.type)) throw new ProjectDocumentInputError("Unsupported comment type.");
     // Ordinary is stored untyped, so it is one request with, and saves the same bytes as, a client that sends no type.

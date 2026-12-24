@@ -178,8 +178,8 @@ export function describeHistorySize(size: HistorySize, diskPath: string): string
 }
 
 /**
- * The service's own check. It runs once at startup and then, at most once a day, when someone uses the
- * service, so a server left running for months still speaks up. It never delays or fails a request.
+ * The service's own check. It runs once at startup and then, at most once a day, when someone loads or
+ * saves something or edits live, so a server left running for months still speaks up. It never delays or fails a request.
  * Project titles stay out of the service's output.
  */
 export function createHistorySizeWatch(read: () => Promise<HistorySize>, write: (line: string) => void,

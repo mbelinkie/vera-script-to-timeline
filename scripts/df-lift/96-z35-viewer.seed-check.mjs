@@ -1,7 +1,7 @@
 /* global document, getComputedStyle, URL */
 import assert from "node:assert/strict";
 import { eligibleVisualRow, projectReturnCards } from "../../packages/project-service-host/browser/next/z35-data.js";
-import { assertReceipt, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
+import { assertReceipt, holdCommentRefresh, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 import { z35RegionPrefix } from "./z35-visual-chrome.measure-state.mjs";
 
 const owned = "[data-z35-return], [data-z35-addzone]";
@@ -155,6 +155,7 @@ export default {
   async afterLoad({ browser, viewer, origin, projectId, saved, readSaved, viewport, size, reload }, { expected, regions }) {
     await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
       const page = await session.context.newPage();
+      await holdCommentRefresh(page);
       const traffic = recordNextRequests(page, session.origin);
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));

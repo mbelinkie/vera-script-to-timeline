@@ -1109,7 +1109,7 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false, editor
       await session.request(`/authoring/projects/${projectId}/members/${host.researcher.actorId}`, "PATCH", { role: "researcher" });
       researcher = await accountStorage(browser, host.researcher);
     }
-    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report, account, viewer, editor, researcher,
+    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report, account, viewer, editor, researcher, people: host?.people,
       readSaved: () => session.request(`/authoring/projects/${projectId}/document`) });
     const documentOut = option(argv, "--document");
     if (documentOut) await writeFile(documentOut, `${JSON.stringify(savedBack.document, null, 2)}\n`);

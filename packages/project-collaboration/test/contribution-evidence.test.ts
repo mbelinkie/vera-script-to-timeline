@@ -2,10 +2,10 @@ import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 
 import type { PrincipalRef } from "@vera/contracts";
-import { applyRowEditV2, captureResearchStashItemV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, captureResearchStashItemV2, compactCommentStateV2, deserializeCommentStateV2, serializeCommentStateV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectAuthorizationService, type SqlPool } from "@vera/project-authorization";
-import { ProjectCommentService, ProjectDocumentService } from "@vera/project-documents";
+import { ProjectCommentService, ProjectDocumentService, sha256 } from "@vera/project-documents";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 
@@ -240,6 +240,15 @@ describe("authorized contribution evidence", () => {
 
     const { records, final } = await allPages(h, boundary, { liveSequence: 1, documentRevision: 0, commentRevision: null });
     expect(final).toMatchObject({ coverage: "complete", gaps: [] });
+    // #2033: a long script's older history is folded in storage. The evidence read from it is the same.
+    const { state_json } = (await h.db.query<{ state_json: string }>(
+      "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!;
+    const foldedJson = serializeCommentStateV2(compactCommentStateV2(deserializeCommentStateV2(state_json), false,
+      new Map([1, 3, 4, 6].map(position => [position, "digest"]))));
+    await h.db.query("UPDATE stt_comment_heads SET state_json=$2,state_digest=$3 WHERE project_id=$1",
+      [h.projectId, foldedJson, sha256(foldedJson)]);
+    expect(await allPages(h, boundary, { liveSequence: 1, documentRevision: 0, commentRevision: null }))
+      .toMatchObject({ records, final: { coverage: "complete", gaps: [] } });
     expect(records.map(({ sourceCursor, changeKind }) => [sourceCursor.stream, sourceCursor.position, changeKind]))
       .toEqual([["live", 2, "modified"], ["comment", 1, "create"], ["comment", 3, "reply"], ["comment", 4, "resolve"]]);
     // Comment facts are independent of document edits. In particular, resolve
@@ -697,5 +706,18 @@ describe("authorized contribution evidence", () => {
     expect(final).toMatchObject({ coverage: "partial", gaps: [
       { stream: "live", position: 2, reason: "invalid_history" },
     ] });
+  });
+
+  it("records an edit as its author's own contribution (#1075)", async () => {
+    const h = await project();
+    const threadId = randomUUID(), messageId = randomUUID();
+    const apply = async (expectedCommentRevision: number, operation: unknown) => await h.comments.applyOperation(h.projectId, h.viewer,
+      { expectedCommentRevision, clientMutationId: randomUUID(), operation });
+    await apply(0, { kind: "create", threadId, messageId, body: "First", mentionActorIds: [], anchor: { kind: "block", blockId: h.rowIds[0] } });
+    await apply(1, { kind: "edit", threadId, messageId, body: "Better", mentionActorIds: [] });
+    const { records, final } = await allPages(h, await h.reader.capture(h.projectId, h.viewer));
+    expect(final).toMatchObject({ coverage: "complete", gaps: [] });
+    expect(records.at(-1)).toMatchObject({ actorId: h.viewer.principalId, semanticId: threadId, changeKind: "edit",
+      evidence: { kind: "comment", message: { id: messageId, body: "Better" } } });
   });
 });
