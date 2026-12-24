@@ -7,6 +7,10 @@ from typing import Any
 import pytest
 from test_review_transitions import case as with_transitions
 from test_review_transitions import native, plan
+from vera_timeline_agent.review_corrections import (
+    MOVED_AROUND_UNPROVED,
+    _transition_refusal,
+)
 from vera_timeline_agent.review_memory import last_review, remember_review
 from vera_timeline_agent.review_target_cli import DEFAULT_ROOT, scenario_history
 from vera_timeline_agent.review_target_rules import (
@@ -211,3 +215,26 @@ def test_putting_a_row_back_under_a_dissolve_is_blocked(tmp_path: Path) -> None:
     after = kept(data, {}, tmp_path)
     (queued,) = (c for c in after["corrections"] if c["rows"] == gone["rows"])
     assert queued["cannotUpdate"] == NEIGHBOR_UNPROVED
+
+
+def test_a_row_moved_away_from_under_a_dissolve_is_refused_with_its_own_reason() -> (
+    None
+):
+    """Cut to #2105: r16 now follows r13 with a dissolve, and r15 is elsewhere."""
+    data = with_transitions("C03b")
+    resolve = {
+        "order": ["r12", "r13", "r14", "r15", "r16", "r17"],
+        "nowOrder": ["r12", "r13", "r16", "r14", "r15", "r17"],
+        "transitions": {"changes": {"r13|r16": {"after": {"kind": "dissolve"}}}},
+    }
+    refusals = {
+        row: _transition_refusal({row}, data, resolve) for row in resolve["order"]
+    }
+    assert refusals == {
+        "r12": None,
+        "r13": NEIGHBOR_UNPROVED,
+        "r14": MOVED_AROUND_UNPROVED,
+        "r15": MOVED_AROUND_UNPROVED,
+        "r16": NEIGHBOR_UNPROVED,
+        "r17": None,
+    }

@@ -23,6 +23,11 @@ from .review_transitions import (
 
 Json = dict[str, Any]
 
+MOVED_AROUND_UNPROVED = (
+    "Rows were moved around a transition in Resolve. Correcting this row there is "
+    "not supported yet."
+)
+
 
 def _covered(card: Mapping[str, Any]) -> list[str]:
     return list(card.get("coveredRows", card["rows"]))
@@ -87,23 +92,30 @@ def _what_resolve_holds(
     return sorted(facts, key=repr), sorted(touched)
 
 
-def _beside_a_transition(
-    case: Mapping[str, Any], resolve: Mapping[str, Any]
-) -> set[str]:
-    """Rows next to a transition VERA built or Resolve has now.
+def _transition_refusal(
+    touched: set[str], case: Mapping[str, Any], resolve: Mapping[str, Any]
+) -> str | None:
+    """Why rows can't be corrected next to a transition VERA built or Resolve has now.
 
-    That includes a row that would go back between the two rows it joins.
+    A row between the two it joins in the build is refused as well: putting a
+    deleted one back would split them, and rows moved around it are not worked out.
     """
     built = planned(case["baselineManifest"]).items()
     changes = resolve["transitions"]["changes"].items()
     keys = {key for key, plan in built if plan["fits"]}
     keys |= {key for key, change in changes if change["after"]}
-    order, rows = resolve["order"], set()
+    order, beside, between = resolve["order"], set(), set()
     for key in keys:
         ends = boundary_rows(key)
         first = order.index(ends[0]) if len(ends) > 1 else 0
-        rows |= {*ends, *order[first : order.index(ends[-1])]}
-    return rows
+        beside |= set(ends)
+        between |= set(order[first : order.index(ends[-1])])
+    if touched & beside:
+        return NEIGHBOR_UNPROVED
+    if touched & between:
+        still_there = touched & between & set(resolve["nowOrder"])
+        return MOVED_AROUND_UNPROVED if still_there else NEIGHBOR_UNPROVED
+    return None
 
 
 def _correction(
@@ -132,8 +144,7 @@ def _correction(
             now = resolve["nowOrder"]
             place = now.index(after) + 1 if after else 0
             touched.update(now[max(place - 1, 0) : place + 1])
-        if touched & _beside_a_transition(case, resolve):
-            reason = NEIGHBOR_UNPROVED
+        reason = _transition_refusal(touched, case, resolve)
     return {
         "rows": _covered(card),
         "kinds": card["kinds"],
