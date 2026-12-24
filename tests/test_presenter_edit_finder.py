@@ -187,7 +187,11 @@ def _text() -> str:
         "suggests (#2084). Written by tests/test_presenter_edit_finder.py from "
         "invented speech."
     )
-    return json.dumps({"about": about, "cases": _cases()}, indent=1) + "\n"
+    lines = [
+        f"{json.dumps(name)}: {json.dumps(case)}" for name, case in _cases().items()
+    ]
+    cases = ",\n".join(lines)
+    return f'{{"about": {json.dumps(about)}, "cases": {{\n{cases}\n}}}}\n'
 
 
 def test_the_shared_file_is_what_the_finder_says_now() -> None:
