@@ -49,6 +49,7 @@ const v2SchemaFiles = [
   "build-report-v2.schema.json",
   "authoring-project-settings-v2.schema.json",
   "presenter-recordings-v1.schema.json",
+  "authoring-project-dictionary-v1.schema.json",
 ];
 const typeScriptGroups = [
   {
@@ -108,6 +109,9 @@ const typeScriptGroups = [
       ["presenterAnalysis", v2SchemaFiles[6] + "#/$defs/PresenterAnalysisV1"],
       ["presenterAnalysisSubmission", v2SchemaFiles[6] + "#/$defs/PresenterAnalysisSubmissionV1"],
       ["presenterReadingRecord", v2SchemaFiles[6] + "#/$defs/PresenterReadingRecordV1"],
+      ["authoringProjectDictionary", v2SchemaFiles[7]],
+      ["addProjectDictionaryWord", v2SchemaFiles[7] + "#/$defs/AddProjectDictionaryWordV1"],
+      ["projectDictionaryMutation", v2SchemaFiles[7] + "#/$defs/ProjectDictionaryMutationV1"],
     ],
   },
 ];
@@ -151,6 +155,9 @@ const pythonGroups = [
       ["presenter_recordings_v1_schema", "PresenterAnalysisV1"],
       ["presenter_recordings_v1_schema", "PresenterAnalysisSubmissionV1"],
       ["presenter_recordings_v1_schema", "PresenterReadingRecordV1"],
+      ["authoring_project_dictionary_v1_schema", "AuthoringProjectDictionaryV1"],
+      ["authoring_project_dictionary_v1_schema", "AddProjectDictionaryWordV1"],
+      ["authoring_project_dictionary_v1_schema", "ProjectDictionaryMutationV1"],
     ],
   },
 ];

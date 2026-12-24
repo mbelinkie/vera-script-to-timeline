@@ -321,6 +321,11 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     savedDestinations.focus();
   }
 
+  /** `notice` is what the host says the copy left out, if anything. */
+  function copied(notice) {
+    status.textContent = ["New copy placed; original kept in Stash.", ...(typeof notice === "string" ? [notice] : [])].join(" ");
+  }
+
   async function placeSaved() {
     if (readOnly() || pending || !savedChoice || savedDestinations.value === "") return;
     const selection = savedChoice;
@@ -373,8 +378,8 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     if (generation !== started) return;
     cancelSaved();
     update();
-    status.textContent = ok ? (selection.kind === "duplicate_stash_rows" ?
-      "New copy placed; original kept in Stash." : "Saved material placed in Draft.") :
+    if (ok && selection.kind === "duplicate_stash_rows") copied(ok);
+    else status.textContent = ok ? "Saved material placed in Draft." :
       "Placement not confirmed. Review saved references or script status before trying again.";
     focusOpener(selection.opener, selection.rowId, selection.kind);
   }
@@ -1187,5 +1192,5 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     cancelPlace();
     opener?.focus();
   });
-  return { open, close, update };
+  return { open, close, update, copied };
 }

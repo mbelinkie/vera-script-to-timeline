@@ -304,6 +304,62 @@ test("a signed-in Editor or Producer names a checkpoint of the saved shared scri
   assert.equal(unsaved.calls.length, 0);
 });
 
+test("a checkpoint of a shared script names the exact saved head that holds the latest words, or nothing", async () => {
+  // The page still shows revision 2 as saved; the host writes revision 3 when asked.
+  const next = rev(3, "The changed narration, and more");
+  const answer = body => response({ ...receipt(body), document: next.document, sourceDigest: next.digest });
+  const f = fixture({ saved: signedIn("editor"), live: true, settle: async () => next,
+    request: async (path, options) => { f.calls.push({ path, options }); return answer(JSON.parse(options.body)); } });
+  assert.equal(await f.submit(), true);
+  assert.equal(JSON.parse(f.calls[0].options.body).sourceRevision, 3);
+  assert.deepEqual({ ...f.session.named() }, { checkpointId, clientMutationId: mutationId, name: "Cut for Dana", sourceRevision: 3 });
+
+  // One at a time, also while the words are still being saved.
+  const held = deferred();
+  const slow = fixture({ saved: signedIn("editor"), live: true, settle: () => held.promise });
+  const first = slow.submit();
+  assert.equal(slow.session.snapshot().busy, true);
+  assert.equal(await slow.submit(), false);
+  slow.invalidate();
+  held.resolve(writer);
+  assert.equal(await first, false, "History was closed meanwhile");
+  assert.deepEqual(slow.session.snapshot(), { pending: null, busy: false, error: "" });
+
+  for (const settle of [async () => null, async () => { throw Error("offline"); }, async () => before,
+    async () => ({ ...next, document: { ...next.document, id: id(8) } })]) {
+    const refused = fixture({ saved: signedIn("producer"), live: true, settle });
+    assert.equal(await refused.submit(), false);
+    assert.match(refused.session.snapshot().error, /no checkpoint was made/u);
+    assert.equal(refused.session.snapshot().pending, null);
+    assert.equal(refused.session.snapshot().busy, false);
+    assert.deepEqual([refused.calls.length, refused.ids()], [0, 0]);
+  }
+  const ended = fixture({ saved: signedIn("editor"), live: true, settle: async () => {
+    ended.setState({ ...writer, writable: false });
+    return next;
+  } });
+  assert.equal(await ended.submit(), false, "access ended meanwhile");
+  assert.equal(ended.calls.length, 0);
+  // A name that cannot be used asks the host for nothing.
+  const unusable = fixture({ saved: signedIn("editor"), live: true, name: " ", settle: () => assert.fail("settled for no name") });
+  assert.equal(await unusable.submit(), false);
+  assert.match(unusable.session.snapshot().error, /Use a checkpoint name/u);
+
+  // A retry repeats the request as it was; it does not take up newer words.
+  let settles = 0, posts = 0;
+  const lost = fixture({ saved: signedIn("editor"), live: true, settle: async () => { settles++; return writer; },
+    request: async (path, options) => {
+      lost.calls.push({ path, options });
+      if (++posts === 1) throw Error("lost");
+      return response(receipt(JSON.parse(options.body)));
+    } });
+  assert.equal(await lost.submit(), false);
+  assert.match(lost.session.snapshot().error, /uncertain/u);
+  assert.equal(await lost.submit(), true);
+  assert.equal(settles, 1);
+  assert.equal(lost.calls[0].options.body, lost.calls[1].options.body);
+});
+
 function approvalFixture(reply, overrides = {}) {
   const calls = [], session = createApprovalSession();
   let refreshes = 0, ids = 10;

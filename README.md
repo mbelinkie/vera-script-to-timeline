@@ -98,6 +98,9 @@ macOS Keychain:
 export VERA_INTAKE_GITHUB_TOKEN="$(security find-generic-password -s vera-intake-github-token -w)"
 ```
 
+Shared mode (Research #287) reads the same token from a private file instead; see
+Research's shared catalog runbook.
+
 Reports are accepted from the project's Authoring members (Viewer and up). A
 person who is only a Research member gets 403 for now; that is cut to #1411.
 
@@ -142,6 +145,8 @@ prints a `WARNING` line in its own window when history reaches 10 GB, when less 
 disk is free, or when the last week's pace would fill the disk within 60 days. A finished
 backup prints the size too. Free space is read on the disk with your home folder; if the
 database is elsewhere, set `VERA_STT_DATABASE_DISK` to a folder on that disk.
+The shared service makes the same check. For its database, set `VERA_STT_SHARED_DATABASE_URL`
+to the address it uses, instead of `VERA_STT_QA_DATABASE_URL`, and run the same command.
 [How the limits were chosen](docs/verification/issue-540-history-size.md).
 
 For scripts with Research quote boxes, set `VERA_RESEARCH_BEARER` for the local

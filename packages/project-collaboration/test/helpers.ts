@@ -22,8 +22,6 @@ import { CollaborationHub, type CollaborationConnection } from "../src/hub.js";
 import { applyProjectCollaborationMigration } from "../src/migration.js";
 import { ProjectCollaborationService, type CollaborationOptions } from "../src/service.js";
 
-/* eslint-disable @typescript-eslint/require-await -- Test pool implements the asynchronous SQL port. */
-
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu;
 const template = (JSON.parse(readFileSync(new URL(
   "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url,
@@ -58,6 +56,19 @@ export function scriptFor(projectId: string, texts: string[]): ScriptDocumentV2 
   };
 }
 
+/** PGlite has one connection. Lend it to one transaction at a time, as separate PostgreSQL connections would be:
+ * otherwise one request's COMMIT ends another's transaction. */
+const tails = new WeakMap<PGlite, Promise<void>>();
+function leased(db: PGlite): SqlPool {
+  return { async connect() {
+    const previous = tails.get(db) ?? Promise.resolve();
+    let release!: () => void;
+    tails.set(db, new Promise<void>((resolve) => { release = resolve; }));
+    await previous;
+    return { query: <R>(sql: string, parameters?: readonly unknown[]) => db.query<R>(sql, parameters?.slice()), release };
+  } };
+}
+
 let sharedDatabase: Promise<PGlite> | undefined;
 /** One migrated in-memory database per test file; every test makes its own project. */
 export function database(): Promise<PGlite> {
@@ -78,7 +89,7 @@ export async function freshDatabase(): Promise<PGlite> {
 
 /** One "running server" on a database. Call again with the same database to simulate a restart. */
 export function server(db: PGlite, options: CollaborationOptions = {}) {
-  const pool: SqlPool = { connect: async () => db };
+  const pool = leased(db);
   const auth = new ProjectAuthorizationService(pool);
   const documents = new ProjectDocumentService(pool, auth);
   const collaboration = new ProjectCollaborationService(pool, auth, documents, options);
