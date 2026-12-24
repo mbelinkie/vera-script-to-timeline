@@ -11,6 +11,17 @@ export interface CameraPagePoint {
 
 export type CameraDragRole = "body" | "nw" | "ne" | "sw" | "se";
 
+export interface CameraDragOptions {
+  readonly scale?: number;
+  readonly metaKey?: boolean;
+  readonly altKey?: boolean;
+}
+
+/** Guide is ephemeral; a caught but unchanged crop can still show a guide. */
+export function cropProposal(crop: CameraCrop, role: string | null | undefined,
+  start: CameraPagePoint, point: CameraPagePoint, options?: CameraDragOptions):
+  { crop: CameraCrop | null; guideX: number | null };
+
 /** Propose a change from the original crop and logical page points, or null for no edit. */
 export function proposedCrop(crop: CameraCrop, role: string | null | undefined,
-  start: CameraPagePoint, point: CameraPagePoint): CameraCrop | null;
+  start: CameraPagePoint, point: CameraPagePoint, options?: CameraDragOptions): CameraCrop | null;
