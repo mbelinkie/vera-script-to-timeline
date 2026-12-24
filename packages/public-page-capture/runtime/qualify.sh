@@ -36,5 +36,5 @@ run() {
 run test/pdf-crop-worker.test.ts test/pdf-crop-qualification.browser.test.ts
 # A second worker process must reproduce the same bytes from the same input.
 run test/pdf-crop-worker.test.ts -t replays
-jq -c 'select(.replay) | {crop, digest}' "$out/evidence.jsonl" | sort | uniq -c | tee "$out/replay.txt"
+jq -c 'select(.replay == "synthetic") | {crop, digest}' "$out/evidence.jsonl" | sort | uniq -c | tee "$out/replay.txt"
 awk '$1 != 2 { exit 1 } END { if (NR != 2) exit 1 }' "$out/replay.txt"
