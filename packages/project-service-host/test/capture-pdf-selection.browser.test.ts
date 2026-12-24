@@ -474,6 +474,34 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
 }
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+  it(`quotes nothing from gap to gap inside lines at ${viewport.width}×${viewport.height}`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: logical, deviceScaleFactor: 1, serviceWorkers: "block" });
+      const { put } = await assetsFor(context);
+      const raster = await (await context.newPage()).screenshot();
+      // 12px letters, 20px tall: each left piece ends at 176, and a 16px gap
+      // follows, narrow enough that both pieces read as one printed line.
+      const rows = [[80, 100, "Left one"], [80, 130, "Left two"], [192, 100, "Right one"], [192, 130, "Right two"]] as const;
+      const { drag, quote } = await mountPdf(context, viewport, put,
+        scriptPdf(rows.map(([x, y, visual]) => ({ x, y, size: 20, visual }))), raster);
+      const cases: [name: string, from: Point, to: Point, expected: string | null][] = [
+        ["gap to gap", { x: 178, y: 110 }, { x: 190, y: 140 }, null],
+        ["gap to gap, backward", { x: 190, y: 140 }, { x: 178, y: 110 }, null],
+        ["gap to gap, just below the letters", { x: 178, y: 124 }, { x: 190, y: 156 }, null],
+        ["letters into the gap", { x: 80.5, y: 110 }, { x: 179, y: 110 }, "Left one"],
+        ["margin into the gap", { x: 50, y: 110 }, { x: 179, y: 110 }, "Left one"],
+        ["gap onto letters", { x: 189, y: 110 }, { x: 251.5, y: 110 }, "Right"],
+      ];
+      for (const [name, from, to, expected] of cases) {
+        await drag(from, to);
+        expect.soft(await quote(), name).toBe(expected);
+      }
+    } finally { await browser.close(); }
+  }, 30_000);
+}
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
   it(`quotes only a clear column at ${viewport.width}×${viewport.height}`, async () => {
     const browser = await chromium.launch({ headless: true });
     try {

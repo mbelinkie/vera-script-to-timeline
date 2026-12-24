@@ -159,6 +159,10 @@ function finishSelection(selection, layer, press, release) {
   const [start, stop] = [press, release].map(end => end.caret ? nearestTo(end, lines) : clearLine(lines, end));
   const home = start ?? stop;
   if (!home) return false;
+  // Both ends in gaps between pieces of a line: it may be a narrow gutter.
+  const inGap = (end, line) => !end.caret && line && !outside(end.x, line.x, line.width) &&
+    line.spans.every(({ box }) => outside(end.x, box.x, box.width));
+  if (inGap(press, start) && inGap(release, stop)) return false;
   const column = columnOf(lines, home, (start ? press : release).x);
   const elsewhere = stop && !column.includes(stop);
   if (elsewhere && !press.caret && !release.caret) return false;
