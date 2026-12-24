@@ -14,6 +14,9 @@ import {
   ProjectAuthError, type ProjectAuthorizationService, ProjectSerializationConflictError,
   type SqlClient,
 } from "@vera/project-authorization";
+import {
+  presenterRecordingStatusV2, type PresenterAvailabilityV2, type PresenterRecordingStatusV2, type SavedScriptV2,
+} from "@vera/contracts/presenter-recording-status";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
 import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.json" with { type: "json" };
@@ -26,6 +29,18 @@ export const MAX_PRESENTER_ANALYSIS_BODY_BYTES = 16 * 1024 * 1024;
 export const SAME_READING_FRAMES = 2;
 const MAX_READING_IDS = 5_000;
 const EPSILON_MS = 1e-3;
+/** How far back to look for a sentence that was changed and typed back while its recording is offline. */
+const MAX_EARLIER_SCRIPTS = 100;
+
+/** Which recordings' files are there. One left out is unknown. Only a computer holding the files can answer. */
+export type PresenterAvailabilityPort =
+  (projectId: string, recordingIds: readonly string[]) => Promise<ReadonlyMap<string, PresenterAvailabilityV2>>;
+
+/** The recording status of the saved script, which `script` names exactly. */
+export interface PresenterStatusView extends PresenterRecordingStatusV2 {
+  projectId: string;
+  script: { documentId: string; revision: number; digest: string };
+}
 
 export interface PresenterAnalysisReceipt {
   /** True when this exact analysis had already been published; nothing changed. */
@@ -309,6 +324,7 @@ export class PresenterRecordingsService {
     private readonly authorization: ProjectAuthorizationService,
     private readonly newId: () => string = randomUUID,
     private readonly now: () => Date = () => new Date(),
+    private readonly availability?: PresenterAvailabilityPort,
   ) {}
 
   private async authorized<T>(
@@ -334,16 +350,7 @@ export class PresenterRecordingsService {
   async list(projectIdInput: string, principal: PrincipalRef): Promise<PresenterRecordingsV1> {
     const projectId = requireUuid(projectIdInput);
     return await this.authorized(projectId, principal, "view_document", async (db) => {
-      const recordings = await db.query<{
-        recording_id: string; import_order: string; analysis_id: string; facts_json: string;
-      }>(
-        "SELECT DISTINCT ON (r.import_order) r.recording_id,r.import_order::text,f.analysis_id,f.facts_json " +
-          "FROM stt_presenter_recordings r " +
-          "JOIN stt_presenter_analysis_recordings f ON f.project_id=r.project_id AND f.recording_id=r.recording_id " +
-          "JOIN stt_presenter_analyses a ON a.project_id=f.project_id AND a.analysis_id=f.analysis_id " +
-          "WHERE r.project_id=$1 ORDER BY r.import_order,a.sequence DESC",
-        [projectId],
-      );
+      const recordings = await this.recordings(db, projectId);
       const analyses = await db.query<{
         analysis_id: string; sequence: string; published_at: Date | string; published_by: string;
         script_document_id: string; script_revision: string; script_digest: string; recording_ids: string[];
@@ -357,11 +364,7 @@ export class PresenterRecordingsService {
         [projectId],
       );
       return {
-        schemaVersion: "presenter-recordings/v1", projectId,
-        recordings: recordings.rows.map((row): CatalogueRecording => ({
-          recordingId: row.recording_id, importOrder: Number(row.import_order),
-          latestAnalysisId: row.analysis_id, ...JSON.parse(row.facts_json) as RecordingFacts,
-        })),
+        schemaVersion: "presenter-recordings/v1", projectId, recordings,
         analyses: analyses.rows.map((row): AnalysisSummary => ({
           analysisId: row.analysis_id, sequence: Number(row.sequence),
           publishedAt: new Date(row.published_at).toISOString(), publishedBy: row.published_by,
@@ -370,6 +373,73 @@ export class PresenterRecordingsService {
           recordingIds: row.recording_ids as AnalysisSummary["recordingIds"],
         })),
       };
+    });
+  }
+
+  private async recordings(db: SqlClient, projectId: string): Promise<CatalogueRecording[]> {
+    const found = await db.query<{ recording_id: string; import_order: string; analysis_id: string; facts_json: string }>(
+      "SELECT DISTINCT ON (r.import_order) r.recording_id,r.import_order::text,f.analysis_id,f.facts_json " +
+        "FROM stt_presenter_recordings r " +
+        "JOIN stt_presenter_analysis_recordings f ON f.project_id=r.project_id AND f.recording_id=r.recording_id " +
+        "JOIN stt_presenter_analyses a ON a.project_id=f.project_id AND a.analysis_id=f.analysis_id " +
+        "WHERE r.project_id=$1 ORDER BY r.import_order,a.sequence DESC",
+      [projectId],
+    );
+    return found.rows.map((row): CatalogueRecording => ({
+      recordingId: row.recording_id, importOrder: Number(row.import_order),
+      latestAnalysisId: row.analysis_id, ...JSON.parse(row.facts_json) as RecordingFacts,
+    }));
+  }
+
+  /** What is recorded, changed since or missing video in the saved script. Worked out each time, never stored. */
+  async status(projectIdInput: string, principal: PrincipalRef): Promise<PresenterStatusView> {
+    const projectId = requireUuid(projectIdInput);
+    const saved = await this.authorized(projectId, principal, "view_document", async (db) => {
+      const head = (await db.query<{ document_id: string; revision: string; document_json: string; content_digest: string }>(
+        "SELECT document_id,revision::text,document_json,content_digest FROM stt_document_heads WHERE project_id=$1", [projectId],
+      )).rows[0];
+      if (!head) throw missing();
+      const scripts = await db.query<{ analysis_id: string; revision: string; document_json: string; content_digest: string }>(
+        "SELECT a.analysis_id,r.revision::text,r.document_json,r.content_digest FROM stt_presenter_analyses a " +
+          "JOIN stt_document_revisions r ON r.project_id=a.project_id AND r.revision=a.script_revision " +
+          "WHERE a.project_id=$1 AND EXISTS (SELECT 1 FROM stt_presenter_readings x " +
+          "WHERE x.project_id=a.project_id AND x.first_analysis_id=a.analysis_id)",
+        [projectId],
+      );
+      const readings = await db.query<{ record_json: string }>(
+        "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 ORDER BY reading_id", [projectId],
+      );
+      return { head, scripts: scripts.rows, readings: readings.rows, recordings: await this.recordings(db, projectId) };
+    });
+    const { head, recordings } = saved;
+    const readings = saved.readings.map((row) => JSON.parse(row.record_json) as PresenterReadingRecordV1);
+    const recordedScripts = new Map(saved.scripts.map((row): [string, SavedScriptV2] => [row.analysis_id,
+      { revision: Number(row.revision), document: verified<ScriptDocumentV2>(row.document_json, row.content_digest) }]));
+    // Asked outside the transaction: looking for files can be slow. No answer means unknown.
+    const availability = recordings.length === 0 ? undefined :
+      await this.availability?.(projectId, recordings.map(({ recordingId }) => recordingId)).catch(() => undefined);
+    const offline = readings.filter(({ recordingId }) => availability?.get(recordingId) === "offline")
+      .map(({ analysisId }) => recordedScripts.get(analysisId)?.revision ?? 0);
+    const earlier = offline.length === 0 ? [] :
+      await this.earlierScripts(projectId, principal, Math.min(...offline), Number(head.revision));
+    return {
+      projectId, script: { documentId: head.document_id, revision: Number(head.revision), digest: head.content_digest },
+      ...presenterRecordingStatusV2({
+        document: verified<ScriptDocumentV2>(head.document_json, head.content_digest), readings, recordings, recordedScripts, earlier,
+        ...(availability && { availability }),
+      }),
+    };
+  }
+
+  private async earlierScripts(projectId: string, principal: PrincipalRef, after: number, before: number): Promise<SavedScriptV2[]> {
+    return await this.authorized(projectId, principal, "view_document", async (db) => {
+      const found = await db.query<{ revision: string; document_json: string; content_digest: string }>(
+        "SELECT revision::text,document_json,content_digest FROM stt_document_revisions " +
+          "WHERE project_id=$1 AND revision>$2 AND revision<$3 ORDER BY stt_document_revisions.revision DESC LIMIT $4",
+        [projectId, after, before, MAX_EARLIER_SCRIPTS],
+      );
+      return found.rows.map((row) => ({ revision: Number(row.revision),
+        document: verified<ScriptDocumentV2>(row.document_json, row.content_digest) }));
     });
   }
 

@@ -259,6 +259,13 @@ export function presenterWordChoicesV2(row: Row): Map<string, PresenterWordChoic
   return chosen;
 }
 
+/** The word now standing at each place of a saved run, by ID; null where it is gone from the row. */
+export function presenterRunWordsV2(
+  row: Row, words: { startTokenId: string; endTokenId: string; wordMarks: string },
+): (string | null)[] {
+  return locate(words, markIndex(row.tokens)).map((place) => place === null ? null : row.tokens[place]!.id);
+}
+
 interface SpokenPlace { tokenId: string; readingId: string | null; position: number; end: number }
 
 /** Every word that says something, in script order, with the reading chosen for it. */
