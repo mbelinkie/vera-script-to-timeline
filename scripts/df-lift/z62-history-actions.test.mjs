@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { comparisonBasis, savedBasis, checkpointIntent, matchesCheckpointReceipt,
-  createCheckpointSession, canApproveCheckpoint, createApprovalSession, compareSaved, createRestoreSession, restoreIntent, matchesRestoreReceipt, matchesRestoredHead } from "../../packages/project-service-host/browser/next/z62-history-actions.js";
+  createCheckpointSession, canApproveCheckpoint, createApprovalSession, compareSaved, compareVisualSaved, createRestoreSession, restoreIntent, matchesRestoreReceipt, matchesRestoredHead } from "../../packages/project-service-host/browser/next/z62-history-actions.js";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const [projectId, documentId, checkpointId, mutationId, rowId] = [1,2,3,4,5].map(id);
@@ -354,5 +354,144 @@ test("a lost approval answer repeats the same request; a refusal does not, and s
     assert.equal(refused.refreshes(), refreshes);
     await refused.submit();
     assert.notEqual(refused.calls[0].body, refused.calls[1].body);
+  }
+});
+
+const visualDiff = { ...diff, structured: {
+  totalChanges: 1, truncated: false, changes: [{
+    surface: "row", entityId: rowId, kinds: ["edited"], fields: ["text"],
+    before: { area: "draft", parentId: null, index: 0, content: before.document.activeDraft.blocks[0] },
+    after: { area: "draft", parentId: null, index: 0, content: after.document.activeDraft.blocks[0] },
+  }],
+} };
+const earlier = rev(0, "Earliest narration");
+const approved = { ...checkpoint, checkpointId: id(11), name: "Approved cut", sourceRevision: 0, sourceDigest: earlier.digest,
+  approval: { approvedBy: id(7), approvedAt: "2026-12-16T00:00:00Z" } };
+const atHead = { ...checkpoint, checkpointId: id(12), sourceRevision: 2, sourceDigest: after.digest };
+const earlierDiff = { ...visualDiff, from: earlier.attribution, structured: { ...visualDiff.structured,
+  changes: [{ ...visualDiff.structured.changes[0],
+    before: { ...visualDiff.structured.changes[0].before, content: earlier.document.activeDraft.blocks[0] } }] } };
+function visualFixture({ selected = checkpoint, modify = (_, value) => value, ...overrides } = {}) {
+  const calls = [];
+  const opts = { saved, state: () => writer, checkpoint: selected, current: () => true,
+    signal: new AbortController().signal, request: async (path, options) => {
+      calls.push({ path, options });
+      const suffix = path.split("/authoring/projects/" + projectId)[1];
+      const values = {
+        ["/checkpoints/" + selected.checkpointId]: { ...selected,
+          document: selected.sourceRevision === 2 ? after.document : selected.sourceRevision === 0 ? earlier.document : before.document },
+        "/history/0": earlier, "/history/1": before, "/history/2": after,
+        "/history/compare?fromRevision=0&toRevision=2&detail=structured": earlierDiff,
+        "/history/compare?fromRevision=1&toRevision=2&detail=structured": visualDiff,
+        "/history/compare?fromRevision=2&toRevision=2&detail=structured": { ...visualDiff, from: after.attribution,
+          structured: { totalChanges: 0, truncated: false, changes: [] } },
+      };
+      assert.ok(Object.hasOwn(values, suffix), suffix);
+      return response(modify(suffix, structuredClone(values[suffix])));
+    }, ...overrides };
+  return { calls, opts, run: () => compareVisualSaved(opts) };
+}
+
+test("visual comparison uses two distinct checkpoint identities, exact authorized sequential GETs and saved rows", async () => {
+  const originals = structuredClone({ saved, checkpoint, approved, visualDiff });
+  for (const selected of [checkpoint, approved]) {
+    for (const role of ["viewer", "editor", "producer"]) for (const mode of ["local", "account"]) {
+      const headers = mode === "local" ? saved.requestHeaders : { "X-VERA-Authoring": "1", "X-VERA-CSRF": "test" };
+      const f = visualFixture({ selected, saved: { ...saved, headerContext: { mode, role }, requestHeaders: headers },
+        state: () => role === "viewer" ? undefined : writer });
+      const result = await f.run();
+      assert.equal(result.checkpointId, selected.checkpointId);
+      assert.equal(result.fromRevision, selected.sourceRevision);
+      assert.equal(result.toRevision, 2);
+      assert.equal(result.totalChanges, 1);
+      assert.deepEqual(result.changes, (selected === approved ? earlierDiff : visualDiff).structured.changes);
+      assert.deepEqual(result.before, (selected === approved ? earlier : before).document);
+      assert.deepEqual(result.after, after.document);
+      assert.equal(result.passages[0].after.item.text, "The changed narration");
+      assert.deepEqual(f.calls.map(c => c.path), ["/checkpoints/" + selected.checkpointId, "/history/" + selected.sourceRevision,
+        "/history/2", "/history/compare?fromRevision=" + selected.sourceRevision + "&toRevision=2&detail=structured"]
+        .map(suffix => "/authoring/projects/" + projectId + suffix));
+      for (const { options } of f.calls) {
+        assert.equal(options.method, "GET");
+        assert.equal(options.body, undefined);
+        assert.equal(options.cache, "no-store");
+        assert.equal(options.credentials, "same-origin");
+        assert.deepEqual(options.headers, headers);
+      }
+    }
+  }
+  assert.deepEqual({ saved, checkpoint, approved, visualDiff }, originals);
+});
+
+test("same saved revision reads one snapshot and still validates the zero-change receipt", async () => {
+  const f = visualFixture({ selected: atHead });
+  const result = await f.run();
+  assert.equal(result.fromRevision, result.toRevision);
+  assert.deepEqual(result.passages, []);
+  assert.equal(result.totalChanges, 0);
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls.filter(c => c.path.endsWith("/history/2")).length, 1);
+  await assert.rejects(visualFixture({ selected: atHead, modify: (path, value) => path.includes("compare?") ?
+    { ...value, structured: visualDiff.structured } : value }).run(), /unavailable/);
+});
+
+test("visual comparison rejects denied, stale, foreign and mismatched exact evidence", async () => {
+  for (const overrides of [
+    { selected: { ...checkpoint, projectId: id(99) } }, { state: () => ({ ...writer, save: "saving" }) },
+    { current: () => false }, { saved: { ...saved, requestHeaders: {} } },
+  ]) {
+    const f = visualFixture(overrides);
+    await assert.rejects(f.run());
+    assert.equal(f.calls.length, 0);
+  }
+  const comparePath = "/history/compare?fromRevision=1&toRevision=2&detail=structured";
+  for (const [path, modify] of [
+    ["/checkpoints/" + checkpointId, v => ({ ...v, sourceDigest: after.digest })],
+    ["/checkpoints/" + checkpointId, v => ({ ...v, document: after.document })],
+    ["/history/1", v => ({ ...v, revision: 0 })],
+    ["/history/1", v => ({ ...v, projectId: id(99) })],
+    ["/history/1", v => ({ ...v, attribution: after.attribution })],
+    ["/history/2", v => ({ ...v, digest: before.digest })],
+    ["/history/2", v => ({ ...v, document: { ...v.document, id: id(99) } })],
+    [comparePath, v => ({ ...v, to: before.attribution })],
+    [comparePath, v => ({ ...v, structured: undefined })],
+    [comparePath, v => ({ ...v, structured: { ...v.structured, truncated: true } })],
+  ]) {
+    await assert.rejects(visualFixture({ modify: (suffix, value) => suffix === path ? modify(value) : value }).run(), /unavailable/);
+  }
+  for (const status of [403, 404]) {
+    const f = visualFixture({ request: async () => response(null, status) });
+    await assert.rejects(f.run(), error => error.status === status);
+  }
+});
+
+test("a held visual read never overlaps the next read or returns stale saved evidence", async () => {
+  for (const invalidation of ["current", "abort", "dirty", "newHead", "writerGone", "role", "session"]) {
+    const hold = deferred(), started = deferred(), controller = new AbortController();
+    let active = true, state = writer, calls = 0, inFlight = 0;
+    const localSaved = structuredClone(saved);
+    const f = visualFixture({ saved: localSaved, signal: controller.signal, state: () => state, current: () => active });
+    const normal = f.opts.request;
+    f.opts.request = async (path, options) => {
+      assert.equal(++inFlight, 1);
+      try {
+        calls++;
+        if (calls === 2) { started.resolve(); await hold.promise; }
+        return await normal(path, options);
+      } finally { inFlight--; }
+    };
+    const pending = f.run();
+    await started.promise;
+    assert.equal(calls, 2);
+    if (invalidation === "current") active = false;
+    if (invalidation === "abort") controller.abort();
+    if (invalidation === "dirty") state = { ...writer, save: "saving" };
+    if (invalidation === "newHead") state = { ...writer, revision: 3, digest: digest(3) };
+    if (invalidation === "writerGone") state = undefined;
+    if (invalidation === "role") localSaved.headerContext.role = "viewer";
+    if (invalidation === "session") localSaved.requestHeaders["X-VERA-Session"] = "b".repeat(64);
+    hold.resolve();
+    await assert.rejects(pending);
+    assert.equal(calls, 2);
   }
 });

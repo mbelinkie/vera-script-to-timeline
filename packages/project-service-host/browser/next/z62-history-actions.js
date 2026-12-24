@@ -2,6 +2,7 @@
 // immutable source of truth; these checks prevent misleading client actions.
 import { currentProjectId, historyTransport, matchesCheckpointDetail } from "./z62-history-data.js";
 import { loadHistoryComparison } from "../history-compare.js";
+import { verifyStructuredComparison, projectVisualPassages, sameSavedContent } from "./z62-history-visual-data.js";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
@@ -192,6 +193,39 @@ export async function compareSaved({ saved, state, checkpoint, request, signal, 
   });
   if (!active() || signal.aborted) throw Error("Saved comparison unavailable");
   return { ...result, fromRevision: checkpoint.sourceRevision, toRevision: basis.revision };
+}
+
+// Exact saved visual comparison: sequential GETs avoid competing membership
+// row locks. Keep the legacy text projection and its contract untouched.
+export async function compareVisualSaved({ saved, state, checkpoint, request, signal, current }) {
+  const writer = state();
+  const basis = comparisonBasis(saved, writer);
+  if (!selectedCheckpoint(basis, checkpoint)) throw Error("Saved comparison unavailable");
+  const selected = { ...checkpoint };
+  const role = saved.headerContext?.role, mode = saved.headerContext?.mode;
+  const headers = { ...saved.requestHeaders };
+  const active = () => {
+    const next = state();
+    return !signal.aborted && current() && (!writer || !!next) &&
+      saved.headerContext?.role === role && saved.headerContext?.mode === mode &&
+      sameSavedContent(headers, saved.requestHeaders) &&
+      sameSavedContent(basis, comparisonBasis(saved, next));
+  };
+  const get = historyTransport(saved, request, headers, signal, active);
+  if (!get || !active()) throw Error("Saved comparison unavailable");
+  const detail = await get("/checkpoints/" + selected.checkpointId);
+  if (!matchesCheckpointDetail(saved, selected, detail)) throw Error("Saved comparison unavailable");
+  const from = selected.sourceRevision, to = basis.revision;
+  const before = await get("/history/" + from);
+  if (!sameSavedContent(detail.document, before?.document)) throw Error("Saved comparison unavailable");
+  const after = from === to ? before : await get("/history/" + to);
+  if (!sameSavedContent(saved.head.document, after?.document)) throw Error("Saved comparison unavailable");
+  const diff = await get("/history/compare?fromRevision=" + from + "&toRevision=" + to + "&detail=structured");
+  const structured = verifyStructuredComparison(diff, basis, selected, before, after);
+  const passages = projectVisualPassages(before.document, after.document, structured.changes);
+  if (!active()) throw Error("Saved comparison unavailable");
+  return { checkpointId: selected.checkpointId, fromRevision: from, toRevision: to,
+    before: before.document, after: after.document, ...structured, passages };
 }
 
 export function restoreIntent(basis, checkpoint, makeId = () => crypto.randomUUID()) {
