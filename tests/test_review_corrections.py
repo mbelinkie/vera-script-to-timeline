@@ -217,10 +217,10 @@ def test_putting_a_row_back_under_a_dissolve_is_blocked(tmp_path: Path) -> None:
     assert queued["cannotUpdate"] == NEIGHBOR_UNPROVED
 
 
-def test_a_row_moved_away_from_under_a_dissolve_is_refused_with_its_own_reason() -> (
-    None
-):
-    """Cut to #2105: r16 now follows r13 with a dissolve, and r15 is elsewhere."""
+def test_a_row_moved_away_from_under_a_dissolve_is_refused_with_its_own_reason(
+    tmp_path: Path,
+) -> None:
+    """Cut to #2105: a dissolve joins r13 and r16, and r15 is elsewhere."""
     data = with_transitions("C03b")
     resolve = {
         "order": ["r12", "r13", "r14", "r15", "r16", "r17"],
@@ -238,3 +238,28 @@ def test_a_row_moved_away_from_under_a_dissolve_is_refused_with_its_own_reason()
         "r16": NEIGHBOR_UNPROVED,
         "r17": None,
     }
+
+    # The other way round: r16 moves in front of r13, and r15 is also trimmed.
+    data = with_transitions("C17a", seen=[native()])
+    slides = {"r16": -900, "r13": 300, "r14": 300, "r15": 300}
+    built = {r["rowId"]: r["items"] for r in data["baselineMap"]["rows"]}
+    for row in data["observation"]["rows"]:
+        for item, saved in zip(row["items"], built[row["rowId"]], strict=True):
+            if slide := slides.get(row["rowId"]):
+                start = saved["startFrame"]
+                item.setdefault("changes", {})["startFrame"] = {
+                    "before": start,
+                    "after": start + slide,
+                }
+                item["status"] = [s for s in item["status"] if s != "unchanged"]
+                item["status"].append("moved")
+    cards = inbound_review(data, {})["cards"]
+    answers = {c["rows"][0]: "Defer" for c in cards if not c["blocked"]}
+    assert {"r15", "r16|r13"} <= set(answers)
+    path = tmp_path / "review.json"
+    review = inbound_review(data, {}, {**answers, "r15": KEEP})
+    remember_review(path, review, data, {})
+    shown = outbound_cards(data, dict(last_review(path)))[0]
+    card = next(c for c in shown if c["rows"] == ["r15"])
+    assert card["disposition"] == "blocked"
+    assert card["blockedReason"] == MOVED_AROUND_UNPROVED

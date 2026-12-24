@@ -108,8 +108,10 @@ def _transition_refusal(
     for key in keys:
         ends = boundary_rows(key)
         first = order.index(ends[0]) if len(ends) > 1 else 0
+        last = order.index(ends[-1])
         beside |= set(ends)
-        between |= set(order[first : order.index(ends[-1])])
+        # Rows moved in Resolve can meet in the opposite order from the build.
+        between |= set(order[min(first, last) : max(first, last)])
     if touched & beside:
         return NEIGHBOR_UNPROVED
     if touched & between:
