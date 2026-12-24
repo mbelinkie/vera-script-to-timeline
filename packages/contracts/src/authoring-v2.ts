@@ -505,6 +505,7 @@ export {
   COMMENT_TYPES_V2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
   type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2, type CommentTypeV2,
+  redactCommentOperationV2, isRedactedCommentOperationV2, type RedactedCommentOperationV2, type CommentRecordV2,
   type CommentOperationV2, type CommentStateV2, type CommentResultV2,
 } from "./authoring-v2-comments.js";
 export { projectPrimarySequenceV2 } from "./authoring-v2-projection.js";

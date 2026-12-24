@@ -311,7 +311,8 @@
 #next-side-panel [data-cmt-edited]:hover {
   color: #2b2f36;
 }
-#next-side-panel [data-cmt-editbtn] {
+#next-side-panel [data-cmt-editbtn],
+#next-side-panel [data-cmt-delbtn] {
   min-height: 24px;
   padding: 2px 0;
   border: none;
@@ -381,7 +382,8 @@
   color: #6b727c;
   cursor: not-allowed;
 }
-#next-side-panel [data-cmt-editcancel] {
+#next-side-panel [data-cmt-editcancel],
+#next-side-panel [data-cmt-delcancel] {
   height: 28px;
   padding: 0 10px;
   border: 1px solid #c9cdd3;
@@ -419,6 +421,48 @@
   color: #4b525d;
   text-wrap: pretty;
   overflow-wrap: anywhere;
+}
+
+/* #1351, TL1278 r2: deleting your own message. */
+#next-side-panel [data-cmt-deleted] {
+  margin: 0;
+  outline: none;
+  font: italic 400 12.5px/1.5 Inter, sans-serif;
+  color: #4b525d;
+}
+#next-side-panel [data-cmt-delconfirm] {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 9px 11px;
+  border: 1px solid #c98a82;
+  border-radius: 6px;
+  background: #fbf1ef;
+  min-width: 0;
+}
+#next-side-panel [data-cmt-delconfirm] > span:first-child {
+  font: 600 12.5px/1.35 Inter, sans-serif;
+  color: #16181c;
+}
+#next-side-panel [data-cmt-delconfirm] > span:nth-child(2) {
+  font: 500 12px/1.45 Inter, sans-serif;
+  color: #3f4650;
+  text-wrap: pretty;
+}
+#next-side-panel [data-z58-discussion] [data-cmt-delerr] {
+  color: #8c2f26;
+  font: 600 12px/1.45 Inter, sans-serif;
+}
+#next-side-panel [data-cmt-delok] {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid #c98a82;
+  border-radius: 6px;
+  background: #8c2f26;
+  color: #fff;
+  font: 700 12px/1 Inter, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
 }
 
 /* r2's toast, over the script. */

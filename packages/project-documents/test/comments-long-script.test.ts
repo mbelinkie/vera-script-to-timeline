@@ -229,3 +229,37 @@ it("reads a history saved before folding existed the same after it folds", async
   expect(await compacted(s)).toBeDefined();
   expect(await read()).toEqual(before);
 }, 100_000);
+
+// #1351: a fold keeps comment operations and the threads they made, so a deletion must reach both.
+it("removes a deleted comment's words from folded history, and keeps the script saving", async () => {
+  const s = await setup(25_000);
+  const messageId = s.create.operation.messageId, answer = words("SECRET reply"), kept = words("Kept");
+  const edited = await post(s, { kind: "edit", messageId, body: "SECRET edit", mentionActorIds: [] });
+  await post(s, answer);
+  await post(s, kept);
+  let saves = 0;
+  const save = () => s.put(saves, { ...s.document, title: "Save " + saves, rowEditRevision: ++saves });
+  while (!await compacted(s)) { expect(saves).toBeLessThan(10); await save(); }
+  const stored = async () => JSON.stringify([(await s.stored()).state_json,
+    (await s.h.db.query("SELECT operation_json FROM stt_comment_events WHERE project_id=$1", [s.projectId])).rows]);
+  expect(await stored()).toMatch(/SECRET edit.*SECRET reply/u);
+
+  await post(s, { kind: "delete", messageId: answer.messageId });
+  expect(await stored()).not.toContain("SECRET reply");
+  const removed = await post(s, { kind: "delete", messageId });
+  expect(await stored()).not.toMatch(/SECRET|Keep me/u);
+  const check = async () => {
+    const { threads } = await new ProjectCommentService(s.h.pool, s.h.auth).getComments(s.projectId, s.h.owner);
+    expect(threads).toMatchObject([{ messages: [{ id: messageId, body: "", deleted: true }, { body: "Kept" }], history: [{ kind: "create" }, { kind: "reply" }] }]);
+    // Folded receipts repeat exactly, without bringing the words back.
+    for (const { input, receipt } of [{ input: s.create, receipt: s.receipt }, edited, removed]) {
+      expect(await s.comments.applyOperation(s.projectId, s.h.owner, input)).toEqual({ ...receipt, duplicateDelivery: true });
+    }
+  };
+  await check();
+  // The deletions are folded in turn, and the words do not come back.
+  const first = (await compacted(s))!.revision;
+  while ((await compacted(s))!.revision === first) { expect(saves).toBeLessThan(20); await save(); }
+  await check();
+  expect(await stored()).not.toMatch(/SECRET|Keep me/u);
+}, 100_000);
