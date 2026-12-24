@@ -1,4 +1,4 @@
-// #2046, from the approved design (docs/prototypes/issue-2048/r1/rules.md, Lock). A Producer
+// #2046, from the approved design for issue 2048 (its rules, "Lock"). A Producer
 // has the checkbox. An Editor always sees where they stand, so the page does not move when
 // the lock goes on. A Researcher or Viewer can never edit, so they see only a lock that is on.
 const failed = on => on ? "Couldn’t lock the script. Try again." : "Couldn’t unlock the script. Try again.";
