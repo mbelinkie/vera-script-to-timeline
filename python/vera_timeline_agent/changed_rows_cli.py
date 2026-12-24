@@ -19,7 +19,7 @@ from typing import Any, NamedTuple
 
 from .build_jobs import NeedsAction
 from .build_timeline_once import _external_resolve, exclusive_resolve_build
-from .observe_timeline_cli import _source_length, observe_current
+from .observe_timeline_cli import _compare_framing, _source_length, observe_current
 from .review_narration import EDGE, word_frames
 from .review_target_rules import _is_bed, resolve_changes
 from .timeline_baseline import Baseline, load_baseline, word_timing
@@ -475,6 +475,18 @@ def changed_rows(
             )
             copies = [i for i in seen if i.get("copyOf") == item["eventId"]]
             pieces, pasted = _split(item, change, copies, clip.hold)
+            # Check each accepted blade piece before joining away its identity.
+            if clip.problem is None:
+                for piece in pieces:
+                    if piece.get("copyOf") != item["eventId"]:
+                        continue
+                    unreadable, framing_change = _compare_framing(item, piece)
+                    if unreadable:
+                        clip.problem = "Resolve did not report a clip's framing"
+                    elif framing_change is not None:
+                        clip.problem = "a clip was reframed"
+                    if clip.problem is not None:
+                        break
             if row_id is None or _is_sound_cue(event):
                 if pasted:
                     clip.problem = clip.problem or "it was cut up or copied"
