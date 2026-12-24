@@ -428,7 +428,9 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     lastSelectedCamera = selectedCamera;
     sourceStatus.hidden = !!state.viewport.imageSrc;
     timeline?.update(state.timeline);
-    undo.disabled = !state.canUndo; redo.disabled = !state.canRedo; done.disabled = state.busy;
+    // The controller refuses these while saving. They stay focusable so keyboard undo remains inside the editor.
+    for (const [node, blocked] of [[undo, !state.canUndo], [redo, !state.canRedo], [done, state.busy]])
+      node.setAttribute("aria-disabled", String(blocked));
     saveStatus.textContent = state.busy ? "Saving presentation…" : state.message;
     saveStatus.hidden = !saveStatus.textContent;
     const crop = state.viewport.liveRect;
@@ -443,8 +445,8 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       ? `This crop may look soft at ${Math.round(quality.outputWidth)} × ${Math.round(quality.outputHeight)} output. The capture provides ${Math.round(quality.sourceWidth)} × ${Math.round(quality.sourceHeight)} pixels for this frame.`
       : "";
     if (cropWarning.textContent !== warningText) cropWarning.textContent = warningText;
-    const focusedKey = (details.contains(doc.activeElement) || transitionDetails.contains(doc.activeElement))
-      ? doc.activeElement.dataset.action : null;
+    const inspectorFocused = details.contains(doc.activeElement) || transitionDetails.contains(doc.activeElement);
+    const focusedKey = inspectorFocused ? doc.activeElement.dataset.action : undefined;
     const inspectorTop = inspector.scrollTop;
     details.replaceChildren();
     const pair = state.pending ? null : state.transition;
@@ -545,10 +547,11 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       if (!state.viewport.imageSrc) make("p", "yt-editor__hint", details, "An authorized page capture is required to edit.");
     }
     inspector.scrollTop = showTransition ? 0 : inspectorTop;
-    if (focusedKey) {
-      const replacement = [...inspector.querySelectorAll("[data-action]")].find(node => node.dataset.action === focusedKey);
-      // Deleting the selection removes its controls. Keep keyboard undo inside the editor.
-      (replacement ?? details).focus({ preventScroll: true });
+    if (inspectorFocused) {
+      const replacement = focusedKey && [...inspector.querySelectorAll("[data-action]:not(:disabled)")]
+        .find(node => node.dataset.action === focusedKey);
+      // A save can remove or rule out the focused control. Keep keyboard undo inside the editor.
+      (replacement || details).focus({ preventScroll: true });
     }
     // A control that is removed or disabled drops focus to the page, where
     // Cmd+Z belongs to the script behind this editor.

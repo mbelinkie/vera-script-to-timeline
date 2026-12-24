@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
 import type { mountYouTubePresentationEditor } from "../browser/next/youtube-presentation-editor.js";
@@ -21,7 +23,7 @@ declare global {
 }
 
 async function mount(page: Page, size: "full" | "bounded" | "short" = "full", trim?: { start: number; end: number; extendFirst?: boolean },
-  options: { cropWidth?: number; outputRaster?: { width: number; height: number }; captureWidth?: number; captureHeight?: number } = {}) {
+  options: { cropWidth?: number; outputRaster?: { width: number; height: number }; captureWidth?: number; captureHeight?: number; throughEnd?: boolean } = {}) {
   const { head, row, card } = fixture();
   const raster = captureFixture(options.captureWidth, options.captureHeight);
   const initial = state();
@@ -32,6 +34,7 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
   if (options.cropWidth !== undefined && initial.frames[0]) {
     initial.frames[0] = { ...initial.frames[0], crop: { x: 0, y: 0, width: options.cropWidth } };
   }
+  if (options.throughEnd) delete initial.groups[0]!.off;
   if (trim) {
     row.visualOnlyTiming.selectedSourceRange = { startFrame: trim.start, durationFrames: trim.end - trim.start };
     if (trim.extendFirst) initial.frames[0]!.last = anchor(2);
@@ -353,6 +356,203 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       expect(await editor.isVisible()).toBe(true);
       expect(await page.evaluate(() => (window as unknown as { scriptUndo: number }).scriptUndo)).toBe(0);
       expect(errors).toEqual([]);
+    } finally { await browser.close(); }
+  });
+}
+
+type Behind = { release?: () => void; mountScriptKeys: (document: Document, edits: object) => void };
+
+// The script behind the editor, with its own Undo keys (z50-typing.js mountUndoKeys) and text they change.
+// Every save and history step stays open until release().
+async function scriptBehindEditor(page: Page) {
+  const bundle = await build({ bundle: true, write: false, format: "iife", stdin: {
+    contents: 'import { mountUndoKeys } from "./z50-typing.js"; window.mountScriptKeys = mountUndoKeys;',
+    resolveDir: fileURLToPath(new URL("../browser/next/", import.meta.url)),
+  } });
+  await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+  await page.evaluate(() => {
+    const behind = window as unknown as Behind;
+    const script = document.createElement("p");
+    script.id = "script-text";
+    script.textContent = "Script";
+    document.body.prepend(script);
+    behind.mountScriptKeys(document, { writable: true, writingTarget: () => false,
+      undo: () => { script.textContent += " undone"; }, redo: () => { script.textContent += " redone"; } });
+    const save = window.saveCamera, step = window.stepCameraHistory;
+    const held = () => new Promise<void>(resolve => { behind.release = resolve; });
+    window.saveCamera = async (...args) => { await held(); return save(...args); };
+    window.stepCameraHistory = async (...args) => { await held(); return step(...args); };
+  });
+  const busy = () => page.locator(".yt-editor").getAttribute("aria-busy");
+  return {
+    busy,
+    scriptText: () => page.locator("#script-text").textContent(),
+    inEditor: () => page.evaluate(() => !!document.activeElement?.closest(".yt-editor")),
+    release: async () => {
+      expect(await busy()).toBe("true");
+      await page.evaluate(() => (window as unknown as Behind).release!());
+      await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+    },
+  };
+}
+
+for (const kind of ["camera", "highlight"] as const) for (const input of ["mouse", "keyboard"] as const) {
+  it(`keeps Undo, Redo and Escape in the editor after a ${kind} edge edit by ${input}`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const { calls, authored, historyDepth } = await mount(page);
+      const { busy, scriptText, release } = await scriptBehindEditor(page);
+      const initial = authored();
+      const item = kind === "camera" ? initial.frames[1]! : initial.groups[0]!;
+      const lane = page.getByLabel(kind === "camera" ? "Camera lane" : "Highlight lane", { exact: true });
+      const edge = lane.locator(`[data-${kind === "camera" ? "hold" : "highlight"}-id="${item.id}"][data-edge="start"]`);
+      const focused = () => edge.evaluate(node => node === document.activeElement);
+      await lane.locator(`[data-item-id="${item.id}"]`).click();
+      if (input === "keyboard") await edge.press("ArrowLeft");
+      else {
+        const box = (await edge.boundingBox())!;
+        const word = (await page.locator(`[data-word-id="${anchor(kind === "camera" ? 2 : 0).ref.tokenId}"]`).boundingBox())!;
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(word.x + 2, box.y + box.height / 2, { steps: 3 });
+        await page.mouse.up();
+      }
+      await release();
+      const edited = authored();
+      expect(edited).not.toEqual(initial);
+      expect(calls).toHaveLength(1);
+      expect(await focused()).toBe(true);
+
+      for (const [first, target, depth] of [["Meta+z", initial, { undo: 0, redo: 1 }],
+        ["Meta+Shift+z", edited, { undo: 1, redo: 0 }], ["Meta+z", initial, { undo: 0, redo: 1 }]] as const) {
+        await page.keyboard.press(first);
+        expect(await busy()).toBe("true");
+        // Still saving: none of these may reach the script or start another step.
+        for (const key of ["Meta+z", "Meta+Shift+z", "Escape"]) await page.keyboard.press(key);
+        expect(await scriptText()).toBe("Script");
+        expect(await focused()).toBe(true);
+        expect(await edge.getAttribute("aria-disabled")).toBe("true");
+        await release();
+        expect(authored()).toEqual(target);
+        expect(historyDepth()).toEqual(depth);
+        expect(await focused()).toBe(true);
+      }
+      // Nothing is left to undo. The key still belongs to the editor, and Escape closes it.
+      await page.keyboard.press("Meta+z");
+      expect(await scriptText()).toBe("Script");
+      expect(calls).toHaveLength(1);
+      await page.keyboard.press("Escape");
+      expect(await page.locator(".yt-editor").count()).toBe(0);
+      expect(await scriptText()).toBe("Script");
+    } finally { await browser.close(); }
+  });
+}
+
+it("keeps the keyboard in the editor when a save blocks or removes the focused control", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const { authored } = await mount(page);
+    const { busy, scriptText, inEditor, release } = await scriptBehindEditor(page);
+    const [a, b] = authored().frames;
+    const camera = page.getByLabel("Camera lane", { exact: true });
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const pair = camera.locator(`[data-from="${a!.id}"][data-to="${b!.id}"]`);
+    const edge = button("Frame A end edge");
+    const word = page.locator(`[data-word-id="${anchor(2).ref.tokenId}"]`);
+    const staysInside = async (control: string) => {
+      expect(await busy(), control).toBe("true");
+      await page.keyboard.press("Meta+z");
+      expect(await scriptText(), control).toBe("Script");
+      expect(await inEditor(), control).toBe(true);
+      await release();
+      expect(await inEditor(), control).toBe(true);
+    };
+    const undoFrom = async (control: string) => { await page.keyboard.press("Meta+z"); await staysInside(control); };
+    // One saved edit to undo: frame A's end moves right by a word, so its move to B becomes a touching cut.
+    const edit = async () => {
+      await camera.locator(`[data-item-id="${a!.id}"]`).click();
+      await edge.press("ArrowRight");
+      await release();
+    };
+    const initial = authored();
+
+    await edit();
+    await pair.click();
+    await undoFrom("transition");
+    await edit();
+    await button("Done").focus();
+    await undoFrom("Done");
+    await edit();
+    await button("Undo").click();
+    await staysInside("Undo");
+    await button("Redo").click();
+    await staysInside("Redo");
+    await word.click();
+    expect(await button("Add highlight").last().evaluate(node => node === document.activeElement)).toBe(true);
+    await undoFrom("word menu");
+    await edit();
+    await button("Add highlight").first().click();
+    await button("Cancel").focus();
+    await undoFrom("Cancel choosing a word");
+    await edit();
+    await button("Add highlight").first().click();
+    await word.click();
+    await page.getByLabel("Presentation inspector").getByRole("button", { name: "Cancel" }).focus();
+    await undoFrom("Cancel drawing");
+    expect(authored()).toEqual(initial);
+
+    // An easing button is ruled out when Redo makes the two frames touch.
+    await pair.click();
+    await button("Linear").focus();
+    await page.keyboard.press("Meta+Shift+z");
+    await staysInside("easing");
+    expect(await pair.getAttribute("data-type")).toBe("touching");
+    await undoFrom("inspector");
+
+    // Adding a frame from the menu or the toolbar, then undoing it while its block has focus.
+    for (const from of ["menu", "toolbar"]) {
+      if (from === "toolbar") await button("Add camera frame").first().click();
+      await word.click();
+      if (from === "menu") await button("Add camera frame").last().click();
+      await staysInside(`add from ${from}`);
+      const added = authored().frames.find(frame => frame.id !== a!.id && frame.id !== b!.id)!;
+      await camera.locator(`[data-item-id="${added.id}"]`).focus();
+      await undoFrom("removed block");
+      expect(authored()).toEqual(initial);
+    }
+    await page.keyboard.press("Escape");
+    expect(await page.locator(".yt-editor").count()).toBe(0);
+    expect(await scriptText()).toBe("Script");
+  } finally { await browser.close(); }
+});
+
+// On the trimmed clip the highlight runs through the end, so its right edge is drawn at Out, away from any word.
+for (const trim of [undefined, { start: 24, end: 84, extendFirst: true }]) {
+  it(`saves nothing when an editable edge is clicked without dragging${trim ? " on a trimmed clip" : ""}`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+      const { calls, authored, historyDepth } = await mount(page, "full", trim, { throughEnd: !!trim });
+      const before = authored();
+      const edges = page.locator(".youtube-timeline__edge");
+      const count = await edges.count();
+      expect(count).toBe(4); // A's end, B's start and both highlight edges
+      for (let i = 0; i < count; i++) {
+        const edge = edges.nth(i);
+        await edge.scrollIntoViewIfNeeded();
+        const box = (await edge.boundingBox())!;
+        // Aim inside the edge's own block: where two blocks touch, the selected one owns the shared boundary.
+        const inside = await edge.getAttribute("data-edge") === "start" ? box.width - 2 : 2;
+        await page.mouse.click(box.x + inside, box.y + box.height / 2);
+        // The click did reach the edge: it selected the block and left focus on the handle.
+        expect(await edge.evaluate(node => node === document.activeElement)).toBe(true);
+        expect(await page.locator(".yt-editor").getAttribute("aria-busy")).toBe("false");
+      }
+      expect(calls).toHaveLength(0);
+      expect(authored()).toEqual(before);
+      expect(historyDepth()).toEqual({ undo: 0, redo: 0 });
     } finally { await browser.close(); }
   });
 }

@@ -116,9 +116,11 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     if (restore && old !== null) focus(wordNodes.get(old));
   }
 
+  // A save makes everything read-only for a moment. Controls it blocks use aria-disabled and refuse
+  // the action: disabling the focused one would send focus, and the next Undo key, to the page behind.
   function refreshChoice() {
     for (const kind of kinds) {
-      addButtons[kind].disabled = !anyAdd(kind);
+      addButtons[kind].setAttribute("aria-disabled", String(!anyAdd(kind)));
       addButtons[kind].setAttribute("aria-pressed", String(mode === kind));
     }
     choice.hidden = mode === null;
@@ -128,7 +130,8 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       const excluded = wordSeek(state, id) === null;
       node.classList.toggle("is-eligible", eligible);
       node.classList.toggle("is-excluded", excluded);
-      node.disabled = excluded || (mode !== null ? !eligible : !canSeek() && !kinds.some(kind => canAdd(id, kind)));
+      node.disabled = excluded || (mode !== null ? !eligible : !canSeek() && !kinds.some(kind => wordAction(state, id, kind, true)));
+      node.setAttribute("aria-disabled", String(node.disabled || (!canSeek() && !kinds.some(kind => canAdd(id, kind)))));
     }
   }
 
@@ -380,6 +383,9 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       if (next && next.x !== focusedEdge.x && !edgeDrag) revealX(next.x);
     }
     if (focusedPair) focus(pairNodes.find(item => item.pair.from === focusedPair.pair.from && item.pair.to === focusedPair.pair.to)?.node);
+    // An Undo can remove the focused item. Its lane keeps the keyboard inside the editor.
+    const lost = focusedLane ?? focusedEdge ?? focusedPair;
+    if (lost && !surface.contains(doc.activeElement)) focus(lost.kind === "highlight" ? highlights : camera);
     if (focusedLane || focusedEdge) revealRow(state.selected);
     refreshMenu();
   }
@@ -446,7 +452,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     const rebuild = mounting || key !== structure;
     const selectionChanged = JSON.stringify(old?.selected ?? null) !== JSON.stringify(state?.selected ?? null);
     structure = key;
-    if (mode !== null && !anyAdd(mode)) mode = null;
+    if (mode !== null && !anyAdd(mode)) clearMode(choice.contains(doc.activeElement));
     if (rebuild) renderLayout();
     if (rebuild || old?.editable !== state?.editable || old?.clockAvailable !== state?.clockAvailable) {
       refreshChoice();
