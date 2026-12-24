@@ -649,7 +649,9 @@ test("the settings card's read-only captures need real Editor and Viewer account
   const { regions } = (await loadFidelityInputs()).regions;
   const card = regions.filter(region => region.id.startsWith("tl1106.image-background."));
   const role = name => card.find(region => region.id.endsWith(".role-" + name));
-  assert.deepEqual(regions.filter(needsEditor), [role("editor")]);
+  // History's locked design is drawn for an Editor (#896).
+  assert.deepEqual(regions.filter(needsEditor).map(region => region.id).sort(),
+    ["s03.dfz-z62-history.history", role("editor").id]);
   assert.equal(needsViewer(role("viewer")), true);
   const editor = { origin: "http://127.0.0.1:2", actorId: "editor", storageState: {} };
   const app = { origin: "http://127.0.0.1:1", editor };

@@ -228,7 +228,12 @@ async function verify(next, viewport, saved, expected, writable) {
   assert.equal(await root.locator("form, a[href], [contenteditable]").count(), 0);
   assert.equal(await root.locator('[data-z62-more="checkpoints"]').count(), expected.nextBeforeCheckpointId ? 1 : 0);
   assert.equal(await root.locator('[data-z62-more="revisions"]').count(), expected.nextBeforeRevision != null ? 1 : 0);
-  assert.equal(await root.locator("button, input").count(), 3 + 2 * expected.checkpoints.length +
+  // The enrolled account is the Producer: Approve, only where nobody has approved.
+  const unapproved = expected.checkpoints.filter(row => row.approval === "Not approved");
+  assert.deepEqual(await root.locator("[data-r32cp-approve]").evaluateAll(nodes =>
+    nodes.map(node => [node.getAttribute("data-r32cp-approve"), node.textContent, node.nextElementSibling.textContent])),
+  unapproved.map(row => [row.id, "Approve", "Restore…"]));
+  assert.equal(await root.locator("button, input").count(), 3 + 2 * expected.checkpoints.length + unapproved.length +
     Number(!!expected.nextBeforeCheckpointId) + Number(expected.nextBeforeRevision != null));
   for (const control of await root.locator("button, input").all()) {
     const close = await control.getAttribute("data-r32hist-close") !== null;
@@ -664,10 +669,15 @@ async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
     const priorRoot = await root.elementHandle();
     const scroll = await root.evaluate(el => { el.scrollTop = 240; return el.scrollTop; });
     assert.ok(scroll > 0, "History has actual nonzero scroll");
+    const priorProse = await prose.elementHandle();
     await input.evaluate(el => el.blur());
     await waitForHistoryRemount(editor, first.revision);
     await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="125"]').waitFor();
-    assert.equal(await priorRoot.evaluate(el => el.isConnected), false, "script remount actually replaced History");
+    // An open History stays in place while the script is redrawn (#1979), and is not
+    // drawn again when nothing in it changed (#896). The script row proves the redraw.
+    assert.equal(await priorProse.evaluate(el => el.isConnected), false, "script remount actually replaced the script");
+    assert.equal(await priorRoot.evaluate(el => el.isConnected), true, "script remount leaves the open History in place");
+    await priorProse.dispose();
     await priorRoot.dispose();
     assert.equal(await input.inputValue(), unsentName, "unsent name survives a real script remount");
     assert.equal(await root.evaluate(el => el.scrollTop), scroll, "actual scroll survives a real script remount");

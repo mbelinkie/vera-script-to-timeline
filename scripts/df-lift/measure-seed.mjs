@@ -245,9 +245,14 @@ export function needsViewer(region) {
   );
 }
 
-/** The one Editor capture (#1170): the seed's own Editor member, through a real account session. */
+/**
+ * The Editor captures: the seed's own Editor member, through a real account session.
+ * The settings card (#1170), and History, whose locked design is drawn for an Editor.
+ * The enrolled Producer rightly also has Approve there (#896).
+ */
 export const needsEditor = region =>
-  region.id === "tl1106.image-background.role-editor" && region.state === region.id;
+  (region.id === "tl1106.image-background.role-editor" && region.state === region.id) ||
+  (region.id === "s03.dfz-z62-history.history" && region.state === "s03.history");
 
 
 /** The real account a region must be captured from, or null for the enrolled Producer. */
