@@ -44,7 +44,7 @@ export default {
       return body ? pictures.load("/authoring/research-media", body) : null;
     });
     const root = ctx.requireSlot("z20Root");
-    const mounted = mountFootage(root, head.document, ctx.viewport(), headerContext?.role, commentCounts(ctx.savedProject), picture);
+    const mounted = mountFootage(root, head.document, ctx.viewport(), headerContext?.role, commentCounts(ctx.savedProject), picture, !!ctx.edits?.writable);
     ctx.defer(mounted.dispose);
     // The footage jump's landing (r36 r12Goto). A Library "Used N times" or previous/next use
     // control (DF-41) asks for it with { clipId, index }; index counts uses in script order.

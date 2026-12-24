@@ -498,6 +498,9 @@ export {
   type ResearchClipUsageV2,
 } from "./research-clip-usage-v2.js";
 export {
+  commentOperationCountV2,
+  commentStatePartsV2,
+  compactCommentStateV2,
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
   COMMENT_TYPES_V2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
@@ -616,3 +619,9 @@ export type {
 } from "./authoring-v2-youtube-presentation.js";
 
 export { evaluateYouTubePresentation, DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT } from "./youtube-presentation-evaluator.js";
+
+export {
+  hasPresenterChoicesV2, isPresenterChoicesCommandV2, PRESENTER_CHOICE_FIELDS, presenterCutAppliesV2,
+  presenterWordChoicesV2, presenterWordMarkV2, withoutPresenterChoicesV2, lostPresenterChoicesV2, settlePresenterChoicesV2,
+  type PresenterChoiceChangeV2, type PresenterChoicesCommandV2, type PresenterWordChoiceV2,
+} from "./presenter-choices.js";

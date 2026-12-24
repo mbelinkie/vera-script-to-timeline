@@ -1978,14 +1978,26 @@ export class CaptureService {
     const record = await this.readAuthorizedRepresentation(pin.projectId, pin.revisionId, reference, principal);
     if (!record?.objectStoreId) throw new CaptureServiceError(
       "object_verification_unavailable", "The pinned PDF is unavailable; explicitly select the registered PNG to recover.");
+    // Rechecked for the PDF itself, so its audit entry names its own decision.
+    const authorization = await this.dependencies.authorization.authorize(pin.projectId, principal, "capture_read");
+    let bytes: Buffer;
     try {
-      const bytes = await this.dependencies.objects.read(record.objectStoreId);
+      bytes = await this.dependencies.objects.read(record.objectStoreId);
       verifyPdfPagePin(record.manifest, pin, bytes);
-      return { manifest: record.manifest, bytes };
     } catch {
       throw new CaptureServiceError("object_verification_unavailable",
         "The pinned PDF failed exact verification; explicitly select the registered PNG to recover.");
     }
+    const requestId = this.id();
+    await this.dependencies.database.transaction(async (client) => {
+      await this.appendAudit(client, { projectId: pin.projectId, objectId: pin.revisionId,
+        objectKind: "capture_revision", principal, requestId, correlationId: requestId },
+      "artifact_read", null, null, "served", {
+        accessClass: "project_visual", artifactId: pin.pdfArtifactId,
+        authorizationDecisionId: authorization.decisionId, kind: "capture_pdf", referenceKind: reference.kind,
+      }, this.now());
+    });
+    return { manifest: record.manifest, bytes };
   }
 
   private async readAuthorizedRepresentation(projectId: string, revisionId: string,

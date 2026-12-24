@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  countLine, footageShown, initialFilters, matchesQuery, noneText, planLibrary, quoteShown, radioKey, sortFootage, KINDS, USES,
+  clearMatchFilters, countLine, footageShown, initialFilters, matchesQuery, noMatch, noneText, planLibrary, quoteShown, radioKey, sortFootage, KINDS, USES,
 } from "../../packages/project-service-host/browser/next/z40-library-filter.js";
 
 const clip = (id, title, transcript, loggedAt, scriptCount) => ({ id, title, transcript, loggedAt, scriptCount });
@@ -139,4 +139,30 @@ test("search and sort retain the oldest unique footage in a 502-card catalog", (
   assert.equal(plan.footageOrder.at(-1), "oldest");
   assert.match(plan.count, /^1 of 502 clips/u);
   assert.equal(planLibrary(filters({ sort: "old" }), cards, quotes).footageOrder[0], "oldest");
+});
+
+
+test("no matches require a settled catalog scope, distinguish empty and retain real matches", () => {
+  const none = (patch, clips, qs) => {
+    const f = filters(patch);
+    return noMatch(f, planLibrary(f, clips ?? [], qs), clips, qs);
+  };
+  assert.equal(none({ query: "zzzz" }, footage, quotes), true);
+  assert.equal(none({ query: "bell" }, footage, quotes), false);
+  assert.equal(none({ kind: "quotes", use: "used" }, footage, [quotes[1]]), true);
+  assert.equal(none({ kind: "quotes" }, footage, []), true);
+  assert.equal(none({ query: "zzzz" }, [], []), false);
+  assert.equal(none({ query: "zzzz" }, footage, null), false);
+  assert.equal(none({ query: "zzzz" }, null, quotes), false);
+  assert.equal(none({ kind: "quotes", query: "zzzz" }, footage, null), false);
+  assert.equal(none({ kind: "footage", query: "zzzz" }, footage, null), true);
+  assert.equal(none({ kind: "quotes", query: "zzzz" }, null, quotes), true);
+});
+
+test("clear resets the search and usage, preserves sort and viable Show, and recovers an empty Show kind", () => {
+  const f = filters({ kind: "quotes", query: "zzzz", use: "used", sort: "old" });
+  assert.deepEqual({ ...f, ...clearMatchFilters(f, footage, quotes) }, filters({ kind: "quotes", sort: "old" }));
+  assert.deepEqual({ ...f, ...clearMatchFilters(f, footage, []) }, filters({ sort: "old" }));
+  const g = filters({ kind: "footage", sort: "title" });
+  assert.deepEqual({ ...g, ...clearMatchFilters(g, [], quotes) }, filters({ sort: "title" }));
 });

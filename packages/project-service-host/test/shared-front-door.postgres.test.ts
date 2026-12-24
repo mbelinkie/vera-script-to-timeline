@@ -1,0 +1,230 @@
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { request as nodeRequest } from "node:http";
+import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
+import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient } from "@vera/project-collaboration";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import WebSocket from "ws";
+import { FRONT_DOOR_ANSWER_HEADER, FRONT_DOOR_HEADER, FRONT_DOOR_SESSION_ENDED_PATH, signHandover, type Handover } from "../src/front-door.js";
+import { hasPostgres } from "./disposable-postgres.js";
+import { sharedNextHost, type CatalogPerson, type SharedNextHost } from "./shared-next-host.js";
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 120_000 });
+const secret = randomBytes(32).toString("base64url");
+
+/** Research #287: the real shared server, reached the way the front door reaches it and every way it must not be. */
+describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
+  let host: SharedNextHost, origin: string;
+  const sessions = new Map<string, { sessionId: string; csrfToken: string }>();
+  beforeAll(async () => { host = await sharedNextHost(secret); origin = `http://127.0.0.1:${host.port}`; });
+  afterAll(async () => { await host?.stop(); });
+
+  const sessionOf = (who: string) => {
+    if (!sessions.has(who)) sessions.set(who, { sessionId: randomBytes(32).toString("base64url"), csrfToken: randomBytes(32).toString("base64url") });
+    return sessions.get(who)!;
+  };
+  const statement = (who: CatalogPerson, method: string, path: string, change: Partial<Handover> = {}) => signHandover(secret, {
+    kind: "http", method, path, issuedAt: Date.now(), expiresAt: Date.now() + 3_600_000, personId: host.ids[who], ...sessionOf(who), ...change });
+  const browser = (who: CatalogPerson) => ({ origin, "sec-fetch-site": "same-origin", "x-vera-authoring": "1",
+    "x-vera-csrf": sessionOf(who).csrfToken, "content-type": "application/json" });
+  const call = (who: CatalogPerson, path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) =>
+    fetch(origin + path, { method, headers: { ...browser(who), [FRONT_DOOR_HEADER]: statement(who, method, path), ...headers },
+      ...(body !== undefined && { body: JSON.stringify(body) }) });
+  const project = () => `/authoring/projects/${host.projectId}`;
+  const ticketFor = async (who: CatalogPerson) => {
+    const access = await (await call(who, project() + "/access")).json() as Record<string, unknown>;
+    const issued = await call(who, project() + "/collaboration-ticket", "POST", { actorId: access.actorId,
+      membershipVersion: access.membershipVersion, admissionGeneration: access.admissionGeneration });
+    expect(issued.status).toBe(200);
+    return (await issued.json() as { ticket: string }).ticket;
+  };
+  const connect = (ticket: string, headers: Record<string, string>) => new WebSocket(origin.replace("http", "ws") + project() + "/collaboration",
+    [BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX + ticket], { headers: { origin, ...headers } });
+  const upgradeStatement = (who: CatalogPerson, change: Partial<Handover> = {}) =>
+    ({ [FRONT_DOOR_HEADER]: statement(who, "GET", project() + "/collaboration", { kind: "upgrade", ...change }) });
+  const outcome = (socket: WebSocket) => new Promise<number>(resolve => {
+    socket.on("unexpected-response", (_request, response) => { resolve(response.statusCode!); });
+    socket.on("open", () => { resolve(101); });
+    socket.on("error", () => undefined);
+  });
+  const join = async (who: CatalogPerson) => {
+    const socket = connect(await ticketFor(who), upgradeStatement(who));
+    const client = new CollaborationClient();
+    socket.binaryType = "nodebuffer";
+    socket.on("message", (data: Buffer) => { if (data[0] !== 7) client.receive(new Uint8Array(data)); });
+    const closed = new Promise<number>(resolve => socket.on("close", code => { client.detached(); resolve(code); }));
+    expect(await outcome(socket)).toBe(101);
+    client.attach({ send: bytes => { if (socket.readyState === WebSocket.OPEN) socket.send(bytes); }, close: () => { socket.close(); } });
+    await client.whenSynced();
+    return { client, socket, closed };
+  };
+  const type = (client: CollaborationClient, text: string) => {
+    client.change(value => {
+      (value as unknown as { document: ScriptDocumentV2 }).document.activeDraft.blocks.find(b => b.type === "narration")!.text += text;
+    });
+  };
+  const endSession = (who: string, change: Partial<Handover> = {}) => fetch(origin + FRONT_DOOR_SESSION_ENDED_PATH, { method: "POST", headers: {
+    [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "control", method: "POST", path: FRONT_DOOR_SESSION_ENDED_PATH, issuedAt: Date.now(),
+      sessionId: sessionOf(who).sessionId, expiresAt: Date.now() + 3_600_000, ...change }) } });
+
+  it("knows the signed person, answers the statement, and keeps its own token check", async () => {
+    const account = await call("editor", "/authoring/account");
+    expect(await account.json()).toMatchObject({ mode: "account", actorId: host.ids.editor, csrfToken: sessionOf("editor").csrfToken });
+    const path = "/next/?project=" + host.projectId, header = statement("viewer", "GET", path);
+    const page = await fetch(origin + path, { headers: { [FRONT_DOOR_HEADER]: header } });
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('src="/next/app.js"');
+    expect(page.headers.get(FRONT_DOOR_ANSWER_HEADER)).toBe(createHmac("sha256", secret).update("vera-front-door-answer/v1\n").update(header).digest("base64url"));
+    expect((await call("editor", project() + "/write-session", "POST", {})).status).toBe(200);
+    for (const csrf of ["", sessionOf("viewer").csrfToken]) {
+      expect((await call("editor", project() + "/write-session", "POST", {}, { "x-vera-csrf": csrf })).status).toBe(403);
+    }
+    expect((await call("viewer", project() + "/write-session", "POST", {})).status).toBe(403);
+  });
+
+  it("refuses every address sent straight to its port", async () => {
+    const forged = { "x-vera-front-door-person": host.ids.owner, "x-user-id": host.ids.owner, cookie: "s=owner", authorization: "Bearer " + host.ids.owner };
+    for (const [method, path] of [["GET", "/"], ["GET", "/next/"], ["GET", "/next/app.js"], ["GET", "/live-authoring.js"], ["GET", "/collaboration-client.js"],
+      ["GET", "/authoring/account"], ["POST", "/authoring/account/sign-in"], ["POST", "/authoring/account/sign-out"], ["GET", project()],
+      ["GET", project() + "/document"], ["PUT", project() + "/document"], ["POST", project() + "/collaboration-ticket"],
+      ["POST", project() + "/agent-pairing-offers"], ["GET", `/authoring/research/${host.projectId}/library-counts`], ["POST", "/authoring/command"],
+      ["POST", "/api/problem-reports"], ["GET", `/v1/projects/${host.projectId}/document`], ["POST", FRONT_DOOR_SESSION_ENDED_PATH]] as const) {
+      for (const headers of [{}, forged, { ...forged, [FRONT_DOOR_HEADER]: signHandover("x".repeat(20) + secret.slice(20), {} as Handover) },
+        { ...forged, [FRONT_DOOR_HEADER]: statement("owner", method, "/authoring/account?elsewhere") }]) {
+        const response = await fetch(origin + path, { method, headers: { ...browser("owner"), ...headers }, ...(method !== "GET" && { body: "{}" }) });
+        expect(response.status, `${method} ${path}`).toBe(403);
+        expect(await response.json()).toEqual({ error: "front_door_required" });
+        expect(response.headers.get(FRONT_DOOR_ANSWER_HEADER)).toBeNull();
+      }
+    }
+  });
+
+  it("refuses before reading a body", async () => {
+    const status = await new Promise<number>((resolve, reject) => {
+      const outgoing = nodeRequest(origin + project() + "/document", { method: "PUT", timeout: 5_000, headers: { ...browser("owner"), "content-length": 1_000_000 } },
+        response => { resolve(response.statusCode!); response.resume(); outgoing.destroy(); });
+      outgoing.on("timeout", () => { outgoing.destroy(new Error("waited for the body")); });
+      outgoing.on("error", reject);
+      outgoing.flushHeaders();
+    });
+    expect(status).toBe(403);
+  });
+
+  it("opens a live connection only with a signed upgrade and its own unused ticket", async () => {
+    const ticket = await ticketFor("editor");
+    for (const headers of [{}, { cookie: "s=editor" }, { "x-vera-front-door-person": host.ids.editor },
+      { [FRONT_DOOR_HEADER]: statement("editor", "GET", project() + "/collaboration") },
+      upgradeStatement("editor", { path: "/elsewhere" }), upgradeStatement("editor", { issuedAt: Date.now() - 60_000 })]) {
+      expect(await outcome(connect(ticket, headers))).toBe(403);
+    }
+    // Somebody else's session cannot use the ticket either.
+    expect(await outcome(connect(ticket, upgradeStatement("owner")))).toBe(401);
+    const socket = connect(ticket, upgradeStatement("editor"));
+    expect(await outcome(socket)).toBe(101);
+    expect(await outcome(connect(ticket, upgradeStatement("editor")))).toBe(403);
+    socket.terminate();
+  });
+
+  it("closes a session's connections when the front door ends it, and no one else's", async () => {
+    const editor = await join("editor"), owner = await join("owner"), unused = await ticketFor("editor");
+    type(editor.client, " Before.");
+    await vi.waitFor(() => { expect(JSON.stringify(owner.client.read())).toContain("Before."); }, 5000);
+    expect((await fetch(origin + FRONT_DOOR_SESSION_ENDED_PATH, { method: "POST" })).status).toBe(403);
+    expect((await endSession("editor")).status).toBe(204);
+    expect(await editor.closed).toBe(4401);
+    expect((await call("editor", "/authoring/account")).status).toBe(403);
+    expect(await outcome(connect(unused, upgradeStatement("editor")))).toBe(403);
+    type(owner.client, " After.");
+    await vi.waitFor(() => { expect(owner.client.hasUnsyncedChanges).toBe(false); }, 5000);
+    expect(JSON.stringify(editor.client.read())).not.toContain("After.");
+    // Signing in again is a new session and works.
+    sessions.delete("editor");
+    const again = await join("editor");
+    expect(JSON.stringify(again.client.read())).toContain("After.");
+    again.socket.close(); owner.socket.close();
+    await Promise.all([again.closed, owner.closed]);
+  });
+
+  it("loses no edit while two people write at once", async () => {
+    // The short, local version of Research's ten-minute `npm run front-door:live-edit`.
+    const writers = [await join("owner"), await join("editor")], typed: string[] = [];
+    for (const until = Date.now() + 4_000; Date.now() < until;) {
+      for (const [person, { client }] of writers.entries()) {
+        const word = `<${person}.${typed.length}>`;
+        type(client, word);
+        typed.push(word);
+      }
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    const text = (client: CollaborationClient) => (client.read() as unknown as { document: ScriptDocumentV2 }).document.activeDraft.blocks.find(b => b.type === "narration")!.text;
+    await vi.waitFor(() => {
+      for (const { client } of writers) expect(client.hasUnsyncedChanges).toBe(false);
+      expect(text(writers[0]!.client)).toBe(text(writers[1]!.client));
+    }, 10_000);
+    const saved = await (await call("owner", project() + "/document")).json() as { document: ScriptDocumentV2 };
+    const final = saved.document.activeDraft.blocks.find(b => b.type === "narration")!.text;
+    expect(typed.filter(word => final.split(word).length !== 2)).toEqual([]);
+    expect(typed.length).toBeGreaterThan(50);
+    for (const { socket } of writers) socket.close();
+    await Promise.all(writers.map(({ closed }) => closed));
+  });
+
+  it("closes at the session's last moment even if nobody says so", async () => {
+    const socket = connect(await ticketFor("viewer"), upgradeStatement("viewer", { expiresAt: Date.now() + 2_000 }));
+    expect(await outcome(socket)).toBe(101);
+    expect(await new Promise(resolve => socket.on("close", resolve))).toBe(4401);
+  });
+
+  it("closes a removed member's idle connection and refuses them everywhere", async () => {
+    const removed = await join("researcher");
+    await host.admin.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2", [host.projectId, host.ids.researcher]);
+    expect(await removed.closed).toBe(4403);
+    for (const path of ["", "/document", "/access", "/comments"]) expect((await call("researcher", project() + path)).status, path).toBe(403);
+  });
+
+  it("lets the owner, and nobody below, revoke a pairing offer and a paired agent", async () => {
+    const offers = project() + "/agent-pairing-offers";
+    const offer = async () => await (await call("owner", offers, "POST", { agentLabel: "Synthetic Mac", protocolVersion: AGENT_PROTOCOL_VERSION })).json() as
+      { offerId: string; offerToken: string };
+    const consume = (offerToken: string) => fetch(origin + "/v1/agent-pairing/consume", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ projectId: host.projectId, offerToken, protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["free_package_v1"] }) });
+    const withdrawn = await offer();
+    expect((await call("viewer", `${offers}/${withdrawn.offerId}`, "DELETE")).status).toBe(403);
+    expect((await call("owner", `${offers}/${withdrawn.offerId}`, "DELETE")).status).toBe(200);
+    expect((await consume(withdrawn.offerToken)).ok).toBe(false);
+    const { agentId, agentToken } = await (await consume((await offer()).offerToken)).json() as { agentId: string; agentToken: string };
+    const beat = async () => (await fetch(`${origin}/v1/agent/projects/${host.projectId}/heartbeat`, { method: "POST",
+      headers: { authorization: "Bearer " + agentToken, "x-agent-credential-version": "1" } })).status;
+    expect(await beat()).toBe(200);
+    expect((await call("viewer", `${project()}/agents/${agentId}`, "DELETE")).status).toBe(403);
+    expect((await call("owner", `${project()}/agents/${agentId}`, "DELETE")).status).toBe(200);
+    expect(await beat()).toBe(401);
+  });
+
+  it("leaves the build agent's own calls alone, and gives them no person", async () => {
+    const offer = await call("owner", project() + "/agent-pairing-offers", "POST", { agentLabel: "Synthetic Mac", protocolVersion: AGENT_PROTOCOL_VERSION });
+    expect(offer.status).toBe(201);
+    const paired = await fetch(origin + "/v1/agent-pairing/consume", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ projectId: host.projectId, offerToken: (await offer.json() as { offerToken: string }).offerToken,
+        protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["free_package_v1"] }) });
+    expect(paired.status).toBe(201);
+    const { agentToken } = await paired.json() as { agentToken: string };
+    const beat = (headers: Record<string, string>) => fetch(`${origin}/v1/agent/projects/${host.projectId}/heartbeat`, { method: "POST", headers });
+    expect((await beat({ authorization: "Bearer " + agentToken, "x-agent-credential-version": "1" })).status).toBe(200);
+    // Its other calls get past the front door too, to be judged by the agent's own credential.
+    const list = { status: "complete", reason: null };
+    const report = () => JSON.stringify({ schemaVersion: "vera-resolve-inventory/v1", checkId: randomUUID(), checkedAt: new Date().toISOString(),
+      outcome: "checked", resolve: { edition: "studio", version: "21.2.0.6" }, items: [], lists: { fusion_transition: list, title_template: list,
+        render_preset: list, builtin_transition: { status: "partial", reason: "no_enumeration" } } });
+    for (const [method, call] of [["GET", "jobs"], ["GET", "queue"], ["POST", "resolve-inventory"]] as const) {
+      const ask = (headers: Record<string, string>) => fetch(`${origin}/v1/agent/projects/${host.projectId}/${call}`, { method,
+        headers: { "content-type": "application/json", ...headers }, ...(method === "POST" && { body: report() }) });
+      expect((await ask({ authorization: "Bearer " + agentToken, "x-agent-credential-version": "1" })).status, call).toBe(200);
+      expect((await ask({})).status, call).toBe(401);
+    }
+    const path = `/v1/agent/projects/${host.projectId}/heartbeat`;
+    expect((await beat({ [FRONT_DOOR_HEADER]: statement("owner", "POST", path) })).status).toBe(401);
+    // A made-up project never becomes a way around the front door.
+    expect((await fetch(`${origin}/v1/agent/projects/${randomUUID()}/other`, { method: "POST" })).status).toBe(403);
+  });
+});
