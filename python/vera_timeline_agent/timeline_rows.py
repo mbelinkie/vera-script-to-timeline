@@ -8,8 +8,12 @@ leaves.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+import re
+from collections import Counter
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
+from difflib import SequenceMatcher
+from itertools import groupby
 from typing import Any
 
 from .review_target_rules import RESOLVE_FIRST, _runs, _stable_order
@@ -50,54 +54,157 @@ class RowChanges:
         return None
 
 
-def _text(document: Mapping[str, Any]) -> dict[str, str]:
+Words = tuple[str, ...]
+
+
+def _words(document: Mapping[str, Any]) -> dict[str, Words]:
+    """Each block's words, without the case and punctuation a join can change."""
     return {
-        block["id"]: " ".join(str(block.get("text") or "").split())
+        block["id"]: tuple(
+            re.findall(r"\w+(?:['\u2019]\w+)*", str(block.get("text") or "").casefold())
+        )
         for block in document["activeDraft"]["blocks"]
     }
 
 
+def _times(words: Words, text: Words) -> int:
+    """How often whole words appear, in order, in a row's text."""
+    size = len(words)
+    return sum(text[at : at + size] == words for at in range(len(text) - size + 1))
+
+
+def _holders(
+    row: str,
+    here: Sequence[str],
+    there: Sequence[str],
+    here_text: Mapping[str, Words],
+    there_text: Mapping[str, Words],
+) -> list[str]:
+    """Where the words of a row that only one script has are in the other one.
+
+    Looks from the nearest row before it that both scripts have to the nearest
+    one after it. A row counts only if it holds the words more often there than
+    here, so a phrase it always had proves nothing.
+    """
+    words, both = here_text[row], set(there) & set(here)
+    if not words:
+        return []
+    at = here.index(row)
+    above = next((r for r in reversed(here[:at]) if r in both), None)
+    below = next((r for r in here[at + 1 :] if r in both), None)
+    first = 0 if above is None else there.index(above)
+    last = len(there) - 1 if below is None else there.index(below)
+    near = there[first : last + 1] if first <= last else (above, below)
+    return [
+        other
+        for other in near
+        if other is not None
+        and _times(words, there_text[other])
+        > (_times(words, here_text[other]) if other in both else 0)
+    ]
+
+
+def _handed_over(
+    old: Sequence[str],
+    new: Sequence[str],
+    old_text: Mapping[str, Words],
+    new_text: Mapping[str, Words],
+) -> list[tuple[str, ...]]:
+    """Pairs of rows where words of the first are now in the second.
+
+    Lines the two scripts up word by word, leaving out rows that say the same in
+    both. A word or two in common can be chance, so that counts only when it is
+    all a row says, or when every word of the first row is still in the script.
+    """
+
+    def stream(rows: Sequence[str], text: Mapping[str, Words]) -> list[tuple[str, str]]:
+        return [
+            (word, row)
+            for row in rows
+            if old_text.get(row) != new_text.get(row) or row not in both
+            for word in text[row]
+        ]
+
+    both = set(old) & set(new)
+    was, now = stream(old, old_text), stream(new, new_text)
+    matcher = SequenceMatcher(
+        None, [word for word, _ in was], [word for word, _ in now], autojunk=False
+    )
+    runs: list[tuple[str, str, int]] = []
+    still: Counter[str] = Counter()
+    for block in matcher.get_matching_blocks():
+        pairs = [
+            (was[block.a + at][1], now[block.b + at][1]) for at in range(block.size)
+        ]
+        still.update(source for source, _ in pairs)
+        for (source, taker), run in groupby(pairs):
+            runs.append((source, taker, len(list(run))))
+    return [
+        (source, taker)
+        for source, taker, size in runs
+        if source != taker
+        and (
+            size >= 3
+            or size in (len(old_text[source]), len(new_text[taker]))
+            or still[source] == len(old_text[source])
+        )
+    ]
+
+
+def _shared_words(
+    old: Sequence[str],
+    new: Sequence[str],
+    old_text: Mapping[str, Words],
+    new_text: Mapping[str, Words],
+) -> list[tuple[str, ...]]:
+    """Rows that handed words to each other, so that one alone loses or repeats them.
+
+    A join, a split, or a few words moved over the cut between two rows. T5
+    names only a join to the row before; the editor can also join to the next.
+    """
+    groups = [
+        (*_holders(row, old, new, old_text, new_text), row)
+        for row in old
+        if row not in set(new)
+    ]
+    groups += [
+        (*_holders(row, new, old, new_text, old_text), row)
+        for row in new
+        if row not in set(old)
+    ]
+    groups += _handed_over(old, new, old_text, new_text)
+    return [group for group in groups if len(group) > 1]
+
+
+def _order_changes(old: Sequence[str], new: Sequence[str]) -> RowChanges:
+    return RowChanges(
+        frozenset(new) - frozenset(old),
+        frozenset(old) - frozenset(new),
+        frozenset(_stable_order(old, new)),
+        {},
+    )
+
+
 def row_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> RowChanges:
     old, new = _document_rows(before), _document_rows(after)
-    moved = _stable_order(old, new)
-    removed = [row for row in old if row not in set(new)]
+    changes = _order_changes(old, new)
+    script = [*new, *(row for row in old if row in changes.removed)]
     units: dict[str, tuple[tuple[str, ...], str]] = {}
-    for run in _runs(moved, new):
+
+    def tie(rows: Sequence[str], reason: str) -> None:
+        """Rows tied through a third row go together too."""
+        members = {
+            member for row in rows for member in (units[row][0] if row in units else ())
+        }
+        unit = tuple(sorted(members | set(rows), key=script.index))
+        units.update(dict.fromkeys(unit, (unit, reason)))
+
+    for run in _runs(changes.moved, new):
         if len(run) > 1:
-            for row in run:
-                units[row] = (tuple(run), "they moved as one passage")
-    # T5: a removed row whose words now sit in the row before it was merged.
-    old_text, new_text = _text(before), _text(after)
-    keepers: dict[str, str] = {}
-    for row in removed:
-        index, words = old.index(row), old_text[row]
-        if index == 0 or not words:
-            continue
-        # Several rows can be merged into one, so follow an earlier merge, and
-        # look past a row that was simply cut.
-        keeper = next(
-            (
-                keepers.get(earlier, earlier)
-                for earlier in reversed(old[:index])
-                if earlier in keepers or earlier not in removed
-            ),
-            None,
-        )
-        if keeper is None or (
-            new_text[keeper].count(words) <= old_text[keeper].count(words)
-        ):
-            continue
-        keepers[row] = keeper
-        members = units[keeper][0] if keeper in units else (keeper,)
-        unit = (*members, row)
-        for member in unit:
-            units[member] = (unit, "one row's words were merged into the other")
-    return RowChanges(
-        frozenset(row for row in new if row not in set(old)),
-        frozenset(removed),
-        frozenset(moved),
-        units,
-    )
+            tie(run, "they moved as one passage")
+    for group in _shared_words(old, new, _words(before), _words(after)):
+        tie(group, "some words went from one row to the other")
+    return replace(changes, units=units)
 
 
 def mixed_document(
@@ -109,7 +216,7 @@ def mixed_document(
     script that is really there. Headings and notes keep their place.
     """
     chosen = set(chosen)
-    changes = row_changes(before, after)
+    changes = _order_changes(_document_rows(before), _document_rows(after))
     old_blocks = {b["id"]: b for b in before["activeDraft"]["blocks"]}
     new_blocks = {b["id"]: b for b in after["activeDraft"]["blocks"]}
     target = list(new_blocks)
@@ -136,9 +243,16 @@ def mixed_document(
         )
         position = 0 if anchor is None else order.index(target[anchor]) + 1
         # Keep the row on the same side of a heading as in the new script.
+        # A row that has still to leave or move can stand before that heading.
         for between in target[0 if anchor is None else anchor + 1 : place]:
-            if position < len(order) and order[position] == between:
-                position += 1
+            if between not in order[position:]:
+                continue
+            heading = order.index(between)
+            if not any(
+                passed in rows and passed not in waiting
+                for passed in order[position:heading]
+            ):
+                position = heading + 1
         order.insert(position, row)
     draft = {
         **before["activeDraft"],
