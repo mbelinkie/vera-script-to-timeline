@@ -252,6 +252,34 @@ def _plain_words(text: str | None) -> list[str]:
     return [w for w in words if w]
 
 
+def _lost_and_gained(old: Sequence[str], new: Sequence[str]) -> list[set[str]]:
+    """The words that left their place and the words put in, reading both in order.
+
+    A word that stays put is neither, even if another like it arrives. The app's
+    ``lostAndGained`` walks the same way, so both make the same choice on a tie.
+    """
+    kept = [[0] * (len(new) + 1) for _ in range(len(old) + 1)]
+    for i in reversed(range(len(old))):
+        for j in reversed(range(len(new))):
+            kept[i][j] = (
+                kept[i + 1][j + 1] + 1
+                if old[i] == new[j]
+                else max(kept[i + 1][j], kept[i][j + 1])
+            )
+    i = j = 0
+    lost, gained = set(), set()
+    while i < len(old) and j < len(new):
+        if old[i] == new[j]:
+            i, j = i + 1, j + 1
+        elif kept[i + 1][j] >= kept[i][j + 1]:
+            lost.add(old[i])
+            i += 1
+        else:
+            gained.add(new[j])
+            j += 1
+    return [lost | {*old[i:]}, gained | {*new[j:]}]
+
+
 def _shared_words(
     before: Sequence[str],
     after: Sequence[str],
@@ -260,8 +288,8 @@ def _shared_words(
 ) -> list[tuple[str, str]]:
     """Rows one script edit moved words between: a join or a split, whole or part.
 
-    Rows beside each other are linked by any word one gained that the other, also
-    changed, had before: it may have moved even if another like it took its place.
+    Rows beside each other are linked by any word that left one and was put in the
+    other, even if another like it took its place.
     Single words turn up anywhere, so rows further apart need three in a row.
     """
     rows = [*before, *(r for r in after if r not in before)]
@@ -279,7 +307,7 @@ def _shared_words(
             near = [*kept[max(0, at - 1) : at], *kept[at + 1 : at + 2]]
             beside |= {pair for r in near for pair in ((row, r), (r, row))}
     changed = [r for r in rows if was[r] != now[r]]
-    gained = {r: Counter(now[r]) - Counter(was[r]) for r in changed}
+    moved = {r: _lost_and_gained(was[r], now[r]) for r in changed}
     lost_runs = {r: runs(was[r]) - runs(now[r]) for r in changed}
     gained_runs = {r: runs(now[r]) - runs(was[r]) for r in changed}
     return [
@@ -289,7 +317,7 @@ def _shared_words(
         if a != b
         and (
             lost_runs[a] & gained_runs[b]
-            or ((a, b) in beside and gained[b].keys() & {*was[a]})
+            or ((a, b) in beside and moved[a][0] & moved[b][1])
         )
     ]
 

@@ -377,3 +377,14 @@ def test_when_it_is_unclear_whether_a_word_moved_both_rows_wait() -> None:
     merge_up(data, "r14")
     cards = shown(data)
     assert cards["r12"] == BLOCKED and cards["r13"] == BLOCKED
+
+
+def test_a_word_a_neighbour_still_has_links_nothing() -> None:
+    """r15 gains "the" while r14 keeps its own, so no words moved between them."""
+    data = case()
+    slip(data, "r14")
+    rows = {b["id"]: b for b in rows_of(data)}
+    rows["r14"]["text"] = "The gauge shows a very slow change."
+    rows["r15"]["text"] = rows["r15"]["text"].replace("in a phrase", "in the phrase")
+    assert "in the phrase" in rows["r15"]["text"]
+    assert shown(data) == {"r14": ("blocked", RESOLVE_FIRST), "r15": SELECTED}

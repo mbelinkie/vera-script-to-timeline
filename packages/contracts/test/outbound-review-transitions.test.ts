@@ -136,6 +136,16 @@ describe("#2067 outbound transition cards", () => {
     expect(cards.map(({ rows, blockedReason }) => [rows[0], blockedReason])).toEqual([["r12", neighbor], ["r13", neighbor]]);
   });
 
+  it("lets a neighbour go when it only gained a word the blocked row still has", () => {
+    const saved = input("O01b", [], []);
+    const texts: Record<string, [string, string]> = { r14: ["a slow", "a very slow"], r15: ["in a phrase", "in the phrase"] };
+    const blocks = saved.currentDocument.activeDraft.blocks.map((block) =>
+      texts[block.id] ? { ...block, text: block.text!.replace(...texts[block.id]!) } : block);
+    const { cards } = buildOutboundReview({ ...saved, resolveChangedRows: ["r14"],
+      currentDocument: { ...saved.currentDocument, activeDraft: { blocks } } }, context);
+    expect(cards.map(({ rows, disposition }) => [rows[0], disposition])).toEqual([["r14", "blocked"], ["r15", "selected"]]);
+  });
+
   it("puts a transition just before its second row and flags a newer choice", () => {
     const review = input("CR-O", [], [plan({ fromRowId: "r17", toRowId: "r18" })]);
     const latest = { ...review.currentDocument, rowTransitions: [{ fromRowId: "r17", toRowId: "r18" }] };

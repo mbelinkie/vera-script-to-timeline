@@ -204,21 +204,34 @@ function plainWords(text: string | null | undefined): string[] {
     .map((word) => word.replace(/^[.,;:!?"'()“”‘’…–—-]+|[.,;:!?"'()“”‘’…–—-]+$/gu, "")).filter(Boolean);
 }
 
-/** The words in one list that the other has fewer of. */
-function extraWords(words: readonly string[], than: readonly string[]): Set<string> {
-  const left = new Map<string, number>();
-  for (const word of than) left.set(word, (left.get(word) ?? 0) + 1);
-  return new Set(words.filter((word) => {
-    const count = left.get(word) ?? 0;
-    left.set(word, count - 1);
-    return count <= 0;
-  }));
+/**
+ * The words that left their place and the words put in, reading both in order. A word that stays
+ * put is neither, even if another like it arrives. _lost_and_gained in review_target_rules.py walks
+ * the same way, so both make the same choice on a tie.
+ */
+function lostAndGained(old: readonly string[], now: readonly string[]): { lost: Set<string>; gained: Set<string> } {
+  const kept = Array.from({ length: old.length + 1 }, () => new Array<number>(now.length + 1).fill(0));
+  for (let i = old.length - 1; i >= 0; i--) {
+    for (let j = now.length - 1; j >= 0; j--) {
+      kept[i]![j] = old[i] === now[j] ? kept[i + 1]![j + 1]! + 1 : Math.max(kept[i + 1]![j]!, kept[i]![j + 1]!);
+    }
+  }
+  const lost = new Set<string>(), gained = new Set<string>();
+  let i = 0, j = 0;
+  while (i < old.length && j < now.length) {
+    if (old[i] === now[j]) { i++; j++; }
+    else if (kept[i + 1]![j]! >= kept[i]![j + 1]!) lost.add(old[i++]!);
+    else gained.add(now[j++]!);
+  }
+  for (const word of old.slice(i)) lost.add(word);
+  for (const word of now.slice(j)) gained.add(word);
+  return { lost, gained };
 }
 
 /**
  * Rows one script edit moved words between: a join or a split, whole or part.
- * Rows beside each other are linked by any word one gained that the other, also changed, had before:
- * it may have moved even if another like it took its place.
+ * Rows beside each other are linked by any word that left one and was put in the other, even if
+ * another like it took its place.
  * Single words turn up anywhere, so rows further apart need three in a row.
  */
 function sharedWords(before: readonly string[], after: readonly string[],
@@ -237,12 +250,12 @@ function sharedWords(before: readonly string[], after: readonly string[],
   const changed = [...new Set([...before, ...after])].flatMap((row) => {
     const from = plainWords(was.has(row) ? old.get(row) : null), to = plainWords(is.has(row) ? current.get(row) : null);
     return from.join(" ") === to.join(" ") ? [] : [{
-      row, had: new Set(from), gained: extraWords(to, from),
+      row, ...lostAndGained(from, to),
       lostRuns: minus(runs(from), runs(to)), gainedRuns: minus(runs(to), runs(from)),
     }];
   });
   return changed.flatMap((a) => changed.filter((b) => a !== b && (meet(a.lostRuns, b.gainedRuns) ||
-    (beside.has(JSON.stringify([a.row, b.row])) && meet(a.had, b.gained)))).map((b): [string, string] => [a.row, b.row]));
+    (beside.has(JSON.stringify([a.row, b.row])) && meet(a.lost, b.gained)))).map((b): [string, string] => [a.row, b.row]));
 }
 
 function card(rows: string[], kind: string): OutboundReviewCard {
