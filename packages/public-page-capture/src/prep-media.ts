@@ -629,8 +629,7 @@ export async function bindVerifiedOrdinaryPdfOccurrence(
       receiptDigest: digest(canonicalJson(matte.receipt as unknown as JsonValue)),
       artifact: artifact(`${prefix}:matte:${matte.firstFrame}`, matte.path, matte),
     }));
-    if (segment.kind === "still") return { kind: "still", firstFrame, endFrame, frames, mattes,
-      sourceToDerived: segment.sourceToDerived, sourceCoverage: segment.sourceCoverage,
+    if (segment.kind === "still") return { kind: "still", firstFrame, endFrame, frames, mattes, cameraBaked: true,
       picture: artifact(`${prefix}:picture`, segment.picture.path, segment.picture.verified) };
     mediaPaths[`${prefix}:manifest`] = segment.picture.manifestPath;
     return { kind: "sequence", firstFrame, endFrame, cameraBaked: true, manifestDigest: segment.picture.manifestDigest, mattes,

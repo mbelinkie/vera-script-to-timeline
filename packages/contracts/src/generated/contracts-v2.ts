@@ -2530,8 +2530,7 @@ export interface OrdinaryPdfDeliveryV1 {
         endFrame: number;
         kind: "still";
         picture: OrdinaryPdfArtifactV1;
-        sourceToDerived: OrdinaryPdfAffineV1;
-        sourceCoverage: OrdinaryPdfRectV1;
+        cameraBaked: true;
         frames: OrdinaryPdfCameraFrameV1[];
         mattes: OrdinaryPdfMatteV1[];
       }
@@ -2573,18 +2572,6 @@ export interface OrdinaryPdfArtifactV1 {
   width: number;
   height: number;
 }
-export interface OrdinaryPdfAffineV1 {
-  scaleX: number;
-  scaleY: number;
-  translateX: number;
-  translateY: number;
-}
-export interface OrdinaryPdfRectV1 {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
 export interface OrdinaryPdfCameraFrameV1 {
   frame: number;
   geometry: OrdinaryPdfGeometryV1;
@@ -2593,6 +2580,12 @@ export interface OrdinaryPdfGeometryV1 {
   source: OrdinaryPdfRectV1;
   compositor: OrdinaryPdfRectV1;
   footprint: OrdinaryPdfRectV1;
+}
+export interface OrdinaryPdfRectV1 {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 export interface OrdinaryPdfMatteV1 {
   firstFrame: number;

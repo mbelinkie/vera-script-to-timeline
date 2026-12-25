@@ -7,7 +7,6 @@ import { canonicalJson } from "./compiler-core.js";
 const same = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
 const rect = (r: OrdinaryPdfRectV1) => [r.x, r.y, r.width, r.height, r.x + r.width, r.y + r.height]
   .every(Number.isFinite) && r.width > 0 && r.height > 0;
-const near = (a: number, b: number) => Math.abs(a - b) <= 1e-6;
 const validGeometry = (g: OrdinaryPdfGeometryV1) => [g.source, g.compositor, g.footprint].every(rect);
 const frameCount = (c: OrdinaryPdfDeliveryV1["clock"]): bigint => {
   const n = (BigInt(c.out.numerator) * BigInt(c.in.denominator) - BigInt(c.in.numerator) * BigInt(c.out.denominator)) * BigInt(c.fps.numerator);
@@ -37,14 +36,11 @@ export function ordinaryPdfComposite(delivery: OrdinaryPdfDeliveryV1,
         segment.frames.length !== segment.endFrame - next)
       bad("segment coverage is not contiguous and exact.");
     if (segment.kind === "still") {
-      const m = segment.sourceToDerived, c = segment.sourceCoverage, p = segment.picture;
-      if (!rect(c) || ![m.scaleX, m.scaleY, m.translateX, m.translateY].every(Number.isFinite) ||
-          m.scaleX <= 0 || m.scaleY <= 0 || c.x < 0 || c.y < 0 ||
-          c.x + c.width > selected.width + 1e-6 || c.y + c.height > selected.height + 1e-6 ||
-          !near(c.x * m.scaleX + m.translateX, 0) || !near(c.y * m.scaleY + m.translateY, 0) ||
-          !near(c.width * m.scaleX, p.width) || !near(c.height * m.scaleY, p.height) ||
-          p.width > 8192 || p.height > 8192 || p.width * p.height > 24_000_000)
-        bad("the still map does not bind its verified crop pixel grid.");
+      // One output-sized picture stands for the whole segment, so the camera
+      // may not move inside it.
+      if (segment.picture.width !== output.width || segment.picture.height !== output.height ||
+          segment.frames.some(sample => !same(sample.geometry, segment.frames[0]!.geometry)))
+        bad("a held picture needs the output size and one unmoving camera.");
     } else if (segment.kind === "sequence" && (segment.frames.length > 600 || output.width > 3840 || output.height > 2160))
       bad("the sequence exceeds the qualified envelope.");
     for (const sample of segment.frames) {
@@ -61,22 +57,12 @@ export function ordinaryPdfComposite(delivery: OrdinaryPdfDeliveryV1,
       if (segment.kind === "fill") {
         if (left < right && top < bottom) bad("fill cannot replace visible Page pixels.");
         frames.push({ frame: sample.frame, geometry: null });
-      } else if (segment.kind === "sequence") {
-        if (!("picture" in sample) || sample.picture.width !== output.width || sample.picture.height !== output.height)
-          bad("sequence frame is not output-sized.");
+      } else {
+        if (segment.kind === "sequence" && (!("picture" in sample) || sample.picture.width !== output.width ||
+            sample.picture.height !== output.height)) bad("sequence frame is not output-sized.");
         // Background is already composited into output pixels; overlays keep
         // sample.geometry in the independently retained delivery.
         frames.push({ frame: sample.frame, geometry: { source: full, compositor: full, footprint: full } });
-      } else {
-        const m = segment.sourceToDerived, c = segment.sourceCoverage;
-        if ((left < right && top < bottom) &&
-            (left < c.x - 1e-6 || top < c.y - 1e-6 || right > c.x + c.width + 1e-6 ||
-             bottom > c.y + c.height + 1e-6 || m.scaleX + 1e-6 < x || m.scaleY + 1e-6 < y))
-          bad("the still crop cannot cover the camera at output resolution.");
-        frames.push({ frame: sample.frame, geometry: { source: {
-          x: source.x * m.scaleX + m.translateX, y: source.y * m.scaleY + m.translateY,
-          width: source.width * m.scaleX, height: source.height * m.scaleY,
-        }, compositor, footprint } });
       }
     }
     if (segment.kind !== "fill") {
