@@ -5,14 +5,15 @@ import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { canSaveEdit, commentToast, discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
 import { TYPE_ORDER, typeOf } from "./comment-types.js";
 import { discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus, takenTypes } from "./z58-discussion-model.js";
-import { postReply, postStatus, postCreate, readDiscussions, saveEdit, discussionWork } from "./z58-discussion-state.js";
+import { postReply, postStatus, postCreate, readDiscussions, saveEdit, deleteOwn, discussionWork } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
 // r36's discussion view, with a real reply. It shares Z45's side panel.
 const showing = ctx => row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "comments";
 const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve", "data-cmt-typeopt"];
 // Controls that repeat, so a redraw returns to the same message or thread.
-const KEYED = ["data-cmt-also-go", "data-cmt-edited", "data-cmt-editbtn", "data-cmt-edit", "data-cmt-editsave", "data-cmt-editcancel"];
+const KEYED = ["data-cmt-also-go", "data-cmt-edited", "data-cmt-editbtn", "data-cmt-edit", "data-cmt-editsave", "data-cmt-editcancel",
+  "data-cmt-delbtn", "data-cmt-delok", "data-cmt-delcancel", "data-cmt-deleted"];
 
 export function canFocusReopen(status) {
   return !!status && !status.disabled && status.getAttribute("aria-disabled") !== "true" &&
@@ -30,6 +31,7 @@ export default {
   id: "z58-discussion",
   // An open discussion and every unsent draft stay as they are while the script is redrawn.
   persistOnScriptRemount: true,
+  view: "panel",
   styleOrder: 158,
   styles: ["z58-panel-base.generated.css", "z58-message-base.generated.css", "z58-composer-base.generated.css", "z58-discussion.css"],
   styleStates: ctx => showing(ctx) ? discussionTemplates : [],
@@ -52,11 +54,13 @@ function mountDiscussion(ctx) {
   const { document } = ctx;
   let saved = ctx.savedProject;
   // What the reader has written outlives a redraw of the page around it. `work.editing` is their own
-  // message being changed; `versions` the messages whose earlier versions are open.
+  // message being changed, `work.deleting` the one they are deleting; `versions` the messages whose earlier versions are open.
   const work = discussionWork(saved.commentAccount), {drafts, failedReplies, versions, unsaved} = work;
   let openId = null, node = null, place = null, alive = true;
   let statusRetry = null, statusNotice = "", refreshRequired = false;
-  let createCapture = null, createRetry = null, createNotice = "", createStale = false, createType = "ordinary";
+  // An unsent comment keeps its words while another panel is showing (#1982).
+  let {createCapture = null, createRetry = null, createNotice = "", createStale = false, createType = "ordinary"} = work.creating ?? {};
+  ctx.defer(() => { work.creating = {createCapture, createRetry, createNotice, createStale, createType}; });
   let dropToast = () => {};
   const toast = text => {
     dropToast();
@@ -102,6 +106,9 @@ function mountDiscussion(ctx) {
     ctx.frame.dispatchEvent(new CustomEvent("vera-comment-opened"));
   };
 
+  // After a thread is gone: the next one in the list, or the panel's own control.
+  const focusList = () => (panel().querySelector("[data-cmt-item]") ?? panel().querySelector("[data-cmt-side-close]"))?.focus();
+
   const clear = () => {
     node?.remove();
     node = null;
@@ -128,6 +135,10 @@ function mountDiscussion(ctx) {
       if (!entry || work.editing.status === "failed" && entry.body === work.editing.text.trim()) work.editing = null;
       else work.editing.unseen = false;
     }
+    if (work.deleting?.threadId === openId) {
+      if (!view?.entries.some(entry => entry.message?.id === work.deleting.messageId && !entry.deleted)) work.deleting = null;
+      else work.deleting.unseen = false;
+    }
     drawnView = shownOf(view);
     if (!view) { openId = null; place = null; showOpen(); return; }
     showOpen();
@@ -139,7 +150,7 @@ function mountDiscussion(ctx) {
       hideStatus: !!saved.commentAccount?.active && !saved.commentAccount.canStatus,
       postBlocked: work.sending || refreshRequired || !!statusRetry || (openId === newId ? createStale || !createRetry && taken().includes(createType) : !!createRetry),
       lockDraft: openId === newId && (work.sending || !!createRetry || refreshRequired),
-      own: {editing: work.editing, versions, canChange: !!saved.commentAccount?.active && !refreshRequired},
+      own: {editing: work.editing, deleting: work.deleting, versions, canChange: !!saved.commentAccount?.active && !refreshRequired},
     });
     const notify = text => {
       const alert = document.createElement("div");
@@ -175,7 +186,7 @@ function mountDiscussion(ctx) {
   // "Just now" becoming a time is no reason to draw again under someone who is writing.
   const shownOf = view => JSON.stringify([view, saved.commentDiscussions.confirmed ?? [], refreshRequired, statusNotice, createNotice,
     work.sending, saved.commentAccount?.active, statusAvailable(), [...versions], failedReplies.get(openId)?.text,
-    work.editing && [work.editing.messageId, work.editing.status, work.editing.denied]],
+    ...[work.editing, work.deleting].map(own => own && [own.messageId, own.status, own.denied])],
     (key, value) => ["timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
   // Ordinary redraws instead retain the active control and caret.
@@ -194,7 +205,10 @@ function mountDiscussion(ctx) {
   };
   // Leaving a thread keeps an unfinished edit for when it is opened again, as an unsent reply is
   // kept. One still being saved, or that failed after the reader left, stays as it is.
-  const leave = () => { if (work.editing?.status !== "saving" && !work.editing?.unseen) setAsideEdit(); };
+  const leave = () => {
+    if (work.editing?.status !== "saving" && !work.editing?.unseen) setAsideEdit();
+    if (work.deleting?.status !== "deleting" && !work.deleting?.unseen) work.deleting = null;
+  };
   const bodyOf = ({threadId, messageId}) => saved.commentDiscussions.view.threads.find(({id}) => id === threadId)?.messages.find(({id}) => id === messageId)?.body;
   const setAsideEdit = () => {
     const edit = work.editing;
@@ -202,8 +216,8 @@ function mountDiscussion(ctx) {
     work.editing = null;
   };
   const resumeEdit = () => {
-    if (work.editing?.status === "saving" || work.editing?.threadId === openId) return;
-    const kept = saved.commentDiscussions.view.threads.find(({id}) => id === openId)?.messages.find(({id}) => unsaved.has(id));
+    if (work.editing?.status === "saving" || [work.editing, work.deleting].some(own => own?.threadId === openId)) return;
+    const kept = saved.commentDiscussions.view.threads.find(({id}) => id === openId)?.messages.find(({id, deleted}) => !deleted && unsaved.has(id));
     if (!kept) return;
     setAsideEdit();
     work.editing = {threadId: openId, messageId: kept.id, text: unsaved.get(kept.id), status: "editing"};
@@ -403,8 +417,10 @@ function mountDiscussion(ctx) {
 
   const startEdit = messageId => {
     const message = saved.commentDiscussions.view.threads.find(thread => thread.id === openId)?.messages.find(item => item.id === messageId);
-    if (!message || work.editing?.status === "saving") return;
+    // A deletion on its way must still be able to say that it failed.
+    if (!message || work.editing?.status === "saving" || work.deleting?.status === "deleting") return;
     setAsideEdit();
+    work.deleting = null;
     work.editing = {threadId: openId, messageId, text: unsaved.get(messageId) ?? message.body, status: "editing"};
     unsaved.delete(messageId);
     redraw(at("data-cmt-edit", messageId));
@@ -436,6 +452,57 @@ function mountDiscussion(ctx) {
         settle(at(work.editing === edit ? "data-cmt-editsave" : "data-cmt-editbtn", edit.messageId));
       } else {
         settleElsewhere(work.editing === edit ? edit : null, "Couldn’t save your edit. Open the comment to try again.");
+      }
+    }
+  };
+  const startDelete = messageId => {
+    if (work.sending || work.editing?.status === "saving") return;
+    setAsideEdit();
+    work.deleting = {threadId: openId, messageId, status: "asking"};
+    redraw(at("data-cmt-delcancel", messageId));
+  };
+  const cancelDelete = () => {
+    if (!work.deleting || work.deleting.status === "deleting") return;
+    const {messageId} = work.deleting;
+    work.deleting = null;
+    redraw(at("data-cmt-delbtn", messageId));
+  };
+  const confirmDeletion = async () => {
+    const target = work.deleting;
+    if (!target || target.denied || work.sending || refreshRequired) return;
+    target.status = "deleting";
+    work.sending = true;
+    redraw(at("data-cmt-delok", target.messageId));
+    try {
+      const result = await deleteOwn(page, target);
+      if (result.saved) {
+        versions.delete(target.messageId);
+        unsaved.delete(target.messageId);
+        if (work.deleting === target) work.deleting = null;
+        if (result.refreshRequired) { refreshRequired = true; knownThen = saved.commentDiscussions; statusNotice = "Comment deleted. Reload to refresh the discussion."; }
+      } else Object.assign(target, {status: "failed", denied: !!result.denied, retry: result.retry});
+      if (!alive) return;
+      const wasOpen = openId === target.threadId;
+      if (wasOpen && result.saved && result.view && !result.discussions.openable.has(target.threadId)) {
+        // The whole thread went with its last message.
+        drafts.delete(target.threadId); failedReplies.delete(target.threadId);
+        openId = null; place = null;
+        clear(); showOpen();
+        showComments(result);
+        toast("Comment deleted.");
+        focusList();
+      } else showComments(result);
+    } finally {
+      work.sending = false;
+      if (target.status === "deleting" && work.deleting === target) target.status = "failed";
+      if (alive && openId === target.threadId) {
+        const message = at("data-cmt-deleted", target.messageId);
+        const left = saved.commentDiscussions.view.threads.find(thread => thread.id === target.threadId)
+          ?.messages.some(item => item.id === target.messageId);
+        settle(work.deleting === target ? at("data-cmt-delok", target.messageId) : left ? message : "data-cmt-composer");
+      } else {
+        // Never let someone believe their words are gone when they are not.
+        settleElsewhere(work.deleting === target ? target : null, "Couldn’t delete your comment. Open it to try again.");
       }
     }
   };
@@ -478,6 +545,9 @@ function mountDiscussion(ctx) {
       } else if (own.name === "data-cmt-editbtn") startEdit(own.id);
       else if (own.name === "data-cmt-editcancel") cancelEdit();
       else if (own.name === "data-cmt-editsave") void saveOwnEdit();
+      else if (own.name === "data-cmt-delbtn") startDelete(own.id);
+      else if (own.name === "data-cmt-delcancel") cancelDelete();
+      else if (own.name === "data-cmt-delok") void confirmDeletion();
       return;
     }
     const name = control(event.target);
@@ -515,6 +585,12 @@ function mountDiscussion(ctx) {
     if (had !== !!event.target.value.trim()) redraw("data-cmt-composer");
   };
   const keydown = event => {
+    // Esc answers the open question from anywhere in the discussion. While a deletion is on its way it only stays put.
+    if (work.deleting && event.key === "Escape" && node?.contains(event.target) &&
+        (work.deleting.status !== "deleting" || event.target.closest("[data-cmt-delconfirm]"))) {
+      event.preventDefault(); event.stopPropagation(); cancelDelete();
+      return;
+    }
     if (work.editing && event.target.closest?.("[data-cmt-editbox]") && node?.contains(event.target)) {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelEdit(); }
       else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void saveOwnEdit(); }
@@ -558,8 +634,14 @@ function mountDiscussion(ctx) {
   const drawAgain = () => {
     if (!openId) return;
     const name = restoredDiscussionFocus(document.activeElement, document.body, node, place);
+    const id = openId, replying = !!drafts.get(id)?.text.trim();
     if (name) redraw(name);
     else render();
+    if (openId || id === newId) return;
+    // Someone deleted the thread this reader had open.
+    // The list is drawn again too, before or after this: focus it once that is done.
+    if (name) queueMicrotask(() => { if (alive && !openId && restoredDiscussionFocus(document.activeElement, document.body, node, name)) focusList(); });
+    if (replying) toast("This comment was deleted, so your reply can’t be posted.");
   };
   // The script was redrawn, by this person's edit or someone else's. The discussion is not
   // drawn again unless what it says has changed, so writing in it is never interrupted.

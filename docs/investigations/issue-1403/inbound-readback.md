@@ -20,8 +20,8 @@ to establish a framing baseline if the original map lacks one.
 
 A clip whose zoom, crop, scaling or Dynamic Zoom changed has the status
 `reframed`. Older row maps lack scaling and Dynamic Zoom, so changes to
-those cannot be reported for them. `inboundReview.cannotTell` lists added
-clips whose timing Resolve would not give; they make no card,
+those cannot be reported for them. `inboundReview.cannotTell` lists clips
+and transitions whose place Resolve would not give; they make no card,
 and they block reconciling and outbound review input. Prepared files
 missing from the package's `Media` folder no longer stop the review. Changed
 or extra package files still do.
@@ -89,6 +89,15 @@ A saved narration trim names the recording it was measured on in
 other recording, or a trim saved before the field existed, the narration plays
 in full and the build report carries a warning.
 
+The observation records whether each clip is turned on (`enabled`, null when
+Resolve won't say). Narration that is turned off or unreadable is Blocked. An
+observation saved before this field existed still loads, but trimmed narration
+in it is Blocked until Resolve is read again. Any other clip that is turned off
+or unreadable blocks its row too (#2100). An observation saved before the field
+existed offers Keep and Defer on its row cards, not Accept. When two rows traded clips by
+dragging, or one row gave a clip to another, each row's `resolveCut` holds the
+clip now in it.
+
 The compiler emits `resolve_clip` events marked for manual completion.
 These IDs are not portable source files. Native delivery needs a binding
 from the saved Resolve project to Media Pool items before placing them.
@@ -98,10 +107,24 @@ needed. The offline tests compare compiler events with the observed edit,
 excluding unanswered blocked changes and checking refreshed narration
 identity separately for Combine.
 
+## Checks before reconciling (#2067)
+
+- **Resolve changed again.** Observe the timeline once more just before saving,
+  and pass the new file as `--latest-observation`. If Resolve changed since the
+  first read, nothing is written and the changed rows are named.
+- **Presenter visibility.** Resolve can't say who is in a clip. After looking,
+  pass `--presenter-visible MEDIA_ID` or `--presenter-not-visible MEDIA_ID`.
+- **Cut words.** Accepting a narration cut removes the words listed in the
+  card's `cutWords`. The row needs a new recording before the next build.
+- **In the live app.** `acceptReviewedScript` in `packages/project-collaboration`
+  writes the reconciled script into the shared document as one Undo step. It
+  refuses if anybody changed those rows since the review opened. No screen
+  calls it yet.
+
 ## Review memory (#1432)
 
-A successful `--reconciled-script` write remembers just the deferred row
-IDs under `~/.local/state/vera/inbound-review/`. The key covers the script,
+A successful `--reconciled-script` write remembers the deferred row IDs, the
+Resolve corrections queued by Keep, and the presenter answers under `~/.local/state/vera/inbound-review/`. The key covers the script,
 VERA project, Resolve project and timeline. Reopening `--inbound` reads the
 last completed review even after a restart. The badge follows a row across
 further edits, including a split passage. It never creates a card on its own.

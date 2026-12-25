@@ -135,13 +135,28 @@ export function createReviewRows({ document, compact, regions, el, side, change,
       if (title) { title.setAttribute("data-review-new-place", ""); put(run[0], title); }
     };
 
+    let oldPlaceNode;
+    const precedingRemovedHeadings = new Set();
     if (oldPlace) {
       const removed = structure.kind === "removed", count = structure.rowIds.length;
       const at = blocks.findIndex(row => row.id === structure.rowIds[0]);
-      const previous = blocks[at - 1], next = blocks[at + count];
+      let before = at - 1;
+      const next = blocks[removed ? blocks.findIndex(row => row.id === structure.rowIds.at(-1)) + 1 : at + count];
+      if (removed) {
+        // The row run excludes headings. Only step past headings explicitly removed
+        // from the current document, and keep their copies ahead of the removed rows.
+        const currentIds = new Set(side.document.activeDraft.blocks.map(block => block.id));
+        while (blocks[before]?.type === "section" && !currentIds.has(blocks[before].id)
+          && headings.some(({ mark }) => mark.id === blocks[before].id && mark.change === "removed")) {
+          precedingRemovedHeadings.add(blocks[before--].id);
+        }
+      }
+      const previous = blocks[before];
       const place = el("div", "old-place", "", { "data-review-old": structure.kind });
       place.append(header(removed ? `Removed · ${count} ${count === 1 ? "row" : "rows"}` : "Moved from here", change.relation), oldPlace.host);
+      if (!previous && !next) throw new Error("The old row position has no surviving anchor");
       put(previous ? band(root, previous.id) : band(root, next.id), place, previous ? "after" : "before");
+      oldPlaceNode = place;
       start(oldPlace);
     }
     const [relation, ids] = [change.relation, structure?.rowIds];
@@ -167,7 +182,8 @@ export function createReviewRows({ document, compact, regions, el, side, change,
     for (const { mark, copy: made } of headings) {
       const place = el("div", "old-heading", "", { "data-review-old": mark.change });
       place.append(made.host);
-      put(band(root, mark.oldRowId), place);
+      const target = band(root, mark.oldRowId);
+      put(precedingRemovedHeadings.has(mark.id) ? oldPlaceNode : target, place);
       start(made);
       const title = made.shadow.querySelector("h2");
       title.append(el("span", "new", mark.change === "removed" ? "Removed" : "Moved from here"));

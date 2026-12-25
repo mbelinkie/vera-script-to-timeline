@@ -68,3 +68,8 @@
 .yt-editor__transition p { margin: 0 0 6px; }
 .yt-editor__transition-types { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .yt-editor__transition-types button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; }
+
+/* Framings (#2004). White is what shows past the page, here and in the Build. */
+.yt-editor__preview:has(.yt-editor__shot:not([hidden])) { background: #fff; }
+.yt-editor__details p.yt-editor__framing { margin: 0 0 5px; font-weight: 600; }
+.yt-editor__details .yt-presets { margin-bottom: 10px; }

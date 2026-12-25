@@ -70,7 +70,7 @@ export function matchingCommentView(view, head) {
     threads.push({ id: thread.id, resolved: thread.resolved,
       ...(TYPE_ORDER.includes(thread.type) && { type: thread.type }),
       // How many messages, never their words.
-      ...(Array.isArray(thread.messages) && { count: thread.messages.length }), attachment: {
+      ...(Array.isArray(thread.messages) && { count: thread.messages.filter(message => !message?.deleted).length }), attachment: {
       status: attachment.status, anchor: { kind: "text", blockId, startTokenId, endTokenId },
       tokens: attachment.tokens.map(({ id, value }) => ({ id, value })),
     } });

@@ -42,8 +42,8 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             if (new URL(request.url()).pathname === "/next/z60-read-only-note.generated.css") noteStyles += 1;
           });
           // The note's CSS loads once per page that shows it, before the note does, and never for a writer.
-          const noteIsStyled = async () => {
-            expect(noteStyles).toBe(readOnly ? 1 : 0);
+          const noteIsStyled = async (loaded = true) => {
+            expect(noteStyles).toBe(readOnly && loaded ? 1 : 0);
             noteStyles = 0;
             if (readOnly) expect(await page.locator("[data-r32ro-note]").evaluate(el => getComputedStyle(el).backgroundColor))
               .toBe("rgb(247, 248, 249)");
@@ -67,7 +67,8 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             await page.locator("[data-r32hist-btn]").click();
             const history = page.locator('[data-z62-history="available"]');
             await history.waitFor();
-            await noteIsStyled();
+            // #1982: History opens in this same page, which already has the note's CSS.
+            await noteIsStyled(false);
             expect(await history.locator('[data-z62-revision="1"]').count()).toBe(1);
             const checkpoint = history.locator(`[data-r32cp="${checkpointId}"]`);
             expect(await checkpoint.innerText()).toContain("Before review");
@@ -81,7 +82,7 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             }
             expect(await history.locator("[data-r32cp-approve]").count()).toBe(who === "owner" ? 1 : 0);
             await checkpoint.locator("[data-r32cp-compare]").click();
-            await expect.poll(() => history.locator("[data-z62-comparison]").innerText()).toContain("Compare saved revision 0 with saved revision 1");
+            await expect.poll(() => history.locator("[data-z62-comparison]").innerText()).toContain("Revision 0 · Not approved → Current saved revision 1");
             await history.locator("[data-r32hist-close]").click();
             await page.goto(address + "&panel=comments");
             await page.locator('#next-frame[data-state="ready"]').waitFor();

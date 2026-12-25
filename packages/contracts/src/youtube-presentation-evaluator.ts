@@ -4,6 +4,9 @@ import {
 
 export const PAGE_WIDTH = 1280;
 export const PAGE_HEIGHT = 2880;
+/** Camera framings are 160 to 2560 page units wide and may reach past the page, which is white there. */
+export const MIN_CAMERA_WIDTH = 160;
+export const MAX_CAMERA_WIDTH = 2560;
 export const DEFAULT_FADE_SECONDS = 0.3;
 export const DIM_OPACITY = DEFAULT_HIGHLIGHT_APPEARANCE.dimPercent / 100;
 export const FEATHER_PAGE_UNITS = DEFAULT_HIGHLIGHT_APPEARANCE.featherPageUnits;
@@ -73,6 +76,12 @@ function validRect(x: number, y: number, w: number, h: number): boolean {
     x + w <= PAGE_WIDTH && y + h <= PAGE_HEIGHT;
 }
 
+/** Any 16:9 framing that still shows some of the page. */
+export function validCameraCrop({ x, y, width }: CameraCrop): boolean {
+  return finite(x, y, width) && width >= MIN_CAMERA_WIDTH && width <= MAX_CAMERA_WIDTH &&
+    x < PAGE_WIDTH && x + width > 0 && y < PAGE_HEIGHT && y + width * 9 / 16 > 0;
+}
+
 function uniqueIds(ids: readonly string[]): boolean {
   return ids.every((id) => id.trim().length > 0) && new Set(ids).size === ids.length;
 }
@@ -116,10 +125,8 @@ function project(id: string, start: number, end: number, use: SourceRange): Trim
 function validateAndOrderFrames(frames: readonly ResolvedFrame[]): ResolvedFrame[] {
   requireValid(uniqueIds(frames.map((frame) => frame.id)), "duplicate/empty frame ID");
   for (const frame of frames) {
-    const { x, y, width } = frame.crop;
     requireValid(validRange(frame.hold), "invalid hold: " + frame.id);
-    requireValid(width >= 160 && width <= PAGE_WIDTH &&
-      validRect(x, y, width, width * 9 / 16), "invalid camera crop: " + frame.id);
+    requireValid(validCameraCrop(frame.crop), "invalid camera crop: " + frame.id);
     requireValid(frame.outgoing === "ease" || frame.outgoing === "linear" ||
       frame.outgoing === "cut", "invalid outgoing type: " + frame.id);
   }
