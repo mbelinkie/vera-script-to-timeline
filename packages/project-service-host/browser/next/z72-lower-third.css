@@ -1,0 +1,39 @@
+/* S17 r10 lineFields: an overridden line is lit; a line Resolve will fill is in italics. */
+[data-z72-panel] [data-df-family="z72-fields"] input[data-z72-line][data-df-node] {
+  border-color: #3a4048;
+  background-color: #16191e;
+  color: #c3c8d0;
+  -webkit-text-fill-color: #c3c8d0;
+  font-style: normal;
+}
+[data-z72-panel] [data-df-family="z72-fields"] input[data-z72-line="resolve"][data-df-node] {
+  color: #8b929e;
+  -webkit-text-fill-color: #8b929e;
+  font-style: italic;
+}
+[data-z72-panel] [data-df-family="z72-fields"] input[data-z72-line="override"][data-df-node] {
+  border-color: #c49b50;
+  background-color: #1c2028;
+  color: #f2efe8;
+  -webkit-text-fill-color: #f2efe8;
+}
+/* S17 r10 yearInk, yearBg: Otis has no Year. */
+[data-z72-panel] [data-df-family="z72-fields"] label[data-df-node]:has(> [data-z72-off]) { color: #6b727c; }
+[data-z72-panel] [data-df-family="z72-fields"] input[data-z72-off][data-df-node] { background-color: #16191e; }
+
+/* Not drawn in S17 r10: placing words needs a Country first, and a problem has to be said somewhere. */
+[data-z72-panel] [data-z72-status] { font: 400 11px/1.45 Inter, sans-serif; color: #f0b8ae; text-wrap: pretty; }
+[data-z72-template-missing] [data-z72-status] { font: 400 11.5px/1.45 Inter, sans-serif; color: #8c2f26; }
+[data-z72-panel] [data-z72-extra] {
+  justify-self: start;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #f2efe8;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+[data-z72-panel] :is(button, input, select):focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
+[data-z72-panel] :disabled { cursor: default; }

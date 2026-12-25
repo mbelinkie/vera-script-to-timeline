@@ -210,7 +210,7 @@ test("schema mismatch differs from absent metadata and missing automatic lookup;
   assert.equal(lowerThirdTemplate(mismatch).name, "z72-template-missing");
   const matched = lowerThirdFields({ ...item, country: "france", year: 2024, topLineOverride: null }, pinned);
   assert.equal(matched.omitYear, false);
-  assert.equal(matched.topText, "Automatic C");
+  assert.equal(matched.topText, "“Automatic C”");
   assert.equal(matched.bottomText, null);
   assert.equal(matched.lookupStatus, "unknown");
   assert.equal(lowerThirdFields({ ...item, country: "france", year: 2023, topLineOverride: null }, pinned).topText, null);
@@ -288,21 +288,22 @@ test("real lifted controls bind saved and verified values, option selection and 
     assert.ok(root.querySelectorAll("input, select, button").every(node => node.getAttribute("disabled") === ""));
     assert.equal(root.querySelectorAll("form, [href], [contenteditable]").length, 0);
     assert.match(root.textContent, /Real saved words/u);
-    assert.match(root.textContent, /Template installation not verified/u);
+    assert.match(root.textContent, /EV24 Lower third · revision 2 · pinned/u);
+    assert.doesNotMatch(root.textContent, /installed|verified/iu, "never a claim about Resolve on this Mac");
     assert.equal(get("0.5").getAttribute("data-f"), "lookupnote");
-    assert.match(get("0.5").textContent, /Automatic text available/u);
-    assert.match(get("0.6").textContent, /BadgeBuilt-in badge/u);
+    assert.match(get("0.5").textContent, /^Automatic text from the pinned EV24 lookup \(checked-in table · Otis\)\.$/u);
+    assert.match(get("0.6").textContent, /BadgeOtis badge \(from Country\)/u);
     const unknown = createLowerThirdPanel(fakeDom, fieldsFor(savedRow(), null), viewport);
     assert.equal(unknown.querySelector("select").children.length, 1);
     assert.equal(unknown.querySelector("select").value, "otis");
-    assert.match(unknown.textContent, /metadata unavailable/u);
+    assert.match(unknown.textContent, /The pinned EV24 lookup isn’t available\./u);
     assert.equal(unknown.children[1].getAttribute("data-df-lift"), "z72-fields-lookup-unavailable");
     const missing = createLowerThirdPanel(fakeDom, fieldsFor(savedRow(), { ...pinned, revision: "other" }), viewport);
     assert.equal(missing.getAttribute("role"), "alert");
     assert.equal(missing.getAttribute("data-z72-template-missing"), "event");
     assert.equal(missing.querySelectorAll("button").length, 2);
     assert.ok(missing.querySelectorAll("button").every(node => node.getAttribute("disabled") === ""));
-    assert.match(missing.textContent, /Installation is not verified/u);
+    assert.match(missing.textContent, /It won’t build until you choose EV24 Lower third revision 2 or remove it/u);
   }
 });
 
@@ -383,7 +384,7 @@ test("Z70 alone mounts requested floating panels; Z72 mounts only inline alerts"
   assert.deepEqual(frame.children, [card, replacement]);
   assert.equal(region.id, "z72-lower-third");
   assert.equal(region.styleOrder, 172);
-  assert.deepEqual(region.styles, ["z72-fields-base.generated.css", "z72-template-missing.generated.css"]);
+  assert.deepEqual(region.styles, ["z72-fields-base.generated.css", "z72-template-missing.generated.css", "z72-lower-third.css"]);
 });
 
 test("Z72 registers its family state, measurement plan and matching seeded owner with the explicit float query", async () => {

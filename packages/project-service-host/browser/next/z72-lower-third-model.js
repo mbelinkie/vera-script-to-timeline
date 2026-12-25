@@ -52,10 +52,12 @@ export function lowerThirdFields(item, pinned) {
     const result = omitYear ? table?.otis : item.year != null && Object.hasOwn(table?.entries ?? {}, key) ? table.entries[key] : null;
     return nonempty(result) ? result : null;
   };
-  const topAutomatic = automatic("top"), bottomAutomatic = automatic("bottom");
+  // The template itself sets the song title in quotes, except for Otis.
+  const title = automatic("top"), topAutomatic = title === null || omitYear ? title : "“" + title + "”", bottomAutomatic = automatic("bottom");
   return {
     ...item, countryLabel, options, omitYear,
     schemaStatus: !schemaKnown ? "unknown" : match ? "matched" : "revision-mismatch",
+    hasLookup: Boolean(match && pinned.automatic),
     lookupStatus: match && topAutomatic !== null && bottomAutomatic !== null ? "available" : "unknown",
     topText: nonempty(item.topLineOverride) ? item.topLineOverride : topAutomatic,
     bottomText: nonempty(item.bottomLineOverride) ? item.bottomLineOverride : bottomAutomatic,

@@ -1537,7 +1537,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         let next;
         try {
           // As the classic editor sends it: the version the edit was made on.
-          next = await apply(document, command, rowCommand ? { expectedRowEditRevision: document.rowEditRevision ?? 0 }
+          // The host takes edit_row with no revision; lowerThirdCommand has checked the row and graphic.
+          next = await apply(document, command, lowerThirdAction ? {} : rowCommand ? { expectedRowEditRevision: document.rowEditRevision ?? 0 }
             : { expectedSequenceVersion: row.primaryVisualSequence.version });
         } catch (error) {
           refusal = error.message || "Edit could not be applied.";

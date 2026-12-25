@@ -1,149 +1,366 @@
 import { lowerThirdEditBasis } from "./z72-lower-third-action.js";
 import { lowerThirdFields, savedLowerThirds } from "./z72-lower-third-model.js";
-import { createLowerThirdPanel, lowerThirdTemplate, resizeLowerThirdPanel } from "./z72-lower-third.js";
+import { createLowerThirdPanel, lowerThirdCopy, lowerThirdTemplate, mountLowerThirdAlert, resizeLowerThirdPanel } from "./z72-lower-third.js";
+import { caretOffset } from "./z50-typing.js";
 import { resolveSelection } from "./z51-selection-model.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 
-// One normal-entry panel per mount. The page writer owns every write and Undo.
-// The lifted controls are the actual form; no classic dialog or second write queue.
-export function mountLowerThirdController(ctx, pinned) {
-  const { frame, document, edits } = ctx;
-  const script = ctx.requireSlot("z20Root");
-  let panel, opening, template, restoreFocus, releaseBlur, submitting = false;
-  const close = (focus = true) => {
-    panel?.remove(); panel = undefined; opening = undefined;
+const KEYS = ["country", "year", "top", "bottom", "topOn", "bottomOn"];
+const FIELD = { country: "country", year: "year", top: "top", bottom: "bottom", topOn: "ovr-top", bottomOn: "ovr-bottom" };
+
+/** The saved form of what the panel shows, or what is still missing and where. */
+export function lowerThirdValues(shown, pinned, { clearBadge }) {
+  if (!pinned.values.properties.country.enum.includes(shown.country)) return { message: "Choose a Country.", field: "country" };
+  const values = { country: shown.country, badgeOverrideAssetId: null,
+    topLineOverride: shown.topOn && shown.top.trim() ? shown.top : null,
+    bottomLineOverride: shown.bottomOn && shown.bottom.trim() ? shown.bottom : null };
+  if (shown.country !== (pinned.values.if?.properties?.country?.const ?? "otis")) {
+    const year = Number(shown.year), { minimum = 1, maximum = Infinity } = pinned.values.properties.year ?? {};
+    if (!/^\d+$/u.test(shown.year) || year < minimum || year > maximum) return { message: "Enter a Year as a whole number.", field: "year" };
+    values.year = year;
+  }
+  if (!clearBadge) return { message: "The saved custom badge isn’t available. Use the built-in badge to save changes.", field: "country" };
+  return { values };
+}
+
+const sameValues = (item, revision, values) => item.templateRevision === revision && item.badgeOverrideAssetId === null &&
+  item.country === values.country && item.year === (values.year ?? null) &&
+  item.topLineOverride === values.topLineOverride && item.bottomLineOverride === values.bottomLineOverride;
+
+/** One Undo step's name, as S17 r10 words them. */
+function stepName(item, values, label) {
+  if (item.country !== values.country) return "Country: " + label;
+  if (item.year !== (values.year ?? null)) return "Year: " + values.year;
+  for (const [key, name] of [["topLineOverride", "Top line"], ["bottomLineOverride", "Bottom line"]]) {
+    if (item[key] !== values[key]) return values[key] === null ? "Use automatic " + name : item[key] === null ? "Override " + name : name + " text";
+  }
+  return "Edit lower third";
+}
+
+// The lifted controls are the actual form, and the page's writer owns every save and Undo.
+// As in S17 r10, a change to a placed lower third is saved as it is made. Each save redraws the
+// script, so the open panel belongs to a session that the next mount takes over.
+function createSession(document, pinned) {
+  let ctx, open = null, submitting = false, carried = false;
+
+  const find = selector => open.panel.querySelector(selector);
+  const control = key => find(`[data-f="${FIELD[key]}"]`);
+  const node = path => find(`[data-df-node="${path}"]`);
+  const read = () => Object.fromEntries(KEYS.map(key => [key, key.endsWith("On") ? control(key).checked : control(key).value]));
+  const liveDocument = () => ctx.edits.state()?.document;
+  const liveItem = () => savedLowerThirds(liveDocument()).find(item => item.id === open.item.id && item.rowId === open.item.rowId);
+  const cardOf = id => ctx.requireSlot("z20Root").querySelector(`[data-z33-card="${document.defaultView.CSS.escape(id)}"]`);
+
+  function say(message = "", field) {
+    let status = find("[data-z72-status]");
+    if (!message) { status?.remove(); return; }
+    if (!status) {
+      status = document.createElement("span");
+      status.setAttribute("role", "alert");
+      status.setAttribute("data-z72-status", "");
+      (open.panel.children[1] ?? open.panel).append(status);
+    }
+    if (status.textContent !== message) status.textContent = message;
+    if (field) control(field).focus();
+  }
+
+  function close(focus = true) {
+    if (!open) { releaseOverlay(document, close); return; }
+    if (open.kind === "edit") void commit(true);
+    const { panel, item, from, release } = open;
+    open = null;
+    panel.remove();
     releaseOverlay(document, close);
-    if (focus) restoreFocus?.();
-    restoreFocus = undefined;
-    const release = releaseBlur; releaseBlur = undefined;
+    if (focus) (from?.isConnected ? from : cardOf(item.id))?.focus({ preventScroll: true });
     void release?.();
+  }
+
+  // Where the script's focus goes after a save: wherever the person now is.
+  function focusAfter(eventId) {
+    const prose = document.activeElement?.closest?.("[data-prose]");
+    if (prose) return { rowId: prose.getAttribute("data-prose"), offset: caretOffset(prose, document.getSelection()) ?? 0 };
+    return { selector: `[data-z33-card="${document.defaultView.CSS.escape(eventId)}"]` };
+  }
+
+  /** Redraw the words that follow from the fields, leaving what the person typed alone. */
+  function update() {
+    const shown = read();
+    const fields = lowerThirdFields({ ...open.item, country: shown.country, year: /^\d+$/u.test(shown.year) ? Number(shown.year) : null,
+      topLineOverride: shown.topOn ? shown.top : null, bottomLineOverride: shown.bottomOn ? shown.bottom : null,
+      badgeOverrideAssetId: open.clearBadge ? null : open.item.badgeOverrideAssetId }, pinned);
+    if (!shown.country) fields.countryLabel = "";
+    const copy = lowerThirdCopy(fields);
+    const year = control("year");
+    year.disabled = !pinned || fields.omitYear;
+    year.toggleAttribute("data-z72-off", fields.omitYear);
+    if (fields.omitYear) year.value = "";
+    control("country").setAttribute("data-val", shown.country);
+    control("country").disabled = control("topOn").disabled = control("bottomOn").disabled = !pinned;
+    for (const [key, on, path, label] of [["top", shown.topOn, "0.3", "Top line"], ["bottom", shown.bottomOn, "0.4", "Bottom line"]]) {
+      const input = control(key);
+      input.disabled = !pinned || !on;
+      input.setAttribute("data-z72-line", copy[key].tone);
+      input.setAttribute("aria-label", label + ", " + copy[key].mode.slice(2));
+      if (!on) input.value = copy[key].text;
+      node(path + ".0.0.2.0").textContent = copy[key].mode;
+    }
+    node("0.2.0").textContent = copy.yearNote;
+    node("0.5.0").textContent = copy.lookupNote;
+    node("0.6.1.0").textContent = copy.badge;
+  }
+
+  const shownFor = item => {
+    const fields = lowerThirdFields(item, pinned), copy = lowerThirdCopy(fields);
+    return { country: item.country, year: item.year == null ? "" : String(item.year),
+      top: item.topLineOverride ?? copy.top.text, bottom: item.bottomLineOverride ?? copy.bottom.text,
+      topOn: item.topLineOverride != null, bottomOn: item.bottomLineOverride != null };
   };
-  const liveDocument = () => edits.state()?.document;
-  const submit = async (kind, value) => {
-    if (!opening || submitting || !edits.writable) return;
+
+  /** Show a newly saved version (this edit, or an Undo). A field changed since stays as typed. */
+  function refresh(item) {
+    const fresh = shownFor(item), shown = read();
+    for (const key of KEYS) {
+      if (shown[key] !== open.base[key]) continue;
+      if (key.endsWith("On")) control(key).checked = fresh[key];
+      else if (control(key).value !== fresh[key]) control(key).value = fresh[key];
+    }
+    open.item = item;
+    open.base = fresh;
+    open.basis = lowerThirdEditBasis(liveDocument(), item.rowId, item.id);
+    update();
+  }
+
+  async function send(kind, value, label, focus) {
+    const { basis } = open;
+    return ctx.edits.visual(basis.rowId, { kind: "lower_third_action", intent: { kind, basis, value } }, label, focus)
+      .catch(() => ({ ok: false }));
+  }
+  const failed = result => result.message || "The lower third could not be saved. Close this panel and try again.";
+
+  /** Save a placed lower third's fields if they differ from the saved ones. */
+  async function commit(closing = false) {
+    if (!open || open.kind !== "edit" || !pinned || !ctx.edits.writable) return;
+    // Closing while a save is on its way: the last words still follow it.
+    if (submitting) { if (closing) open.last = read(); else open.again = true; return; }
+    const shown = read(), next = lowerThirdValues(shown, pinned, { clearBadge: open.clearBadge });
+    if (!KEYS.some(key => shown[key] !== open.base[key]) && !open.forced) { say(); return; }
+    if (!next.values) { if (!closing) say(next.message); return; }
+    if (sameValues(open.item, pinned.revision, next.values)) { say(); return; }
+    const attempt = open, label = control("country").selectedOptions[0]?.textContent ?? "";
+    open.forced = false;
     submitting = true;
-    const attempt = opening, { basis } = attempt;
-    const escapedRow = document.defaultView.CSS.escape(basis.rowId);
-    const focus = kind === "edit" ? { selector: `[data-rowband="${escapedRow}"] [data-z33-card="${document.defaultView.CSS.escape(basis.eventId)}"]` }
-      : { rowId: basis.rowId, offset: basis.endOffset ?? 0 };
-    for (const control of panel.querySelectorAll("button, select, input")) control.disabled = true;
-    try {
-      const result = await edits.visual(basis.rowId, { kind: "lower_third_action", intent: { kind, basis, value } },
-        kind === "place" ? "Place lower third" : kind === "remove" ? "Remove lower third" : "Edit lower third", focus);
-      if (opening !== attempt) return;
-      if (result.ok) close();
-      else if (panel) panel.querySelector("[data-z72-status]").textContent = result.message || "The lower third could not be saved. Reopen its fields.";
-    } catch {
-      if (opening === attempt && panel) panel.querySelector("[data-z72-status]").textContent = "The lower third could not be saved. Reopen its fields.";
-    } finally {
-      submitting = false;
+    const result = await send("edit", { templateRevision: pinned.revision, values: next.values },
+      stepName(open.item, next.values, label), focusAfter(open.item.id));
+    submitting = false;
+    if (open !== attempt) {
+      const saved = attempt.last && result.ok && savedLowerThirds(liveDocument()).find(value => value.id === attempt.item.id);
+      const last = saved && lowerThirdValues(attempt.last, pinned, { clearBadge: true }).values;
+      if (last && !sameValues(saved, pinned.revision, last)) {
+        await ctx.edits.visual(saved.rowId, { kind: "lower_third_action", intent: { kind: "edit",
+          basis: lowerThirdEditBasis(liveDocument(), saved.rowId, saved.id), value: { templateRevision: pinned.revision, values: last } } },
+        stepName(saved, last, label), focusAfter(saved.id));
+      }
+      return;
     }
-  };
-  const render = item => {
-    panel?.remove();
-    const fields = lowerThirdFields(item, pinned);
-    template = lowerThirdTemplate(fields);
-    panel = createLowerThirdPanel(document, fields, ctx.viewport(), template);
-    const missing = fields.schemaStatus === "revision-mismatch";
-    if (missing) {
-      const [choose, remove] = panel.querySelectorAll("button");
-      for (const button of [choose, remove]) button.disabled = false;
-      choose.disabled = !pinned;
-      choose.addEventListener("click", () => render({ ...item, templateRevision: pinned.revision }));
-      remove.addEventListener("click", () => void submit("remove"));
-    } else {
-      const closeButton = panel.querySelector("button");
-      closeButton.disabled = false; closeButton.removeAttribute("aria-disabled"); closeButton.removeAttribute("tabindex");
-      closeButton.addEventListener("click", () => close());
-      const byName = name => panel.querySelector(`[data-f="${name}"]`);
-      const country = byName("country"), year = byName("year");
-      const top = byName("top"), bottom = byName("bottom");
-      const topOverride = byName("top-override"), bottomOverride = byName("bottom-override");
-      if (opening.kind === "place") {
-        country.options[0].textContent = "Choose a country…"; country.value = "";
+    const item = liveItem();
+    if (item) refresh(item);
+    say(result.ok ? "" : failed(result));
+    if (open.again) { open.again = false; if (result.ok) await commit(); }
+  }
+
+  async function place() {
+    if (submitting) return;
+    const next = lowerThirdValues(read(), pinned, { clearBadge: true });
+    if (!next.values) { say(next.message, next.field); return; }
+    const attempt = open, { rowId } = open.basis, known = new Set(savedLowerThirds(liveDocument()).map(item => item.id));
+    submitting = true;
+    find("[data-z72-place]").disabled = true;
+    const result = await send("place", { templateRevision: pinned.revision, values: next.values }, "Place EV24 Lower third",
+      { rowId, offset: open.basis.endOffset ?? 0 });
+    submitting = false;
+    if (open !== attempt) return;
+    if (!result.ok) { find("[data-z72-place]").disabled = false; say(failed(result)); return; }
+    const placed = savedLowerThirds(liveDocument()).find(item => item.rowId === rowId && !known.has(item.id));
+    open.from = placed && cardOf(placed.id);
+    close();
+  }
+
+  // S17 r10 floatDrag: move the panel by its header, within the page.
+  function drag(event) {
+    if (event.button !== 0 || event.target.closest("button")) return;
+    const { panel } = open, view = document.defaultView, bounds = panel.offsetParent ?? ctx.frame;
+    const start = { x: event.clientX - panel.offsetLeft, y: event.clientY - panel.offsetTop };
+    const between = (value, low, high) => Math.max(low, Math.min(value, Math.max(low, high)));
+    const move = moved => {
+      const top = between(moved.clientY - start.y, 82, bounds.clientHeight - 120);
+      Object.assign(panel.style, { right: "auto", left: between(moved.clientX - start.x, 0, bounds.clientWidth - panel.offsetWidth) + "px",
+        top: top + "px", maxHeight: bounds.clientHeight - top - 12 + "px" });
+    };
+    const up = () => {
+      view.removeEventListener("pointermove", move);
+      view.removeEventListener("pointerup", up);
+      view.removeEventListener("pointercancel", up);
+    };
+    view.addEventListener("pointermove", move);
+    view.addEventListener("pointerup", up);
+    view.addEventListener("pointercancel", up);
+    event.preventDefault();
+  }
+
+  function extraButton(text, attribute, act) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = text;
+    button.setAttribute("data-z72-extra", "");
+    button.setAttribute(attribute, "");
+    button.addEventListener("click", act);
+    open.panel.children[1].append(button);
+  }
+
+  function show(kind, item, basis, from) {
+    close(false);
+    const fields = lowerThirdFields(item, pinned), template = lowerThirdTemplate(fields);
+    const panel = createLowerThirdPanel(document, fields, ctx.viewport(), template);
+    open = { kind, item, basis, from, panel, template, release: ctx.edits.holdBlurRefresh(), clearBadge: !item.badgeOverrideAssetId };
+    claimOverlay(document, close);
+    const closeButton = find('[data-f="fclose"]');
+    closeButton.disabled = false;
+    closeButton.removeAttribute("aria-disabled");
+    closeButton.removeAttribute("tabindex");
+    closeButton.addEventListener("click", () => close());
+    if (kind === "place") {
+      const empty = document.createElement("option");
+      empty.value = ""; empty.textContent = "Choose a country…";
+      const country = control("country");
+      if (!country.options[0].value) country.options[0].remove();
+      country.prepend(empty);
+      country.value = "";
+    }
+    open.base = kind === "place" ? read() : shownFor(item);
+    update();
+    // Taking the panel away while a changed field has focus fires that field's change once more.
+    const mine = () => open?.panel === panel;
+    panel.addEventListener("input", () => { if (mine()) update(); });
+    panel.addEventListener("change", event => {
+      if (!mine()) return;
+      // Turning an override on starts from the automatic words, if VERA knows them.
+      for (const key of ["top", "bottom"]) {
+        const input = control(key);
+        if (event.target === control(key + "On") && event.target.checked && lowerThirdCopy(lowerThirdFields({ ...open.item,
+          country: read().country, year: Number(read().year) || null, topLineOverride: null, bottomLineOverride: null }, pinned))[key].tone === "resolve") input.value = "";
       }
-      country.disabled = !pinned; year.disabled = !pinned;
-      topOverride.disabled = bottomOverride.disabled = !pinned;
-      const status = document.createElement("span"); status.setAttribute("role", "status"); status.setAttribute("data-z72-status", "");
-      const save = document.createElement("button"); save.type = "button"; save.textContent = opening.kind === "place" ? "Place" : "Save fields";
-      save.setAttribute("data-z72-save", ""); save.disabled = !pinned;
-      const body = panel.children[1];
-      let clearBadge = !item.badgeOverrideAssetId;
-      if (!clearBadge) {
-        const builtIn = document.createElement("button"); builtIn.type = "button"; builtIn.textContent = "Use built-in badge";
-        builtIn.setAttribute("data-z72-save", ""); builtIn.disabled = !pinned;
-        builtIn.addEventListener("click", () => { clearBadge = true; builtIn.disabled = true; status.textContent = "Built-in badge selected."; });
-        body.append(builtIn);
-      }
-      body.append(status, save);
-      const update = () => {
-        const projected = lowerThirdFields({ ...item, country: country.value, year: year.valueAsNumber || null,
-          topLineOverride: topOverride.checked ? top.value : null, bottomLineOverride: bottomOverride.checked ? bottom.value : null }, pinned);
-        year.disabled = !pinned || projected.omitYear;
-        top.disabled = !pinned || !topOverride.checked; bottom.disabled = !pinned || !bottomOverride.checked;
-        if (!topOverride.checked) top.value = projected.topText ?? "";
-        if (!bottomOverride.checked) bottom.value = projected.bottomText ?? "";
-        country.setAttribute("data-val", country.value);
-        const node = path => panel.querySelector(`[data-df-node="${path}"]`);
-        node("0.2.0").textContent = projected.omitYear ? "Year is not applicable to this country." : "Country and Year drive the automatic lines.";
-        node("0.3.0.0.2.0").textContent = topOverride.checked ? "Override" : "Automatic";
-        node("0.4.0.0.2.0").textContent = bottomOverride.checked ? "Override" : "Automatic";
-        byName("lookupnote").textContent = projected.lookupStatus === "available" ? "Automatic text available from the pinned lookup." : "Automatic text unavailable from the pinned lookup.";
-      };
-      country.addEventListener("change", update); year.addEventListener("input", update);
-      topOverride.addEventListener("change", update); bottomOverride.addEventListener("change", update);
       update();
-      save.addEventListener("click", () => {
-        if (!pinned.values.properties.country.enum.includes(country.value)) { status.textContent = "Choose a Country."; country.focus(); return; }
-        if (!year.disabled && (!year.value || !year.validity.valid)) { status.textContent = "Enter a positive whole Year."; year.focus(); return; }
-        if (!clearBadge) { status.textContent = "Custom badge is unavailable; choose the built-in template before saving."; return; }
-        const values = { country: country.value, badgeOverrideAssetId: null,
-          topLineOverride: topOverride.checked && top.value.trim() ? top.value : null,
-          bottomLineOverride: bottomOverride.checked && bottom.value.trim() ? bottom.value : null };
-        if (!year.disabled) values.year = year.valueAsNumber;
-        void submit(opening.kind, { templateRevision: pinned.revision, values });
-      });
+      if (kind === "edit") void commit(); else say();
+    });
+    panel.addEventListener("keydown", event => {
+      if (event.key !== "Escape") return;
+      event.preventDefault(); event.stopPropagation();
+      close();
+    });
+    panel.children[0].addEventListener("pointerdown", drag);
+    if (kind === "place") extraButton("Place", "data-z72-place", () => void place());
+    else if (!open.clearBadge && pinned) extraButton("Use built-in badge", "data-z72-badge", event => {
+      open.clearBadge = open.forced = true;
+      event.currentTarget.remove();
+      control("country").focus();
+      update();
+      void commit();
+    });
+    ctx.frame.append(panel);
+    // S17 r10 openG focuses the heading.
+    const heading = find("h3");
+    heading.setAttribute("tabindex", "-1");
+    heading.style.outline = "none";
+    heading.focus({ preventScroll: true });
+  }
+
+  const busy = () => submitting || !ctx.edits.writable || !!ctx.frame.querySelector('[data-f="float"]') && !open;
+
+  function edit(item, from, { useCurrent = false } = {}) {
+    const basis = lowerThirdEditBasis(liveDocument(), item.rowId, item.id);
+    if (!basis || busy()) return;
+    show("edit", useCurrent ? { ...item, templateRevision: pinned.revision } : item, basis, from);
+    if (useCurrent) {
+      open.item = item;
+      open.forced = true;
+      void commit();
     }
-    if (missing) {
-      const status = document.createElement("span"); status.setAttribute("role", "status"); status.setAttribute("data-z72-status", ""); panel.append(status);
-    }
-    panel.addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); } });
-    (missing ? ctx.requireSlot("sidePanel") : frame).append(panel);
-    panel.querySelector("button:not([disabled])")?.focus({ preventScroll: true });
-  };
-  const openEdit = card => {
-    if (submitting || !edits.writable || frame.querySelector('[data-f="float"]') && !panel) return;
-    const rowId = card.closest("[data-rowband]")?.getAttribute("data-rowband");
-    const eventId = card.getAttribute("data-z33-card");
-    const model = liveDocument();
-    const basis = lowerThirdEditBasis(model, rowId, eventId);
-    const item = basis && savedLowerThirds(model).find(value => value.rowId === rowId && value.id === eventId);
-    if (!item) return;
-    close(false); releaseBlur = edits.holdBlurRefresh(); claimOverlay(document, close);
-    restoreFocus = () => { if (card.isConnected) card.focus({ preventScroll: true }); };
-    opening = { kind: "edit", basis }; render(item);
-  };
-  const openPlace = (snapshot, from) => {
-    if (submitting || !pinned || !edits.writable || frame.querySelector('[data-f="float"]') && !panel) return false;
+  }
+
+  function openPlace(snapshot, from) {
+    if (busy() || !pinned) return false;
     const words = resolveSelection(liveDocument(), snapshot);
     if (!words) return false;
-    close(false); releaseBlur = edits.holdBlurRefresh(); claimOverlay(document, close);
-    restoreFocus = () => { if (from?.isConnected) from.focus({ preventScroll: true }); };
-    opening = { kind: "place", basis: snapshot };
-    render({ id: "new", rowId: snapshot.rowId, payloadId: "", graphicId: "", graphicRevisionId: "", templateRevision: pinned.revision,
-      range: snapshot.text.slice(words.startOffset, words.endOffset), country: "", year: null, topLineOverride: null, bottomLineOverride: null, badgeOverrideAssetId: null });
+    show("place", { id: "new", rowId: snapshot.rowId, payloadId: "", graphicId: "", graphicRevisionId: "", templateRevision: pinned.revision,
+      range: snapshot.text.slice(words.startOffset, words.endOffset), country: "", year: null, topLineOverride: null, bottomLineOverride: null,
+      badgeOverrideAssetId: null }, snapshot, from);
     return true;
-  };
-  const cardFor = event => event.target.closest?.("[data-z33-card][data-z33-template-revision]");
-  const click = event => { const card = cardFor(event); if (card && !event.target.closest("[data-vmore]")) openEdit(card); };
-  const key = event => { const card = cardFor(event); if (card && event.target === card && ["Enter", " "].includes(event.key)) { event.preventDefault(); openEdit(card); } };
-  for (const card of script.querySelectorAll("[data-z33-card][data-z33-template-revision]")) card.removeAttribute("data-z33-unwired");
-  script.addEventListener("click", click); script.addEventListener("keydown", key);
-  ctx.slots.set("openLowerThird", openPlace);
-  ctx.onResize(() => { if (panel) {
-    if (panel.hasAttribute("data-z72-panel")) resizeLowerThirdPanel(panel, ctx.viewport(), template);
-    else panel.setAttribute("data-df-variant", ctx.viewport());
-  } });
-  ctx.defer(edits.subscribe(() => { if (!edits.writable) close(false); }));
-  ctx.defer(() => { close(false); script.removeEventListener("click", click); script.removeEventListener("keydown", key); ctx.slots.delete("openLowerThird"); });
+  }
+
+  // A saved template VERA doesn't have can't be edited: say so beside the script, with both ways out.
+  function mountAlert(item) {
+    const mounted = mountLowerThirdAlert(ctx.frame, ctx.requireSlot("sidePanel"), lowerThirdFields(item, pinned), ctx.viewport());
+    ctx.defer(mounted.dispose);
+    ctx.onResize(() => mounted.resize(ctx.viewport()));
+    const root = ctx.frame.querySelector("[data-z72-template-missing]");
+    const [choose, remove] = root.querySelectorAll("button");
+    choose.disabled = remove.disabled = false;
+    choose.addEventListener("click", () => edit(item, cardOf(item.id), { useCurrent: true }));
+    remove.addEventListener("click", async () => {
+      const basis = lowerThirdEditBasis(liveDocument(), item.rowId, item.id);
+      if (!basis || busy()) return;
+      choose.disabled = remove.disabled = true;
+      await ctx.edits.visual(item.rowId, { kind: "lower_third_action", intent: { kind: "remove", basis } }, "Remove lower third",
+        { rowId: item.rowId, offset: 0 });
+    });
+    return choose;
+  }
+
+  function mount(next) {
+    ctx = next;
+    carried = false;
+    const script = ctx.requireSlot("z20Root"), items = savedLowerThirds(ctx.savedProject.head.document);
+    const mismatched = pinned ? items.filter(item => item.templateRevision !== pinned.revision) : [];
+    const alertButton = mismatched.length ? mountAlert(mismatched[0]) : null;
+    const cardFor = event => event.target.closest?.("[data-z33-card][data-z33-template-revision]");
+    const openCard = card => {
+      const id = card.getAttribute("data-z33-card"), item = savedLowerThirds(liveDocument()).find(value => value.id === id);
+      if (!item) return;
+      if (item.id === mismatched[0]?.id) alertButton.focus();
+      else edit(item, card, { useCurrent: pinned && item.templateRevision !== pinned.revision });
+    };
+    const click = event => { const card = cardFor(event); if (card && !event.target.closest("[data-vmore]")) openCard(card); };
+    const key = event => {
+      const card = cardFor(event);
+      if (card && event.target === card && ["Enter", " "].includes(event.key)) { event.preventDefault(); openCard(card); }
+    };
+    for (const card of script.querySelectorAll("[data-z33-card][data-z33-template-revision]")) card.removeAttribute("data-z33-unwired");
+    script.addEventListener("click", click);
+    script.addEventListener("keydown", key);
+    ctx.slots.set("openLowerThird", openPlace);
+    ctx.onResize(() => {
+      if (!open) return;
+      open.panel.removeAttribute("style");
+      resizeLowerThirdPanel(open.panel, ctx.viewport(), open.template);
+    });
+    ctx.defer(ctx.edits.subscribe(() => { if (!ctx.edits.writable) close(false); }));
+    ctx.defer(() => {
+      script.removeEventListener("click", click);
+      script.removeEventListener("keydown", key);
+      ctx.slots.delete("openLowerThird");
+      if (!carried) close(false);
+    });
+    if (open?.kind === "edit" && !submitting) {
+      const item = liveItem();
+      if (item) refresh(item);
+      else close(false);
+    }
+  }
+  return { mount, close, carry() { carried = true; return this; } };
+}
+
+export function mountLowerThirdController(ctx, pinned, kept) {
+  const session = kept ?? createSession(ctx.document, pinned);
+  session.mount(ctx);
+  return session;
 }
