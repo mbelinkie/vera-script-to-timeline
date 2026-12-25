@@ -8,6 +8,7 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
+import { tableAction, pinnedTableSchema } from "./z73-table-model.js";
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
 import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
@@ -1480,6 +1481,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     visual(rowId, command, label, focus) {
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
+      const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const reselect = command?.kind === "reselect_words_visual";
       const reviewed = reselect ? reselectReviews.get(command) : null;
       const selected = command?.kind === "selected_words_visual";
@@ -1489,6 +1491,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
+        if (tableIntent) {
+          while (saving) await saving;
+          if (failure || dirty || pending || trustedPending || placementPending || !read().writable)
+            return refuse("Finish saving the script before editing the Table.");
+          if ((tableIntent.snapshot?.rowId ?? tableIntent.basis?.rowId) !== rowId)
+            return refuse("The Table belongs to a different row.");
+          const plan = tableAction(document, tableIntent, pinnedTableSchema, newId);
+          if (!plan.ok) return refuse(plan.message);
+          let next;
+          try {
+            next = await apply(document, plan.command, { expectedRowEditRevision: document.rowEditRevision ?? 0 });
+          } catch (error) {
+            return refuse(error.message || "The Table could not be saved.");
+          }
+          commit({ document, label, focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, overlayId: plan.overlayId, undoToken: undoEpoch };
+        }
         if (reselect) {
           // Never implicitly retry a failed preceding PUT or retarget after
           // an intervening queued document edit.
