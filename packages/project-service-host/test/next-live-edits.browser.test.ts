@@ -494,6 +494,33 @@ it("resumes writing on the same saved page after Editor becomes Viewer and then 
   });
 }, 90_000);
 
+it("resumes writing after a restored Editor had typed, then left the row while a Viewer", async () => {
+  await studio(["one two", "marker"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const change = (role: "viewer" | "editor") =>
+      h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, role);
+    const editable = () => prose(b, rows[0]!).evaluate(el => (el as HTMLElement).isContentEditable);
+    await caret(b, rows[0]!, 7);
+    await b.keyboard.type(" three");
+    await expect.poll(() => savedTexts(h)).toEqual(["one two three", "marker"]);
+    await change("viewer");
+    await expect.poll(() => status(b), { timeout: 15_000 })
+      .toBe("Your access to this script changed. Copy anything you want to keep, then reload the page.");
+    // Leaving the row after typing redraws the whole page, this time without editable rows.
+    await b.evaluate(() => { (document.activeElement as HTMLElement).blur(); });
+    await expect.poll(editable).toBe(false);
+    // Nobody changes the script, so only the restored access can bring the editable rows back.
+    await b.waitForTimeout(1_000);
+    await change("editor");
+    await expect.poll(() => status(b), { timeout: 15_000 }).toBe("");
+    await expect.poll(editable, { timeout: 5_000 }).toBe(true);
+    await caret(b, rows[0]!, 13);
+    await b.keyboard.type(" four");
+    await shows(a, ["one two three four", "marker"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two three four", "marker"]);
+  });
+}, 90_000);
+
 it("keeps unsent words to copy when the role changes twice while reconnecting", async () => {
   await studio(["one two"], async ({ h, rows, open }) => {
     const b = await open("editor");

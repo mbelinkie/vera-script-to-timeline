@@ -734,6 +734,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       ? { ...comments, documentRevision: next.head.revision } : comments;
     const kept = () => Promise.resolve({ ok: read !== null, json: () => Promise.resolve(read) });
     next.scriptLocked = locked();
+    // Every redraw comes through here, also one this module did not start (leaving a row after
+    // typing). Drawn without editable rows, the page needs another redraw once they are allowed.
+    if (!writable()) drawnWritable = false;
     const mode = next.headerContext?.mode, scope = new Map();
     const showing = row2Tab(row2Selected(next.headerContext?.role, sidebarPanel(params))) === "comments";
     next.commentView = matchingCommentView(read, next.head);
@@ -811,6 +814,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   }
   async function redraw() {
     drawing = true;
+    const wasWritable = writable();
     if (movedTo && movedTo.from !== selectionIn(document)?.rowId) movedTo = null;
     const place = selectionIn(document), holdPlace = place && follows.get(place.rowId);
     const basis = place && proseOf(document, place.rowId)?.textContent;
@@ -851,7 +855,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       watch?.close();
     }
     if (signal.aborted) return;
-    drawnWritable = writable();
+    // Access that came back while the page was being drawn may have missed its rows.
+    drawnWritable = wasWritable && writable();
     drawnLocked = mounted()?.scriptLocked === true;
     restoreScroll();
     paint();
