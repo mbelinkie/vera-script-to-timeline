@@ -238,7 +238,7 @@ it("the classic editor follows the lock too, and keeps refused words to copy", a
   await studio(["Classic row"], async (s) => {
     const { h, open } = s;
     const alex = await open("editor");
-    await alex.goto(`${h.origin}/?project=${h.projectId}`);
+    await alex.goto(`${h.origin}/classic?project=${h.projectId}`);
     const row = alex.locator("[data-narration-editor]").first(), notice = alex.locator(".collaboration-panel__lock-notice");
     const synced = () => expect.poll(() => alex.locator(".collaboration-panel__sync").innerText(), { timeout: 40_000 }).toBe("Synced");
     await synced();
@@ -283,10 +283,10 @@ it("the classic editor follows the lock too, and keeps refused words to copy", a
   });
 }, 120_000);
 
-/** The classic editor open on its own page, as it is at a script's usual address. */
+/** The classic editor open on its own page, at the address it keeps after the DF-65 cutover. */
 const classic = async ({ h, open }: Studio, who: string) => {
   const page = await open(who);
-  await page.goto(`${h.origin}/?project=${h.projectId}`);
+  await page.goto(`${h.origin}/classic?project=${h.projectId}`);
   await expect.poll(() => page.locator(".collaboration-panel__sync").innerText(), { timeout: 40_000 }).toBe("Synced");
   return page;
 };
