@@ -13,6 +13,9 @@ export function addressParams(href) {
   const { pathname, searchParams } = new URL(href);
   const addressed = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/authoring$/u.exec(pathname)?.[1];
   if (addressed) searchParams.set("project", addressed);
+  else if (pathname === "/" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(searchParams.get("project") ?? "")) {
+    searchParams.set("project", searchParams.get("project").toLowerCase());
+  }
   return searchParams;
 }
 

@@ -31,12 +31,31 @@ from .build_timeline_once import (
 from .observe_timeline_cli import observe_current
 from .package_cache import default_cache_root
 from .presenter_warning_validation import narration_trim_warnings
-from .three_way_compare import compare_three_way_rows
+from .three_way_compare import _document_rows, compare_three_way_rows
 from .timeline_baseline import (
     compose,
     finished_row_audio_treatment,
     load_baseline,
+    swapped_document,
 )
+from .timeline_mixed import (
+    MixedLayoutError,
+    project_mixed,
+    same_timeline,
+    timeline_wide,
+)
+from .timeline_rows import (
+    ROUTE_PLACE,
+    ROUTE_REMOVE,
+    RowChanges,
+    fixed_music,
+    misplaced_hand_moves,
+    mixed_document,
+    row_changes,
+    stale_copies,
+    with_own_spans,
+)
+from .timeline_rows_native import RowPlacer
 from .timeline_update_baseline import (
     clear_started,
     discard_baseline,
@@ -50,6 +69,7 @@ from .transition_delivery_v2 import is_edge_wipe
 from .workflow_v2 import (
     VerifiedPackageV2,
     _current_readback_target,
+    _marker_stamp,
     _package_path,
     _stamp,
 )
@@ -87,20 +107,33 @@ def prepare_current(options: UpdateOptions, timings: StageTimings) -> VerifiedPa
     return checked
 
 
+@dataclass
+class Batch:
+    """A structural change's edits, sorted by what Resolve has to do."""
+
+    ops: list[dict[str, Any]]
+    transitions: list[dict[str, Any]]
+    removed: list[dict[str, Any]]
+    placed: list[dict[str, Any]]
+
+
 def _batch(
-    edits: Sequence[Mapping[str, Any]], timeline: Any
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Split a length change's edits into clip operations and transitions."""
-    ops: list[dict[str, Any]] = []
-    transition_edits: list[dict[str, Any]] = []
+    edits: Sequence[Mapping[str, Any]], timeline: Any, view: Mapping[str, Any]
+) -> Batch:
+    batch = Batch([], [], [], [])
+    slots = {track["id"]: (track["kind"], track["index"]) for track in view["tracks"]}
     for edit in edits:
         if edit["route"] == planning.ROUTE_TRANSITION:
-            transition_edits.append(dict(edit))
+            batch.transitions.append(dict(edit))
+        elif edit["route"] == ROUTE_REMOVE:
+            batch.removed.append(dict(edit))
+        elif edit["route"] == ROUTE_PLACE:
+            batch.placed.append({**edit, "slot": slots[edit["trackId"]]})
         elif edit["route"] == planning.ROUTE_RETIME:
-            ops.append(dict(edit))
+            batch.ops.append(dict(edit))
         else:  # A same-length swap is a retime that goes nowhere.
             item = native.live_items(timeline)[edit["resolveItemId"]][2]
-            ops.append(
+            batch.ops.append(
                 {
                     **edit,
                     "startFrame": item.GetStart(False),
@@ -109,7 +142,7 @@ def _batch(
                     "replaceAudio": False,
                 }
             )
-    return ops, transition_edits
+    return batch
 
 
 def update_once(
@@ -161,7 +194,9 @@ def update_once(
             )
         can_retime = version == retime.RETIME_VERSION
 
-        def read() -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
+        def read(
+            *, first: bool = False
+        ) -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
             manager, timeline, _, _ = _current_readback_target(
                 resolve,
                 project_name=saved["projectName"],
@@ -169,155 +204,394 @@ def update_once(
                 project_uid=saved["resolveProjectId"],
                 timeline_uid=saved["timelineId"],
             )
+            seen = native.snapshot(timeline)
+            if first:
+                # Before the clips are matched to the baseline: a half-finished
+                # update can leave markers that cannot be matched at all.
+                refuse_half_updated(seen)
             return (
                 manager,
                 timeline,
-                observe_current(resolve, saved, baseline.view),
-                native.snapshot(timeline),
+                # A clip he cut in two is his work, not a reason to stop.
+                observe_current(resolve, saved, baseline.view, allow_copies=True),
+                seen,
             )
 
-        manager, timeline, observation, before = read()
-        stopped = unfinished_update(baseline, native.fingerprint(before))
-        if stopped is not None:
-            raise NeedsAction(
-                "an earlier update from this folder stopped partway and this "
-                f"timeline is not as it was before it; its report is in {stopped}. "
-                "VERA saved the project just before that update changed anything. "
-                "If it has not been saved since, close it in Resolve without "
-                "saving, open it again and run the update again. If this message "
-                "comes back, build the timeline afresh. The archive timeline still "
-                "has your work, but VERA cannot update that copy"
-            )
+        def refuse_half_updated(seen: Mapping[str, Any]) -> None:
+            stopped = unfinished_update(baseline, native.fingerprint(seen))
+            if stopped is not None:
+                raise NeedsAction(
+                    "an earlier update from this folder stopped partway and this "
+                    "timeline is not as it was before it; its report is in "
+                    f"{stopped}. {planning.AFTER_A_STOP}"
+                )
+
+        manager, timeline, observation, before = read(first=True)
         takes = {row["id"]: row["takes"] for row in before["items"]}
 
         def make_plan(
+            manifest: Mapping[str, Any],
+            view: Mapping[str, Any],
+            document: Mapping[str, Any],
+            changes: RowChanges,
             *,
             retime_rows: frozenset[str] = frozenset(),
             retime_editor_moves: Mapping[str, int] | None = None,
         ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-            comparison = compare_three_way_rows(
+            comparison = with_own_spans(
+                compare_three_way_rows(
+                    baseline.manifest,
+                    saved,
+                    baseline_document,
+                    manifest,
+                    document,
+                    observation,
+                    retime_rows=retime_rows,
+                    retime_editor_moves=retime_editor_moves,
+                ),
                 baseline.manifest,
-                saved,
-                baseline_document,
-                current.manifest,
-                current_document,
-                observation,
-                retime_rows=retime_rows,
-                retime_editor_moves=retime_editor_moves,
+                manifest,
             )
             plans = planning.plan_rows(
                 baseline_manifest=baseline.manifest,
                 baseline_view=baseline.view,
                 baseline_document=baseline_document,
-                current_manifest=current.manifest,
-                current_view=current.view,
+                current_manifest=manifest,
+                current_view=view,
                 current_document=current_document,
                 saved_map=saved,
                 comparison=comparison,
                 observation=observation,
                 takes=takes,
                 can_retime=can_retime,
+                changes=changes,
             )
             return comparison, plans
 
-        comparison, plans = make_plan()
-        grouped = any(
-            plan["group"] == planning.ROUTE_RETIME and plan["refusal"] is None
-            for plan in plans
+        script_stamps = {
+            marker["frame"]: _marker_stamp(marker)
+            for marker in baseline.view.get("markers", [])
+        }
+        row_edits = row_changes(baseline_document, current_document)
+        comparison, plans = make_plan(
+            current.manifest, current.view, current_document, row_edits
         )
-        if grouped:
-            # Show a problem with the live timeline in the plan, not after he
-            # has agreed to it. This reads Resolve and changes nothing.
-            editor_moves, _ = planning.editor_moves(observation, comparison)
-            try:
-                all_ops, all_transitions = _batch(
-                    [edit for plan in plans for edit in plan["edits"]], timeline
-                )
-                retime.precheck(
-                    timeline,
-                    all_ops,
-                    editor_moves,
-                    all_transitions,
-                    current.view.get("markers", []),
-                    baseline.view.get("markers", []),
-                )
-            except retime.RetimePrecheckError as error:
-                grouped = False
-                for plan in plans:
-                    if plan["refusal"] is None:
-                        plan["refusal"] = (
-                            "The timeline's length changes, so every changed "
-                            "row has to be updated together, and that is not "
-                            f"possible: {error}."
-                        )
-                        plan["edits"] = []
-            else:
-                if editor_moves:
-                    comparison, plans = make_plan(
-                        retime_rows=frozenset(
-                            plan["rowId"]
-                            for plan in plans
-                            if plan["group"] == planning.ROUTE_RETIME
-                        ),
-                        retime_editor_moves=editor_moves,
-                    )
-        uid_before = {
-            item["eventId"]: item["resolveItemId"]
-            for row in saved["rows"]
-            for item in row["items"]
+        # Rows that only swap a picture. Nothing moves, so what they leave is
+        # known exactly and the rules for a changed layout do not apply.
+        swaps = {
+            plan["rowId"]
+            for plan in plans
+            if plan["refusal"] is None
+            and plan["edits"]
+            and plan["group"] != planning.ROUTE_RETIME
         }
 
-        def outcome(
-            rows: Sequence[str] | None, row_edits: Sequence[Mapping[str, Any]]
-        ) -> tuple[dict[str, Any], dict[str, Any], dict[str, str]]:
-            """The timeline these edits leave, or why it could not be recorded.
-
-            ``rows`` is None when all of it is brought to the script. Otherwise
-            only pictures are swapped, and every other clip stays as it was.
-            """
-            manifest, view = (
-                (current.manifest, current.view)
-                if rows is None
-                else compose(
-                    baseline.manifest,
-                    baseline.view,
-                    current.manifest,
-                    current.view,
-                    rows,
-                )
-            )
-            uids = dict(uid_before)
-            renamed = [edit for edit in row_edits if "previousEventId" in edit]
+        def uids_after(edits: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+            """Which Resolve clip shows each event once these edits are made."""
+            uids = {
+                item["eventId"]: item["resolveItemId"]
+                for row in saved["rows"]
+                for item in row["items"]
+            }
+            renamed = [edit for edit in edits if "previousEventId" in edit]
             for edit in renamed:
                 uids.pop(edit["previousEventId"], None)
             for edit in renamed:
-                uids[edit["eventId"]] = edit["resolveItemId"]
-            rehearse_baseline(baseline, manifest, view, uids, whole=rows is None)
-            return manifest, view, uids
+                if "eventId" in edit:
+                    uids[edit["eventId"]] = edit["resolveItemId"]
+            return uids
 
-        # Whatever could refuse the new baseline has to refuse here, not after
-        # Resolve has been edited.
-        open_plans = [plan for plan in plans if plan["refusal"] is None]
-        for members in [open_plans] if grouped else [[plan] for plan in open_plans]:
-            try:
-                outcome(
-                    None if grouped else [plan["rowId"] for plan in members],
-                    [edit for plan in members for edit in plan["edits"]],
+        def unrecordable(
+            manifest: Mapping[str, Any],
+            view: Mapping[str, Any],
+            edits: Sequence[Mapping[str, Any]],
+            *,
+            whole: bool,
+        ) -> str | None:
+            """Why the timeline these edits leave could not be recorded, or None.
+
+            It has to be known here, not after Resolve has been edited.
+            """
+            placed = {
+                edit["eventId"]: f"new clip {edit['eventId']}"
+                for edit in edits
+                if edit["route"] == ROUTE_PLACE
+            }
+            uids = uids_after(edits)
+            # A clip no edit touches keeps the VERA marker it has. If the record
+            # asked for another, the next update could not match the clip.
+            marked = {event["id"]: _stamp(event) for event in baseline.view["events"]}
+            touched = {edit["eventId"] for edit in edits if "eventId" in edit}
+            present = {item["id"] for item in before["items"]}
+            if any(
+                event["id"] not in touched
+                and uids.get(event["id"]) in present
+                and marked.get(event["id"]) != _stamp(event)
+                for event in view["events"]
+            ):
+                return (
+                    "VERA could not record the timeline this change would leave, "
+                    "so it is not made (a clip changes in a way VERA cannot carry "
+                    "out in place, such as where its music was asked to end)."
                 )
+            try:
+                rehearse_baseline(baseline, manifest, view, uids | placed, whole=whole)
             except Exception as error:
-                for plan in members:
-                    plan["refusal"] = (
-                        "VERA could not record the timeline this change would "
-                        f"leave, so it is not made ({error})."
-                    )
-                    plan["edits"] = []
-        grouped = grouped and any(plan["refusal"] is None for plan in plans)
-        # A length change brings the whole timeline to the script, markers too.
-        gaps = (
-            []
-            if grouped
-            else planning.global_gaps(baseline.view, current.view, comparison)
+                return (
+                    "VERA could not record the timeline this change would leave, "
+                    f"so it is not made ({error})."
+                )
+            return None
+
+        idle = {
+            plan["rowId"]
+            for plan in plans
+            if plan["refusal"] == planning.NOTHING_TO_UPDATE
+        }
+
+        def places(view: Mapping[str, Any]) -> list[tuple[Any, ...]]:
+            return sorted(
+                (event["trackId"], *sorted(event["recordRange"].items()))
+                for event in view["events"]
+            )
+
+        old_order = _document_rows(baseline_document)
+        new_order = _document_rows(current_document)
+        together_reason = (
+            "markers or clips that belong to no row sit at fixed frames "
+            "and follow the whole timeline's length"
+            if timeline_wide(baseline.manifest, baseline.view)
+            or timeline_wide(current.manifest, current.view)
+            else None
         )
+
+        def evaluate(
+            chosen: frozenset[str], named: frozenset[str] = frozenset()
+        ) -> planning.Evaluation:
+            """Plan exactly these rows against the live timeline. Writes nothing."""
+            by_id = {plan["rowId"]: plan for plan in plans}
+            # Half of one change, such as a join, would lose or repeat words. This
+            # holds however the rows were chosen.
+            own = {p["rowId"] for p in plans if p["own"]} - idle
+            blockers = [
+                f"{by_id[row]['label']} goes with {by_id[other]['label']} "
+                f"({reason}), so both have to be updated together"
+                for row, (members, reason) in row_edits.units.items()
+                for other in members
+                if row in chosen and other in own - chosen
+            ][:1]
+            changing = {
+                plan["rowId"]
+                for plan in plans
+                if plan["own"]
+                and plan["rowId"] not in idle
+                and plan.get("selection", {}).get("kind") != "follows"
+            }
+            swapped = bool(chosen) and chosen <= swaps
+            document = (
+                swapped_document(baseline_document, current_document, sorted(chosen))
+                if swapped
+                else mixed_document(baseline_document, current_document, chosen)
+            )
+            changes = row_edits.only(chosen)
+            try:
+                manifest, view = (
+                    compose(
+                        baseline.manifest,
+                        baseline.view,
+                        current.manifest,
+                        current.view,
+                        sorted(chosen),
+                    )
+                    if swapped
+                    else project_mixed(
+                        baseline.manifest,
+                        baseline.view,
+                        current.manifest,
+                        current.view,
+                        chosen,
+                        old_order,
+                        current_order=new_order,
+                        blocks=[
+                            block["id"] for block in document["activeDraft"]["blocks"]
+                        ],
+                        fixed_music=fixed_music(baseline_document, current_document),
+                    )
+                )
+                # Only a timeline that is exactly the current build's may be
+                # recorded as the whole script; a row that was not chosen can
+                # never be swept in by the rows that were.
+                full = same_timeline(manifest, view, current.manifest, current.view)
+                if (
+                    not full
+                    and chosen >= changing
+                    and _document_rows(document) == new_order
+                    # Clips move or change length; a picture swap writes no marker.
+                    and places(view) != places(baseline.view)
+                ):
+                    # Every row with a change is chosen, so this is the script's
+                    # own timeline, headings, notes and messages included.
+                    full = True
+            except ValueError as error:
+                if not swapped and not isinstance(error, MixedLayoutError):
+                    raise
+                if swapped or not chosen >= changing or any(map(changes.kind, chosen)):
+                    return planning.Evaluation([], [str(error)], chosen)
+                full = True
+            if full:
+                manifest, view = current.manifest, current.view
+                document = current_document
+            chosen_comparison, chosen_plans = make_plan(
+                manifest, view, document, changes
+            )
+            structural = any(p["group"] == planning.ROUTE_RETIME for p in chosen_plans)
+            extra: dict[str, Any] = {
+                "full": full,
+                "swapped": swapped,
+                "manifest": manifest,
+                "view": view,
+                "comparison": chosen_comparison,
+                "structural": structural,
+                "editor": {},
+                "rulers": {},
+                "copies": stale_copies(observation, baseline.view, view),
+                "batch": Batch([], [], [], []),
+                "checked": {"expect": {}, "bonds": [], "end": 0},
+            }
+            if structural:
+                editor, problems = planning.editor_moves(observation, chosen_comparison)
+                rulers, lost = planning.ruler_moves(
+                    before["markers"], script_stamps, chosen_comparison
+                )
+                problems += lost
+                blockers += problems + planning.global_gaps_for_group(chosen_comparison)
+                blockers += misplaced_hand_moves(observation, chosen_comparison, saved)
+                for plan in chosen_plans:
+                    # A row that was not chosen and has no clip to change cannot
+                    # stand in the way of the rows that were.
+                    if plan["refusal"] is not None and (
+                        plan["rowId"] in chosen
+                        or plan["refusal"] != planning.NOTHING_TO_UPDATE
+                    ):
+                        blockers.append(
+                            f"{plan['label']} cannot be updated ({plan['refusal']})"
+                            if plan["rowId"] in chosen
+                            else f"{plan['label']} would have to move, but "
+                            f"cannot ({plan['refusal']})"
+                        )
+                if not blockers:
+                    try:
+                        batch = _batch(
+                            [e for p in chosen_plans for e in p["edits"]],
+                            timeline,
+                            view,
+                        )
+                        extra["checked"] = retime.precheck(
+                            timeline,
+                            batch.ops,
+                            editor,
+                            batch.transitions,
+                            view.get("markers", []),
+                            baseline.view.get("markers", []),
+                            removed=batch.removed,
+                            placed=batch.placed,
+                            copies=extra["copies"],
+                            rulers=rulers,
+                        )
+                        extra.update(batch=batch, editor=editor, rulers=rulers)
+                    except retime.RetimePrecheckError as error:
+                        blockers.append(str(error))
+                if not blockers and editor:
+                    chosen_comparison, chosen_plans = make_plan(
+                        manifest,
+                        view,
+                        document,
+                        changes,
+                        retime_rows=frozenset(
+                            p["rowId"]
+                            for p in chosen_plans
+                            if p["group"] == planning.ROUTE_RETIME
+                        ),
+                        retime_editor_moves=editor,
+                    )
+                    extra["comparison"] = chosen_comparison
+            for plan in chosen_plans:
+                row = plan["rowId"]
+                if row in chosen and plan["refusal"] is not None and not structural:
+                    blockers.append(
+                        f"{plan['label']} cannot be updated ({plan['refusal']})"
+                    )
+                if plan["conflict"] and plan["edits"]:
+                    if row not in chosen:
+                        blockers.append(
+                            f"{plan['label']} would have to move, but it is in "
+                            f"conflict ({plan['conflictReason']})"
+                        )
+                    elif row not in named:
+                        blockers.append(
+                            f"{plan['label']} is in conflict and must be named "
+                            f"to be updated ({plan['conflictReason']})"
+                        )
+            # A moved row can end up on its old frames once others are gone.
+            done = {p["rowId"] for p in chosen_plans if p["edits"]} | (
+                row_edits.moved if structural else frozenset()
+            )
+            blockers += [
+                f"{by_id[row]['label']} has nothing to update"
+                for row in sorted(chosen - done, key=list(by_id).index)
+            ]
+            if not blockers:
+                problem = unrecordable(
+                    manifest,
+                    view,
+                    [edit for plan in chosen_plans for edit in plan["edits"]],
+                    whole=full,
+                )
+                blockers += [problem] if problem else []
+            result = planning.Evaluation(chosen_plans, blockers, chosen)
+            result.extra = extra
+            return result
+
+        for plan in plans:  # Its reason is shown as the row's own refusal.
+            if plan["rowId"] in swaps:
+                alone = evaluate(frozenset([plan["rowId"]]))
+                left = alone.extra
+                problem = (
+                    unrecordable(
+                        left["manifest"],
+                        left["view"],
+                        plan["edits"],
+                        whole=left["full"],
+                    )
+                    if left
+                    else alone.blockers[0]
+                )
+                if problem:
+                    plan["refusal"], plan["edits"] = problem, []
+        if can_retime and any(p["group"] == planning.ROUTE_RETIME for p in plans):
+            planning.analyze_selection(
+                plans,
+                lambda chosen: evaluate(chosen, chosen),
+                together_reason=together_reason,
+                units=row_edits.units,
+            )
+        safe, left_out = planning.settle_safe(plans, evaluate)
+        for plan in plans:
+            plan["leftOut"] = left_out.get(plan["rowId"])
+        # A length change brings its rows to the script, markers too.
+        lengthy = can_retime and any(
+            p["group"] == planning.ROUTE_RETIME and p["refusal"] is None for p in plans
+        )
+        gaps = planning.global_gaps(baseline.view, current.view, comparison)
+        if lengthy:
+            gaps = (
+                [
+                    "Section headings or other script markers changed. They are "
+                    "updated only when every changed row is."
+                ]
+                if planning.markers_reworded(baseline.view, current.view)
+                else []
+            )
         emit(planning.render_plan(plans, gaps))
         # The same warnings the build prints, so a short file is not missed.
         report_path = output / "build-report.json"
@@ -334,6 +608,10 @@ def update_once(
                     "SPEECH_OVER_NARRATION",
                 }:
                     emit(f"Music warning: {diagnostic.get('message')}")
+
+        chosen_rows: tuple[str, ...] = ()
+        moved_rows: Sequence[Mapping[str, str]] = ()
+        baseline_saved = True
 
         def finish(
             attempt: Mapping[str, Any] | None, archive: str | None, status: str
@@ -356,17 +634,51 @@ def update_once(
                     else ()
                 ),
                 status=status,
+                chosen=chosen_rows,
+                moved_along=moved_rows,
+                baseline_saved=baseline_saved,
             )
             publish(output / "update-report.json", report)
             emit(planning.render_report(report))
             return report
 
+        choice = choose(plans)
         try:
-            selected = planning.choose_rows(plans, choose(plans))
+            selected = safe if choice == "safe" else planning.choose_rows(plans, choice)
         except planning.UpdatePlanError as error:
             raise NeedsAction(str(error)) from error
+        if choice != "safe":
+            for plan in plans:
+                plan["leftOut"] = None
         if not selected:
             return finish(None, None, "unchanged")
+        # Check exactly these rows together, against the live timeline, before
+        # anything is written. Rows named by hand may be in conflict.
+        evaluation = evaluate(
+            frozenset(selected),
+            frozenset(selected) if not isinstance(choice, str) else frozenset(),
+        )
+        if evaluation.blockers:
+            raise NeedsAction("; ".join(evaluation.blockers) + "; nothing was changed")
+        for plan in plans:
+            if plan["rowId"] in selected:
+                plan["refusal"] = None  # Refused alone, but these work together.
+        chosen_rows = tuple(selected)
+        moved_rows = evaluation.moved_along
+        shape = evaluation.extra
+        structural = bool(shape["structural"])
+        if shape["full"]:
+            # Rows with no clip to change are at the script now as well.
+            plans = [plan for plan in plans if plan["rowId"] not in idle]
+        gaps = (
+            []
+            if shape["full"]
+            else planning.unowned_gaps(comparison)
+            + planning.marker_gaps(shape["manifest"], shape["view"], current)
+            + planning.transition_gaps(
+                plans, selected, shape["manifest"], current.manifest
+            )
+        )
 
         # He may have kept working while the plan was on screen.
         manager, timeline, observation_now, now_snapshot = read()
@@ -381,58 +693,29 @@ def update_once(
             source=str(current.manifest["document"]["contentHash"]),
             target=saved["timelineId"],
             baseline=native.fingerprint(before),
+            evaluation=evaluation,
         )
         attempt = planning.start_attempt(frozen)
         publish(output / "update-plan.json", frozen)
         publish(output / "update-attempt.json", attempt)
-        edits = [
-            edit
-            for plan in plans
-            if plan["rowId"] in selected
-            for edit in plan["edits"]
-        ]
+        edits = [edit for plan in evaluation.plans for edit in plan["edits"]]
         sources = {source["id"]: source for source in current.view["sources"]}
         paths = {
             edit["sourceId"]: _package_path(
                 current.root, sources[edit["sourceId"]]["path"], "replacement source"
             )
             for edit in edits
-            if edit.get("swapPicture") or edit.get("replaceAudio")
+            if edit.get("swapPicture")
+            or edit.get("replaceAudio")
+            or edit["route"] == ROUTE_PLACE
         }
-        stamps = {event["id"]: _stamp(event) for event in current.view["events"]}
+        stamps = {event["id"]: _stamp(event) for event in shape["view"]["events"]}
         archive_name = f"{saved['timelineName']} archive {now():%Y-%m-%d %H%M%S}"
-        retiming = grouped and any(
-            plan["group"] == planning.ROUTE_RETIME
-            for plan in plans
-            if plan["rowId"] in selected
-        )
-        updated_rows = None if retiming else selected
-        try:  # Each row can be recorded alone; so must these together.
-            new_manifest, new_view, uid_by_event = outcome(updated_rows, edits)
-        except Exception as error:
-            raise NeedsAction(
-                "VERA could not record the timeline these rows would leave "
-                f"({error}); nothing was changed"
-            ) from error
-        ops: list[dict[str, Any]] = []
-        transition_edits: list[dict[str, Any]] = []
-        editor: dict[str, int] = {}
-        checked: dict[str, Any] = {"expect": {}, "bonds": [], "end": 0}
-
-        if retiming:
-            ops, transition_edits = _batch(edits, timeline)
-            editor = planning.editor_moves(observation, comparison)[0]
-            try:
-                checked = retime.precheck(
-                    timeline,
-                    ops,
-                    editor,
-                    transition_edits,
-                    current.view.get("markers", []),
-                    baseline.view.get("markers", []),
-                )
-            except retime.RetimePrecheckError as error:
-                raise NeedsAction(f"{error}; nothing was changed") from error
+        retiming = structural
+        batch: Batch = shape["batch"]
+        ops = batch.ops
+        editor: dict[str, int] = shape["editor"]
+        checked: dict[str, Any] = shape["checked"]
 
         stamp = archive_name.rsplit(" archive ", 1)[1]
         if archive_name in native.timeline_names(project) or not manager.SaveProject():
@@ -464,24 +747,33 @@ def update_once(
                 "before working on or running the update again"
             ) from error
 
+        uid_by_event = uids_after(edits)
+        changed_events = {
+            edit["eventId"]
+            for edit in edits
+            if "eventId" in edit and not edit.get("slide")
+        }
+
         def record_baseline() -> None:
             """Keep the updated timeline as the next baseline."""
+            nonlocal baseline_saved
             try:
                 write_baseline(
                     output,
                     baseline,
                     current.manifest["buildId"],
-                    new_manifest,
-                    new_view,
-                    updated_rows=updated_rows,
-                    swapped=not retiming,
+                    shape["manifest"],
+                    shape["view"],
+                    updated_rows=None if shape["full"] else selected,
+                    swapped=shape["swapped"],
                     uid_by_event=uid_by_event,
-                    changed_events={e["eventId"] for e in edits if "eventId" in e},
+                    changed_events=changed_events,
                     items=native.live_items(timeline),
                     archive_name=archive_name,
                 )
                 clear_started(baseline)
             except Exception as error:
+                baseline_saved = False
                 discard_baseline(output)
                 gaps.append(
                     "The rows were updated, but the new baseline could not be "
@@ -490,11 +782,18 @@ def update_once(
                 )
 
         if retiming:
-            window = current.view["timeline"]
-            # A clip he added may run past the script's last frame.
+            window = shape["view"]["timeline"]
+            # A clip he added may run past the script's last frame, and one he
+            # trimmed may stop short of it. The end follows the last clip.
+            script_end = window["startFrame"] + window["durationFrames"]
+            last_clip = max(
+                (row["start"] + row["duration"] for row in before["items"]), default=0
+            )
             bounds = [
                 window["startFrame"],
-                max(window["startFrame"] + window["durationFrames"], checked["end"]),
+                checked["end"]
+                if before["bounds"][1] == last_clip
+                else max(script_end, checked["end"]),
             ]
             try:
                 attempt = planning.record_outcome(
@@ -506,14 +805,24 @@ def update_once(
                     timeline,
                     ops,
                     editor,
-                    transition_edits,
+                    batch.transitions,
                     media=media,
                     stamps=stamps,
                     uid_by_event=uid_by_event,
                     old_markers=baseline.view.get("markers", []),
-                    new_markers=current.view.get("markers", []),
+                    new_markers=shape["view"].get("markers", []),
                     bonds=checked["bonds"],
+                    removed=batch.removed,
+                    placed=batch.placed,
+                    place=RowPlacer(
+                        resolve, project, timeline, shape["view"], media
+                    ).place
+                    if batch.placed
+                    else None,
+                    copies=shape["copies"],
+                    rulers=shape["rulers"],
                 )
+                uid_by_event.update(made["placed"])
                 for old_uid, new_uid in made["created"].items():
                     for event_id, uid in uid_by_event.items():
                         if uid == old_uid:
@@ -530,15 +839,25 @@ def update_once(
                         bounds=bounds,
                         required_transitions=[
                             (edit["startFrame"], edit["endFrame"])
-                            for edit in transition_edits
+                            for edit in batch.transitions
                         ],
+                        placed={
+                            made["placed"][edit["eventId"]]: edit
+                            for edit in batch.placed
+                        },
+                        rulers=shape["rulers"],
                     )
                     live = native.live_items(target)
-                    for op in ops:
+                    for op in (*ops, *batch.placed):
+                        if op.get("slide"):
+                            continue  # As it was; the check above compared it.
                         item = live[uid_by_event[op["eventId"]]][2]
                         pool_item = item.GetMediaPoolItem()
+                        new_media = op["route"] == ROUTE_PLACE or (
+                            op["swapPicture"] or op["replaceAudio"]
+                        )
                         if item.GetSourceStartFrame() != op["sourceStartFrame"] or (
-                            (op["swapPicture"] or op["replaceAudio"])
+                            new_media
                             and (
                                 pool_item is None
                                 or pool_item.GetMediaId() != media_ids[op["sourceId"]]
@@ -575,8 +894,8 @@ def update_once(
                 with contextlib.suppress(Exception):
                     finish(attempt, archive_name, "uncertain")
                 raise UncertainResult(
-                    "a change to Resolve could not be confirmed; do not run the "
-                    f"update again; the archive copy is {archive_name!r} ({error})"
+                    f"a change to Resolve could not be confirmed ({error}). The "
+                    f"archive copy is {archive_name!r}. {planning.AFTER_A_STOP}"
                 ) from error
             record_baseline()
             return finish(attempt, archive_name, "updated")
@@ -588,7 +907,15 @@ def update_once(
                 attempt = planning.record_outcome(attempt, row_id, "uncertain")
                 publish(output / "update-attempt.json", attempt)
                 items = native.live_items(timeline)
-                for edit in next(p for p in plans if p["rowId"] == row_id)["edits"]:
+                if position == 0:
+                    copied: dict[str, str | None] = shape["copies"]
+                    native.restamp_copies(
+                        {uid: items[uid][2] for uid in copied}, copied, stamps
+                    )
+                    replaced.update(dict.fromkeys(copied, False))
+                for edit in next(p for p in evaluation.plans if p["rowId"] == row_id)[
+                    "edits"
+                ]:
                     item = items[edit["resolveItemId"]][2]
                     if edit["swapPicture"]:
                         native.swap_picture(
@@ -654,8 +981,8 @@ def update_once(
             with contextlib.suppress(Exception):
                 finish(attempt, archive_name, "uncertain")
             raise UncertainResult(
-                "a change to Resolve could not be confirmed; do not run the "
-                f"update again; the archive copy is {archive_name!r} ({error})"
+                f"a change to Resolve could not be confirmed ({error}). The archive "
+                f"copy is {archive_name!r}. {planning.AFTER_A_STOP}"
             ) from error
 
         record_baseline()

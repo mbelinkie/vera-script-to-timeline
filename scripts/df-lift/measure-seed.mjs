@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { URL } from "node:url";
-import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, stageDesign } from "../visual-fidelity.mjs";
+import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, nextProjectUrl, stageDesign } from "../visual-fidelity.mjs";
 import { isViewerState, measureCapturedRegion, measurePairs, revealWhole, resolveState, withMeasurementState } from "./measure-region.mjs";
 import { isZ11Viewer } from "./z11-row2.measure-state.mjs";
 import { isZ23AudioVisualOnly } from "./z23-music-brackets.measure-state.mjs";
@@ -383,10 +383,8 @@ async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOn
             next.on("pageerror", error => errors.push(error.message));
             try {
               await next.setViewportSize(VIEWPORTS[viewport]);
-              const url = new URL("/next/", captureOrigin);
-              url.searchParams.set("project", prepared.projectId);
-              for (const [key, value] of Object.entries(plan.query ?? {})) url.searchParams.set(key, value);
-              await next.goto(url.href);
+              await next.goto(nextProjectUrl({ origin: captureOrigin, projectId: prepared.projectId },
+                plan.query, region.app.entryPath));
               await assertReceipt(next, prepared.projectId, prepared.saved, "before state setup");
               const result = await withMeasurementState(plan, { page: next, viewport, saved: prepared.saved, report }, () =>
                 measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));

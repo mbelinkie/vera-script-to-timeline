@@ -11,6 +11,7 @@ import {
 } from "../src/presenter-recording-status.js";
 import { docOf, id, narration, rowOf, still } from "./support/row-direction-examples-v2.js";
 import { recordingsExample } from "./support/presenter-recordings-example.js";
+import { buildPickupScriptV2 } from "../src/pickup-script.js";
 
 /** TL#1928. Section 3 of the plan names words a to j; "T1 0-4" is Take 1's words 0 to 4. */
 const ONE = "a b c d e f g h i j.";
@@ -175,6 +176,18 @@ describe("the worked examples in section 3", () => {
     expect(states(retype(changed, " x ", " h "), readings)).toEqual(["recorded", "recorded"]);
   });
 
+  it("pickup script follows saved recording status through split, changed words and restoration", () => {
+    const { document, readings } = whole();
+    const divided = retype(document, "e f", "e. F");
+    expect(buildPickupScriptV2(divided, status(divided, readings)).canCreate).toBe(false);
+    const changed = retype(divided, " h ", " x ");
+    const result = buildPickupScriptV2(changed, status(changed, readings));
+    expect(result.passages.map(({ lines }) => lines.map(({ text }) => text))).toEqual([["F g x i j."]]);
+    expect(result.passages[0]!.before?.text).toBe("a b c d e.");
+    const restored = retype(changed, " x ", " h ");
+    expect(buildPickupScriptV2(restored, status(restored, readings)).canCreate).toBe(false);
+  });
+
   it("change word b after the two-take join, then type it back", () => {
     const { document, readings } = twoTakes();
     const changed = retype(retype(document, "e. F", "e, f"), " b ", " x ");
@@ -191,6 +204,8 @@ describe("moved, split, merged, deleted", () => {
     const [one, two] = document.activeDraft.blocks;
     const moved = { ...document, activeDraft: { ...document.activeDraft, blocks: [two!, one!] } };
     expect(told(moved, readings)).toEqual(["never_recorded none: ", "recorded chosen: T1 0-2"]);
+    expect(buildPickupScriptV2(moved, status(moved, readings)).passages.map(({ lines }) => lines.map(({ text }) => text)))
+      .toEqual([["d e f."]]);
   });
 
   it("a partly deleted sentence is changed; its neighbour is not", () => {

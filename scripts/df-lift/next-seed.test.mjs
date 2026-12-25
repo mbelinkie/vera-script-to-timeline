@@ -113,8 +113,9 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     assertCutaway(saved, report);
     assert.equal(report.allRows.nrq30, seedId("row", "nrq30"));
-    assert.equal(new URL(page.url()).pathname, "/");
-    assert.ok(await page.locator("[data-row-id]").count() > 0, "old app renders the seeded script");
+    // DF-65 (#1174): the seed's inventory reads the old editor, which stays at /classic.
+    assert.equal(new URL(page.url()).pathname, "/classic");
+    assert.ok(await page.locator("[data-row-id]").count() > 0, "old app renders the seeded script at /classic");
     const inputs = await loadFidelityInputs();
     await loadCompositionCoverage(inputs.regions.regions);
     const region = inputs.regions.regions.find((item) => item.id === "s03.dfz-next-frame.default");
@@ -152,6 +153,16 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
       // Transfer only this test browser's synthetic local enrollment, never a real credential.
       const context = await enrolledContext(browser, page);
       try {
+        // The normal address opens the same saved script in the rebuilt editor.
+        const entry = await context.newPage();
+        try {
+          await entry.goto(origin + "/?project=" + projectId);
+          await entry.locator(frame + '[data-state="ready"]').waitFor();
+          assert.equal(new URL(entry.url()).pathname, "/");
+          assert.equal(await entry.locator(frame).getAttribute("data-project-id"), projectId);
+          assert.ok(await entry.locator("#z20-script [data-z20-block]").count() > 0, "rebuilt editor renders the seeded script at /");
+          assert.equal(await entry.locator("#home-view, #script-rows").count(), 0, "the old editor is not at /");
+        } finally { await entry.close(); }
         const next = await context.newPage();
         const { requests, frames, settled } = recordNextRequests(next, origin);
         const responses = [];
