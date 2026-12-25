@@ -102,16 +102,22 @@ export async function sharedNextHost(frontDoorSecret?: string) {
       cleanup.push(() => browser.close());
     }
     const errors: string[] = [];
-    const open = async (who: CatalogPerson, query = ""): Promise<Page> => {
+    const open = async (who: CatalogPerson, query = "", project = projectId, prepare?: (page: Page) => Promise<unknown>): Promise<Page> => {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       await context.addCookies([{ name: "s", value: who, url: origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
       page.on("pageerror", error => errors.push(who + ": " + error.message));
-      await page.goto(`${origin}/next/?project=${projectId}${query}`);
+      await prepare?.(page);
+      await page.goto(`${origin}/next/?project=${project}${query}`);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       return page;
     };
-    return { admin, port: config.port, as, documents, errors, ids, open, projectId, stop };
+    /** The browser gateway, as a signed-in person's page calls it. */
+    const call = (who: CatalogPerson, path: string, method = "GET", body?: unknown, extra: Record<string, string> = {}) =>
+      fetch(origin + "/authoring" + path, { method, headers: { cookie: "s=" + who, origin, "sec-fetch-site": "same-origin",
+        "x-vera-authoring": "1", "x-vera-csrf": sessions.get("s=" + who)!.csrfToken, "content-type": "application/json", ...extra },
+        ...(body !== undefined && { body: JSON.stringify(body) }) });
+    return { admin, adminUrl: postgres.url("operator", database), as, call, config, port: config.port, documents, errors, ids, open, projectId, stop };
   } catch (error) { await stop().catch(() => undefined); throw error; }
 }

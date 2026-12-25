@@ -7,9 +7,12 @@ export const stillKind: SettingKind<number>;
 export const motionKind: SettingKind<ImageMotion>;
 export const barsKind: SettingKind<boolean>;
 export const titleKind: SettingKind<string, { expectedProjectVersion: number; clientMutationId: string; title: string }>;
+export const catalogNameLimit: number;
+export const catalogTitleKind: typeof titleKind;
+export function catalogRename(actorId: string | undefined, request?: typeof fetch): (path: string, init: RequestInit) => Promise<Response>;
 export function paceInUse(value: NarrationPace | null): { source: "manual" | "measured"; wpm: number } | null;
 export function createProjectSettings(options: SettingOptions & {
-  script?: () => unknown; onTitle?: (title: string) => void; onPace?: (pace: NarrationPace) => void; sharedCatalog?: boolean;
+  script?: () => unknown; onTitle?: (title: string) => void; onPace?: (pace: NarrationPace) => void; sharedCatalog?: boolean; actorId?: string;
 }): {
   title: SettingController<string>; pace: SettingController<NarrationPace>; still: SettingController<number>;
   motion: SettingController<ImageMotion>; bars: SettingController<boolean>;

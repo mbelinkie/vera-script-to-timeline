@@ -29,6 +29,7 @@ import {
   checkedDocument,
   checkedSettings,
   checkedStoredSettings,
+  defaultSettings,
   effectiveSettings,
   mergedSettings,
   requireJsonValue,
@@ -851,11 +852,12 @@ export class ProjectDocumentService {
     catch { throw new ProjectDocumentInputError("Selected quote template is unavailable for this project."); }
   }
 
-  private async transaction<T>(operation: (db: SqlClient) => Promise<T>): Promise<T> {
+  private async transaction<T>(operation: (db: SqlClient) => Promise<T>,
+    isolation: "SERIALIZABLE" | "READ COMMITTED" = "SERIALIZABLE"): Promise<T> {
     return await retryTransaction(async () => {
       const db = await this.pool.connect();
       try {
-        await db.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
+        await db.query("BEGIN ISOLATION LEVEL " + isolation);
         try {
           const result = await operation(db);
           await db.query("COMMIT");
@@ -889,7 +891,11 @@ export class ProjectDocumentService {
   }
 
   private async selectProject(db: SqlClient, projectId: string): Promise<ProjectRow> {
-    const result = await db.query<ProjectRow>(
+    // In shared mode the catalog's name and version are the only truth (Research #286).
+    // stt_projects.title keeps the name from the first open and is never read here.
+    const result = await db.query<ProjectRow>(this.auth.sharedCatalog ?
+      "SELECT s.id,p.name AS title,p.version::text AS project_version,s.linked_research_project_ids " +
+        "FROM stt_projects s JOIN public.projects p ON p.id=s.id WHERE s.id=$1" :
       "SELECT id,title,project_version::text,linked_research_project_ids FROM stt_projects WHERE id=$1",
       [projectId],
     );
@@ -1557,6 +1563,37 @@ export class ProjectDocumentService {
     });
   }
 
+  /** Script revision 0 and, with it, settings revision 1. */
+  private async insertFirstVersion(
+    db: SqlClient, projectId: string, creator: string, requestId: string, createDigest: string,
+    document: ReturnType<typeof checkedDocument>, settings: ReturnType<typeof checkedSettings> | undefined,
+  ): Promise<void> {
+    await db.query(
+      "INSERT INTO stt_document_heads(project_id,document_id,revision,document_json,content_digest,updated_by) " +
+        "VALUES($1,$2,0,$3,$4,$5)",
+      [projectId, document.document.id, document.documentJson, document.digest, creator],
+    );
+    await db.query(
+      "INSERT INTO stt_document_revisions(project_id,revision,document_id,expected_revision,actor_id," +
+        "client_mutation_id,request_digest,content_digest,document_json) " +
+        "VALUES($1,0,$2,NULL,$3,$4,$5,$6,$7)",
+      [projectId, document.document.id, creator, requestId, createDigest, document.digest, document.documentJson],
+    );
+    if (settings) {
+      await db.query(
+        "INSERT INTO stt_project_settings(project_id,settings_id,settings_revision,settings_json,content_digest,updated_by) " +
+          "VALUES($1,$2,1,$3,$4,$5)",
+        [projectId, settings.settings.id, settings.settingsJson, settings.digest, creator],
+      );
+      await db.query(
+        "INSERT INTO stt_settings_revisions(project_id,settings_revision,settings_id,expected_revision," +
+          "actor_id,client_mutation_id,request_digest,content_digest,settings_json) " +
+          "VALUES($1,1,$2,NULL,$3,$4,$5,$6,$7)",
+        [projectId, settings.settings.id, creator, requestId, createDigest, settings.digest, settings.settingsJson],
+      );
+    }
+  }
+
   async createProject(principal: PrincipalRef, input: CreateProjectInput): Promise<{
     project: ProjectView; documentRevision: number; documentDigest: string;
     duplicateDelivery: boolean;
@@ -1607,35 +1644,65 @@ export class ProjectDocumentService {
           "VALUES($1,$2,$3,$4,$5)",
         [projectId, title, creator, requestId, createDigest],
       );
-      await db.query(
-        "INSERT INTO stt_document_heads(project_id,document_id,revision,document_json,content_digest,updated_by) " +
-          "VALUES($1,$2,0,$3,$4,$5)",
-        [projectId, document.document.id, document.documentJson, document.digest, creator],
-      );
-      await db.query(
-        "INSERT INTO stt_document_revisions(project_id,revision,document_id,expected_revision,actor_id," +
-          "client_mutation_id,request_digest,content_digest,document_json) " +
-          "VALUES($1,0,$2,NULL,$3,$4,$5,$6,$7)",
-        [projectId, document.document.id, creator, requestId, createDigest, document.digest, document.documentJson],
-      );
-      if (settings) {
-        await db.query(
-          "INSERT INTO stt_project_settings(project_id,settings_id,settings_revision,settings_json,content_digest,updated_by) " +
-            "VALUES($1,$2,1,$3,$4,$5)",
-          [projectId, settings.settings.id, settings.settingsJson, settings.digest, creator],
-        );
-        await db.query(
-          "INSERT INTO stt_settings_revisions(project_id,settings_revision,settings_id,expected_revision," +
-            "actor_id,client_mutation_id,request_digest,content_digest,settings_json) " +
-            "VALUES($1,1,$2,NULL,$3,$4,$5,$6,$7)",
-          [projectId, settings.settings.id, creator, requestId, createDigest, settings.digest, settings.settingsJson],
-        );
-      }
+      await this.insertFirstVersion(db, projectId, creator, requestId, createDigest, document, settings);
       await this.auth.provisionFirstProducerInProjectTransaction(db, projectId, principal);
       const project = await this.selectProject(db, projectId);
       return { project: viewProject(project), documentRevision: 0,
         documentDigest: document.digest, duplicateDelivery: false };
     });
+  }
+
+  /**
+   * The first open of a catalog project's script (Research #286). Repeat-safe: the project id
+   * is the key, so every caller gets the same script. Any catalog member may do it; the
+   * membership lock is taken first and held to the end, and no member row is written.
+   *
+   * READ COMMITTED on purpose. Under SERIALIZABLE, first opens of different projects abort each
+   * other on these nearly empty tables. The primary key alone decides who makes the script.
+   */
+  async openCatalogProject(projectIdInput: string, principal: PrincipalRef): Promise<{
+    project: ProjectView; documentId: string; documentRevision: number; documentDigest: string; created: boolean;
+  }> {
+    if (!this.auth.sharedCatalog) throw new ProjectAuthError("action_not_allowed", 403);
+    const projectId = requireUuid(projectIdInput);
+    const creator = actorId(principal);
+    return await this.transaction(async (db) => {
+      await this.auth.authorizeInTransaction(db, projectId, principal, "view_document");
+      const existing = async () => {
+        const head = (await db.query<HeadRow>(
+          "SELECT document_id,revision::text,document_json,content_digest FROM stt_document_heads WHERE project_id=$1",
+          [projectId],
+        )).rows[0];
+        return head && { project: viewProject(await this.selectProject(db, projectId)), documentId: head.document_id,
+          documentRevision: int(head.revision), documentDigest: head.content_digest, created: false };
+      };
+      const saved = await existing();
+      if (saved) return saved;
+      const name = (await db.query<{ name: string }>("SELECT name FROM public.projects WHERE id=$1", [projectId])).rows[0]?.name;
+      if (name === undefined) throw missing();
+      const requestId = randomUUID();
+      const document = checkedDocument({
+        schemaVersion: "script-document/v2", id: randomUUID(), projectId, title: name,
+        activeDraft: { blocks: [], supportingItems: [] }, ideaOutline: [], extras: [],
+        liveHeadSequence: 0, liveStateVector: "", liveContentHash: "sha256:" + "0".repeat(64),
+      }, projectId);
+      const settings = defaultSettings(projectId, randomUUID());
+      const digest = fingerprint({ projectId, title: name, document: document.document, settings: settings.settings });
+      const inserted = await db.query<{ id: string }>(
+        "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
+          "VALUES($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING RETURNING id",
+        [projectId, name, creator, requestId, digest],
+      );
+      if (!inserted.rows[0]) {
+        // Another tab won. The insert waited for it, so its whole script is committed.
+        const winner = await existing();
+        if (!winner) throw unavailable();
+        return winner;
+      }
+      await this.insertFirstVersion(db, projectId, creator, requestId, digest, document, settings);
+      return { project: viewProject(await this.selectProject(db, projectId)), documentId: document.document.id,
+        documentRevision: 0, documentDigest: document.digest, created: true };
+    }, "READ COMMITTED");
   }
 
   async getProject(projectIdInput: string, principal: PrincipalRef): Promise<ProjectView> {

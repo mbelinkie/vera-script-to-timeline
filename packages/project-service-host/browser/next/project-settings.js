@@ -33,7 +33,7 @@ export const barsLabel = value => value ? "On" : "Off";
 export const barsKind = settingKind({ key: "hideEncodedBars", defaultValue: false, label: barsLabel,
   valid: value => typeof value === "boolean", note: nextBuild });
 
-const validTitle = value => typeof value === "string" && value.length >= 1 && value.length <= 300 && value.trim() === value;
+const validTitle = (value, longest = 300) => typeof value === "string" && value.length >= 1 && value.length <= longest && value.trim() === value;
 export const titleLabel = value => "“" + value + "”";
 /** The project's own name has its own address and version, not a key in the settings document. */
 export const titleKind = {
@@ -58,18 +58,48 @@ export const titleKind = {
   },
 };
 
+/** The VERA catalog's own limit for a project's name. */
+export const catalogNameLimit = 160;
+/** Where the catalog owns the name, only its shorter limit differs for the field. */
+export const catalogTitleKind = { ...titleKind, valid: value => validTitle(value, catalogNameLimit) };
+
+/**
+ * Sends the name field's save to the VERA catalog, the one place a name is stored (Research #286).
+ * Reads stay in Authoring, which shows the catalog's name. Research has its own session and
+ * anti-forgery token, so first make sure it is signed in as the person using this page.
+ */
+export function catalogRename(actorId, request = fetch) {
+  return async (path, init) => {
+    if (init.method !== "PATCH") return request(path, init);
+    const { title, expectedProjectVersion, clientMutationId } = JSON.parse(init.body);
+    const { credentials, cache, redirect, signal } = init;
+    const shared = { credentials, cache, redirect, signal };
+    const session = await request("/api/session", { ...shared, method: "GET" });
+    const identity = session.ok ? await session.json() : null;
+    if (!actorId || identity?.user?.id !== actorId || typeof identity.csrfToken !== "string") return new Response(null, { status: 403 });
+    const projectId = path.slice(path.lastIndexOf("/") + 1);
+    const response = await request("/api/projects/" + projectId, { ...shared, method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-VERA-CSRF": identity.csrfToken },
+      body: JSON.stringify({ name: title, expectedVersion: expectedProjectVersion, idempotencyKey: clientMutationId }) });
+    if (!response.ok) return response;
+    const saved = await response.json();
+    return Response.json({ clientMutationId, project: { projectId: saved?.id, title: saved?.name, projectVersion: saved?.version } });
+  };
+}
+
 /**
  * onTitle and onPace hear only values the server has confirmed.
- * sharedCatalog: the VERA catalog owns the project's name, so it can only be shown here.
+ * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, ...options }) {
+export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, actorId, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
     appearance: createAppearanceSettings(access),
     countdown: createCountdownSettings(access),
     background: createImageBackgroundSettings(access),
-    title: createSettingController(titleKind, access, { readOnly: sharedCatalog }),
+    title: sharedCatalog ? createSettingController(catalogTitleKind, access, { request: catalogRename(actorId, access.request) }) :
+      createSettingController(titleKind, access),
     pace: createSettingController(paceKind, access),
     still: createSettingController(stillKind, access),
     motion: createSettingController(motionKind, access),
