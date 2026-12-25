@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
-import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
+import { assertReceipt, holdCommentRefresh, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 import { execFileSync } from "node:child_process";
 import { bracketEndpoints } from "../../packages/project-service-host/browser/next/z22-data.js";
 import { primaryOrdinals } from "../../packages/project-service-host/browser/next/z22-annotations.js";
@@ -437,6 +437,7 @@ async function assertViewerProse({ browser, viewer, origin, projectId, saved, re
   assert.equal(region?.status, "pending");
   await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
     const page = await session.context.newPage();
+    await holdCommentRefresh(page);
     const traffic = recordNextRequests(page, session.origin);
     const errors = [];
     let navigations = 0;

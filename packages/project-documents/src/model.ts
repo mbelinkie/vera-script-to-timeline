@@ -15,7 +15,7 @@ import settingsV2Schema from "../../../contracts/authoring-project-settings-v2.s
 
 export type ErrorCode = "invalid_request" | "not_found" | "version_conflict" |
   "setting_conflict" | "idempotency_conflict" | "already_exists" | "service_unavailable" |
-  "content_mismatch";
+  "content_mismatch" | "dictionary_limit_reached";
 
 export class ProjectDocumentError extends Error {
   override readonly name = "ProjectDocumentError";

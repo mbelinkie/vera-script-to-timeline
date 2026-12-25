@@ -4,6 +4,7 @@ import { isAuthoringRole, canEditAuthoring } from "./authoring-role.js";
 // Narrow, page-scoped account authority for comment editing only. No lease on read,
 // no local session proof, no document writer and no lease stored in the saved receipt.
 const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
+const OWN = ["edit", "delete"];
 const denied = () => Object.assign(new Error("Comment editing access changed."), {status: 403});
 
 // An archived project takes no comments, so it gets no capability (Research #286).
@@ -44,6 +45,8 @@ export function createCommentAccountCapability({mode, projectId, access, headers
   return Object.freeze({
     get active() { return !lifetime.signal.aborted; },
     projectId,
+    /** The signed-in person, to tell their own messages from everyone else's. */
+    actorId: basis.actorId,
     get canStatus() { return canEditAuthoring(basis.role) && !lifetime.signal.aborted; },
     dispose,
     async capture(head, anchor) {
@@ -59,6 +62,15 @@ export function createCommentAccountCapability({mode, projectId, access, headers
     },
     async create(input) {
       if (busy || input?.operation?.kind !== "create") throw denied();
+      busy = true;
+      try {
+        await verify();
+        return await send("/comments/operations", "POST", input);
+      } finally { busy = false; }
+    },
+    // Changing your own message needs no editing lease, in any role. The server checks whose it is.
+    async own(input) {
+      if (busy || !OWN.includes(input?.operation?.kind)) throw denied();
       busy = true;
       try {
         await verify();

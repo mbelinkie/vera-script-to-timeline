@@ -22,7 +22,7 @@ const at = (label: string) => {
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 type Who = "owner" | "editor" | "researcher" | "viewer";
-export type Message = { who: Who; at: string; body: string };
+export type Message = { who: Who; at: string; body: string; edited?: { at: string; body: string } };
 type Thread = { key: string; type?: "citation" | "productionNote"; row: string; quote: string; messages: Message[]; resolvedAt?: string };
 
 // The approved file's ROWS. The words after "|" are cut from the script later, so their threads go stale.
@@ -36,7 +36,8 @@ const ROWS: Record<string, string> = {
 // Its SEED, in the same order. Mira is the signed-in Editor; Dana is the Viewer.
 const THREADS: Thread[] = [
   { key: "t1", row: "s01", quote: "Its painted doors had swollen slightly in the damp,", messages: [
-    { who: "viewer", at: "Tue 09:02", body: "Do we have a shot of the doors? Otherwise this line is doing all the work." }] },
+    { who: "viewer", at: "Tue 09:02", body: "Do we have a shot of the doors?",
+      edited: { at: "Tue 09:10", body: "Do we have a shot of the doors? Otherwise this line is doing all the work." } }] },
   { key: "t2", type: "citation", row: "s02", quote: "built in 1931,", messages: [
     { who: "owner", at: "Mon 11:40", body: "Harbor Authority, Annual Report 1932, p. 14. The terminal opened to passengers on 3 May 1931." }] },
   { key: "t3", type: "productionNote", row: "s02", quote: "The terminal was built", messages: [
@@ -44,7 +45,8 @@ const THREADS: Thread[] = [
   { key: "t4", row: "s03", quote: "copied each route by hand,", messages: [
     { who: "owner", at: "Mon 14:12", body: "“Copied” undersells it. She rewrites the routes and leaves room between them." },
     { who: "owner", at: "Mon 14:30", body: "Agreed. @mira could it say she wrote each route out by hand?" },
-    { who: "editor", at: "Mon 15:02", body: "Leaving this open until @wren hears it read back." }] },
+    { who: "editor", at: "Mon 15:02", body: "Leaving this open until Wren hears it.",
+      edited: { at: "Mon 15:20", body: "Leaving this open until @wren hears it read back." } }] },
   { key: "t5", type: "citation", row: "s03", quote: "copied each route by hand,", messages: [
     { who: "editor", at: "Mon 16:40", body: "Interview with the caretaker, recorded 12 Aug, 04:10–04:52 (in Research)." }] },
   { key: "t6", type: "productionNote", row: "s04", quote: "watched the clock instead of the tide.", messages: [
@@ -62,7 +64,7 @@ const THREADS: Thread[] = [
 
 export type SavedView = { commentRevision: number; documentRevision: number; threads: { id: string; type: string; resolved: boolean;
   history: { kind: string; actorId: string }[];
-  attachment: { status: string }; messages: { id: string; actorId: string; body: string; postedAt?: string }[] }[] };
+  attachment: { status: string }; messages: { id: string; actorId: string; body: string; postedAt?: string; versions?: { body: string }[] }[] }[] };
 
 export async function commentDesignFixture() {
   const h = await accountFixture();
@@ -115,6 +117,10 @@ export async function commentDesignFixture() {
       await apply(message.who, message.at, index ? { kind: "reply", ...common } : { kind: "create", ...common,
         ...(thread.type && { type: thread.type }),
         anchor: { kind: "text", blockId: row.id, startTokenId: tokens[0]!.id, endTokenId: tokens.at(-1)!.id } });
+    }
+    for (const [index, message] of thread.messages.entries()) {
+      if (message.edited) await apply(message.who, message.edited.at, { kind: "edit", threadId, messageId: messages[thread.key]![index]!,
+        body: message.edited.body, mentionActorIds: [] });
     }
     if (thread.resolvedAt) await apply("owner", thread.resolvedAt, { kind: "resolve", threadId });
   }

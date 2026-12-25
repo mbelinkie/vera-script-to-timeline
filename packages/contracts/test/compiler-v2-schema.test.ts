@@ -623,6 +623,15 @@ describe("v2 compiler, timeline, and build report contracts", () => {
       derivedBinding.stillBackground = invalid;
       expect(validateDependencies(derivedPreparation)).toBe(false);
     }
+    const blurredBackground = { mode: "blurred_copy", width: 1920, height: 1080 };
+    derivedBinding.stillBackground = blurredBackground;
+    expectValid(validateDependencies, derivedPreparation);
+    for (const invalid of [
+      { ...blurredBackground, width: 0 }, { ...blurredBackground, color: "#336699" }, { mode: "blurred_copy" },
+    ]) {
+      derivedBinding.stillBackground = invalid;
+      expect(validateDependencies(derivedPreparation)).toBe(false);
+    }
     delete derivedBinding.stillBackground;
     const reusedStill = structuredClone(dependencies);
     reusedStill.preparedMedia[0]!.stillBackground = stillBackground;

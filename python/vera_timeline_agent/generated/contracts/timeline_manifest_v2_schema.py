@@ -51,6 +51,7 @@ class YouTubePageCompositeV1(TypedDict):
     player: Player
     clip: Clip
     fill: Literal["#000000"]
+    beyondPage: NotRequired[Literal["#FFFFFF"]]
     framing: script_document_v2_schema.YouTubePresentationCropV2
 
 
@@ -93,7 +94,7 @@ class StillFramePictureTreatmentV2(TypedDict):
     pictureKind: Literal["image", "capture", "graphic"]
     framingPolicy: Literal["contain", "cover", "native"]
     imageMotion: NotRequired[script_document_v2_schema.ImageMotionV1]
-    background: NotRequired[compiler_dependencies_v2_schema.SolidStillBackgroundV1]
+    background: NotRequired[compiler_dependencies_v2_schema.StillBackgroundV1]
 
 
 class SlatePictureTreatmentV2(TypedDict):

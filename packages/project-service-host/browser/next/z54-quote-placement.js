@@ -2,7 +2,7 @@
 // writer, not this controller, resolves canonical quote data and saves it.
 import { readSelection } from "./z51-selection-toolbar.js";
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity } from "./z54-quote-placement-model.js";
-import { rowGaps } from "../rows-editor.js";
+import { rowGaps } from "../row-model.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 
 const key = value => JSON.stringify(value);

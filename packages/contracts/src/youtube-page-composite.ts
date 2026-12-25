@@ -1,5 +1,5 @@
 import type {
-  PixelSizeV1, YouTubePageCompositeV1, YouTubePageInputV1, YouTubePresentationCropV2, YouTubePresentationV2,
+  PixelSizeV1, YouTubePresentationCommentRectV2, YouTubePageCompositeV1, YouTubePageInputV1, YouTubePresentationCropV2, YouTubePresentationV2,
 } from "./generated/contracts-v2.js";
 import {
   evaluateYouTubePresentation, PAGE_HEIGHT, PAGE_WIDTH, type EvaluationInput,
@@ -30,6 +30,17 @@ export function youTubePlayerFromLogical(rect: PageUnitRect | null,
   const scale = PAGE_WIDTH / viewport.width;
   const player = { x: rect.x * scale, y: rect.y * scale, width: rect.width * scale, height: rect.height * scale };
   return pageRectInside(player) ? player : null;
+}
+
+/** Convert the first comment, measured in capture pixels; null when it cannot describe this page. */
+export function youTubeCommentFromRaster(rect: PageUnitRect, textRight: number | null, raster: PixelSizeV1):
+  Omit<YouTubePresentationCommentRectV2, "revisionId"> | null {
+  if (!samePageShape(raster)) return null;
+  const unit = PAGE_WIDTH / raster.width;
+  const comment = { x: rect.x * unit, y: rect.y * unit, width: rect.width * unit, height: rect.height * unit };
+  if (!pageRectInside(comment)) return null;
+  const right = textRight === null ? NaN : textRight * unit;
+  return { ...comment, ...(right > comment.x && right <= PAGE_WIDTH ? { textRight: right } : {}) };
 }
 
 /**
@@ -122,6 +133,7 @@ export function youTubePageComposite(state: YouTubePresentationV2,
     player,
     clip: fitClipInPlayer(player, page.clip),
     fill: "#000000",
+    ...(pageRectInside({ ...framing, height: framing.width * 9 / 16 }) ? {} : { beyondPage: "#FFFFFF" as const }),
     framing: { ...framing },
   };
 }

@@ -16,6 +16,7 @@ from vera_timeline_agent import three_way_compare_cli as cli
 from vera_timeline_agent.build_compiler_bridge import BridgeOutput
 from vera_timeline_agent.music_input import DEFAULT_ROW_AUDIO_TREATMENT
 from vera_timeline_agent.readback_timeline_cli import _load_readback_package
+from vera_timeline_agent.review_target_rules import inbound_review
 from vera_timeline_agent.row_timeline_map import make_row_timeline_map
 from vera_timeline_agent.v2_package import _compiler_hash
 from vera_timeline_agent.workflow_v2 import load_verified_package_v2
@@ -89,6 +90,7 @@ def verified(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             }
             for row in saved["rows"]
         ],
+        "transitions": [],
     }
     build = package.root / "Builds" / saved["buildId"]
     return {
@@ -428,6 +430,88 @@ def test_reconcile_to_new_script(case: dict[str, Any], tmp_path: Path) -> None:
     with pytest.raises(FileExistsError):
         cli.compare_offline(**kwargs)
 
+    # The next outbound review puts the row back, until Resolve changes it again.
+    given = _run(case)["outboundReviewInput"]
+    (queued,) = given["resolveCorrections"]
+    assert queued["rows"] == [row["rowId"]] and given["resolveChangedRows"] == []
+    item["changes"]["durationFrames"]["after"] = 80
+    case["observation_path"].write_text(json.dumps(observation))
+    given = _run(case)["outboundReviewInput"]
+    assert given["resolveCorrections"] == []
+    assert given["staleCorrections"] == given["resolveChangedRows"] == [row["rowId"]]
+
+
+def test_an_older_read_loads_with_trimmed_clips_marked_unreadable(
+    case: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reads saved before #2067 don't say whether a clip is turned on."""
+    observation = copy.deepcopy(case["observation"])
+    item = observation["rows"][0]["items"][0]
+    item.update(
+        status=["trimmed"], changes={"durationFrames": {"before": 100, "after": 90}}
+    )
+    reviewed = []
+
+    def review(given: Any, *rest: Any) -> Any:
+        reviewed.append(given["observation"]["rows"][0]["items"][0]["enabled"])
+        return inbound_review(given, *rest)
+
+    monkeypatch.setattr(cli, "inbound_review", review)
+    for read in ({}, {"enabled": True}):
+        item.update(read)
+        case["observation_path"].write_text(json.dumps(observation))
+        cli.compare_offline(
+            baseline_output=case["output"],
+            observation=case["observation_path"],
+            script=case["script"],
+            dependencies=case["dependencies"],
+            bridge=_bridge(case),
+            inbound=True,
+        )
+    assert reviewed == [None, True]
+
+
+def test_reconcile_stops_when_resolve_changed_again(
+    case: dict[str, Any], tmp_path: Path
+) -> None:
+    observation = copy.deepcopy(case["observation"])
+    row = observation["rows"][0]
+    row["items"][0].update(
+        status=["trimmed"], changes={"durationFrames": {"before": 100, "after": 90}}
+    )
+    case["observation_path"].write_text(json.dumps(observation))
+    latest = tmp_path / "latest.json"
+    target = tmp_path / "next.json"
+    kwargs = dict(
+        baseline_output=case["output"],
+        observation=case["observation_path"],
+        script=case["script"],
+        dependencies=case["dependencies"],
+        bridge=_bridge(case),
+        inbound=True,
+        answers={row["rowId"]: "Keep current script"},
+    )
+    # Without a later read of its own, the review says it did not check.
+    assert cli.compare_offline(**kwargs)["resolveRecheck"] == {"status": "not checked"}
+    same = cli.compare_offline(**kwargs, latest_observation=case["observation_path"])
+    assert same["resolveRecheck"] == {"status": "not checked"}
+
+    latest.write_text(json.dumps(observation))
+    same = cli.compare_offline(**kwargs, latest_observation=latest)
+    assert same["resolveRecheck"] == {"status": "unchanged"}
+    assert same["inboundReview"]["canReconcile"]
+
+    row["items"][0]["changes"]["durationFrames"]["after"] = 80
+    latest.write_text(json.dumps(observation))
+    changed = cli.compare_offline(**kwargs, latest_observation=latest)
+    assert changed["resolveRecheck"]["rows"] == [row["rowId"]]
+    assert not changed["inboundReview"]["canReconcile"]
+    with pytest.raises(ValueError, match="Resolve changed again"):
+        cli.compare_offline(
+            **kwargs, latest_observation=latest, reconciled_script=target
+        )
+    assert not target.exists()
+
 
 def test_unplaced_clip_blocks_writes_but_keeps_the_inbound_cards(
     case: dict[str, Any], tmp_path: Path
@@ -441,6 +525,8 @@ def test_unplaced_clip_blocks_writes_but_keeps_the_inbound_cards(
     del clip["eventId"]
     clip.update(status=["added"], startFrame=None, durationFrames=None, changes={})
     observation["rows"].append({"rowId": None, "items": [clip]})
+    for item in (i for r in observation["rows"] for i in r["items"]):
+        item["enabled"] = True  # A current read, which can be accepted (#2100).
     observation["differenceCount"] = 2
     case["observation_path"].write_text(json.dumps(observation))
     target = tmp_path / "next.json"

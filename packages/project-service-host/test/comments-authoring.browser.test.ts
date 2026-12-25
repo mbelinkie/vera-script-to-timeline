@@ -32,7 +32,7 @@ async function actor(browser: Browser, h: Fixture, who: string, project = h.proj
   const page = await context.newPage();
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
-  await page.goto(h.origin + "/?project=" + project);
+  await page.goto(h.origin + "/classic?project=" + project);
   if (who === "outsider") {
     await expect.poll(() => page.locator("#account-access-ended").isVisible(), wait).toBe(true);
   } else {

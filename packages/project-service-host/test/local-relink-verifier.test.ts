@@ -12,7 +12,7 @@ import type { NarrationBlockV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@ver
 import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlPool } from "@vera/project-authorization";
 import {
   applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
-  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService, type LocalFileRelinkSave,
+  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration, ProjectDocumentService, type LocalFileRelinkSave,
 } from "@vera/project-documents";
 import { expect, it } from "vitest";
 
@@ -87,6 +87,7 @@ async function openProject(w: Fixture) {
   await applyProjectHistoryMigration(db);
   await applyProjectIdeasMigration(db);
   await applyProjectSubtitleCopiesMigration(db);
+  await applyProjectDictionaryMigration(db);
   const pool: SqlPool = { connect: async () => db };
   const auth = new ProjectAuthorizationService(pool);
   const service = new ProjectDocumentService(pool, auth, undefined, undefined, undefined, createLocalRelinkVerifier(w.roots));

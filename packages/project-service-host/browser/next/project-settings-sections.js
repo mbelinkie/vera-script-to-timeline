@@ -352,7 +352,7 @@ function delivery({ h, add, readOnly }) {
 
 const groups = [
   ["producer", "Producers", "Everything in both modes, including settings, managing members, approving and releasing.", "Can write the script"],
-  ["editor", "Editors", "Write the script and do everything in Research. Can’t change settings or manage members."],
+  ["editor", "Editors", "Research and write the script. Can’t change shared settings or manage members."],
   ["researcher", "Researchers", "Everything in Research. In Authoring, read and comment only.", "Research and read"],
   ["viewer", "Viewers", "Read both modes. Comment in Authoring."],
 ];

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import {
   applyRowEditV2, roleLessRowAudioRoleV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
@@ -31,6 +31,7 @@ import {
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type YouTubePresentationSave, type ProjectDocumentService } from "@vera/project-documents";
+import { createLocalFileAuthoring, isLocalFileRoute } from "./local-file-authoring.js";
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
@@ -39,7 +40,7 @@ import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentatio
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
-import { serveNextAsset } from "./next-assets.js";
+import { isProjectEntry, serveNextAsset } from "./next-assets.js";
 import { createScriptPreviewHttp, PREVIEW_ROUTE, type ScriptPreviewPort } from "./script-preview-http.js";
 import { PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
@@ -55,8 +56,34 @@ export function placePreparedRowAudioV2(document: ScriptDocumentV2, expectedRevi
 
 let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
 
-const ASSETS = new Map<string, readonly [string, string]>([
+// Stable public paths consumed by both shells (including transitive imports).
+// Do not retire these with the classic view. Generated schema/collaboration
+// modules are handled by their existing dedicated routes.
+const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
+  ["/range-proposal.js", ["range-proposal.js", "text/javascript; charset=utf-8"]],
+  ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
+  ["/live-authoring.js", ["live-authoring.js", "text/javascript; charset=utf-8"]],
+  ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],
+  ["/stash-actions.js", ["stash-actions.js", "text/javascript; charset=utf-8"]],
+  ["/research-panel.js", ["research-panel.js", "text/javascript; charset=utf-8"]],
+  ["/contracts/browser/authoring-v2-json.js", ["../../contracts/browser/authoring-v2-json.js", "text/javascript; charset=utf-8"]],
+  ["/research-still-panel.js", ["research-still-panel.js", "text/javascript; charset=utf-8"]],
+  ["/footage-player.js", ["footage-player.js", "text/javascript; charset=utf-8"]],
+  ["/footage-trim-timing.js", ["footage-trim-timing.js", "text/javascript; charset=utf-8"]],
+  ["/research-search.js", ["research-search.js", "text/javascript; charset=utf-8"]],
+  ["/lower-third.js", ["lower-third.js", "text/javascript; charset=utf-8"]],
+  ["/visual-selection.js", ["visual-selection.js", "text/javascript; charset=utf-8"]],
+  ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
+  ["/row-model.js", ["row-model.js", "text/javascript; charset=utf-8"]],
+  ["/comment-model.js", ["comment-model.js", "text/javascript; charset=utf-8"]],
+  ["/history-comparison-model.js", ["history-comparison-model.js", "text/javascript; charset=utf-8"]],
+]);
+
+// Classic entry and view assets. Keep these until their supported callers
+// have a verified replacement or an explicit retirement decision.
+const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
+  ["/classic", ["index.html", "text/html; charset=utf-8"]],
   ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
   ["/clip-breaker.css", ["clip-breaker.css", "text/css; charset=utf-8"]],
   ["/clip-breaker.js", ["clip-breaker.js", "text/javascript; charset=utf-8"]],
@@ -65,7 +92,7 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/clip-breaker-physics.js", ["clip-breaker-physics.js", "text/javascript; charset=utf-8"]],
   ["/clip-breaker-observer.js", ["clip-breaker-observer.js", "text/javascript; charset=utf-8"]],
   ["/account-panel.js", ["account-panel.js", "text/javascript; charset=utf-8"]],
-  ["/live-authoring.js", ["live-authoring.js", "text/javascript; charset=utf-8"]],
+  ["/typed-drafts.js", ["typed-drafts.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.js", ["collaboration-panel.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.css", ["collaboration-panel.css", "text/css; charset=utf-8"]],
   ["/history-panel.css", ["history-panel.css", "text/css; charset=utf-8"]],
@@ -75,37 +102,24 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/history-restore.js", ["history-restore.js", "text/javascript; charset=utf-8"]],
   ["/comments-panel.css", ["comments-panel.css", "text/css; charset=utf-8"]],
   ["/comments-panel.js", ["comments-panel.js", "text/javascript; charset=utf-8"]],
-  ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],
   ["/comments-composer.js", ["comments-composer.js", "text/javascript; charset=utf-8"]],
   ["/comments-authoring.js", ["comments-authoring.js", "text/javascript; charset=utf-8"]],
   ["/account-panel.css", ["account-panel.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
-  ["/stash-actions.js", ["stash-actions.js", "text/javascript; charset=utf-8"]],
   ["/stash-panel.js", ["stash-panel.js", "text/javascript; charset=utf-8"]],
   ["/stash-row-editor.js", ["stash-row-editor.js", "text/javascript; charset=utf-8"]],
   ["/stash-row-editor.css", ["stash-row-editor.css", "text/css; charset=utf-8"]],
-  ["/research-panel.js", ["research-panel.js", "text/javascript; charset=utf-8"]],
-  ["/contracts/browser/authoring-v2-json.js", ["../../contracts/browser/authoring-v2-json.js", "text/javascript; charset=utf-8"]],
-  ["/research-still-panel.js", ["research-still-panel.js", "text/javascript; charset=utf-8"]],
-  ["/footage-player.js", ["footage-player.js", "text/javascript; charset=utf-8"]],
-  ["/footage-trim-timing.js", ["footage-trim-timing.js", "text/javascript; charset=utf-8"]],
-  ["/research-search.js", ["research-search.js", "text/javascript; charset=utf-8"]],
-  ["/lower-third.js", ["lower-third.js", "text/javascript; charset=utf-8"]],
   ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.js", ["rows-editor.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
   ["/narration-editor.js", ["narration-editor.js", "text/javascript; charset=utf-8"]],
-  ["/range-proposal.js", ["range-proposal.js", "text/javascript; charset=utf-8"]],
   ["/narration-editor.css", ["narration-editor.css", "text/css; charset=utf-8"]],
-  ["/visual-selection.js", ["visual-selection.js", "text/javascript; charset=utf-8"]],
-  ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
-  ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
 ]);
 /** Page files read from the checkout. They use no account, API or database, so
  * shared mode serves them without a maintenance lease. Anything not listed
  * here, or not a GET, takes one. */
 export function isPublicAssetRequest(method: string | undefined, path: string): boolean {
-  return method === "GET" && (ASSETS.has(path) || path === "/next" || path.startsWith("/next/") ||
+  return method === "GET" && (SHARED_AUTHORING_ASSETS.has(path) || LEGACY_AUTHORING_ASSETS.has(path) || path === "/next" || path.startsWith("/next/") ||
     path === "/ev24-lower-third-schema.js" || path === "/ev24-table-schema.js" || path === "/collaboration-client.js");
 }
 // History exposes saved list/detail/comparison reads and checkpoint operations.
@@ -117,10 +131,20 @@ export function isHistoryBrowserRoute(path: string, method: string): boolean {
   return method === "GET" ? !match[2] : method === "POST" && (!match[1] || !!match[2]);
 }
 
+// Dictionary operations are independent of script writes. Keep method and path
+// matching shared across the browser gateway and the collaboration routing seam.
+export function isDictionaryBrowserRoute(path: string, method: string): boolean {
+  const match = /^\/projects\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/dictionary(?:\/(words)(?:\/([^/]+))?)?$/u.exec(path);
+  if (!match) return false;
+  return (method === "GET" && match[1] === undefined) ||
+    (method === "POST" && match[1] === "words" && match[2] === undefined) ||
+    (method === "DELETE" && match[2] !== undefined);
+}
+
 const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document|\/settings|\/quote-template-options)?$/u;
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 // Read only: recordings are published by the local import, never by the page.
-const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
+const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/status|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
 const LIBRARY_COUNTS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/library-counts$/iu;
@@ -131,6 +155,7 @@ const RESEARCH_MUSIC = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12
 const RESEARCH_AUDIO = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/audio(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/iu;
 const BUILD_DISPLAY = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/builds\/latest-display$/u;
 const MUSIC_WARNINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/music-warnings$/u;
+const RESOLVE_INVENTORY = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/resolve-inventory$/u;
 const RESEARCH_QUOTE_PICTURE = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quote-pictures\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu;
 const PROMPTER_EXPORT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/prompter-export$/u;
 const SORTING_TRIAL = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/sorting-trial$/u;
@@ -490,18 +515,23 @@ function researchStashRequest(value: unknown) {
 
 const VISUAL_KINDS = new Set([
   "add_visual_on_selection", "change_visual_type", "delete_visual",
-  "set_visual_range", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
+  "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
   "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
-  "edit_table_highlights",
+  "edit_table_highlights", "edit_presenter_choices",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
 function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
-  if (!record(value) || !VISUAL_KINDS.has(String(value.kind)) || !id(value.blockId) ||
-      value.kind !== "set_on_camera_framing_range" && !id(value.slotId)) return null;
+  if (!record(value) || !VISUAL_KINDS.has(String(value.kind)) || !id(value.blockId)) return null;
+  if (value.kind === "swap_ranges") {
+    if (!exact(value, ["kind", "blockId", "firstSlotId", "secondSlotId"]) ||
+        !id(value.firstSlotId) || !id(value.secondSlotId) || value.firstSlotId === value.secondSlotId) return null;
+    return { kind: "swap_ranges", blockId: value.blockId, firstSlotId: value.firstSlotId, secondSlotId: value.secondSlotId };
+  }
+  if (value.kind !== "set_on_camera_framing_range" && !id(value.slotId)) return null;
   switch (value.kind) {
     case "move_visual_to_row": {
       const keys = ["kind", "blockId", "slotId", "destinationBlockId"];
@@ -579,6 +609,9 @@ function usesProjectVisualHold(row: ScriptDocumentV2["activeDraft"]["blocks"][nu
 function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
   if (!record(value) || !REVISIONED_ROW_KINDS.has(String(value.kind))) return null;
   switch (value.kind) {
+    case "edit_presenter_choices":
+      if (!isPresenterChoicesCommandV2(value)) return null;
+      break;
     case "edit_table_highlights":
       if (!validTableHighlightCommandV2(value) || !uuid(value.rowId) || !uuid(value.overlayId) ||
           (value.edit.kind === "set_word" && !uuid(value.edit.tokenId))) return null;
@@ -734,7 +767,7 @@ async function resolveResearchQuote(
 export interface AuthoringResearchAccess {
   catalog: AuthoringResearchCatalog;
   /** A Research read needs view permission; a script insertion needs edit permission. */
-  authorizeTimelineProject(projectId: string, action?: "view_document" | "edit_document"): Promise<void>;
+  authorizeTimelineProject(projectId: string, action?: "view_document" | "work_beside_script" | "edit_document"): Promise<void>;
 }
 
 const RESEARCH_HEADERS = {
@@ -855,6 +888,7 @@ export function createAuthoringHandler(
   readSavedHead: (request: Request) => Promise<Response> = projects,
   youtubePresentation?: YouTubePresentationHostPort,
   scriptPreview?: ScriptPreviewPort,
+  localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
 ) {
   // #84: a signed-in session has only the changed-range Undo, not the older whole-clip replacement.
   const replaceFootage = trustedAccountBrowser ? undefined : saveFootageReplacement;
@@ -979,7 +1013,13 @@ export function createAuthoringHandler(
         headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
       });
     }
-    const asset = request.method === "GET" ? ASSETS.get(url.pathname) : undefined;
+    // Keep the chooser at bare root; a root address naming a project uses the
+    // rebuilt shell and its existing asset headers. An empty or malformed link
+    // stays with the chooser, which says what to enter. API authorization is unchanged.
+    if (request.method === "GET" && isProjectEntry(url)) {
+      return await serveNextAsset(request);
+    }
+    const asset = request.method === "GET" ? (SHARED_AUTHORING_ASSETS.get(url.pathname) ?? LEGACY_AUTHORING_ASSETS.get(url.pathname)) : undefined;
     if (asset) {
       const [file, mime] = asset;
       const contents = await readFile(new URL(`../browser/${file}`, import.meta.url), "utf8");
@@ -1056,14 +1096,15 @@ export function createAuthoringHandler(
     const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
+    const localFileRoute = !trustedAccountBrowser && isLocalFileRoute(path, request.method);
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
-    const allowed = countdownRoute || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = isDictionaryBrowserRoute(path, request.method) || countdownRoute || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
-      visualHoldDefault || (musicWarnings && request.method === "GET") ||
+      visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
       (PRESENTER_RECORDINGS.test(path) && request.method === "GET" && request.body === null) ||
-      (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
+      ((BUILD_DISPLAY.test(path) || RESOLVE_INVENTORY.test(path)) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
         !isScriptPreview && !isResearchMedia && !isResearchLibraryMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
@@ -1087,6 +1128,7 @@ export function createAuthoringHandler(
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
     }
+    if (localFileRoute) return await localFiles(request, path);
     if (restoreRoute && !trustedAccountBrowser) {
       // Local enrollment is not a live write session. Do not accept a browser
       // supplied live basis or session; the API applies the durable room guard.
@@ -1257,6 +1299,11 @@ export function createAuthoringHandler(
           const existing = owner.payload.youtubePresentation;
           const pins: import("./youtube-presentation-projection.js").PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
           if (!pins) return researchResponse(422, { error: "youtube_presentation_selection_unavailable" });
+          // Turning a page back on measures it again, for one saved before VERA measured its player or comment.
+          const measured = existing && command.edit.kind === "set_enabled"
+            ? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId) : pins;
+          const measurements = measured?.capture.revisionId === pins.capture.revisionId &&
+            measured.capture.rasterDigest === pins.capture.rasterDigest ? measured : undefined;
           const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
             command.rowId, command.payloadId, request.signal);
           evidence = { documentId: head.document.id, rowEditRevision: body.expectedRowEditRevision,
@@ -1264,7 +1311,8 @@ export function createAuthoringHandler(
             sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
             researchClip: owner.researchClip, frameBinding: owner.frameBinding,
             selectedSourceRange: owner.selectedSourceRange, capture: pins.capture, template: pins.template,
-            ...(pins.measuredPlayer ? { measuredPlayer: pins.measuredPlayer } : {}), timing };
+            ...(measurements?.measuredPlayer ? { measuredPlayer: measurements.measuredPlayer } : {}),
+            ...(measurements?.measuredComment ? { measuredComment: measurements.measuredComment } : {}), timing };
         }
         await authorizeTimelineProject(projectId, "edit_document");
         const latest = await read();
@@ -2413,6 +2461,14 @@ export function createAuthoringHandler(
           if (!validation.valid && !(clearingMatch && validation.diagnostics.every((item) =>
               item.severity === "warning" || item.code === "MUSIC_MATCH_INVALID"))) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
+          }
+          if (rowCommand.kind === "edit_presenter_choices") {
+            // Saving is refused to a Viewer anyway; refuse the choice itself, before the page shows it.
+            try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
+            catch (error) {
+              if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
+              throw error;
+            }
           }
           let needsProjectHold = false;
           const blocks = document.activeDraft.blocks;

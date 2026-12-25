@@ -29,6 +29,43 @@ it("shows typing in another row, and in the same row keeps both people's words a
   });
 }, 90_000);
 
+// #2119: the joined words may already occur in the destination. B's caret must
+// follow their original tokens, not the first equal substring or a lost row.
+it.each([
+  { label: "duplicate word", first: "river water and stones", offset: 26 },
+  { label: "identical rows", first: "water", offset: 9 },
+  { label: "distinct control", first: "river and stones", offset: 20 },
+])("follows a collaborator's joined caret and saves the next keys ($label)", async ({ first, offset }) => {
+  await studio([first, "water", "third row"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await caret(b, rows[1]!, 3);
+    expect(await place(b)).toEqual([rows[1], 3, 3]);
+    await caret(a, rows[1]!, 0);
+    await a.keyboard.press("Backspace");
+
+    const joined = [first + "\nwater", "third row"];
+    await shows(a, joined);
+    await shows(b, joined);
+    // No click or synthetic selection on B after the join: verify the actual
+    // focused caret on the surviving row, before sending ordinary keys.
+    await expect.poll(() => place(b)).toEqual([rows[0], offset, offset]);
+    for (const page of [a, b]) {
+      await expect.poll(() => prose(page, rows[1]!).count()).toBe(0);
+      expect(await prose(page, rows[0]!).count()).toBe(1);
+    }
+    await b.keyboard.type("123");
+
+    const typed = [first + "\nwat123er", "third row"];
+    await shows(a, typed);
+    await shows(b, typed);
+    await expect.poll(() => place(b)).toEqual([rows[0], offset + 3, offset + 3]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(typed);
+    const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(saved.document.activeDraft.blocks).toMatchObject([{ id: rows[0], text: typed[0] }, { id: rows[2], text: typed[1] }]);
+    expect([await status(a), await status(b)]).toEqual(["", ""]);
+  });
+}, 90_000);
+
 it("shows row edits while the other person keeps typing, with their caret, words and place on the page", async () => {
   const start = Array.from({ length: 24 }, (_, i) => `Row ${i + 1} has some words to read here`);
   await studio(start, async ({ h, rows, open }) => {

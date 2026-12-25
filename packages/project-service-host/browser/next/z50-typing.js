@@ -9,8 +9,10 @@ import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
 // The transient selected-words controls have their own blur deferral.
-export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu]");
+export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu], [data-z51-reselect-panel]");
 const historyControl = target => target?.closest?.("[data-z62-history]");
+// Row 2's controls, beside History, that open another view: a press must finish on the control it began on.
+const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback]";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const editableProse = (target) => {
@@ -146,7 +148,12 @@ export function createEdits({ document, status, remount }) {
   const notify = () => {
     const state = writer?.read();
     // Preserve pending input and the writer's explanation; invalidate an obsolete trim receipt.
-    if (state) status.textContent = [notice() || state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
+    // One sentence for words a lock refused, so that the words themselves come into view.
+    // Why the project closed comes before either (Research #286).
+    const closed = notice();
+    const instead = !closed && retainedInput && state?.kept?.instead === state?.message ? state?.kept?.label : undefined;
+    if (state) status.textContent = instead ? instead + retainedInput
+      : [closed || state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
@@ -337,6 +344,7 @@ export function createEdits({ document, status, remount }) {
     get live() { return !!writer?.live; },
     get request() { return writer?.request; },
     settledHead: () => writer?.settledHead?.(),
+    setScriptLock: on => writer?.setScriptLock?.(on) ?? Promise.resolve(false),
     get openPresence() { return writer?.openPresence; },
     onPaintedText(paint) { paintTyping = paint; },
     paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
@@ -345,7 +353,8 @@ export function createEdits({ document, status, remount }) {
     /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
     async refresh(restore) {
       if (!writer || writing || composing || redraws) return;
-      const rowId = activeRow();
+      // Nothing typed into a script that takes no edits is kept for later, as before the redraw.
+      const rowId = edits.writable ? activeRow() : null;
       await runWriting(rowId ?? null, async () => {
         let place = null;
         await redraw(taking => { place = restore(taking); });
@@ -353,6 +362,18 @@ export function createEdits({ document, status, remount }) {
         place ??= restore(null);
         return { ok: true, focus: place };
       });
+    },
+    /** Redraw for another view (#1982). False: something is being written or redrawn, so ask again. */
+    async show() {
+      if (!writer || writing || composing || redraws) return false;
+      // As in refresh(): a locked script keeps nothing typed for later.
+      const prose = edits.writable ? editableProse(document.activeElement) : null;
+      const focus = prose ? { rowId: activeRow(), offset: caretOffset(prose, document.getSelection()) ?? 0 } : null;
+      await runWriting(focus?.rowId ?? null, async () => {
+        await redraw(focus, { preventScroll: true });
+        return { ok: true, focus };
+      });
+      return true;
     },
     attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; unsavedTrim = null; writer = next; notify(); },
     setNotice(text) { notice = text; notify(); },
@@ -395,6 +416,11 @@ export function createEdits({ document, status, remount }) {
       return owner.retry();
     },
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
+    captureReselect: (rowId, slotId) => writer?.captureReselect(rowId, slotId) ?? null,
+    previewReselect: (basis, snapshot, signal) => writer?.previewReselect(basis, snapshot, signal) ??
+      Promise.resolve({ ok: false, reason: "The script editor has closed." }),
+    cancelReselect: basis => writer?.cancelReselect(basis),
+
     captureQuoteTarget: target => writer?.captureQuoteTarget(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
@@ -763,7 +789,7 @@ export function mountTyping(root, edits, footer) {
   const beforeinput = (event) => {
     const prose = editableProse(event.target);
     if (!prose) return;
-    if (!edits.writable) { event.preventDefault(); return; }
+    if (!edits.writable || root.hasAttribute("data-z51-reselect-active")) { event.preventDefault(); return; }
     if (!typed.size && !composing) {
       const walker = document.createTreeWalker(prose, 4 /* SHOW_TEXT */);
       const texts = [];
@@ -797,18 +823,22 @@ export function mountTyping(root, edits, footer) {
   };
   const input = (event) => {
     const prose = editableProse(event.target);
-    if (prose && !composing && !event.isComposing && edits.writable) flush(prose);
+    if (prose && !composing && !event.isComposing && edits.writable && !root.hasAttribute("data-z51-reselect-active")) flush(prose);
   };
-  const compositionstart = () => { composing = true; edits.composition(true); };
+  const compositionstart = () => { if (root.hasAttribute("data-z51-reselect-active")) return; composing = true; edits.composition(true); };
   const compositionend = (event) => {
     composing = false;
     edits.composition(false);
     const prose = editableProse(event.target);
-    if (prose && edits.writable) flush(prose);
+    if (prose && edits.writable) {
+      if (!root.hasAttribute("data-z51-reselect-active")) flush(prose);
+    }
+    // The script stopped taking edits while this was being composed: keep it to copy.
+    else if (prose && event.data) edits.retain(event.data);
   };
   const keydown = (event) => {
     const prose = editableProse(event.target);
-    if (event.defaultPrevented || event.isComposing || composing) return;
+    if (event.defaultPrevented || event.isComposing || composing || root.hasAttribute("data-z51-reselect-active")) return;
     if (prose && event.key === "Escape") { event.preventDefault(); leaveForVisual(prose, edits); return; }
     if (prose && !edits.writable && ["Tab", "Backspace", "Delete", "Enter"].includes(event.key)) { event.preventDefault(); return; }
     const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.isComposing && !composing;
@@ -881,7 +911,7 @@ export function mountHistoryBlur(document, edits) {
     if (!event.isPrimary || event.button !== 0) return;
     release(gesture);
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
-        !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.("#next-side-panel")) return;
+        !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel")) return;
     gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
   };
   const pointerup = event => {
@@ -922,6 +952,7 @@ export function mountUndoKeys(document, edits) {
     // The hidden input that holds typing during a remount is the controller's own, not another field.
     if (field && !edits.writingTarget(target)) return;
     event.preventDefault();
+    if (document.querySelector?.("[data-z51-reselect-active]")) return;
     // r36: Cmd/Ctrl+Shift+Z is Redo. Ctrl+Y is swallowed so the browser's own redo can't desynchronise a row.
     if (/^[yY]$/u.test(event.key)) return;
     void (event.shiftKey ? edits.redo() : edits.undo("keyboard"));

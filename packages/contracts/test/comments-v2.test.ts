@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   applyCommentOperationV2, createCommentStateV2, serializeCommentStateV2, deserializeCommentStateV2,
+  compactCommentStateV2,
   applyRowEditV2, createRowEditSessionV2, validateScriptDocumentV2,
   type CommentAnchorV2, type CommentOperationV2, type CommentStateV2,
 } from "@vera/contracts/authoring-v2";
@@ -47,6 +48,38 @@ const create = (anchor: CommentAnchorV2, n: number): Extract<CommentOperationV2,
 });
 
 describe("bounded sequential S03 comments", () => {
+  it("folds older script copies away without changing what the comments say or how Undo works", () => {
+    const { document, anchors } = fixture();
+    let state = apply(createCommentStateV2(document), create(anchors[0]!, 1));
+    state = apply(state, { id: "edit-1", actorId, kind: "replace_document", document: { ...document, title: "One", rowEditRevision: 1 } });
+    state = apply(state, { id: "reply-1", actorId, kind: "reply", threadId: "thread-1", messageId: "message-r", body: "Yes", mentionActorIds: [] });
+    const before = { ...document, title: "Two", rowEditRevision: 2 };
+    state = apply(state, { id: "edit-2", actorId, kind: "replace_document", document: before });
+    const removed = { ...before, activeDraft: { ...before.activeDraft, blocks: before.activeDraft.blocks.slice(1) }, rowEditRevision: 3 };
+    state = apply(state, { id: "edit-3", actorId, kind: "replace_document", document: removed });
+    const undo = { id: "undo-3", actorId, kind: "undo_document" as const, document: { ...before, rowEditRevision: 4 }, undoOfOperationId: "edit-3" };
+    const digests = new Map([[1, "digest-1"], [3, "digest-3"]]);
+
+    const folded = compactCommentStateV2(state, true, digests);
+    expect(folded.history.map((op) => op.id)).toEqual(["edit-3"]);
+    expect(folded.compacted?.operations.map(({ revision, digest }) => [revision, digest])).toEqual([[1, "digest-1"], [3, "digest-3"]]);
+    expect({ ...folded, history: [], initialDocument: null, compacted: null })
+      .toEqual({ ...state, history: [], initialDocument: null, compacted: null });
+    const json = serializeCommentStateV2(folded);
+    expect(deserializeCommentStateV2(json)).toEqual(folded);
+    expect(apply(folded, undo).threads).toEqual(apply(state, undo).threads);
+    // Folding again after an Undo keeps the edit it undid; folding everything keeps the comments.
+    expect(serializeCommentStateV2(compactCommentStateV2(apply(folded, undo), true, digests))).toContain("undo-3");
+    const all = compactCommentStateV2(folded, false, digests);
+    expect(deserializeCommentStateV2(serializeCommentStateV2(all)).threads).toEqual(state.threads);
+    expect(applyCommentOperationV2(all, all.revision, create(anchors[2]!, 1)).ok).toBe(false);
+
+    const tampered = JSON.parse(json) as { compacted: { threads: { messages: { body: string }[] }[] } };
+    tampered.compacted.threads[0]!.messages[0]!.body = "Changed";
+    expect(() => deserializeCommentStateV2(JSON.stringify(tampered))).toThrow("do not match");
+    expect(() => compactCommentStateV2(state, true, new Map())).toThrow("receipt digest");
+  });
+
   it("attributes create/reply/resolve/reopen on all four anchor kinds and round trips exact history", () => {
     const { document, anchors } = fixture();
     let state = createCommentStateV2(document);
@@ -363,4 +396,111 @@ describe("bounded sequential S03 comments", () => {
     expect(() => serializeCommentStateV2({ ...state, revision: 99 })).toThrow();
     expect(() => deserializeCommentStateV2("null")).toThrow();
   });
+});
+
+it("replays an edit with its earlier versions, and only the author's (#1075)", () => {
+  const { document, anchors } = fixture();
+  let state = apply(createCommentStateV2(document), { id: "e1", actorId, kind: "create", threadId: "t", messageId: "m", body: "One", mentionActorIds: ["a"], anchor: anchors[0]! });
+  const edit = (opId: string, body: string, by = actorId): CommentOperationV2 =>
+    ({ id: opId, actorId: by, kind: "edit", threadId: "t", messageId: "m", body, mentionActorIds: [] });
+  state = apply(apply(state, edit("e2", "Two")), edit("e3", "Three"));
+  expect(state.threads[0]!.messages).toEqual([{ id: "m", actorId, body: "Three", mentionActorIds: [],
+    versions: [{ body: "One", mentionActorIds: ["a"] }, { body: "Two", mentionActorIds: [] }] }]);
+  expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
+  for (const refused of [edit("e4", "Three"), edit("e4", "Theirs", "someone-else"), { ...edit("e4", "Lost"), messageId: "none" } as CommentOperationV2]) {
+    expect(applyCommentOperationV2(state, state.revision, refused)).toMatchObject({ ok: false, state });
+  }
+});
+
+it("replays a deletion without the deleted words, and refuses a history that kept or lost them (#1351)", () => {
+  const { document, anchors } = fixture();
+  const ops: CommentOperationV2[] = [
+    { id: "d1", actorId, kind: "create", threadId: "t", messageId: "m1", body: "SECRET one", mentionActorIds: ["a"], anchor: anchors[0]! },
+    { id: "d2", actorId, kind: "edit", threadId: "t", messageId: "m1", body: "SECRET two", mentionActorIds: [] },
+    { id: "d3", actorId: "other", kind: "reply", threadId: "t", messageId: "m2", body: "Kept", mentionActorIds: [] },
+  ];
+  const before = ops.reduce(apply, createCommentStateV2(document));
+  const deletion: CommentOperationV2 = { id: "d4", actorId, kind: "delete", threadId: "t", messageId: "m1" };
+  expect(applyCommentOperationV2(before, 3, { ...deletion, actorId: "other" })).toMatchObject({ ok: false, state: before });
+  const state = apply(before, deletion);
+  expect(state.threads[0]!.messages).toEqual([{ id: "m1", actorId, body: "", mentionActorIds: [], deleted: true },
+    { id: "m2", actorId: "other", body: "Kept", mentionActorIds: [] }]);
+  const json = serializeCommentStateV2(state);
+  expect(json).not.toContain("SECRET");
+  expect(deserializeCommentStateV2(json)).toEqual(state);
+  const saved = JSON.parse(json) as { operations: Record<string, unknown>[] };
+  const withOperations = (operations: Record<string, unknown>[]) => JSON.stringify({ ...saved, operations });
+  expect(() => deserializeCommentStateV2(withOperations([...ops, deletion]))).toThrow("still saved");
+  expect(() => deserializeCommentStateV2(withOperations(saved.operations.slice(0, 3)))).toThrow("no deletion");
+  expect(applyCommentOperationV2(createCommentStateV2(document), 0, saved.operations[0] as unknown as CommentOperationV2)).toMatchObject({ ok: false });
+  expect(apply(state, { ...deletion, id: "d5", actorId: "other", messageId: "m2" }).threads).toEqual([]);
+});
+
+it("folds edited comments, and keeps the revision every comment operation made (#2033)", () => {
+  const { document, anchors } = fixture();
+  let state = apply(createCommentStateV2(document), create(anchors[0]!, 1));
+  const save = (n: number) => { state = apply(state, { id: "save-" + n, actorId, kind: "replace_document", document: { ...document, title: "Save " + n, rowEditRevision: n } }); };
+  const edit = (opId: string, body: string): CommentOperationV2 =>
+    ({ id: opId, actorId, kind: "edit", threadId: "thread-1", messageId: state.threads[0]!.messages[0]!.id, body, mentionActorIds: [] });
+  save(1);
+  state = apply(state, edit("e1", "Two"));
+  state = apply(state, { id: "done", actorId, kind: "resolve", threadId: "thread-1" });
+  state = apply(state, edit("e2", "Three"));
+  save(2);
+  state = apply(state, edit("e3", "Four"));
+  const made = [1, 3, 4, 5, 7];
+  for (const keepLatestEdit of [true, false]) {
+    const folded = compactCommentStateV2(state, keepLatestEdit, new Map(made.map((revision) => [revision, "digest-" + revision])));
+    const reloaded = deserializeCommentStateV2(serializeCommentStateV2(folded));
+    expect(reloaded.threads).toEqual(state.threads);
+    expect(reloaded.threads[0]).toMatchObject({ resolved: true, messages: [{ body: "Four", versions: [{}, { body: "Two" }, { body: "Three" }] }] });
+    const kept = made.filter((revision) => revision <= reloaded.compacted!.revision);
+    expect(kept).toHaveLength(keepLatestEdit ? 4 : 5);
+    expect(reloaded.compacted!.operations).toEqual(kept.map((revision) =>
+      ({ revision, digest: "digest-" + revision, operation: state.history[revision - 1] })));
+    const tampered = JSON.parse(JSON.stringify(reloaded.compacted)) as { threads: { messages: { versions: { body: string }[] }[] }[] };
+    tampered.threads[0]!.messages[0]!.versions[1]!.body = "Changed";
+    expect(() => deserializeCommentStateV2(JSON.stringify({ ...JSON.parse(serializeCommentStateV2(reloaded)) as object, compacted: tampered }))).toThrow("do not match");
+  }
+});
+
+it("deletes a comment whose history is folded, before, across and after the fold (#1351, #2033)", () => {
+  const { document, anchors } = fixture();
+  const save = (n: number): CommentOperationV2 =>
+    ({ id: "save-" + n, actorId, kind: "replace_document", document: { ...document, title: "Save " + n, rowEditRevision: n } });
+  const deletion: CommentOperationV2 = { id: "gone", actorId, kind: "delete", threadId: "t", messageId: "m1" };
+  const written: CommentOperationV2[] = [
+    { id: "c1", actorId, kind: "create", threadId: "t", messageId: "m1", body: "SECRET one", mentionActorIds: ["a"], anchor: anchors[0]! },
+    { id: "c2", actorId, kind: "edit", threadId: "t", messageId: "m1", body: "SECRET two", mentionActorIds: [] },
+    { id: "c3", actorId: "other", kind: "reply", threadId: "t", messageId: "m2", body: "Kept", mentionActorIds: [] },
+  ];
+  const digests = new Map(Array.from({ length: 9 }, (_, n) => [n + 1, "digest-" + (n + 1)]));
+  const fold = (state: ReturnType<typeof apply>, keepLatestEdit: boolean) => compactCommentStateV2(state, keepLatestEdit, digests);
+  const start = [...written, save(1)].reduce(apply, createCommentStateV2(document));
+  const states = {
+    before: fold(apply(apply(start, deletion), save(2)), true),
+    // The words are folded, and the deletion follows the fold.
+    across: fold(apply(start, deletion), true),
+    after: apply(fold(start, false), deletion),
+    twice: fold(apply(apply(fold(start, false), deletion), save(2)), false),
+  };
+  for (const [name, state] of Object.entries(states)) {
+    const json = serializeCommentStateV2(state);
+    expect(json, name).not.toContain("SECRET");
+    expect(deserializeCommentStateV2(json), name).toEqual(state);
+    expect(state.threads[0]!.messages, name).toEqual([{ id: "m1", actorId, body: "", mentionActorIds: [], deleted: true },
+      { id: "m2", actorId: "other", body: "Kept", mentionActorIds: [] }]);
+    expect(state.compacted!.operations[0], name).toMatchObject({ revision: 1, digest: "digest-1", operation: { id: "c1", redacted: true } });
+    // Neither the message nor, once it is gone, the thread gives its ID back.
+    const reply: CommentOperationV2 = { id: "r", actorId, kind: "reply", threadId: "t", messageId: "m1", body: "Back", mentionActorIds: [] };
+    expect(applyCommentOperationV2(state, state.revision, reply), name).toMatchObject({ ok: false, error: "Duplicate message ID." });
+    const empty = apply(state, { id: "gone-2", actorId: "other", kind: "delete", threadId: "t", messageId: "m2" });
+    expect(deserializeCommentStateV2(serializeCommentStateV2(empty)).threads, name).toEqual([]);
+    expect(applyCommentOperationV2(empty, empty.revision, { ...written[0]!, id: "c9", messageId: "m9" } as CommentOperationV2), name)
+      .toMatchObject({ ok: false, error: "Duplicate thread ID." });
+  }
+  // A fold that kept the words of a message deleted later, or lost them without a deletion, is refused.
+  const saved = JSON.parse(serializeCommentStateV2(states.after)) as { compacted: unknown; operations: unknown[] };
+  expect(() => deserializeCommentStateV2(JSON.stringify({ ...saved, compacted: fold(start, false).compacted }))).toThrow("still saved");
+  expect(() => deserializeCommentStateV2(JSON.stringify({ ...saved, operations: [] }))).toThrow("no deletion");
 });

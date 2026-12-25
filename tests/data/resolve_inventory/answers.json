@@ -1,0 +1,24 @@
+{
+  "provenance": "Written by hand, not recorded from Resolve. Version and product shapes follow studio_spike.connected_facts; transition spans follow RK-40; the preset that loads without changing the format follows the #329 render check. Preset names and exports are invented. Replace with the output of `resolve_inventory_cli record` from a Mac.",
+  "installed": true,
+  "running": true,
+  "productName": "DaVinci Resolve Studio",
+  "version": [21, 2, 0, 6, ""],
+  "renderPresets": ["H.264 Master", "ProRes 422 HQ", "YouTube - 1080p"],
+  "presetExports": {
+    "H.264 Master": "<Preset><RecordFormatType>mp4</RecordFormatType></Preset>",
+    "ProRes 422 HQ": "<Preset><RecordFormatType>mov</RecordFormatType></Preset>",
+    "YouTube - 1080p": "<Preset><RecordFormatType>mp4</RecordFormatType></Preset>"
+  },
+  "transitionTests": {
+    "simple/Cross Dissolve": {"accepted": true, "name": "Cross Dissolve", "start": 60, "end": 84, "fusion_comps": 0},
+    "simple/Edge Wipe": {"accepted": true, "name": "Edge Wipe", "start": 60, "end": 84, "fusion_comps": 0},
+    "simple/Push": {"accepted": false},
+    "fusion/Cross Dissolve": {"accepted": true, "name": "Cross Dissolve", "start": 60, "end": 84, "fusion_comps": 1},
+    "fusion/Whip Pan": {"accepted": true, "name": "Whip Pan", "start": 71, "end": 73, "fusion_comps": 1}
+  },
+  "presetTests": {
+    "H.264 Master": {"loaded": true, "job_status": "Complete", "file_suffix": ".mp4", "file_head": "0000002066747970 69736f6d"},
+    "ProRes 422 HQ": {"loaded": true, "job_status": "Complete", "file_suffix": ".mov", "file_head": "0000001466747970 71742020"}
+  }
+}

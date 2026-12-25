@@ -787,6 +787,49 @@ test("Z40 real catalog recovery stays loading and publishes the full count witho
   f.dispose();
 });
 
+test("Z40 mounted no-match message and Clear track settlement, input, filters and resize", async () => {
+  const f = mountedCatalog([200]);
+  const { pending } = f.mount();
+  const root = f.panel;
+  const notice = root.querySelector("[data-fp-none]");
+  const clear = notice.querySelector("[data-fp-clear]");
+  const hidden = () => notice.hasAttribute("data-z40-hidden");
+  const input = value => {
+    const target = root.querySelector("[data-fp-q]");
+    target.value = value;
+    let owner = target;
+    while (owner && !owner.listeners.has("input")) owner = owner.parentElement;
+    owner.listeners.get("input")({ target });
+  };
+  const clickClear = () => clear.listeners.get("click")({ target: clear });
+  input("zzzz");
+  assert.equal(hidden(), true, "pending quotes are not a zero-result catalog");
+  await pending;
+  f.update();
+  assert.equal(hidden(), false);
+  assert.equal(notice.children[0].textContent, "Nothing in the Library matches “zzzz”. Search looks at clip titles and transcripts, quote text, speakers and source titles.");
+  assert.equal(root.querySelector("[data-z41-card]").hasAttribute("data-z40-hidden"), true);
+  f.resize();
+  assert.equal(root.querySelector("[data-fp-none]"), notice);
+  assert.equal(hidden(), false);
+  clickClear();
+  assert.equal(root.querySelector("[data-fp-q]").value, "");
+  assert.equal(hidden(), true);
+  assert.equal(root.querySelector("[data-z41-card]").hasAttribute("data-z40-hidden"), false);
+  f.select("quotes");
+  const used = root.querySelector('[data-fp-use="used"]');
+  let owner = used;
+  while (owner && !owner.listeners.has("click")) owner = owner.parentElement;
+  owner.listeners.get("click")({ target: used });
+  assert.equal(hidden(), false);
+  assert.equal(notice.children[0].textContent, "Nothing matches these filters.");
+  clickClear();
+  assert.equal(hidden(), true);
+  assert.equal(root.querySelector('[data-fp-use="all"]').getAttribute("aria-checked"), "true");
+  assert.equal(root.querySelector('[data-q30kind="quotes"]').getAttribute("aria-checked"), "true");
+  f.dispose();
+});
+
 test("Z40 real catalog terminal failure is explicit, preserving footage and filter semantics", async () => {
   for (const [statuses, attempts] of [[[503, 503], 2], [[401], 1], [[403], 1]]) {
     const f = mountedCatalog(statuses);
