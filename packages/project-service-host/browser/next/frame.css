@@ -34,8 +34,12 @@
     margin-right: 305px;
   }
 }
-/* While a script loads, the logo's two sides take turns beside the words. */
-#next-status:has(> .vera-logo) {
+/* While a script loads, the logo's two sides take turns beside the words. Once the
+   script is on screen the message is the 32 px strip above, with its words only. */
+#next-frame:has(> #next-body-row) > #next-status > .vera-logo {
+  display: none;
+}
+#next-frame:not(:has(> #next-body-row)) > #next-status:has(> .vera-logo) {
   display: flex;
   align-items: center;
   justify-content: center;
