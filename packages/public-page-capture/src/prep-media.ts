@@ -7,7 +7,8 @@
  * descriptor before passing it to the existing #174/#173 compiler pipeline.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, lstat, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, lstat, open, rename, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
 import { join, resolve } from "node:path";
 
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
@@ -104,6 +105,24 @@ interface StoredStill {
 
 const digest = (value: string | Buffer): string =>
   `sha256:${createHash("sha256").update(value).digest("hex")}`;
+
+/** Read at most the admitted bytes, even if a cache file changes after stat. */
+async function boundedStillFile(path: string, maxBytes: number): Promise<Buffer> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size < 1 || stat.size > maxBytes) throw new Error("cached webpage still exceeds byte limit");
+    const bytes = Buffer.alloc(stat.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== stat.size) throw new Error("cached webpage still changed during read");
+    return bytes.subarray(0, offset);
+  } finally { await file.close(); }
+}
 function validateStored(value: unknown, projectId: string, urlDigest: string): StoredStill {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid webpage still receipt");
   const record = value as Partial<StoredStill>;
@@ -120,7 +139,8 @@ function validateStored(value: unknown, projectId: string, urlDigest: string): S
 }
 
 export class ProjectWebpageStillStore {
-  constructor(private readonly projectRoot: string) {
+  constructor(private readonly projectRoot: string,
+    private readonly directoryName: "Webpage Captures" | "Pinned PDF Crops" = "Webpage Captures") {
     if (!resolve(projectRoot).startsWith("/") || !projectRoot.startsWith("/")) {
       throw new TypeError("trusted project root must be absolute");
     }
@@ -128,39 +148,61 @@ export class ProjectWebpageStillStore {
 
   private directory(urlDigest: string): string {
     if (!/^sha256:[a-f0-9]{64}$/u.test(urlDigest)) throw new Error("invalid URL digest");
-    return join(this.projectRoot, "Webpage Captures", urlDigest.slice(7));
+    return join(this.projectRoot, this.directoryName, urlDigest.slice(7));
   }
 
   async read(projectId: string, urlDigest: string): Promise<{ record: StoredStill; path: string } | null> {
+    const found = await this.readInternal(projectId, urlDigest);
+    return found && { record: found.record, path: found.path };
+  }
+
+  async readBounded(projectId: string, urlDigest: string, maxBytes: number): Promise<{ record: StoredStill; path: string; bytes: Buffer } | null> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("invalid webpage still byte limit");
+    return await this.readInternal(projectId, urlDigest, maxBytes);
+  }
+
+  private async readInternal(projectId: string, urlDigest: string, maxBytes?: number): Promise<{ record: StoredStill; path: string; bytes: Buffer } | null> {
     const directory = this.directory(urlDigest);
     let directoryStat;
-    try { directoryStat = await lstat(directory); } catch (error) {
+    try {
+      if (this.directoryName === "Pinned PDF Crops" && !(await lstat(join(this.projectRoot, this.directoryName))).isDirectory())
+        throw new Error("unsafe webpage still store root");
+      directoryStat = await lstat(directory);
+    } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
     if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) throw new Error("unsafe webpage still directory");
     const metadata = join(directory, "receipt.json");
     const raster = join(directory, "capture.png");
-    if (!(await lstat(metadata)).isFile() || !(await lstat(raster)).isFile()) throw new Error("unsafe webpage still file");
-    const record = validateStored(JSON.parse(await readFile(metadata, "utf8")) as unknown, projectId, urlDigest);
-    const bytes = await readFile(raster);
+    const metadataStat = await lstat(metadata), rasterStat = await lstat(raster);
+    if (!metadataStat.isFile() || !rasterStat.isFile()) throw new Error("unsafe webpage still file");
+    if (maxBytes !== undefined && (metadataStat.size > 8192 || rasterStat.size > maxBytes))
+      throw new Error("cached webpage still exceeds byte limit");
+    const metadataBytes = maxBytes === undefined ? await readFile(metadata, "utf8") : (await boundedStillFile(metadata, 8192)).toString("utf8");
+    const record = validateStored(JSON.parse(metadataBytes) as unknown, projectId, urlDigest);
+    if (rasterStat.size !== record.byteLength) throw new Error("cached webpage still byte length mismatch");
+    const bytes = maxBytes === undefined ? await readFile(raster) : await boundedStillFile(raster, maxBytes);
     if (bytes.byteLength !== record.byteLength || digest(bytes) !== record.digest) {
       throw new Error("cached webpage still failed immutable byte verification");
     }
-    return { record, path: raster };
+    return { record, path: raster, bytes };
   }
 
-  async publish(record: StoredStill, bytes: Buffer): Promise<string> {
+  async publish(record: StoredStill, bytes: Buffer, options?: { maxBytes: number; signal?: AbortSignal }): Promise<string> {
+    options?.signal?.throwIfAborted();
+    if (options && bytes.length > options.maxBytes) throw new Error("webpage still exceeds byte limit");
     validateStored(record, record.projectId, record.canonicalUrlDigest);
     if (bytes.byteLength !== record.byteLength || digest(bytes) !== record.digest) {
       throw new Error("capture artifact bytes do not match verified descriptor");
     }
-    const existing = await this.read(record.projectId, record.canonicalUrlDigest);
+    const existing = await this.readInternal(record.projectId, record.canonicalUrlDigest, options?.maxBytes);
     if (existing) {
+      options?.signal?.throwIfAborted();
       if (JSON.stringify(existing.record) !== JSON.stringify(record)) throw new Error("webpage still identity conflict");
       return existing.path;
     }
-    const root = join(this.projectRoot, "Webpage Captures");
+    const root = join(this.projectRoot, this.directoryName);
     await mkdir(root, { recursive: true, mode: 0o700 });
     if (!(await lstat(root)).isDirectory() || (await lstat(root)).isSymbolicLink()) {
       throw new Error("unsafe webpage still store root");
@@ -169,17 +211,20 @@ export class ProjectWebpageStillStore {
     try {
       await writeFile(join(scratch, "capture.png"), bytes, { flag: "wx", mode: 0o600 });
       await writeFile(join(scratch, "receipt.json"), JSON.stringify(record), { flag: "wx", mode: 0o600 });
+      // Cancellation before this atomic commit point cannot expose a still.
+      options?.signal?.throwIfAborted();
       try {
         await rename(scratch, this.directory(record.canonicalUrlDigest));
       } catch (error) {
         if (!["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-        const winner = await this.read(record.projectId, record.canonicalUrlDigest);
+        const winner = await this.readInternal(record.projectId, record.canonicalUrlDigest, options?.maxBytes);
+        options?.signal?.throwIfAborted();
         if (!winner || JSON.stringify(winner.record) !== JSON.stringify(record)) throw new Error("webpage still identity conflict", { cause: error });
       }
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }
-    const published = await this.read(record.projectId, record.canonicalUrlDigest);
+    const published = await this.readInternal(record.projectId, record.canonicalUrlDigest, options?.maxBytes);
     if (!published) throw new Error("webpage still publication missing");
     return published.path;
   }

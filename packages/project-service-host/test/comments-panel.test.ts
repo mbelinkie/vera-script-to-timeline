@@ -99,10 +99,12 @@ it("projects real anchored threads, roles, draft retention, counts and keyboard 
   try {
     const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
     const source = readFileSync(new URL("../browser/comments-panel.js", import.meta.url), "utf8");
+    const model = readFileSync(new URL("../browser/comment-model.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../browser/comments-panel.css", import.meta.url), "utf8");
     await page.route("https://comments.test/**", async route => {
       const path = new URL(route.request().url()).pathname;
       if (path === "/comments-panel.js") await route.fulfill({ contentType: "text/javascript", body: source });
+      else if (path === "/comment-model.js") await route.fulfill({ contentType: "text/javascript", body: model });
       else if (path === "/comments-panel.css") await route.fulfill({ contentType: "text/css", body: css });
       else await route.fulfill({ contentType: "text/html", body: '<link rel="stylesheet" href="/comments-panel.css"><button id="outside">Outside panel</button><main style="width:340px" id="root"></main><script type="module">import * as comments from "/comments-panel.js"; window.comments = comments;</script>' });
     });
@@ -251,10 +253,12 @@ it("#995 a view refresh keeps the active composer attached and preserves equival
   try {
     const page = await browser.newPage();
     const source = readFileSync(new URL("../browser/comments-panel.js", import.meta.url), "utf8");
+    const model = readFileSync(new URL("../browser/comment-model.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../browser/comments-panel.css", import.meta.url), "utf8");
     await page.route("https://comments.test/**", async route => {
       const path = new URL(route.request().url()).pathname;
       if (path === "/comments-panel.js") await route.fulfill({ contentType: "text/javascript", body: source });
+      else if (path === "/comment-model.js") await route.fulfill({ contentType: "text/javascript", body: model });
       else if (path === "/comments-panel.css") await route.fulfill({ contentType: "text/css", body: css });
       else await route.fulfill({ contentType: "text/html", body: '<link rel="stylesheet" href="/comments-panel.css"><button id="outside">Outside panel</button><main style="width:340px" id="root"></main><script type="module">import * as comments from "/comments-panel.js"; window.comments = comments;</script>' });
     });
@@ -364,9 +368,11 @@ it("#1047 exact attachment evidence controls navigation and model-only refresh p
   try {
     const page = await browser.newPage();
     const source = readFileSync(new URL("../browser/comments-panel.js", import.meta.url), "utf8");
+    const model = readFileSync(new URL("../browser/comment-model.js", import.meta.url), "utf8");
     await page.route("https://comments.test/**", async route => {
-      if (new URL(route.request().url()).pathname === "/comments-panel.js") {
-        await route.fulfill({ contentType: "text/javascript", body: source });
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/comments-panel.js" || path === "/comment-model.js") {
+        await route.fulfill({ contentType: "text/javascript", body: path === "/comment-model.js" ? model : source });
       } else await route.fulfill({ contentType: "text/html", body: '<main id="root"></main><script type="module">import * as comments from "/comments-panel.js"; window.comments = comments;</script>' });
     });
     await page.goto("https://comments.test/");
@@ -454,10 +460,12 @@ it("#1278 names citations and production notes in colour, and offers no reply on
   try {
     const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
     const source = readFileSync(new URL("../browser/comments-panel.js", import.meta.url), "utf8");
+    const model = readFileSync(new URL("../browser/comment-model.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../browser/comments-panel.css", import.meta.url), "utf8");
     await page.route("https://comments.test/**", async route => {
       const path = new URL(route.request().url()).pathname;
       if (path === "/comments-panel.js") await route.fulfill({ contentType: "text/javascript", body: source });
+      else if (path === "/comment-model.js") await route.fulfill({ contentType: "text/javascript", body: model });
       else if (path === "/comments-panel.css") await route.fulfill({ contentType: "text/css", body: css });
       else await route.fulfill({ contentType: "text/html", body: '<link rel="stylesheet" href="/comments-panel.css"><main style="width:340px" id="root"></main><script type="module">import * as comments from "/comments-panel.js"; window.comments = comments;</script>' });
     });

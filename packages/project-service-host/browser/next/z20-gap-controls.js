@@ -1,6 +1,6 @@
 // #1853: one mount-owned authoring surface at the incoming row edge.
 // Keep both existing cell mounts and root child order unchanged.
-import { rowGaps } from "../rows-editor.js";
+import { rowGaps } from "../row-model.js";
 import { captureGap, resolveGap } from "./z20-gap-model.js";
 import { z20Blocks } from "./z20-model.js";
 

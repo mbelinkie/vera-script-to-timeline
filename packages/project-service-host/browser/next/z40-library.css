@@ -91,3 +91,30 @@
   outline: 2px solid #c49b50;
   outline-offset: 1px;
 }
+
+/* S03 r30/r36 fpNone: the search/filter-specific empty result. */
+#next-side-panel [data-fpanel] [data-fp-none] {
+  display: grid;
+  gap: 6px;
+  padding: 4px 2px;
+}
+#next-side-panel [data-fpanel] [data-fp-none] > span {
+  font: 400 12px/1.5 Inter, sans-serif;
+  color: #3f4650;
+  text-wrap: pretty;
+}
+#next-side-panel [data-fpanel] [data-fp-clear] {
+  justify-self: start;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid #c9cdd3;
+  border-radius: 6px;
+  background: #fff;
+  color: #2b2f36;
+  font: 600 11.5px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+#next-side-panel [data-fpanel] [data-fp-clear]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}

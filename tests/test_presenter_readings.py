@@ -136,6 +136,134 @@ SCRIPT = _script(
 FIRST, SECOND = "The harbor gate opened at dawn.", "Nobody could explain the bell."
 
 
+REPEAT = "The ferry left empty."
+
+
+def test_single_pickup_of_identical_sentences_is_not_definite() -> None:
+    (take,), notes = _find(_script([REPEAT, REPEAT]), _said(REPEAT, 2.0))
+    assert take["readings"] == []
+    assert take["rowId"] == _id(9001) and take["order"] == 1
+    assert take["recordingSha256"] == "sha256:" + "b" * 64
+    assert take["span"] == {"startFrame": 60, "endFrame": 95}
+    assert notes["sentencesNotRead"] == [0, 1]
+    assert notes["takesThatFitOtherSentences"] == [
+        {
+            "order": 1,
+            "rowId": _id(9001),
+            "sentenceIndices": [0, 1],
+            "heardRanges": [[0, 4]],
+        }
+    ]
+    assert notes["takesThatFitOtherRows"] == []
+
+
+def test_distinct_sentences_still_allow_a_single_pickup() -> None:
+    (take,), notes = _find(_script([REPEAT, SECOND]), _said(REPEAT, 2.0))
+    assert [r["sentenceIndex"] for r in take["readings"]] == [0]
+    assert notes["sentencesNotRead"] == [1]
+    assert notes["takesThatFitOtherSentences"] == []
+
+
+def test_full_repeat_has_separate_definite_readings() -> None:
+    (take,), notes = _find(_script([REPEAT, REPEAT]), _said(f"{REPEAT} {REPEAT}", 2.0))
+    a, b = take["readings"]
+    assert [a["sentenceIndex"], b["sentenceIndex"]] == [0, 1]
+    assert [a["said"]["firstHeard"], b["said"]["firstHeard"]] == [0, 4]
+    assert len(a["said"]["words"]) == len(b["said"]["words"]) == 4
+    assert {w["scriptWordId"] for w in a["words"]}.isdisjoint(
+        w["scriptWordId"] for w in b["words"]
+    )
+    assert notes["sentencesNotRead"] == []
+    assert notes["takesThatFitOtherSentences"] == []
+
+
+@pytest.mark.parametrize(
+    "second",
+    ["The ferry left um empty.", "The ferry left vacant."],
+)
+def test_full_repeat_with_a_slip_has_separate_definite_readings(second: str) -> None:
+    (take,), notes = _find(_script([REPEAT, REPEAT]), _said(f"{REPEAT} {second}", 2.0))
+    a, b = take["readings"]
+    assert [a["sentenceIndex"], b["sentenceIndex"]] == [0, 1]
+    assert [a["said"]["firstHeard"], b["said"]["firstHeard"]] == [0, 4]
+    assert a["said"]["words"] == ["the", "ferry", "left", "empty"]
+    assert b["said"]["words"] == second.rstrip(".").lower().split()
+    assert a["differences"] == [] and b["differences"]
+    assert notes["sentencesNotRead"] == []
+    assert notes["takesThatFitOtherSentences"] == []
+
+
+def test_normalized_repeats_use_global_indices_for_each_pickup() -> None:
+    takes, notes = _find(
+        _script([FIRST], [REPEAT, "THE ferry left empty!"]),
+        [*_said(REPEAT, 2.0), *_said(REPEAT, 20.0)],
+    )
+    assert [(t["order"], t["readings"]) for t in takes] == [(1, []), (2, [])]
+    assert notes["sentencesNotRead"] == [0, 1, 2]
+    assert notes["takesThatFitOtherSentences"] == [
+        {
+            "order": 1,
+            "rowId": _id(9002),
+            "sentenceIndices": [1, 2],
+            "heardRanges": [[0, 4]],
+        },
+        {
+            "order": 2,
+            "rowId": _id(9002),
+            "sentenceIndices": [1, 2],
+            "heardRanges": [[4, 8]],
+        },
+    ]
+
+
+def test_incomplete_repeat_preserves_distinct_reading_in_same_delivery() -> None:
+    (take,), notes = _find(
+        _script([REPEAT, REPEAT, SECOND]), _said(f"{REPEAT} {SECOND}", 2.0)
+    )
+    assert [r["sentenceIndex"] for r in take["readings"]] == [2]
+    assert notes["sentencesNotRead"] == [0, 1]
+    assert notes["takesThatFitOtherSentences"] == [
+        {
+            "order": 1,
+            "rowId": _id(9001),
+            "sentenceIndices": [0, 1],
+            "heardRanges": [[0, 4]],
+        }
+    ]
+
+
+def test_two_of_three_repeats_do_not_identify_their_positions() -> None:
+    script = _script([REPEAT, REPEAT, REPEAT])
+    takes, notes = _find(script, _said(f"{REPEAT} {REPEAT}", 2.0))
+    # Discovery splits this partial row into two deliveries; neither can
+    # establish which occurrence was intended.
+    assert [(t["order"], t["readings"]) for t in takes] == [(1, []), (2, [])]
+    assert notes["sentencesNotRead"] == [0, 1, 2]
+    assert notes["takesThatFitOtherSentences"] == [
+        {
+            "order": 1,
+            "rowId": _id(9001),
+            "sentenceIndices": [0, 1, 2],
+            "heardRanges": [[0, 4]],
+        },
+        {
+            "order": 2,
+            "rowId": _id(9001),
+            "sentenceIndices": [0, 1, 2],
+            "heardRanges": [[4, 8]],
+        },
+    ]
+    # Also cover two accepted readings in a single incomplete delivery.
+    (full,), _ = _find(_script([REPEAT, REPEAT]), _said(f"{REPEAT} {REPEAT}", 2.0))
+    readings, ambiguity = pr._withhold_repeated_sentences(
+        pr.parse_vera_script(script).sentences, full["readings"]
+    )
+    assert readings == []
+    assert ambiguity == [
+        {"sentenceIndices": [0, 1, 2], "heardRanges": [[0, 4], [4, 8]]}
+    ]
+
+
 def test_a_full_read_has_every_word_time_and_no_differences() -> None:
     ((take, *_), notes) = _find(SCRIPT, _said(f"{FIRST} {SECOND}", 2.0))
     assert [r["sentenceIndex"] for r in take["readings"]] == [0, 1]
@@ -528,8 +656,12 @@ def _media(path: Path, *picture: str) -> Path:
 
 @pytest.fixture
 def engines(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_engines(monkeypatch, FIRST)
+
+
+def _stub_engines(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
     """Stands in for the speech engines, which are not installed here."""
-    spoken = _said(FIRST, 2.1)
+    spoken = _said(text, 2.1)
     recognition, alignment = _artifacts(spoken)
     for token, unit, (word, start, end) in zip(
         recognition["tokens"], alignment["words"], spoken, strict=True
@@ -553,10 +685,14 @@ def engines(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _run(
-    media: Path, out: Path, capsys: pytest.CaptureFixture[str], *extra: str
+    media: Path,
+    out: Path,
+    capsys: pytest.CaptureFixture[str],
+    *extra: str,
+    script_data: Json = SCRIPT,
 ) -> tuple[int, list[Json], str]:
     script = out.parent / "script.json"
-    script.write_text(json.dumps(SCRIPT))
+    script.write_text(json.dumps(script_data))
     code = pr.main([str(media), "--script", str(script), "--out", str(out), *extra])
     printed = capsys.readouterr()
     return code, [json.loads(line) for line in printed.out.splitlines()], printed.err
@@ -588,6 +724,47 @@ def test_a_sound_only_recording_is_read_on_the_given_frame_grid(
     assert recording["shotOn"] is None and recording["sync"]["state"] == "not_needed"
     (take,) = json.loads(text)["takes"]
     assert take["readings"][0]["cut"] is not None
+
+
+@pytest.mark.slow
+def test_cli_reports_ambiguous_pickup_without_a_definite_reading(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _stub_engines(monkeypatch, REPEAT)
+    media, out = _media(tmp_path / "repeat.wav"), tmp_path / "out"
+    code, events, error = _run(
+        media,
+        out,
+        capsys,
+        "--frame-rate",
+        "30/1",
+        script_data=_script([REPEAT, REPEAT]),
+    )
+    assert code == 0, error
+    assert events[-1] == {
+        "event": "finished",
+        "takes": 1,
+        "readings": 0,
+        "sentences": 2,
+        "sentencesNotRead": 2,
+    }
+    submission = json.loads((out / "presenter-analysis.json").read_text())
+    pr.checked(submission)
+    (take,) = submission["takes"]
+    assert take["readings"] == []
+    assert take["recordingSha256"] == submission["recordings"][0]["file"]["sha256"]
+    notes = json.loads((out / "analysis-notes.json").read_text())
+    assert notes["sentencesNotRead"] == [0, 1]
+    assert notes["takesThatFitOtherSentences"] == [
+        {
+            "order": 1,
+            "rowId": _id(9001),
+            "sentenceIndices": [0, 1],
+            "heardRanges": [[0, 4]],
+        }
+    ]
 
 
 def test_a_recording_with_a_picture_uses_its_own_size_and_rate(

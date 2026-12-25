@@ -32,6 +32,8 @@ export const z56Templates = [headOpen, headCollapsed, rowSplit, rowLater, rowFoo
 export const sortingRequested = params => params.get("z56-state") === "sorting";
 export function sortingAddress(href) {
   const url = new URL(href);
+  // Entering Sorting opens Stash if the author explicitly closed the sidebar.
+  if (url.searchParams.get("panel") === "closed") url.searchParams.set("panel", "stash");
   url.searchParams.set("z56-state", "sorting");
   return url.href;
 }
@@ -94,6 +96,14 @@ export function createSortNavigation(view, savedProject, sorting) {
       // lands on Back to script, which takes the place of Sort rows.
       if (sorting || pressedWithoutPointer(event)) {
         try { view.sessionStorage.setItem(focusKey, destination); } catch { /* Navigation still works. */ }
+      }
+      if (savedProject.openView) {
+        // In place. If the page has to load after all, a cancelled load must not leave this latched.
+        void savedProject.openView(destination, { replace: sorting }).then(shown => {
+          if (shown) reset(attempt);
+          else view.setTimeout?.(() => reset(attempt), 1500);
+        });
+        return;
       }
       try {
         // Chromium's Navigation API reports a cancelled beforeunload instead of
@@ -447,7 +457,9 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
 // A native modal keeps keyboard focus within a choice until dismissed. The
 // preview list remains visible underneath; no saved state lives in the dialog.
 function sortDialog(document, title) {
-  if (document.querySelector("[data-z56-dialog]")) return null;
+  if (document.querySelector("[data-z56-dialog][open]")) return null;
+  // One that has closed leaves the page a moment later: it must not swallow the next question, nor stand in for it.
+  document.querySelector("[data-z56-dialog]")?.remove();
   const origin = document.activeElement;
   const marker = ["data-omoveto", "data-ohandle", "data-osechandle", "data-orow", "data-oback",
     "data-stash-btn", "data-cmt-view-btn", "data-lib-btn"].find(key => origin?.hasAttribute(key));

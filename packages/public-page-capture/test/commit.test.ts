@@ -12,6 +12,7 @@ import type {
   PublicPageCaptureProvenanceV1,
   StagedObjectDescriptor,
 } from "@vera/contracts";
+import { PDF_PAGE_MAX_BYTES } from "@vera/contracts/pdf-page-representation";
 import { PNG } from "pngjs";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -494,7 +495,14 @@ describe("atomic capture commit", () => {
       rasterArtifactId: revision.artifact.artifactId, rasterDigest: sha256(png),
       manifestDigest: retained.manifestDigest, pdfArtifactId: retained.manifest.pdf.artifactId, pdfDigest: sha256(pdf) };
     expect((await readPinnedLocalPdfCapture(service, { pin, selectionReferenceDigest: target.resourceVersionDigest }, target, PRINCIPAL)).bytes).toEqual(pdf);
+    const pdfReads = async () => (await service.getAuditEvents(PROJECT_ID, captureId, PRINCIPAL)).events
+      .filter(({ eventType, safeDetails }) => eventType === "artifact_read" && safeDetails.kind === "capture_pdf");
+    expect(await pdfReads()).toMatchObject([{ primaryObjectKind: "capture_revision", primaryObjectId: revision.revisionId,
+      principal: PRINCIPAL, resultCode: "served", safeDetails: { artifactId: pin.pdfArtifactId,
+        accessClass: "project_visual", authorizationDecisionId: expect.any(String) as string, referenceKind: "draft_occurrence" } }]);
     await expect(service.readPinnedPdfArtifact({ ...pin, pdfDigest: sha256("changed") }, target, PRINCIPAL)).rejects.toMatchObject({ code: "object_verification_unavailable" });
+    // A refused PDF was not served.
+    expect(await pdfReads()).toHaveLength(1);
     await expect(db.query("UPDATE capture_revision_pdf_representations SET manifest=manifest")).rejects.toThrow();
     expect((await service.readRasterArtifact(PROJECT_ID, revision.revisionId, target, PRINCIPAL)).bytes).toEqual(png);
     await queue(service, captureId, 2);
@@ -502,6 +510,33 @@ describe("atomic capture commit", () => {
     const fallback = await service.commitAttempt(next.request, { ...candidate, rasterDigest: sha256("wrong") });
     expect(fallback.revision.artifact.digest).toBe(sha256(png));
     expect(await db.query("SELECT manifest->>'outcome' AS outcome FROM capture_revision_pdf_representations WHERE revision_id=$1", [fallback.revision.revisionId])).toMatchObject({ rows: [{ outcome: "raster_only" }] });
+  }, 60_000);
+
+  it("records the size and print time of a PDF the commit refuses", async () => {
+    const box = { x: 0, y: 0, width: 480, height: 1080 };
+    const { db, service } = await harness(undefined, authorization, async () => ({
+      pageCount: 2, encrypted: false, rotation: 0, userUnit: 1,
+      mediaBox: box, cropBox: box, scopeVerified: true, registrationVerified: true, textLayerVerified: true,
+    }));
+    const captureId = await createCapture(service, true);
+    const png = raster(255, 1920, 4320);
+    const tooLarge = Buffer.alloc(PDF_PAGE_MAX_BYTES + 1, "%PDF-");
+    let sequence = 0;
+    for (const { bytes, reason } of [
+      { bytes: Buffer.from("%PDF-1.7\nrefused by the inspector"), reason: "unsupported_geometry" },
+      { bytes: tooLarge, reason: "resource_limit" },
+    ]) {
+      await queue(service, captureId, sequence += 1);
+      const { request } = await stageForCommit(service, png, [], true);
+      const { revision } = await service.commitAttempt(request, { outcome: "pdf", bytes, digest: sha256(bytes),
+        byteLength: bytes.length, rasterDigest: sha256(png), pageBox: box,
+        playerRect: { x: 10, y: 50, width: 600, height: 338 }, viewport: { width: 640, height: 1440 },
+        deviceScaleFactor: 3, printMilliseconds: 42, words: [] });
+      expect(revision.artifact.digest).toBe(sha256(png));
+      expect((await db.query(`SELECT manifest->>'reason' AS reason, resource_envelope
+        FROM capture_revision_pdf_representations WHERE revision_id=$1`, [revision.revisionId])).rows).toEqual([{ reason,
+        resource_envelope: { rasterByteLength: png.length, pdfByteLength: bytes.length, printMilliseconds: 42, failureCode: reason } }]);
+    }
   }, 60_000);
 
   it("keeps a capture made before the PDF expansion readable, with no PDF added", async () => {

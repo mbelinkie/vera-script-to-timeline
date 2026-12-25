@@ -41,6 +41,36 @@ export type NarrationBlockV2 = {
    * Deliberately placed visuals that lost every anchor word in a range edit. They are kept for Attach to words recovery and are never built. On Camera is never stored here. Omission is equivalent to an empty array.
    */
   unattachedVisuals?: UnattachedVisualV2[];
+  /**
+   * The take chosen for each run of words, in the order chosen. Omitted when empty. Where a live merge leaves two items on one word, the later item applies.
+   *
+   * @minItems 1
+   */
+  presenterReadings?: [PresenterReadingChoiceV2, ...PresenterReadingChoiceV2[]];
+  /**
+   * Words marked to be recorded again. Omitted when empty.
+   *
+   * @minItems 1
+   */
+  presenterPickups?: [PresenterPickupV2, ...PresenterPickupV2[]];
+  /**
+   * What was decided about individual cuts. Omitted when empty.
+   *
+   * @minItems 1
+   */
+  presenterCuts?: [PresenterCutV2, ...PresenterCutV2[]];
+  /**
+   * Takes shortlisted for this row. Omitted when empty.
+   *
+   * @minItems 1
+   */
+  presenterShortlist?: [PresenterShortlistedTakeV2, ...PresenterShortlistedTakeV2[]];
+  /**
+   * Deleted sentences that had take choices, kept so the choices are not lost. Omitted when empty.
+   *
+   * @minItems 1
+   */
+  presenterRemoved?: [PresenterRemovedSentenceV2, ...PresenterRemovedSentenceV2[]];
 };
 export type NarratedVisualPayloadV2 = {
   [k: string]: unknown;
@@ -457,7 +487,8 @@ export type PreparedMediaBindingV1 = {
   authorizationReference: string;
   artifactLocator: string;
   derivation?: PreparationDerivationV1;
-  stillBackground?: PreparedStillBackgroundV1;
+  stillBackground?:
+    PreparedSolidStillBackgroundV1 | PreparedBlurredCopyStillBackgroundV1;
 };
 export type BoundaryTokenEvidenceV1 = (
   | {
@@ -828,6 +859,9 @@ export interface VeraContractsV2 {
   presenterAnalysis: PresenterAnalysisV1;
   presenterAnalysisSubmission: PresenterAnalysisSubmissionV1;
   presenterReadingRecord: PresenterReadingRecordV1;
+  authoringProjectDictionary: AuthoringProjectDictionaryV1;
+  addProjectDictionaryWord: AddProjectDictionaryWordV1;
+  projectDictionaryMutation: ProjectDictionaryMutationV1;
 }
 /**
  * Editor-independent ScriptDocument with structural primary visuals and independent overlay timing.
@@ -1092,6 +1126,7 @@ export interface YouTubePresentationV2 {
   capture: YouTubePresentationCapturePinV2;
   template: YouTubePresentationTemplatePinV2;
   player?: YouTubePresentationPlayerV2;
+  topComment?: YouTubePresentationCommentRectV2;
   /**
    * @minItems 0
    * @maxItems 500
@@ -1129,12 +1164,27 @@ export interface YouTubePresentationPlayerRectV2 {
   width: number;
   height: number;
 }
+/**
+ * The first comment in page units (1280 by 2880), measured on one immutable capture revision. textRight is the right edge of its widest line; older captures do not have it.
+ */
+export interface YouTubePresentationCommentRectV2 {
+  revisionId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  textRight?: number;
+}
 export interface YouTubePresentationFrameV2 {
   id: string;
   first: YouTubePresentationWordV2;
   last: YouTubePresentationWordV2;
   crop: YouTubePresentationCropV2;
   outgoing: "ease" | "linear" | "cut";
+  /**
+   * The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.
+   */
+  preset?: "whole_player" | "video" | "details" | "top_comment";
 }
 export interface YouTubePresentationWordV2 {
   ref: YouTubePresentationWordRefV2;
@@ -1150,6 +1200,9 @@ export interface YouTubePresentationWordRefV2 {
   trackVersion: number;
   tokenId: string;
 }
+/**
+ * Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.
+ */
 export interface YouTubePresentationCropV2 {
   x: number;
   y: number;
@@ -1631,6 +1684,109 @@ export interface UnattachedVisualV2 {
   slotId: string;
   payload: NarratedVisualPayloadV2;
   version: number;
+}
+export interface PresenterReadingChoiceV2 {
+  id: string;
+  /**
+   * A reading in the project's presenter recordings catalogue.
+   */
+  readingId: string;
+  words: PresenterReadingWordsV2;
+  chosenBy: "editor" | "suggestion";
+  /**
+   * The editor listened to uncertain timing and accepted it.
+   */
+  timingAccepted?: true;
+}
+/**
+ * A run of script words and the words of the reading they use. One value, so a live merge never mixes two people's edges. A word ID missing from the script means the words changed since; it is never invalid.
+ */
+export interface PresenterReadingWordsV2 {
+  startTokenId: string;
+  endTokenId: string;
+  /**
+   * First position used in the reading's words.
+   */
+  from: number;
+  /**
+   * Last position used, included.
+   */
+  to: number;
+  /**
+   * One mark for each position from from to to.
+   */
+  wordMarks: string;
+}
+export interface PresenterPickupV2 {
+  id: string;
+  words: {
+    startTokenId: string;
+    endTokenId: string;
+    /**
+     * Four characters for each word, derived from its word ID, in order. They tell which position a surviving word had after other words were added or removed. ---- is a position with no word in the script.
+     */
+    wordMarks: string;
+  };
+  note: string;
+}
+export interface PresenterCutV2 {
+  id: string;
+  /**
+   * The word the cut leads into and the reading on each side; null is no reading. When the script no longer has this cut, the record waits and does not apply.
+   */
+  at: {
+    tokenId: string;
+    fromReadingId: string | null;
+    toReadingId: string | null;
+  };
+  flag?: {
+    note: string;
+    /**
+     * Flagging this cut also cleared an uncertain timing warning, which returns with the flag's removal.
+     */
+    clearedTiming: boolean;
+  };
+  /**
+   * The editor chose to keep this jump cut.
+   */
+  keptJumpCut?: true;
+  /**
+   * The visual added to cover this jump cut.
+   */
+  coverPayloadId?: string;
+}
+export interface PresenterShortlistedTakeV2 {
+  /**
+   * The take's ID in the presenter recordings catalogue.
+   */
+  id: string;
+}
+export interface PresenterRemovedSentenceV2 {
+  id: string;
+  /**
+   * The sentence as it stood. Null when it had already lost words before the last of it was deleted, such as by backspacing; the readings then say what it was.
+   */
+  text: string | null;
+  /**
+   * Four characters for each word, derived from its word ID, in order. They tell which position a surviving word had after other words were added or removed. ---- is a position with no word in the script.
+   */
+  wordMarks: string;
+  /**
+   * The nearest surviving words of this row on each side when the sentence was deleted.
+   */
+  place: {
+    afterTokenId: string | null;
+    beforeTokenId: string | null;
+  };
+  readings: PresenterReadingChoiceV2[];
+  /**
+   * @minItems 1
+   */
+  pickups?: [PresenterPickupV2, ...PresenterPickupV2[]];
+  /**
+   * @minItems 1
+   */
+  cuts?: [PresenterCutV2, ...PresenterCutV2[]];
 }
 export interface DirectionBlock {
   type: "direction";
@@ -2342,9 +2498,14 @@ export interface PreparationDerivationV1 {
   profileHash: string;
   commandHash: string;
 }
-export interface PreparedStillBackgroundV1 {
+export interface PreparedSolidStillBackgroundV1 {
   mode: "solid";
   color: string;
+  width: number;
+  height: number;
+}
+export interface PreparedBlurredCopyStillBackgroundV1 {
+  mode: "blurred_copy";
   width: number;
   height: number;
 }
@@ -2363,7 +2524,7 @@ export interface PixelSizeV1 {
   height: number;
 }
 /**
- * The one framing held for this use. Absent when the placement moves the camera or lights a highlight.
+ * Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.
  */
 export interface YouTubePresentationCropV21 {
   x: number;
@@ -2704,6 +2865,10 @@ export interface YouTubePageCompositeV1 {
     height: number;
   };
   fill: "#000000";
+  /**
+   * Present when the framing reaches past the page: what shows there.
+   */
+  beyondPage?: "#FFFFFF";
   framing: YouTubePresentationCropV2;
 }
 /**
@@ -2758,11 +2923,14 @@ export interface StillFramePictureTreatmentV2 {
         end: ImageMotionFrameV1;
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
-  background?: SolidStillBackgroundV1;
+  background?: SolidStillBackgroundV1 | BlurredCopyStillBackgroundV1;
 }
 export interface SolidStillBackgroundV1 {
   mode: "solid";
   color: string;
+}
+export interface BlurredCopyStillBackgroundV1 {
+  mode: "blurred_copy";
 }
 export interface ScriptMarkerTreatmentV2 {
   supportingItemId: string;
@@ -3717,4 +3885,20 @@ export interface PresenterReadingRecordV1 {
   takeId: string;
   sentence: ScriptSentence;
   reading: PublishedReading;
+}
+export interface AuthoringProjectDictionaryV1 {
+  schemaVersion: "authoring-project-dictionary/v1";
+  projectId: string;
+  /**
+   * @maxItems 5000
+   */
+  words: string[];
+}
+export interface AddProjectDictionaryWordV1 {
+  word: string;
+}
+export interface ProjectDictionaryMutationV1 {
+  projectId: string;
+  word: string;
+  changed: boolean;
 }

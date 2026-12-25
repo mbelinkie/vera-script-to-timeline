@@ -69,6 +69,7 @@ export function mountUndoMenu(host, edits, compact) {
   };
   const click = (event) => {
     if (event.target.closest?.("[data-undomenu]")) {
+      if (!open && edits.state()?.lock?.on && !edits.writable) return;
       toggle(!open);
       if (open && event.detail === 0) host.querySelector("[data-z50-steps]")?.focus();
       return;

@@ -10,7 +10,6 @@ import scriptDocumentSchema from "../../../contracts/script-document-v1.schema.j
   type: "json",
 };
 import type {
-  HostVisibilitySpan,
   NarrationAnnotation,
   NarrationBlock,
   PerformanceBeat,
@@ -20,13 +19,38 @@ import type {
 } from "./generated/contracts.js";
 import type { ScriptDocumentV2 } from "./generated/contracts-v2.js";
 import { projectPrimarySequenceV2, validateScriptDocumentV2 } from "./authoring-v2.js";
-import { spokenNarrationViewV2, spokenTokensV2 } from "./authoring-v2-stage-directions.js";
+import { UNREADABLE_DOCUMENT_CODES_V2 } from "./authoring-v2-rows.js";
+import { readPrompterRow, type PrompterRowReading } from "./prompter-rows.js";
+import {
+  escapeCueText,
+  renderPrompterText,
+  type PrompterCamera,
+  type PrompterItem,
+  type PrompterSpokenItem,
+} from "./prompter-text.js";
+import { isSentenceEnd, textStart } from "./sentence-end.js";
 import {
   type ValidationDiagnostic,
   validateScriptDocument,
 } from "./script-validator.ts";
 
 export type PrompterExportSettings = PrompterExportV1["settings"];
+
+/** Something in the script the text had to work around. It never stops the export. */
+export interface PrompterWarning {
+  code:
+    | "PROMPTER_HOST_VISIBILITY_UNRESOLVED"
+    | "PROMPTER_WORDS_UNREADABLE"
+    | "PROMPTER_DIRECTION_UNCLEAR"
+    | "PROMPTER_NOTE_SKIPPED"
+    | "PROMPTER_BEATS_REBUILT";
+  message: string;
+  jsonPath: string;
+  blockId: string;
+  entityId?: string;
+  /** The words with no camera choice, for naming the passage and linking to it. */
+  passage?: { startTokenId: string; endTokenId: string; text: string };
+}
 
 export type PrompterExportResult =
   | { ok: false; diagnostics: ValidationDiagnostic[] }
@@ -36,6 +60,8 @@ export type PrompterExportResult =
       sidecar: PrompterExportV1;
       sidecarJson: string;
       sidecarSha256: string;
+      /** In script order. Empty when nothing had to be worked around. */
+      warnings: PrompterWarning[];
     };
 
 interface ResolvedRange {
@@ -54,10 +80,23 @@ interface ResolvedBeat extends ResolvedRange {
 interface BlockPlan {
   block: PrompterNarration;
   blockIndex: number;
-  states: Array<HostVisibilitySpan["state"]>;
+  reading: PrompterRowReading;
+  states: PrompterCamera[];
   annotations: ResolvedAnnotation[];
   beats: ResolvedBeat[];
   navigationCues: string[];
+  /** Sections whose label is not already on a direction above this row. */
+  labelSections: string[];
+}
+
+interface DirectionPlan {
+  direction: string;
+  labelSections: string[];
+}
+
+interface ScriptPlan {
+  rows: Array<BlockPlan | DirectionPlan>;
+  warnings: PrompterWarning[];
 }
 
 type PrompterNarration = Pick<
@@ -65,18 +104,16 @@ type PrompterNarration = Pick<
   "id" | "text" | "annotations" | "performanceBeats"
 > & { tokens: NarrationBlock["tokens"][number][] };
 
-/** The narration text and word offsets that decide where sentences end. */
-export interface SentenceText {
-  text: string;
-  tokens: readonly { value: string; startOffset: number; endOffset: number }[];
-}
-
 interface SourceDocumentIdentity {
   id: string;
   projectId: string;
   liveHeadSequence: number;
   liveContentHash: string;
 }
+
+const SETTING_NAMES = ["includeSectionNavigation", "includeBeatNumbers", "includeNonSpokenAnnotations"];
+/** A v1 script whose identities clash cannot be read; its other problems are worked around. */
+const UNREADABLE_DOCUMENT_CODE_V1 = /^SCHEMA_INVALID$|_ID_DUPLICATE$/u;
 
 const DERIVED_BEAT_NAMESPACE = "a540f252-f01d-5f07-b6a4-88d6f8a02a58";
 
@@ -98,7 +135,8 @@ export function exportPrompter(
   if (
     typeof settings?.includeSectionNavigation !== "boolean" ||
     typeof settings?.includeBeatNumbers !== "boolean" ||
-    Object.keys(settings).some((key) => key !== "includeSectionNavigation" && key !== "includeBeatNumbers")
+    !["boolean", "undefined"].includes(typeof settings.includeNonSpokenAnnotations) ||
+    Object.keys(settings).some((key) => !SETTING_NAMES.includes(key))
   ) {
     return {
       ok: false,
@@ -113,22 +151,15 @@ export function exportPrompter(
   }
 
   if (isV2Document(input)) {
-    const validation = validateScriptDocumentV2(input);
-    if (!validation.valid) {
-      return { ok: false, diagnostics: validation.diagnostics };
-    }
-    const document = input;
-    const planResult = planBlocksV2(document, settings);
-    if (planResult.diagnostics.length > 0) {
-      return { ok: false, diagnostics: planResult.diagnostics };
-    }
-    return createExport(document, planResult.plans, settings);
+    const { diagnostics } = validateScriptDocumentV2(input);
+    const unreadable = diagnostics.filter(({ code }) => UNREADABLE_DOCUMENT_CODES_V2.includes(code));
+    if (unreadable.length > 0) return { ok: false, diagnostics: unreadable };
+    return createExport(input, planScript(input, camerasV2(input), diagnostics, settings), settings);
   }
 
-  const validation = validateScriptDocument(input);
-  if (!validation.valid) {
-    return { ok: false, diagnostics: validation.diagnostics };
-  }
+  const { diagnostics } = validateScriptDocument(input);
+  const unreadable = diagnostics.filter(({ code }) => UNREADABLE_DOCUMENT_CODE_V1.test(code));
+  if (unreadable.length > 0) return { ok: false, diagnostics: unreadable };
   const document = input as ScriptDocumentV1;
   if (!Number.isSafeInteger(document.liveHeadSequence)) {
     return { ok: false, diagnostics: [{
@@ -137,15 +168,16 @@ export function exportPrompter(
       jsonPath: "/liveHeadSequence",
     }] };
   }
-  const plans = planBlocks(document, settings);
-  return createExport(document, plans, settings);
+  return createExport(document, planScript(document, camerasV1(document, diagnostics), diagnostics, settings), settings);
 }
 
 function createExport(
   document: SourceDocumentIdentity,
-  plans: BlockPlan[],
+  { rows, warnings }: ScriptPlan,
   settings: PrompterExportSettings,
 ): PrompterExportResult {
+  const plans = rows.filter((row): row is BlockPlan => !("direction" in row));
+  const includeAnnotations = settings.includeNonSpokenAnnotations !== false;
   const identityDiagnostics: ValidationDiagnostic[] = [];
   const seenIds = new Set<string>();
   for (const plan of plans) {
@@ -161,7 +193,10 @@ function createExport(
     }
   }
   if (identityDiagnostics.length > 0) return { ok: false, diagnostics: identityDiagnostics };
-  const text = renderText(plans, settings.includeBeatNumbers);
+  const text = renderPrompterText(
+    rows.map((row) => prompterItem(row, includeAnnotations)),
+    settings.includeBeatNumbers,
+  );
   const sidecar: PrompterExportV1 = {
     schemaVersion: "prompter-export/v1",
     sourceDocument: {
@@ -172,7 +207,7 @@ function createExport(
     },
     settings: { ...settings },
     textSha256: sha256(text),
-    beats: plans.flatMap((plan) => sidecarBeats(plan)),
+    beats: plans.flatMap((plan) => sidecarBeats(plan, includeAnnotations)),
   };
   if (!validatePrompterSidecar(sidecar)) {
     throw new Error(
@@ -186,117 +221,187 @@ function createExport(
     sidecar,
     sidecarJson,
     sidecarSha256: sha256(sidecarJson),
+    warnings,
   };
 }
 
-function planBlocks(
-  document: ScriptDocumentV1,
+function planScript(
+  document: ScriptDocumentV1 | ScriptDocumentV2,
+  cameras: ReadonlyMap<string, PrompterCamera[]>,
+  diagnostics: readonly (ValidationDiagnostic & { severity?: "error" | "warning" })[],
   settings: PrompterExportSettings,
-): BlockPlan[] {
-  const plans: BlockPlan[] = [];
+): ScriptPlan {
+  const rows: ScriptPlan["rows"] = [];
+  const warnings: PrompterWarning[] = [];
+  const includeAnnotations = settings.includeNonSpokenAnnotations !== false;
   let pendingSections: string[] = [];
+  let labelSections: string[] = [];
+  // A note on words with no camera choice is still on the right words.
+  const isStale = (path: string): boolean => diagnostics.some(({ code, jsonPath, severity }) =>
+    severity !== "warning" && code !== "ANNOTATION_HOST_VISIBILITY_INVALID" && (jsonPath === path || jsonPath.startsWith(`${path}/`)));
+  const addDirection = (direction: string): void => {
+    if (!includeAnnotations || direction.trim() === "") return;
+    rows.push({ direction, labelSections });
+    labelSections = [];
+  };
+
   for (const [blockIndex, block] of document.activeDraft.blocks.entries()) {
     if (block.type === "section") {
       pendingSections.push(block.title);
+      if (settings.includeSectionNavigation) labelSections.push(block.title);
       continue;
     }
+    if (block.type === "direction") addDirection(block.text);
     if (block.type !== "narration" || block.state !== "active") continue;
+    if ("plainDirection" in block && block.plainDirection === true) {
+      addDirection(block.text);
+      continue;
+    }
 
-    const beats = planBeats(document, block);
-    plans.push({
-      block,
+    const path = `/activeDraft/blocks/${blockIndex}`;
+    const warn = (code: PrompterWarning["code"], message: string, jsonPath: string, extra: Partial<PrompterWarning> = {}): void => {
+      warnings.push({ code, message, jsonPath, blockId: block.id, ...extra });
+    };
+    const reading = readPrompterRow(block);
+    if (!reading.directionsClear) {
+      warn("PROMPTER_DIRECTION_UNCLEAR",
+        "Some words are marked as a stage direction without a complete pair of brackets. They are shown as a direction and not as spoken words.",
+        `${path}/tokens`);
+    }
+    if (reading.spoken.tokens.length === 0) {
+      // A row that is only directions has nothing to record, so it stays out of the companion data.
+      reading.directions.forEach(({ start, end }) => addDirection(reading.text.slice(start, end)));
+      continue;
+    }
+
+    const narration: PrompterNarration = { ...block, ...reading.spoken };
+    const known = cameras.get(block.id);
+    const states = reading.wordsReadable && known?.length === narration.tokens.length
+      ? known
+      : narration.tokens.map((): PrompterCamera => "unresolved");
+    if (!reading.wordsReadable) {
+      warn("PROMPTER_WORDS_UNREADABLE",
+        "This row’s saved word positions don’t match its text, so the row is shown as written and labeled OC (on camera) for safety.",
+        `${path}/tokens`);
+    } else {
+      for (const { start, end } of unresolvedPassages(states)) {
+        const first = narration.tokens[start]!;
+        const last = narration.tokens[end - 1]!;
+        const text = narration.text.slice(first.startOffset, last.endOffset);
+        warn("PROMPTER_HOST_VISIBILITY_UNRESOLVED",
+          `“${text}” has no OC or VO yet, so it is labeled OC (on camera) for safety.`,
+          `${path}/${document.schemaVersion === "script-document/v2" ? "primaryVisualSequence" : "hostVisibilitySpans"}`,
+          { passage: { startTokenId: first.id, endTokenId: last.id, text } });
+      }
+    }
+
+    const annotations: ResolvedAnnotation[] = [];
+    for (const [index, annotation] of (block.annotations ?? []).entries()) {
+      const jsonPath = `${path}/annotations/${index}`;
+      const range = reading.wordsReadable && !isStale(jsonPath) ? resolveRange(narration, annotation.range) : undefined;
+      if (range !== undefined) annotations.push({ annotation, ...range });
+      else {
+        warn("PROMPTER_NOTE_SKIPPED",
+          `The note “${annotation.value}” is left out because the words it was attached to have changed.`,
+          jsonPath, { entityId: annotation.id });
+      }
+    }
+
+    let beats = reading.wordsReadable && !isStale(`${path}/performanceBeats`)
+      ? resolveExplicitBeats(narration, block.performanceBeats ?? []) : undefined;
+    if (beats === undefined && (block.performanceBeats?.length ?? 0) > 0) {
+      warn("PROMPTER_BEATS_REBUILT",
+        "This row’s saved recording passages no longer match its words, so it is recorded sentence by sentence.",
+        `${path}/performanceBeats`);
+    }
+    if (beats === undefined || beats.length === 0) beats = deriveSentenceBeats(document, narration);
+
+    rows.push({
+      block: narration,
       blockIndex,
-      states: resolveVisibility(block),
-      annotations: (block.annotations ?? []).map((annotation) => ({
-        annotation,
-        ...resolveRange(block, annotation.range),
-      })),
+      reading,
+      states,
+      annotations,
       beats,
-      navigationCues: settings.includeSectionNavigation
-        ? pendingSections
-        : [],
-    });
-    pendingSections = [];
-  }
-  return plans;
-}
-
-function planBlocksV2(
-  document: ScriptDocumentV2,
-  settings: PrompterExportSettings,
-): { plans: BlockPlan[]; diagnostics: ValidationDiagnostic[] } {
-  const projection = projectPrimarySequenceV2(document);
-  const projectedRows = new Map(projection.rows.map((row) => [row.blockId, row]));
-  const plans: BlockPlan[] = [];
-  const diagnostics: ValidationDiagnostic[] = [];
-  let pendingSections: string[] = [];
-
-  for (const [blockIndex, block] of document.activeDraft.blocks.entries()) {
-    if (block.type === "section") {
-      pendingSections.push(block.title);
-      continue;
-    }
-    if (block.type !== "narration" || block.state !== "active") continue;
-
-    const row = projectedRows.get(block.id);
-    const spokenTokens = spokenTokensV2(block);
-    // A direction-only narration row has no prompter line; keep pending section navigation for the next spoken row.
-    if (spokenTokens.length === 0) continue;
-    if (row === undefined || row.tokens.length !== spokenTokens.length) {
-      diagnostics.push({
-        code: "PROMPTER_HOST_PROJECTION_INVALID",
-        message: "The active narration row could not be projected to host visibility.",
-        jsonPath: `/activeDraft/blocks/${blockIndex}/primaryVisualSequence`,
-        blockId: block.id,
-      });
-      continue;
-    }
-    const unsupportedToken = row.tokens.find(
-      (token) => token.hostState !== "on_camera" && token.hostState !== "voiceover",
-    );
-    if (unsupportedToken !== undefined) {
-      diagnostics.push({
-        code: "PROMPTER_HOST_VISIBILITY_UNRESOLVED",
-        message: "Prompter export requires every active narration token to resolve to on-camera or voiceover.",
-        jsonPath: `/activeDraft/blocks/${blockIndex}/primaryVisualSequence`,
-        blockId: block.id,
-        entityId: unsupportedToken.tokenId,
-      });
-      continue;
-    }
-
-    const projectedBlock: PrompterNarration = { ...block, ...spokenNarrationViewV2(block) };
-    plans.push({
-      block: projectedBlock,
-      blockIndex,
-      states: row.tokens.map((token) => token.hostState as HostVisibilitySpan["state"]),
-      annotations: (block.annotations ?? []).map((annotation) => ({
-        annotation,
-        ...resolveRange(projectedBlock, annotation.range),
-      })),
-      beats: planBeats(document, projectedBlock),
       navigationCues: settings.includeSectionNavigation ? pendingSections : [],
+      labelSections,
     });
     pendingSections = [];
+    labelSections = [];
   }
-
-  return { plans, diagnostics };
+  return { rows, warnings };
 }
 
-function planBeats(
-  document: Pick<SourceDocumentIdentity, "id" | "liveHeadSequence">,
-  block: PrompterNarration,
-): ResolvedBeat[] {
-  return (block.performanceBeats?.length ?? 0) > 0
-    ? resolveExplicitBeats(block, block.performanceBeats!)
-    : deriveSentenceBeats(document, block);
+function unresolvedPassages(states: readonly PrompterCamera[]): ResolvedRange[] {
+  const passages: ResolvedRange[] = [];
+  for (const [index, state] of states.entries()) {
+    if (state !== "unresolved") continue;
+    const open = passages.at(-1);
+    if (open?.end === index) open.end = index + 1;
+    else passages.push({ start: index, end: index + 1 });
+  }
+  return passages;
+}
+
+function prompterItem(row: BlockPlan | DirectionPlan, includeAnnotations: boolean): PrompterItem {
+  if ("direction" in row) return { kind: "direction", sections: row.labelSections, text: row.direction };
+  return prompterSpokenItem(row, includeAnnotations);
+}
+
+function prompterSpokenItem(row: BlockPlan, includeAnnotations: boolean): PrompterSpokenItem {
+  const { text, words, directions } = includeAnnotations
+    ? row.reading
+    : { text: row.block.text, words: row.block.tokens, directions: [] };
+  return {
+    kind: "spoken",
+    sections: row.labelSections,
+    text,
+    words: words.map(({ startOffset, endOffset }) => ({ start: startOffset, end: endOffset })),
+    directions,
+    cameras: row.states,
+    beatStarts: row.beats.map(({ start }) => start),
+    notes: row.annotations
+      .filter(({ annotation }) => includeAnnotations && annotation.includeInPrompter)
+      .map(({ annotation, start }) => ({ word: start, cue: annotationCue(annotation) })),
+  };
+}
+
+/** The same saved words, camera choices, directions and validated notes as the full prompter.
+ * Pickup scripts choose sentences from these rows, without creating a full-script sidecar. */
+export function pickupPrompterRowsV2(document: ScriptDocumentV2) {
+  const { diagnostics } = validateScriptDocumentV2(document);
+  const { rows, warnings } = planScript(document, camerasV2(document), diagnostics, {
+    includeSectionNavigation: false, includeBeatNumbers: false,
+  });
+  return {
+    rows: rows.map((row) => "direction" in row
+      ? { kind: "direction" as const, text: row.direction }
+      : { kind: "spoken" as const, rowId: row.block.id, tokenIds: row.block.tokens.map(({ id }) => id),
+        annotated: prompterSpokenItem(row, true), plain: prompterSpokenItem(row, false) }),
+    warnings,
+  };
+}
+
+/** Per spoken word. A row that can't be projected has no entry, and is treated as unresolved. */
+function camerasV2(document: ScriptDocumentV2): Map<string, PrompterCamera[]> {
+  let rows: ReturnType<typeof projectPrimarySequenceV2>["rows"];
+  try {
+    ({ rows } = projectPrimarySequenceV2(document));
+  } catch {
+    return new Map();
+  }
+  return new Map(rows.map((row) => [row.blockId, row.tokens.map(({ hostState }) =>
+    hostState === "on_camera" || hostState === "voiceover" ? hostState : "unresolved")]));
 }
 
 function resolveExplicitBeats(
   block: PrompterNarration,
-  beats: PerformanceBeat[],
-): ResolvedBeat[] {
-  return beats.map((beat) => ({ id: beat.id, ...resolveRange(block, beat.range) }));
+  beats: readonly PerformanceBeat[],
+): ResolvedBeat[] | undefined {
+  const resolved = beats.map((beat) => ({ id: beat.id, range: resolveRange(block, beat.range) }));
+  return resolved.every((beat): beat is { id: string; range: ResolvedRange } => beat.range !== undefined)
+    ? resolved.map(({ id, range }) => ({ id, ...range }))
+    : undefined;
 }
 
 function deriveSentenceBeats(
@@ -334,67 +439,41 @@ function isV2Document(input: unknown): input is ScriptDocumentV2 {
     "schemaVersion" in input && input.schemaVersion === "script-document/v2";
 }
 
-// Frozen, token-aligned sentence rule: no locale/ICU/provider dependency.
-// Punctuation may be inside or outside the spoken token. Tokens are atomic;
-// explicit authored beats override this default segmentation.
-// Callers pass the index of a word that has another word after it.
-export function isSentenceEnd(block: SentenceText, index: number): boolean {
-  const next = block.tokens[index + 1]!;
-  const end = textStart(block, index + 1);
-  const prefix = block.text.slice(0, end).trimEnd();
-  if (!/[.!?。！？]["'”’\])}]*$/u.test(prefix)) return false;
-  // A decimal point inside a number does not end a sentence even when a
-  // tokenizer supplied its digits as separate spoken tokens.
-  if (/\d\.$/u.test(prefix) && /^\d/u.test(next.value) && !/\s$/u.test(block.text.slice(0, end))) return false;
-  if (/(?:\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc)|\b[A-Z]|\be\.g|\bi\.e)\.$/u.test(prefix)) return false;
-  return true;
-}
-
-function textStart(block: SentenceText, tokenIndex: number): number {
-  if (tokenIndex === 0) return 0;
-  const offset = block.tokens[tokenIndex]!.startOffset;
-  const gap = block.text.slice(block.tokens[tokenIndex - 1]!.endOffset, offset);
-  const opening = /(?:^|\s)([“‘"([{]+)$/u.exec(gap)?.[1];
-  return offset - (opening?.length ?? 0);
-}
-
 function resolveRange(
   block: PrompterNarration,
   range: TextAnchorRange,
-): ResolvedRange {
+): ResolvedRange | undefined {
   const tokenIndex = new Map(
     block.tokens.map((token, index) => [token.id, index]),
   );
   const startToken = tokenIndex.get(range.startTokenId);
   const endToken = tokenIndex.get(range.endTokenId);
-  if (startToken === undefined || endToken === undefined) {
-    throw new Error("Validated prompter anchor lost a narration token.");
-  }
+  if (startToken === undefined || endToken === undefined) return undefined;
   return {
     start: startToken + (range.startAffinity === "after" ? 1 : 0),
     end: endToken + (range.endAffinity === "after" ? 1 : 0),
   };
 }
 
-function resolveVisibility(
-  block: NarrationBlock,
-): Array<HostVisibilitySpan["state"]> {
-  const states: Array<HostVisibilitySpan["state"] | undefined> = Array.from(
-    { length: block.tokens.length },
-  );
-  for (const span of block.hostVisibilitySpans) {
-    const range = resolveRange(block, span.range);
-    for (let index = range.start; index < range.end; index += 1) {
-      states[index] = span.state;
+/** v1 camera spans per word. A gap, a stale span or two that disagree leave the word unresolved. */
+function camerasV1(
+  document: ScriptDocumentV1,
+  diagnostics: readonly ValidationDiagnostic[],
+): Map<string, PrompterCamera[]> {
+  return new Map(document.activeDraft.blocks.flatMap((block, blockIndex) => {
+    if (block.type !== "narration") return [];
+    const choices = block.tokens.map(() => new Set<PrompterCamera>());
+    for (const [index, span] of block.hostVisibilitySpans.entries()) {
+      const path = `/activeDraft/blocks/${blockIndex}/hostVisibilitySpans/${index}/`;
+      const range = diagnostics.some(({ jsonPath }) => jsonPath.startsWith(path)) ? undefined : resolveRange(block, span.range);
+      if (range === undefined) continue;
+      choices.slice(range.start, range.end).forEach((choice) => choice.add(span.state));
     }
-  }
-  if (states.some((state) => state === undefined)) {
-    throw new Error("Validated prompter narration lost host visibility.");
-  }
-  return states as Array<HostVisibilitySpan["state"]>;
+    return [[block.id, choices.map((choice) => choice.size === 1 ? [...choice][0]! : "unresolved")] as const];
+  }));
 }
 
-function sidecarBeats(plan: BlockPlan): PrompterExportV1["beats"] {
+function sidecarBeats(plan: BlockPlan, includeAnnotations: boolean): PrompterExportV1["beats"] {
   return plan.beats.map((beat, index) => {
     const nextBeat = plan.beats[index + 1];
     const expectedEnd =
@@ -411,92 +490,18 @@ function sidecarBeats(plan: BlockPlan): PrompterExportV1["beats"] {
         .trim(),
       hostVisibility: plan.states
         .slice(beat.start, beat.end)
-        .includes("on_camera")
-        ? "on_camera"
-        : "voiceover",
+        .every((state) => state === "voiceover")
+        ? "voiceover"
+        : "on_camera",
       navigationCues: index === 0 ? [...plan.navigationCues] : [],
       annotations: beatAnnotations.map(({ annotation }) => ({
         id: annotation.id,
         kind: annotation.kind,
         value: annotation.value,
-        visibleInPrompter: annotation.includeInPrompter,
+        visibleInPrompter: includeAnnotations && annotation.includeInPrompter,
       })),
     };
   });
-}
-
-function renderText(
-  plans: readonly BlockPlan[],
-  includeBeatNumbers: boolean,
-): string {
-  let priorState: HostVisibilitySpan["state"] | undefined;
-  let beatNumber = 1;
-  const renderedBlocks: string[] = [];
-  for (const plan of plans) {
-    const prefixes = new Map<number, string[]>();
-    const initialState = plan.states[0]!;
-    const isFirstSpokenBlock = priorState === undefined;
-
-    if (isFirstSpokenBlock) {
-      addPrefix(prefixes, 0, stateMarker(initialState));
-    }
-    for (const navigation of plan.navigationCues) {
-      addPrefix(prefixes, 0, `[SECTION: ${escapeCueText(navigation)}]`);
-    }
-
-    for (const [index, state] of plan.states.entries()) {
-      const previous = index === 0 ? priorState : plan.states[index - 1];
-      if (!isFirstSpokenBlock || index > 0) {
-        if (state !== previous) addPrefix(prefixes, index, stateMarker(state));
-      }
-    }
-    for (const beat of plan.beats) {
-      if (includeBeatNumbers) {
-        addPrefix(prefixes, beat.start, `[BEAT ${beatNumber}]`);
-      }
-      beatNumber += 1;
-    }
-    for (const { annotation, start } of plan.annotations) {
-      if (annotation.includeInPrompter) {
-        addPrefix(prefixes, start, annotationCue(annotation));
-      }
-    }
-
-    let cursor = 0;
-    let rendered = "";
-    for (const tokenIndex of plan.block.tokens.keys()) {
-      const cues = prefixes.get(tokenIndex);
-      if (cues === undefined) continue;
-      const offset = textStart(plan.block, tokenIndex);
-      rendered += plan.block.text.slice(cursor, offset);
-      rendered = rendered.replace(/[\t ]+$/u, "");
-      if (rendered.length > 0 && !rendered.endsWith("\n")) rendered += "\n";
-      rendered += `${cues.join("\n")}\n`;
-      cursor = offset;
-    }
-    rendered += plan.block.text.slice(cursor);
-    // A terminal LF belongs to the authored row, not the row separator.
-    // Remove cosmetic horizontal padding only; retain paragraph boundaries.
-    renderedBlocks.push(rendered.replace(/[\t ]+$/u, ""));
-    priorState = plan.states.at(-1)!;
-  }
-  return renderedBlocks.length === 0
-    ? ""
-    : `${renderedBlocks.join("\n\n")}\n`;
-}
-
-function addPrefix(
-  prefixes: Map<number, string[]>,
-  tokenIndex: number,
-  value: string,
-): void {
-  const values = prefixes.get(tokenIndex) ?? [];
-  values.push(value);
-  prefixes.set(tokenIndex, values);
-}
-
-function stateMarker(state: HostVisibilitySpan["state"]): string {
-  return state === "on_camera" ? "(OC)" : "(VO)";
 }
 
 function annotationCue(annotation: NarrationAnnotation): string {
@@ -508,18 +513,6 @@ function annotationCue(annotation: NarrationAnnotation): string {
       ? "PRONUNCIATION"
       : "PHONEME";
   return `[${label}: ${escapeCueText(annotation.range.quotedText)} = ${escapeCueText(annotation.value)}]`;
-}
-
-function escapeCueText(value: string): string {
-  return value
-    .replaceAll("\\", "\\\\")
-    .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (character) => {
-      if (character === "\n") return "\\n";
-      if (character === "\r") return "\\r";
-      if (character === "\t") return "\\t";
-      return `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`;
-    })
-    .replaceAll("]", "\\]");
 }
 
 function sha256(value: string): string {
