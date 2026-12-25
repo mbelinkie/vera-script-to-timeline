@@ -3,6 +3,7 @@
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+import { caret, prose, savedTexts, shows, status, studio } from "./next-live-studio.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 const local = () => accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
@@ -136,3 +137,80 @@ it("an empty or malformed link stays on home, and home from classic keeps the pr
     expect(await page.locator("#next-frame").getAttribute("data-project-id")).toBe(h.projectId);
   });
 }, 60_000);
+
+it("the other everyday actions work at the root address: split, join, Undo, a visual, Stash and restore", async () => {
+  await studio(["alpha one", "beta two words", "gamma three"], async ({ h, rows, open }) => {
+    const page = await open("editor"), root = `${h.origin}/?project=${h.projectId}`;
+    await page.goto(root);
+    await ready(page);
+    const start = ["alpha one", "beta two words", "gamma three"];
+    const both = async (expected: string[]) => {
+      await shows(page, expected);
+      await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(expected);
+    };
+    const undo = () => page.keyboard.press("ControlOrMeta+z");
+
+    // A named checkpoint to come back to.
+    await page.locator("button[data-r32hist-btn]").click();
+    const history = page.locator('[data-z62-history="available"]');
+    await expect.poll(() => history.locator("#r32-cp-name").isEnabled()).toBe(true);
+    await history.locator("#r32-cp-name").fill("Before the edits");
+    await history.locator("[data-r32cp-save]").click();
+    const checkpoint = history.locator("[data-r32cp]").filter({ hasText: "Before the edits" });
+    await checkpoint.waitFor();
+    await history.locator("[data-r32hist-close]").click();
+
+    // Split, Undo, split again, type in the new row, then join.
+    const split = ["alpha", "one", ...start.slice(1)];
+    await caret(page, rows[0]!, 5);
+    await page.keyboard.press("Tab");
+    await both(split);
+    await undo();
+    await both(start);
+    await caret(page, rows[0]!, 5);
+    await page.keyboard.press("Tab");
+    await both(split);
+    await page.keyboard.type("big ");
+    await both(["alpha", "big one", ...start.slice(1)]);
+    await caret(page, (await page.locator("#z20-script [data-prose]").nth(1).getAttribute("data-prose"))!, 0);
+    await page.keyboard.press("Backspace");
+    const joined = ["alpha\nbig one", ...start.slice(1)];
+    await both(joined);
+
+    // A visual on some words, and one Undo to take it off.
+    const cards = page.locator(`[data-rowband="${rows[1]!}"] [data-next-card-slot]`);
+    const slots = async () => {
+      const block = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.find(({ id }) => id === rows[1]);
+      return block?.type === "narration" ? block.primaryVisualSequence!.slots.length : 0;
+    };
+    const drawn = await cards.count(), saved = await slots();
+    await caret(page, rows[1]!, 5, 8);
+    await prose(page, rows[1]!).dispatchEvent("mouseup");
+    await page.locator('[data-cmt-selbtn="visual"]').click();
+    await page.locator('[data-z51-selection-menu] [data-z51-action]:not([aria-disabled="true"])').first().click();
+    await expect.poll(() => cards.count()).toBeGreaterThan(drawn);
+    await expect.poll(slots, { timeout: 10_000 }).toBeGreaterThan(saved);
+    await page.locator("[data-undo]").click();
+    await expect.poll(() => cards.count()).toBe(drawn);
+    await expect.poll(slots, { timeout: 10_000 }).toBe(saved);
+
+    // Stash a row, and find the script still like that after a reload.
+    await prose(page, rows[2]!).hover();
+    await page.locator(`[data-rowmenu="${rows[2]!}"]`).click();
+    await page.locator('[data-cmt-rm-item="stash"]').click();
+    await both(joined.slice(0, 2));
+    await page.goto(root + "&panel=stash");
+    await ready(page);
+    await shows(page, joined.slice(0, 2));
+    await page.locator(`[data-more="${rows[2]!}"]`).waitFor();
+
+    // Restore brings every row back as it was named.
+    await page.locator("button[data-r32hist-btn]").click();
+    await expect.poll(() => checkpoint.locator("[data-r32cp-restore]").isEnabled()).toBe(true);
+    await checkpoint.locator("[data-r32cp-restore]").click();
+    await page.locator("[data-z62-restore-confirm]").click();
+    await both(start);
+    expect(await status(page)).toBe("");
+    expect(new URL(page.url()).pathname).toBe("/");
+  });
+}, 90_000);
