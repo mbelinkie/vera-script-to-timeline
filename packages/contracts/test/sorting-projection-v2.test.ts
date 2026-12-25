@@ -68,7 +68,7 @@ describe("Sorting selective projections", () => {
     const state = updateSortingProjectionV2(createSortingProjectionV2(baseline), baseline, deleted, command);
     // The exact-sibling path also handles slots without historical return origins.
     if (exact) for (const tombstone of state.tombstones) delete tombstone.origin;
-    const restored = projectSortingDocumentV2(JSON.parse(JSON.stringify(state)), deleted, "sorting_only");
+    const restored = projectSortingDocumentV2(JSON.parse(JSON.stringify(state)) as typeof state, deleted, "sorting_only");
     expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
     expect(restored.document.stash![0]!.rows.map((r) => r.id)).toEqual(rows.map((r) => r.id));
     expect(restored.document.stashOutline).toEqual(baseline.stashOutline);

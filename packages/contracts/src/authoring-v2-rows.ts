@@ -1717,7 +1717,7 @@ function refreshPartialRestoreBoundary(
       gap.beforeRowId !== destination.beforeRowId) continue;
     const prior = old.rows.map((row) => row.id);
     const remaining = bundle.rows.map((row) => row.id);
-    if (highlightedTable(bundle.rows[0]!) && sameIds(prior, [...insertedIds, ...remaining])) {
+    if (highlightedTable(bundle.rows[0]) && sameIds(prior, [...insertedIds, ...remaining])) {
       bundle.originalGap = { ...gap, afterRowId: insertedIds.at(-1)! };
     } else if (highlightedTable(bundle.rows.at(-1)!) && sameIds(prior, [...remaining, ...insertedIds])) {
       bundle.originalGap = { ...gap, beforeRowId: insertedIds[0]! };
