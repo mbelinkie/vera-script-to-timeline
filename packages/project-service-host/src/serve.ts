@@ -19,7 +19,7 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
 import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
-  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, PresenterRecordingsService, SubtitleCopyService,
+  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, PresenterRecordingsService, type PresenterAvailabilityPort, SubtitleCopyService,
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
@@ -80,6 +80,8 @@ export interface QaHostInfrastructure {
   acceptedSources?: AcceptedSourceAuthority;
   /** No built-in native inspector: never infer Resolve success from agent HTTP. */
   evidenceInspector?: IndependentEvidenceInspector;
+  /** Which presenter recordings' files are on this computer. Without it, that is unknown. */
+  presenterAvailability?: PresenterAvailabilityPort;
   /** Optional, host-owned Research interface; never exposed as a proxy. */
   researchCatalog?: AuthoringResearchCatalog;
   /** Independent per-principal Research read boundary, not the host catalog bearer. */
@@ -395,7 +397,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
-      presenterRecordings: new PresenterRecordingsService(auth),
+      presenterRecordings: new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability),
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);

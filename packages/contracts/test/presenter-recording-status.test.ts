@@ -363,6 +363,24 @@ describe("the states", () => {
     expect(after.sentences[1]!.video).toMatchObject([{ video: "missing" }]);
   });
 
+  it("punctuation that leaves a short sentence round the one word a take got wrong changes nothing", () => {
+    const base = docOf(rowOf(1, ONE));
+    for (const said of [{ 1: "x" }, { 1: "" }, { 0: "x" }, { 2: "" }]) {
+      const readings = [heard(rowAt(base), "a", "j", T1, { said })];
+      expect(states(base, readings)).toEqual(["recorded"]);
+      expect(states(retype(base, "c d", "c. D"), readings), JSON.stringify(said)).toEqual(["recorded", "recorded"]);
+      expect(states(retype(retype(base, "c d", "c. D"), " b ", " y "), readings)).toEqual(["changed", "recorded"]);
+    }
+    // One of two words is half the sentence. Two of its three words wrong, or its only word, is no better.
+    expect(states(retype(base, "b c", "b. C"), [heard(rowAt(base), "a", "j", T1, { said: { 0: "" } })])).toEqual(["never_recorded", "recorded"]);
+    expect(states(retype(base, "c d", "c. D"), [heard(rowAt(base), "a", "j", T1, { said: { 1: "x", 2: "x" } })])).toEqual(["never_recorded", "recorded"]);
+    expect(states(retype(base, "a b", "a. B"), [heard(rowAt(base), "a", "j", T1, { said: { 0: "" } })])).toEqual(["never_recorded", "recorded"]);
+    // Nor is part of a take that was no good as a whole.
+    const poor = [heard(rowAt(base), "a", "j", T1, { said: { 1: "x", 5: "x", 6: "x" } })];
+    expect(states(base, poor)).toEqual(["never_recorded"]);
+    expect(states(retype(base, "c d", "c. D"), poor)[0]).toBe("never_recorded");
+  });
+
   it("one word said differently at either end is still a usable reading, as in the take finder", () => {
     const base = docOf(rowOf(1, "a b c d e."));
     for (const at of [0, 2, 4]) {
@@ -469,6 +487,42 @@ describe("the states", () => {
       suspended: [{ readingId: T1, recordingId: CAMERA, scriptText: "a b c d e.", saidText: "a bee c d e.", shotOn: "2026-11-14", hasPicture: true }],
     });
     expect(status(changed, readings).entries).toMatchObject([{ kind: "changed", rowId: row.id, picture: "on_camera" }]);
+  });
+
+  it("in a sentence that is still changed, a word deleted and typed back is not one of the changed ones", () => {
+    const base = docOf(rowOf(1, ONE));
+    const readings = [heard(rowAt(base), "a", "j", T1, { said: { 3: "dee" } })];
+    const marked = (document: ScriptDocumentV2) => {
+      const [sentence] = status(document, readings).sentences;
+      expect(sentence!.state).toBe("changed");
+      return sentence!.changedTokenIds.map((tokenId) => rowAt(document).tokens.find((token) => token.id === tokenId)!.value);
+    };
+    const changed = retype(base, " h ", " x ");
+    for (const document of [changed, change(changed, use(rowAt(changed), "a", "g", T1, 0, 6))]) {
+      // Words beside a partly chosen take are marked too, whatever is typed back.
+      const others = marked(document);
+      expect(others[0]).toBe("x");
+      expect(marked(retype(retype(document, " c d", " d"), " d", " c d"))).toEqual(others);
+      // At the start, at the end, and two at once.
+      expect(marked(retype(retype(document, "a b", "b"), "b", "a b"))).toEqual(others);
+      expect(marked(retype(retype(document, " i j.", "."), ".", " i j."))).toEqual(others);
+      expect(marked(retype(retype(document, " c d e", " e"), " e", " c d e"))).toEqual(others);
+      // The take's own word for it, which differs from the script it was read from, or another word, one too many, the wrong order, or a word from elsewhere still counts.
+      expect(marked(retype(retype(document, " c d e", " e"), " e", " c dee e"))).toEqual(["dee", ...others]);
+      expect(marked(retype(retype(document, " c d e", " e"), " e", " c zz e"))).toEqual(["zz", ...others]);
+      expect(marked(retype(retype(document, " c d", " d"), " d", " c c d"))).toEqual(["c", ...others]);
+      expect(marked(retype(retype(document, " c d e", " e"), " e", " d c e"))).toHaveLength(others.length + 1);
+      expect(marked(retype(document, " c d", " c g d"))).toEqual(["g", ...others]);
+    }
+  });
+
+  it("marks a word that moved, and only one of two copies of a word that was there once", () => {
+    const base = docOf(rowOf(1, "a b c d e."));
+    const readings = [heard(rowAt(base), "a", "e", T1)];
+    const marked = (document: ScriptDocumentV2) => status(document, readings).sentences.map(({ changedTokenIds }) =>
+      changedTokenIds.map((tokenId) => rowAt(document).tokens.find((token) => token.id === tokenId)!.value));
+    expect(marked(retype(retype(base, "a b", "b"), "c d", "c. A d"))).toEqual([[], ["A"]]);
+    expect(marked(retype(retype(base, " c d", " d"), "b d", "b c. C d"))).toEqual([[], ["C"]]);
   });
 
   it("stage directions are not sentences and never count", () => {
