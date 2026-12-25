@@ -24,8 +24,9 @@ Resolve, on synthetic media.
 | 12 | Closing the project without saving drops the edits of an update that stopped partway, so it can be run again | an update stops partway |
 
 If 5 is wrong, a move cannot be done this way, and the update stops as
-"could not be confirmed". The others are caught by the read-back after
-reopening, in the same way. The way back is then 12: close without saving, open
+"could not be confirmed". Most of the others are caught by the read-back after
+reopening, in the same way. A lost speed change or audio fade is not: VERA does
+not read those, and the report says so. The way back is then 12: close without saving, open
 the project again and rerun. If Live Save already kept the partial edit, the
 rerun is refused and the timeline has to be built afresh; the archive still
 holds the hand work, but VERA cannot update that copy.
@@ -67,7 +68,7 @@ real project during these steps. Stop at the first failure; nothing is retried.
 4. Run the six scripted cases. Each builds its own project, finishes row D by
    script (Orange, zoom 1.3, a saturation-0 grade, narration at -6, a 12-frame
    trim and a red ruler marker), updates, reopens, and prints `PASS` or what
-   differed. They cover 2 to 6 and 10. `mixed` expects row D's own move to be
+   differed. They cover 2, 3, 5, 6 and 10. `mixed` expects row D's own move to be
    refused, because Resolve changed that row, while the rest is applied.
 
    ```bash
@@ -114,9 +115,13 @@ real project during these steps. Stop at the first failure; nothing is retried.
    comes back (5).
 9. Check what the scripts do not cover, one disposable build each: a later row
    with a still, a placeholder and a sound effect (1); a new row with a still
-   (7); a row that keeps its file and changes only its in point (8); the last
-   row removed, with and without a clip of yours after it (4); a music bed over
-   a removed row and over a new row.
+   (7); a later row whose picture you slowed down and whose sound you gave a
+   fade (1); a dissolve you made on a cut that opens, which must be refused
+   before anything changes; an audio crossfade on a later row, and a locked
+   track, to see whether VERA refuses before it edits; a row that keeps its file
+   and changes only its in point (8); the last row removed, with and without a
+   clip of yours after it (4); a music bed over a removed row and over a new
+   row.
 10. Check the way back after a stopped update (12), once with Live Save on and
     once with it off (Resolve's Preferences, User, Project Save and Load). Set
     it, then:

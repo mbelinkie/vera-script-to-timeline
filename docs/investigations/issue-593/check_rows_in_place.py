@@ -234,8 +234,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.case == "mixed":
         reasons = [row["reason"] for row in report["rowsRefused"]]
         ok = len(reasons) == 1 and "Review Resolve changes first" in reasons[0]
-        print("PASS" if ok else f"FAIL: {reasons}")
-        return 0 if ok else 1
+        if not ok:
+            print(f"FAIL: {reasons}")
+            return 1
     with exclusive_resolve_build():
         project, timeline = throwaway(_external_resolve(app), update)
         from vera_timeline_agent.timeline_baseline import load_baseline
@@ -245,7 +246,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         wrong = problems(
             timeline, load_baseline(update).view, hand, before, archive, archived
         )
-    if not report["baselineComplete"]:
+    if not report["baselineComplete"] and args.case != "mixed":
         wrong.append("the update says some rows are still out of sync")
     print("PASS" if not wrong else "FAIL:\n  " + "\n  ".join(wrong))
     return 1 if wrong else 0

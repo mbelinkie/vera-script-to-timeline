@@ -1,7 +1,9 @@
 """Resolve-side steps of the changed-rows update: read, archive, swap, reopen.
 
 Every write here is one the #327 experiment measured on Studio 21.1.1 build
-10. Nothing in this module retries a native call.
+10, except taking a VERA marker off a clip cut or copied by hand and putting a
+new one on (``unstamp``, ``restamp_copies``), which is NOT measured. Nothing in
+this module retries a native call.
 """
 
 from __future__ import annotations
