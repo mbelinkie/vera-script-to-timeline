@@ -9,6 +9,19 @@ import { createScriptWriter, textEditAt } from "../../packages/project-service-h
 // #1979: how someone else's change and this person's typing meet. The two-page
 // behavior is in next-live-edits.browser.test.ts.
 const row = (id, text, more = {}) => ({ id, type: "narration", state: "active", version: 1, text, tokens: [], ...more });
+const wordsRow = (id, text) => row(id, text, {
+  tokens: [...text.matchAll(/\S+/gu)].map((match, i) => ({
+    id: id + "-" + i, value: match[0], startOffset: match.index, endOffset: match.index + match[0].length,
+  })),
+});
+const joinedRow = (a, b) => {
+  const shift = a.text.length + 1;
+  return row(a.id, a.text + "\n" + b.text, {
+    tokens: [...a.tokens, ...b.tokens.map(token => ({
+      ...token, startOffset: token.startOffset + shift, endOffset: token.endOffset + shift,
+    }))],
+  });
+};
 const doc = (...blocks) => ({ projectId: "p", id: "d", rowEditRevision: 1, activeDraft: { blocks, supportingItems: [] } });
 const apply = (text, edit) => text.slice(0, edit.startOffset) + edit.insertedText + text.slice(edit.endOffset);
 
@@ -32,11 +45,40 @@ test("an edit moves with the other person's change, keeps typed words, and remov
 });
 
 test("a caret follows its words into the row that took them", () => {
-  const before = doc(row("a", "one two"), row("b", "three four"));
-  assert.deepEqual(wordsMovedTo(before, doc(row("a", "one two\nthree four")), "b", "three four", 5), { rowId: "a", offset: 13 });
+  const a = wordsRow("a", "one two"), b = wordsRow("b", "three four");
+  const before = doc(a, b);
+  assert.deepEqual(wordsMovedTo(before, doc(joinedRow(a, b)), "b", "three four", 5), { rowId: "a", offset: 13 });
   assert.deepEqual(wordsMovedTo(before, doc(row("a", "one two"), row("b", "three"), row("c", "four")), "b", "three four", 8), { rowId: "c", offset: 2 });
   assert.equal(wordsMovedTo(before, doc(row("a", "one two"), row("b", "three"), row("c", "four")), "b", "three four", 3), null);
   assert.equal(wordsMovedTo(before, doc(row("a", "one two")), "b", "three four", 3), null);
+});
+
+for (const left of ["river water and stones", "water", "river and stones"]) {
+  test("a removed caret follows the actual moved water into " + left, () => {
+    const a = wordsRow("a", left), b = wordsRow("b", "water"), c = wordsRow("c", "water");
+    const before = doc(a, b, c), target = joinedRow(a, b);
+    for (const offset of [3, 0, b.text.length]) {
+      assert.deepEqual(wordsMovedTo(before, doc(target, c), b.id, b.text, offset),
+        { rowId: a.id, offset: left.length + 1 + offset });
+    }
+  });
+}
+
+test("a removed caret refuses text-only matches and incomplete token moves", () => {
+  const a = wordsRow("a", "river"), b = wordsRow("b", "water water"), c = wordsRow("c", "water water");
+  const before = doc(a, b, c), target = joinedRow(a, b);
+  assert.deepEqual(wordsMovedTo(before, doc(target, c), b.id, b.text, 8), { rowId: a.id, offset: 14 });
+  const decoy = wordsRow("a", target.text);
+  assert.equal(wordsMovedTo(before, doc(decoy, c), b.id, b.text, 8), null);
+  assert.equal(wordsMovedTo(before, doc(target, c), b.id, "water", 3), null);
+  assert.equal(wordsMovedTo(before, doc(target, c), b.id, b.text, -1), null);
+  assert.equal(wordsMovedTo(before, doc(target, c), b.id, b.text, b.text.length + 1), null);
+  const alter = change => ({ ...target, tokens: target.tokens.map(token =>
+    token.id === b.tokens[1].id ? { ...token, ...change } : token) });
+  assert.equal(wordsMovedTo(before, doc(alter({ id: "different" }), c), b.id, b.text, 8), null);
+  assert.equal(wordsMovedTo(before, doc(alter({ endOffset: target.text.length - 1 }), c), b.id, b.text, 8), null);
+  assert.equal(wordsMovedTo(before, doc({ ...target, state: "excluded" }, c), b.id, b.text, 8), null);
+  assert.equal(wordsMovedTo(before, doc({ ...target, plainDirection: true }, c), b.id, b.text, 8), null);
 });
 
 test("only a change of words can be painted without a redraw", () => {
