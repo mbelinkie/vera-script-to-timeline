@@ -21,9 +21,14 @@ Resolve, on synthetic media.
 | 10 | The editor's own ruler markers can be deleted and added back at another frame with their colour, name, note and length | a row he marked slides |
 | 11 | A transition on one end of a clip, such as a fade out, travels with the clip | a row with one slides |
 
+| 12 | Closing the project without saving drops the edits of an update that stopped partway, so it can be run again | an update stops partway |
+
 If 5 is wrong, a move cannot be done this way, and the update stops as
-"could not be confirmed" with the archive as the way back. The others are
-caught by the read-back after reopening, in the same way.
+"could not be confirmed". The others are caught by the read-back after
+reopening, in the same way. The way back is then 12: close without saving, open
+the project again and rerun. If Live Save already kept the partial edit, the
+rerun is refused and the timeline has to be built afresh; the archive still
+holds the hand work, but VERA cannot update that copy.
 
 ## The rule these checks are for
 
@@ -46,7 +51,7 @@ real project during these steps. Stop at the first failure; nothing is retried.
 2. In the repository folder, get this branch and its tools:
 
    ```bash
-   git fetch origin && git switch --detach origin/<last branch of the series>
+   git fetch origin && git switch --detach origin/claude/593-5-apply-in-place
    npm ci && uv sync --frozen
    ```
 
@@ -112,9 +117,29 @@ real project during these steps. Stop at the first failure; nothing is retried.
    (7); a row that keeps its file and changes only its in point (8); the last
    row removed, with and without a clip of yours after it (4); a music bed over
    a removed row and over a new row.
-10. Close the project. In the Project Manager, delete only the projects these
+10. Check the way back after a stopped update (12), once with Live Save on and
+    once with it off (Resolve's Preferences, User, Project Save and Load). Set
+    it, then:
+
+    ```bash
+    uv run --frozen python $HERE/check_stopped_update.py /tmp/vera-593 stop on
+    ```
+
+    The update is made to stop after its edits and before VERA saves. In
+    Resolve, wait one minute, close the project and choose not to save, and open
+    it again. Note whether Resolve asked about saving. Then:
+
+    ```bash
+    uv run --frozen python $HERE/check_stopped_update.py /tmp/vera-593 rerun on
+    ```
+
+    Repeat both commands with `off`. `PASS` means the way back works with that
+    setting. `REFUSED` means Resolve had kept the partial edit: VERA was right
+    not to go on, but the message must then say that closing without saving does
+    not help with that setting. Anything else is a failure.
+11. Close the project. In the Project Manager, delete only the projects these
     steps named (they start with `VERA-327-`), by exact name.
-11. Write the result on #593: each step, pass or what differed, and the
+12. Write the result on #593: each step, pass or what differed, and the
     versions. Add what was measured to the Resolve guide.
 
 Also note how long the plan takes on a script with about 40 changed rows. It
