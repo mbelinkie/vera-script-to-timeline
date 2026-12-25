@@ -58,6 +58,34 @@ test("field writes preserve siblings and highlight changes use the exact guarded
   assert.equal(tableAction(doc, { type: "highlight", basis, edit: { kind:"clear_word" } }, schema).ok, false);
 });
 
+test("Table intents refuse a reused row identity across drafts, projects or row revisions", () => {
+  const doc = document(), row = doc.activeDraft.blocks[0];
+  const snapshot = captureSelection(doc, { rowId: row.id, text: row.text, selection: { start: 0, end: 7 } });
+  let allocated = 0;
+  const place = { type: "place", draftId: doc.activeDraft.id, snapshot, values: data() };
+  const newId = () => String(++allocated);
+  const otherDraft = structuredClone(doc);
+  otherDraft.activeDraft.id = "other-draft";
+  assert.equal(tableAction(otherDraft, place, schema, newId).ok, false);
+  assert.equal(allocated, 0);
+  const placed = tableAction(doc, place, schema, newId);
+  assert.equal(placed.ok, true);
+  doc.activeDraft.blocks[0] = placed.command.row;
+  const basis = tableBasis(doc, row.id, placed.overlayId);
+  const edit = { type: "delete", basis };
+  assert.equal(tableAction(doc, edit, schema).ok, true);
+  for (const change of [
+    d => { d.projectId = "other-project"; },
+    d => { d.id = "other-document"; },
+    d => { d.activeDraft.id = "other-draft"; },
+    d => { d.activeDraft.blocks[0].version++; },
+  ]) {
+    const changed = structuredClone(doc);
+    change(changed);
+    assert.equal(tableAction(changed, edit, schema).ok, false);
+  }
+});
+
 test("queued writer saves an exact Table once and refuses stale placement without dispatch", async () => {
   const doc = document(), calls = [];
   const snapshot = captureSelection(doc, { rowId: "r", text: "one two", selection: { start: 0, end: 7 } });
