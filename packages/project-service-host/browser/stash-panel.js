@@ -763,6 +763,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
           editForm.className = "stash-note-edit";
           const editor = make(doc, "textarea");
           editor.value = editNoteText ?? row.text ?? "";
+          editor.dataset.savedValue = row.text ?? "";
           editor.addEventListener("input", () => { editNoteText = editor.value; });
           editor.rows = 3;
           editor.setAttribute("aria-label", `Edit note: ${label}`);

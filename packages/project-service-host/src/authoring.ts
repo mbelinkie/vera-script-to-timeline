@@ -92,6 +92,7 @@ const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/clip-breaker-physics.js", ["clip-breaker-physics.js", "text/javascript; charset=utf-8"]],
   ["/clip-breaker-observer.js", ["clip-breaker-observer.js", "text/javascript; charset=utf-8"]],
   ["/account-panel.js", ["account-panel.js", "text/javascript; charset=utf-8"]],
+  ["/typed-drafts.js", ["typed-drafts.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.js", ["collaboration-panel.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.css", ["collaboration-panel.css", "text/css; charset=utf-8"]],
   ["/history-panel.css", ["history-panel.css", "text/css; charset=utf-8"]],
@@ -766,7 +767,7 @@ async function resolveResearchQuote(
 export interface AuthoringResearchAccess {
   catalog: AuthoringResearchCatalog;
   /** A Research read needs view permission; a script insertion needs edit permission. */
-  authorizeTimelineProject(projectId: string, action?: "view_document" | "edit_document"): Promise<void>;
+  authorizeTimelineProject(projectId: string, action?: "view_document" | "work_beside_script" | "edit_document"): Promise<void>;
 }
 
 const RESEARCH_HEADERS = {
