@@ -201,7 +201,7 @@ const openCommentThread = (threadId, { keepCaret = false } = {}) =>
   keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
 // Only the tab address enters browser history. Capture, proof and draft never do.
 function openComment(anchor, threadId, keepCaret = false) {
-  if (openingComment || !commentAccount?.active || !savedProject) return false;
+  if (openingComment || !commentAccount?.active || !savedProject || !threadId && !commentAccount.canComment) return false;
   if (threadId && showingComments()) {
     // The discussion is already on the page: nothing to read, save or draw first.
     frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret}}));
@@ -350,6 +350,7 @@ const failures = {
   "signed-out": "You’re signed out. Sign in, then come back to this page to open the script.",
   "not-connected": "Open the private link printed by VERA Authoring to connect this browser.",
   "no-access": "Couldn’t open that script. Check the link, or ask a Producer for access.",
+  archived: "This project is archived and has no script yet. A Producer can restore it from the project list.",
   unavailable: "Couldn’t load the script. Check that VERA Authoring is running, then reload this page.",
 };
 
