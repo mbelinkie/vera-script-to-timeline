@@ -1696,6 +1696,37 @@ function takeStashRows(document: ScriptDocumentV2, selected: Set<string>, visibl
   return { rows: moved };
 }
 
+// Highlighted Tables validate against their timing bundle's outside neighbours.
+// Refresh only a retained Table edge, and only when the exact old gap and the
+// entire actual insertion order prove adjacency. Ordinary parked overlays keep
+// their historical gap (including the existing join behaviour).
+function refreshPartialRestoreBoundary(
+  before: ScriptDocumentV2, working: ScriptDocumentV2, destination: RowGapV2, inserted: readonly Row[],
+): void {
+  const insertedIds = inserted.map((row) => row.id);
+  if (!insertedIds.length) return;
+  const sameIds = (a: readonly string[], b: readonly string[]) =>
+    a.length === b.length && a.every((id, index) => id === b[index]);
+  const highlightedTable = (row: Row) => row.type === "narration" &&
+    row.overlayEvents.some((event) => event.table?.values.highlightWord !== undefined);
+  for (const bundle of working.stash ?? []) {
+    const old = before.stash?.find((candidate) => candidate.id === bundle.id);
+    const gap = old?.originalGap;
+    if (!old || !gap || old.rows.length <= bundle.rows.length ||
+      gap.sectionId !== destination.sectionId || gap.afterRowId !== destination.afterRowId ||
+      gap.beforeRowId !== destination.beforeRowId) continue;
+    const prior = old.rows.map((row) => row.id);
+    const remaining = bundle.rows.map((row) => row.id);
+    if (highlightedTable(bundle.rows[0]) && sameIds(prior, [...insertedIds, ...remaining])) {
+      bundle.originalGap = { ...gap, afterRowId: insertedIds.at(-1)! };
+    } else if (highlightedTable(bundle.rows.at(-1)!) && sameIds(prior, [...remaining, ...insertedIds])) {
+      bundle.originalGap = { ...gap, beforeRowId: insertedIds[0]! };
+      // The former tail has moved; its historical following heading must not be lent to another row.
+      delete bundle.originalFollowingSection;
+    }
+  }
+}
+
 function moveOutlineRowsToSection(document: ScriptDocumentV2, rowIds: string[], sectionId: string | null): string | null {
   const entries = ensureStashOutline(document);
   const selected = new Set(rowIds);
@@ -3950,6 +3981,9 @@ export function applyRowEditV2(
     };
     blocks.splice(index, 0, ...moved);
   } else return refused(document, "ROW_COMMAND_INVALID", "Unknown row edit command.");
+  if (command.kind === "restore_stash_rows" || command.kind === "place_stash_rows" || command.kind === "place_stash_group") {
+    refreshPartialRestoreBoundary(document, working, command.destination, moved);
+  }
   const transitionOnly = command.kind === "set_transition_menu" || command.kind === "add_row_transition" || command.kind === "edit_row_transition" || command.kind === "remove_row_transition";
   if (!transitionOnly) {
     if (working.stashSections?.length === 0) delete working.stashSections;
