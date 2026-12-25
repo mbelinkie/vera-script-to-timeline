@@ -135,12 +135,17 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
   return {
     ...settings,
     get writable() { return access.role === "producer"; },
+    get archived() { return access.archived === true; },
     sharedCatalog,
     /** Archive and Delete, which only the VERA catalog can do. onClosed hears that this person did one. */
     closure: sharedCatalog ? createProjectClosure({ projectId: access.projectId, actorId, request: access.request }) : null,
     onClosed: left => onClosed?.(left),
     /** A live role change keeps the open panel and everything typed in it. */
-    setAccess({ role, headers }) { Object.assign(access, { role, headers }); },
+    setAccess({ role, headers, archived = false }) {
+      const moved = archived !== !!access.archived;
+      Object.assign(access, { role, headers, archived });
+      if (moved) emit({});
+    },
     script,
     /** The roster, for Producers only: the server refuses it to everyone else. */
     async members() {

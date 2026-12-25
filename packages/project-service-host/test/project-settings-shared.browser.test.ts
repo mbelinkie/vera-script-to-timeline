@@ -129,7 +129,7 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
       operation: { kind: "create", threadId, messageId: randomUUID(), body: "Kept for reading", mentionActorIds: [],
         anchor: { kind: "block", blockId: row.id } } });
     const set = (state: string) => h.admin.query("UPDATE public.projects SET state=$2,version=version+1 WHERE id=$1", [h.projectId, state]);
-    const read = async (who: "owner" | "viewer") => {
+    const read = async (who: "owner" | "editor" | "viewer") => {
       const page = await h.open(who);
       await page.locator("[data-cmt-view-btn]").click();
       await page.locator(`[data-cmt-item="${threadId}"]`).click();
@@ -151,11 +151,29 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
         await page.context().close();
       }
       // Restored while someone has the thread open: they can write in it without a reload.
-      const open = await read("viewer");
+      // An archived project calls everyone a Viewer, so each role is tried.
+      const open = [await read("viewer"), await read("editor"), await read("owner")];
       await set("active");
-      await open.discussion.locator("[data-cmt-composer]").waitFor({ timeout: 20_000 });
-      expect(await open.discussion.innerText()).not.toContain("nobody can comment");
-      await open.page.context().close();
+      for (const [index, { page, discussion }] of open.entries()) {
+        const words = "Written after the restore " + index;
+        await discussion.locator("[data-cmt-composer]").waitFor({ timeout: 20_000 });
+        expect(await discussion.innerText()).not.toContain("nobody can comment");
+        await discussion.locator("[data-cmt-composer]").fill(words);
+        await discussion.locator("[data-cmt-post]").click();
+        await expect.poll(async () => JSON.stringify(await h.comments.getComments(h.projectId, h.as("owner")))).toContain(words);
+        // Resolving checks the person's own role again, which came back with the project.
+        if (index > 0) {
+          const resolved = async () => (await h.comments.getComments(h.projectId, h.as("owner"))).threads.find(thread => thread.id === threadId)?.resolved;
+          const before = await resolved();
+          await page.locator("[data-z58-discussion] [data-cmt-resolve]").click();
+          await expect.poll(resolved).toBe(!before);
+          if (!before) {
+            await page.locator("[data-z58-discussion] [data-cmt-resolve]").click();
+            await expect.poll(resolved).toBe(false);
+          }
+        }
+        await page.context().close();
+      }
     } finally { await set("active"); }
     expect(h.errors).toEqual([]);
   }, 90_000);

@@ -5,6 +5,7 @@ import { createCommentAccountCapability } from "./comment-account-capability.js"
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
 import { leaveForProjects, leavingText } from "./project-closure.js";
+import { hasUnsentComments } from "./z58-discussion-state.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
@@ -128,6 +129,10 @@ function openSettings(options, loading) {
 let leaving;
 function leaveProject(left) {
   if (leaving) return leaving;
+  // This person's own archive or deletion, heard here before its answer: wait, and say what they did.
+  const own = left.interrupted && projectSettings?.closure?.pending;
+  if (own) return own.answer.then(outcome => leaveProject(outcome !== "done" ? { ...left } :
+    { kind: own.kind === "delete" ? "deleted" : "archived", name: left.name }));
   let stayed;
   leaving = new Promise(resolve => { stayed = resolve; });
   const say = staying => {
@@ -184,7 +189,7 @@ function regionReceipt(project) {
         activeLoad?.badge?.cancel();
       }
       const headers = { ...receipt.requestHeaders, "X-VERA-CSRF": fresh.csrfToken };
-      projectSettings?.setAccess({ headers, role: fresh.role });
+      projectSettings?.setAccess({ headers, role: fresh.role, archived: fresh.archived === true });
       membershipVersion = fresh.membershipVersion;
       admissionGeneration = fresh.admissionGeneration;
       requestHeaders = headers;
@@ -196,8 +201,9 @@ function regionReceipt(project) {
         context.memberCount = null;
       }
       syncSpelling();
-      // An open discussion shows or hides its writing controls at once.
-      if (commentAccount?.setArchived(fresh.archived === true)) frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+      // An open discussion shows its writing controls at once. When the page is closing it stays as it
+      // is, so that words not posted yet can still be copied.
+      if (!left && commentAccount?.setArchived(fresh.archived === true, fresh.role)) frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
       return left;
     } };
   if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
@@ -346,7 +352,7 @@ async function start() {
     // through its live script (#1979), opened above.
     const context = project.headerContext;
     if (context?.role) {
-      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId }, project);
+      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId, archived: context.archived === true }, project);
       addEventListener("pagehide", event => { if (!event.persisted) projectSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
@@ -362,7 +368,7 @@ async function start() {
     // while optional region reads are still settling.
     addEventListener("beforeunload", event => {
       const writing = edits.state(), trial = sortTrial?.read();
-      if ((writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
+      if ((leaving && hasUnsentComments(commentAccount, savedProject?.commentDiscussions?.view)) || (writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
         event.preventDefault();
         event.returnValue = "";
       }

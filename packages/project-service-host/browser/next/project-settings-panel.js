@@ -21,7 +21,7 @@ function createPanel(doc, settings) {
   const h = builder(doc);
   const drafts = {};
   let wrap, gear, unsubscribe, held, project = {}, opener;
-  let scrim, dialog, body, nav, tip, title, about, role, last, moving, release, shown, drawn, tipFor, stopTitle, readOnly, question;
+  let scrim, dialog, body, nav, tip, title, about, role, last, moving, release, shown, drawn, tipFor, stopTitle, readOnly, archived, question;
   function drawTitle() {
     const text = "Project settings · " + (project.title ?? "");
     title.textContent = text; title.setAttribute("title", project.title ?? ""); dialog.setAttribute("aria-label", text);
@@ -29,6 +29,7 @@ function createPanel(doc, settings) {
   }
   function drawAccess() {
     readOnly = !settings.writable;
+    archived = settings.archived;
     about.textContent = (readOnly ?
       "Decisions for this project. Only a Producer can change project settings." :
       "Decisions for this project. Only Producers change them and manage members.") +
@@ -124,6 +125,7 @@ function createPanel(doc, settings) {
     tip.style.left = Math.max(edge.left + 4, Math.min(at.left, edge.right - size.width - 4)) + "px";
     tip.style.top = (at.bottom + 4 + size.height > edge.bottom ? at.top - size.height - 4 : at.bottom + 4) + "px";
   }
+  const accessMoved = () => readOnly !== !settings.writable || archived !== settings.archived;
   function drawSection(view) {
     // A replaced header row hands over the same view again: leave the reader where they are.
     if (view === drawn) return;
@@ -168,6 +170,7 @@ function createPanel(doc, settings) {
     }
     if (scrim.parentNode !== wrap) wrap.append(scrim);
     if (opening) dialog.focus();
+    if (!opening && accessMoved()) { drawn = view; redrawAccess(); return; }
     drawSection(view);
   }
   const toggle = () => settings.view().open ? settings.close() : settings.show();
@@ -222,7 +225,7 @@ function createPanel(doc, settings) {
         body.scrollTop = was.top;
         if (was.node && dialog.contains(was.node) && (!doc.activeElement || [doc.body, doc.documentElement].includes(doc.activeElement))) was.node.focus();
       }
-      if (dialog && readOnly !== !settings.writable) redrawAccess();
+      if (dialog && accessMoved()) redrawAccess();
       return () => { if (wrap === nextWrap) detach(); };
     },
   };

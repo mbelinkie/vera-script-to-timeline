@@ -41,7 +41,7 @@ export function createProjectClosure({ projectId, actorId, request = fetch }) {
    * "unknown". A repeated request gets the first answer again, so an archive counts only once the
    * project shows it.
    */
-  async function change(kind, expectedVersion, idempotencyKey) {
+  async function decide(kind, expectedVersion, idempotencyKey) {
     try {
       const { status, value } = await ask("/state/" + kind, { expectedVersion, idempotencyKey });
       if (status === 409) return value?.error?.code === "project_busy" ? "busy" : "changed";
@@ -56,7 +56,14 @@ export function createProjectClosure({ projectId, actorId, request = fetch }) {
       return now !== "gone" && now.state === "archived" ? "done" : "changed";
     } catch { return "unknown"; }
   }
-  return { read, change };
+  let pending = null;
+  function change(kind, expectedVersion, idempotencyKey) {
+    const own = pending = { kind, answer: decide(kind, expectedVersion, idempotencyKey) };
+    void own.answer.then(() => { if (pending === own) pending = null; });
+    return own.answer;
+  }
+  /** pending: what this page asked for and has no answer to yet. The live connection can hear of it first. */
+  return { read, change, get pending() { return pending; } };
 }
 
 /** What a page that has to close says, here and then on the project list. staying: the person kept it to copy words. */
@@ -163,7 +170,7 @@ export function createClosureQuestion(h, { kind, closure, onCancel, onDone, id =
 }
 
 /** The Archive and Delete cards' buttons: each person sees only what they may use. */
-export function mountClosureButton(h, row, { kind, closure, writable, ask }) {
+export function mountClosureButton(h, row, { kind, closure, writable, archived = false, ask }) {
   const say = text => h("span", "ps-note", { "data-closure-note": kind }, text);
   const offer = () => {
     const open = h("button", "ps-btn ps-start" + (kind === "delete" ? " ps-btn-danger" : ""),
@@ -171,6 +178,12 @@ export function mountClosureButton(h, row, { kind, closure, writable, ask }) {
     open.addEventListener("click", () => ask(kind, open));
     row.append(open);
   };
+  // Everyone only looks here, the owner too, so the role says nothing about who they are.
+  if (archived) {
+    row.append(say(kind === "archive" ? "This project is archived. Any Producer can restore it from the project list." :
+      "Restore this project before you delete it. Only the owner can delete a project."));
+    return;
+  }
   if (!writable) { row.append(say(words[kind].refused)); return; }
   if (kind === "archive") { offer(); return; }
   // Authoring knows Producers, not which one is the owner. Ask the catalog before offering this.

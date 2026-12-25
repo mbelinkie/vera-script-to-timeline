@@ -97,7 +97,7 @@ function general({ h, add, settings, readOnly, drafts, askClosure }) {
     note(h, "Deleting is permanent. It closes the project for everyone and can’t be undone."),
     !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
   if (closure) for (const [kind, row] of [["archive", archive], ["delete", remove]])
-    mountClosureButton(h, row, { kind, closure, writable: !readOnly, ask: askClosure });
+    mountClosureButton(h, row, { kind, closure, writable: !readOnly, archived: settings.archived, ask: askClosure });
   return () => setting.release();
 }
 

@@ -41,6 +41,16 @@ export function discussionWork(account) {
   return work;
 }
 
+/** Whether this reader wrote something here that was never saved. */
+export function hasUnsentComments(account, view) {
+  const work = account && kept.get(account);
+  if (!work) return false;
+  const {drafts, failedReplies, unsaved, editing} = work;
+  const body = editing && view?.threads.find(({id}) => id === editing.threadId)?.messages.find(({id}) => id === editing.messageId)?.body;
+  return [...drafts.values()].some(({text}) => text.trim()) || failedReplies.size > 0 || unsaved.size > 0 ||
+    !!editing?.text.trim() && editing.text.trim() !== body;
+}
+
 /** Every newer read is also what the next script redraw is drawn with. */
 const noted = (saved, fresh) => {
   if (fresh) saved.keepComments?.(fresh);

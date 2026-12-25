@@ -296,6 +296,50 @@ describe.skipIf(!hasPostgres)("closing a catalog project from Authoring", () => 
     expect(h.errors).toEqual([]);
   }, 60_000);
 
+  it("keeps a comment that wasn’t posted, to copy first", async () => {
+    const row = (await h.documents.getDocument(h.projectId, h.as("owner"))).document.activeDraft.blocks[0]!;
+    const { commentRevision } = await h.comments.getComments(h.projectId, h.as("owner"));
+    const threadId = randomUUID();
+    await h.comments.applyOperation(h.projectId, h.as("owner"), { expectedCommentRevision: commentRevision, clientMutationId: randomUUID(),
+      operation: { kind: "create", threadId, messageId: randomUUID(), body: "A question", mentionActorIds: [], anchor: { kind: "block", blockId: row.id } } });
+    const { page } = await open("editor", h.projectId);
+    let asked = 0;
+    page.on("dialog", dialog => { asked++; void dialog.dismiss(); });
+    await page.locator("[data-cmt-view-btn]").click();
+    await page.locator(`[data-cmt-item="${threadId}"]`).click();
+    const composer = page.locator("[data-z58-discussion] [data-cmt-composer]");
+    await composer.fill("Half an answer");
+    await close(h.projectId, "archived");
+    try {
+      await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(0);
+      expect(new URL(page.url()).pathname).not.toBe("/");
+      await expect.poll(() => page.locator("#next-status").innerText()).toContain("Copy anything you want to keep");
+      expect(await composer.inputValue()).toBe("Half an answer");
+    } finally { await close(h.projectId, "active"); }
+    await page.context().close();
+    expect(h.errors).toEqual([]);
+  }, 60_000);
+
+  it.each(["archive", "delete"] as const)("says that this person did it when the live page hears of their %s first", async kind => {
+    const name = "Own " + kind, id = await create(name);
+    const { page, over } = await open("owner", id);
+    await general(page);
+    await page.locator(`[data-closure-open="${kind}"]`).click();
+    if (kind === "delete") await page.locator("[data-closure-name]").fill(name);
+    const state = kind === "archive" ? "archived" : "closed";
+    // The live connection looks every five seconds. The answer comes after that.
+    over.reply = async route => {
+      await close(id, state);
+      await new Promise(done => { setTimeout(done, 8_000); });
+      await route.fulfill({ json: { id, state } });
+    };
+    await page.locator("[data-closure-confirm]:enabled").click();
+    await arrived(page);
+    expect(await note(page)).toEqual({ userId: h.ids.owner, kind: kind === "archive" ? "archived" : "deleted", name });
+    await page.context().close();
+    expect(h.errors).toEqual([]);
+  }, 60_000);
+
   it("still lets a project be looked at that was already archived when it was opened", async () => {
     const id = await create("Archived earlier");
     const first = await open("owner", id); // Makes its script.
@@ -304,8 +348,22 @@ describe.skipIf(!hasPostgres)("closing a catalog project from Authoring", () => 
     const { page } = await open("owner", id);
     await general(page);
     expect(await page.locator("[data-closure-open]").count()).toBe(0);
+    // The owner reads what to do, not that they aren't the owner.
+    expect(await page.locator("[data-closure-note]").allInnerTexts()).toEqual([
+      "This project is archived. Any Producer can restore it from the project list.",
+      "Restore this project before you delete it. Only the owner can delete a project."]);
+    await keep(page, "settings-archived-owner");
+    const viewer = await open("viewer", id);
+    await general(viewer.page);
     await page.waitForTimeout(7000);
     expect(new URL(page.url()).pathname).not.toBe("/");
+    // Restored while the settings are open: each person sees what they may do again.
+    await close(id, "active");
+    await page.locator('[data-closure-open="delete"]').waitFor({ timeout: 20_000 });
+    expect(await page.locator('[data-closure-open="archive"]').count()).toBe(1);
+    await expect.poll(() => viewer.page.locator("[data-closure-note]").allInnerTexts(), { timeout: 20_000 }).toEqual([
+      "Only Producers can archive a project.", "Only the owner can delete a project."]);
+    await viewer.page.context().close();
     await page.context().close();
     expect(h.errors).toEqual([]);
   }, 60_000);
