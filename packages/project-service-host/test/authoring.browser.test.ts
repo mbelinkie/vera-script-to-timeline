@@ -994,9 +994,22 @@ describe("browser authoring over the local project service", () => {
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       expect(await page.locator("[data-prose]").first().innerText()).toBe("Saved at the rebuilt address");
-      await page.locator("[data-vera-home]").click();
-      await page.locator("#home-view").waitFor({ state: "visible" });
-      expect(await page.locator("#open-script-link").inputValue()).toBe(projectId);
+      // The chooser may paint before its module loads. Holding that module must
+      // leave the classic shortcut inert rather than navigate to an unrelated chooser.
+      let releaseChooser = () => {};
+      const chooserHeld = new Promise<void>((resolve) => { releaseChooser = resolve; });
+      const chooserModule = (url: URL) => url.pathname === "/app.js";
+      await page.route(chooserModule, async (route) => { await chooserHeld; await route.continue(); });
+      try {
+        await page.locator("[data-vera-home]").click();
+        await page.locator("#home-view").waitFor({ state: "visible" });
+        expect(await page.locator("#other-editor").getAttribute("href")).toBeNull();
+        expect(await page.locator("#other-editor").getAttribute("aria-disabled")).toBe("true");
+        expect(await page.locator("#open-project-form button[type=submit]").isDisabled()).toBe(true);
+      } finally { releaseChooser(); }
+      await expect.poll(() => page.locator("#open-script-link").inputValue()).toBe(projectId);
+      await expect.poll(() => page.locator("#other-editor").getAttribute("href")).toBe(`/classic?project=${projectId}`);
+      await page.unroute(chooserModule);
       await page.locator("#other-editor").click();
       await page.locator("#script-rows").waitFor({ state: "visible" });
       expect(new URL(page.url()).pathname).toBe("/classic");

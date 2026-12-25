@@ -863,7 +863,6 @@ function projectLink(projectId) {
 }
 
 const otherEditor = element("other-editor");
-otherEditor.href = classicEntry ? "/" : "/classic";
 otherEditor.textContent = classicEntry ? "Use rebuilt Authoring" : "Use classic Authoring for Prompter, Clip Breaker and audio beds";
 element("project-home").href = editorEntry;
 
@@ -4788,10 +4787,6 @@ openForm.addEventListener("submit", (event) => {
   else homeStatus.textContent = "Enter a saved script link or project ID.";
 });
 
-// The page shows these buttons before this module runs. Until both handlers exist, a click would
-// submit the form natively, which the page's form-action policy blocks: nothing would happen.
-for (const form of [newForm, openForm]) form.querySelector("button[type=submit]").disabled = false;
-
 function setSaveStatus(message = "Saved") {
   // A failure belongs to its outstanding mutation, not the last UI event.
   // A conflict prevents either retry; otherwise document Retry takes priority.
@@ -5302,6 +5297,7 @@ element("history-sidebar").addEventListener("keydown", event => {
 
 const entryParams = new URLSearchParams(location.search);
 const selectedProject = readProjectId(entryParams.get("open") ?? "");
+otherEditor.href = classicEntry ? "/" : "/classic";
 if (selectedProject) {
   openLink.value = selectedProject;
   otherEditor.href = classicEntry ? `/?open=${selectedProject}` : `/classic?project=${selectedProject}`;
@@ -5312,3 +5308,7 @@ if (initialProject !== null) {
   if (uuid.test(initialProject)) void openScript(initialProject.toLowerCase());
   else homeStatus.textContent = "Enter a saved script link or project ID.";
 }
+// Activate chooser controls only after both handlers and the selected-project links are ready.
+// Before hydration a classic link must not silently lose the project being reopened.
+otherEditor.removeAttribute("aria-disabled");
+for (const form of [newForm, openForm]) form.querySelector("button[type=submit]").disabled = false;
