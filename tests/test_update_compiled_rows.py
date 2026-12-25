@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 import timeline_mixed_compiler as compiler
+from test_timeline_rows import A, B, C, _script
 from test_update_rows_in_place import Finished
 from test_update_timeline_cli import ROWS, V212, Case, Item
 from vera_timeline_agent.build_jobs import NeedsAction
@@ -149,6 +150,18 @@ def test_two_length_changes_under_music_are_applied_together(
     _assert_at_the_script(case)
 
 
+@pytest.mark.parametrize("song", [15, 25])
+def test_a_song_that_runs_out_early_does_not_stop_a_row_it_never_reaches(
+    song: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    after = [(1, 10), (2, 14), (3, 10)]
+    case = _finished(tmp_path, monkeypatch, FOUR[:3], after, bed=(1, 3, song))
+    report = case.run("safe")
+    assert report["status"] == "updated"
+    assert [row["label"][:5] for row in report["rowsUpdated"]] == ["Row 2"]
+    _assert_at_the_script(case)
+
+
 @pytest.mark.parametrize("lengths", [(10, 14, 10), (14, 10, 10), (10, 6, 10)])
 def test_a_bed_follows_one_row_that_changes_length(
     lengths: tuple[int, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -156,6 +169,7 @@ def test_a_bed_follows_one_row_that_changes_length(
     after = list(enumerate(lengths, 1))
     case = _finished(tmp_path, monkeypatch, FOUR[:3], after, bed=(1, 3, 60))
     assert case.run("safe")["status"] == "updated"
+    assert "picture swapped" not in case.said[0]
     _assert_at_the_script(case)
 
 
@@ -221,3 +235,54 @@ def test_a_dissolve_he_made_is_kept_when_its_cut_ends_where_it_was(
         case.run(["1", "2"])
     assert dissolve in case.timeline.tracks["video", 1]
     assert len(case.project.timelines) == 1
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [({"b": "One"}, {"b": "One"}), ({"b": "One"}, {"b": "New"}), ({}, {"c": "New"})],
+)
+def test_an_overlay_moves_inside_its_row_while_a_heading_changes(
+    before: dict[str, str],
+    after: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refused as a change of length, though no row changes length."""
+
+    def script(build: str, at: int, headings: dict[str, str]) -> Script:
+        document, manifest, view = _script(build, [A, B, C], sections=headings)
+        picture = next(e for e in view["events"] if e["id"] == "event-a")
+        event = {
+            **copy.deepcopy(picture["v2Event"]),
+            "eventId": "over",
+            "kind": "overlay_visual",
+            "trackId": "over",
+            "recordRange": {"startFrame": at, "endFrame": at + 3},
+            "sourceRange": {"startFrame": 0, "endFrame": 3},
+        }
+        manifest["events"].append(event)
+        view["events"].append(
+            {
+                **copy.deepcopy(picture),
+                "id": "over",
+                "kind": "overlay_visual",
+                "trackId": "over",
+                "recordRange": {"startFrame": at, "durationFrames": 3},
+                "sourceRange": {"startFrame": 0, "durationFrames": 3},
+                "v2Event": event,
+            }
+        )
+        view["tracks"].append({"id": "over", "kind": "video", "index": 2})
+        manifest["tracks"].append({"id": "over"})
+        return document, manifest, view
+
+    case = Finished(
+        tmp_path,
+        monkeypatch,
+        script("build-1", 2, before),
+        script("build-2", 5, after),
+    )
+    assert case.run("safe")["status"] == "updated"
+    _assert_at_the_script(case)
+    notes = [marker["note"] for marker in case.timeline.markers.values()]
+    assert notes == list(after.values())
