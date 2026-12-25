@@ -4,6 +4,7 @@ import type { PrincipalRef } from "@vera/contracts";
 import {
   ProjectAuthError,
   type ProjectAuthorizationService,
+  type ScriptLock,
   type SuiteIdentityPort,
 } from "@vera/project-authorization";
 
@@ -30,6 +31,7 @@ export const MAX_PROJECT_API_BODY_BYTES = 512 * 1024;
 /** Full 8 MiB stored document, room for a document-sized edit, and envelope. */
 export const MAX_SCRIPT_SAVE_BODY_BYTES = 16 * 1024 * 1024 + 64 * 1024;
 export const PROJECT_COMMENTS_PATH = /^\/v1\/projects\/([^/]+)\/comments(?:\/(operations|mention-targets))?$/u;
+export const PROJECT_SCRIPT_LOCK_PATH = /^\/v1\/projects\/([^/]+)\/script-lock$/u;
 export const PROJECT_CONTRIBUTIONS_PATH = /^\/v1\/projects\/([^/]+)\/contributions(?:\/(review))?$/u;
 export const PROJECT_DICTIONARY_PATH = /^\/v1\/projects\/([^/]+)\/dictionary(?:\/(words)(?:\/([^/]+))?)?$/u;
 const headers = {
@@ -145,6 +147,8 @@ export interface ProjectApiDependencies {
   /** Presenter recordings, takes and readings; absent hosts have no catalogue. */
   presenterRecordings?: PresenterRecordingsService;
   savedHeadGuard?: SavedHeadGuard;
+  /** #2046: owned by the live host, which also tells everyone who has the script open. */
+  scriptLock?: { setScriptLock(projectId: string, principal: PrincipalRef, locked: boolean): Promise<ScriptLock | undefined> };
   /** Hosts with collaboration must protect unscoped restores in the same transaction. */
   noLiveRestoreGuard?: (db: Parameters<SavedHeadGuard>[0], projectId: string) => Promise<void>;
 }
@@ -205,6 +209,17 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         return response(200, { actorId: principal.principalId, role: decision.role,
           membershipVersion: decision.membershipVersion,
           ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }) });
+      }
+      const lockPath = PROJECT_SCRIPT_LOCK_PATH.exec(path);
+      if (lockPath) {
+        if (request.method !== "PUT") return response(404, { error: "not_found" });
+        queryFields(url, []);
+        const projectId = requireUuid(lockPath[1]);
+        const { locked } = fields(await jsonBody(request), ["locked"], ["locked"]);
+        if (typeof locked !== "boolean") throw new ProjectDocumentInputError("Invalid script lock.");
+        if (!deps.scriptLock) throw new ProjectDocumentError("service_unavailable", 503);
+        const lock = await deps.scriptLock.setScriptLock(projectId, principal, locked);
+        return response(200, { projectId, scriptLock: lock ?? null });
       }
       const members = /^\/v1\/projects\/([^/]+)\/members(?:\/([^/]+))?$/u.exec(path);
       if (members) {

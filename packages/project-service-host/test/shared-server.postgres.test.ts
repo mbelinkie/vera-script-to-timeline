@@ -469,6 +469,83 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(never).not.toHaveBeenCalled();
   });
 
+  it("lets each save land before a lock or be refused by it, under the restricted login (#2046)", async () => {
+    const path = `/projects/${projectId}`;
+    const lock = async (locked: boolean) => {
+      const response = await call("owner", path + "/script-lock", "PUT", { locked });
+      expect(response.status).toBe(200);
+      return (await response.json() as { scriptLock: { lockedBy: string } | null }).scriptLock;
+    };
+    const saved = async () => (await call("owner", path + "/document")).json() as Promise<{ document: ScriptDocumentV2; revision: number }>;
+    expect((await call("editor", path + "/script-lock", "PUT", { locked: true })).status).toBe(403);
+    const { id } = await lease("editor");
+    const auth = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, auth);
+    const editor = { principalKind: "user" as const, principalId: ids.editor };
+    // Round 1 has no lock row yet and round 2 does: they are held apart in different ways.
+    for (const round of [1, 2]) {
+      const start = await saved();
+      let finished = false;
+      const attempts = Array.from({ length: 12 }, async (_, i) => {
+        await new Promise(resolve => setTimeout(resolve, i * 4));
+        let stored = 0;
+        for (let revision = start.revision; ;) {
+          try {
+            ({ revision } = await documents.putDocument(projectId, editor, { expectedRevision: revision, clientMutationId: randomUUID(),
+              document: { ...start.document, title: `Round ${round} save ${i} after ${revision}` }, writeSessionId: id }));
+            stored = revision;
+            // The last four go on saving until they are refused, so the lock always lands among saves
+            // and never finds a pause in them.
+            if (i < 8 || finished) return { stored, locked: false };
+          } catch (error) {
+            const { code, metadata } = error as { code?: string; metadata?: { currentRevision?: number } };
+            if (code === "script_locked") return { stored, locked: true };
+            if (finished) return { stored, locked: false };
+            if (metadata?.currentRevision === undefined) { await new Promise(resolve => setTimeout(resolve, 5)); continue; }
+            revision = metadata.currentRevision;
+          }
+        }
+      });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const locked = await lock(true).catch(async (error: unknown) => {
+        // Stop them first: a save still going would overwrite what the next test types.
+        finished = true;
+        await Promise.all(attempts);
+        throw error;
+      });
+      setTimeout(() => { finished = true; }, 2_000);
+      expect(locked).toMatchObject({ lockedBy: ids.owner });
+      const atLock = await saved();
+      const results = await Promise.all(attempts);
+      const after = await saved();
+      expect(after.revision, "nothing is stored after the lock was confirmed").toBe(atLock.revision);
+      for (const { stored } of results) expect(stored).toBeLessThanOrEqual(atLock.revision);
+      for (const { locked } of results.slice(8)) expect(locked).toBe(true);
+      expect(await lock(false)).toBeNull();
+    }
+  });
+
+  it("accounts for every key an Editor types while the lock is switched on", async () => {
+    const lock = (locked: boolean) => call("owner", `/projects/${projectId}/script-lock`, "PUT", { locked });
+    for (const round of [1, 2, 3]) {
+      const editor = await join_("editor");
+      let sent = "";
+      // Faster than anyone types, but under the 64 waiting messages at which the host drops a connection.
+      const typing = setInterval(() => { if (!editor.client.lockedOut) { sent += "x"; type(editor.client, "x"); } }, 30);
+      type(editor.client, ` round${round}:`);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect((await lock(true)).status).toBe(200);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      clearInterval(typing);
+      expect(sent.length).toBeGreaterThan(5);
+      expect([editor.client.failure, editor.client.retainedRestoreDrafts.length]).toEqual([undefined, 0]);
+      expect(JSON.stringify(await (await call("owner", `/projects/${projectId}/document`)).json())).toContain(` round${round}:${sent}`);
+      editor.socket.close();
+      await editor.closed;
+      expect((await lock(false)).status).toBe(200);
+    }
+  });
+
   it("takes a Resolve check from a paired Mac under the restricted login and shows it to every member", async () => {
     const offered = await call("owner", `/projects/${projectId}/agent-pairing-offers`, "POST",
       { agentLabel: "Resolve Mac", protocolVersion: AGENT_PROTOCOL_VERSION });

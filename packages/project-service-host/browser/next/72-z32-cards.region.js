@@ -1,8 +1,9 @@
+import { scriptPageRole } from "./authoring-role.js";
 import { z32Rows } from "./z32-card-model.js";
 import { z32Template } from "./z32-card-renderer.js";
 import { mountZ32Cards } from "./z32-card-mounts.js";
 
-const roleOf = ctx => ctx.savedProject.headerContext?.role;
+const roleOf = ctx => scriptPageRole(ctx.savedProject);
 export default {
   id: "z32-cards",
   styleOrder: 72,

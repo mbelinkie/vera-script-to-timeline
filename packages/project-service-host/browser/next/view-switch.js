@@ -47,7 +47,7 @@ export function createViewSwitch({ view, frame, params, runtime, edits, page }) 
       return null;
     }
     // As a page load reads it, but for the script this page already has.
-    const at = edits.state(), fresh = { project: project.project, headerContext: project.headerContext,
+    const at = edits.state(), fresh = { project: project.project, headerContext: project.headerContext, scriptLocked: project.scriptLocked,
       head: at ? { ...project.head, document: at.document, revision: at.revision, digest: at.digest } : project.head };
     await runtime.prepareView(fresh, next, page.get());
     return fresh;
