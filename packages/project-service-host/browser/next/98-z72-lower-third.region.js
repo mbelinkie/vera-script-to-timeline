@@ -1,3 +1,5 @@
+import { mountLowerThirdController } from "./z72-lower-third-controller.js";
+import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
 import { selectedLowerThird } from "./z72-lower-third-model.js";
 import { lowerThirdTemplate, mountLowerThirdAlert } from "./z72-lower-third.js";
 
@@ -8,6 +10,7 @@ export default {
   id: "z72-lower-third",
   styleOrder: 172,
   shouldLoadStyles(ctx) {
+    if (canEditAuthoring(scriptPageRole(ctx.savedProject)) && ctx.edits?.writable) return true;
     const fields = selectedLowerThird(ctx.savedProject, pinnedLowerThirdSchema);
     return Boolean(fields && (fields.schemaStatus === "revision-mismatch" ||
       requestedFloat(ctx.params) === "lower-third"));
@@ -20,6 +23,10 @@ export default {
     return template.styleFiles ? [template] : [];
   },
   mount(ctx) {
+    if (ctx.edits?.writable && !requestedFloat(ctx.params)) {
+      mountLowerThirdController(ctx, pinnedLowerThirdSchema);
+      return;
+    }
     const fields = selectedLowerThird(ctx.savedProject, pinnedLowerThirdSchema);
     const mounted = mountLowerThirdAlert(ctx.frame, ctx.requireSlot("sidePanel"), fields, ctx.viewport());
     ctx.defer(mounted.dispose);

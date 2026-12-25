@@ -8,6 +8,7 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
+import { lowerThirdCommand } from "./z72-lower-third-action.js";
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
 import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
@@ -1480,6 +1481,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     visual(rowId, command, label, focus) {
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
+      const lowerThirdAction = command?.kind === "lower_third_action";
+      const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
       const reselect = command?.kind === "reselect_words_visual";
       const reviewed = reselect ? reselectReviews.get(command) : null;
       const selected = command?.kind === "selected_words_visual";
@@ -1514,6 +1517,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
           return { ok: true, focus, undoToken: undoEpoch };
         }
+        if (lowerThirdAction) {
+          command = lowerThird?.basis?.rowId === rowId ? lowerThirdCommand(document, lowerThird, newId) : null;
+          if (!command) return refuse("The lower third or selected words changed. Reopen its fields.");
+        }
         if (selected || command?.kind === "add_visual_on_selection") {
           const picked = selected && snapshot?.rowId === rowId ? selectionAction(type, document, snapshot, newId) : null;
           if (!picked) {
@@ -1539,6 +1546,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         commit({ document, label, focus }, next);
         changed();
+        if (lowerThirdAction && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
         return { ok: true, focus, undoToken: undoEpoch };
       });
     },

@@ -118,9 +118,9 @@ export function addMenu({ wordless }) {
 }
 
 /** r36 "addsel": the selection heading and the two source-free picks. */
-export function selectionMenu(words, shortcut) {
+export function selectionMenu(words, shortcut, lowerThird = false) {
   return { label: selectionHeading(words), items: SELECTION_ADD_ORDER.map(type => entry(KIND_NAME[type],
-    selectionTypeAvailable(type) ? "select:" + type : null, type === "clip" ? shortcut : undefined)) };
+    (selectionTypeAvailable(type) || (lowerThird && type === "graphic")) ? "select:" + type : null, type === "clip" ? shortcut : undefined)) };
 }
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
@@ -175,7 +175,7 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * Wire eligible card ⋯ and + Visual controls in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
-export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect }) {
+export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird }) {
   let footageIndex;
   const document = root.ownerDocument;
   const window = document.defaultView;
@@ -298,6 +298,10 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (!action) return;
     if (trigger.snapshot) {
       const type = action.startsWith("select:") ? action.slice(7) : null;
+      if (type === "graphic" && onLowerThird && edits.writable) {
+        if (!onLowerThird(trigger.snapshot, trigger.prose)) close(true);
+        return;
+      }
       if (!selectionTypeAvailable(type) || !edits.writable) return;
       close(false, false, false);
       void edits.visual(trigger.rowId, { kind: "selected_words_visual", type, snapshot: trigger.snapshot },
@@ -446,7 +450,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const words = resolveSelection(edits.state().document, snapshot);
     if (!words) return false;
     const shortcut = /Mac/u.test(window.navigator.platform) ? "⌘⇧F" : "Ctrl+Shift+F";
-    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut), keyboard);
+    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut, !!onLowerThird), keyboard);
     return true;
   };
   dispose.close = () => close(false);
