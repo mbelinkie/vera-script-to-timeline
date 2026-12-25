@@ -164,4 +164,19 @@ describe.skipIf(!hasPostgres)("the first open of a catalog project", () => {
     for (const page of pages) await page.context().close();
     expect(h.errors).toEqual([]);
   }, 60_000);
+
+  it("opens a project whose script another tab made between this page's two reads", async () => {
+    const id = await create();
+    expect((await h.call("owner", `/projects/${id}/open`, "POST", {})).status).toBe(201);
+    let early = 0;
+    const page = await h.open("owner", "", id, async page => {
+      // The project is there already; the script's own read was a moment too soon.
+      await page.route(`**/authoring/projects/${id}/document`, async route => {
+        if (early++) await route.continue(); else await route.fulfill({ status: 404, json: { error: "not_found" } });
+      });
+    });
+    expect(early).toBeGreaterThan(1);
+    expect(await page.locator("body").innerText()).toContain("Brand new");
+    await page.context().close();
+  }, 60_000);
 });

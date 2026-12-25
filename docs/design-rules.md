@@ -89,7 +89,7 @@ The approved values are in [the shared style file](prototypes/issue-140/issue32-
 
 **12. The chosen tab or switch is filled.** On dark: gold tint, gold text and a gold line below. On light: dark fill, white text.
 <br><img src="design-rules/pictures/a-tabs.webp" width="245" alt="Comments tab chosen, on dark"> <img src="design-rules/pictures/a-seg.webp" width="175" alt="All chosen, on light">
-<br>*Why:* joined buttons share edges, so an outline around one would look broken. Dark is **settled** ([4a][shell]). Light is **current practice**.
+<br>*Why:* joined buttons share edges, so an outline around one would look broken. Dark is **settled** ([4a][shell]). Light is **current practice**. The Research | Authoring switch is the exception: it has its own two colors ([rule 30](#logo)).
 
 **13. Keyboard focus is a 2 px gold outline**, 2 px away from the control, or 1 px for a field. On a gold button the outline is dark. Whatever hover shows, focus shows too.
 <br><img src="design-rules/pictures/r-focus.webp" width="560" alt="Project row with a gold focus outline">
@@ -173,12 +173,36 @@ The word “stash” depends on where it is:
 <br><img src="design-rules/pictures/a-mode.webp" width="175" alt="Research and Authoring switch">
 <br>*Why:* two names for one thing look like two things. **Settled** ([shell][shell]; Extras P59-10, New CD-027, Approved #1278).
 
+## Logo
+
+**30. VERA’s logo has a gold side for Research and a blue side for Authoring.** The mode switch uses the same two colors: Research is always gold and Authoring always blue, whichever is open. The open side also has a tint, a line below and bold text.
+<br><img src="design-rules/pictures/logo-login.webp" width="420" alt="The logo, VERA and Video Essay Research and Authoring on the login page">
+<br><img src="design-rules/pictures/logo-header.webp" width="440" alt="The logo at the left of the header, and the switch with Research open">
+
+| | On dark | On light |
+| --- | --- | --- |
+| Logo, Research side | `#c49b50` | `#a87c2e` |
+| Logo, Authoring side | `#76a5dc` | `#2f6db0` |
+| Word “Research” | `#d1ad67` | not used |
+| Word “Authoring” | `#8db6e6` | not used |
+| Open side of the switch, tint and line | Research `#3a3016`, `#c49b50`. Authoring `#1c2f47`, `#76a5dc` | not used |
+
+- **Where:** the left of the header (26 px, the link home), the login page (84 px), the browser tab, the extension icon, and beside “Loading…” while a page opens (36 px).
+- **Full name:** “Video Essay Research and Authoring” appears on the login page only.
+- **Smallest size:** 16 px on its dark tile (`#171a20`), where the logo itself is 12 px. Without the tile, 26 px.
+- **Clear space:** at least a quarter of the logo’s width on every side. In the header it is 12 px, or 8 px in a narrow window.
+- **Loading:** the two sides fade in turn. They stay still when the computer asks for less motion.
+- **Don’t** redraw, tilt or recolor it. The files are in [`design/logo`](https://github.com/mbelinkie/vera-research-video-clips/tree/main/design/logo) in the Research repository.
+
+*Why:* two sides make one V. White made Research look like the only word that mattered, so Authoring has the blue of an editor’s pencil. **Settled** ([Research #848](https://github.com/mbelinkie/vera-research-video-clips/issues/848), 2026-12-25). The sizes and clear space are **current practice**.
+
 ## Exceptions
 
 An exception needs a reason about the situation, not about taste. If the same one turns up twice, propose a rule. Add a picture with each new one.
 
 | Where | Rule | What’s different here | From |
 | --- | --- | --- | --- |
+| The logo and the Research \| Authoring switch | 1, 2, 12 | Gold here means Research and blue means Authoring, not “chosen” or Footage. Nothing else uses this blue ([rule 30](#logo)) | Research #848 |
 | Link hover `#e0bd76`, selected text on dark `#5a4724` | 1, 2 | Used in one place each | #21 |
 | Page font falls back to the system font | 7 | The two approved font lists differ. Left alone until someone reviews it | #21 |
 | Column widths of the Sources and Clips tables | 8 | Columns fold away at 1024 px, so the widths change as a set | #21 |

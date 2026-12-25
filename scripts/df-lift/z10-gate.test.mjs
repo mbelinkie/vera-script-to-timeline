@@ -21,7 +21,7 @@ function assertGateAppDiagnostic(region, app) {
 
 test("Z10 gate diagnostic distinguishes demotion refusal from capture failures", async () => {
   const inputs = await loadFidelityInputs();
-  for (const id of [...headerFixtureKeys.map(key => "s03.dfz-z10.header-row1." + key), ...syncFixtureIds]) {
+  for (const id of [...headerFixtureKeys.map(key => "s03.dfz-z10.header-row1." + key), "s03.header-row1.logo-848", ...syncFixtureIds]) {
     const viewer = id.endsWith(".made-viewer");
     const region = inputs.regions.regions.find(item => item.id === id);
     assert.ok(headerFixtureFor(region) || syncFixtureFor(region));
