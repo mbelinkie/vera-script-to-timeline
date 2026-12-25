@@ -139,6 +139,8 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   }
   // A conventional filename and inventory membership must not hide actual launches.
   const liftFile = "scripts/df-lift/z10-account.test.mjs";
+  const otherLiftFile = "scripts/df-lift/z10-report.test.mjs";
+  const accountCase = "live account menu: keyboard, resize, outside dismissal and fake signout";
   const mixedFile = host + "history-panel.test.ts";
   put(runs[0], `import { chromium as engine } from "playwright";
     test("listed launch", async () => engine.launch());`);
@@ -149,7 +151,13 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
     test("new mixed launch", async () => {
       const { chromium: engine } = await import("playwright");
       await engine.launch();
+    });
+    test(${JSON.stringify(accountCase + " follow-up")}, async () => {
+      const { chromium } = await import("playwright");
+      await chromium.launch();
     });`);
+  put(otherLiftFile, `import { chromium } from "playwright";
+    test(${JSON.stringify(accountCase)}, async () => chromium.launch());`);
   put(mixedFile, `import { chromium } from "playwright";
     describe("history controls using stored, attributed HTTP fixtures", () => {
       it("pages stable identities, gates actions and retries an identical committed checkpoint/approval after a lost response", async () => chromium.launch());
@@ -177,7 +185,9 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   }
   assert.equal(launches.filter(w => w.includes(mixedFile + ":") && w.includes("unknown test")).length, 3);
   assert.ok(launches.some(w => w.includes(runs[0] + ":") && w.includes("live account menu:")));
-  assert.ok(!launches.some(w => w.includes(liftFile + ":") && w.includes("live account menu:")));
+  assert.ok(launches.some(w => w.includes(otherLiftFile + ":") && w.includes(" :: " + accountCase + ";")));
+  assert.ok(launches.some(w => w.includes(liftFile + ":") && w.includes(" :: " + accountCase + " follow-up;")));
+  assert.ok(!launches.some(w => w.includes(liftFile + ":") && w.includes(" :: " + accountCase + ";")));
   for (const name of ["mounts the standalone controls", runs[1]]) {
     assert.ok(!launches.some(w => w.includes(name)), name);
   }
