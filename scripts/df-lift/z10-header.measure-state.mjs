@@ -28,8 +28,11 @@ export function headerRoleAccount(region) {
 }
 export const headerFixtureKeys = Object.freeze(Object.keys(bySuffix));
 export function headerFixtureFor(region) {
-  if (!region?.id?.startsWith(prefix)) return null;
-  const fixture = region.id.slice(prefix.length);
+  // The DF-65 production-root overview is the same exact Editor fixture,
+  // not a synthetic role override or a distinct presentation state.
+  const productionOverview = region?.id === "s03.header-row1.default" && region.app?.entryPath === "/";
+  if (!productionOverview && !region?.id?.startsWith(prefix)) return null;
+  const fixture = productionOverview ? "default" : region.id.slice(prefix.length);
   if (!Object.hasOwn(bySuffix, fixture)) return null;
   const template = bySuffix[fixture];
   const state = { "long-sync-failed": "authoring-long-sync-failed",

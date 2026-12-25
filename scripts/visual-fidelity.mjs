@@ -24,6 +24,17 @@ export const VIEWPORTS = {
 };
 const UNZIP_BUFFER = 64 * 1024 * 1024;
 
+// Production-entry evidence opts in explicitly; existing locked compatibility
+// captures keep their original /next/ entry.
+export function nextProjectUrl(app, query = {}, entryPath = "/next/") {
+  if (entryPath !== "/" && entryPath !== "/next/") throw Error("unsupported rebuilt entry path");
+  if (Object.hasOwn(query, "project")) throw Error("state query cannot select a project");
+  const url = new URL(entryPath, app.origin);
+  url.searchParams.set("project", app.projectId);
+  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+  return url.href;
+}
+
 function invariant(condition, message) {
   if (!condition) throw new Error(message);
 }
@@ -606,6 +617,8 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     }
     if (region.app !== null) {
       invariant(region.app && typeof region.app.state === "string", `${label}: app side needs a state (or null)`);
+      if (region.app.entryPath !== undefined) invariant(region.app.state === "next-project"
+        && ["/", "/next/"].includes(region.app.entryPath), `${label}: invalid rebuilt entry path`);
       for (const step of region.app.setup ?? []) {
         if (step.action === "reveal") validateStep(`${label} app setup`, step, region.app.selector);
       }

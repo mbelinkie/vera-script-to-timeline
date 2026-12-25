@@ -674,3 +674,37 @@ test("Z10 retry rechecks authority at click time and coalesces an unresolved act
     releaseHeader(host);
   }
 });
+
+test("DF-65 C9 overview regions use the production project entry and rebuilt selectors", async () => {
+  const fidelity = await import("../visual-fidelity.mjs");
+  const { discoverStateHooks, resolveState } = await import("./measure-region.mjs");
+  const { headerRoleAccount } = await import("./z10-header.measure-state.mjs");
+  const { regions } = await fidelity.loadFidelityInputs();
+  const hooks = await discoverStateHooks();
+  const find = id => regions.regions.find(region => region.id === id);
+  const pairs = [
+    ["s03.app-window", "s03.dfz-next-frame.default"],
+    ["s03.header-row1.default", "s03.dfz-z10.header-row1.default"],
+    ["s03.header-row2.default", "s03.dfz-z11-header-row2.default"],
+    ["s03.script-page.default", "s03.dfz-page-scroller.default"],
+  ];
+  const app = { origin: "http://127.0.0.1:41234", projectId: "seed-project" };
+  for (const [id, counterpart] of pairs) {
+    const region = find(id);
+    assert.equal(region.status, "pending", id);
+    assert.equal(region.app.state, "next-project", id);
+    assert.equal(region.app.entryPath, "/", id);
+    assert.equal(region.app.selector, find(counterpart).app.selector, id);
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"], id);
+    const role = id === "s03.header-row1.default" ? "editor" : undefined;
+    assert.equal(headerRoleAccount(region), role ?? null, id);
+    if (role) assert.equal(resolveState(region, hooks, { role: "producer" }), null);
+    const plan = resolveState(region, hooks, { role });
+    assert.ok(plan, id);
+    assert.equal(fidelity.nextProjectUrl(app, plan.query, region.app.entryPath),
+      "http://127.0.0.1:41234/?project=seed-project", id);
+  }
+  assert.equal(find("s03.app-window").routes[0].steps[0].app.selector, "button[data-r32hist-btn]");
+  assert.equal(fidelity.nextProjectUrl(app), "http://127.0.0.1:41234/next/?project=seed-project");
+  assert.throws(() => fidelity.nextProjectUrl(app, {}, "/classic"), /entry path/);
+});
