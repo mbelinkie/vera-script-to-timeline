@@ -88,6 +88,12 @@ test("Full and Low change only the exact occurrence and preserve clip overlap pr
   delete wrong.rowAudioSpans[0].settings.overlapPolicy;
   assert.equal(matchesAudioLevelEdit(before, wrong, command), false);
   assert.equal(audioLevelIntent({ ...before, rowAudioSpans: [cue, cue] }, cue, "low"), null);
+  const shared = { ...doc, rowAudioSpans: [cue, { ...cue, id: id(10) }] };
+  const changedBoth = structuredClone(shared);
+  changedBoth.rowEditRevision++;
+  changedBoth.rowAudioSpans[0].settings.level = "low";
+  assert.equal(matchesAudioLevelEdit(shared, changedBoth, command), false);
+  assert.equal(matchesAudioLevelEdit(shared, low, command), true);
 });
 
 test("saved audio level edits use the row revision, ordinary save and exact Undo", async () => {

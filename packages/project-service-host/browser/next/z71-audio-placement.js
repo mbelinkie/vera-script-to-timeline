@@ -89,8 +89,11 @@ export function audioLevelIntent(document, cue, level) {
 
 export function matchesAudioLevelEdit(prior, next, command) {
   const expected = structuredClone(prior);
-  const cue = expected.rowAudioSpans?.find(item => item.id === command.cueId);
-  if (!cue || !same(audioLevelIntent(prior, cue, command.edit?.level), command)) return false;
+  const index = expected.rowAudioSpans?.findIndex(item => item.id === command.cueId) ?? -1;
+  if (index < 0) return false;
+  const cue = structuredClone(expected.rowAudioSpans[index]);
+  if (!same(audioLevelIntent(prior, cue, command.edit?.level), command)) return false;
+  expected.rowAudioSpans[index] = cue;
   if (command.edit.level === "low") cue.settings.level = "low";
   else delete cue.settings.level;
   expected.rowEditRevision = command.expectedRevision + 1;

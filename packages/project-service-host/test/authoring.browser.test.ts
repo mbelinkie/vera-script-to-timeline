@@ -4710,7 +4710,7 @@ describe("browser authoring over the local project service", () => {
         await face.click();
         const panel = page.locator("[data-z70-audio-editable]");
         await panel.waitFor();
-        await expect(face).toHaveAttribute("aria-expanded", "true");
+        await expect.poll(() => face.getAttribute("aria-expanded")).toBe("true");
         // Hit testing must stop on the real panel, including its footer,
         // rather than on the overlapping status bar below it.
         expect(await panel.evaluate(el => {
@@ -4720,7 +4720,7 @@ describe("browser authoring over the local project service", () => {
         })).toBe(true);
         await panel.locator('[data-f="lvl-low"]').click();
         await expect.poll(async () => (await read()).document.rowAudioSpans?.at(-1)?.settings.level).toBe("low");
-        await expect(panel.locator('[data-f="lvl-low"]')).toHaveAttribute("aria-checked", "true");
+        await expect.poll(() => panel.locator('[data-f="lvl-low"]').getAttribute("aria-checked")).toBe("true");
         await panel.locator('[data-f="lvl-full"]').click();
         await expect.poll(async () => (await read()).document.rowAudioSpans?.at(-1)?.settings.level).toBeUndefined();
         await page.locator("[data-undo]").click();
