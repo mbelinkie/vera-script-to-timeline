@@ -1,5 +1,6 @@
 /* S17 r10 lineFields: an overridden line is lit; a line Resolve will fill is in italics. */
 [data-z72-panel] [data-df-family="z72-fields"] input[data-z72-line][data-df-node] {
+  outline-color: currentcolor;
   border-color: #3a4048;
   background-color: #16191e;
   color: #c3c8d0;
@@ -35,5 +36,7 @@
   font: 600 12px/1 Inter, sans-serif;
   cursor: pointer;
 }
-[data-z72-panel] :is(button, input, select):focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
+/* Outranks the lifted rest state, which draws no outline. */
+[data-z72-panel][data-z72-panel][data-z72-panel][data-z72-panel] :is(button, input)[type]:focus-visible,
+[data-z72-panel][data-z72-panel][data-z72-panel][data-z72-panel] select[data-df-node]:focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
 [data-z72-panel] :disabled { cursor: default; }

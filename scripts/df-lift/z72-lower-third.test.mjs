@@ -38,7 +38,7 @@ test("Z72 registers only the complete S17 feature states and owns the reproducib
     assert.ok(!args.includes("--shell") && !args.includes("--stop-at") && !args.includes("--setup"));
   }
   const { regions } = await loadFidelityInputs();
-  const owned = regions.regions.filter(r => r.id.includes("z72"));
+  const all = regions.regions.filter(r => r.id.includes("z72")), owned = all.filter(r => !/\..*\./u.test(r.id));
   assert.deepEqual(owned.map(r => r.id), ids);
   for (const [index, region] of owned.entries()) {
     assert.equal(region.status, "pending");
@@ -50,6 +50,16 @@ test("Z72 registers only the complete S17 feature states and owns the reproducib
     assert.deepEqual(region.design, { selector: index === 2 ? alert : dialog });
     assert.equal(region.app.state, "next-project");
     assert.equal(region.app.selector, index === 2 ? "[data-z72-template-missing]" : "[data-z72-panel]");
+  }
+  // The parts are locked on their own; the whole panel is pending for its named differences (#1176).
+  // A box with rounded corners is pending too: its corner pixels round differently at 1024x768.
+  const parts = all.filter(r => !owned.includes(r));
+  assert.deepEqual(parts.filter(r => r.status === "locked").map(r => r.id), [
+    ...["revision", "year-note", "top-line-label", "bottom-line-label", "lookup-note"].map(name => ids[0] + "." + name),
+    ...["top-line-label", "bottom-line-label", "lookup-note"].map(name => ids[1] + "." + name)]);
+  for (const part of parts) {
+    assert.deepEqual(part.viewports, viewports);
+    assert.equal(part.app.selector.replace("[data-z72-panel]", '[data-f="float"]'), part.design.selector, "the same part on both sides");
   }
 });
 
@@ -202,7 +212,7 @@ test("schema mismatch differs from absent metadata and missing automatic lookup;
   assert.equal(unknown.schemaStatus, "unknown");
   assert.equal(unknown.lookupStatus, "unknown");
   assert.equal(unknown.bottomText, null);
-  assert.deepEqual(unknown.options, [{ value: "otis", label: "otis" }]);
+  assert.deepEqual(unknown.options, [{ value: "otis", label: "Otis" }]);
   assert.equal(lowerThirdTemplate(unknown).name, "z72-fields-lookup-unavailable");
   const mismatch = lowerThirdFields(item, { ...pinned, revision: "other" });
   assert.equal(mismatch.schemaStatus, "revision-mismatch");
@@ -387,12 +397,13 @@ test("Z70 alone mounts requested floating panels; Z72 mounts only inline alerts"
   assert.deepEqual(region.styles, ["z72-fields-base.generated.css", "z72-template-missing.generated.css", "z72-lower-third.css"]);
 });
 
-test("Z72 registers its family state, measurement plan and matching seeded owner with the explicit float query", async () => {
+test("Z72 registers its family state, measurement plan and matching seeded owner with its own saved fixture", async () => {
   const { readdir } = await import("node:fs/promises");
   const { assertSeedOwners, resolveSeedSelection, seedCheckIds } = await import("./seed-dispatch.mjs");
   const { loadRegions } = await import("./region-index.mjs");
   const { orderedStyles } = await import(new URL("region-runtime.js", next));
   const { stateHook } = await import("./z72-lower-third.measure-state.mjs");
+  const { provisionZ72Fixture, provisionZ72MismatchFixture, z72FixtureDocument } = await import("./z72-lower-third-fixture.mjs");
   const { default: seedOwner } = await import("./98-z72-lower-third.seed-check.mjs");
   const directory = new URL("./", import.meta.url);
   assertSeedOwners(await readdir(directory), await readdir(next));
@@ -402,11 +413,17 @@ test("Z72 registers its family state, measurement plan and matching seeded owner
   assert.deepEqual(region.styleStates({ savedProject: receipt(savedRow()) }).map(template => template.name), ["z72-fields-lookup-unavailable"]);
   assert.deepEqual(region.styleStates({ savedProject: receipt() }), []);
   const { regions } = await loadFidelityInputs();
-  const owned = regions.regions.filter(stateHook.matches);
+  const owned = regions.regions.filter(region => ids.includes(region.id));
   const plans = owned.map(stateHook.plan);
-  assert.deepEqual(plans[0].query, { float: "lower-third" });
+  // The panel an author opens from the card, on a separate saved project, never the shared seed.
+  assert.deepEqual(plans[0].query, {});
+  assert.equal(plans[0].provisionFixture, provisionZ72Fixture);
+  const fixture = z72FixtureDocument("template-rev");
+  assert.deepEqual(savedLowerThirds(fixture).map(item => [item.range, item.country, item.year]),
+    [["Nemo sang The Code,", "switzerland", 2024]]);
   assert.equal(typeof plans[0].verify, "function");
-  assert.deepEqual(plans.slice(1), [null, null]);
+  assert.equal(plans[1].provisionFixture, provisionZ72Fixture);
+  assert.equal(plans[2].provisionFixture, provisionZ72MismatchFixture);
   const selector = owned[0].app.selector;
   const nodes = new Map([
     [selector, "z70-floating-shell"],

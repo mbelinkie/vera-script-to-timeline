@@ -168,7 +168,7 @@ const commentsFiles = ["z45-comments-header.generated.css", "z45-comments-list.g
 const noteFile = "z60-read-only-note.generated.css";
 const historyFiles = ["z62-history.generated.css","z62-checkpoint-label.generated.css","z62-checkpoint-controls.generated.css","z62-history.css","history-visual-compare.css"];
 const floatFiles = ["z70-floating-shell.generated.css", "z70-side-shell.generated.css", "z70-side-header.generated.css", "z70-dark-panel.css"];
-const lowerFiles = ["z72-fields-base.generated.css", "z72-template-missing.generated.css"];
+const lowerFiles = ["z72-fields-base.generated.css", "z72-template-missing.generated.css", "z72-lower-third.css"];
 const writableFloatFiles = [...floatFiles, ...lowerFiles];
 
 test("cold CSS sources and family delta sets match visible real owners", async () => {

@@ -328,7 +328,10 @@ test("page-Y alignment is opt-in and requires paired selectors", async () => {
   const optedIn = inputs.regions.regions.filter((region) => region.alignPageY === true).map((region) => region.id).sort();
   assert.deepEqual(optedIn, ["s03.dfz-z31-k1.default", "s03.dfz-z31-k2.default",
     "s03.dfz-z33-graphic.default", "s03.dfz-z33-graphic.role-viewer", "s03.dfz-z35-return.default",
-    "s17.dfz-z70-floating-base.trim-play", "s17.dfz-z70-floating-base.trim-secondary"]);
+    "s17.dfz-z70-floating-base.trim-play", "s17.dfz-z70-floating-base.trim-secondary",
+    // S17's review page draws its frame at a fractional height (#1176); the comparison is still exact.
+    ...inputs.regions.regions.filter(region => /^s17\.dfz-z72-(?:fields|lookup-unavailable)(?:\.|$)/u.test(region.id)).map(region => region.id),
+    "s17.dfz-z72-template-missing"].sort());
   const invalid = JSON.parse(JSON.stringify(inputs.regions));
   invalid.regions.find((region) => region.id === optedIn[0]).app.selector = undefined;
   assert.throws(() => validateRegionMap(invalid, inputs.references, inputs.states), /alignPageY needs design and app selectors/);

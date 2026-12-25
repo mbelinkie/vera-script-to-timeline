@@ -11,7 +11,7 @@
         "entry": "default"
       },
       "state": "s17.1b",
-      "note": "Complete floating lower-third fields dialog.",
+      "note": "Complete floating lower-third fields dialog, opened from a saved card with the design's own values. Pending for three named differences (#1176): the length after the words (4.0 s, 96 frames) isn't known before a build; the Country list has every pinned country, not the design's six; and the rounded corners blend with the page behind. Every part is locked on its own except the Country box and the line with the length.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -23,7 +23,8 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "[data-z72-panel]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "s17.dfz-z72-lookup-unavailable",
@@ -35,7 +36,7 @@
         "entry": "default"
       },
       "state": "s17.1b-unavailable",
-      "note": "Complete dialog in the named lookup-unavailable state; locked setup currently resets lookup to available.",
+      "note": "Complete dialog in the named lookup-unavailable state. Pending: the locked setup resets the lookup to available, so this compares two different states. Its lines and note are locked on their own with setup that reaches the real state.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -47,7 +48,8 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "[data-z72-panel]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "s17.dfz-z72-template-missing",
@@ -59,7 +61,7 @@
         "entry": "default"
       },
       "state": "s17.1c",
-      "note": "Complete inline missing-template alert; this named state has no floating fields dialog.",
+      "note": "Complete inline missing-template alert; this named state has no floating fields dialog. Pending (#1176): the design reports a file missing from Resolve on this Mac and offers setup steps, which the app can't see from the page. The app reports a saved template it doesn't have, beside the script, with Choose template and Remove.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -71,7 +73,558 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "[data-z72-template-missing]"
-      }
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-fields.close",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b",
+      "note": "The Close button, wired. Pending: exact at 1280x800, and structure is exact at both sizes, but at 1024x768 a few pixels of the rounded corners round one or two colour levels differently. Not excepted, as with the trim shell's second row (#1175).",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] [data-f=\"fclose\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] [data-f=\"fclose\"]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-fields.revision",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b",
+      "note": "The pinned revision line.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] > :nth-child(2) > :first-child > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] > :nth-child(2) > :first-child > :nth-child(2)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-fields.year",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b",
+      "note": "The Year label and box. Pending: exact at 1280x800, and structure is exact at both sizes, but at 1024x768 a few pixels of the rounded corners round one or two colour levels differently. Not excepted, as with the trim shell's second row (#1175).",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] label:has(> [data-f=\"year\"])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] label:has(> [data-f=\"year\"])"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-fields.year-note",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b",
+      "note": "The note under Country and Year.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] #s17-yn"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] #s17-yn"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-fields.top-line",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b",
+      "note": "Top line, automatic, with its Override box. Pending: exact at 1280x800, and structure is exact at both sizes, but at 1024x768 a few pixels of the rounded corners round one or two colour levels differently. Not excepted, as with the trim shell's second row (#1175).",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] :nth-child(2) > div:has(> [data-f=\"top\"])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] :nth-child(2) > div:has(> [data-f=\"top\"])"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-fields.top-line-label",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b",
+      "note": "Top line, automatic, with its Override box: its label, mode and Override box.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] :nth-child(2) > div:has(> [data-f=\"top\"]) > :first-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] :nth-child(2) > div:has(> [data-f=\"top\"]) > :first-child"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-fields.bottom-line",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b",
+      "note": "Bottom line, automatic, with its Override box. Pending: exact at 1280x800, and structure is exact at both sizes, but at 1024x768 a few pixels of the rounded corners round one or two colour levels differently. Not excepted, as with the trim shell's second row (#1175).",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] :nth-child(2) > div:has(> [data-f=\"bottom\"])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] :nth-child(2) > div:has(> [data-f=\"bottom\"])"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-fields.bottom-line-label",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b",
+      "note": "Bottom line, automatic, with its Override box: its label, mode and Override box.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] :nth-child(2) > div:has(> [data-f=\"bottom\"]) > :first-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] :nth-child(2) > div:has(> [data-f=\"bottom\"]) > :first-child"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-fields.lookup-note",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b",
+      "note": "The lookup note.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] [data-f=\"lookupnote\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] [data-f=\"lookupnote\"]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-fields.badge",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.1b",
+      "note": "The Badge box. Pending: exact at 1280x800, and structure is exact at both sizes, but at 1024x768 a few pixels of the rounded corners round one or two colour levels differently. Not excepted, as with the trim shell's second row (#1175).",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] > :nth-child(2) > :last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] > :nth-child(2) > :last-child"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-lookup-unavailable.top-line",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "note": "Top line when the lookup is unavailable. Its own steps turn the lookup off after opening 1b; the s17.1b-unavailable state does it first, and opening 1b turns it back on. Pending: exact at 1280x800, and structure is exact at both sizes, but at 1024x768 a few pixels of the rounded corners round one or two colour levels differently. Not excepted, as with the trim shell's second row (#1175).",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] :nth-child(2) > div:has(> [data-f=\"top\"])",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            },
+            "viewport": "1280x800"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768"
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1b Fields, lookup, Otis"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "radio",
+              "name": "Unavailable"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] :nth-child(2) > div:has(> [data-f=\"top\"])"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-lookup-unavailable.top-line-label",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "note": "Top line when the lookup is unavailable: its label, mode and Override box.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] :nth-child(2) > div:has(> [data-f=\"top\"]) > :first-child",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            },
+            "viewport": "1280x800"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768"
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1b Fields, lookup, Otis"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "radio",
+              "name": "Unavailable"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] :nth-child(2) > div:has(> [data-f=\"top\"]) > :first-child"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-lookup-unavailable.bottom-line",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "note": "Bottom line when the lookup is unavailable. Its own steps turn the lookup off after opening 1b; the s17.1b-unavailable state does it first, and opening 1b turns it back on. Pending: exact at 1280x800, and structure is exact at both sizes, but at 1024x768 a few pixels of the rounded corners round one or two colour levels differently. Not excepted, as with the trim shell's second row (#1175).",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] :nth-child(2) > div:has(> [data-f=\"bottom\"])",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            },
+            "viewport": "1280x800"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768"
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1b Fields, lookup, Otis"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "radio",
+              "name": "Unavailable"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] :nth-child(2) > div:has(> [data-f=\"bottom\"])"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-lookup-unavailable.bottom-line-label",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "note": "Bottom line when the lookup is unavailable: its label, mode and Override box.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] :nth-child(2) > div:has(> [data-f=\"bottom\"]) > :first-child",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            },
+            "viewport": "1280x800"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768"
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1b Fields, lookup, Otis"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "radio",
+              "name": "Unavailable"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] :nth-child(2) > div:has(> [data-f=\"bottom\"]) > :first-child"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z72-lookup-unavailable.lookup-note",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "note": "The note when the lookup is unavailable. Its own steps turn the lookup off after opening 1b; the s17.1b-unavailable state does it first, and opening 1b turns it back on.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] [data-f=\"lookupnote\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            },
+            "viewport": "1280x800"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768"
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1b Fields, lookup, Otis"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "radio",
+              "name": "Unavailable"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] [data-f=\"lookupnote\"]"
+      },
+      "alignPageY": true
     }
   ]
 }
