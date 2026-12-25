@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from typing import Any
 
 from vera_timeline_agent.build_compile_stage import CompileStagePort
 from vera_timeline_agent.build_compiler_bridge import invoke_bridge
@@ -21,20 +22,20 @@ _FIXTURE = (
 )
 
 
-def _id(n):
+def _id(n: int) -> str:
     return f"00000000-0000-4000-8000-{n:012x}"
 
 
-def _digest(data):
+def _digest(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def _hash(c):
+def _hash(c: str) -> str:
     return "sha256:" + c * 64
 
 
-def _png(w, h, pixel):
-    def chunk(kind, data):
+def _png(w: int, h: int, pixel: bytes) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
         return (
             struct.pack(">I", len(data))
             + kind
@@ -51,7 +52,7 @@ def _png(w, h, pixel):
 
 
 class OrdinaryPdfDeliveryTest(unittest.TestCase):
-    def test_frozen_still_and_sequence_compile_and_replay(self):
+    def test_frozen_still_and_sequence_compile_and_replay(self) -> None:
         for sequence in (False, True):
             with (
                 self.subTest(sequence=sequence),
@@ -154,14 +155,16 @@ class OrdinaryPdfDeliveryTest(unittest.TestCase):
                 wide = {"x": 0, "y": 0, "width": 1920, "height": 1080}
                 tight = {"x": 800.125, "y": 450.0625, "width": 160, "height": 90}
 
-                def geometry(source, output=full):
+                def geometry(
+                    source: dict[str, Any], output: dict[str, Any] = full
+                ) -> dict[str, Any]:
                     return {"source": source, "compositor": output, "footprint": output}
 
                 picture_bytes = _png(w, h, b"\xff\x00\x00\xff")
                 matte_bytes = _png(w, h, b"\x00\x00\x00\x80")
                 picture = {"digest": _digest(picture_bytes), "width": w, "height": h}
                 matte = {"digest": _digest(matte_bytes), "width": w, "height": h}
-                locators = {}
+                locators: dict[str, Path] = {}
                 prefix = f"ordinary-pdf:{payload['payloadId']}:0"
                 pin = {
                     "projectId": document["projectId"],
@@ -185,8 +188,13 @@ class OrdinaryPdfDeliveryTest(unittest.TestCase):
                 }
 
                 def save(
-                    key, name, content, base=root, paths=locators, key_prefix=prefix
-                ):
+                    key: str,
+                    name: str,
+                    content: bytes,
+                    base: Path = root,
+                    paths: dict[str, Path] = locators,
+                    key_prefix: str = prefix,
+                ) -> Path:
                     path = base / name
                     path.write_bytes(content)
                     paths[key_prefix + key] = path

@@ -285,7 +285,7 @@ class MediaStagePort:
         pdf_artifacts = verify_ordinary_pdf_artifacts(
             self._frozen_deps(snapshot),
             snapshot.inputs,
-            authorization.preparation.read_roots,
+            authorization.read_roots,
         )
         expected_input = canonical_json(self._input_deps(context, snapshot))
         if paths["needsInput"].read_bytes() != expected_input:
@@ -404,9 +404,7 @@ class MediaStagePort:
         authorization = self._authorized(snapshot)
         paths = self.paths(context, snapshot)
         source = self._input_deps(context, snapshot)
-        verify_ordinary_pdf_artifacts(
-            source, snapshot.inputs, authorization.preparation.read_roots
-        )
+        verify_ordinary_pdf_artifacts(source, snapshot.inputs, authorization.read_roots)
         context.renew_lease()
         # Preflight background plans before publishing stage records, so a correctable
         # mixed-framing refusal does not leave a partially published stage.

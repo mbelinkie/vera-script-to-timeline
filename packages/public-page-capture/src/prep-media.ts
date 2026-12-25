@@ -72,6 +72,9 @@ export interface WebpagePrepMediaOptions {
   /** The current authorized, versioned authored occurrence. */
   readonly reference: DraftOccurrenceReference;
   readonly service: CapturePort;
+  /** Limit this run to exact occurrences; every other visual is neither read nor
+   * captured. A frozen Build must never reach URL acquisition for its neighbours. */
+  readonly only?: ReadonlySet<string>;
   /** Capture IDs whose origin the trusted host recorded as user supplied. */
   /** Exact pinned reads use the host's current authorized ports, never a URL fallback. */
   readonly pinnedLocal?: Parameters<typeof readPinnedLocalCapture>[0];
@@ -91,6 +94,7 @@ export interface WebpagePrepMediaOptions {
     readonly enabled: boolean;
     readonly sandbox: PdfCropSandbox;
     readonly budget: PdfSequenceBuildBudget;
+    readonly signal?: AbortSignal;
     readonly requests: ReadonlyMap<string, {
       readonly selection: "new" | "retained";
       readonly plan: OrdinaryPdfSpotlightPlan;
@@ -420,6 +424,7 @@ export async function preparePublicWebpageVisuals(
   const usedPdfPins = new Set<string>();
   const usedOrdinaryPdf = new Set<string>();
   const preparePayload = async (payload: VisualPayload, owner: OccurrenceMediaResolutionV2["owner"]): Promise<void> => {
+    if (options.only && !options.only.has(payload.payloadId)) return;
     const selectedPdf = options.researchPdf?.pins.get(payload.payloadId);
     const ordinary = options.ordinaryPdf?.requests.get(payload.payloadId);
     if (ordinary && (payload.pictureKind !== "capture" ||
@@ -497,7 +502,8 @@ export async function preparePublicWebpageVisuals(
             (identity.selectionReferenceDigest && saved.selectionReferenceDigest !== identity.selectionReferenceDigest))
           throw new Error("Ordinary local PDF pin does not match the registered Page.");
         delivery = await prepareOrdinaryPdfSpotlight({ projectRoot: options.projectRoot, reference,
-          principal: options.principal, service, saved, sandbox: options.ordinaryPdf.sandbox },
+          principal: options.principal, service, saved, sandbox: options.ordinaryPdf.sandbox,
+          ...(options.ordinaryPdf.signal && { signal: options.ordinaryPdf.signal }) },
         ordinary.plan, options.ordinaryPdf.budget);
         usedOrdinaryPdf.add(payload.payloadId);
       }

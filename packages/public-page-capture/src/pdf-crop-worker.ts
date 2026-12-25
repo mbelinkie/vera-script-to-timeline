@@ -90,7 +90,8 @@ function validatePdfInfo(info: string, manifest: QualifiedManifest): void {
       !matches("MediaBox") || !matches("CropBox")) throw new PdfCropRefusal("unsupported_pdf_geometry");
 }
 
-function validatePdfBytes(bytes: Buffer): void {
+/** Shared by the isolated page inspector, so both apply one feature boundary. */
+export function validatePdfBytes(bytes: Buffer): void {
   if (bytes.length === 0 || bytes.length > PDF_PAGE_MAX_BYTES || bytes.subarray(0, 5).toString("ascii") !== "%PDF-")
     throw new PdfCropRefusal("unsupported_pdf");
   // Same conservative feature boundary as #1809, including escaped PDF names.
