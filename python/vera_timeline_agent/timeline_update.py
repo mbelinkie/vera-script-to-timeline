@@ -185,7 +185,8 @@ def _sequence(view: Mapping[str, Any], row_id: str) -> dict[tuple[Any, ...], lis
 
 
 _RETIME_IDENTITY = _EVENT_IDENTITY_FIELDS | {"recordRange", "music"}
-_RETIME_VIEW_IDENTITY = _VIEW_IDENTITY_FIELDS | {"recordRange"}
+# ``musicTreatment`` repeats the event's own music, which is compared by itself.
+_RETIME_VIEW_IDENTITY = _VIEW_IDENTITY_FIELDS | {"recordRange", "musicTreatment"}
 
 
 def _retime_row(
@@ -619,6 +620,21 @@ def ruler_moves(
     return moves, problems
 
 
+def _lengths(row: Mapping[str, Any]) -> tuple[int, int]:
+    """A row's own length in the two builds, without music that outlasts it."""
+    old = (row["baselineEndFrame"] or 0) - (row["baselineStartFrame"] or 0)
+    new = (row["currentEndFrame"] or 0) - (row["currentStartFrame"] or 0)
+    if row.get("ownSpan") is not None:
+        old = row["ownSpan"][1] - row["ownSpan"][0]
+    if row.get("ownLength") is not None:
+        new = row["ownLength"]
+    return old, new
+
+
+def _relative_transitions(transitions: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: _relative(plan) for key, plan in transitions.items()}
+
+
 def plan_rows(
     *,
     baseline_manifest: Mapping[str, Any],
@@ -666,6 +682,10 @@ def plan_rows(
         old_transitions = _transitions(baseline_manifest, row_id)
         new_transitions = _transitions(current_manifest, row_id)
         transition_changed = old_transitions != new_transitions
+        # One that only sits at another frame moves with its rows.
+        transition_edited = _relative_transitions(
+            old_transitions
+        ) != _relative_transitions(new_transitions)
         if (
             row["scriptChange"] == "unchanged"
             and not row["shiftFrames"]
@@ -675,8 +695,7 @@ def plan_rows(
         refusal: str | None = None
         edits: list[dict[str, Any]] = []
         warnings: list[str] = []
-        old_length = (row["baselineEndFrame"] or 0) - (row["baselineStartFrame"] or 0)
-        new_length = (row["currentEndFrame"] or 0) - (row["currentStartFrame"] or 0)
+        old_length, new_length = _lengths(row)
         group: str | None = None
         structural = bool(
             row["scriptChange"] in {"added", "removed"}
@@ -864,8 +883,8 @@ def plan_rows(
                 "group": group,
                 "own": row["scriptChange"] not in {"unchanged", "reordered"}
                 or changes.kind(row_id) is not None
-                or transition_changed,
-                "transitionChanged": transition_changed,
+                or transition_edited,
+                "transitionChanged": transition_edited,
                 "structure": changes.kind(row_id),
                 "lengthDelta": new_length - old_length,
                 "summary": (
@@ -883,6 +902,8 @@ def plan_rows(
                     else f"moves {abs(row['shiftFrames'])} frames "
                     f"{'later' if row['shiftFrames'] > 0 else 'earlier'}"
                     if row["shiftFrames"]
+                    else "its music follows the rows it plays under"
+                    if structural and row["scriptChange"] == "unchanged"
                     else "picture swapped"
                 ),
             }
@@ -1009,6 +1030,8 @@ def analyze_selection(
     where other clips would end up, which choosing more rows may cure.
     """
     by_id = {plan["rowId"]: plan for plan in plans}
+    # Refused as part of the whole script, not only when tried alone.
+    refused_at_first = {plan["rowId"] for plan in plans if plan["refusal"]}
     for plan in plans:
         plan["selection"] = {
             "kind": "refused"
@@ -1113,7 +1136,15 @@ def analyze_selection(
             if len(members) > 1
             else {"kind": "independent", "moves": moves}
         )
+    # Rows that cannot be done alone may still fit with the others, as when one
+    # gets longer and another shorter under the same music.
+    curable = {
+        plan["rowId"]
+        for plan in changing
+        if plan["refusal"] and plan["rowId"] not in refused_at_first
+    }
     if not together:
+        _fit_together(changing, curable, evaluate)
         return
     # Everything placed by frame follows the whole timeline, so the rows that
     # change length go with every changed row that has a change of its own.
@@ -1125,7 +1156,9 @@ def analyze_selection(
         if plan["selection"]["kind"] != "follows" or plan["lengthDelta"]
     ]
     everyone = [plan["rowId"] for plan in group]
-    blocked = [plan for plan in group if plan["refusal"]]
+    blocked = [
+        plan for plan in group if plan["refusal"] and plan["rowId"] not in curable
+    ]
     reasons = [f"{blocked[0]['label']} cannot be updated"] if blocked else []
     whole: dict[str, dict[str, Any]] = {}
     along: list[dict[str, Any]] = []
@@ -1135,7 +1168,10 @@ def analyze_selection(
         whole = {plan["rowId"]: plan for plan in result.plans}
         along = result.moved_along
     for plan in group:
-        if plan["refusal"] is not None or not (
+        if plan["rowId"] in curable:
+            if reasons:
+                continue  # It keeps its own reason.
+        elif plan["refusal"] is not None or not (
             plan["lengthDelta"] or plan["structure"]
         ):
             continue
@@ -1150,6 +1186,9 @@ def analyze_selection(
             # As above: what conflicts depends on where the neighbours end up.
             for key in ("state", "conflict", "conflictReason", "hazards", "warnings"):
                 plan[key] = whole.get(plan["rowId"], plan)[key]
+            if plan["rowId"] in curable:
+                plan["refusal"] = None
+                plan["edits"] = whole.get(plan["rowId"], plan)["edits"]
             others = [row for row in everyone if row != plan["rowId"]]
             plan["selection"] = (
                 {"kind": "together", "with": others, "reason": together_reason}
@@ -1158,6 +1197,47 @@ def analyze_selection(
             )
             # Say once, on the first of them, which rows move along.
             plan["selection"]["moves"], along = along, []
+
+
+def _fit_together(
+    changing: Sequence[dict[str, Any]], curable: set[str], evaluate: Evaluate
+) -> None:
+    """Offer rows refused alone together with the others, when that works.
+
+    A row in conflict is tried last, because "all safe rows" never includes it.
+    """
+    if not curable:
+        return
+    able = [
+        plan
+        for plan in changing
+        if plan["rowId"] in curable
+        or (plan["refusal"] is None and plan["selection"]["kind"] != "follows")
+    ]
+    for tried in ([plan for plan in able if not plan["conflict"]], able):
+        rows = [plan["rowId"] for plan in tried]
+        if len(rows) < 2 or not curable & set(rows):
+            continue
+        result = evaluate(frozenset(rows))
+        if result.blockers:
+            continue
+        whole = {plan["rowId"]: plan for plan in result.plans}
+        along = result.moved_along
+        for plan in tried:
+            if plan["rowId"] not in curable:
+                continue
+            for key in ("state", "conflict", "conflictReason", "hazards", "warnings"):
+                plan[key] = whole.get(plan["rowId"], plan)[key]
+            plan["refusal"] = None
+            plan["edits"] = whole.get(plan["rowId"], plan)["edits"]
+            plan["selection"] = {
+                "kind": "together",
+                "with": [row for row in rows if row != plan["rowId"]],
+                "reason": "this row does not fit on its own, only with them",
+                "moves": along,
+            }
+            along = []
+        return
 
 
 def _name(plan: Mapping[str, Any]) -> str:
