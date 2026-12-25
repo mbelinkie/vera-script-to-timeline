@@ -1,18 +1,22 @@
 /* Test-only processes for the Python Build agent's ordinary PDF step (#1871).
  *
  *   page   <raster.png> <original.pdf> <page index> <points wide> <points high>   prints one synthetic Research page
+ *   saved  <folder>                                   prints what a script stores for the saved page in it
  *   serve  <words.json>                               serves one real job
  *
  * Only the parser is synthetic. It paints each word from its PDF points and the
  * resolution and offsets of the actual crop command, so a mask can be compared
  * with a picture that never saw the mask's own arithmetic. */
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createPage, pinNewPlacement } from "@vera/contracts/page-revision";
 import { RESEARCH_PDF_PAGE_MANIFEST_SCHEMA, researchPdfPageManifestDigest } from "@vera/contracts/pdf-page-representation";
+import { verifySavedPage, type SavedPage } from "@vera/contracts/saved-page";
 import { pageSource } from "@vera/contracts/research-clip-client";
 import { PNG } from "pngjs";
 import { sha256 } from "../../src/crypto.js";
 import { serveOrdinaryPdfBuild } from "../../src/ordinary-pdf-build.js";
+import { SavedPagePicture, savedPageSource } from "../../src/saved-page-picture.js";
 import type { PdfCropSandbox } from "../../src/pdf-crop-sandbox.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
@@ -70,6 +74,13 @@ const [mode, first, second, third, wide, high] = process.argv.slice(2);
 if (mode === "page") {
   process.stdout.write(JSON.stringify(researchPage(readFileSync(first!), readFileSync(second!), Number(third),
     { width: Number(wide), height: Number(high) })));
+} else if (mode === "saved") {
+  // page.json and strip-N as Research would send them. Only the overview is made here.
+  const page = JSON.parse(readFileSync(join(first!, "page.json"), "utf8")) as SavedPage;
+  const pin = { researchProjectId: page.projectId, sourceId: page.sourceId, savedPageId: page.id, digest: "sha256:" + page.sha256 };
+  const picture = new SavedPagePicture(verifySavedPage(page, pin), index => Promise.resolve(readFileSync(join(first!, `strip-${index}`))));
+  writeFileSync(join(first!, "overview.png"), (await picture.overview()).bytes);
+  process.stdout.write(JSON.stringify({ pin, source: await savedPageSource(pin, picture) }));
 } else if (mode === "serve") {
   const words = JSON.parse(readFileSync(first!, "utf8")) as Words;
   const ok = await serveOrdinaryPdfBuild(process.stdin, process.stdout, () => paintingSandbox(words));

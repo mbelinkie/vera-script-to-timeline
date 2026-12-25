@@ -7,8 +7,8 @@ import { isDeepStrictEqual } from "node:util";
 import { PDF_RASTER_LIMITS, planPdfSpotlightRaster, rasterFrameSourceSeconds, type Rational, type RasterPlannerInput,
   type EvaluatedRasterGeometry } from "@vera/contracts/pdf-spotlight-raster-planner";
 import { derivePdfSpotlightMatte, type PdfMatteInput, type PdfWordRect, type DerivationParameters } from "@vera/spotlight-matte";
-import { cropSourcePin, inspectPinnedPdfCropSource, snapshotCropAuthority,
-  type AnyPdfCropAuthority, type CropSourcePin } from "./pdf-crop-worker.js";
+import { inspectSpotlightSource, snapshotSpotlightAuthority, spotlightPin,
+  type SpotlightAuthority, type SpotlightPin } from "./saved-page-spotlight.js";
 import { materializePinnedPdfSequence, type MaterializedPdfSequence, type PdfSequenceBuildBudget } from "./pdf-spotlight-sequence.js";
 import { PDF_CROP_LIMITS } from "./pdf-crop-sandbox.js";
 import { ProjectWebpageStillStore } from "./prep-media.js";
@@ -47,7 +47,7 @@ export type OrdinaryPdfSegment = FrameSpan & (
       readonly mattes: readonly OrdinaryPdfMatte[] }
 );
 export interface OrdinaryPdfSpotlightDelivery {
-  readonly pin: CropSourcePin;
+  readonly pin: SpotlightPin;
   readonly clock: RasterPlannerInput["clock"];
   readonly output: RasterPlannerInput["output"];
   readonly boundaryFill: RasterPlannerInput["boundaryFill"];
@@ -90,9 +90,9 @@ const frameTime = ({ in: start, fps }: RasterPlannerInput["clock"], frame: numbe
   reduced(BigInt(start.numerator) * BigInt(fps.numerator) + BigInt(frame) * BigInt(fps.denominator) * BigInt(start.denominator),
     BigInt(start.denominator) * BigInt(fps.numerator));
 
-export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuthority, input: OrdinaryPdfSpotlightPlan,
+export async function prepareOrdinaryPdfSpotlight(authorityInput: SpotlightAuthority, input: OrdinaryPdfSpotlightPlan,
   budget: PdfSequenceBuildBudget): Promise<OrdinaryPdfSpotlightDelivery> {
-  const authority = snapshotCropAuthority(authorityInput);
+  const authority = snapshotSpotlightAuthority(authorityInput);
   const requested = structuredClone(input.plannerInput), selections = structuredClone(input.mattes);
   // Long moves are split below, then every drawn part meets the normal frame cap.
   const plan = planPdfSpotlightRaster(requested, Number.MAX_SAFE_INTEGER);
@@ -103,7 +103,7 @@ export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuth
     clock: { in: lowest(clock.in), out: lowest(clock.out), fps: lowest(clock.fps) } };
   // Bound the per-frame frozen compiler payload before allocating its sample list.
   if (plan.plan.frameCount > 6000) throw new Error("Ordinary PDF Spotlight exceeds the 6000-frame compiler delivery envelope; split the occurrence.");
-  const manifest = await inspectPinnedPdfCropSource(authority);
+  const manifest = await inspectSpotlightSource(authority);
   if (!isDeepStrictEqual(plannerInput.authorizedSource, { x: 0, y: 0, width: manifest.raster.width, height: manifest.raster.height }))
     throw new Error("Ordinary PDF Spotlight source extent differs from the registered page.");
   const pdf = manifest.pdf;
@@ -115,8 +115,8 @@ export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuth
       throw new Error("Ordinary PDF Spotlight selection does not match its frozen page or frame range.");
     previousEnd = selection.endFrame;
   }
-  const pin = cropSourcePin(authority);
-  const identity = "researchPin" in pin ? { captureId: pin.researchPin.source.captureId, revisionId: pin.researchPin.source.revisionHash } : { captureId: pin.captureId, revisionId: pin.revisionId };
+  const pin = spotlightPin(authority);
+  const identity = "savedPagePin" in pin ? { captureId: pin.savedPagePin.savedPageId, revisionId: pin.savedPagePin.digest } : "researchPin" in pin ? { captureId: pin.researchPin.source.captureId, revisionId: pin.researchPin.source.revisionHash } : { captureId: pin.captureId, revisionId: pin.revisionId };
   const store = new ProjectWebpageStillStore(join(authority.projectRoot, "Media"), "Pinned PDF Mattes");
   const matte = async (span: OrdinaryPdfMatteSpan, frames: FrameSpan, picture: PdfMatteInput["picture"],
     mapping: PdfMatteInput["mapping"]): Promise<OrdinaryPdfMatte> => {
@@ -138,7 +138,7 @@ export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuth
     const retained = await store.readBounded(pin.projectId, key, PDF_CROP_LIMITS.outputBytes);
     if (!retained) budget.reserve(bytes.length);
     try {
-      await inspectPinnedPdfCropSource(authority);
+      await inspectSpotlightSource(authority);
       const path = await store.publish(record, bytes, { maxBytes: PDF_CROP_LIMITS.outputBytes,
         ...(authority.signal ? { signal: authority.signal } : {}) });
       return { ...frames, path, digest, width: picture.width, height: picture.height, receipt: derived.receipt };
@@ -196,6 +196,6 @@ export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuth
     }
     segments.push({ ...frames, kind, picture, cameraBaked: true, mattes });
   }
-  await inspectPinnedPdfCropSource(authority);
+  await inspectSpotlightSource(authority);
   return { pin, clock: plannerInput.clock, output: plannerInput.output, boundaryFill: plannerInput.boundaryFill, cameraFrames, segments };
 }
