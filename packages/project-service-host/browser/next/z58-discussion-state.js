@@ -5,6 +5,7 @@ import { createCommentsClient } from "../comments-client.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { commentPanelView, commentTargets } from "./z45-comments-model.js";
 import { typeOf } from "./comment-types.js";
+export { discussionWork } from "./comment-work.js";
 import { deleteRequest, editRequest, replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
 
 function discussions(view, head) {
@@ -25,30 +26,6 @@ export function viewForHead(fresh, {head, showsRevision}, known) {
   const places = new Map(known.threads.map(thread => [thread.id, thread.attachment]));
   return {...fresh, documentRevision: head.revision, waiting: true, threads: fresh.threads.filter(thread => places.has(thread.id))
     .map(thread => ({...thread, attachment: places.get(thread.id)}))};
-}
-
-const kept = new WeakMap();
-/**
- * What one signed-in reader has written on this page: drafts, replies that failed, an edit in
- * progress, a deletion being confirmed. A redraw replaces the discussion, and must not take any of it.
- */
-export function discussionWork(account) {
-  let work = account ? kept.get(account) : undefined;
-  if (!work) {
-    work = {drafts: new Map(), failedReplies: new Map(), versions: new Set(), unsaved: new Map(), editing: null, deleting: null, sending: false};
-    if (account) kept.set(account, work);
-  }
-  return work;
-}
-
-/** Whether this reader wrote something here that was never saved. */
-export function hasUnsentComments(account, view) {
-  const work = account && kept.get(account);
-  if (!work) return false;
-  const {drafts, failedReplies, unsaved, editing} = work;
-  const body = editing && view?.threads.find(({id}) => id === editing.threadId)?.messages.find(({id}) => id === editing.messageId)?.body;
-  return [...drafts.values()].some(({text}) => text.trim()) || failedReplies.size > 0 || unsaved.size > 0 ||
-    !!editing?.text.trim() && editing.text.trim() !== body;
 }
 
 /** Every newer read is also what the next script redraw is drawn with. */

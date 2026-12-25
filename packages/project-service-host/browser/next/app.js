@@ -5,7 +5,7 @@ import { createCommentAccountCapability } from "./comment-account-capability.js"
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
 import { leaveForProjects, leavingText } from "./project-closure.js";
-import { hasUnsentComments } from "./z58-discussion-state.js";
+import { hasUnsentComments } from "./comment-work.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
