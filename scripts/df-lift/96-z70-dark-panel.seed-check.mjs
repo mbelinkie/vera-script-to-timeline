@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { URL, URLSearchParams } from "node:url";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
-import { audioRegionId, floatingRegionId, sideRegionId, stateHook } from "./z70-dark-panel.measure-state.mjs";
+import { audioRegionId, fieldsTitleRegionId, floatingRegionId, lockedRegionIds, sideRegionId, stateHook, trimPartRegionIds } from "./z70-dark-panel.measure-state.mjs";
 
 const selector = "[data-z70-dark-panel]";
 const floating = '[data-f="float"], [data-z70-dark-panel], [data-z72-panel]';
@@ -92,7 +92,15 @@ async function assertPanel(next, viewport, cue) {
   assert.equal(await body.count(), 1);
   assert.equal(await body.getAttribute("data-z71-music-body"), cue.id);
   assert.ok(await body.evaluate(el => el.children.length > 0));
+  assert.match(await root.locator('[data-f="tsrcid"]').innerText(), /^Audio file · (?:saved selection \d+:\d{2}|length not saved)/u);
   const footer = root.locator(':scope > [data-f="tfoot"]');
+  // The app's status bar must not cover the footer (it hid the second row of buttons).
+  assert.ok(await footer.evaluate(el => {
+    const frame = document.querySelector("#next-frame"), bar = document.querySelector("#next-footer");
+    const panel = el.parentElement, f = el.getBoundingClientRect(), b = bar.getBoundingClientRect();
+    return panel.parentElement === frame && bar.parentElement === frame && f.bottom > b.top
+      && Number(getComputedStyle(panel).zIndex) > Number(getComputedStyle(bar).zIndex);
+  }), "the trim footer paints above the status bar it overlaps");
   assert.equal(await footer.count(), 1);
   assert.deepEqual(await footer.locator("button").evaluateAll(nodes => nodes.map(node => ({
     f: node.getAttribute("data-f"), inert: node.disabled && node.tabIndex === -1 && getComputedStyle(node).pointerEvents === "none",
@@ -112,8 +120,8 @@ export default {
     const cue = saved.document.rowAudioSpans.find(span => (span.role ?? "music") === "music");
     assert.ok(cue?.id && cue.source?.researchSelection?.title, "seed has a saved named music cue");
     const regions = inputs.regions.regions.filter(stateHook.matches);
-    assert.deepEqual(regions.map(region => region.id), [floatingRegionId, audioRegionId, sideRegionId]);
-    assert.deepEqual(regions.map(region => region.status), ["locked", "locked", "pending"]);
+    assert.deepEqual(regions.map(region => region.id), [floatingRegionId, audioRegionId, sideRegionId, fieldsTitleRegionId, ...trimPartRegionIds]);
+    assert.deepEqual(regions.filter(region => region.status === "locked").map(region => region.id), lockedRegionIds);
     assert.ok(regions.every(region => region.authority === "s17-r10"));
     return { cue, fieldsRegion: regions[0], audioRegion: regions[1] };
   },
