@@ -123,7 +123,7 @@ describe("recording status of the saved script", () => {
     const { revision } = await h.head();
     for (let n = 0; n < 40; n += 1) await h.save({ ...example().rewordedScript, title: `Harbor gate, in euros ${n}` });
     await h.db.exec("ALTER TABLE stt_document_revisions DISABLE TRIGGER USER;" +
-      "UPDATE stt_document_revisions SET created_at='2026-12-01'::timestamptz + revision * interval '1 hour';" +
+      "UPDATE stt_document_revisions SET created_at='2026-12-01T00:00:00Z'::timestamptz + revision * interval '1 hour';" +
       "ALTER TABLE stt_document_revisions ENABLE TRIGGER USER;");
     const query = vi.spyOn(h.db, "query");
     const { entries } = await h.recordings.status(PROJECT, h.viewer);
