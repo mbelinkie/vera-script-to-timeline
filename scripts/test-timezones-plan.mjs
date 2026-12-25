@@ -4,6 +4,7 @@
 // Listing a browser test is not enough: until it is also excluded below, it is skipped with a warning.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 import { testWorkspaces } from "./ci-workspace-tests.mjs";
 import { pureTestNames } from "./df-lift/test-discovery.mjs";
 
@@ -120,6 +121,114 @@ const rootBrowserFiles = {
   [LIFT_DIR + "z31-footage-inventory-gate.test.mjs"]: "withSeed calls seed-design-script.main, which launches Chromium",
 };
 
+// Advisory source audit, not a call-graph analysis. Bindings are resolved locally
+// without loading tests, imports, declaration files, or the project's tsconfig.
+const browserTypes = new Set(["chromium", "firefox", "webkit"]);
+const browserModules = new Set(["playwright", "playwright-core", "@playwright/test"]);
+function browserModule(node) {
+  return node && ts.isStringLiteralLike(node) && browserModules.has(node.text);
+}
+function dynamicBrowserImport(node) {
+  while (node && (ts.isAwaitExpression(node) || ts.isParenthesizedExpression(node))) node = node.expression;
+  return node && ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+    browserModule(node.arguments[0]);
+}
+
+function containingTest(node) {
+  const ancestors = [];
+  let name = null, uncertain = false;
+  for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
+    if (!ts.isCallExpression(parent)) continue;
+    let callee = parent.expression;
+    let complex = false;
+    // Parameterized registration or an unknown modifier can change the runtime
+    // name; don't use a partial describe hierarchy to suppress its warning.
+    while (ts.isPropertyAccessExpression(callee) || ts.isCallExpression(callee)) {
+      if (ts.isPropertyAccessExpression(callee) && ["only", "skip", "concurrent"].includes(callee.name.text)) {
+        callee = callee.expression;
+      } else {
+        complex = true;
+        callee = callee.expression;
+      }
+    }
+    if (!ts.isIdentifier(callee) || !["test", "it", "describe", "suite"].includes(callee.text)) continue;
+    const literal = parent.arguments[0];
+    const callback = parent.arguments.includes(child) && (ts.isArrowFunction(child) || ts.isFunctionExpression(child));
+    if (complex || !callback || !literal || !ts.isStringLiteralLike(literal)) {
+      uncertain = true;
+    } else if (["describe", "suite"].includes(callee.text)) {
+      ancestors.unshift(literal.text);
+    } else if (name === null) {
+      name = literal.text;
+    } else {
+      // Nested node:test subtests have different selection semantics.
+      uncertain = true;
+    }
+  }
+  if (uncertain || name === null) return { name: null, fullName: null, flat: false };
+  return { name, fullName: [...ancestors, name].join(" "), flat: ancestors.length === 0 };
+}
+
+function directBrowserLaunches(file, source) {
+  // Cheap prefilter: all recognized forms contain these two tokens. Parse only
+  // candidates; strings and comments are not executable AST call expressions.
+  if (!source.includes("playwright") || !source.includes("launch")) return [];
+  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const program = ts.createProgram([file], { noLib: true, noResolve: true, allowJs: true }, {
+    getSourceFile: name => name === file ? parsed : undefined,
+    getDefaultLibFileName: () => "", writeFile() {}, getCurrentDirectory: () => "",
+    getDirectories: () => [], fileExists: name => name === file,
+    readFile: name => name === file ? source : undefined,
+    getCanonicalFileName: name => name, useCaseSensitiveFileNames: () => true, getNewLine: () => "\n",
+  });
+  const checker = program.getTypeChecker();
+  const types = new Set(), namespaces = new Set();
+  function add(set, name) {
+    const symbol = checker.getSymbolAtLocation(name);
+    if (symbol) set.add(symbol);
+  }
+  function collect(node) {
+    if (ts.isImportDeclaration(node) && browserModule(node.moduleSpecifier) && !node.importClause?.isTypeOnly) {
+      const bindings = node.importClause?.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const item of bindings.elements) {
+          if (!item.isTypeOnly && browserTypes.has((item.propertyName ?? item.name).text)) add(types, item.name);
+        }
+      } else if (bindings && ts.isNamespaceImport(bindings)) add(namespaces, bindings.name);
+      if (node.importClause?.name) add(namespaces, node.importClause.name);
+    }
+    if (ts.isVariableDeclaration(node) && dynamicBrowserImport(node.initializer)) {
+      if (ts.isIdentifier(node.name)) add(namespaces, node.name);
+      else if (ts.isObjectBindingPattern(node.name)) {
+        for (const item of node.name.elements) {
+          if (!item.dotDotDotToken && ts.isIdentifier(item.name) &&
+              browserTypes.has((item.propertyName ?? item.name).text)) add(types, item.name);
+        }
+      }
+    }
+    ts.forEachChild(node, collect);
+  }
+  collect(parsed);
+  const results = [];
+  function walk(node) {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        ["launch", "launchPersistentContext"].includes(node.expression.name.text)) {
+      const receiver = node.expression.expression;
+      const direct = ts.isIdentifier(receiver) && types.has(checker.getSymbolAtLocation(receiver));
+      const namespace = ts.isPropertyAccessExpression(receiver) && browserTypes.has(receiver.name.text) &&
+        ((ts.isIdentifier(receiver.expression) && namespaces.has(checker.getSymbolAtLocation(receiver.expression))) ||
+          dynamicBrowserImport(ts.isParenthesizedExpression(receiver.expression) ? receiver.expression.expression : receiver.expression));
+      if (direct || namespace) {
+        const line = parsed.getLineAndCharacterOfPosition(node.getStart(parsed)).line + 1;
+        results.push({ line, ...containingTest(node) });
+      }
+    }
+    ts.forEachChild(node, walk);
+  }
+  walk(parsed);
+  return results;
+}
+
 function walkTests(root, relative) {
   const files = [];
   for (const entry of readdirSync(join(root, relative), { withFileTypes: true })) {
@@ -221,5 +330,19 @@ export function buildTimezonePlan(root) {
   suites.push({ id: "root/lift", kind: "node", command: process.execPath,
     args: ["--test", "--test-skip-pattern=" + exactPattern(Object.values(liftBrowserCases).flat()), LIFT], files: [LIFT, ...liftImports], expectedExcluded: Object.values(liftBrowserCases).flat() });
   if (suites.some(suite => suite.files.length === 0)) throw new Error("Empty timezone suite");
+  // Audit the actual execution plan, not inventory membership or filename.
+  for (const suite of suites) {
+    for (const file of suite.files) {
+      for (const hit of directBrowserLaunches(file, readFileSync(join(root, file), "utf8"))) {
+        if (suite.id === "root/lift" && hit.flat &&
+            liftBrowserCases[file.slice(LIFT_DIR.length)]?.includes(hit.name) &&
+            new RegExp(suite.args[1].slice("--test-skip-pattern=".length), "u").test(hit.name)) continue;
+        if (suite.kind === "vitest" && suite.expectedTests && hit.fullName !== null &&
+            !new RegExp(suite.args.at(-1), "u").test(hit.fullName)) continue;
+        warnings.push("Possible browser launch in browser-free timezone plan: " + file + ":" + hit.line +
+          " :: " + (hit.fullName ?? "unknown test") + "; audit the launch and explicitly exclude the browser case, preserving pure tests");
+      }
+    }
+  }
   return { suites, skipped, warnings };
 }
