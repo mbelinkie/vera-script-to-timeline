@@ -867,7 +867,8 @@ def test_ambience_across_a_cut_is_never_left_with_a_hole(
     assert (case.item("bed").start, case.item("bed").duration) == (0, 30)
     case.output = tmp_path / "both"
     report = case.run("safe")
-    assert {row["rowId"] for row in report["rowsUpdated"]} == {"b", "d"}
+    # The ambience belongs to row a, whose clip it is.
+    assert {row["rowId"] for row in report["rowsUpdated"]} == {"a", "b", "d"}
     after = next(e for e in case.view["events"] if e["id"] == "bed")["recordRange"]
     assert case.item("bed").duration == after["durationFrames"] != 30
 
