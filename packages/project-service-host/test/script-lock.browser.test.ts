@@ -72,6 +72,26 @@ it("every role sees the lock go on and off without reloading, in the approved wo
   }, h);
 }, 90_000);
 
+it("a locked script stays locked as an Editor opens another panel in place, and opens up again after", async () => {
+  await studio(["First row", "Second row"], async (s) => {
+    const alex = await s.open("editor");
+    await mark(alex);
+    await lock(s, true);
+    await says(alex, "Locked by a Producer. You can read and comment.");
+    for (const tab of ["[data-stash-btn]", "[data-cmt-view-btn]", "[data-foot-btn]"]) {
+      await alex.locator(`#next-z11-row2 ${tab}`).click();
+      await expect.poll(() => alex.locator("#next-frame").getAttribute("data-state")).toBe("ready");
+      expect(await editable(alex).count()).toBe(0);
+      expect(await strip(alex).innerText()).toBe("Locked by a Producer. You can read and comment.");
+      expect(await alex.locator("[data-otosort]").getAttribute("aria-disabled")).toBe("true");
+    }
+    await lock(s, false);
+    await says(alex, unlocked);
+    await expect.poll(() => editable(alex).count()).toBe(2);
+    expect(await sameLoad(alex)).toBe(true);
+  });
+}, 90_000);
+
 it("saves every key an Editor types while the lock is switched on", async () => {
   await studio(["Start:"], async (s) => {
     const { h, rows, open } = s;

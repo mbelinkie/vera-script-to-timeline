@@ -37,7 +37,9 @@ function edge(manifest: ManifestSnapshot, row: string, track: string): string {
 
 /** The accepted #137 addendum, T1-T6 outbound. A card is named after its boundary, never after a row. */
 export function transitionChanges(
-  baseline: ManifestSnapshot, current: ManifestSnapshot, order: readonly string[], added: ReadonlySet<string>,
+  baseline: ManifestSnapshot, current: ManifestSnapshot, order: readonly string[],
+  /** Rows the script added or moved. */
+  placed: ReadonlySet<string>,
 ): { changes: TransitionChange[]; unprovedRows: Set<string> } {
   const unprovedRows = new Set<string>(), parted = new Set<string>();
   for (const plan of baseline.transitions ?? []) {
@@ -48,7 +50,7 @@ export function transitionChanges(
     if (!present || to !== from + 1) {
       parted.add(boundaryOf(plan));
       for (const row of ends) unprovedRows.add(row);
-      if (present) for (const row of order.slice(from + 1, Math.max(to, 0))) if (added.has(row)) unprovedRows.add(row);
+      if (present) for (const row of order.slice(from + 1, Math.max(to, 0))) if (placed.has(row)) unprovedRows.add(row);
     }
     for (const row of ends) {
       if (edge(baseline, row, plan.trackId) !== edge(current, row, plan.trackId)) unprovedRows.add(row);

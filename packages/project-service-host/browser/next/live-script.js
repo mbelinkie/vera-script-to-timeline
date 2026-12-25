@@ -92,10 +92,30 @@ export function wordsMovedTo(shown, next, rowId, text, offset) {
   if (!text) return null;
   const own = rows.find(row => row.id === rowId);
   if (!own) {
-    // Only a row that gained the words took them; another may have said the same all along.
-    const joined = rows.filter(row => row.text.includes(text) &&
-      !shown.activeDraft.blocks.find(was => was.id === row.id)?.text?.includes(text));
-    return joined.length === 1 ? { rowId: joined[0].id, offset: joined[0].text.indexOf(text) + offset } : null;
+    // A whole-row join retains the moved token IDs and shifts their saved-text
+    // offsets. Equal text alone cannot identify the moved words.
+    const source = shown.activeDraft.blocks.find(row => row.id === rowId);
+    if (source?.type !== "narration" || source.text !== text || !source.tokens?.length ||
+        !Number.isInteger(offset) || offset < 0 || offset > text.length ||
+        next.activeDraft.blocks.some(row => row.id === rowId)) return null;
+    const known = new Set(shown.activeDraft.blocks.filter(row => row.type === "narration").map(row => row.id));
+    const first = source.tokens[0];
+    const joined = [];
+    for (const row of rows) {
+      if (!known.has(row.id) || row.state !== "active" || row.plainDirection === true) continue;
+      const tokens = row.tokens ?? [];
+      const start = tokens.findIndex(token => token.id === first.id);
+      if (start < 0) continue;
+      const shift = tokens[start].startOffset - first.startOffset;
+      if (!Number.isInteger(shift) || shift < 0 || shift + text.length > row.text.length ||
+          row.text.slice(shift, shift + text.length) !== text) continue;
+      if (source.tokens.every((token, i) => {
+        const moved = tokens[start + i];
+        return moved?.id === token.id && moved.value === token.value &&
+          moved.startOffset === token.startOffset + shift && moved.endOffset === token.endOffset + shift;
+      })) joined.push({ rowId: row.id, offset: shift + offset });
+    }
+    return joined.length === 1 ? joined[0] : null;
   }
   const known = new Set(shown.activeDraft.blocks.map(row => row.id));
   if (offset <= own.text.length || !text.startsWith(own.text)) return null;
@@ -186,7 +206,8 @@ function holdScroll(document) {
     if (!next) return;
     for (const { id, box } of seen) {
       const block = next.querySelector(`[data-z20-block="${CSS.escape(id)}"]`);
-      if (!block) continue;
+      // Sorting may have opened meanwhile: a row that is not showing holds no place in its list.
+      if (!block?.getClientRects().length) continue;
       const moved = block.getBoundingClientRect().top - box.top;
       if (Math.abs(moved) >= 1) next.scrollTop += moved;
       return;
@@ -218,10 +239,10 @@ function holdControl(document) {
 /**
  * Connect a signed-in session to its shared script. `mounted()` is the saved
  * project the regions were last drawn from; `opening()` is true while the page
- * replaces its regions for another reason.
+ * replaces its regions for another reason, and `drawn()` once it has first been drawn.
  */
 export async function openLiveScript({ document, frame, edits, access, project, headers, get, params,
-  mounted, opening = () => false, createWriter, request = fetch }) {
+  mounted, opening = () => false, drawn = () => frame.dataset.state === "ready", createWriter, request = fetch }) {
   const { openLiveAuthoring } = await import("/live-authoring.js");
   const view = document.defaultView;
   const lifetime = new AbortController(), { signal } = lifetime;
@@ -769,7 +790,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const { sorting, restoreLocked } = writer.read();
     if (sorting || restoreLocked) return true;
     if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage ||
-        frame.dataset.state !== "ready" || overlayOpen(document)) return true;
+        !drawn() || overlayOpen(document)) return true;
     const active = document.activeElement;
     if (active?.matches?.("input, textarea, select") && frame.contains(active) && !active.closest(staysOpen)) return true;
     if (document.querySelector("[data-cmt-selbar], [data-z54-dragging]")) return true;

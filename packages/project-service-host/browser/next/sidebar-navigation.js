@@ -8,6 +8,14 @@ export function row2State(value) {
   return value === "viewer-comments" || value === "closed" || row2States.includes(value) ? value : "default";
 }
 
+/** What an address asks for. VERA's own address names the project in its path (Research #287); /next/ keeps the query. */
+export function addressParams(href) {
+  const { pathname, searchParams } = new URL(href);
+  const addressed = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/authoring$/u.exec(pathname)?.[1];
+  if (addressed) searchParams.set("project", addressed);
+  return searchParams;
+}
+
 // The address selects a real panel or explicit closure. Role templates are
 // never URL-selectable.
 export function sidebarPanel(params) {
@@ -64,11 +72,17 @@ export function shouldMountLibrary(ctx) {
   return Boolean(ctx.savedProject) && selected === "library";
 }
 
-// Opening a tab or History from the keyboard loads a new address. The arriving
-// page puts focus back where the design's single page would have left it, once,
+/** Show another view of this project: in place (#1982) when the page can, else by loading it. */
+export function openAddress(saved, view, destination) {
+  if (saved?.openView) void saved.openView(destination);
+  else view.location.assign(destination);
+}
+
+// Opening a tab or History from the keyboard changes the address. The arriving
+// view puts focus back where the design's single page would have left it, once,
 // and only at the exact address that was opened.
-// A keyboard or screen-reader press reports no pointer. A real pointer press keeps
-// the plain page load, as the design draws no ring for it.
+// A keyboard or screen-reader press reports no pointer. A real pointer press asks for
+// no focus of its own, as the design draws no ring for it.
 export const pressedWithoutPointer = (event) => !event?.pointerType;
 const arrivalKey = (target) => "vera.next.arrival-focus." + target;
 export function rememberArrival(view, target, destination) {

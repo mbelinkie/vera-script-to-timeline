@@ -321,9 +321,15 @@ def test_visual_inside_section_merges_at_first_row() -> None:
 def test_leftward_cutaway_is_not_a_passage_move() -> None:
     data = case("C18")
     row = next(r for r in data["observation"]["rows"] if r["rowId"] == "r6")
-    row["items"][-1]["changes"]["startFrame"]["after"] = 1150
+    start = row["items"][-1]["changes"]["startFrame"]
+    start["after"] = 1350
     (card,) = inbound_review(data)["cards"]
     assert card["rows"] == ["r6"] and card["kinds"] == ["row-edited"]
+    # Clear of its row and over two others, it is no longer r6's to keep (#2100).
+    start["after"] = 1150
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r4", "r5", "r6"] and card["blocked"]
+    assert "rows-moved" not in card["kinds"]
 
 
 def test_crossing_stays_in_timeline_order_when_only_second_row_edited() -> None:

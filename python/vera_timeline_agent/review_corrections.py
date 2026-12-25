@@ -58,6 +58,8 @@ def _what_resolve_holds(
         before = order[: order.index(row)][-1:] if row in resolve["moved"] else None
         slide = resolve["slides"].get(row, 0)
         for item in saved["items"]:
+            if item["resolveItemId"] in resolve["given"]:
+                continue  # Placed below, by the row it was dragged into.
             now = seen.get(item["resolveItemId"], {"status": ["removed"]})
             changes = {k: v["after"] for k, v in now.get("changes", {}).items()}
             if framing := history.get("framing", {}).get(item["resolveItemId"]):

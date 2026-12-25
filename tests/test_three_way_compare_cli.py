@@ -525,6 +525,8 @@ def test_unplaced_clip_blocks_writes_but_keeps_the_inbound_cards(
     del clip["eventId"]
     clip.update(status=["added"], startFrame=None, durationFrames=None, changes={})
     observation["rows"].append({"rowId": None, "items": [clip]})
+    for item in (i for r in observation["rows"] for i in r["items"]):
+        item["enabled"] = True  # A current read, which can be accepted (#2100).
     observation["differenceCount"] = 2
     case["observation_path"].write_text(json.dumps(observation))
     target = tmp_path / "next.json"
