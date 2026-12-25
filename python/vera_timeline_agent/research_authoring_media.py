@@ -389,6 +389,28 @@ def _read_media(
             shutil.copyfileobj(stream, sys.stdout.buffer)
 
 
+def saved_clip_audio_duration(root: Path, request: dict[str, Any]) -> dict[str, int]:
+    """Verify a saved clip's PCM independently of prepared narration geometry."""
+    document = request["document"]
+    spans = [
+        span
+        for span in document.get("rowAudioSpans", [])
+        if span["id"] == request["cueId"]
+    ]
+    if len(spans) != 1 or not spans[0]["source"].get("researchClipAudio"):
+        raise BuildJobError("Choose one saved logged clip audio cue")
+    scoped = {**document, "rowAudioSpans": spans}
+    paths: dict[str, Any] = {}
+    locate_research_music(scoped, root, paths)
+    resolved = resolve_music_bindings(
+        scoped, {"roles": {"sourceAudioTrackIds": []}, "tracks": []}, paths
+    )
+    binding = resolved.dependencies["musicBindings"][0]
+    if binding["status"] != "ready" or binding["sampleRate"] != 48000:
+        raise BuildJobError("Verified logged clip audio is unavailable")
+    return {"durationSamples": binding["durationSamples"]}
+
+
 def music_settings_inputs(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     """Reconcile only current saved cues against verified prepared timing and WAVs."""
     directory = Path(request["preparedInputs"])
@@ -455,6 +477,8 @@ def main() -> int:
             )
         elif request["action"] == "music_settings_inputs":
             print(json.dumps(music_settings_inputs(root, request)))
+        elif request["action"] == "saved_clip_audio_duration":
+            print(json.dumps(saved_clip_audio_duration(root, request)))
         else:
             cancel = None
             # Library, resolve and clock reads use cooperative cancellation.

@@ -2528,6 +2528,45 @@ export function createAuthoringHandler(
               const frozen = JSON.parse(await readFile(join(researchMedia.preparedInputs, "compiler-dependencies.json"), "utf8")) as unknown;
               verifiedSourceFrames = resolveSavedRowAudioSourceFramesV2(document, frozen, rowCommand.cueId);
             } catch { /* Without a verified ceiling, the model permits only the known saved window. */ }
+            const clip = document.rowAudioSpans?.find(span => span.id === rowCommand.cueId)?.source.researchClipAudio;
+            if (clip && verifiedSourceFrames === undefined && body.expectedRowEditRevision === (document.rowEditRevision ?? 0)) {
+              // A freshly placed clip need not occur in the previous compiler
+              // inputs. Reuse the exact project-local PCM verifier, without
+              // acquiring the clip again or trusting a browser duration.
+              try {
+                await authorizeTimelineProject?.(document.projectId, "edit_document");
+                const readHead = () => projects(new Request(`${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
+                const saved = await readHead();
+                if (!saved.ok) return saved;
+                const head = await saved.json() as DocumentView;
+                if (isDeepStrictEqual(head.document, document) && research) {
+                  const { researchProjectId, clipId, clipVersion } = clip.snapshot;
+                  const pin = await readAuthorizedClipAudioPin(research, document.projectId, researchProjectId, clipId, clipVersion);
+                  if (!isDeepStrictEqual(pin, clip.snapshot)) return researchResponse(409, { error: "research_audio_changed" });
+                  const rate = await researchAudioFrameRate(researchMedia, document.projectId);
+                  const result: unknown = JSON.parse((await runResearchMediaWorker(researchMedia, {
+                    action: "saved_clip_audio_duration", document: head.document, cueId: rowCommand.cueId,
+                  })).toString());
+                  await authorizeTimelineProject?.(document.projectId, "edit_document");
+                  const latest = await readHead();
+                  if (!latest.ok) return latest;
+                  const current = await latest.json() as DocumentView;
+                  if (current.revision !== head.revision || current.digest !== head.digest ||
+                      !isDeepStrictEqual(rate, await researchAudioFrameRate(researchMedia, document.projectId))) {
+                    return researchResponse(409, { error: "research_audio_changed" });
+                  }
+                  if (record(result) && revision(result.durationSamples) && result.durationSamples > 0 &&
+                      result.durationSamples === clip.endSample - clip.firstSample) {
+                    verifiedSourceFrames = availableMusicFrames(result.durationSamples, 48000, rate);
+                  }
+                }
+              } catch (error) {
+                if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+                if (error instanceof ResearchReadError) return researchResponse(error.status, { error: "research_audio_unavailable" });
+                // No new source ceiling is available. Preserve the existing
+                // contract's conservative handling of the known saved window.
+              }
+            }
           }
           const projectHoldMs = needsProjectHold ? await projectVisualHoldMs(document.projectId) : undefined;
           // The client submits intent, not media geometry. Only the configured

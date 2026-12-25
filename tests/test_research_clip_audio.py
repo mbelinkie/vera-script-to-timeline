@@ -31,12 +31,45 @@ from vera_timeline_agent.build_timeline_once import (
     package_compiled,
 )
 from vera_timeline_agent.prep_media import prepare_project
+from vera_timeline_agent.research_authoring_media import saved_clip_audio_duration
 from vera_timeline_agent.research_music import (
+    _artifact_path,
+    _logged_clip_source_pin,
     locate_research_music,
     prepare_clip_audio,
     prepare_selection,
 )
 from vera_timeline_agent.v2_package import _compiler_hash
+
+
+def test_saved_clip_audio_duration_without_frozen_binding(tmp_path: Path) -> None:
+    project_id = "20000000-0000-4000-8000-000000000001"
+    cue_id = "20000000-0000-4000-8000-000000000002"
+    snapshot = _snapshot()
+    snapshot["loggedSelection"]["exportStartMs"] = 1000
+    snapshot["loggedSelection"]["exportEndMs"] = 2000
+    evidence = {"snapshot": snapshot, "firstSample": 48000, "endSample": 96000}
+    stream = io.BytesIO()
+    with wave.open(stream, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(48000)
+        wav.writeframes(b"\0\0" * 48000)
+    data = stream.getvalue()
+    source = _logged_clip_source_pin(
+        project_id, evidence, "sha256:" + hashlib.sha256(data).hexdigest()
+    )
+    path = _artifact_path(tmp_path, project_id, source["artifactId"])
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
+    cue = {"id": cue_id, "role": "dialogue", "source": source, "settings": {}}
+    document = {"id": project_id, "projectId": project_id, "rowAudioSpans": [cue]}
+    request = {"document": document, "cueId": cue_id}
+    assert saved_clip_audio_duration(tmp_path, request) == {"durationSamples": 48000}
+    assert document["rowAudioSpans"] == [cue]
+    path.unlink()
+    with pytest.raises(BuildJobError, match="missing"):
+        saved_clip_audio_duration(tmp_path, request)
 
 
 @pytest.mark.slow
