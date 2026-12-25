@@ -640,7 +640,8 @@ describe("saved prompter export HTTP boundary", () => {
     const response = await authorized(path, { ...body, settings: { ...settings, includeNonSpokenAnnotations: false } });
     expect(response.status).toBe(200);
     const pair = await response.json() as { sidecarJson: string };
-    expect(JSON.parse(pair.sidecarJson).settings).toEqual({ ...settings, includeNonSpokenAnnotations: false });
+    const sidecar: unknown = JSON.parse(pair.sidecarJson);
+    expect(sidecar).toHaveProperty("settings", { ...settings, includeNonSpokenAnnotations: false });
     expect(projects).toHaveBeenCalledTimes(1);
   });
 
