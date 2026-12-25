@@ -1,0 +1,323 @@
+"""#593: updates of scripts the real compiler built, under music and dissolves.
+
+The hand-written builds in ``test_update_timeline_cli`` leave out facts a real
+one has, such as a view's own copy of the music settings.
+"""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from typing import Any
+
+import pytest
+import timeline_mixed_compiler as compiler
+from test_timeline_rows import A, B, C, _script
+from test_update_rows_in_place import Finished
+from test_update_timeline_cli import ROWS, V212, Case, Item
+from vera_timeline_agent import timeline_baseline
+from vera_timeline_agent.build_jobs import NeedsAction
+from vera_timeline_agent.observe_timeline_cli import observe_current
+
+Script = tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
+
+
+def _compiled(
+    monkeypatch: pytest.MonkeyPatch, build: str, rows: Any, **script: Any
+) -> Script:
+    """A script, its manifest and view, with each slate standing in for a video."""
+    kept: dict[str, Any] = {}
+    real = compiler._run
+
+    def keep(document: Any, dependencies: Any) -> Any:
+        kept.update(copy.deepcopy(document))
+        return real(document, dependencies)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compiler, "_run", keep)
+        compiler._compiled.cache_clear()
+        manifest, view = compiler.compile_script(rows, **script)
+    manifest["buildId"], manifest["id"] = build, f"manifest-{build}"
+    for index, source in enumerate(sorted(view["sources"], key=lambda s: s["id"])):
+        name = source["id"].replace(":", "-")
+        source["path"] = f"Media/Resolved/f{index}-{name}.mp4"
+        if source["kind"] != "audio":
+            source["kind"] = "video"
+    for event in view["events"]:
+        if event["kind"] != "music":
+            length = event["recordRange"]["durationFrames"]
+            event["sourceRange"] = {"startFrame": 0, "durationFrames": length}
+    return kept, manifest, view
+
+
+def _dissolve(script: Script, left: int, right: int, cut: int) -> None:
+    manifest = script[1]
+
+    def picture(row: int) -> Any:
+        return next(
+            event
+            for event in manifest["events"]
+            if event["provenance"]["blockId"] == compiler.row_id(row)
+            and event["kind"] in ("placeholder", "primary_visual")
+        )
+
+    manifest["transitions"] = [
+        {
+            "id": "d",
+            "fromRowId": compiler.row_id(left),
+            "toRowId": compiler.row_id(right),
+            "trackId": picture(left)["trackId"],
+            "boundaryFrame": cut,
+            "outgoingEventId": picture(left)["eventId"],
+            "incomingEventId": picture(right)["eventId"],
+            "requestedDurationFrames": 4,
+            "alignment": "center",
+            "startFrame": cut - 2,
+            "endFrame": cut + 2,
+            "disposition": "apply",
+            "effectIdentity": {"name": "Cross Dissolve", "category": "simple"},
+        }
+    ]
+
+
+def _finished(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    before: Any,
+    after: Any,
+    *,
+    cut: tuple[int, int, int, int] | None = None,
+    **script: Any,
+) -> Finished:
+    """``cut`` is a dissolve between two rows, at its old and its new frame."""
+    old = _compiled(monkeypatch, "build-1", before, **script)
+    new = _compiled(monkeypatch, "build-2", after, **script)
+    if cut is not None:
+        _dissolve(old, cut[0], cut[1], cut[2])
+        _dissolve(new, cut[0], cut[1], cut[3])
+    case = Finished(tmp_path, monkeypatch, old, new)
+    if cut is not None:
+        item = Item("dissolve", cut[2] - 2, 4, None)
+        item.timeline = case.timeline
+        next(
+            members
+            for (kind, _), members in case.timeline.tracks.items()
+            if kind == "video" and any(clip.start == cut[2] for clip in members)
+        ).append(item)
+    return case
+
+
+def _assert_at_the_script(case: Any) -> None:
+    slots = {t["id"]: (t["kind"], t["index"]) for t in case.view["tracks"]}
+    wanted = sorted(
+        (
+            *slots[event["trackId"]],
+            event["recordRange"]["startFrame"],
+            event["recordRange"]["durationFrames"],
+        )
+        for event in case.view["events"]
+    )
+    held = sorted(
+        (*slot, item.start, item.duration)
+        for slot, members in case.timeline.tracks.items()
+        for item in members
+        if item.uid != "dissolve"
+    )
+    assert held == wanted
+
+
+def _assert_reads_back(case: Any) -> None:
+    """The folder can start the next update: every clip is known by its marker."""
+    saved = timeline_baseline.load_baseline(case.output)
+    seen = observe_current(case.resolve, saved.saved, saved.view)
+    assert seen["differenceCount"] == 0
+
+
+FOUR = [(1, 10), (2, 10), (3, 10), (4, 10)]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "song"),
+    [
+        (FOUR[:3], [(1, 14), (2, 10), (3, 6)], {"bed": (1, 3, 60), "cue": 16}),
+        (FOUR[:3], [(1, 8), (2, 10), (3, 14)], {"bed": (1, 2, 60), "cue": 16}),
+        (FOUR, [(1, 12), (2, 10), (3, 10), (4, 14)], {"bed": (1, 2, 60), "cue": 16}),
+        (FOUR[:3], [(1, 14), (2, 10), (3, 6)], {"bed": (1, 3, 60)}),
+    ],
+)
+def test_two_length_changes_under_music_are_applied_together(
+    before: Any,
+    after: Any,
+    song: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The song outlasts row 1, which hid that the row changes length."""
+    case = _finished(tmp_path, monkeypatch, before, after, **song)
+    report = case.run("safe")
+    assert report["status"] == "updated" and not report["rowsRefused"]
+    _assert_at_the_script(case)
+    _assert_reads_back(case)
+
+
+@pytest.mark.parametrize("song", [15, 25])
+def test_a_song_that_runs_out_early_never_leaves_an_unusable_folder(
+    song: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its marker says where it was asked to end, and nothing would rewrite it."""
+    after = [(1, 10), (2, 14), (3, 10)]
+    case = _finished(tmp_path, monkeypatch, FOUR[:3], after, bed=(1, 3, song))
+    report = case.run("safe")
+    if report["status"] == "updated":
+        _assert_reads_back(case)
+    else:
+        assert len(case.project.timelines) == 1
+
+
+@pytest.mark.parametrize("lengths", [(10, 14, 10), (14, 10, 10), (10, 6, 10)])
+def test_a_bed_follows_one_row_that_changes_length(
+    lengths: tuple[int, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    after = list(enumerate(lengths, 1))
+    case = _finished(tmp_path, monkeypatch, FOUR[:3], after, bed=(1, 3, 60))
+    assert case.run("safe")["status"] == "updated"
+    assert "picture swapped" not in case.said[0]
+    _assert_at_the_script(case)
+    _assert_reads_back(case)
+
+
+def test_a_row_that_only_moves_does_not_stop_the_one_that_moves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Row 3 was tried alone because the dissolve beside it moves."""
+    after = [(1, 10), (2, 14), (3, 10), (4, 10)]
+    song = {"bed": (2, 3, 60), "cue": 16}
+    case = _finished(tmp_path, monkeypatch, FOUR, after, cut=(3, 4, 30, 34), **song)
+    report = case.run("safe")
+    assert report["status"] == "updated"
+    assert [row["label"][:5] for row in report["rowsUpdated"]] == ["Row 2"]
+    _assert_at_the_script(case)
+    assert [i.start for i in case.timeline.tracks["video", 1] if i.uid == "dissolve"]
+
+
+@pytest.mark.parametrize("second", ["own page", "quote"])
+def test_quotes_slide_with_their_picture_and_dissolve(
+    second: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the same picture, one clip is held over both quote rows."""
+
+    def rows(length: int) -> Any:
+        return [(1, length), (2, 10, second), (3, 10, "quote"), (4, 10), (5, 10)]
+
+    cut = (2, 3, 20, 24) if second == "own page" else (4, 5, 40, 44)
+    case = _finished(tmp_path, monkeypatch, rows(10), rows(14), cut=cut)
+    assert case.run("safe")["status"] == "updated"
+    _assert_at_the_script(case)
+
+
+@pytest.mark.parametrize("choice", ["safe", ["1", "2"]])
+def test_a_new_recording_after_a_length_change_is_applied_with_it(
+    choice: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Alone, the recording of the same length has to be refused."""
+    voices = {row: f"voice-{row}" for row in ROWS}
+    case = Case(
+        tmp_path,
+        monkeypatch,
+        {"row-1": ("clip-row-1", 14)},
+        version=V212,
+        voices=voices,
+        new_voices={**voices, "row-1": "new-1", "row-2": "new-2"},
+    )
+    report = case.run(choice)
+    assert report["status"] == "updated"
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["row-1", "row-2"]
+    _assert_at_the_script(case)
+
+
+def test_a_dissolve_he_made_is_kept_when_its_cut_ends_where_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Row 2 starts 2 later and is 2 shorter: Resolve drops the dissolve."""
+    changed = {"row-1": ("clip-row-1", 12), "row-2": ("clip-row-2", 8)}
+    case = Case(tmp_path, monkeypatch, changed, version=V212)
+    dissolve = Item("dissolve", 18, 4, None)
+    dissolve.timeline = case.timeline
+    case.timeline.tracks["video", 1].append(dissolve)
+    with pytest.raises(NeedsAction, match="a transition you made by hand"):
+        case.run(["1", "2"])
+    assert dissolve in case.timeline.tracks["video", 1]
+    assert len(case.project.timelines) == 1
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [({"b": "One"}, {"b": "One"}), ({"b": "One"}, {"b": "New"}), ({}, {"c": "New"})],
+)
+def test_an_overlay_moves_inside_its_row_while_a_heading_changes(
+    before: dict[str, str],
+    after: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refused as a change of length, though no row changes length."""
+
+    def script(build: str, at: int, headings: dict[str, str]) -> Script:
+        document, manifest, view = _script(build, [A, B, C], sections=headings)
+        picture = next(e for e in view["events"] if e["id"] == "event-a")
+        event = {
+            **copy.deepcopy(picture["v2Event"]),
+            "eventId": "over",
+            "kind": "overlay_visual",
+            "trackId": "over",
+            "recordRange": {"startFrame": at, "endFrame": at + 3},
+            "sourceRange": {"startFrame": 0, "endFrame": 3},
+        }
+        manifest["events"].append(event)
+        view["events"].append(
+            {
+                **copy.deepcopy(picture),
+                "id": "over",
+                "kind": "overlay_visual",
+                "trackId": "over",
+                "recordRange": {"startFrame": at, "durationFrames": 3},
+                "sourceRange": {"startFrame": 0, "durationFrames": 3},
+                "v2Event": event,
+            }
+        )
+        view["tracks"].append({"id": "over", "kind": "video", "index": 2})
+        manifest["tracks"].append({"id": "over"})
+        return document, manifest, view
+
+    case = Finished(
+        tmp_path,
+        monkeypatch,
+        script("build-1", 2, before),
+        script("build-2", 5, after),
+    )
+    assert case.run("safe")["status"] == "updated"
+    _assert_at_the_script(case)
+    notes = [marker["note"] for marker in case.timeline.markers.values()]
+    assert notes == list(after.values())
+
+
+@pytest.mark.parametrize("longer", [1, 2, 4])
+def test_a_dissolve_built_as_a_plain_cut_does_not_stop_a_length_change(
+    longer: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The build says why in words that name the cut's frame, which moves."""
+    after = [(row, 14 if row == longer else 10) for row, _ in FOUR]
+    old = _compiled(monkeypatch, "build-1", FOUR)
+    new = _compiled(monkeypatch, "build-2", after)
+    for script, cut in ((old, 20), (new, 24 if longer < 3 else 20)):
+        _dissolve(script, 2, 3, cut)
+        spare = cut - 20 if longer == 2 else 0
+        script[1]["transitions"][0] |= {
+            "disposition": "cut_insufficient_handles",
+            "reason": f"Transition d (2 -> 3) at frame {cut}: {spare} spare frames",
+        }
+    case = Finished(tmp_path, monkeypatch, old, new)
+    report = case.run("safe")
+    assert report["status"] == "updated" and not report["rowsRefused"]
+    _assert_at_the_script(case)
+    _assert_reads_back(case)

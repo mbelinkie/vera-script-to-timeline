@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from vera_timeline_agent import timeline_baseline
+from vera_timeline_agent import timeline_retime_native as retime
 from vera_timeline_agent import timeline_update as planning
 from vera_timeline_agent import update_timeline_cli as cli
 from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
@@ -139,6 +140,10 @@ class Item:
             return False
         self.duration += self.handle - int(value)
         self.handle = int(value)
+        if self.timeline is not None:  # The end follows the last clip, both ways.
+            self.timeline.length = max(
+                m.GetEnd() for members in self.timeline.tracks.values() for m in members
+            )
         return True
 
     def SetPosition(self, position: dict[str, Any]) -> bool:
@@ -1012,13 +1017,13 @@ def test_unconfirmed_write_stops_and_is_not_retried(
 ) -> None:
     case = Case(tmp_path, monkeypatch, SWAP)
     case.clip("row-2").finalize_ok = False
-    with pytest.raises(UncertainResult, match="do not run the update again"):
+    with pytest.raises(UncertainResult, match="without saving, open it again and run"):
         case.run("safe")
     assert case.read("update-attempt.json")["outcomes"][0]["status"] == "uncertain"
     report = case.read("update-report.json")
     assert report["status"] == "uncertain"
     assert report["rowsUncertain"][0]["rowId"] == "row-2"
-    assert len(case.project.timelines) == 2  # The archive is the way back.
+    assert len(case.project.timelines) == 2  # The archive still has his work.
     assert case.resolve.reopens == 0
     assert not (case.output / "row-timeline-map.json").exists()
     assert not (case.output / "timeline-update.json").exists()
@@ -1183,8 +1188,9 @@ def test_longer_row_moves_later_rows_in_place_and_keeps_their_finishing(
     case.timeline.tracks["video", 2] = [editor]
     report = case.run("safe")
     assert report["status"] == "updated"
-    assert [row["rowId"] for row in report["rowsUpdated"]] == ["row-2", "row-3"]
-    assert "updated together" in case.said[0] and "10 to 14 frames" in case.said[0]
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["row-2"]
+    assert [row["rowId"] for row in report["rowsMovedAlong"]] == ["row-3"]
+    assert "Also moves: Row 3" in case.said[0] and "10 to 14 frames" in case.said[0]
     grown = case.clip("row-2")
     assert (grown.start, grown.duration) == (10, 14)
     assert (graded.start, graded.duration) == (24, 10)
@@ -1238,8 +1244,12 @@ def test_all_safe_rows_waits_when_a_row_of_a_length_change_is_in_conflict(
     case.timeline.tracks["video", 2] = [editor]
     report = case.run("safe")
     assert report["status"] == "unchanged" and len(case.project.timelines) == 1
-    with pytest.raises(NeedsAction, match="Also name: Row 3"):
-        Case(tmp_path / "one", monkeypatch, LONGER, version=V212).run(["2"])
+    # Naming the row in conflict is the explicit go-ahead; row 3 only moves.
+    named = Case(tmp_path / "one", monkeypatch, LONGER, version=V212)
+    clip = _hand_clip(named, "editor-clip", 8, 4)
+    report = named.run(["2"])
+    assert report["status"] == "updated" and clip.start == 8
+    assert (named.clip("row-2").duration, named.clip("row-3").start) == (14, 24)
 
 
 def test_shorter_row_trims_first_and_pulls_later_rows_earlier(
@@ -1376,26 +1386,6 @@ def test_hand_made_transition_between_rows_that_move_together_goes_along(
     assert (dissolve.start, dissolve.duration) == (22, 4)
 
 
-def test_reorder_and_hand_moved_later_clip_block_the_whole_length_change(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    case = Case(
-        tmp_path, monkeypatch, {}, version=V212, order=("row-2", "row-1", "row-3")
-    )
-    report = case.run("safe")
-    assert report["status"] == "unchanged"
-    assert any("reordering rows" in row["reason"] for row in report["rowsRefused"])
-
-    moved = Case(tmp_path / "moved", monkeypatch, LONGER, version=V212)
-    moved.clip("row-3").source_start = 3
-    report = moved.run("safe")
-    assert report["status"] == "unchanged"
-    reasons = {row["rowId"]: row["reason"] for row in report["rowsRefused"]}
-    assert "by hand in Resolve" in reasons["row-3"]
-    assert "every changed row has to be updated together" in reasons["row-2"]
-    assert len(moved.project.timelines) == 1
-
-
 def test_same_length_swap_still_works_alone_on_the_newer_resolve(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1477,18 +1467,25 @@ def test_swap_on_a_moving_row_keeps_its_script_transition_without_doubling_it(
     assert dissolves == [dissolve] and dissolve.start == 22
 
 
-def test_clips_he_added_that_would_collide_are_refused_before_any_write(
+def test_two_clips_are_never_put_on_top_of_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP, version=V212)
+    _hand_clip(case, "stays", 6, 4)
+    _hand_clip(case, "moves", 10, 4)
+    with pytest.raises(retime.RetimePrecheckError, match="on top of each other"):
+        retime.precheck(case.timeline, [], {"moves": -4}, [])
+
+
+def test_a_clip_he_added_that_a_shorter_row_cannot_hold_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case = Case(tmp_path, monkeypatch, {"row-1": ("clip-row-1", 6)}, version=V212)
-    _hand_clip(case, "stays", 2, 4)  # Over row 1 only: it does not move.
-    _hand_clip(case, "moves", 10, 4)  # Over row 2: it moves 4 earlier, into "stays".
-    case.clip("row-1").start  # noqa: B018
-    stays = case.timeline.tracks["video", 2][0]
-    stays.start, stays.duration = 6, 4
+    _hand_clip(case, "stays", 6, 4)  # Row 2 would now play under it.
+    _hand_clip(case, "moves", 10, 4)
     report = case.run("safe")
     assert report["status"] == "unchanged"
-    assert any("on top of each other" in r["reason"] for r in report["rowsRefused"])
+    assert any("too short to hold it" in r["reason"] for r in report["rowsRefused"])
     assert case.clip("row-1").duration == 10 and len(case.project.timelines) == 1
 
 
@@ -1526,7 +1523,7 @@ def test_failed_length_change_reports_every_row_as_unconfirmed(
 ) -> None:
     case = Case(tmp_path, monkeypatch, LONGER, version=V212)
     case.clip("row-2").resize_ok = False  # Fails after row 3 has already moved.
-    with pytest.raises(UncertainResult, match="do not run the update again"):
+    with pytest.raises(UncertainResult, match="without saving, open it again and run"):
         case.run("safe")
     attempt = case.read("update-attempt.json")
     assert [o["status"] for o in attempt["outcomes"]] == ["uncertain"]
@@ -1557,6 +1554,18 @@ def test_music_bed_under_a_lengthened_row_is_extended_in_place(
     )
 
 
+def test_music_bed_changed_to_another_file_is_refused_not_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(
+        tmp_path, monkeypatch, LONGER, version=V212, bed="theme", new_bed="other"
+    )
+    report = case.run("safe")
+    assert report["status"] == "unchanged"
+    assert any("music or source sound" in r["reason"] for r in report["rowsRefused"])
+    assert (_bed(case).media.name, _bed(case).duration) == ("theme", 30)  # type: ignore[union-attr]
+
+
 def test_music_bed_is_left_alone_by_a_same_length_swap_on_either_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1571,13 +1580,217 @@ def test_music_bed_is_left_alone_by_a_same_length_swap_on_either_version(
         assert _bed(case) is bed and (bed.start, bed.duration) == (0, 30)
 
 
-def test_music_bed_changed_to_another_file_is_refused_not_dropped(
+# --- #593: choose individual changed rows when the length changes.
+
+TWO = {"row-1": ("clip-row-1", 14), "row-3": ("clip-row-3", 6)}
+
+
+def _places(case: Case) -> list[tuple[int, int]]:
+    return [(i.start, i.duration) for i in case.timeline.tracks["video", 1]]
+
+
+def test_choosing_every_changed_row_still_brings_the_whole_timeline_to_the_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, TWO, version=V212)
+    report = case.run("safe")
+    assert report["status"] == "updated" and report["baselineComplete"]
+    assert _places(case) == [(0, 14), (14, 10), (24, 6)]
+    assert case.read("timeline-update.json")["mode"] == "full"
+
+
+def test_rows_chosen_in_any_order_give_the_same_frozen_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hashes = []
+    for number, choice in enumerate((["1", "3"], ["3", "1"])):
+        case = Case(tmp_path / str(number), monkeypatch, TWO, version=V212)
+        case.run(choice)
+        hashes.append(case.read("update-plan.json")["hash"])
+    assert hashes[0] == hashes[1]
+
+
+def test_a_later_row_trimmed_by_hand_slides_and_stays_his(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {"row-1": ("clip-row-1", 14)}, version=V212)
+    case.clip("row-3").source_start = 3
+    report = case.run("safe")
+    assert report["status"] == "updated" and not report["rowsRefused"]
+    assert _places(case) == [(0, 14), (14, 10), (24, 10)]
+    after = timeline_baseline.load_baseline(case.output)
+    seen = observe_current(case.resolve, after.saved, after.view)
+    assert seen["differenceCount"] == 1  # Still reported as a change he made.
+
+
+def test_a_marker_that_belongs_to_nothing_ties_the_length_changes_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def loose(case: Case) -> Case:
+        for manifest, view in (
+            (case.package.manifest, case.package.view),
+            (case.manifest, case.view),
+        ):
+            _attach_music_warning_marker(manifest, view, 26, "Loose")
+            manifest["events"][-1]["provenance"]["blockId"] = None
+        return case
+
+    case = loose(Case(tmp_path, monkeypatch, TWO, version=V212))
+    with pytest.raises(NeedsAction, match="must be updated together"):
+        case.run(["1"])
+    assert len(case.project.timelines) == 1
+    assert "Must be chosen together with" in case.said[0]
+    assert "follow the whole timeline" in case.said[0]
+    # "All safe rows" chooses them together, and they are applied together.
+    case = loose(Case(tmp_path / "all", monkeypatch, TWO, version=V212))
+    assert case.run("safe")["status"] == "updated"
+    assert _places(case) == [(0, 14), (14, 10), (24, 6)]
+
+
+def test_rows_tied_together_are_not_held_back_by_a_clip_that_moves_with_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, TWO, version=V212)
+    for manifest, view in (
+        (case.package.manifest, case.package.view),
+        (case.manifest, case.view),
+    ):
+        _attach_music_warning_marker(manifest, view, 26, "Loose")
+        manifest["events"][-1]["provenance"]["blockId"] = None
+    his = _hand_clip(case, "his", 14, 4)  # Over row 2, which only moves.
+    report = case.run("safe")
+    assert report["status"] == "updated" and his.start == 18, case.said
+    assert case.said[0].count("Also moves: Row 2") == 1
+
+
+def test_one_row_tied_to_the_whole_timeline_needs_no_companion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    for manifest, view in (
+        (case.package.manifest, case.package.view),
+        (case.manifest, case.view),
+    ):
+        _attach_music_warning_marker(manifest, view, 26, "Loose")
+        manifest["events"][-1]["provenance"]["blockId"] = None
+    assert case.run(["2"])["status"] == "updated"
+    assert "together with" not in case.said[0]
+    assert "Also moves: Row 3" in case.said[0]
+
+
+def test_a_swap_that_keeps_the_length_is_chosen_without_the_length_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case = Case(
-        tmp_path, monkeypatch, LONGER, version=V212, bed="theme", new_bed="other"
+        tmp_path, monkeypatch, {**TWO, "row-2": ("new-picture", 10)}, version=V212
     )
+    report = case.run(["2"])
+    assert report["status"] == "updated"
+    assert case.clip("row-2").media.name == "new-picture"  # type: ignore[union-attr]
+    assert _places(case) == [(0, 10), (10, 10), (20, 10)]
+    assert sorted(row["rowId"] for row in report["rowsOutOfSync"]) == ["row-1", "row-3"]
+
+
+def test_clearing_a_choice_that_fails_the_live_check_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {"row-1": ("clip-row-1", 14)}, version=V212)
+    _hand_clip(case, "stays", 2, 4)
+    _hand_clip(case, "moves", 10, 4)
+    stays = case.timeline.tracks["video", 2][0]
+    stays.start, stays.duration = 12, 4  # Row 2's move would land on top of it.
     report = case.run("safe")
     assert report["status"] == "unchanged"
-    assert any("music or source sound" in r["reason"] for r in report["rowsRefused"])
-    assert (_bed(case).media.name, _bed(case).duration) == ("theme", 30)  # type: ignore[union-attr]
+    assert len(case.project.timelines) == 1 and _places(case) == [
+        (0, 10),
+        (10, 10),
+        (20, 10),
+    ]
+
+
+# --- #593 review round 1.
+
+
+def test_a_picture_swap_with_a_hand_trimmed_narration_is_chosen_without_moving_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = {row: f"voice-{row}" for row in ROWS}
+    case = Case(
+        tmp_path,
+        monkeypatch,
+        {"row-1": ("clip-row-1", 14), "row-2": ("new-picture", 10)},
+        version=V212,
+        voices=voices,
+    )
+    case.clip("row-2", "voice").source_start = 3  # Trimmed by hand.
+    report = case.run(["2"])  # Hand work on the row itself: he names it.
+    assert report["status"] == "updated"
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["row-2"]
+    assert case.clip("row-2").media.name == "new-picture"  # type: ignore[union-attr]
+    assert (case.clip("row-2").start, case.clip("row-2", "voice").start) == (10, 10)
+    assert not report["rowsRefused"]  # Row 1 could still slide it.
+    assert "In conflict" in case.said[0]  # Offered, and not by "all safe rows".
+
+
+def _markers(case: Case) -> None:
+    baseline_marker = _attach_music_warning_marker(
+        case.package.manifest, case.package.view, 26, "Music ends at frame 26"
+    )
+    _attach_music_warning_marker(case.manifest, case.view, 30, "Music ends at frame 30")
+    case.timeline.markers[26] = {
+        "color": "Yellow",
+        "name": baseline_marker["name"],
+        "note": baseline_marker["note"],
+        "duration": 1,
+        "customData": _marker_stamp(baseline_marker),
+    }
+
+
+def test_a_clip_without_the_handle_to_grow_is_refused_before_the_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    case.clip("row-2").handle = 2  # The script needs 4 more frames.
+    report = case.run("safe")
+    assert report["status"] == "unchanged"
+    assert "source is too short" in report["rowsRefused"][0]["reason"]
+    assert len(case.project.timelines) == 1 and case.resolve.saves == 0
+    assert case.clip("row-2").duration == 10
+
+
+def test_a_changed_archive_after_reopen_is_uncertain_and_publishes_no_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    reopen = case.resolve.LoadProject
+
+    def tampered(name: str) -> Project:
+        project = reopen(name)
+        project.timelines[1].tracks["video", 1][0].properties["ZoomX"] = 1.5
+        return project
+
+    case.resolve.LoadProject = tampered  # type: ignore[assignment]
+    with pytest.raises(UncertainResult, match="archive copy changed"):
+        case.run("safe")
+    assert not (case.output / "row-timeline-map.json").exists()
+    assert not (case.output / "timeline-update.json").exists()
+    assert case.read("update-report.json")["status"] == "uncertain"
+
+
+def test_an_updated_clip_that_reopens_at_its_old_length_is_uncertain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    reopen = case.resolve.LoadProject
+
+    def tampered(name: str) -> Project:
+        project = reopen(name)
+        case.clip("row-2").duration = 10  # Resolve forgot the new length.
+        return project
+
+    case.resolve.LoadProject = tampered  # type: ignore[assignment]
+    with pytest.raises(UncertainResult, match="could not be confirmed"):
+        case.run("safe")
+    assert not (case.output / "row-timeline-map.json").exists()
+    assert not (case.output / "timeline-update.json").exists()
+    assert case.read("update-attempt.json")["outcomes"][0]["status"] == "uncertain"

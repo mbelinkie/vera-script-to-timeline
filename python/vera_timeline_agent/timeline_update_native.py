@@ -28,6 +28,7 @@ READABLE = (
 UNREADABLE = (
     "the content of colour grades (only the node count is compared)",
     "the settings inside Fusion compositions and effects",
+    "speed changes and audio fades you made by hand",
 )
 _REPLACED_FIELDS = frozenset(
     {"name", "mediaId", "sourceStart", "sourceEnd", "markers", "takes"}

@@ -161,7 +161,10 @@ def precheck(
                 delta, edge_safe = edge(uid, which)
                 deltas.add(delta)
                 safe &= edge_safe
-        if len(deltas) > 1 or (not safe and deltas != {0}):
+        # Its cut can end where it was although the clip before it was moved
+        # and resized; Resolve drops the transition then too.
+        carried = left is not None and expect.get(left, {}).get("delta", 0) != 0
+        if len(deltas) > 1 or (not safe and (carried or deltas != {0})):
             raise RetimePrecheckError(
                 f"a transition you made by hand at frame {start} sits on a cut "
                 "that has to open, and Resolve would drop it"

@@ -17,7 +17,7 @@ from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import _document_rows
 from .timeline_mixed import MixedLayoutError, project_mixed
-from .timeline_rows import mixed_document
+from .timeline_rows import fixed_music, mixed_document
 from .workflow_v2 import (
     VerifiedPackageV2,
     _read_regular,
@@ -272,6 +272,7 @@ def load_baseline(
                 _document_rows(earlier.document),
                 current_order=_document_rows(current),
                 blocks=[block["id"] for block in document["activeDraft"]["blocks"]],
+                fixed_music=fixed_music(earlier.document, current),
             )
         except (MixedLayoutError, KeyError) as error:
             raise ValueError(
