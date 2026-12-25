@@ -1166,7 +1166,7 @@ def analyze_selection(
         if plan["refusal"] and plan["rowId"] not in refused_at_first
     }
     if not together:
-        _fit_together(changing, curable, evaluate)
+        _fit_together(changing, curable, unit_of, evaluate)
         return
     # Everything placed by frame follows the whole timeline, so the rows that
     # change length go with every changed row that has a change of its own.
@@ -1222,11 +1222,15 @@ def analyze_selection(
 
 
 def _fit_together(
-    changing: Sequence[dict[str, Any]], curable: set[str], evaluate: Evaluate
+    changing: Sequence[dict[str, Any]],
+    curable: set[str],
+    unit_of: Mapping[str, tuple[tuple[str, ...], str]],
+    evaluate: Evaluate,
 ) -> None:
-    """Offer rows refused alone together with the others, when that works.
+    """Offer rows refused alone with the fewest others that make them work.
 
-    A row in conflict is tried last, because "all safe rows" never includes it.
+    Rows that are one change (``unit_of``) are only ever tried whole. A row in
+    conflict is tried last, because "all safe rows" never includes it.
     """
     if not curable:
         return
@@ -1237,30 +1241,53 @@ def _fit_together(
         or (plan["refusal"] is None and plan["selection"]["kind"] != "follows")
     ]
     for tried in ([plan for plan in able if not plan["conflict"]], able):
-        rows = [plan["rowId"] for plan in tried]
-        if len(rows) < 2 or not curable & set(rows):
+        rows = {plan["rowId"] for plan in tried}
+        units = {unit_of[row][0] for row in rows if rows.issuperset(unit_of[row][0])}
+        rows = {row for unit in units for row in unit}
+        if len(units) < 2 or not curable & rows or evaluate(frozenset(rows)).blockers:
             continue
-        result = evaluate(frozenset(rows))
-        if result.blockers:
-            continue
-        whole = {plan["rowId"]: plan for plan in result.plans}
-        along = result.moved_along
         for plan in tried:
-            if plan["rowId"] not in curable:
+            row = plan["rowId"]
+            if row not in curable & rows:
                 continue
+            others = [
+                unit_of[other["rowId"]][0] for other in tried if other["rowId"] in rows
+            ]
+            needed = _fewest(
+                rows,
+                [unit for unit in dict.fromkeys(others) if row not in unit],
+                evaluate,
+            )
+            result = evaluate(needed)
+            mine = next((p for p in result.plans if p["rowId"] == row), plan)
             for key in ("state", "conflict", "conflictReason", "hazards", "warnings"):
-                plan[key] = whole.get(plan["rowId"], plan)[key]
+                plan[key] = mine[key]
             alone = str(plan["refusal"]).rstrip(".")
-            plan["refusal"] = None
-            plan["edits"] = whole.get(plan["rowId"], plan)["edits"]
+            plan["refusal"], plan["edits"] = None, mine["edits"]
             plan["selection"] = {
                 "kind": "together",
-                "with": [row for row in rows if row != plan["rowId"]],
+                "with": [p["rowId"] for p in tried if p["rowId"] in needed - {row}],
                 "reason": f"it cannot be done alone: {alone}",
-                "moves": along,
+                "moves": result.moved_along,
             }
-            along = []
         return
+
+
+def _fewest(
+    rows: Collection[str], units: Sequence[tuple[str, ...]], evaluate: Evaluate
+) -> frozenset[str]:
+    """``rows`` without the units it works without, dropping halves at a time."""
+    kept = frozenset(rows)
+    waiting = [list(units)] if units else []
+    while waiting:
+        chunk = waiting.pop()
+        fewer = kept - {row for unit in chunk for row in unit}
+        if not evaluate(fewer).blockers:
+            kept = fewer
+        elif len(chunk) > 1:
+            half = len(chunk) // 2
+            waiting += [chunk[:half], chunk[half:]]
+    return kept
 
 
 def _name(plan: Mapping[str, Any]) -> str:
