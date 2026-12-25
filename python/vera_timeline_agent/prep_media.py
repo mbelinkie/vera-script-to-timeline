@@ -28,6 +28,7 @@ from .narration.models import identity_hash, sha256_bytes
 from .narration.normalize import Normalizer
 from .narration.service import VOICE_PROFILES, NarrationService
 from .narration.stage_directions import is_direction_only
+from .ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
 from .placeholder_slate import render_placeholder_slate
 from .prep_media_inputs import (
     compiler_media_needs,
@@ -483,6 +484,7 @@ def prepare_project(
 
     preparations = companion("preparation-paths.json")
     media_paths = companion("media-paths.json")
+    verify_ordinary_pdf_artifacts(dependencies, media_paths, (media_root,))
     kept_stills = _research_still_occurrences(raw_document)
     document = (
         validated_document()

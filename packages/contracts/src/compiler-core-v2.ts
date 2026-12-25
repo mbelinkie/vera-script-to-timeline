@@ -45,6 +45,7 @@ import type {
   VisualSequenceResolutionV2,
   YouTubePageInputV1,
 } from "./generated/contracts-v2.js";
+import { ordinaryPdfComposite } from "./ordinary-pdf-composite.js";
 import { youTubePageComposite } from "./youtube-page-composite.js";
 import genericTorso from "./assets/generic-torso-v1.json" with { type: "json" };
 import { canonicalJson, sha256CanonicalJson } from "./compiler-core.js";
@@ -668,6 +669,27 @@ function attachYouTubePages(document: ScriptDocumentV2, dependencies: CompilerDe
     if (composite.player.reviewRequired) {
       diagnostics.push(diagnostic("YOUTUBE_PLAYER_REVIEW_REQUIRED", "Check where the clip sits on its YouTube page. The player position was not confirmed for this page version.", entity("occurrence", payloadId, "youtubePresentation"), undefined, ["manual_review"], "warning"));
     }
+  }
+}
+
+/** Bind the prepared PDF to one actual visual event without altering its
+ * original Page source, timing, other tracks or preparation requirements. */
+function attachOrdinaryPdfPages(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, events: TimelineEventV2[]): void {
+  const payloads = authoredVisualPayloads(document);
+  const seen = new Set<string>();
+  for (const delivery of dependencies.ordinaryPdfDeliveries ?? []) {
+    const payload = payloads.get(delivery.payloadId);
+    const selected = payload && selectedPageIdentity(payload);
+    const matches = events.filter(event => event.provenance.payloadId === delivery.payloadId &&
+      (event.kind === "primary_visual" || event.kind === "overlay_visual"));
+    const descriptors = dependencies.occurrenceResolutions.filter(item => item.payloadId === delivery.payloadId);
+    if (seen.has(delivery.payloadId) || !payload || payload.pictureKind !== "capture" || !selected ||
+        matches.length !== 1 || descriptors.length !== 1 || !sameJson(descriptors[0]!.selectedPage, selected))
+      throw new Error("Ordinary PDF delivery must identify one exact compiled Page occurrence.");
+    seen.add(delivery.payloadId);
+    const event = matches[0]!;
+    event.ordinaryPdfComposite = ordinaryPdfComposite(delivery, selected, document.projectId, dependencies.timeline,
+      event.recordRange.endFrame - event.recordRange.startFrame);
   }
 }
 
@@ -3043,6 +3065,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
+    attachOrdinaryPdfPages(document, dependencies, resolved.events);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
     if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
     const sourcesById = new Map<string, TimelineManifestV2["sources"][number]>();

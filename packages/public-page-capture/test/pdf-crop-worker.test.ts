@@ -12,6 +12,8 @@ import { LinuxPdfCropSandbox, PDF_CROP_LIMITS, PdfCropRefusal, type PdfCropComma
   type PdfCropSandbox, type PdfCropSession, type PdfCropUsage } from "../src/pdf-crop-sandbox.js";
 import { materializePinnedPdfCrop, planPdfCrop, type MaterializePdfCropOptions } from "../src/pdf-crop-worker.js";
 import { materializePinnedPdfSequence, PdfSequenceBuildBudget, type MaterializePdfSequenceOptions } from "../src/pdf-spotlight-sequence.js";
+import { sandboxPdfInspector } from "../src/ordinary-pdf-build.js";
+import { prepareOrdinaryPdfSpotlight, type OrdinaryPdfSpotlightPlan } from "../src/ordinary-pdf-spotlight.js";
 import { laneExists, laneProcesses, linuxSandbox, QUALIFY, record } from "./support/pdf-crop-qualification.js";
 
 /* eslint-disable @typescript-eslint/require-await -- Asynchronous fakes mirror the real worker and authorization ports. */
@@ -89,6 +91,15 @@ class FixtureSandbox implements PdfCropSandbox {
     } });
     return { result, usage: this.usage };
   }
+}
+
+/** Left, top, right and bottom of the matching pixels, half-open. */
+function bounds(png: PNG, matches: (offset: number) => boolean): [number, number, number, number] {
+  let left = png.width, top = png.height, right = 0, bottom = 0;
+  for (let y = 0; y < png.height; y++) for (let x = 0; x < png.width; x++) if (matches((y * png.width + x) * 4)) {
+    left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x + 1); bottom = Math.max(bottom, y + 1);
+  }
+  return [left, top, right, bottom];
 }
 
 const q = (numerator: number, denominator = 1) => ({ numerator, denominator });
@@ -300,6 +311,62 @@ async function setup(bytes = pdf) {
   return { projectRoot, manifest, pin, read, current, sandbox, options, noPublication };
 }
 
+describe("ordinary PDF Spotlight delivery contract", () => {
+  it.each([{ width: 1920, height: 1080 }, { width: 3840, height: 2160 }])(
+    "binds static and extreme camera media and masks at $width x $height and retains prior media", async output => {
+      const f = await setup();
+      const clock = { in: q(5), out: q(127, 25), fps: q(25) };
+      const compositor = { x: 0, y: 0, ...output };
+      const wide = geometry(wideSource, compositor);
+      const tightWidth = output.width === 1920 ? 160 : 240;
+      const tightGeometry = geometry({ x: 800.125, y: 450.0625, width: tightWidth,
+        height: tightWidth * 9 / 16 }, compositor);
+      const build = (moving: boolean): OrdinaryPdfSpotlightPlan => ({
+        plannerInput: { clock, output, authorizedSource: sequenceExtent, sampling: "nearest", boundaryFill: "black",
+          intervals: [{ kind: "native", start: clock.in, end: clock.out, proof: "monotone-axis-aligned",
+            knots: [{ at: clock.in, geometry: wide }, { at: clock.out, geometry: moving ? tightGeometry : wide }] }] },
+        evaluateFrame: (_seconds, frame) => moving && frame === 1 ? tightGeometry : wide,
+        mattes: [{ firstFrame: 0, endFrame: 2, pdfDigest: f.pin.pdfDigest, pageIndex: 1,
+          words: [{ id: "confirmed-pdf-word", x: 208.75, y: 116.25, width: 2.5, height: 2.5 }] }],
+      });
+      const still = await prepareOrdinaryPdfSpotlight(f.options, build(false), new PdfSequenceBuildBudget());
+      const segment = still.segments[0]!;
+      expect(segment.kind).toBe("still");
+      if (segment.kind !== "still") throw new Error("expected still");
+      expect(segment.picture.verified).toMatchObject(output);
+      expect(segment.sourceToDerived).toEqual({ scaleX: output.width / 1920, scaleY: output.height / 1080,
+        translateX: -0, translateY: -0 });
+      const stillMask = segment.mattes[0]!;
+      expect(stillMask.receipt.picture.hash).toBe(segment.picture.verified.digest);
+      const firstPng = await readFile(segment.picture.path);
+      const firstMask = await readFile(stillMask.path);
+      const moving = await prepareOrdinaryPdfSpotlight(f.options, build(true), new PdfSequenceBuildBudget());
+      const motion = moving.segments[0]!;
+      expect(motion.kind).toBe("sequence");
+      if (motion.kind !== "sequence") throw new Error("expected sequence");
+      expect(motion.cameraBaked).toBe(true);
+      expect(motion.picture.manifest.frames).toHaveLength(2);
+      expect(motion.mattes).toHaveLength(2);
+      for (const [index, frame] of motion.picture.manifest.frames.entries()) {
+        const mask = motion.mattes[index]!;
+        expect(mask).toMatchObject({ ...output, firstFrame: index, endFrame: index + 1,
+          receipt: { picture: { hash: frame.digest }, mapping: { kind: "sequence", ...frame.geometry } } });
+        const png = PNG.sync.read(await readFile(mask.path));
+        const geometry = frame.geometry;
+        const x = Math.floor((840 - geometry.source.x) * output.width / geometry.source.width);
+        const y = Math.floor((470 - geometry.source.y) * output.height / geometry.source.height);
+        expect(png.data[(y * png.width + x) * 4 + 3]).toBe(0);
+        expect(png.data[3]).toBe(191);
+      }
+      expect(motion.mattes[0]!.digest).not.toBe(motion.mattes[1]!.digest);
+      expect(await readFile(segment.picture.path)).toEqual(firstPng);
+      expect(await readFile(stillMask.path)).toEqual(firstMask);
+      const replay = await prepareOrdinaryPdfSpotlight(f.options, build(false), new PdfSequenceBuildBudget());
+      expect(replay.segments[0]).toMatchObject({ kind: "still", picture: { path: segment.picture.path, reused: true },
+        mattes: [{ path: stillMask.path, digest: stillMask.digest }] });
+    }, 30_000);
+});
+
 describe("bounded PDF crop Build entry point", () => {
   it("normalizes only density-cap roundoff and still refuses genuine excess", async () => {
     const f = await setup();
@@ -449,6 +516,41 @@ const largePdf = () => fixturePdf("/X0 Do\n", Array.from({ length: 90 }, (_, i) 
 // Explicit deployment qualification only: the ordinary suite does not install
 // Poppler or provision cgroups, and must not count these skips as acceptance.
 describe.skipIf(!QUALIFY)("the qualified Linux renderer", () => {
+  it.each([{ width: 1920, height: 1080 }, { width: 3840, height: 2160 }])(
+    "draws words where the ordinary Spotlight masks open, still and moving, at $width x $height", async output => {
+      // Fractional points, top-left as VERA selects them; PDF content is bottom-up.
+      const word = { id: "word", x: 208.63, y: 118.37, width: 6.21, height: 2.7 };
+      const bytes = fixturePdf(`1 1 1 rg 0 0 480 1080 re f\n0 0 0 rg ${word.x} ${1080 - word.y - word.height} ${word.width} ${word.height} re f\n`);
+      const f = await setup(bytes), sandbox = linuxSandbox();
+      expect(await sandboxPdfInspector(sandbox)(bytes, 1)).toMatchObject({ pageCount: 1, encrypted: false, rotation: 0,
+        mediaBox: { x: 0, y: 0, width: 480, height: 1080 }, cropBox: { x: 0, y: 0, width: 480, height: 1080 } });
+      const compositor = { x: 0, y: 0, ...output }, tightWidth = output.width === 1920 ? 160 : 240;
+      const shots = [wideSource, { x: 780.375, y: 430.0625, width: 320, height: 180 },
+        // The left edge cuts the word between two page pixels.
+        { x: 838.29, y: 440.0625, width: tightWidth, height: tightWidth * 9 / 16 }].map(source => geometry(source, compositor));
+      const at = (frame: number) => q(frame, 25), clock = { in: at(0), out: at(3), fps: q(25) };
+      for (const moving of [false, true]) {
+        const delivery = await prepareOrdinaryPdfSpotlight({ ...f.options, sandbox }, {
+          plannerInput: { clock, output, authorizedSource: sequenceExtent, sampling: "nearest", boundaryFill: "black",
+            intervals: moving ? [{ kind: "frames", start: at(0), end: at(3), frames: shots.map((sample, frame) => ({ frame, geometry: sample })) }] :
+              shots.map((sample, frame) => ({ kind: "native", proof: "monotone-axis-aligned", start: at(frame), end: at(frame + 1),
+                knots: [{ at: at(frame), geometry: sample }, { at: at(frame + 1), geometry: sample }] })) },
+          evaluateFrame: (_seconds, frame) => shots[frame]!,
+          mattes: [{ firstFrame: 0, endFrame: 3, pdfDigest: f.pin.pdfDigest, pageIndex: 1, words: [word] }],
+        }, new PdfSequenceBuildBudget());
+        const pairs = delivery.segments.flatMap(segment => segment.kind === "fill" ? [] : segment.mattes.map((matte, index) =>
+          [segment.kind === "still" ? segment.picture.path : join(segment.picture.path, segment.picture.manifest.frames[index]!.name), matte.path] as const));
+        expect(pairs).toHaveLength(3);
+        for (const [index, [picturePath, mattePath]] of pairs.entries()) {
+          const picture = PNG.sync.read(await readFile(picturePath)), matte = PNG.sync.read(await readFile(mattePath));
+          expect({ width: matte.width, height: matte.height }).toEqual({ width: picture.width, height: picture.height });
+          const ink = bounds(picture, i => picture.data[i]! < 128), opening = bounds(matte, i => matte.data[i + 3] === 0);
+          await record({ registration: moving ? "moving" : "still", output: output.width, shot: index, ink, opening });
+          opening.forEach((edge, side) => expect(Math.abs(edge - ink[side]!)).toBeLessThanOrEqual(1));
+        }
+      }
+    }, 120_000);
+
   it("renders actual Poppler tight/wide crops and replays in fresh sandboxes", async () => {
     const f = await setup(), reopened = await setup();
     for (const request of [tight, wide]) {

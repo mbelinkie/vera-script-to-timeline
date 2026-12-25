@@ -70,6 +70,10 @@ export const RULES = Object.freeze([
   { pattern: /^(tests|fixtures|integrations|experiments|tools|out|output)\//, areas: PYTHON },
   { pattern: /^scripts\/(word-timing\/|[^/]+\.py$)/, areas: PYTHON },
 
+  // The Python Build agent runs this adapter and the masks it draws (#1871).
+  { pattern: /^packages\/(public-page-capture|spotlight-matte)\/src\//, areas: PYTHON },
+  { pattern: /^packages\/public-page-capture\/test\/support\/ordinary-pdf-build-host\.ts$/, areas: PYTHON },
+
   // The QA backup and restore operators, run by the service-host tests.
   { pattern: /^scripts\/stt-qa-[^/]+\.sh$/, areas: Object.freeze(["service_host"]) },
 
@@ -140,7 +144,7 @@ const FIDELITY_UNAFFECTED = Object.freeze([
 
 // The app host imports these too, though on their own they select no design job.
 // Beside a path listed above they keep the comparison running, as before.
-const FIDELITY_REACHED = /^(packages\/public-page-capture\/(?!test\/)|scripts\/clip-breaker-fidelity-state\.mjs$)/;
+const FIDELITY_REACHED = /^(packages\/(public-page-capture|spotlight-matte)\/(?!test\/)|scripts\/clip-breaker-fidelity-state\.mjs$)/;
 
 /** Whether one changed path can change what the design fidelity jobs draw. */
 export function affectsFidelity(filePath, options) {

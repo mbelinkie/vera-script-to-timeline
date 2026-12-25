@@ -15,7 +15,7 @@ import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import type {
   LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2, NarratedVisualPayloadV2,
   ScriptDocumentV2, OccurrenceMediaResolutionV2,
-  StandaloneVisualPayloadV2, YouTubePresentationCapturePinV2,
+  StandaloneVisualPayloadV2, YouTubePresentationCapturePinV2, OrdinaryPdfDeliveryV1,
 } from "@vera/contracts/v2";
 
 import { isDeepStrictEqual } from "node:util";
@@ -31,6 +31,10 @@ import { CaptureDenied, inspectPublicUrl } from "./policy.js";
 import { requestPublicPagePictures } from "./page-pictures.js";
 import { CAPTURE_PROFILE_V1, CAPTURE_PROFILE_V2 } from "./profile.js";
 import type { CaptureService } from "./service.js";
+import { prepareOrdinaryPdfSpotlight, type OrdinaryPdfSpotlightPlan, type OrdinaryPdfSpotlightDelivery } from "./ordinary-pdf-spotlight.js";
+import type { PdfCropAuthority } from "./pdf-crop-worker.js";
+import type { PdfCropSandbox } from "./pdf-crop-sandbox.js";
+import type { PdfSequenceBuildBudget } from "./pdf-spotlight-sequence.js";
 import { readSuppliedPicture, type SuppliedPictureReadOptions, type PictureRect } from "./supplied-picture.js";
 
 type CapturePort = Pick<CaptureService,
@@ -55,6 +59,7 @@ export interface WebpageCaptureResult {
   readonly selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
   /** Explicitly selected and verified original; the registered raster remains
    * the unchanged Page identity, not a fallback rendering for this pin. */
+  readonly ordinaryPdfDelivery?: OrdinaryPdfSpotlightDelivery;
   readonly researchPdf?: { readonly path: string; readonly pin: ResearchPdfPagePinV1;
     readonly manifest: ResearchPdfPageManifestV1 };
 }
@@ -67,6 +72,9 @@ export interface WebpagePrepMediaOptions {
   /** The current authorized, versioned authored occurrence. */
   readonly reference: DraftOccurrenceReference;
   readonly service: CapturePort;
+  /** Limit this run to exact occurrences; every other visual is neither read nor
+   * captured. A frozen Build must never reach URL acquisition for its neighbours. */
+  readonly only?: ReadonlySet<string>;
   /** Capture IDs whose origin the trusted host recorded as user supplied. */
   /** Exact pinned reads use the host's current authorized ports, never a URL fallback. */
   readonly pinnedLocal?: Parameters<typeof readPinnedLocalCapture>[0];
@@ -79,6 +87,19 @@ export interface WebpagePrepMediaOptions {
     readonly authorize: ResearchPdfAttachmentAuthority;
     readonly inspect: ResearchPdfInspector;
     readonly signal?: AbortSignal;
+  };
+  /** Internal ordinary capability, off by default. Previously pinned Build
+   * requests replay even with new selection disabled. Never author this field. */
+  readonly ordinaryPdf?: {
+    readonly enabled: boolean;
+    readonly sandbox: PdfCropSandbox;
+    readonly budget: PdfSequenceBuildBudget;
+    readonly signal?: AbortSignal;
+    readonly requests: ReadonlyMap<string, {
+      readonly selection: "new" | "retained";
+      readonly plan: OrdinaryPdfSpotlightPlan;
+      readonly local?: { readonly saved: PdfCropAuthority["saved"]; readonly service: PdfCropAuthority["service"] };
+    }>;
   };
   readonly suppliedPictures?: Pick<SuppliedPictureReadOptions, "authorization" | "references" | "store"> & {
     readonly captureIds: ReadonlySet<string>;
@@ -140,7 +161,7 @@ function validateStored(value: unknown, projectId: string, urlDigest: string): S
 
 export class ProjectWebpageStillStore {
   constructor(private readonly projectRoot: string,
-    private readonly directoryName: "Webpage Captures" | "Pinned PDF Crops" = "Webpage Captures") {
+    private readonly directoryName: "Webpage Captures" | "Pinned PDF Crops" | "Pinned PDF Mattes" = "Webpage Captures") {
     if (!resolve(projectRoot).startsWith("/") || !projectRoot.startsWith("/")) {
       throw new TypeError("trusted project root must be absolute");
     }
@@ -165,7 +186,7 @@ export class ProjectWebpageStillStore {
     const directory = this.directory(urlDigest);
     let directoryStat;
     try {
-      if (this.directoryName === "Pinned PDF Crops" && !(await lstat(join(this.projectRoot, this.directoryName))).isDirectory())
+      if (this.directoryName !== "Webpage Captures" && !(await lstat(join(this.projectRoot, this.directoryName))).isDirectory())
         throw new Error("unsafe webpage still store root");
       directoryStat = await lstat(directory);
     } catch (error) {
@@ -401,8 +422,18 @@ export async function preparePublicWebpageVisuals(
   const store = new ProjectWebpageStillStore(options.projectRoot);
   const captures: WebpageCaptureResult[] = [];
   const usedPdfPins = new Set<string>();
+  const usedOrdinaryPdf = new Set<string>();
   const preparePayload = async (payload: VisualPayload, owner: OccurrenceMediaResolutionV2["owner"]): Promise<void> => {
+    if (options.only && !options.only.has(payload.payloadId)) return;
     const selectedPdf = options.researchPdf?.pins.get(payload.payloadId);
+    const ordinary = options.ordinaryPdf?.requests.get(payload.payloadId);
+    if (ordinary && (payload.pictureKind !== "capture" ||
+        (payload.source.kind !== "research_page_revision" && !(payload.source.kind === "capture_revision" && payload.source.identity))))
+      throw new Error("Ordinary PDF Build requires an exact selected Page occurrence.");
+    if (ordinary && ordinary.selection !== "retained" && !options.ordinaryPdf?.enabled)
+      throw new Error("New ordinary PDF Build selection is disabled.");
+    if (ordinary && (payload.source.kind === "research_page_revision" ? (!selectedPdf || ordinary.local) : !ordinary.local))
+      throw new Error("Ordinary PDF Build pin does not match its selected Page kind.");
     if (selectedPdf && (payload.pictureKind !== "capture" || payload.source.kind !== "research_page_revision"))
       throw new Error("Research PDF pin does not identify a Research Page occurrence.");
     if (payload.pictureKind !== "capture") return;
@@ -425,16 +456,25 @@ export async function preparePublicWebpageVisuals(
           const pin = readResearchPdfPagePin(selectedPdf);
           if (!isDeepStrictEqual(pin.source, source)) throw new Error("Research PDF pin does not match the saved Page identity.");
           const client = options.researchPages;
-          const attached = await attachPinnedResearchPdf({ projectRoot: options.projectRoot,
+          const attachment = { projectRoot: options.projectRoot,
             projectId: options.projectId, principal: options.principal, reference, pin,
             mode: options.researchPdf.mode, authorize: options.researchPdf.authorize, inspect: options.researchPdf.inspect,
             ...(client?.exactPagePdf && { client: { exactPagePdf: client.exactPagePdf.bind(client) } }),
-            ...(options.researchPdf.signal && { signal: options.researchPdf.signal }), validateRevision: validateGroups });
+            ...(options.researchPdf.signal && { signal: options.researchPdf.signal }), validateRevision: validateGroups };
+          const attached = await attachPinnedResearchPdf(attachment);
+          const delivery = ordinary && options.ordinaryPdf ? await prepareOrdinaryPdfSpotlight({
+            projectRoot: options.projectRoot, reference, principal: options.principal,
+            sandbox: options.ordinaryPdf.sandbox,
+            ...(options.researchPdf.signal && { signal: options.researchPdf.signal }),
+            research: attachment,
+          }, ordinary.plan, options.ordinaryPdf.budget) : undefined;
+          if (delivery) usedOrdinaryPdf.add(payload.payloadId);
           usedPdfPins.add(payload.payloadId);
           captures.push({ payloadId: payload.payloadId, label: "Pinned Research PDF Page",
             status: attached.reused ? "reused" : "ready", reason: null, rasterPath: attached.rasterPath,
             captureId: source.captureId, revisionId: null, artifactDigest: source.rasterDigest,
-            selectedPage: source, owner, researchPdf: { path: attached.pdfPath, pin: attached.pin, manifest: attached.manifest } });
+            selectedPage: source, owner, researchPdf: { path: attached.pdfPath, pin: attached.pin, manifest: attached.manifest },
+            ...(delivery && { ordinaryPdfDelivery: delivery }) });
           return;
         }
         if (!options.researchPages) throw new Error("Exact Research Page read is unavailable.");
@@ -451,10 +491,26 @@ export async function preparePublicWebpageVisuals(
         bytes = await readPinnedLocalCapture(options.pinnedLocal, identity, reference, options.principal);
       }
       const still = await publishPinnedPageStill(options.projectRoot, options.projectId, identity, bytes);
+      let delivery: OrdinaryPdfSpotlightDelivery | undefined;
+      if (ordinary?.local && options.ordinaryPdf) {
+        const { saved, service } = ordinary.local;
+        const pin = saved.pin;
+        if (!("revisionId" in identity) || pin.projectId !== options.projectId ||
+            pin.captureId !== identity.captureId || pin.revisionId !== identity.revisionId ||
+            pin.rasterDigest !== identity.rasterDigest || pin.rasterArtifactId !== identity.artifactId ||
+            saved.useDecisionId !== identity.useDecisionId ||
+            (identity.selectionReferenceDigest && saved.selectionReferenceDigest !== identity.selectionReferenceDigest))
+          throw new Error("Ordinary local PDF pin does not match the registered Page.");
+        delivery = await prepareOrdinaryPdfSpotlight({ projectRoot: options.projectRoot, reference,
+          principal: options.principal, service, saved, sandbox: options.ordinaryPdf.sandbox,
+          ...(options.ordinaryPdf.signal && { signal: options.ordinaryPdf.signal }) },
+        ordinary.plan, options.ordinaryPdf.budget);
+        usedOrdinaryPdf.add(payload.payloadId);
+      }
       captures.push({ payloadId: payload.payloadId, label: "Pinned Page", status: still.reused ? "reused" : "ready",
         reason: null, rasterPath: still.path, captureId: identity.captureId,
         revisionId: "revisionId" in identity ? identity.revisionId : null, artifactDigest: identity.rasterDigest,
-        selectedPage: identity, owner });
+        selectedPage: identity, owner, ...(delivery && { ordinaryPdfDelivery: delivery }) });
       return;
     }
     if (source.kind === "capture_revision" && options.suppliedPictures?.captureIds.has(source.captureId)) {
@@ -504,6 +560,8 @@ export async function preparePublicWebpageVisuals(
   }
   if (options.researchPdf && [...options.researchPdf.pins.keys()].some(id => !usedPdfPins.has(id)))
     throw new Error("Research PDF pin does not identify a saved Page occurrence.");
+  if (options.ordinaryPdf && [...options.ordinaryPdf.requests.keys()].some(id => !usedOrdinaryPdf.has(id)))
+    throw new Error("Ordinary PDF Build request does not identify a saved Page occurrence.");
   return { document, captures };
 }
 
@@ -516,6 +574,11 @@ export async function bindVerifiedPageOccurrence(
   capture: WebpageCaptureResult, descriptor: OccurrenceMediaResolutionV2,
 ): Promise<OccurrenceMediaResolutionV2> {
   if (capture.researchPdf) throw new Error("A pinned Research PDF requires the PDF Spotlight media preparation path.");
+  if (capture.ordinaryPdfDelivery) throw new Error("A pinned local PDF requires the PDF Spotlight media preparation path.");
+  return bindQualifiedPage(capture, descriptor);
+}
+
+async function bindQualifiedPage(capture: WebpageCaptureResult, descriptor: OccurrenceMediaResolutionV2): Promise<OccurrenceMediaResolutionV2> {
   const page = capture.selectedPage;
   if (!page || !capture.owner || !capture.rasterPath ||
       (capture.status !== "ready" && capture.status !== "reused") ||
@@ -530,4 +593,55 @@ export async function bindVerifiedPageOccurrence(
     throw new Error("Verified Page raster changed before binding.");
   }
   return { ...descriptor, selectedPage: structuredClone(page) };
+}
+
+/** Path-free compiler data plus exact project-local locators for the trusted
+ * frozen Build snapshot. The raster remains the independent source descriptor. */
+export async function bindVerifiedOrdinaryPdfOccurrence(
+  capture: WebpageCaptureResult, descriptor: OccurrenceMediaResolutionV2,
+): Promise<{ descriptor: OccurrenceMediaResolutionV2; delivery: OrdinaryPdfDeliveryV1; mediaPaths: Record<string, string> }> {
+  const prepared = capture.ordinaryPdfDelivery;
+  if (!prepared) throw new Error("Missing verified ordinary PDF delivery.");
+  const bound = await bindQualifiedPage(capture, descriptor);
+  const selectedPage = bound.selectedPage!;
+  const pin = prepared.pin;
+  const research = "researchPin" in pin ? pin.researchPin : undefined;
+  if (research ? !isDeepStrictEqual(research.source, selectedPage) || !capture.researchPdf ||
+      !isDeepStrictEqual(research, capture.researchPdf.pin) :
+      !("revisionId" in selectedPage) || !("revisionId" in pin) ||
+      pin.captureId !== selectedPage.captureId || pin.revisionId !== selectedPage.revisionId ||
+      pin.rasterArtifactId !== selectedPage.artifactId || pin.rasterDigest !== selectedPage.rasterDigest ||
+      pin.projectId !== selectedPage.projectId) throw new Error("Ordinary PDF and registered Page pin differ.");
+  const representation = "researchPin" in pin ? pin.researchPin : pin;
+  const mediaPaths: Record<string, string> = {};
+  const artifact = (key: string, path: string, picture: { digest: string; width: number; height: number }) => {
+    mediaPaths[key] = path;
+    return { digest: picture.digest, width: picture.width, height: picture.height };
+  };
+  const segments: OrdinaryPdfDeliveryV1["segments"] = prepared.segments.map(segment => {
+    const { firstFrame, endFrame } = segment;
+    const prefix = `ordinary-pdf:${capture.payloadId}:${firstFrame}`;
+    const frames = prepared.cameraFrames.slice(firstFrame, endFrame).map(sample => structuredClone(sample));
+    if (segment.kind === "fill") return { kind: "fill", firstFrame, endFrame, frames };
+    const mattes = segment.mattes.map(matte => ({
+      firstFrame: matte.firstFrame, endFrame: matte.endFrame,
+      pictureDigest: matte.receipt.picture.hash,
+      receiptDigest: digest(canonicalJson(matte.receipt as unknown as JsonValue)),
+      artifact: artifact(`${prefix}:matte:${matte.firstFrame}`, matte.path, matte),
+    }));
+    if (segment.kind === "still") return { kind: "still", firstFrame, endFrame, frames, mattes,
+      sourceToDerived: segment.sourceToDerived, sourceCoverage: segment.sourceCoverage,
+      picture: artifact(`${prefix}:picture`, segment.picture.path, segment.picture.verified) };
+    mediaPaths[`${prefix}:manifest`] = segment.picture.manifestPath;
+    return { kind: "sequence", firstFrame, endFrame, cameraBaked: true, manifestDigest: segment.picture.manifestDigest, mattes,
+      frames: segment.picture.manifest.frames.map(frame => ({
+        frame: frame.frame, geometry: structuredClone(frame.geometry),
+        picture: artifact(`${prefix}:frame:${frame.frame}`, join(segment.picture.path, frame.name), frame),
+      })) };
+  });
+  return { descriptor: bound, mediaPaths, delivery: { payloadId: bound.payloadId, pin: {
+    projectId: pin.projectId, selectedPage, rasterArtifactId: representation.rasterArtifactId,
+    pdfArtifactId: representation.pdfArtifactId, pdfDigest: representation.pdfDigest,
+    manifestDigest: representation.manifestDigest, pageIndex: research?.pageIndex ?? 1,
+  }, clock: prepared.clock, output: prepared.output, boundaryFill: prepared.boundaryFill, segments } };
 }
