@@ -321,3 +321,30 @@ def test_a_dissolve_built_as_a_plain_cut_does_not_stop_a_length_change(
     assert report["status"] == "updated" and not report["rowsRefused"]
     _assert_at_the_script(case)
     _assert_reads_back(case)
+
+
+def test_a_plain_cut_keeps_its_message_when_one_of_two_changes_is_chosen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Row 1 alone moves the cut from 20 to 24. Row 4 waits for the next update."""
+    old = _compiled(monkeypatch, "build-1", FOUR)
+    new = _compiled(monkeypatch, "build-2", [(1, 14), (2, 10), (3, 10), (4, 16)])
+    for script, cut in ((old, 20), (new, 24)):
+        _dissolve(script, 2, 3, cut)
+        script[1]["transitions"][0] |= {
+            "disposition": "cut_insufficient_handles",
+            "reason": f"Transition d (2 -> 3) at frame {cut}: no spare frames",
+        }
+    case = Finished(tmp_path, monkeypatch, old, new)
+    report = case.run(["1"])
+    assert [row["label"][:5] for row in report["rowsUpdated"]] == ["Row 1"]
+    _assert_reads_back(case)
+    (kept,) = timeline_baseline.load_baseline(case.output).manifest["transitions"]
+    assert (kept["boundaryFrame"], kept["reason"]) == (
+        24,
+        "Transition d (2 -> 3) at frame 24: no spare frames",
+    )
+    case.baseline, case.output = case.output, tmp_path / "next"
+    assert case.run("safe")["status"] == "updated"
+    _assert_at_the_script(case)
+    _assert_reads_back(case)
