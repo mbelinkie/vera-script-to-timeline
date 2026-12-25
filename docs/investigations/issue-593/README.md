@@ -116,12 +116,13 @@ real project during these steps. Stop at the first failure; nothing is retried.
 9. Check what the scripts do not cover, one disposable build each: a later row
    with a still, a placeholder and a sound effect (1); a new row with a still
    (7); a later row whose picture you slowed down and whose sound you gave a
-   fade (1); a dissolve you made on a cut that opens, which must be refused
-   before anything changes; an audio crossfade on a later row, and a locked
-   track, to see whether VERA refuses before it edits; a row that keeps its file
-   and changes only its in point (8); the last row removed, with and without a
-   clip of yours after it (4); a music bed over a removed row and over a new
-   row.
+   fade (1); a later row whose picture you trimmed at its start; a dissolve you
+   made on a cut that opens, which must be refused before anything changes; an
+   audio crossfade on a later row, and a locked track, to see whether VERA
+   refuses before it edits; a row that keeps its file and changes only its in
+   point (8); the last row removed, with and without a clip of yours after it
+   (4); a music bed with a fade over a row that gets longer, over a removed row
+   and over a new row.
 10. Check the way back after a stopped update (12), once with Live Save on and
     once with it off (Resolve's Preferences, User, Project Save and Load). Set
     it, then:
