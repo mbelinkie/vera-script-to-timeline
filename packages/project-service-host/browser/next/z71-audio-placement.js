@@ -75,3 +75,24 @@ export function matchesAudioPlacement(prior, next, source, cueId, placement) {
     pin?.researchProjectId === source.researchProjectId && pin.itemId === source.itemId &&
     pin.itemVersion === source.itemVersion && pin.sourceVersion === source.sourceVersion;
 }
+
+/** A level edit is bound to the exact saved occurrence and row revision. */
+export function audioLevelIntent(document, cue, level) {
+  if (!cue || !["full", "low"].includes(level) || !cue.settings ||
+      (cue.settings.level ?? "full") === level) return null;
+  const matches = (document?.rowAudioSpans ?? []).filter(item => item.id === cue.id);
+  const revision = document?.rowEditRevision ?? 0;
+  if (matches.length !== 1 || !same(matches[0], cue) ||
+      !Number.isSafeInteger(revision) || revision < 0 || revision === Number.MAX_SAFE_INTEGER) return null;
+  return { kind: "edit_saved_row_audio", cueId: cue.id, expectedRevision: revision, edit: { kind: "level", level } };
+}
+
+export function matchesAudioLevelEdit(prior, next, command) {
+  const expected = structuredClone(prior);
+  const cue = expected.rowAudioSpans?.find(item => item.id === command.cueId);
+  if (!cue || !same(audioLevelIntent(prior, cue, command.edit?.level), command)) return false;
+  if (command.edit.level === "low") cue.settings.level = "low";
+  else delete cue.settings.level;
+  expected.rowEditRevision = command.expectedRevision + 1;
+  return same(expected, next);
+}

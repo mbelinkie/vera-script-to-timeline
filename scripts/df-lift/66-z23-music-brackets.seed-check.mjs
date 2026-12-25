@@ -106,7 +106,7 @@ async function verify(next, viewport, bed) {
     [{ id: bed.id, cell: bed.rows[0], text: "♪" + bed.title + bed.duration, beforeProse: true }]);
   assert.equal(seen.faces[0].label, bed.faceLabel);
   assert.equal(seen.faces[0].expanded, "false");
-  assert.equal(seen.faces[0].unwired, true);
+  assert.equal(seen.faces[0].unwired, false);
   assert.deepEqual(seen.caps.map(({ edge, bed: id, row, word, glyph, tag }) => ({ edge, id, row, word, glyph, tag })), [
     { edge: "s", id: bed.id, row: bed.rows[0], word: bed.startToken, glyph: JSON.stringify("⌈♪⁠"), tag: "SPAN" },
     { edge: "e", id: bed.id, row: bed.rows[2], word: bed.endToken, glyph: JSON.stringify("⁠♪⌋"), tag: "SPAN" },
@@ -142,18 +142,21 @@ export default {
   async afterLoad({ next, viewport }, bed) {
     await verify(next, viewport, bed);
     await verifyCounts(next, 1);
-    // The face looks as designed and is not wired: "Not available yet" only on hover or focus.
+    // DF-71 turns the saved Music face into the real S17 opener.
     const face = next.locator('[data-z23-face="' + bed.id + '"] button');
-    const note = () => face.evaluate(el => getComputedStyle(el, "::after").display);
-    assert.equal(await note(), "none");
-    await face.hover();
-    assert.equal(await note(), "block");
-    assert.equal(await face.evaluate(el => getComputedStyle(el, "::after").content), JSON.stringify("Not available yet"));
+    const panel = next.locator('[data-z70-audio-editable]');
     await face.click();
-    await next.mouse.move(0, 0);
+    await panel.waitFor();
+    assert.equal(await panel.getAttribute("data-z70-dark-panel"), bed.id);
+    assert.equal(await face.getAttribute("aria-expanded"), "true");
+    await panel.locator('[data-f="fclose"]').click();
+    await panel.waitFor({ state: "detached" });
     await face.focus();
     await next.keyboard.press("Enter");
-    assert.equal(await face.getAttribute("aria-expanded"), "false");
+    await panel.waitFor();
+    assert.equal(await panel.getAttribute("data-z70-dark-panel"), bed.id);
+    await panel.locator('[data-f="fclose"]').click();
+    await panel.waitFor({ state: "detached" });
     await face.blur();
     console.log("Z23 saved music bed:", bed.title, bed.rows.length, "rows", viewport);
   },
@@ -210,12 +213,18 @@ export default {
           await verifyCounts(next, 2);
           for (const bed of beds) await verify(next, viewport, bed);
           const second = next.locator('[data-z23-face="' + beds[1].id + '"] button');
-          await second.hover();
-          assert.equal(await second.evaluate(el => getComputedStyle(el, "::after").content), JSON.stringify("Not available yet"));
+          const panel = next.locator("[data-z70-audio-editable]");
           await second.click();
+          await panel.waitFor();
+          assert.equal(await panel.getAttribute("data-z70-dark-panel"), beds[1].id);
+          await panel.locator('[data-f="fclose"]').click();
+          await panel.waitFor({ state: "detached" });
           await second.focus();
           await next.keyboard.press("Enter");
-          assert.equal(await second.getAttribute("aria-expanded"), "false");
+          await panel.waitFor();
+          assert.equal(await panel.getAttribute("data-z70-dark-panel"), beds[1].id);
+          await panel.locator('[data-f="fclose"]').click();
+          await panel.waitFor({ state: "detached" });
           await second.blur();
           await next.mouse.move(0, 0);
           assert.deepEqual(await readSaved(), saved, "variant remains read-only");

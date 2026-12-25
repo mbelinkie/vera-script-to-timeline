@@ -55,7 +55,7 @@ function presentationOf(doc, card) {
   return presentationOwner(doc, card)?.payload.youtubePresentation;
 }
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
-import { audioIntent, matchesAudioPlacement } from "./z71-audio-placement.js";
+import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit } from "./z71-audio-placement.js";
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
@@ -1412,6 +1412,28 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return result.finally(() => {
         placementPending = false;
         changed();
+      });
+    },
+    /** Occurrence-owned audio edit, one ordinary revisioned save and Undo. */
+    setAudioLevel(cue, level, current = () => true) {
+      const snapshot = structuredClone(cue);
+      return run(async () => {
+        group = null;
+        refusal = "";
+        if (!current() || !read().writable || !await acknowledged())
+          return refuse("Finish saving the script before editing audio.");
+        const prior = document;
+        const command = audioLevelIntent(prior, snapshot, level);
+        if (!current() || !command) return refuse("The audio cue changed or already has that level.");
+        let next;
+        try {
+          next = await apply(prior, command, { expectedRowEditRevision: command.expectedRevision });
+        } catch (error) { return refuse(error.message || "The audio edit was refused."); }
+        if (!current() || document !== prior || !matchesAudioLevelEdit(prior, next, command))
+          return refuse("The audio edit could not be confirmed.");
+        commit({ document: prior, label: "Change audio level", focus: null, reverseFocus: null }, next);
+        if (!await acknowledged()) return { ok: false, committed: true, message: read().message };
+        return { ok: true, undoToken: undoEpoch };
       });
     },
     /** #961: slow clip/Stash acquisition never occupies the authoring queue. */

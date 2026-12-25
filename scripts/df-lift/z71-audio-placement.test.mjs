@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { audioChoice, audioIntent, matchesAudioPlacement } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
+import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
 import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 const id = n => "11111111-2222-4333-8444-" + String(n).padStart(12, "0");
@@ -67,4 +67,57 @@ test("slow clip preparation leaves the authoring queue free; changed narration r
   } finally { release(); }
   assert.equal((await placement).ok, false);
   assert.ok(!calls.some(path => path.endsWith("research-clip-audio-insert")));
+});
+
+test("Full and Low change only the exact occurrence and preserve clip overlap provenance", () => {
+  const before = { ...doc, rowAudioSpans: [cue, { ...structuredClone(cue), id: id(10) }] };
+  const command = audioLevelIntent(before, cue, "low");
+  assert.deepEqual(command, { kind: "edit_saved_row_audio", cueId, expectedRevision: 0,
+    edit: { kind: "level", level: "low" } });
+  const low = structuredClone(before);
+  low.rowEditRevision++;
+  low.rowAudioSpans[0].settings.level = "low";
+  assert.ok(matchesAudioLevelEdit(before, low, command));
+  assert.equal(audioLevelIntent(low, cue, "low"), null);
+  const fullCommand = audioLevelIntent(low, low.rowAudioSpans[0], "full");
+  const full = structuredClone(before); full.rowEditRevision = 2;
+  assert.ok(matchesAudioLevelEdit(low, full, fullCommand));
+  const wrong = structuredClone(low);
+  wrong.rowAudioSpans[1].settings.level = "low";
+  assert.equal(matchesAudioLevelEdit(before, wrong, command), false);
+  delete wrong.rowAudioSpans[0].settings.overlapPolicy;
+  assert.equal(matchesAudioLevelEdit(before, wrong, command), false);
+  assert.equal(audioLevelIntent({ ...before, rowAudioSpans: [cue, cue] }, cue, "low"), null);
+});
+
+test("saved audio level edits use the row revision, ordinary save and exact Undo", async () => {
+  const before = { ...doc, rowAudioSpans: [cue] };
+  const requests = [];
+  let revision = 1;
+  const writer = createScriptWriter({ projectId, head: { document: before, revision,
+    digest: "sha256:" + "0".repeat(64) }, headers: {}, request: async (path, init) => {
+      const body = JSON.parse(init.body);
+      requests.push({ path, method: init.method, body });
+      if (path === "/authoring/command") {
+        assert.deepEqual(body.command, audioLevelIntent(before, cue, "low"));
+        assert.equal(body.expectedRowEditRevision, 0);
+        const next = structuredClone(body.document);
+        next.rowEditRevision++;
+        next.rowAudioSpans[0].settings.level = "low";
+        return { ok: true, json: async () => ({ ok: true, document: next }) };
+      }
+      assert.equal(init.method, "PUT");
+      return { ok: true, json: async () => ({ revision: ++revision, digest: "sha256:" + "1".repeat(64) }) };
+    } });
+  assert.equal((await writer.setAudioLevel(cue, "low")).ok, true);
+  await writer.settled();
+  assert.equal(writer.read().save, "saved");
+  assert.equal(writer.read().document.rowAudioSpans[0].settings.level, "low");
+  assert.equal(writer.read().undo.at(-1).label, "Change audio level");
+  assert.equal((await writer.setAudioLevel(cue, "full")).ok, false);
+  assert.equal(requests.filter(r => r.path === "/authoring/command").length, 1);
+  await writer.undo();
+  await writer.settled();
+  assert.deepEqual(writer.read().document.rowAudioSpans, before.rowAudioSpans);
+  assert.equal(requests.filter(r => r.method === "PUT").length, 2);
 });

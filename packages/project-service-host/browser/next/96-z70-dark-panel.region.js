@@ -7,6 +7,7 @@ export default {
   id: "z70-dark-panel",
   styleOrder: 170,
   shouldLoadStyles(ctx) {
+    if (ctx.edits?.audioCueId) return true;
     const requested = requestedFloat(ctx.params);
     if (requested === "music") {
       return Boolean(firstSavedMusicPanel(ctx.savedProject?.head?.document));

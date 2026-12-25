@@ -156,6 +156,7 @@ export function createEdits({ document, status, remount }) {
   let restoreTyping, paintTyping;
   // Session-only selection survives the writer’s region remount.
   let footage = null;
+  let audioCueId = null;
   // #1839: the one trim whose first save failed. Attaching a writer ends it.
   let unsavedTrim = null;
   const matchesTrimReceipt = (state, receipt) => !!state && state.undoEpoch === receipt.undoToken &&
@@ -371,7 +372,7 @@ export function createEdits({ document, status, remount }) {
       });
       return true;
     },
-    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; unsavedTrim = null; writer = next; notify(); },
+    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; unsavedTrim = null; audioCueId = null; writer = next; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
     writingTarget(target) {
       return writing && (target === writing.sink ||
@@ -426,6 +427,27 @@ export function createEdits({ document, status, remount }) {
     },
     releaseRestore(token) { return writer?.releaseRestore(token) ?? false; },
     completeRestore(token) { return writer?.completeRestore(token) ?? false; },
+    get audioCueId() { return audioCueId; },
+    async openAudio(cueId) {
+      const owner = writer;
+      if (!edits.writable || !owner.read().document.rowAudioSpans?.some(cue => cue.id === cueId)) return;
+      audioCueId = cueId;
+      await owner.settled();
+      if (owner === writer && audioCueId === cueId) await redraw(null);
+    },
+    async closeAudio() {
+      audioCueId = null;
+      if (writer) await redraw(null);
+    },
+    async setAudioLevel(cue, level) {
+      const owner = writer, sequence = ++receiptSequence;
+      if (!edits.writable || audioCueId !== cue.id) return { ok: false };
+      const result = await owner.setAudioLevel(cue, level, () => owner === writer && audioCueId === cue.id);
+      if (owner !== writer) return result;
+      if (result.ok || result.committed) await redraw(null);
+      await actionReceipt(owner, sequence, result, "Audio level changed.");
+      return result;
+    },
     get footage() { return footage; },
     closeFootage() { footage = null; },
     async openFootage(card, trim = false) {

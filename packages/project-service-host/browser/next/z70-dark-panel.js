@@ -4,7 +4,7 @@ import { pinnedLowerThirdSchema } from "./z72-pinned-schema.js";
 import { createLowerThirdPanel, lowerThirdTemplate, resizeLowerThirdPanel } from "./z72-lower-third.js";
 import { instantiate as side } from "./z70-side-shell.generated.js";
 import { instantiate as header } from "./z70-side-header.generated.js";
-import { firstSavedMusicPanel } from "./z70-dark-panel-model.js";
+import { firstSavedMusicPanel, savedMusicPanels } from "./z70-dark-panel-model.js";
 
 export function createFloatingPanel(document, viewport, cue) {
   const root = createFloatingShell(document, viewport, "Trim and timing · ♪ " + cue.title);
@@ -88,9 +88,30 @@ export function createSidePanel(document, viewport, title) {
 }
 
 export function mountZ70(ctx, pinned = pinnedLowerThirdSchema) {
-  const request = requestedFloat(ctx.params);
+  const editable = ctx.edits?.writable && !ctx.isolated;
+  const selected = editable ? ctx.edits.audioCueId : null;
+  // The ordinary Music face is a real button; the diagnostic query preview
+  // remains read-only. The selection survives script region redraws.
+  if (editable) {
+    const faces = ctx.frame.querySelectorAll("[data-bed-face]");
+    const open = event => {
+      const face = event.target.closest?.("[data-bed-face]");
+      if (!face || !ctx.frame.contains(face)) return;
+      event.preventDefault();
+      void ctx.edits.openAudio(face.getAttribute("data-bed-face"));
+    };
+    for (const face of faces) {
+      face.removeAttribute("data-z23-unwired");
+      face.setAttribute("aria-expanded", String(face.getAttribute("data-bed-face") === selected));
+    }
+    ctx.frame.addEventListener("click", open);
+    ctx.defer(() => ctx.frame.removeEventListener("click", open));
+  }
+  const request = selected ? "music" : requestedFloat(ctx.params);
   if (!request) return;
-  const cue = request === "music" ? firstSavedMusicPanel(ctx.savedProject?.head?.document) : null;
+  const cue = request === "music" ? (selected
+    ? savedMusicPanels(ctx.savedProject?.head?.document).find(item => item.id === selected)
+    : firstSavedMusicPanel(ctx.savedProject?.head?.document)) : null;
   const fields = request === "lower-third" ? selectedLowerThird(ctx.savedProject, pinned) : null;
   // Revision mismatch is an inline Z72 alert, never a floating dialog.
   if (!cue && (!fields || fields.schemaStatus === "revision-mismatch")) return;
@@ -106,6 +127,13 @@ export function mountZ70(ctx, pinned = pinnedLowerThirdSchema) {
   const renderMusic = () => {
     dispose();
     owned = createFloatingPanel(ctx.document, ctx.viewport(), cue); owned = ctx.composeZ71Music?.(owned, cue) ?? owned;
+    if (selected) {
+      owned.setAttribute("data-z70-audio-editable", "");
+      const close = owned.querySelector('[data-f="fclose"]');
+      close.disabled = false;
+      for (const attr of ["disabled", "aria-disabled", "tabindex"]) close.removeAttribute(attr);
+      close.addEventListener("click", () => void ctx.edits.closeAudio());
+    }
     ctx.frame.append(owned);
   };
   if (cue) {
