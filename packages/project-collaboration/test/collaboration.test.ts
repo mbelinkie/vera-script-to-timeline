@@ -134,6 +134,7 @@ describe("#1193 retained draft client", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(item.retainedRestoreDrafts).toEqual([]);
+    expect(item.restoreDraftReadState).toBe("loading");
     expect(notify).not.toHaveBeenCalled();
   });
 
