@@ -150,6 +150,12 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
         expect(await discussion.locator("textarea, [data-cmt-post], [data-cmt-resolve], [data-cmt-editbtn], [data-cmt-delbtn]").count(), who).toBe(0);
         await page.context().close();
       }
+      // Restored while someone has the thread open: they can write in it without a reload.
+      const open = await read("viewer");
+      await set("active");
+      await open.discussion.locator("[data-cmt-composer]").waitFor({ timeout: 20_000 });
+      expect(await open.discussion.innerText()).not.toContain("nobody can comment");
+      await open.page.context().close();
     } finally { await set("active"); }
     expect(h.errors).toEqual([]);
   }, 90_000);
@@ -164,5 +170,10 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
     const request = ((path: string, init: RequestInit = {}) => fetch(origin + path, { ...init,
       headers: { ...init.headers as Record<string, string>, cookie: "s=owner", origin, "sec-fetch-site": "same-origin" } })) as typeof fetch;
     await expect(readProjectSession(id, "", request, { includeHeaderContext: true })).rejects.toMatchObject({ reason: "archived" });
+    // The page itself says so in words, at the address people use.
+    const page = await h.open("owner");
+    await page.goto(`${origin}/?project=${id}`);
+    await page.getByText("This project is archived and has no script yet. A Producer can restore it from the project list.").waitFor();
+    await page.context().close();
   }, 60_000);
 });

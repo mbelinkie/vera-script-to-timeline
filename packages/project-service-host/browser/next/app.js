@@ -196,6 +196,8 @@ function regionReceipt(project) {
         context.memberCount = null;
       }
       syncSpelling();
+      // An open discussion shows or hides its writing controls at once.
+      if (commentAccount?.setArchived(fresh.archived === true)) frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
       return left;
     } };
   if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
