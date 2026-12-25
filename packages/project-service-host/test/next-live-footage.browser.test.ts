@@ -62,7 +62,7 @@ it("decodes actual PNG, JPEG and WebP bytes before publishing either picture rou
     const results = await page.evaluate(async () => {
       const modulePath = "/next/card-pictures.js";
       const { createCardPictures } = await import(modulePath) as {
-        createCardPictures(options: { headers: object; request: () => Promise<Response> }): {
+        createCardPictures: (options: { headers: object; request: () => Promise<Response> }) => {
           load(path: string, body: object): Promise<string | null>;
           loadClipPicture(path: string): Promise<string | null>;
           dispose(): void;
@@ -117,7 +117,7 @@ it("keeps the real Footage card empty on corrupt frame replies at both sizes (#1
       // Observe native completion without replacing the browser's decoder or
       // changing its result. This distinguishes settled failure from loading.
       await page.addInitScript(() => {
-        window.createImageBitmap = new Proxy(window.createImageBitmap, {
+        window.createImageBitmap = new Proxy(window.createImageBitmap.bind(window), {
           apply(target, receiver, args: unknown[]) {
             const result = Reflect.apply(target, receiver, args) as Promise<ImageBitmap>;
             if (!(args[0] instanceof Blob) || args[0].size !== 3) return result;
