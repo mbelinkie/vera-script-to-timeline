@@ -114,6 +114,40 @@ describe("recording status of the saved script", () => {
     await expect(h.recordings.status(PROJECT, h.viewer)).rejects.toMatchObject({ status: 503, metadata: { operationCode: "SAVED_VERSION_DAMAGED" } });
   });
 
+  it("dates a changed sentence by the save that gave it its words, reading only a few of many saves", async () => {
+    const h = await setup();
+    await h.recordings.publish(PROJECT, h.owner, h.submission);
+    const other = (n: number) => h.save({ ...example().script, title: `Harbor gate ${n}` });
+    for (let n = 0; n < 20; n += 1) await other(n);
+    await h.euros();
+    const { revision } = await h.head();
+    for (let n = 0; n < 40; n += 1) await h.save({ ...example().rewordedScript, title: `Harbor gate, in euros ${n}` });
+    await h.db.exec("ALTER TABLE stt_document_revisions DISABLE TRIGGER USER;" +
+      "UPDATE stt_document_revisions SET created_at='2026-12-01'::timestamptz + revision * interval '1 hour';" +
+      "ALTER TABLE stt_document_revisions ENABLE TRIGGER USER;");
+    const query = vi.spyOn(h.db, "query");
+    const { entries } = await h.recordings.status(PROJECT, h.viewer);
+    expect(entries.map(({ kind, changedAt, addedAt }) => [kind, changedAt, addedAt]))
+      .toEqual([["changed", new Date(Date.parse("2026-12-01T00:00:00Z") + revision * 3_600_000).toISOString(), null]]);
+    expect(entries[0]!.changed.map(([from, to]) => entries[0]!.quote.slice(from, to))).toEqual(["euros"]);
+    const opened = query.mock.calls.filter(([sql]) => sql.includes("document_delta") && sql.includes("r.revision=$2"));
+    expect(opened.length).toBeGreaterThan(0);
+    expect(opened.length).toBeLessThanOrEqual(8);
+  });
+
+  it("a damaged version in History costs only the date, never the list", async () => {
+    const h = await setup();
+    await h.recordings.publish(PROJECT, h.owner, h.submission);
+    await h.euros();
+    for (let n = 0; n < 6; n += 1) await h.save({ ...example().rewordedScript, title: `Harbor gate ${n}` });
+    const { revision } = await h.head();
+    const intact = await h.recordings.status(PROJECT, h.viewer);
+    expect(intact.entries).toMatchObject([{ kind: "changed", changedAt: expect.any(String) as string }]);
+    await h.db.query("ALTER TABLE stt_document_revisions DISABLE TRIGGER USER");
+    await h.db.query("UPDATE stt_document_revisions SET content_digest=$2 WHERE revision>1 AND revision<$1", [revision, `sha256:${"0".repeat(64)}`]);
+    expect(await h.recordings.status(PROJECT, h.viewer)).toEqual({ ...intact, entries: [{ ...intact.entries[0], changedAt: null }] });
+  });
+
   it("answers 'unknown' when asking for the files fails", async () => {
     const h = await setup(() => Promise.reject(new Error("no Mac")));
     await h.recordings.publish(PROJECT, h.owner, h.submission);

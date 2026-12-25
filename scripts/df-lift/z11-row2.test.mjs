@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { URL } from "node:url";
 import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress, closeExtrasAddress, historyAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
 import { mountRow2, renderRow2, row2StyleStates } from "../../packages/project-service-host/browser/next/z11-row2.js";
-import { sidebarClosed, shouldMountLibrary } from "../../packages/project-service-host/browser/next/sidebar-navigation.js";
+import { addressParams, sidebarClosed, shouldMountLibrary } from "../../packages/project-service-host/browser/next/sidebar-navigation.js";
 import { createBodyRow } from "../../packages/project-service-host/browser/next/body-row.js";
 import { sortingAddress } from "../../packages/project-service-host/browser/next/z56-sorting.js";
 import row2Region from "../../packages/project-service-host/browser/next/20-z11-row2.region.js";
@@ -646,4 +646,18 @@ test("Z11 Viewer capture enrolls only its exact state and verifies real account 
     }
   });
   assert.equal(closed, 10);
+});
+
+
+test("DF-65 project-bearing root preserves project identity across existing panel links", () => {
+  const id = "c7120289-0914-5a17-a07c-00c5e7ce3dff";
+  const root = "http://synthetic/?project=" + id.toUpperCase();
+  assert.equal(addressParams(root).get("project"), id);
+  const comments = tabAddress(root, "comments");
+  assert.equal(new URL(comments).pathname, "/");
+  assert.equal(addressParams(comments).get("project"), id);
+  assert.equal(addressParams(comments).get("panel"), "comments");
+  assert.equal(addressParams("http://synthetic/next/?project=" + id).get("project"), id);
+  assert.equal(addressParams("http://synthetic/p/" + id + "/authoring?project=other").get("project"), id);
+  assert.equal(addressParams("http://synthetic/?open=" + id).has("project"), false);
 });

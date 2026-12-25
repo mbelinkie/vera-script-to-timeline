@@ -5,44 +5,56 @@ import { isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
 // Never use this state as an authorization role.
 export const row2States = Object.freeze(["default", "role-producer", "role-viewer", "stash", "comments"]);
 export function row2State(value) {
-  return value === "viewer-comments" || value === "closed" || row2States.includes(value) ? value : "default";
+  return value === "viewer-comments" || value === "recording" || value === "viewer-recording" || value === "closed" || row2States.includes(value) ? value : "default";
+}
+
+/** What an address asks for. VERA's own address names the project in its path (Research #287); /next/ keeps the query. */
+export function addressParams(href) {
+  const { pathname, searchParams } = new URL(href);
+  const addressed = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/authoring$/u.exec(pathname)?.[1];
+  if (addressed) searchParams.set("project", addressed);
+  else if (pathname === "/" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(searchParams.get("project") ?? "")) {
+    searchParams.set("project", searchParams.get("project").toLowerCase());
+  }
+  return searchParams;
 }
 
 // The address selects a real panel or explicit closure. Role templates are
 // never URL-selectable.
 export function sidebarPanel(params) {
   const requested = params?.get("panel");
-  if (requested === "stash" || requested === "comments" || requested === "closed") return requested;
+  if (["stash", "comments", "recording", "closed"].includes(requested)) return requested;
   // r36's srtStart: Sorting opens with Stash where the Library was. Sorting has no Library tab.
   return params?.get("z56-state") === "sorting" ? "stash" : "library";
 }
 
-// Verified read-only members may read Comments but never Stash. Unknown
+// Verified read-only members may read Comments and Recording but never Stash. Unknown
 // receipts render the conservative Library chrome, without granting a tab.
 export function row2Selected(role, requested) {
   if (isAuthoringReadOnly(role)) {
-    return isAuthoringRole(role) && requested === "comments" ? "viewer-comments" : "role-viewer";
+    return isAuthoringRole(role) && (requested === "comments" || requested === "recording") ? "viewer-" + requested : "role-viewer";
   }
-  if (requested === "stash" || requested === "comments" || requested === "closed") return requested;
+  if (["stash", "comments", "recording", "closed"].includes(requested)) return requested;
   return role === "producer" ? "role-producer" : "default";
 }
 
 // Row 2's controls, by the marker each keeps when a redraw replaces the row.
-export const row2TabMarkers = Object.freeze({ library: "data-foot-btn", stash: "data-stash-btn", comments: "data-cmt-view-btn" });
+export const row2TabMarkers = Object.freeze({ library: "data-foot-btn", stash: "data-stash-btn", comments: "data-cmt-view-btn", recording: "data-rec-btn" });
 export const row2Markers = Object.freeze(["data-otosort", "data-oback", "data-undo", "data-undomenu", "data-r32hist-btn",
   "data-cxbtn", ...Object.values(row2TabMarkers), "data-r32build-btn"]);
 
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
   if (state === "closed") return null;
-  return state === "viewer-comments" ? "comments" : state === "stash" || state === "comments" ? state : "library";
+  if (state === "viewer-comments" || state === "viewer-recording") return state.slice("viewer-".length);
+  return state === "stash" || state === "comments" || state === "recording" ? state : "library";
 }
 
 // The address that opens a sidebar tab: the same project, that tab's state.
 export function tabAddress(href, tab) {
   const url = new URL(href);
   if (tab === "library") url.searchParams.delete("panel");
-  else if (tab === "stash" || tab === "comments") url.searchParams.set("panel", tab);
+  else if (tab === "stash" || tab === "comments" || tab === "recording") url.searchParams.set("panel", tab);
   else throw new RangeError("Unknown sidebar tab: " + tab);
   return url.href;
 }
@@ -64,11 +76,17 @@ export function shouldMountLibrary(ctx) {
   return Boolean(ctx.savedProject) && selected === "library";
 }
 
-// Opening a tab or History from the keyboard loads a new address. The arriving
-// page puts focus back where the design's single page would have left it, once,
+/** Show another view of this project: in place (#1982) when the page can, else by loading it. */
+export function openAddress(saved, view, destination) {
+  if (saved?.openView) void saved.openView(destination);
+  else view.location.assign(destination);
+}
+
+// Opening a tab or History from the keyboard changes the address. The arriving
+// view puts focus back where the design's single page would have left it, once,
 // and only at the exact address that was opened.
-// A keyboard or screen-reader press reports no pointer. A real pointer press keeps
-// the plain page load, as the design draws no ring for it.
+// A keyboard or screen-reader press reports no pointer. A real pointer press asks for
+// no focus of its own, as the design draws no ring for it.
 export const pressedWithoutPointer = (event) => !event?.pointerType;
 const arrivalKey = (target) => "vera.next.arrival-focus." + target;
 export function rememberArrival(view, target, destination) {

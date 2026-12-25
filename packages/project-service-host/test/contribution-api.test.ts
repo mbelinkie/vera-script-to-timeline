@@ -153,3 +153,22 @@ it("retains pending contributions and reports partial coverage when nonempty evi
     } finally { spy.mockRestore(); }
   } finally { await h.collaboration.close(); }
 }, 90_000);
+
+it("lets an Editor read contributions and mark them reviewed while the script is locked (#2046)", async () => {
+  const h = await harness();
+  await applyProjectContributionReviewMigration(h.db);
+  const api = createContributionApi(h.auth, new Uint8Array(32).fill(7));
+  type View = { boundaryToken: string; viewToken: string; pendingCount: number };
+  try {
+    await api.read(h.projectId, h.editor, {});
+    const save = (principal: typeof h.owner, expectedRevision: number, title: string) => h.documents.putDocument(h.projectId, principal,
+      { expectedRevision, clientMutationId: randomUUID(), document: { ...h.document, title } });
+    await save(h.owner, 0, "Second draft");
+    await h.collaboration.setScriptLock(h.projectId, h.owner, true);
+    const view = await api.read(h.projectId, h.editor, {}) as View;
+    expect(view.pendingCount).toBeGreaterThan(0);
+    await api.review(h.projectId, h.editor, { boundaryToken: view.boundaryToken, clientMutationId: randomUUID() });
+    expect((await api.read(h.projectId, h.editor, { viewToken: view.viewToken, range: "rev" }) as View).pendingCount).toBe(0);
+    await expect(save(h.editor, 1, "Refused")).rejects.toMatchObject({ code: "script_locked" });
+  } finally { await h.collaboration.close(); }
+}, 90_000);

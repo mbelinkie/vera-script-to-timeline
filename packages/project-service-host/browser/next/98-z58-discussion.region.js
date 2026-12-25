@@ -1,4 +1,4 @@
-import { sameCommentAnchor } from "../comments-composer.js";
+import { sameCommentAnchor } from "../comment-model.js";
 import { matchingCommentView } from "./z22-data.js";
 import { commentTargets } from "./z45-comments-model.js";
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
@@ -31,6 +31,7 @@ export default {
   id: "z58-discussion",
   // An open discussion and every unsent draft stay as they are while the script is redrawn.
   persistOnScriptRemount: true,
+  view: "panel",
   styleOrder: 158,
   styles: ["z58-panel-base.generated.css", "z58-message-base.generated.css", "z58-composer-base.generated.css", "z58-discussion.css"],
   styleStates: ctx => showing(ctx) ? discussionTemplates : [],
@@ -57,7 +58,9 @@ function mountDiscussion(ctx) {
   const work = discussionWork(saved.commentAccount), {drafts, failedReplies, versions, unsaved} = work;
   let openId = null, node = null, place = null, alive = true;
   let statusRetry = null, statusNotice = "", refreshRequired = false;
-  let createCapture = null, createRetry = null, createNotice = "", createStale = false, createType = "ordinary";
+  // An unsent comment keeps its words while another panel is showing (#1982).
+  let {createCapture = null, createRetry = null, createNotice = "", createStale = false, createType = "ordinary"} = work.creating ?? {};
+  ctx.defer(() => { work.creating = {createCapture, createRetry, createNotice, createStale, createType}; });
   let dropToast = () => {};
   const toast = text => {
     dropToast();

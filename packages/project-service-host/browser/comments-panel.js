@@ -1,16 +1,10 @@
+export { cardCommentCount } from "./comment-model.js";
+
 /** r29 row label: preserve short rows and keep the selected quotation separate. */
 export function commentRowLabel(text) {
   const words = String(text ?? "").replace(/\[[^\]]*\]/g, " ").trim().split(/\s+/).filter(Boolean);
   if (words.length <= 8) return words.join(" ");
   return words.slice(0, 3).join(" ").replace(/[,;:.]+$/, "") + "… " + words.slice(-5).join(" ");
-}
-
-/** A single card marker counts distinct active, attached discussions, plus one available Research thread. */
-export function cardCommentCount(view, blockId, cardId, hasResearchThread = false) {
-  const ids = new Set((view?.threads ?? []).filter(({ attachment, resolved }) =>
-    !resolved && attachment.status === "attached" && attachment.anchor.kind === "card" &&
-    attachment.anchor.blockId === blockId && attachment.anchor.cardId === cardId).map(({ id }) => id));
-  return ids.size + (hasResearchThread ? 1 : 0);
 }
 
 /**

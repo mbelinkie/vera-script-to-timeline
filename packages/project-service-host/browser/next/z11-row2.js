@@ -3,13 +3,15 @@ import * as producer from "./z11-row2-role-producer.generated.js";
 import * as viewer from "./z11-row2-role-viewer.generated.js";
 import * as stash from "./z11-row2-stash.generated.js";
 import * as comments from "./z11-row2-comments.generated.js";
-import { row2Bindings, row2OmittedBadges, row2State, row2Tab } from "./z11-row2-data.js";
+import { recordingBindings, row2Bindings, row2OmittedBadges, row2State, row2Tab } from "./z11-row2-data.js";
 
 const templates = new Map([
   ["default", editor], ["role-producer", producer], ["role-viewer", viewer],
   ["stash", stash], ["comments", comments], ["viewer-comments", viewer], ["closed", stash],
+  ["recording", comments], ["viewer-recording", viewer],
 ]);
-const tabMarkers = { "data-foot-btn": "library", "data-stash-btn": "stash", "data-cmt-view-btn": "comments" };
+const tabMarkers = { "data-foot-btn": "library", "data-stash-btn": "stash", "data-cmt-view-btn": "comments", "data-rec-btn": "recording" };
+const viewerPanels = ["viewer-comments", "viewer-recording"];
 
 // The live mount's template, so the region loads exactly the delta it will render.
 export function row2StyleStates(state) { return [templates.get(row2State(state))]; }
@@ -22,18 +24,32 @@ export function renderRow2(document, viewport, state, counts) {
   for (const marker of row2OmittedBadges(counts)) {
     for (const badge of root.querySelectorAll("[" + marker + "]")) badge.remove();
   }
+  addRecordingTab(root, document, viewport, selected, counts);
   const open = row2Tab(selected);
   for (const button of root.querySelectorAll("button")) {
     const tab = Object.keys(tabMarkers).find((marker) => button.hasAttribute(marker));
     // Viewer Comments and closed reuse selected templates; reflect the actual panel.
-    if (tab && (selected === "viewer-comments" || selected === "closed")) button.setAttribute("aria-pressed", String(tabMarkers[tab] === open));
+    if (tab && (viewerPanels.includes(selected) || selected === "closed" || selected === "recording" || tab === "data-rec-btn")) button.setAttribute("aria-pressed", String(tabMarkers[tab] === open));
     // Viewer panels follow the real role only (row2Selected), so a Viewer's tabs wait.
-    if (tab && tabMarkers[tab] !== open && selected !== "role-viewer" && (selected !== "viewer-comments" || tabMarkers[tab] === "library")) button.setAttribute("data-z11-tab", tabMarkers[tab]);
+    if (tab && tabMarkers[tab] !== open && (tab === "data-rec-btn" || selected !== "role-viewer" && (!viewerPanels.includes(selected) || tabMarkers[tab] === "library"))) button.setAttribute("data-z11-tab", tabMarkers[tab]);
     else if (!button.hasAttribute("data-r32hist-btn")) button.setAttribute("data-z11-unwired", "");
   }
-  if (selected === "viewer-comments") root.setAttribute("data-z11-viewer-comments", "");
+  if (viewerPanels.includes(selected)) root.setAttribute("data-z11-" + selected, "");
   if (selected === "closed") root.setAttribute("data-z11-sidebar-closed", "");
   return root;
+}
+
+// Recording is drawn as the Comments tab beside it, at both sizes. The Comments
+// template holds the look of an open tab, so whichever of the two is closed there rests.
+function addRecordingTab(root, document, viewport, state, counts) {
+  const second = templates.get(state).instantiate(document, viewport, recordingBindings(state, counts));
+  const button = second.querySelectorAll("[data-cmt-view-btn]")[0];
+  button.removeAttribute("data-cmt-view-btn");
+  button.setAttribute("data-rec-btn", "1");
+  const comments = root.querySelectorAll("[data-cmt-view-btn]")[0];
+  if (state === "recording") comments.setAttribute("data-z11-rest", "");
+  if (state === "comments") button.setAttribute("data-z11-rest", "");
+  root.querySelectorAll("[data-r33side]")[0].append(button);
 }
 
 // One row per breakpoint; counts may arrive later. A tab click asks the caller
@@ -72,6 +88,15 @@ export function mountRow2(host, state, counts, media, openTab, openHistory, deco
       button.setAttribute("aria-label", next.getAttribute("aria-label"));
       for (const badge of button.querySelectorAll("[data-fpcount]")) badge.remove();
       for (const badge of next.querySelectorAll("[data-fpcount]")) button.append(badge);
+    },
+    /** Only the Recording count changes, so the tab keeps its focus. */
+    updateRecording(recording) {
+      current = { ...current, recording };
+      const button = host.querySelectorAll("[data-rec-btn]")[0];
+      if (!button) return;
+      const next = renderRow2(host.ownerDocument, renderedViewport, state, current).querySelectorAll("[data-rec-btn]")[0];
+      button.setAttribute("aria-label", next.getAttribute("aria-label"));
+      button.replaceChildren(...next.childNodes);
     },
     decorate() { decorate(host); },
     stop() {

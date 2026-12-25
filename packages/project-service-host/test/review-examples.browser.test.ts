@@ -280,6 +280,92 @@ describe("the remaining r14 review examples on the live script rows", () => {
 
 // Changes that r14 has no example of, but that the marks above can meet together.
 describe("changes in combination", () => {
+  it.each([
+    { size: "1280" as const, leading: false }, { size: "1024" as const, leading: false },
+    { size: "1280" as const, leading: true }, { size: "1024" as const, leading: true },
+  ])("mounts outbound review when a heading and its first row are removed together ($size, leading=$leading)", async ({ size, leading }) => {
+    const prefix = leading ? [] : [9];
+    const older = bank({ order: [...prefix, 3001, 10, 11], m1: null, m2: null });
+    const newer = bank({ order: [...prefix, 11], m1: null, m2: null });
+    expect(reviewChange(older, newer)).toMatchObject({ structure: { kind: "removed", rowIds: [id(10)] },
+      marks: [{ kind: "section", id: id(3001), change: "removed", oldRowId: id(11), rowIds: [id(11)] }] });
+    const page = await open("O08", "outbound", "Closed", size), writes: string[] = [];
+    page.on("request", request => { if (request.method() !== "GET") writes.push(request.url()); });
+    try {
+      await page.evaluate(async change => {
+        const host = document.getElementById("next-frame")!;
+        const { mountReview } = window as unknown as { mountReview: (options: object) => Promise<{ settled(): Promise<void> }> };
+        host.replaceChildren();
+        (window as unknown as { review: object }).review = await mountReview({ document, host, direction: "outbound", change });
+      }, { id: "heading-row-removal", name: "Heading and first row removed", older, newer });
+      await settled(page);
+      const order = () => page.evaluate(() => [...document.querySelector("#review-stage #z20-script")!.children].flatMap(node => {
+        const saved = node.getAttribute("data-z20-block");
+        if (saved) return [{ kind: "current", ids: [saved] }];
+        const shadow = node.querySelector(".review-old-rows")?.shadowRoot;
+        if (!shadow) return [];
+        return [{ kind: node.matches(".review-old-heading") ? "heading" : "old-place",
+          ids: [...shadow.querySelectorAll("[data-z20-block]")].map(row => row.getAttribute("data-z20-block")!) }];
+      }));
+      const current = (n: number) => ({ kind: "current", ids: [id(n)] });
+      const marked = [...prefix.map(current), { kind: "heading", ids: [id(3001)] }, { kind: "old-place", ids: [id(10)] }, current(11)];
+      const checkMarked = async () => {
+        expect(await order()).toEqual(marked);
+        expect(await fits(page)).toBe(true);
+        expect(await page.evaluate(() => document.body.dataset.failed ?? "")).toBe("");
+        expect(await drawn(page)).toEqual(["old removed 10", "old removed 3001"]);
+        expect(await page.locator(".review-old-heading h2").textContent()).toContain("Following the Evidence");
+        expect(await page.locator(".review-old-heading h2").textContent()).toContain("Removed");
+        expect(await page.locator(".review-old-place .review-band-header span").first().textContent()).toBe("Removed · 1 row");
+        expect(await page.locator(`.review-old-place [data-z20-block="${id(10)}"]`).innerText()).toContain("The first line shows the water level predicted from the tide table.");
+        expect(await page.locator("#review-stage").locator(editing).count()).toBe(0);
+        expect(await page.locator(".review-old-rows[inert]").count()).toBe(2);
+      };
+      const include = page.getByRole("checkbox", { name: "Include this update" });
+      expect(await page.getByRole("tab", { name: "SCRIPT" }).getAttribute("aria-selected")).toBe("true");
+      expect(await include.isChecked()).toBe(true);
+      await checkMarked();
+      await view(page, "RESOLVE");
+      expect(await include.isChecked()).toBe(true);
+      expect(await order()).toEqual([...prefix, 3001, 10, 11].map(current));
+      expect(await drawn(page)).toEqual([]);
+      await view(page, "SCRIPT");
+      expect(await include.isChecked()).toBe(true);
+      await checkMarked();
+      expect(writes).toEqual([]);
+    } finally { await page.close(); }
+  }, 60_000);
+
+  it.each([
+    { size: "1280" as const, keepHeading: true }, { size: "1024" as const, keepHeading: true },
+    { size: "1280" as const, keepHeading: false }, { size: "1024" as const, keepHeading: false },
+  ])("mounts a removed row run spanning a heading ($size, keepHeading=$keepHeading)", async ({ size, keepHeading }) => {
+    const older = bank({ order: [9, 10, 3001, 11, 12], m1: null, m2: null });
+    const newer = bank({ order: keepHeading ? [9, 3001, 12] : [9, 12], m1: null, m2: null });
+    expect(reviewChange(older, newer)).toMatchObject({ structure: { kind: "removed", rowIds: [id(10), id(11)] } });
+    const page = await open("O08", "outbound", "Closed", size);
+    try {
+      await page.evaluate(async change => {
+        const host = document.getElementById("next-frame")!;
+        const { mountReview } = window as unknown as { mountReview: (options: object) => Promise<{ settled(): Promise<void> }> };
+        host.replaceChildren();
+        (window as unknown as { review: object }).review = await mountReview({ document, host, direction: "outbound", change });
+      }, { id: "interrupted-row-removal", name: "Rows removed across heading", older, newer });
+      await settled(page);
+      const check = async () => {
+        expect(await drawn(page)).toEqual(keepHeading ? ["old removed 10,11"] : ["old removed 10,11", "old removed 3001"]);
+        expect(await page.locator(".review-old-place .review-band-header span").first().textContent()).toBe("Removed · 2 rows");
+        expect(await page.evaluate(heading => document.querySelectorAll(`#review-stage #z20-script > [data-z20-block="${heading}"]`).length, id(3001))).toBe(Number(keepHeading));
+        expect(await fits(page)).toBe(true);
+      };
+      await check();
+      await view(page, "RESOLVE");
+      expect(await drawn(page)).toEqual([]);
+      await view(page, "SCRIPT");
+      await check();
+    } finally { await page.close(); }
+  }, 60_000);
+
   const words = (n: 6 | 12) => (rows[n]() as unknown as { text: string }).text;
   const still = (extra: boolean) => (): Row => { const row = rows[12]() as unknown as { primaryVisualSequence: { slots: { payload: object }[] } };
     return narration(12, words(12), at => [base(121, row.primaryVisualSequence.slots[0]!.payload), ...(extra ? cutaway(123, 121, at("Near the"), at("A slow"), clip(123, "bracket.mov")) : [])]); };

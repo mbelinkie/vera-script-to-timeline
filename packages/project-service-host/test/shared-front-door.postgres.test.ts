@@ -169,6 +169,43 @@ describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
     await Promise.all(writers.map(({ closed }) => closed));
   });
 
+  it("holds a locked script against an Editor who comes through the front door, and says so live (#2046)", async () => {
+    const owner = await join("owner"), editor = await join("editor");
+    const lock = (who: CatalogPerson, locked: boolean) => call(who, project() + "/script-lock", "PUT", { locked });
+    const text = (client: CollaborationClient) => JSON.stringify(client.read());
+    expect((await lock("editor", true)).status).toBe(403);
+    type(editor.client, " Before the lock.");
+    expect((await lock("owner", true)).status).toBe(200);
+    const saved = async () => await (await call("owner", project() + "/document")).json() as { revision: number; document: ScriptDocumentV2 };
+    const before = await saved();
+    expect(JSON.stringify(before.document)).toContain("Before the lock.");
+    await vi.waitFor(() => { expect(editor.client.lockedOut).toBe(true); }, 5000);
+    expect(owner.client.lockedOut).toBe(false);
+
+    // A held lease and an open connection, each used straight past the page.
+    const { writeSessionId } = await (await call("editor", project() + "/write-session", "POST", {})).json() as { writeSessionId: string };
+    const save = await call("editor", project() + "/document", "PUT", { expectedRevision: before.revision,
+      clientMutationId: randomUUID(), document: { ...before.document, title: "REFUSED" }, liveHead: {} }, { "x-vera-write-session": writeSessionId });
+    expect([save.status, await save.json()]).toEqual([403, { error: "script_locked" }]);
+    type(editor.client, " REFUSED");
+    await vi.waitFor(() => { expect(editor.client.retainedRestoreDrafts.map(({ reason }) => reason)).toEqual(["script_locked"]); }, 5000);
+    // It keeps those words to copy and starts again from the shared script, as a page does.
+    editor.socket.close(); await editor.closed;
+    const again = await join("editor");
+    expect(again.client.lockedOut).toBe(true);
+    type(owner.client, " By the owner.");
+    await vi.waitFor(() => { expect(text(again.client)).toContain("By the owner."); }, 5000);
+    for (const path of ["/document", "/comments", "/history"]) expect((await call("editor", project() + path)).status, path).toBe(200);
+
+    expect((await lock("owner", false)).status).toBe(200);
+    await vi.waitFor(() => { expect(again.client.lockedOut).toBe(false); }, 5000);
+    type(again.client, " Unlocked.");
+    await vi.waitFor(() => { expect(text(owner.client)).toContain("Unlocked."); }, 5000);
+    expect(JSON.stringify(await saved())).not.toContain("REFUSED");
+    owner.socket.close(); again.socket.close();
+    await Promise.all([owner.closed, again.closed]);
+  });
+
   it("closes at the session's last moment even if nobody says so", async () => {
     const socket = connect(await ticketFor("viewer"), upgradeStatement("viewer", { expiresAt: Date.now() + 2_000 }));
     expect(await outcome(socket)).toBe(101);

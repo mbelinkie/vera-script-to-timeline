@@ -2,6 +2,9 @@
    (S03 Integrated Authoring r36.dc.html): the ⋯ menus and "+ Comment on row"
    rest at opacity 0 and show while the pointer is over their heading or row
    (r11SecHover, hoverRow) or while they have keyboard focus (style-focus). */
+#z20-script [data-rowband]:hover {
+  background-color: #fdfdfc;
+}
 #z20-script [data-sechead]:hover > [data-secmore],
 #z20-script [data-rowband]:hover [data-rowmenu],
 #z20-script [data-rowband]:hover [data-cmt-addrow] {

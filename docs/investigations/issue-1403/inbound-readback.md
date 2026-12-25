@@ -92,8 +92,11 @@ in full and the build report carries a warning.
 The observation records whether each clip is turned on (`enabled`, null when
 Resolve won't say). Narration that is turned off or unreadable is Blocked. An
 observation saved before this field existed still loads, but trimmed narration
-in it is Blocked until Resolve is read again. When two rows traded clips by
-dragging, each row's `resolveCut` holds the clip now in it.
+in it is Blocked until Resolve is read again. Any other clip that is turned off
+or unreadable blocks its row too (#2100). An observation saved before the field
+existed offers Keep and Defer on its row cards, not Accept. When two rows traded clips by
+dragging, or one row gave a clip to another, each row's `resolveCut` holds the
+clip now in it.
 
 The compiler emits `resolve_clip` events marked for manual completion.
 These IDs are not portable source files. Native delivery needs a binding

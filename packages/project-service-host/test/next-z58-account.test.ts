@@ -638,14 +638,15 @@ it("creates selected-word discussions as owner, Researcher and Viewer, reopens t
         response.ok() && new URL(response.url()).pathname === path + "/collaboration-ticket";
       await Promise.all([page.waitForResponse(isTicket), page.goto(address)]);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
-      // Capture opens one connection. Remounting from Library to Comments
-      // must also reconnect the page's presence subscription.
+      // Capture opens one connection of its own. #1982: going from Library to Comments
+      // keeps the page's, with its presence, so nothing connects a second time.
       let tickets = 0;
+      page.on("response", response => { if (isTicket(response)) tickets++; });
       expect(commentStyles).toEqual([]);
-      await Promise.all([
-        page.waitForResponse(response => isTicket(response) && ++tickets === 2, { timeout: 10_000 }),
-        open(page,token,who!=="owner"),
-      ]);
+      await open(page,token,who!=="owner");
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await page.waitForTimeout(1_000);
+      expect(tickets).toBe(1);
       // Library loaded no Comments CSS; opening Comments in this same page loads
       // each file once, and the panel, its header and the read-only note are painted.
       expect([...commentStyles].sort()).toEqual(["/next/z45-comments-header.generated.css",

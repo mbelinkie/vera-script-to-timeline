@@ -4,6 +4,8 @@ import * as retryTemplate from "./z10-sync-retry.generated.js";
 // revision number. A receipt-only fallback is presentation, never authority.
 export function savePresentation(state, fallback = "") {
   if (!state) return { label: fallback, tone: fallback ? "saved" : "none", retry: false };
+  // #2046: the script is saved, but not this person's last words, which are offered to copy.
+  if (state.save === "saved" && state.refused) return { label: "Sync failed", tone: "failed", retry: false };
   switch (state.save) {
     case "saved": return { label: "Saved", tone: "saved", retry: false };
     case "saving": return { label: "Saving…", tone: "saving", retry: false };

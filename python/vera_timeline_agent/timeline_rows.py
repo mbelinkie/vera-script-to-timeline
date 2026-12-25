@@ -16,7 +16,7 @@ from difflib import SequenceMatcher
 from itertools import groupby
 from typing import Any
 
-from .review_target_rules import RESOLVE_FIRST, _runs, _stable_order
+from .row_order import RESOLVE_FIRST, _runs, _stable_order
 from .three_way_compare import _document_rows
 from .timeline_mixed import MixedLayoutError, row_extents
 
@@ -274,7 +274,30 @@ def mixed_document(
             for block in order
         ],
     }
-    return {**before, "activeDraft": draft}
+    mixed = {**before, "activeDraft": draft}
+    if "rowAudioSpans" in before or "rowAudioSpans" in after:
+        # Like its clip, music comes from the script its first row comes from.
+        mixed["rowAudioSpans"] = [
+            span
+            for document, taken in ((before, False), (after, True))
+            for span in document.get("rowAudioSpans") or ()
+            if (span["startRowId"] in chosen) == taken
+        ]
+    return mixed
+
+
+def fixed_music(*documents: Mapping[str, Any]) -> frozenset[str]:
+    """Music a script gives a length of its own, so it follows no row's end.
+
+    That is music with a Source Out, or with a start and no end on the timeline.
+    """
+    return frozenset(
+        span["id"]
+        for document in documents
+        for span in document.get("rowAudioSpans") or ()
+        if (timing := span.get("timing"))
+        and ("sourceOutFrame" in timing or "timelineOut" not in timing)
+    )
 
 
 def with_own_spans(
@@ -441,6 +464,18 @@ def slides(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
                 **music,
                 "requestedEndFrame": music["requestedEndFrame"] - start,
             }
+        if value.get("quoteBackgroundParts"):
+            # A picture shared by several quotes names each one's frames.
+            value["quoteBackgroundParts"] = [
+                {
+                    **part,
+                    "recordRange": {
+                        edge: frame - start
+                        for edge, frame in part["recordRange"].items()
+                    },
+                }
+                for part in value["quoteBackgroundParts"]
+            ]
         return value
 
     return old["id"] == new["id"] and local(old) == local(new)
@@ -538,6 +573,7 @@ __all__ = [
     "MixedLayoutError",
     "RowChanges",
     "added_row_edits",
+    "fixed_music",
     "misplaced_hand_moves",
     "mixed_document",
     "newly_under",

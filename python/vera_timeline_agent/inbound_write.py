@@ -638,8 +638,14 @@ def _append_merged_row(
     owner["version"] = owner.get("version", 0) + 1
 
 
-def _as_held(rows: Mapping[str, Json], handed: Mapping[str, str]) -> dict[str, Json]:
-    """The build's rows, with each clip a trade dragged across in its new row."""
+def _as_held(
+    rows: Mapping[str, Json], handed: Mapping[str, str], given: Mapping[str, Any]
+) -> dict[str, Json]:
+    """The build's rows, with each clip a trade dragged across in its new row.
+
+    A clip ``given`` away one way only leaves its row. The new row gets it with
+    the clips added there.
+    """
     arrived: dict[str, list[Json]] = {}
     for row in rows.values():
         for item in row["items"]:
@@ -648,7 +654,11 @@ def _as_held(rows: Mapping[str, Json], handed: Mapping[str, str]) -> dict[str, J
     return {
         key: {
             **row,
-            "items": [i for i in row["items"] if i["resolveItemId"] not in handed]
+            "items": [
+                i
+                for i in row["items"]
+                if i["resolveItemId"] not in handed and i["resolveItemId"] not in given
+            ]
             + arrived.get(key, []),
         }
         for key, row in rows.items()
@@ -774,7 +784,7 @@ def reconcile_script(
     kinds = _kinds(case["baselineManifest"])
     changes = resolve_changes(case, history)
     starts = changes["starts"]
-    held = _as_held(saved, changes["handed"])
+    held = _as_held(saved, changes["handed"], changes["given"])
     structural = False
     transitions = [c for c in writes if "boundaryRows" in c]
     for card in (c for c in writes if "boundaryRows" not in c):

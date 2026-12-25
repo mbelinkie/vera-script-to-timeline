@@ -15,6 +15,9 @@ from typing import Any, cast
 
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
+from .three_way_compare import _document_rows
+from .timeline_mixed import MixedLayoutError, project_mixed
+from .timeline_rows import fixed_music, mixed_document
 from .workflow_v2 import (
     VerifiedPackageV2,
     _read_regular,
@@ -24,6 +27,8 @@ from .workflow_v2 import (
 
 RECORD_NAME = "timeline-update.json"
 RECORD_SCHEMA = "vera-timeline-update/v1"
+# Some rows changed length and the rest kept their earlier clips (#593).
+MIXED_MODE = "mixed"
 _MAX_JSON = 16 * 1024 * 1024
 _MAX_CHAIN = 200
 
@@ -74,7 +79,14 @@ def compose(
         if rows & {plan.get("fromRowId"), plan["toRowId"]}:
             if plan["id"] not in replacements:
                 raise ValueError("an updated row lost its transition plan")
-            plan = replacements[plan["id"]]
+            earlier, plan = plan, dict(replacements[plan["id"]])
+            # A row left out still has its earlier clip on its side of the cut.
+            for row, clip in (
+                ("fromRowId", "outgoingEventId"),
+                ("toRowId", "incomingEventId"),
+            ):
+                if clip in earlier and earlier.get(row) not in rows:
+                    plan[clip] = earlier[clip]
         transitions.append(plan)
     tracks = {track["id"] for track in view["tracks"]}
     if any(event["trackId"] not in tracks for event in view_events):
@@ -94,6 +106,30 @@ def compose(
     return composed_manifest, composed_view
 
 
+def swapped_document(
+    before: Mapping[str, Any], after: Mapping[str, Any], updated_rows: Sequence[str]
+) -> dict[str, Any]:
+    """The earlier script with the swapped rows' text; every row stays in place."""
+    blocks = {block["id"]: block for block in after["activeDraft"]["blocks"]}
+    draft = {
+        **before["activeDraft"],
+        "blocks": [
+            blocks.get(block["id"], block) if block["id"] in updated_rows else block
+            for block in before["activeDraft"]["blocks"]
+        ],
+    }
+    return {**before, "activeDraft": draft}
+
+
+def check_chain(baseline: Baseline) -> None:
+    """Refuse an update whose own folder would be one too many to load."""
+    links, earlier = 1, baseline.earlier
+    while earlier is not None:
+        links, earlier = links + 1, earlier.earlier
+    if links > _MAX_CHAIN:
+        raise ValueError("the chain of timeline updates is too long or loops")
+
+
 def read_record(root: Path) -> dict[str, Any] | None:
     path = root / RECORD_NAME
     if not path.exists() and not path.is_symlink():
@@ -107,7 +143,7 @@ def read_record(root: Path) -> dict[str, Any] | None:
     full = record.get("mode") == "full"
     if (
         record.get("schemaVersion") != RECORD_SCHEMA
-        or record.get("mode") not in (None, "full")
+        or record.get("mode") not in (None, "full", MIXED_MODE)
         or (
             not full
             and (
@@ -124,17 +160,25 @@ def read_record(root: Path) -> dict[str, Any] | None:
     return record
 
 
-def _dependencies(package: VerifiedPackageV2) -> dict[str, Any]:
+def _attested(package: VerifiedPackageV2, name: str, label: str) -> dict[str, Any]:
+    """Read one signed input of a build."""
     return _strict_object(
         _read_regular(
-            package.root
-            / "Builds"
-            / package.manifest["buildId"]
-            / "compiler-dependencies.json",
-            "attested compiler dependencies",
+            package.root / "Builds" / package.manifest["buildId"] / name,
+            label,
             max_bytes=_MAX_JSON,
         ),
-        "attested compiler dependencies",
+        label,
+    )
+
+
+def _script_document(package: VerifiedPackageV2) -> dict[str, Any]:
+    return _attested(package, "script-document.json", "attested original script")
+
+
+def _dependencies(package: VerifiedPackageV2) -> dict[str, Any]:
+    return _attested(
+        package, "compiler-dependencies.json", "attested compiler dependencies"
     )
 
 
@@ -195,17 +239,7 @@ def load_baseline(
             raise ValueError("baseline timeline name differs from the verified build")
         if record is not None and saved.get("timelineId") != record.get("timelineId"):
             raise ValueError("update baseline is for a different Resolve timeline")
-        document = _strict_object(
-            _read_regular(
-                package.root
-                / "Builds"
-                / package.manifest["buildId"]
-                / "script-document.json",
-                "attested original script",
-                max_bytes=_MAX_JSON,
-            ),
-            "attested original script",
-        )
+        document = _script_document(package)
         return Baseline(
             root,
             package.manifest,
@@ -225,19 +259,40 @@ def load_baseline(
         raise ValueError(
             f"the earlier baseline this update builds on is unusable ({error})"
         ) from error
-    manifest, view = compose(
-        earlier.manifest,
-        earlier.view,
-        package.manifest,
-        package.view,
-        record["updatedRows"],
-    )
+    if record.get("mode") == MIXED_MODE:
+        try:
+            current = _script_document(package)
+            document = mixed_document(earlier.document, current, record["updatedRows"])
+            manifest, view = project_mixed(
+                earlier.manifest,
+                earlier.view,
+                package.manifest,
+                package.view,
+                record["updatedRows"],
+                _document_rows(earlier.document),
+                current_order=_document_rows(current),
+                blocks=[block["id"] for block in document["activeDraft"]["blocks"]],
+                fixed_music=fixed_music(earlier.document, current),
+            )
+        except (MixedLayoutError, KeyError) as error:
+            raise ValueError(
+                f"the mixed update record does not fit: {error}"
+            ) from error
+    else:
+        manifest, view = compose(
+            earlier.manifest,
+            earlier.view,
+            package.manifest,
+            package.view,
+            record["updatedRows"],
+        )
+        document = swapped_document(
+            earlier.document, _script_document(package), record["updatedRows"]
+        )
     validate_saved_row_map(manifest, view, saved)
     if any(
         saved.get(key) != earlier.saved.get(key)
         for key in ("timelineId", "timelineName", "resolveProjectId", "projectName")
     ):
         raise ValueError("update baseline is for a different Resolve timeline")
-    return Baseline(
-        root, manifest, view, saved, earlier.document, True, package, earlier
-    )
+    return Baseline(root, manifest, view, saved, document, True, package, earlier)

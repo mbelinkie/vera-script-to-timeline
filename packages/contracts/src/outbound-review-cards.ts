@@ -54,6 +54,8 @@ export interface OutboundReviewInput {
   readonly currentManifest: ManifestSnapshot;
   /** Resolve edits answered "Keep current script" in the last inbound review. */
   readonly resolveCorrections?: readonly ResolveCorrection[];
+  /** Rows and dividers beside a transition only Resolve has, and why their change waits. */
+  readonly cannotUpdateRows?: Readonly<Record<string, string>>;
 }
 
 export interface ResolveCorrection {
@@ -82,6 +84,8 @@ export interface OutboundReviewResult {
   cards: OutboundReviewCard[];
   counts: { selected: number; skipped: number; blocked: number };
 }
+
+const neighborUnproved = "Changing a row next to a transition is not proved yet.";
 
 function rowIds(document: DocumentSnapshot): string[] {
   return document.activeDraft.blocks.filter((block) => block.type !== "section").map((block) => block.id);
@@ -194,6 +198,66 @@ function clipTrades(rows: readonly string[], before: Map<string, ReviewEvent[]>,
     a.lost.some((item) => b.gained.has(item)) && b.lost.some((item) => a.gained.has(item)) ? [[a.row, b.row]] : []));
 }
 
+/** The words alone, so a changed capital or full stop doesn't hide a move. */
+function plainWords(text: string | null | undefined): string[] {
+  return (text ?? "").toLowerCase().split(/\s+/u)
+    .map((word) => word.replace(/^[.,;:!?"'()“”‘’…–—-]+|[.,;:!?"'()“”‘’…–—-]+$/gu, "")).filter(Boolean);
+}
+
+/**
+ * The words that left their place and the words put in, reading both in order. A word that stays
+ * put is neither, even if another like it arrives. _lost_and_gained in review_target_rules.py walks
+ * the same way, so both make the same choice on a tie.
+ */
+function lostAndGained(old: readonly string[], now: readonly string[]): { lost: Set<string>; gained: Set<string> } {
+  const kept = Array.from({ length: old.length + 1 }, () => new Array<number>(now.length + 1).fill(0));
+  for (let i = old.length - 1; i >= 0; i--) {
+    for (let j = now.length - 1; j >= 0; j--) {
+      kept[i]![j] = old[i] === now[j] ? kept[i + 1]![j + 1]! + 1 : Math.max(kept[i + 1]![j]!, kept[i]![j + 1]!);
+    }
+  }
+  const lost = new Set<string>(), gained = new Set<string>();
+  let i = 0, j = 0;
+  while (i < old.length && j < now.length) {
+    if (old[i] === now[j]) { i++; j++; }
+    else if (kept[i + 1]![j]! >= kept[i]![j + 1]!) lost.add(old[i++]!);
+    else gained.add(now[j++]!);
+  }
+  for (const word of old.slice(i)) lost.add(word);
+  for (const word of now.slice(j)) gained.add(word);
+  return { lost, gained };
+}
+
+/**
+ * Rows one script edit moved words between: a join or a split, whole or part.
+ * Rows beside each other are linked by any word that left one and was put in the other, even if
+ * another like it took its place.
+ * Single words turn up anywhere, so rows further apart need three in a row.
+ */
+function sharedWords(before: readonly string[], after: readonly string[],
+  old: ReadonlyMap<string, string | null>, current: ReadonlyMap<string, string | null>): [string, string][] {
+  const was = new Set(before), is = new Set(after);
+  const beside = new Set<string>();
+  for (const [order, other] of [[before, is], [after, was]] as const) {
+    for (const row of order) {
+      const kept = order.filter((id) => id === row || other.has(id)), at = kept.indexOf(row);
+      for (const id of [kept[at - 1], kept[at + 1]]) if (id !== undefined) beside.add(JSON.stringify([row, id])).add(JSON.stringify([id, row]));
+    }
+  }
+  const runs = (words: readonly string[]) => new Set(words.slice(2).map((_, index) => words.slice(index, index + 3).join(" ")));
+  const minus = (one: ReadonlySet<string>, two: ReadonlySet<string>) => new Set([...one].filter((item) => !two.has(item)));
+  const meet = (one: ReadonlySet<string>, two: ReadonlySet<string>) => [...one].some((item) => two.has(item));
+  const changed = [...new Set([...before, ...after])].flatMap((row) => {
+    const from = plainWords(was.has(row) ? old.get(row) : null), to = plainWords(is.has(row) ? current.get(row) : null);
+    return from.join(" ") === to.join(" ") ? [] : [{
+      row, ...lostAndGained(from, to),
+      lostRuns: minus(runs(from), runs(to)), gainedRuns: minus(runs(to), runs(from)),
+    }];
+  });
+  return changed.flatMap((a) => changed.filter((b) => a !== b && (meet(a.lostRuns, b.gainedRuns) ||
+    (beside.has(JSON.stringify([a.row, b.row])) && meet(a.lost, b.gained)))).map((b): [string, string] => [a.row, b.row]));
+}
+
 function card(rows: string[], kind: string): OutboundReviewCard {
   return { rows, kinds: [kind], disposition: "selected" };
 }
@@ -251,7 +315,8 @@ function mergeCards(raw: OutboundReviewCard[]): OutboundReviewCard[] {
     for (const other of [...others, next]) {
       first.rows.push(...other.rows.filter((row) => !first.rows.includes(row)));
       first.kinds = [...new Set([...first.kinds, ...other.kinds])].sort();
-      const reason = first.cannotUpdate ?? other.cannotUpdate;
+      // As in Python, a queued correction's own reason comes last and wins.
+      const reason = other.cannotUpdate ?? first.cannotUpdate;
       if (reason) first.cannotUpdate = reason;
     }
     for (const absorbed of others) merged.splice(merged.indexOf(absorbed), 1);
@@ -325,7 +390,22 @@ export function flagNewerScriptRows<T extends { readonly rows: readonly string[]
   });
 }
 
+/** What outbound-review.ts needs to keep the parts of one script edit together. */
+export interface OutboundEdits {
+  /** Rows a join or split changed together. A row merged away has no card of its own. */
+  readonly together: readonly (readonly [string, string])[];
+  /** Rows the script added or moved. */
+  readonly placed: ReadonlySet<string>;
+  /** Rows that wait whatever Resolve holds, and why. */
+  readonly refused: ReadonlyMap<string, string>;
+}
+
 export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: DocumentSnapshot): OutboundReviewResult {
+  const { cards, counts } = outboundCardsAndEdits(input, latest);
+  return { cards, counts };
+}
+
+export function outboundCardsAndEdits(input: OutboundReviewInput, latest?: DocumentSnapshot): OutboundReviewResult & { edits: OutboundEdits } {
   const { baselineDocument, currentDocument, baselineManifest, currentManifest } = input;
   const before = rowIds(baselineDocument);
   const after = rowIds(currentDocument);
@@ -333,6 +413,7 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   const afterSet = new Set(after);
   const added = new Set(after.filter((row) => !beforeSet.has(row)));
   const removed = new Set(before.filter((row) => !afterSet.has(row)));
+  const merged = new Map<string, string>();
   const moved = movedRows(before, after);
   const beforeText = new Map(baselineDocument.activeDraft.blocks.map((block) => [block.id, block.text ?? null]));
   const afterText = new Map(currentDocument.activeDraft.blocks.map((block) => [block.id, block.text ?? null]));
@@ -350,6 +431,7 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
     const neighbour = before[index - 1];
     if (words && neighbour !== undefined && (afterText.get(neighbour) ?? "").includes(words)) {
       removed.delete(row);
+      merged.set(row, neighbour);
     }
   }
 
@@ -384,13 +466,8 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   for (const id of [...new Set([...oldHeadings.keys(), ...newHeadings.keys()])].sort()) {
     if (oldHeadings.get(id) !== newHeadings.get(id)) cards.push(card([id], "marker"));
   }
-  const transitions = transitionChanges(baselineManifest, currentManifest, after, added);
-  for (const entry of cards) {
-    if (entry.kinds.some((kind) => kind !== "marker" && kind !== "music") &&
-        entry.rows.some((row) => transitions.unprovedRows.has(row))) {
-      entry.cannotUpdate = "Changing a row next to a transition is not proved yet.";
-    }
-  }
+  const placed = new Set([...added, ...moved]);
+  const transitions = transitionChanges(baselineManifest, currentManifest, after, placed);
   for (const { boundary, kind, reason } of transitions.changes) {
     cards.push({ ...card([boundary], kind), ...(reason ? { cannotUpdate: reason } : {}) });
   }
@@ -398,6 +475,16 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   const corrections = input.resolveCorrections ?? [];
   cards = mergeCards([...cards, ...corrections.map(({ rows, cannotUpdate }) =>
     ({ ...card([...rows], "resolve-correction"), ...(cannotUpdate ? { cannotUpdate } : {}) }))]);
+  const refused = new Map([
+    ...[...transitions.unprovedRows].map((row) => [row, neighborUnproved] as const),
+    ...Object.entries(input.cannotUpdateRows ?? {}),
+  ]);
+  for (const entry of cards) {
+    const row = entry.rows.find((id) => refused.has(id));
+    if (row !== undefined && entry.kinds.some((kind) => kind !== "marker" && kind !== "music")) {
+      entry.cannotUpdate ??= refused.get(row)!;
+    }
+  }
   const order = presentationOrder(baselineDocument, currentDocument);
   for (const { rows, afterRowId } of corrections) {
     for (const row of rows) {
@@ -411,5 +498,6 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   return {
     cards: latest ? flagNewerScriptRows(cards, currentDocument, latest) : cards,
     counts: { selected: cards.length, skipped: 0, blocked: 0 },
+    edits: { together: [...sharedWords(before, after, beforeText, afterText), ...merged], placed, refused },
   };
 }

@@ -1,6 +1,6 @@
 // DF-58 (#1165): one saved discussion in r36's discussion view (S03 Comment
 // Discussion r32, `cmPanel`), from the saved comment view only.
-import { sameCommentAnchor } from "../comments-composer.js";
+import { sameCommentAnchor } from "../comment-model.js";
 import { commentTargets, firstLast } from "./z45-comments-model.js";
 import { textAttachmentRange } from "./z22-data.js";
 import { COMMENT_TYPES, TYPE_ORDER, commentTime, typeName, typeOf } from "./comment-types.js";

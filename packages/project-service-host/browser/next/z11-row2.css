@@ -56,11 +56,12 @@
   display: block;
 }
 
-#next-z11-row2 [data-z11-viewer-comments] [data-foot-btn] {
+#next-z11-row2 :is([data-z11-viewer-comments], [data-z11-viewer-recording]) [data-foot-btn] {
   background: transparent;
   border-top-color: transparent;
 }
-#next-z11-row2 [data-z11-viewer-comments] [data-cmt-view-btn] {
+#next-z11-row2 [data-z11-viewer-comments] [data-cmt-view-btn],
+#next-z11-row2 [data-z11-viewer-recording] [data-rec-btn] {
   background: #2e2717;
   border-top-color: #f4e1b9;
 }
@@ -83,5 +84,26 @@
   background: #232833;
 }
 #next-z11-row2 [data-z11-sidebar-closed] [data-stash-btn]:focus-visible {
+  outline-color: #f4e1b9;
+}
+
+/* Beside an open Recording tab, or the other way round, the Comments template's
+   open look goes to one of the two only. These are its resting colours in the default template. */
+#next-z11-row2 [data-df-node="0.6.2"][data-z11-rest] {
+  background-color: #1c2028;
+  box-shadow: none;
+}
+#next-z11-row2 [data-df-node="0.6.2"][data-z11-rest],
+#next-z11-row2 [data-df-node="0.6.2"][data-z11-rest] > [data-df-node="0.6.2.0"] {
+  color: #e7e4dd;
+  border-color: #e7e4dd;
+  outline-color: #e7e4dd;
+  text-decoration-color: #e7e4dd;
+  text-emphasis-color: #e7e4dd;
+}
+#next-z11-row2 [data-df-node="0.6.2"][data-z11-rest]:hover {
+  background: #232833;
+}
+#next-z11-row2 [data-df-node="0.6.2"][data-z11-rest]:focus-visible {
   outline-color: #f4e1b9;
 }

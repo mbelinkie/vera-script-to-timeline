@@ -44,6 +44,8 @@ class _Build(NamedTuple):
     extents: Extents
     order: Sequence[str]
     chosen: bool
+    # Music the scripts give a length of its own; None when nobody can say.
+    fixed_music: Collection[str] | None
 
 
 def _row_of(event: Mapping[str, Any]) -> Any:
@@ -99,31 +101,27 @@ def same_timeline(
     view: Mapping[str, Any],
     other_manifest: Mapping[str, Any],
     other_view: Mapping[str, Any],
-    *,
-    markers: bool = True,
 ) -> bool:
-    """True when two descriptions place exactly the same clips and transitions.
-
-    ``markers=False`` leaves the script's own markers out of the comparison.
-    """
+    """True when two descriptions place exactly the same clips and transitions."""
 
     def key(items: Sequence[Mapping[str, Any]], name: str) -> list[Any]:
-        return sorted(
-            (item for item in items if markers or item.get("kind") != MARKER_KIND),
-            key=lambda item: str(item[name]),
-        )
+        return sorted(items, key=lambda item: str(item[name]))
+
+    def cuts(value: Mapping[str, Any]) -> list[dict[str, Any]]:
+        # Why a transition became a plain cut is a message that names a frame
+        # and the spare footage there. It places nothing.
+        return [
+            {field: fact for field, fact in plan.items() if field != "reason"}
+            for plan in key(value.get("transitions", []), "id")
+        ]
 
     return (
         key(manifest["events"], "eventId") == key(other_manifest["events"], "eventId")
         and key(view["events"], "id") == key(other_view["events"], "id")
-        and key(manifest.get("transitions", []), "id")
-        == key(other_manifest.get("transitions", []), "id")
+        and cuts(manifest) == cuts(other_manifest)
         and view["timeline"] == other_view["timeline"]
-        and (
-            not markers
-            or key(view.get("markers") or [], "id")
-            == key(other_view.get("markers") or [], "id")
-        )
+        and key(view.get("markers") or [], "id")
+        == key(other_view.get("markers") or [], "id")
     )
 
 
@@ -420,6 +418,12 @@ def _music_file(
     )
 
 
+_FIXED_MUSIC = (
+    "it is not clear how the script fixes this music's length, or the script "
+    "gives it a length of its own, so it cannot be made longer or shorter in place"
+)
+
+
 def _place_span(
     event: Mapping[str, Any],
     build: _Build,
@@ -497,6 +501,8 @@ def _place_span(
     if length == ideal:
         return start, start + actual, requested
 
+    if build.fixed_music is not None and music["spanId"] in build.fixed_music:
+        raise MixedLayoutError(_FIXED_MUSIC)
     trimmed = (event.get("sourceRange") or {}).get("startFrame", 0)
     if actual == ideal:
         # The script may fix this music's length, or which end of its file is
@@ -504,7 +510,8 @@ def _place_span(
         warned = any(
             e["eventId"] == _warning_id(event) for e in build.manifest["events"]
         )
-        shown = trimmed == 0
+        # Music of one length in both may be pinned right where a row ends.
+        shown = trimmed == 0 and build.fixed_music is not None
         unlike = False
         if twin is not None:
             twin_record, twin_last = twin["recordRange"], twin["music"]["endRowId"]
@@ -515,10 +522,7 @@ def _place_span(
                 and twin["music"]["requestedEndFrame"] != other.extents[twin_last][1]
             )
         if not to_row_end or warned or unlike or not shown:
-            raise MixedLayoutError(
-                "it is not clear how the script fixes this music's length, so it "
-                "cannot be made longer or shorter in place"
-            )
+            raise MixedLayoutError(_FIXED_MUSIC)
     file = _music_file(event, build.manifest)
     if file is not None:
         rate = build.manifest["timeline"]["frameRate"]
@@ -735,6 +739,7 @@ def project_mixed(
     *,
     current_order: Sequence[str] | None = None,
     blocks: Sequence[str] | None = None,
+    fixed_music: Collection[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The earlier manifest and view with the chosen rows brought to the script.
 
@@ -745,6 +750,8 @@ def project_mixed(
     nothing moves and this is the earlier timeline with those clips swapped in.
 
     ``order`` and ``current_order`` are the two scripts' row orders.
+    ``fixed_music`` names the music either script gives a length of its own. A
+    build does not record that; without it, music that may be is not stretched.
     """
     chosen = set(selected)
     blocks = order if blocks is None else blocks
@@ -754,8 +761,10 @@ def project_mixed(
         base_manifest, current_manifest, chosen, order, blocks, current_order
     )
     old, new = row_extents(base_manifest), row_extents(current_manifest)
-    base = _Build(base_manifest, base_view, old, order, False)
-    current = _Build(current_manifest, current_view, new, current_order, True)
+    base = _Build(base_manifest, base_view, old, order, False, fixed_music)
+    current = _Build(
+        current_manifest, current_view, new, current_order, True, fixed_music
+    )
     rows = list(starts)
     changed_length = {row: (starts[row], ends[row]) for row in rows} != old
     if changed_length and (
@@ -1345,6 +1354,11 @@ def _mixed_transitions(
         value = dict(source)
         for field in ("boundaryFrame", "startFrame", "endFrame"):
             value[field] = source[field] + shift
+        if "reason" in source:  # It says at which frame the plain cut is.
+            value["reason"] = source["reason"].replace(
+                f" at frame {source['boundaryFrame']}:",
+                f" at frame {value['boundaryFrame']}:",
+            )
         if "outgoingEventId" in source and not both:
             value["outgoingEventId"] = _counterpart(
                 source["outgoingEventId"], base, left, events, outgoing=True

@@ -1,7 +1,7 @@
 // Saved-only History operations. The server remains the authorization and
 // immutable source of truth; these checks prevent misleading client actions.
 import { acknowledgedHistoryBasis, currentProjectId, historyTransport, matchesCheckpointDetail } from "./z62-history-data.js";
-import { loadHistoryComparison } from "../history-compare.js";
+import { loadHistoryComparison } from "../history-comparison-model.js";
 import { verifyStructuredComparison, projectVisualPassages, sameSavedContent, sameSavedScript } from "./z62-history-visual-data.js";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;

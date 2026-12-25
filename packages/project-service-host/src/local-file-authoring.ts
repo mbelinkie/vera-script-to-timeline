@@ -228,7 +228,8 @@ export function createLocalFileAuthoring(config: LocalFilesConfig | undefined, a
       return await act(match, request, config, access);
     } catch (error) {
       if (error instanceof ProjectAuthError) {
-        return reply(error.status, { error: error.code, message: "You need to be an Editor or Producer to do this." });
+        return reply(error.status, { error: error.code, message: error.code === "script_locked" ?
+          "The script is locked. You can read and comment." : "You need to be an Editor or Producer to do this." });
       }
       if (error instanceof LocalFileRefusal) return reply(error.status, { error: error.code, message: error.message });
       // Anything else can carry a private path.

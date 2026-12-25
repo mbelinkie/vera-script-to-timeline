@@ -27,7 +27,7 @@ async function editorPage(browser: Browser, h: Fixture, who: string, beforeLoad?
   });
   const page = await context.newPage();
   await beforeLoad?.(page);
-  await page.goto(h.origin + `/?project=${h.projectId}`);
+  await page.goto(h.origin + `/classic?project=${h.projectId}`);
   await expect.poll(() => page.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
   await page.locator("[data-narration-editor]").first().waitFor();
   return page;

@@ -128,9 +128,10 @@ async function harness() {
   const registered: { title: string; file: CheckedLocalFile }[] = [];
   let chooserOpened = 0;
   const projectId = randomUUID();
-  const state = { allowed: true };
+  const state: { allowed: boolean; refusal?: "script_locked" } = { allowed: true };
   const access: LocalFilesAccess = {
-    authorize: () => state.allowed ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)),
+    authorize: (_project, action) => state.refusal && action === "edit_document" ? Promise.reject(new ProjectAuthError(state.refusal, 403)) :
+      state.allowed ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)),
     researchProjects: () => Promise.resolve([{ id: RESEARCH }]),
   };
   const store = new LocalFileStore(folder);
@@ -203,6 +204,17 @@ describe("adding a file", () => {
     h.state.allowed = false;
     expect((await h.call("/add", { token, researchProjectId: RESEARCH })).status).toBe(403);
     expect(h.registered).toHaveLength(0);
+  });
+
+  it("refuses an Editor while the script is locked, says why, and still lists the files (#2046)", async () => {
+    const h = await harness();
+    h.state.refusal = "script_locked";
+    for (const path of ["/choose", "/check", "/add", "/discard", `/${randomUUID()}/relink`, `/${randomUUID()}/relink/undo`]) {
+      expect(await h.call(path, {}), path).toMatchObject({ status: 403,
+        body: { error: "script_locked", message: "The script is locked. You can read and comment." } });
+    }
+    expect(h.opened()).toBe(0);
+    expect((await h.call("")).status).toBe(200);
   });
 
   it("adds nothing after Cancel, before the check, to another Research project, or once the file changed", async () => {
