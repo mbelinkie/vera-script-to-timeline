@@ -62,8 +62,8 @@ async function longPage(page: Page) {
   return { saved, text, strips: strips.map(({ bytes }) => bytes), join: cuts[2]! / 2 };
 }
 
-// A whole fit, and two zooms that put the joins between screen pixels.
-it.each([640, 517, 903])("selects words across a join, with no visible seam, at %i pixels wide", async width => {
+// A whole fit, and sizes that put the joins between screen pixels.
+it.each([640, 517, 903, 330.4])("selects words across a join, with no visible seam, at %i pixels wide", async width => {
   const { outputFiles: [bundle] } = await build({ entryPoints: [browserFile("saved-page-viewer.js")], bundle: true, write: false,
     format: "iife", globalName: "savedPage" });
   const browser = await chromium.launch();
@@ -124,6 +124,31 @@ it.each([640, 517, 903])("selects words across a join, with no visible seam, at 
       expect(box.x).toBeCloseTo(row[0]!.x, 6); expect(box.y).toBeCloseTo(row[0]!.y, 6);
       expect(box.x + box.width).toBeCloseTo(row.at(-1)!.x + row.at(-1)!.width, 6);
     }
+
+    // The marks on screen are on those words too, this far down the page.
+    const origin = (await page.locator("#page").boundingBox())!;
+    for (const [i, mark] of (await page.locator(".saved-page__selected").all()).entries()) {
+      const drawn = (await mark.boundingBox())!, box = picked!.rectangles[i]!;
+      expect(Math.abs(drawn.y - origin.y - box.y * scale)).toBeLessThan(.1);
+      expect(Math.abs(drawn.x - origin.x - box.x * scale)).toBeLessThan(.1);
+    }
+
+    // Leaving the tool clears the marks but does not tell the caller the quote is gone.
+    await page.evaluate(() => { window.viewer.setEnabled(false); });
+    expect(await page.locator(".saved-page__selected").count()).toBe(0);
+    expect(await page.evaluate(() => window.picked)).toEqual(picked);
+    // Words chosen for the person start a new place across the page for Down.
+    await page.evaluate(() => { window.viewer.setEnabled(true); });
+    const below = (at: number) => page.evaluate(start => {
+      window.viewer.setSelection({ start, end: start });
+      const root = document.querySelector(".saved-page")!;
+      root.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true, cancelable: true }));
+      return window.viewer.getSelection()!.words.end;
+    }, at);
+    const line = quote.filter(word => word.y === quote[0]!.y);
+    const left = await below(line[0]!.index), right = await below(line.at(-1)!.index);
+    expect(right).toBeGreaterThan(left);
+    expect(await below(line[0]!.index)).toBe(left);
 
     // Saved words come back as the same selection. Shift and an arrow grow it.
     await page.evaluate(range => { window.viewer.setEnabled(false); window.viewer.setEnabled(true); window.viewer.setSelection(range); },

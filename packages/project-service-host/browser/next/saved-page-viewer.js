@@ -87,8 +87,9 @@ export function mountSavedPage(pageElement, { page, text, readStrip }, onSelecti
   }
   const marks = make("div", "saved-page__marks", root);
   // The words' own unit is a point. One transform turns points into the wrapper's size.
+  // Never clientWidth: it is rounded, and the error grows down a long page.
   const fit = () => {
-    const scale = root.clientWidth / page.captured.width;
+    const scale = parseFloat(win.getComputedStyle(root).width) / page.captured.width;
     for (const element of [layer, marks]) element.style.transform = `scale(${scale})`;
   };
   const resized = new win.ResizeObserver(fit);
@@ -160,11 +161,14 @@ export function mountSavedPage(pageElement, { page, text, readStrip }, onSelecti
     /** Show saved words again. They must be on this page. */
     setSelection({ start, end }) {
       if (![start, end].every(at => Number.isInteger(at) && index.words[at]) || start > end) throw new RangeError("Those words aren’t on this saved page.");
-      caret = end; select({ anchor: start, focus: end });
+      caret = end; goal = undefined; select({ anchor: start, focus: end });
     },
+    /** Leaving the tool clears the marks. It is not the person clearing their
+     * quote, so the caller is not told of a new selection. */
     setEnabled(value) {
-      enabled = !!value && !disposed; root.classList.toggle("saved-page--selecting", enabled);
-      if (!enabled) { stop(); caret = undefined; select(null); }
+      if (disposed) return;
+      enabled = !!value; root.classList.toggle("saved-page--selecting", enabled);
+      if (!enabled) { stop(); caret = goal = undefined; selection = null; draw(); }
     },
     dispose() {
       if (disposed) return;
