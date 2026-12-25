@@ -1,10 +1,44 @@
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 
 const selector = "#next-side-panel > [data-cmt-stash]";
 const ready = (page, frame) => page.locator(frame + '[data-state="ready"]').waitFor();
 const receipt = page => page.evaluate(async () => (await import("/next/app.js")).currentProject().head);
 const openStash = url => url + "&panel=stash";
+
+// The page's own last load is the spelling worker, which starts by itself up to
+// seconds after the script shows (#2175). Network idle can come before it.
+const spellingWorker = "/spellcheck-worker.js";
+const spellingModules = ["/spellcheck-core.js", "/spellcheck-dictionary-key.js", "/spellcheck-vendor.js"];
+
+function watchLoads(page) {
+  const started = [], pending = new Set();
+  const start = request => {
+    // A navigation drops the old document's loads.
+    if (request.isNavigationRequest()) { started.length = 0; pending.clear(); }
+    started.push(new URL(request.url()).pathname);
+    pending.add(request);
+  };
+  const end = request => pending.delete(request);
+  page.on("request", start).on("requestfinished", end).on("requestfailed", end);
+  return {
+    async finished() {
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const worker = started.indexOf(spellingWorker);
+        const missing = worker < 0 ? [spellingWorker] :
+          spellingModules.filter(path => !started.includes(path, worker));
+        if (!missing.length && !pending.size) return;
+        assert.ok(Date.now() < deadline, "the page did not finish its own loading; not requested: " +
+          JSON.stringify(missing) + "; unfinished: " +
+          JSON.stringify([...pending].map(request => new URL(request.url()).pathname)));
+        await delay(50);
+      }
+    },
+    stop() { page.off("request", start).off("requestfinished", end).off("requestfailed", end); },
+  };
+}
 
 const note = locator => locator.evaluate(node => {
   const host = node.localName === "input" && node.hasAttribute("data-done") ? node.closest("[data-sitem]") :
@@ -145,6 +179,7 @@ export default {
     assert.equal(await next.locator(selector).count(), 0, "default Library owns the sidebar");
   },
   async afterAllViewports({ next, url, frame, saved, requests, origin }) {
+    const loads = watchLoads(next);
     try {
       for (const [viewport, size] of Object.entries(VIEWPORTS)) {
         await next.setViewportSize(size);
@@ -155,18 +190,21 @@ export default {
         await ready(next, frame);
         await assertPopulated(next, saved, viewport);
         const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+        await loads.finished();
         const reads = requests.length;
         await next.setViewportSize(VIEWPORTS[alternate]);
         await assertPopulated(next, saved, alternate);
         await next.setViewportSize(size);
         await assertPopulated(next, saved, viewport);
-        assert.equal(requests.length, reads, "resize and inert controls make no requests");
+        assert.equal(requests.length, reads, "resize and inert controls make no requests; extra: " +
+          JSON.stringify(requests.slice(reads).map(req => req.method + " " + new URL(req.url).pathname)));
       }
       await next.goto(url + "&panel=comments");
       await ready(next, frame);
       assert.equal(await next.locator(selector).count(), 0);
       assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
     } finally {
+      loads.stop();
       await next.goto(url);
       await ready(next, frame);
     }
