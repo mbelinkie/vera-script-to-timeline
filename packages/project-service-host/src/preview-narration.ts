@@ -228,6 +228,8 @@ export class PreviewNarration {
   }
 
   private async speakWaiting(): Promise<void> {
+    // Let `plan` store this promise first; when every job is skipped, this would otherwise end before that and never be cleared.
+    await Promise.resolve();
     // One at a time: the preview may be playing on the same computer.
     for (let job = this.waiting.shift(); job; job = this.waiting.shift()) {
       // It may have been asked for again while it was failing.

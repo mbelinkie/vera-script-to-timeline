@@ -235,6 +235,37 @@ it("does not repeat a failing row, or hold up the others, when asked again meanw
   expect([preparing, ...plan.rows.map((row) => row.voice)]).toEqual([0, "silent", "computer"]);
 });
 
+it("speaks again later when the only row left fails while a plan is being made", async () => {
+  const { document, rows } = script("Stuck row.", "Good row.");
+  const tried: string[] = []; let fail = () => {}; let works = false;
+  const speak = async (text: string, path: string) => {
+    tried.push(text);
+    if (text === "Stuck row." && !works) await new Promise<void>((_, reject) => { fail = () => { reject(new Error("stuck")); }; });
+    await writeFile(path, wav(4800));
+  };
+  const narrator = service({ voice: fakeVoice({ speak }) });
+  await narrator.plan(base(document), rows[1]!.id);
+  await vi.waitFor(() => { expect(tried).toEqual(["Good row.", "Stuck row."]); });
+  // The next plan has already counted the stuck row as missing when that row fails and speaking ends.
+  const cache = narrator as unknown as { cachedSamples: (projectId: string, key: string) => Promise<number | null> };
+  const real = cache.cachedSamples.bind(narrator); let asked = 0;
+  cache.cachedSamples = async (projectId, key) => {
+    asked += 1;
+    if (asked === 2) { fail(); await narrator.settled(); }
+    return await real(projectId, key);
+  };
+  expect((await narrator.plan(base(document))).preparing).toBe(1);
+  works = true;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+  try {
+    await narrator.plan(base(document));
+    await vi.waitFor(() => { expect(tried).toHaveLength(3); });
+    await narrator.settled();
+    expect((await narrator.plan(base(document))).plan.rows.map((row) => row.voice)).toEqual(["computer", "computer"]);
+  } finally { clock.mockRestore(); }
+  await narrator.close();
+});
+
 it("keeps every sound of a script that is larger than the folder's limit", async () => {
   const { document } = script("One two.", "Three four.", "Five six.");
   const voice = fakeVoice();
