@@ -47,9 +47,9 @@
       "id": "s03.header-row1.default",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-editor",
@@ -157,9 +157,9 @@
       "id": "s03.header-row1.role-producer",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-producer",
@@ -195,9 +195,9 @@
       "id": "s03.header-row1.role-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-viewer",
@@ -253,9 +253,9 @@
       "id": "s03.header-row1.sync-offline",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.signin-unavailable-in-app",
@@ -272,9 +272,9 @@
       "id": "s03.header-row1.sync-hold",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.signin-reconnect-checking",
@@ -291,9 +291,9 @@
       "id": "s03.header-row1.presence-jonah",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-producer",
@@ -310,9 +310,9 @@
       "id": "s03.header-row1.long-title",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-long-name",
@@ -329,9 +329,9 @@
       "id": "s03.header-row1.made-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.other-demoted",
@@ -2504,9 +2504,9 @@
       "id": "s03.dfz-z10.header-row1.default",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-editor",
@@ -2528,9 +2528,9 @@
       "id": "s03.dfz-z10.header-row1.role-producer",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-producer",
@@ -2552,9 +2552,9 @@
       "id": "s03.dfz-z10.header-row1.role-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-viewer",
@@ -2576,9 +2576,9 @@
       "id": "s03.dfz-z10.header-row1.sync-offline",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.signin-unavailable-in-app",
@@ -2600,9 +2600,9 @@
       "id": "s03.dfz-z10.header-row1.sync-hold",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.signin-reconnect-checking",
@@ -2624,9 +2624,9 @@
       "id": "s03.dfz-z10.header-row1.presence-jonah",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-producer",
@@ -2648,9 +2648,9 @@
       "id": "s03.dfz-z10.header-row1.long-title",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-long-name",
@@ -2672,9 +2672,9 @@
       "id": "s03.dfz-z10.header-row1.made-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.other-demoted",
@@ -2696,9 +2696,9 @@
       "id": "s03.dfz-z10.header-row1.role-researcher",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-researcher",
@@ -2720,9 +2720,9 @@
       "id": "s03.dfz-z10.header-row1.long-sync-failed",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-long-sync-failed",
@@ -2744,9 +2744,9 @@
       "id": "s03.dfz-z10.header-row1.researcher-long-sync",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-researcher-long-sync",
@@ -2768,9 +2768,9 @@
       "id": "s03.dfz-z10.header-row1.authoring-gated",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-not-available",
@@ -2792,9 +2792,9 @@
       "id": "s03.dfz-z10.save-status.saved",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-producer",
@@ -2840,9 +2840,9 @@
       "id": "s03.dfz-z10.save-status.failed",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-sync-failed",
@@ -2864,9 +2864,9 @@
       "id": "s03.dfz-z10.save-status.retry",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r3",
+      "authority": "tl1104-shell-r3-research-848",
       "reference": {
-        "design": "tl1104-shell-r3",
+        "design": "tl1104-shell-r3-research-848",
         "entry": "default"
       },
       "state": "tl1104.authoring-sync-failed",

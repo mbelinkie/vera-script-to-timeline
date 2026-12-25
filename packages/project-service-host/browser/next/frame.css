@@ -34,6 +34,25 @@
     margin-right: 305px;
   }
 }
+/* While a script loads, the logo's two sides take turns beside the words. */
+#next-status:has(> .vera-logo) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-height: 80px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #next-status > .vera-logo > path {
+    animation: vera-loading 1.4s ease-in-out infinite;
+  }
+  #next-status > .vera-logo > path + path {
+    animation-delay: 0.7s;
+  }
+}
+@keyframes vera-loading {
+  50% { opacity: 0.3; }
+}
 /* Words offered to copy keep each row on its own line. */
 #next-status {
   white-space: pre-line;

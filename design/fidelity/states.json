@@ -2645,7 +2645,7 @@
     },
     {
       "id": "tl1104.authoring-producer",
-      "design": "tl1104-shell-r3",
+      "design": "tl1104-shell-r3-research-848",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2668,7 +2668,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3-research-848",
       "screen": "TL1104 Header in Authoring",
       "name": "Producer",
       "setup": [
@@ -2691,7 +2691,7 @@
     },
     {
       "id": "tl1104.authoring-editor",
-      "design": "tl1104-shell-r3",
+      "design": "tl1104-shell-r3-research-848",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2714,7 +2714,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3-research-848",
       "screen": "TL1104 Header in Authoring",
       "name": "Editor",
       "setup": [
@@ -2737,7 +2737,7 @@
     },
     {
       "id": "tl1104.authoring-researcher",
-      "design": "tl1104-shell-r3",
+      "design": "tl1104-shell-r3-research-848",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2760,7 +2760,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3-research-848",
       "screen": "TL1104 Header in Authoring",
       "name": "Researcher · read only",
       "setup": [
@@ -2783,7 +2783,7 @@
     },
     {
       "id": "tl1104.authoring-viewer",
-      "design": "tl1104-shell-r3",
+      "design": "tl1104-shell-r3-research-848",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2806,7 +2806,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3-research-848",
       "screen": "TL1104 Header in Authoring",
       "name": "Viewer · read only",
       "setup": [
@@ -2829,7 +2829,7 @@
     },
     {
       "id": "tl1104.authoring-long-name",
-      "design": "tl1104-shell-r3",
+      "design": "tl1104-shell-r3-research-848",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2852,7 +2852,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3-research-848",
       "screen": "TL1104 Header in Authoring",
       "name": "Very long project name",
       "setup": [
@@ -2875,7 +2875,7 @@
     },
     {
       "id": "tl1104.authoring-long-sync-failed",
-      "design": "tl1104-shell-r3",
+      "design": "tl1104-shell-r3-research-848",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2898,7 +2898,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3-research-848",
       "screen": "TL1104 Header in Authoring",
       "name": "Long name · sync failed · presence",
       "setup": [
@@ -2921,7 +2921,7 @@
     },
     {
       "id": "tl1104.authoring-researcher-long-sync",
-      "design": "tl1104-shell-r3",
+      "design": "tl1104-shell-r3-research-848",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2944,7 +2944,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3-research-848",
       "screen": "TL1104 Header in Authoring",
       "name": "Researcher · long name · sync failed",
       "setup": [
@@ -2967,7 +2967,7 @@
     },
     {
       "id": "tl1104.authoring-sync-failed",
-      "design": "tl1104-shell-r3",
+      "design": "tl1104-shell-r3-research-848",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2990,7 +2990,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3-research-848",
       "screen": "TL1104 Header in Authoring",
       "name": "Sync failed",
       "setup": [
@@ -3013,7 +3013,7 @@
     },
     {
       "id": "tl1104.authoring-not-available",
-      "design": "tl1104-shell-r3",
+      "design": "tl1104-shell-r3-research-848",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -3036,7 +3036,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3-research-848",
       "screen": "TL1104 Header in Authoring",
       "name": "Invited person opens Authoring (Not available yet)",
       "setup": [
@@ -3111,7 +3111,7 @@
     },
     {
       "id": "tl1104.other-demoted",
-      "design": "tl1104-shell-r3",
+      "design": "tl1104-shell-r3-research-848",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -3134,7 +3134,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3-research-848",
       "screen": "TL1104 Other person",
       "name": "Demoted while editing · Copy or Discard",
       "setup": [
@@ -3203,7 +3203,7 @@
     },
     {
       "id": "tl1104.signin-reconnect-checking",
-      "design": "tl1104-shell-r3",
+      "design": "tl1104-shell-r3-research-848",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -3226,7 +3226,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3-research-848",
       "screen": "TL1104 Sign-in",
       "name": "VERA is back · checking before saving",
       "setup": [
@@ -3249,7 +3249,7 @@
     },
     {
       "id": "tl1104.signin-unavailable-in-app",
-      "design": "tl1104-shell-r3",
+      "design": "tl1104-shell-r3-research-848",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -3272,7 +3272,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3-research-848",
       "screen": "TL1104 Sign-in",
       "name": "VERA is unavailable · open tab (Jonah)",
       "setup": [

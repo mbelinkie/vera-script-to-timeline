@@ -78,6 +78,9 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/row-model.js", ["row-model.js", "text/javascript; charset=utf-8"]],
   ["/comment-model.js", ["comment-model.js", "text/javascript; charset=utf-8"]],
   ["/history-comparison-model.js", ["history-comparison-model.js", "text/javascript; charset=utf-8"]],
+  // The browser tab icon. Behind the shared front door, Research serves the same address.
+  ["/vera-icon.svg", ["vera-icon.svg", "image/svg+xml"]],
+  ["/vera-icon-32.png", ["vera-icon-32.png", "image/png"]],
 ]);
 
 // Classic entry and view assets. Keep these until their supported callers
@@ -1024,8 +1027,8 @@ export function createAuthoringHandler(
     const asset = request.method === "GET" ? (SHARED_AUTHORING_ASSETS.get(url.pathname) ?? LEGACY_AUTHORING_ASSETS.get(url.pathname)) : undefined;
     if (asset) {
       const [file, mime] = asset;
-      const contents = await readFile(new URL(`../browser/${file}`, import.meta.url), "utf8");
-      return new Response(contents, { headers: {
+      const contents = await readFile(new URL(`../browser/${file}`, import.meta.url));
+      return new Response(new Uint8Array(contents), { headers: {
         "Content-Type": mime,
         "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; " +
           "connect-src 'self'; frame-src https://www.youtube-nocookie.com; " +

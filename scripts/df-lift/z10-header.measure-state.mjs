@@ -40,7 +40,7 @@ export function headerRoleAccount(region) {
   if (productionDefault(region)) return "editor";
   const entry = headerFixtureFor(region);
   if (!entry || !Object.hasOwn(accountRoles, entry.fixture) ||
-      region.authority !== "tl1104-shell-r3" || region.reference?.design !== "tl1104-shell-r3" ||
+      region.authority !== "tl1104-shell-r3-research-848" || region.reference?.design !== "tl1104-shell-r3-research-848" ||
       region.reference?.entry !== "default" || region.design?.selector !== "[data-topline1]" ||
       region.app?.state !== "next-project" || region.app?.selector !== "#next-z10-header [data-topline1]") return null;
   return accountRoles[entry.fixture];
@@ -64,10 +64,10 @@ export function headerFixtureFor(region) {
 const syncPrefix = "s03.dfz-z10.save-status.";
 const syncSelector = "[data-topstatus] > :has(> [data-sync])";
 const syncCases = Object.freeze({
-  saved: { design: "tl1104-shell-r3", state: "tl1104.authoring-producer", selector: syncSelector, label: "Saved", save: "saved" },
+  saved: { design: "tl1104-shell-r3-research-848", state: "tl1104.authoring-producer", selector: syncSelector, label: "Saved", save: "saved" },
   held: { design: "s03-r36", state: "s03.sync-hold", selector: "span:has(> [data-r32sync])", label: "Saving…", save: "saving" },
-  failed: { design: "tl1104-shell-r3", state: "tl1104.authoring-sync-failed", selector: syncSelector, label: "Sync failed", save: "failed" },
-  retry: { design: "tl1104-shell-r3", state: "tl1104.authoring-sync-failed", selector: "[data-sync-retry]", label: "Sync failed", save: "failed" },
+  failed: { design: "tl1104-shell-r3-research-848", state: "tl1104.authoring-sync-failed", selector: syncSelector, label: "Sync failed", save: "failed" },
+  retry: { design: "tl1104-shell-r3-research-848", state: "tl1104.authoring-sync-failed", selector: "[data-sync-retry]", label: "Sync failed", save: "failed" },
 });
 export const syncFixtureIds = Object.freeze(Object.keys(syncCases).map(key => syncPrefix + key));
 export function syncFixtureFor(region) {

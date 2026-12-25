@@ -62,6 +62,12 @@ it("serves the chooser, rebuilt project entry, explicit classic shell and bundle
     expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");
   }
   expect((await get("/next/youtube-viewport.d.ts"))?.status).toBe(404);
+  for (const [name, mime] of [["vera-icon.svg", "image/svg+xml"], ["vera-icon-32.png", "image/png"]] as const) {
+    expect(html).toContain(`href="/${name}"`);
+    const icon = await get("/" + name);
+    expect(icon?.headers.get("content-type")).toBe(mime);
+    expect(Buffer.from(await icon!.arrayBuffer())).toEqual(await readFile(new URL("../browser/" + name, import.meta.url)));
+  }
   const redirect = await get("/next?project=synthetic");
   expect(redirect?.status).toBe(308);
   expect(redirect?.headers.get("location")).toBe("/next/?project=synthetic");
