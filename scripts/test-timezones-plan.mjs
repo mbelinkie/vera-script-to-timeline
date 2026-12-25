@@ -19,7 +19,7 @@ const capture = "@vera/public-page-capture";
 const browserFiles = {
   [host]: [
     "script-preview-player.browser",
-    "account.browser", "capture-pdf-selection.browser", "clip-breaker.browser", "collaboration-authoring.browser",
+    "account.browser", "capture-pdf-selection.browser", "saved-page-viewer.browser", "clip-breaker.browser", "collaboration-authoring.browser",
     "local-files.browser",
     "collaboration-card-reorder.browser", "countdown-settings.browser", "collaboration-sorting.browser", "comments-authoring.browser",
     "history-authoring.browser", "history-m3.browser", "history-restore.browser", "image-background-settings.browser", "live-authoring.browser", "next-approximate-times.browser", "next-first-row.browser", "next-checkpoint.browser", "next-footage-indent.browser", "next-live-edits.browser", "next-live-footage.browser", "next-live-panels.browser", "next-live-saved.browser", "next-live-shared.browser", "next-roles.browser", "next-save-receipt.browser", "project-settings-shared.browser", "project-settings.browser",
