@@ -375,14 +375,15 @@ describe("ordinary PDF Spotlight camera runs", () => {
     const camera = (x: number) => geometry({ x, y: 0, width: 1600, height: 900 }, compositor);
     // Rest 30, move 640 with a 5-frame pause, rest 682.
     const x = (frame: number) => frame < 30 ? 0 : frame < 670 ? (frame >= 100 && frame < 105 ? 10 : (frame - 29) / 10) : 320;
-    const delivery = await prepareOrdinaryPdfSpotlight(f.options, {
-      plannerInput: { clock, output, authorizedSource: sequenceExtent, sampling: "nearest", boundaryFill: "black",
-        intervals: [{ kind: "native", start: clock.in, end: clock.out, proof: "monotone-axis-aligned",
-          knots: [{ at: clock.in, geometry: camera(0) }, { at: clock.out, geometry: camera(320) }] }] },
+    const native = { kind: "native", start: clock.in, end: clock.out, proof: "monotone-axis-aligned",
+      knots: [{ at: clock.in, geometry: camera(0) }, { at: clock.out, geometry: camera(320) }] } as const;
+    const prepare = (interval: OrdinaryPdfSpotlightPlan["plannerInput"]["intervals"][number]) => prepareOrdinaryPdfSpotlight(f.options, {
+      plannerInput: { clock, output, authorizedSource: sequenceExtent, sampling: "nearest", boundaryFill: "black", intervals: [interval] },
       evaluateFrame: (_seconds, frame) => camera(x(frame)),
       mattes: [10, 700].map((firstFrame, index) => ({ firstFrame, endFrame: firstFrame + 5, pdfDigest: f.pin.pdfDigest, pageIndex: 1,
         words: [{ id: `word-${index}`, x: 208.75, y: 116.25, width: 40, height: 40 }] })),
     }, new PdfSequenceBuildBudget());
+    const delivery = await prepare(native);
     expect(delivery.cameraFrames).toHaveLength(1352);
     expect(delivery.clock.out).toEqual(q(17_017, 300)); // Every frozen rational is in lowest terms.
     expect(delivery.segments.map(s => [s.kind, s.firstFrame, s.endFrame])).toEqual([
@@ -391,6 +392,12 @@ describe("ordinary PDF Spotlight camera runs", () => {
     expect(renders).toHaveLength(642);
     expect(delivery.segments.map(s => s.kind === "fill" ? [] : s.mattes.map(m => [m.firstFrame, m.endFrame])))
       .toEqual([[[10, 15]], [], [], [[700, 705]]]);
+    // The host may supply every camera frame itself. The same shot gives the same files.
+    const exact = await prepare({ kind: "frames", start: clock.in, end: clock.out,
+      frames: Array.from({ length: 1352 }, (_, frame) => ({ frame, geometry: camera(x(frame)) })) });
+    expect(exact.segments.map(s => s.kind === "fill" ? null : s.picture.path)).toEqual(
+      delivery.segments.map(s => s.kind === "fill" ? null : s.picture.path));
+    expect(f.sandbox.commands.filter(c => c.tool === "pdftoppm" && c.args[0] !== "-v")).toHaveLength(642);
   }, 60_000);
 });
 

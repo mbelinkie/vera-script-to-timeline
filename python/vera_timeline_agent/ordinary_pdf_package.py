@@ -34,6 +34,10 @@ def is_pdf_event(event: Mapping[str, Any]) -> bool:
     return "ordinaryPdfComposite" in event
 
 
+def shows_pdf_pictures(view: Mapping[str, Any]) -> bool:
+    return any(is_pdf_event(event.get("v2Event") or {}) for event in view["events"])
+
+
 def replaced_source_ids(manifest: Mapping[str, Any]) -> frozenset[str]:
     """Registered page pictures that no event shows. They stay out of Media."""
     shown: set[str] = set()
@@ -60,53 +64,58 @@ def _folder(event: Mapping[str, Any]) -> str:
 
 
 def pictures_path(event: Mapping[str, Any]) -> str:
-    return f"{_folder(event)}/pictures.json"
+    return f"{_folder(event)}/{native_still_stem(event['eventId'])}-pictures.json"
 
 
 def _segments(event: Mapping[str, Any]) -> list[tuple[dict[str, Any], str, str]]:
-    """Every segment with its frozen locator prefix and its package folder."""
+    """Every segment with its frozen locator prefix and its package file stem.
+
+    Resolve can match a relative reference by file name alone, so no two files
+    of a package share a name, even in different folders.
+    """
     delivery = event["ordinaryPdfComposite"]["delivery"]
+    stem = native_still_stem(event["eventId"])
     return [
         (
             segment,
             f"ordinary-pdf:{delivery['payloadId']}:{segment['firstFrame']}",
-            f"{_folder(event)}/{_letters(index)}",
+            f"{_folder(event)}/{_letters(index)}/{stem}-{_letters(index)}",
         )
         for index, segment in enumerate(delivery["segments"])
     ]
 
 
-def _matte_path(segment: Mapping[str, Any], folder: str, index: int) -> str:
+def _matte_path(segment: Mapping[str, Any], stem: str, index: int) -> str:
     matte = segment["mattes"][index]
     if segment["kind"] == "still":
-        return f"{folder}/mask-{_letters(index)}.png"
+        return f"{stem}-mask-{_letters(index)}.png"
     # A moving frame and its mask share one number.
-    return f"{folder}/mask-{matte['firstFrame'] - segment['firstFrame'] + 1:06d}.png"
+    return f"{stem}-mask-{matte['firstFrame'] - segment['firstFrame'] + 1:06d}.png"
 
 
 def pdf_files(event: Mapping[str, Any]) -> dict[str, tuple[str, str]]:
     """Each frozen locator with its exact digest and its path in the package."""
     files: dict[str, tuple[str, str]] = {}
-    for segment, prefix, folder in _segments(event):
+    for segment, prefix, stem in _segments(event):
         if segment["kind"] == "still":
             files[f"{prefix}:picture"] = (
                 segment["picture"]["digest"],
-                f"{folder}/picture.png",
+                f"{stem}-picture.png",
             )
         elif segment["kind"] == "sequence":
             files[f"{prefix}:manifest"] = (
                 segment["manifestDigest"],
-                f"{folder}/manifest.json",
+                f"{stem}-manifest.json",
             )
             for index, frame in enumerate(segment["frames"]):
                 files[f"{prefix}:frame:{frame['frame']}"] = (
                     frame["picture"]["digest"],
-                    f"{folder}/frame-{index + 1:06d}.png",
+                    f"{stem}-frame-{index + 1:06d}.png",
                 )
         for index, matte in enumerate(segment.get("mattes", [])):
             files[f"{prefix}:matte:{matte['firstFrame']}"] = (
                 matte["artifact"]["digest"],
-                _matte_path(segment, folder, index),
+                _matte_path(segment, stem, index),
             )
     return files
 
@@ -114,8 +123,8 @@ def pdf_files(event: Mapping[str, Any]) -> dict[str, tuple[str, str]]:
 def fill_paths(event: Mapping[str, Any]) -> list[str]:
     """Pictures VERA draws for frames where the camera has left the page."""
     return [
-        f"{folder}/fill.png"
-        for segment, _, folder in _segments(event)
+        f"{stem}-fill.png"
+        for segment, _, stem in _segments(event)
         if segment["kind"] == "fill"
     ]
 
@@ -159,32 +168,28 @@ def pdf_pictures(event: Mapping[str, Any], fill_hash: str) -> dict[str, Any]:
         }
 
     clips: list[dict[str, Any]] = []
-    for segment, _, folder in _segments(event):
+    for segment, _, stem in _segments(event):
         clip = {"kind": segment["kind"], **span(segment)}
         masks = {
             matte["firstFrame"]: file(
-                _matte_path(segment, folder, index), matte["artifact"]["digest"]
+                _matte_path(segment, stem, index), matte["artifact"]["digest"]
             )
             for index, matte in enumerate(segment.get("mattes", []))
         }
         if segment["kind"] == "fill":
-            clip["picture"] = file(f"{folder}/fill.png", fill_hash)
+            clip["picture"] = file(f"{stem}-fill.png", fill_hash)
         elif segment["kind"] == "still":
-            clip["picture"] = file(
-                f"{folder}/picture.png", segment["picture"]["digest"]
-            )
+            clip["picture"] = file(f"{stem}-picture.png", segment["picture"]["digest"])
             clip["masks"] = [
                 {**span(matte), **masks[matte["firstFrame"]]}
                 for matte in segment["mattes"]
             ]
         else:
-            clip["manifest"] = file(
-                f"{folder}/manifest.json", segment["manifestDigest"]
-            )
+            clip["manifest"] = file(f"{stem}-manifest.json", segment["manifestDigest"])
             clip["frames"] = [
                 {
                     "picture": file(
-                        f"{folder}/frame-{index + 1:06d}.png",
+                        f"{stem}-frame-{index + 1:06d}.png",
                         frame["picture"]["digest"],
                     ),
                     "mask": masks.get(frame["frame"]),
@@ -225,6 +230,8 @@ def check_pdf_events(
     deliveries = dependencies.get("ordinaryPdfDeliveries", [])
     by_payload = {item["payloadId"]: item for item in deliveries}
     events = [event for event in manifest["events"] if is_pdf_event(event)]
+    if not deliveries and not events:
+        return
     shown = [event["provenance"].get("payloadId") for event in events]
     require(
         len(by_payload) == len(deliveries) and sorted(shown) == sorted(by_payload),

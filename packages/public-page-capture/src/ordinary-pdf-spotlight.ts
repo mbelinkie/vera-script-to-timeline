@@ -94,7 +94,8 @@ export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuth
   budget: PdfSequenceBuildBudget): Promise<OrdinaryPdfSpotlightDelivery> {
   const authority = snapshotCropAuthority(authorityInput);
   const requested = structuredClone(input.plannerInput), selections = structuredClone(input.mattes);
-  const plan = planPdfSpotlightRaster(requested);
+  // Long moves are split below, then every drawn part meets the normal frame cap.
+  const plan = planPdfSpotlightRaster(requested, Number.MAX_SAFE_INTEGER);
   if (!plan.ok) throw new Error(`Ordinary PDF Spotlight: ${plan.reason}`);
   const lowest = (value: Rational) => reduced(BigInt(value.numerator), BigInt(value.denominator));
   const { clock } = requested;

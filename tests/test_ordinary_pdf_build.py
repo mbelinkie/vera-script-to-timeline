@@ -70,6 +70,8 @@ from vera_timeline_agent.v2_package import (
     V2PackageError,
     _canonical_json,
     _compiler_hash,
+    _make_encoded_bars_evidence,
+    _validate_preparations,
     build_v2_package,
     verify_v2_package,
 )
@@ -691,8 +693,8 @@ def test_the_longest_moving_shot_passes_every_stage_through_the_package(
     assert len(event["ordinaryPdfComposite"]["backgroundFrames"]) == 600
     (package,) = (first.root / "outputs").glob("*/package")
     assert (package.parent / "v2-attestation.json").is_file()
-    assert len(list(package.glob("Media/Pdf/*/*/frame-*.png"))) == 600
-    assert len(list(package.glob("Media/Pdf/*/*/mask-*.png"))) == 600
+    assert len(list(package.glob("Media/Pdf/*/*/*-frame-*.png"))) == 600
+    assert len(list(package.glob("Media/Pdf/*/*/*-mask-*.png"))) == 600
 
 
 def _real_ports(
@@ -918,6 +920,8 @@ def test_the_package_ships_exactly_the_frozen_pdf_pictures(
     # Resolve reads a digit in a held picture's name as a numbered sequence.
     for item in (held["picture"], mask, away["picture"]):
         assert not any(letter.isdigit() for letter in Path(item["path"]).name)
+    names = [path.name for path in package.rglob("*") if path.is_file()]
+    assert len(set(names)) == len(names)
     with Image.open(package / away["picture"]["path"]) as flat:
         assert flat.size == case.size
         assert flat.convert("RGBA").getextrema() == ((0, 0),) * 3 + ((255, 255),)
@@ -1072,6 +1076,33 @@ def test_the_package_ships_exactly_the_frozen_pdf_pictures(
         with pytest.raises(V2PackageError, match="media hash mismatch"):
             write("missing", {**media, key: original})
     assert not (tmp_path / "missing").exists()
+
+    # With black-bar removal on, a PDF shot keeps its picture; the page it
+    # replaced is not analyzed, and any other request for it is refused.
+    document, dependencies, manifest, report = (
+        json.loads((build / name).read_bytes())
+        for name in (
+            "script-document.json",
+            "compiler-dependencies.json",
+            "timeline-manifest.json",
+            "build-report.json",
+        )
+    )
+    prepared = _validate_preparations(
+        document, dependencies, manifest, report, preparations
+    )
+    dependencies["authoringDefaults"]["hideEncodedBars"] = True
+    intent = {"mode": "keep", "reason": "unsupported_picture_kind"}
+    manifest["events"][0]["encodedBars"] = intent
+    evidence = _make_encoded_bars_evidence(manifest, dependencies, prepared, {})
+    assert evidence is not None
+    assert evidence["events"][0]["decision"] == {
+        "decision": "skip",
+        "reason": "unsupported_picture_kind",
+    }
+    manifest["events"][0]["encodedBars"] = {"mode": "detect_and_fill"}
+    with pytest.raises(V2PackageError, match="no delivered media artifact"):
+        _make_encoded_bars_evidence(manifest, dependencies, prepared, {})
 
 
 def _unused(*_: Any) -> Mapping[str, Any]:

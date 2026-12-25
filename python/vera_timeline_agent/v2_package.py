@@ -5052,11 +5052,11 @@ def _pdf_otio_clips(event: JsonObject, rate: Fraction) -> list[Any]:
     for index, item in enumerate(listed["clips"]):
         span = _otio_range(0, item["durationFrames"], rate)
         if item["kind"] == "sequence":
-            folder = PurePosixPath(item["manifest"]["path"]).parent
-            name = f"pdf frames: {folder.as_posix()}"
+            first = PurePosixPath(item["frames"][0]["picture"]["path"])
+            name = f"pdf frames: {first}"
             reference = otio.schema.ImageSequenceReference(
-                target_url_base=folder.as_posix() + "/",
-                name_prefix="frame-",
+                target_url_base=f"{first.parent}/",
+                name_prefix=first.name.removesuffix("000001.png"),
                 name_suffix=".png",
                 start_frame=1,
                 frame_step=1,
@@ -5874,6 +5874,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             dependencies,
             {key: absolute_root / relative for key, relative in packaged_pdf.items()},
             (absolute_root / MEDIA_DIRECTORY,),
+            renamed=True,
         )
     except BuildJobError as error:
         raise _error(f"packaged PDF pictures refused: {error}") from error

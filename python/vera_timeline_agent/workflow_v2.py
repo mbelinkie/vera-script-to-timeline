@@ -29,11 +29,14 @@ from . import lower_third_native, native_image_motion, quote_box_native
 from .ordinary_pdf_package import (
     NATIVE_REFUSAL,
     PICTURES_KIND,
+    PdfPackageError,
+    check_pdf_events,
     fill_paths,
     is_pdf_event,
     pdf_files,
     pictures_bytes,
     pictures_path,
+    shows_pdf_pictures,
 )
 from .presenter_still_crop import crop_transform, valid_crop
 from .quote_template_registry import (
@@ -587,6 +590,10 @@ def load_verified_package_v2(
         raise WorkflowV2Error(
             "delivery view does not preserve manifest settings and topology"
         )
+    try:
+        check_pdf_events(manifest, dependencies)
+    except (PdfPackageError, KeyError, TypeError) as error:
+        raise WorkflowV2Error(f"ordinary PDF pictures refused: {error}") from error
     _validate_view(view, manifest, root, inventory_by_path, bar_evidence)
     _validate_receipt(receipt, manifest, view, inventory_by_path, receipt_rel)
 
@@ -1654,7 +1661,7 @@ def _otio_start(value: object, label: str) -> int:
 
 def _refuse_pdf_pictures(view: Mapping[str, Any]) -> None:
     """One PDF shot is several clips. No native route has measured that yet."""
-    if any(source["kind"] == PICTURES_KIND for source in view["sources"]):
+    if shows_pdf_pictures(view):
         raise WorkflowV2Error(NATIVE_REFUSAL)
 
 
@@ -4616,7 +4623,7 @@ def run_workflow_delivery_v2(
             package.view,
             package.attestation,
         )
-        if action == "build" and any(map(is_pdf_event, manifest["events"])):
+        if action == "build" and shows_pdf_pictures(view):
             result["refusal"] = NATIVE_REFUSAL
             raise WorkflowV2Error(NATIVE_REFUSAL)
         if action == "build" and any(
