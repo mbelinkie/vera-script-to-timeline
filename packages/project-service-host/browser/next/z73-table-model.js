@@ -1,5 +1,6 @@
 // Table editing uses the shared TSV parser and the server's pinned template schema.
 import { parseTablePaste, checkTable } from "../table-paste.js";
+import { spokenBoundary } from "./narration-data.js";
 import { resolveSelection } from "./z51-selection-model.js";
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 
@@ -43,7 +44,7 @@ export function tableGroups(values, layout) {
 }
 export function tableOccurrence(document, rowId, overlayId) {
   const row = document?.activeDraft?.blocks.find(block => block.id === rowId && block.type === "narration");
-  const event = row?.overlayEvents.find(event => event.id === overlayId && event.table);
+  const event = row?.overlayEvents?.find(event => event.id === overlayId && event.table);
   return row && event ? { row, event } : null;
 }
 export function tableBasis(document, rowId, overlayId) {
@@ -54,11 +55,11 @@ export function tableBasis(document, rowId, overlayId) {
 }
 export function rangeTokens(row, timing) {
   const start = timing?.start, end = timing?.end;
-  if (start?.kind !== "word" || end?.kind !== "audible_word_end" ||
-      start.anchor.blockId !== row.id || end.anchor.blockId !== row.id) return [];
-  const first = row.tokens.findIndex(t => t.id === start.anchor.tokenId);
-  const last = row.tokens.findIndex(t => t.id === end.anchor.tokenId);
-  return first >= 0 && last >= first ? row.tokens.slice(first, last + 1).filter(t => t.spoken !== false) : [];
+  if (!["word", "audible_word_end"].includes(start?.kind) || !["word", "audible_word_end"].includes(end?.kind)) return [];
+  const first = spokenBoundary(row, start.anchor);
+  const last = spokenBoundary(row, end.anchor);
+  if (first === null || last === null || first >= last) return [];
+  return row.tokens.filter(t => t.spoken !== false).slice(first, last);
 }
 export function tableSummary(values) {
   const rows = Math.max(0, values.tableData.length - 1), columns = values.tableData[0]?.length ?? 0;
@@ -73,7 +74,7 @@ const anchor = (row, tokenId, quotedWord, affinity) => ({ blockId: row.id, token
 export function tableAction(document, intent, schema, newId) {
   if (!schema || !intent) return fail("Table template metadata is unavailable.");
   if (intent.type === "place") {
-    const words = resolveSelection(document, intent.snapshot);
+    const words = document.activeDraft.id === intent.draftId && resolveSelection(document, intent.snapshot);
     if (!words) return fail("These selected words changed. Select them again.");
     const row = document.activeDraft.blocks.find(block => block.id === intent.snapshot.rowId);
     if (row.state !== "active" || row.plainDirection) return fail("Choose active narration.");
@@ -100,9 +101,15 @@ export function tableAction(document, intent, schema, newId) {
       !same(found.event, basis.event) || found.event.table.templateRevision !== schema.revision)
     return fail("The Table or its narration changed. Reopen its fields.");
   const { row, event } = found;
+  if (!Number.isSafeInteger(event.version + 1)) return fail("The Table revision cannot advance.");
   if (intent.type === "highlight") return { ok: true, command: { kind: "edit_table_highlights",
     rowId: row.id, overlayId: event.id, expectedRowVersion: row.version, expectedOverlayVersion: event.version,
     edit: structuredClone(intent.edit) } };
+  if (intent.type === "delete") {
+    const edited = structuredClone(row);
+    edited.overlayEvents = edited.overlayEvents.filter(item => item.id !== event.id);
+    return { ok: true, command: { kind: "edit_row", rowId: row.id, row: edited } };
+  }
   if (intent.type !== "fields") return fail("Unknown Table edit.");
   const check = tableCheck(intent.values, schema);
   if (!check.ok) return check;

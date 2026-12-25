@@ -1,3 +1,4 @@
+import { pinnedTableSchema } from "./z73-table-model.js";
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
 import { mountReselect } from "./z51-reselect.js";
 import { mountSelectionToolbar, selectionStyles } from "./z51-selection-toolbar.js";
@@ -19,7 +20,8 @@ export default {
       placementOwns: () => ctx.slots.get("quotePlacement")?.owns() }) : null;
     const menus = writable && !viewer ? mountVisualMenus({ root: ctx.requireSlot("z20Root"),
       frame: ctx.frame, edits: ctx.edits, savedDocument: ctx.savedProject.head.document,
-      viewport: ctx.viewport, onOpen: () => toolbar?.close(), onReselect: reselect?.begin }) : null;
+      viewport: ctx.viewport, onOpen: () => toolbar?.close(), onReselect: reselect?.begin,
+      onTable: pinnedTableSchema ? snapshot => ctx.slots.get("tablePanel")?.begin(snapshot) : undefined }) : null;
     toolbar = mountSelectionToolbar({ root: ctx.requireSlot("z20Root"),
       scroller: ctx.document.getElementById("next-page-scroller"), viewport: ctx.viewport,
       model: () => ctx.edits?.state()?.document ?? ctx.savedProject.head.document, viewer, writable,

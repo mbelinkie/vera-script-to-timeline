@@ -214,7 +214,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id),
   // #1979: a signed-in session's shared script (live-script.js). Commands, typing
   // groups and labels stay here; it owns the document, the saves and the history.
-  live = null }) {
+  live = null, tableSchema = pinnedTableSchema }) {
   let document = head.document, revision = head.revision, digest = head.digest;
   let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
   let sortingOwner = null;
@@ -1497,7 +1497,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             return refuse("Finish saving the script before editing the Table.");
           if ((tableIntent.snapshot?.rowId ?? tableIntent.basis?.rowId) !== rowId)
             return refuse("The Table belongs to a different row.");
-          const plan = tableAction(document, tableIntent, pinnedTableSchema, newId);
+          const plan = tableAction(document, tableIntent, tableSchema, newId);
           if (!plan.ok) return refuse(plan.message);
           let next;
           try {
