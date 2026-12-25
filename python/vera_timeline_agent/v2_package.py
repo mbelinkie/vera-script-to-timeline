@@ -1302,6 +1302,14 @@ def _validate_manifest_semantics(
         if event_kind in {"primary_visual", "overlay_visual"}:
             provenance = cast(JsonObject, event.get("provenance"))
             payload = authored_visuals.get(cast(str, provenance.get("payloadId")))
+            # Do not silently substitute the registered raster until the
+            # ordinary PDF composite import path is qualified.
+            if "ordinaryPdfComposite" in event:
+                raise _error(
+                    f"visual event {event_id} has a frozen ordinary PDF composite; "
+                    "this Resolve package does not yet consume its "
+                    "crop/sequence and mattes"
+                )
             # Never deliver the bare clip where the writer asked for its page.
             presentation = (payload or {}).get("youtubePresentation")
             if "youtubePageComposite" in event or (

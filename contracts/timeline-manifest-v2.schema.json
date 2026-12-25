@@ -115,6 +115,47 @@
     }
   },
   "$defs": {
+    "OrdinaryPdfCompositeV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "delivery",
+        "backgroundFrames"
+      ],
+      "properties": {
+        "delivery": {
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/OrdinaryPdfDeliveryV1"
+        },
+        "backgroundFrames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "frame",
+              "geometry"
+            ],
+            "properties": {
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "geometry": {
+                "anyOf": [
+                  {
+                    "$ref": "compiler-dependencies-v2.schema.json#/$defs/OrdinaryPdfGeometryV1"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "TransitionEffectIdentityV2": {
       "description": "Exact verified Resolve library binding, not a name-only Effects Library lookup.",
       "type": "object",
@@ -671,6 +712,10 @@
         "encodedBars": {
           "$ref": "#/$defs/EncodedBarsIntentV1",
           "description": "Frozen project intent for optional package-time baked-bar analysis."
+        },
+        "ordinaryPdfComposite": {
+          "$ref": "#/$defs/OrdinaryPdfCompositeV1",
+          "description": "Original camera stays available to overlays; background samples are rebased into delivered PNG space."
         },
         "youtubePageComposite": {
           "$ref": "#/$defs/YouTubePageCompositeV1",
