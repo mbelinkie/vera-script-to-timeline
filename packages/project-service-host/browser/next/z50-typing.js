@@ -587,6 +587,15 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, message);
       return result;
     },
+    async placeAudio(source, target, confirmed) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.placeAudio(source, target, { confirmed, current: () => writer === owner });
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(result.focus);
+      await actionReceipt(owner, sequence, result, "Audio placed.");
+      return result;
+    },
     /** The quote controller supplies a mount-owned authorization/lifetime guard. */
     async placeQuote(card, target, options = {}) {
       if (!edits.writable) return { ok: false };

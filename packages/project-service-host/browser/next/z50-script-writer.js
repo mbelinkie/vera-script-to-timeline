@@ -55,6 +55,7 @@ function presentationOf(doc, card) {
   return presentationOwner(doc, card)?.payload.youtubePresentation;
 }
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
+import { audioIntent, matchesAudioPlacement } from "./z71-audio-placement.js";
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
@@ -219,6 +220,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let sortingOwner = null;
   const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, saveRefused = false, refusal = "", trustedPending = false, pendingTrim = null;
+  let audioPending = false;
   let group = null, placementPending = false, quotePending = false, gapPending = false, undoEpoch = ++historyEpoch;
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
@@ -1411,6 +1413,51 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         placementPending = false;
         changed();
       });
+    },
+    /** #961: slow clip/Stash acquisition never occupies the authoring queue. */
+    async placeAudio(source, target, { confirmed = false, current = () => true } = {}) {
+      if (audioPending || !read().writable || !target) return { ok: false, message: "Choose audio and current spoken words." };
+      const selection = structuredClone(target), chosen = structuredClone(source), cueId = newId();
+      const active = () => current() && read().writable && !blocked();
+      const make = doc => active() && audioIntent(chosen, doc, selection, cueId, confirmed);
+      const post = async (path, doc, body, timeout) => {
+        const response = await send("/authoring/" + path, "POST", {
+          timelineProjectId: projectId, document: doc, expectedDocumentRevision: doc.rowEditRevision ?? 0, ...body,
+        }, undefined, timeout);
+        const result = await response.json();
+        if (!response.ok || !result?.ok) throw new Error(result?.diagnostics?.[0]?.message || result?.error || "Audio placement refused.");
+        return result;
+      };
+      audioPending = true;
+      try {
+        await settled();
+        const basis = latest(), intent = make(basis);
+        if (!intent) return refuse("The audio selection changed. Choose again.");
+        let preparedReceipt;
+        if (intent.prepare) {
+          const prepared = await post(intent.prepare, basis, intent.body, 1_200_000);
+          preparedReceipt = prepared.preparedReceipt;
+          if (typeof preparedReceipt !== "string" || !preparedReceipt) return refuse("Audio preparation could not be confirmed.");
+        }
+        return await run(async () => {
+          group = null;
+          if (!active() || !await acknowledged()) return refuse("Finish saving before placing audio.");
+          const prior = document, nextIntent = make(prior);
+          if (!nextIntent || !same(intent, nextIntent)) return refuse("The audio selection changed. Choose again.");
+          let result;
+          try {
+            result = await post(intent.path, prior, { ...intent.body,
+              ...(preparedReceipt ? { preparedReceipt } : {}) }, intent.prepare ? 12_000 : 250_000);
+          } catch (error) { return refuse(error.message); }
+          if (!active() || !matchesAudioPlacement(prior, result.document, chosen, cueId, intent.body.placement))
+            return refuse("The prepared audio did not match the requested placement.");
+          const focus = { rowId: selection.rowId, offset: selection.startOffset };
+          commit({ document: prior, label: "Place audio", focus, reverseFocus: focus }, result.document);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, document, focus, undoToken: undoEpoch };
+        });
+      } catch (error) { return refuse(error.message || "Audio preparation failed."); }
+      finally { audioPending = false; changed(); }
     },
     /** DF-54: protected quote preparation, then the ordinary revisioned PUT.
      * One queue, one Undo, and no repeated POST on an ambiguous save. */

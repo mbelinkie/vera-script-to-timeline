@@ -4660,6 +4660,80 @@ describe("browser authoring over the local project service", () => {
     }, 90_000);
 
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#1124 rebuilt Library places the saved audio roles and logs clip overlap at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        audioEnabled = true;
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, "Rebuilt S17 audio placement");
+        const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+        await saveDocumentFixture(page, projectId, seeded.document);
+        const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-placement-")));
+        const preparedInputs = join(mediaRoot, "prepared");
+        await mkdir(preparedInputs);
+        await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify({
+          document: { projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
+        }));
+        const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+        wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+        audioPlacementWav = wav;
+        researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+          python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+        await restartHostAndDatabase();
+        await page.goto(origin + "/?project=" + projectId);
+        await page.locator('#next-frame[data-state="ready"]').waitFor();
+        const editor = page.locator('[data-prose="' + seeded.rowId + '"]');
+        const read = async () => (await appRequest(page, "/authoring/projects/" + projectId + "/document")).body as SavedDocument;
+        const before = await read();
+        for (const [title, role] of [["Door closing", "effects"], ["Quiet harbor", "ambience"],
+          ["Named interview", "dialogue"], ["Theme music", "music"]] as const) {
+          const count = (await read()).document.rowAudioSpans?.length ?? 0;
+          const place = page.getByRole("button", { name: "Place " + title, exact: true });
+          await place.waitFor();
+          await selectText(editor, 0, role === "effects" ? 5 : 10);
+          if (role === "dialogue") page.once("dialog", dialog => void dialog.accept());
+          await place.click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(count + 1);
+          const saved = await read();
+          expect(saved.document.rowAudioSpans?.at(-1)?.role ?? "music").toBe(role);
+          expect(saved.document.activeDraft).toEqual(before.document.activeDraft);
+        }
+        const saved = await read();
+        await page.reload();
+        await page.locator('#next-frame[data-state="ready"]').waitFor();
+        expect((await read()).document).toEqual(saved.document);
+        const worker = join(mediaRoot, "clip-audio-worker");
+        await writeLoggedClipAudioWorker(worker);
+        researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
+        await restartHostAndDatabase();
+        await page.reload();
+        await page.locator('#next-frame[data-state="ready"]').waitFor();
+        const clip = page.getByRole("button", { name: "Place audio only", exact: true }).first();
+        await clip.waitFor();
+        await selectText(editor, 11, 22);
+        page.once("dialog", dialog => void dialog.accept());
+        await clip.click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
+        const cue = (await read()).document.rowAudioSpans?.at(-1);
+        expect(cue?.role).toBe("dialogue");
+        expect(cue?.settings.overlapPolicy).toBe("allow_overlap");
+        expect(cue?.settings.narrationOverlapAcknowledged).toBeUndefined();
+        expect(cue?.timing?.sourceOutFrame).toBeUndefined();
+        await page.locator("[data-undo]").click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
+      } finally {
+        audioEnabled = false; audioStale = false; audioPlacementWav = undefined; researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 240_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     "#804 places named and per-use audio with keyboard and selection, and undoes one use at $width x $height", async (viewport) => {
       const origin = `http://127.0.0.1:${config.port}`;
       const page = await context.newPage();
