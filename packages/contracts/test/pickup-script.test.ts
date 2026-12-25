@@ -170,4 +170,23 @@ describe("pickup script (TL#2011, approved r3)", () => {
     expect({ document, status }).toEqual(before);
     expect(buildPickupScriptV2(document, { ...status, entries: [] })).toMatchObject({ canCreate: false, text: "", passages: [] });
   });
+
+  it("reads a partly on-camera changed sentence entirely on camera without a video-missing entry", () => {
+    const a = row(1, "Read all this sentence.", [[0, "VO"], [2, "OC"]]);
+    const document = docOf(a);
+    const status = withEntries(document, entry(a, "changed", 0, 3));
+    expect(buildPickupScriptV2(document, status).text).toBe("[OC] Read all this sentence.\n");
+  });
+
+  it("does not turn stale or cross-row entry anchors into a read of unrelated words", () => {
+    const a = row(1, "First line.");
+    const b = row(2, "Second line.");
+    const document = docOf(a, b);
+    const status = withEntries(document,
+      { ...entry(a, "changed", 0, 1), endTokenId: wordIds(b)[1]! },
+      { ...entry(b, "pickup", 0, 1), rowId: a.id },
+      { ...entry(a, "pickup", 0, 1), startTokenId: id(999_999) },
+    );
+    expect(buildPickupScriptV2(document, status)).toMatchObject({ canCreate: false, passages: [], text: "" });
+  });
 });
