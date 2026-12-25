@@ -42,6 +42,7 @@ import { handleResearchRange, isResearchRangeRoute } from "./research-range-auth
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { isProjectEntry, serveNextAsset } from "./next-assets.js";
 import { createScriptPreviewHttp, PREVIEW_ROUTE, type ScriptPreviewPort } from "./script-preview-http.js";
+import { handlePreview, isPreviewRoute, type ScriptSpeech } from "./preview-authoring.js";
 import { PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
@@ -889,6 +890,7 @@ export function createAuthoringHandler(
   youtubePresentation?: YouTubePresentationHostPort,
   scriptPreview?: ScriptPreviewPort,
   localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
+  speech?: ScriptSpeech,
 ) {
   // #84: a signed-in session has only the changed-range Undo, not the older whole-clip replacement.
   const replaceFootage = trustedAccountBrowser ? undefined : saveFootageReplacement;
@@ -1099,7 +1101,8 @@ export function createAuthoringHandler(
     const localFileRoute = !trustedAccountBrowser && isLocalFileRoute(path, request.method);
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
-    const allowed = isDictionaryBrowserRoute(path, request.method) || countdownRoute || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
+    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1155,6 +1158,10 @@ export function createAuthoringHandler(
         const { role } = await access.json() as { role: string };
         if (role !== "producer" && role !== "editor") return Response.json({ error: "action_not_allowed" }, { status: 403 });
       }
+    }
+    if (speechRoute) {
+      const as = (target: string) => new Request(origin + target, { headers: { authorization } });
+      return await handlePreview(request, path, speech.narration, (target) => projects(as(target)), (target) => speech.readSaved(as(target)));
     }
     if (visualHoldDefault) {
       try {
