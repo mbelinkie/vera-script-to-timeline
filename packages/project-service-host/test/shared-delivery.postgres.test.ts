@@ -34,7 +34,7 @@ postgres("restricted PostgreSQL delivery orders FIFO enqueue and removal using i
     expect((await admin.query<{n:number}>("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname='public'")).rows[0]?.n).toBe(0);
     await admin.query(`
       CREATE TABLE public.users(id uuid PRIMARY KEY,admission_disabled boolean NOT NULL DEFAULT false,admission_generation bigint NOT NULL DEFAULT 0);
-      CREATE TABLE public.projects(id uuid PRIMARY KEY);
+      CREATE TABLE public.projects(id uuid PRIMARY KEY,state text NOT NULL DEFAULT 'active');
       CREATE TABLE public.project_members(project_id uuid NOT NULL,user_id uuid NOT NULL,role text NOT NULL,
         version integer NOT NULL,PRIMARY KEY(project_id,user_id));
       CREATE SCHEMA stt_authoring;

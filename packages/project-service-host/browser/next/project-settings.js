@@ -3,6 +3,7 @@ import { createSettingController, sameJson, settingKind, uuid } from "./setting-
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";
+import { createProjectClosure } from "./project-closure.js";
 
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const nextBuild = " · applies from the next build";
@@ -37,7 +38,7 @@ export const barsKind = settingKind({ key: "hideEncodedBars", defaultValue: fals
 export const jumpCutsKind = settingKind({ key: "allowJumpCuts", effective: true, defaultValue: false, label: onOffLabel,
   valid: value => typeof value === "boolean" });
 
-const validTitle = value => typeof value === "string" && value.length >= 1 && value.length <= 300 && value.trim() === value;
+const validTitle = (value, longest = 300) => typeof value === "string" && value.length >= 1 && value.length <= longest && value.trim() === value;
 export const titleLabel = value => "“" + value + "”";
 /** The project's own name has its own address and version, not a key in the settings document. */
 export const titleKind = {
@@ -62,18 +63,48 @@ export const titleKind = {
   },
 };
 
+/** The VERA catalog's own limit for a project's name. */
+export const catalogNameLimit = 160;
+/** Where the catalog owns the name, only its shorter limit differs for the field. */
+export const catalogTitleKind = { ...titleKind, valid: value => validTitle(value, catalogNameLimit) };
+
+/**
+ * Sends the name field's save to the VERA catalog, the one place a name is stored (Research #286).
+ * Reads stay in Authoring, which shows the catalog's name. Research has its own session and
+ * anti-forgery token, so first make sure it is signed in as the person using this page.
+ */
+export function catalogRename(actorId, request = fetch) {
+  return async (path, init) => {
+    if (init.method !== "PATCH") return request(path, init);
+    const { title, expectedProjectVersion, clientMutationId } = JSON.parse(init.body);
+    const { credentials, cache, redirect, signal } = init;
+    const shared = { credentials, cache, redirect, signal };
+    const session = await request("/api/session", { ...shared, method: "GET" });
+    const identity = session.ok ? await session.json() : null;
+    if (!actorId || identity?.user?.id !== actorId || typeof identity.csrfToken !== "string") return new Response(null, { status: 403 });
+    const projectId = path.slice(path.lastIndexOf("/") + 1);
+    const response = await request("/api/projects/" + projectId, { ...shared, method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-VERA-CSRF": identity.csrfToken },
+      body: JSON.stringify({ name: title, expectedVersion: expectedProjectVersion, idempotencyKey: clientMutationId }) });
+    if (!response.ok) return response;
+    const saved = await response.json();
+    return Response.json({ clientMutationId, project: { projectId: saved?.id, title: saved?.name, projectVersion: saved?.version } });
+  };
+}
+
 /**
  * onTitle and onPace hear only values the server has confirmed.
- * sharedCatalog: the VERA catalog owns the project's name, so it can only be shown here.
+ * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, ...options }) {
+export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, actorId, onClosed, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
     appearance: createAppearanceSettings(access),
     countdown: createCountdownSettings(access),
     background: createImageBackgroundSettings(access),
-    title: createSettingController(titleKind, access, { readOnly: sharedCatalog }),
+    title: sharedCatalog ? createSettingController(catalogTitleKind, access, { request: catalogRename(actorId, access.request) }) :
+      createSettingController(titleKind, access),
     pace: createSettingController(paceKind, access),
     still: createSettingController(stillKind, access),
     motion: createSettingController(motionKind, access),
@@ -109,9 +140,17 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
   return {
     ...settings,
     get writable() { return access.role === "producer"; },
+    get archived() { return access.archived === true; },
     sharedCatalog,
+    /** Archive and Delete, which only the VERA catalog can do. onClosed hears that this person did one. */
+    closure: sharedCatalog ? createProjectClosure({ projectId: access.projectId, actorId, request: access.request }) : null,
+    onClosed: left => onClosed?.(left),
     /** A live role change keeps the open panel and everything typed in it. */
-    setAccess({ role, headers }) { Object.assign(access, { role, headers }); },
+    setAccess({ role, headers, archived = false }) {
+      const moved = archived !== !!access.archived;
+      Object.assign(access, { role, headers, archived });
+      if (moved) emit({});
+    },
     script,
     /** The roster, for Producers only: the server refuses it to everyone else. */
     async members() {

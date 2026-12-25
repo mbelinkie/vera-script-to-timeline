@@ -917,6 +917,9 @@
           "$ref": "#/$defs/ResearchPageRevisionSourceV2"
         },
         {
+          "$ref": "#/$defs/ResearchSavedPageSourceV2"
+        },
+        {
           "$ref": "#/$defs/GraphicRevisionSource"
         },
         {
@@ -1144,6 +1147,56 @@
         },
         "captureId": {
           "$ref": "#/$defs/EntityId"
+        },
+        "rasterDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "ResearchSavedPageSourceV2": {
+      "description": "One exact long page saved in Research. savedPageDigest covers its sizes, strips and words. The raster is a small registered overview for provenance; a Build draws from the strips.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "researchProjectId",
+        "sourceId",
+        "savedPageId",
+        "savedPageDigest",
+        "pictureWidth",
+        "pictureHeight",
+        "rasterDigest",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "kind": {
+          "const": "research_saved_page"
+        },
+        "researchProjectId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "sourceId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "savedPageId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "savedPageDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "pictureWidth": {
+          "description": "The joined strips, in whole picture pixels. Camera and framing coordinates are on this grid.",
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "pictureHeight": {
+          "$ref": "#/$defs/PositiveSafeInteger"
         },
         "rasterDigest": {
           "$ref": "#/$defs/ContentHash"
@@ -1450,6 +1503,9 @@
         "player": {
           "$ref": "#/$defs/YouTubePresentationPlayerV2"
         },
+        "topComment": {
+          "$ref": "#/$defs/YouTubePresentationCommentRectV2"
+        },
         "frames": {
           "type": "array",
           "minItems": 0,
@@ -1490,6 +1546,20 @@
         "y": { "type": "number", "minimum": 0, "maximum": 2880 },
         "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
         "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 }
+      }
+    },
+    "YouTubePresentationCommentRectV2": {
+      "description": "The first comment in page units (1280 by 2880), measured on one immutable capture revision. textRight is the right edge of its widest line; older captures do not have it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revisionId", "x", "y", "width", "height"],
+      "properties": {
+        "revisionId": { "$ref": "#/$defs/EntityId" },
+        "x": { "type": "number", "minimum": 0, "maximum": 1280 },
+        "y": { "type": "number", "minimum": 0, "maximum": 2880 },
+        "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
+        "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 },
+        "textRight": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 }
       }
     },
     "YouTubePresentationCapturePinV2": {
@@ -1587,6 +1657,7 @@
       }
     },
     "YouTubePresentationCropV2": {
+      "description": "Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1597,18 +1668,18 @@
       "properties": {
         "x": {
           "type": "number",
-          "minimum": 0,
+          "minimum": -2560,
           "maximum": 1280
         },
         "y": {
           "type": "number",
-          "minimum": 0,
+          "minimum": -1440,
           "maximum": 2880
         },
         "width": {
           "type": "number",
           "minimum": 160,
-          "maximum": 1280
+          "maximum": 2560
         }
       }
     },
@@ -1642,6 +1713,11 @@
             "linear",
             "cut"
           ]
+        },
+        "preset": {
+          "description": "The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.",
+          "type": "string",
+          "enum": ["whole_player", "video", "details", "top_comment"]
         }
       }
     },
@@ -1928,7 +2004,7 @@
                 "type": "object",
                 "properties": {
                   "kind": {
-                    "enum": ["capture_revision", "research_page_revision", "url"]
+                    "enum": ["capture_revision", "research_page_revision", "research_saved_page", "url"]
                   }
                 },
                 "required": [
@@ -3821,7 +3897,7 @@
                 "type": "object",
                 "properties": {
                   "kind": {
-                    "enum": ["capture_revision", "research_page_revision", "url"]
+                    "enum": ["capture_revision", "research_page_revision", "research_saved_page", "url"]
                   }
                 },
                 "required": [

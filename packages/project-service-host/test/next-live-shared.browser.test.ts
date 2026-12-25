@@ -38,20 +38,23 @@ describe.skipIf(!hasPostgres)("live edits for people from the VERA catalog", () 
     for (const who of ["researcher", "viewer"] as const) {
       expect(await pages[who].locator("#z20-script [contenteditable], [data-undo]").count(), who).toBe(0);
     }
-    const restoreButton = async (page: Page) => {
+    const checkpointCard = async (page: Page) => {
       const history = page.locator('[data-z62-history="available"]');
       if (!await history.count()) await page.locator("[data-r32hist-btn]").click();
-      const button = history.locator(`[data-r32cp="${checkpointId}"] [data-r32cp-restore]`);
-      await button.waitFor();
-      return button;
+      const card = history.locator(`[data-r32cp="${checkpointId}"]`);
+      await card.locator("[data-r32cp-compare]").waitFor();
+      return card;
     };
-    for (const who of ["researcher", "viewer"] as const) expect(await (await restoreButton(pages[who])).isDisabled(), who).toBe(true);
+    // #896: the approved design gives read-only roles Compare only, not a disabled Restore.
+    for (const who of ["researcher", "viewer"] as const) {
+      expect(await (await checkpointCard(pages[who])).getByRole("button").allTextContents(), who).toEqual(["Compare with now"]);
+    }
     for (const who of ["editor", "administrator"] as const) {
       if ((await saved())[0] === before[0]) {
         await type(pages.owner, row.id, " again");
         await expect.poll(async () => (await saved())[0]).toBe(before[0] + " again");
       }
-      const button = await restoreButton(pages[who]);
+      const button = (await checkpointCard(pages[who])).locator("[data-r32cp-restore]");
       await expect.poll(() => button.isEnabled()).toBe(true);
       await button.click();
       await pages[who].locator("[data-z62-restore-confirm]").click();

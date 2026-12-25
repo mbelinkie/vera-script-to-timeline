@@ -1,5 +1,5 @@
 import {
-  MIN_SCALE, MAX_SCALE, validPage, rectOnPage, safeBounds, center, rectCenter,
+  MIN_SCALE, MAX_SCALE, validPage, rectReachesPage, rectOnPage, safeBounds, center, rectCenter,
   clientPoint, project, unproject, anchorAt, zoomAt, panBy, resizeView,
   fitHorizontal, fitRects, revealRect, wheelPixels, pinchMetrics, overlayAppearance,
 } from "./youtube-viewport-model.js";
@@ -38,10 +38,20 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   canvas.setAttribute("aria-label", "YouTube source page");
   const image = make("img", "yt-viewport__image", canvas);
   image.alt = "Captured YouTube page";
+  // White behind any camera frame that reaches past the page.
+  const mats = make("div", "yt-viewport__mats", canvas);
+  canvas.insertBefore(mats, image);
   image.draggable = false;
   const layer = make("div", "yt-viewport__overlays", canvas);
   const live = make("div", "yt-viewport__live", layer);
   const draft = make("div", "yt-viewport__draft", layer);
+  const cameraGuides = ["x", "y"].map(axis => {
+    const guide = make("div", "yt-viewport__camera-guide", layer);
+    guide.dataset.axis = axis;
+    guide.hidden = true;
+    guide.setAttribute("aria-hidden", "true");
+    return guide;
+  });
   const toolbar = make("div", "yt-viewport__toolbar", shell);
   toolbar.setAttribute("role", "group");
   toolbar.setAttribute("aria-label", "Source page navigation");
@@ -70,11 +80,12 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   const sourceIdentity = p => p.sourceId ?? p.imageSrc;
   const selected = o => o.kind === "frame" ? props.selectedFrameId === o.id : props.selectedHighlightId === o.id;
   const visible = o => overlayAppearance(o, selected(o), hideInactive).visible;
+  const drawable = (rect, kind) => kind === "frame" ? rectReachesPage(rect, page) : rectOnPage(rect, page);
   const overlays = () => {
     const result = new Map();
     for (const [kind, list] of [["frame", props.frames], ["highlight", props.highlights]]) {
       for (const o of list ?? []) {
-        if (!o || typeof o.id !== "string" || !o.id || !rectOnPage(o.rect, page)) continue;
+        if (!o || typeof o.id !== "string" || !o.id || !drawable(o.rect, kind)) continue;
         const key = keyOf(kind, o.id);
         if (!result.has(key)) result.set(key, { ...o, kind, key });
       }
@@ -109,8 +120,7 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     const target = selection();
     if (target && canNavigate()) setView(revealRect(view, target.rect, page, bounds, CLEARANCE));
   };
-  button("Fit all", "Fit all frames", fitAll);
-  const reveal = button("Reveal", "Reveal selection", revealSelection);
+  button("Show all frames", "Show all frames", fitAll);
   const hide = button("Hide inactive", "Hide inactive overlays", () => {
     hideInactive = !hideInactive;
     schedule();
@@ -158,20 +168,32 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     zoomLabel.textContent = ready ? `${Math.round(view.scale * 100)}%` : "—";
     zoomOut.disabled = !ready || view.scale <= MIN_SCALE;
     zoomIn.disabled = !ready || view.scale >= MAX_SCALE;
-    reveal.disabled = !ready || !selection();
     hide.setAttribute("aria-pressed", String(hideInactive));
     canvas.dataset.mode = props.editable && props.mode === "draw" ? "draw" : "select";
     image.hidden = !ready || !props.imageSrc;
-    layer.hidden = !ready;
+    layer.hidden = mats.hidden = !ready;
     if (!ready) return;
     image.style.width = px(page.width);
     image.style.height = px(page.height);
     image.style.transform = `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`;
-    live.hidden = !rectOnPage(props.liveRect, page);
+    live.hidden = !rectReachesPage(props.liveRect, page);
     if (!live.hidden) position(live, props.liveRect);
     draft.hidden = !rectOnPage(props.draftRect, page);
     if (!draft.hidden) position(draft, props.draftRect);
+    const dragging = props.editable && gesture?.type === "edit" && !gesture.paused && gesture.hit?.kind === "frame";
+    for (const guide of cameraGuides) {
+      const across = guide.dataset.axis === "x";
+      const at = across ? props.cameraGuideX : props.cameraGuideY;
+      guide.hidden = !dragging || !Number.isFinite(at) || at < 0 || at > (across ? page.width : page.height);
+      if (!guide.hidden) guide.style[across ? "left" : "top"] =
+        px(project(view, { x: across ? at : 0, y: across ? 0 : at })[across ? "x" : "y"] - 1);
+    }
     const current = overlays();
+    const white = [...current.values()].filter(o => o.kind === "frame" && visible(o)).map(o => o.rect);
+    if (!live.hidden) white.push(props.liveRect);
+    while (mats.children.length > white.length) mats.lastChild.remove();
+    while (mats.children.length < white.length) make("div", "yt-viewport__mat", mats);
+    white.forEach((rect, i) => position(mats.children[i], rect));
     for (const [key, entry] of nodes) {
       if (!current.has(key)) {
         removeOverlay(entry);
@@ -249,6 +271,7 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
       phase, pointerId: g.id, hit: g.hit ? { ...g.hit } : null,
       start: { ...g.startPage }, point: { ...point },
       startScreen: { ...g.origin }, screenPoint: { ...screenPoint }, scale: view?.scale ?? g.startScale,
+      ...(g.hit?.kind === "frame" ? { altKey: g.altKey, metaKey: g.metaKey } : {}),
     });
   }
   function cancelGesture() {
@@ -297,7 +320,7 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     const editing = props.editable && hit && hit.role !== "badge" &&
       selected({ kind: hit.kind, id: hit.id });
     const base = { id: e.pointerId, last: p, origin: p, hit, startPage: logical, lastPage: logical,
-      lastScreen: p, startScale: view.scale };
+      lastScreen: p, startScale: view.scale, altKey: e.altKey, metaKey: e.metaKey };
     if (!pan && drawing && inPage(logical)) {
       gesture = { ...base, hit: null, type: "edit", paused: false };
       emit(gesture, "start", logical);
@@ -331,6 +354,7 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     }
     const g = gesture;
     if (!g || g.id !== e.pointerId) return;
+    g.altKey = e.altKey; g.metaKey = e.metaKey;
     const movement = delta(p, g.last);
     g.last = p;
     const panning = space || (e.buttons & 4) !== 0;
@@ -372,6 +396,7 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     } else if (gesture?.id === e.pointerId) {
       const g = gesture;
       gesture = null;
+      g.altKey = e.altKey; g.metaKey = e.metaKey;
       const logical = unproject(view, local(e));
       if (g.type === "edit") {
         const abort = cancelled || !canNavigate() || !props.editable || space || g.paused || !logical;
@@ -400,6 +425,18 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     } else setView(panBy(view, { x: -d.x, y: -d.y }, page, bounds));
   }
 
+  // Pointer events carry modifiers while moving; keyboard events also update
+  // the last sample when a camera drag is held still. Never promote a click,
+  // resume a paused edit, or intercept the browser's Command shortcuts.
+  function modifierChange(e) {
+    const g = gesture;
+    if (!g || g.type !== "edit" || g.paused || space || g.hit?.kind !== "frame" ||
+        !props.editable || !canNavigate() || !["Alt", "Meta"].includes(e.key)) return;
+    if (g.altKey === e.altKey && g.metaKey === e.metaKey) return;
+    g.altKey = e.altKey; g.metaKey = e.metaKey;
+    emit(g, "move", g.lastPage, g.lastScreen);
+  }
+
   listen(canvas, "pointerdown", down);
   listen(canvas, "pointermove", move);
   listen(canvas, "pointerup", e => finish(e, false));
@@ -409,11 +446,18 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   listen(canvas, "keydown", e => {
     if (e.code === "Space") { space = true; e.preventDefault(); }
     else if (e.key === "Escape") { cancelAll(); e.preventDefault(); }
+    else modifierChange(e);
   });
   listen(canvas, "keyup", e => {
     if (e.code === "Space") { space = false; e.preventDefault(); }
+    else modifierChange(e);
   });
-  listen(canvas, "blur", () => { space = false; });
+  const blur = () => {
+    space = false;
+    if (gesture?.hit?.kind === "frame") cancelAll();
+  };
+  listen(canvas, "blur", blur);
+  listen(win, "blur", blur);
   const observer = new win.ResizeObserver(measure);
   observer.observe(shell);
 

@@ -2,7 +2,7 @@ import { CountdownStore } from "./countdown-store.js";
 import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
 import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import type { Server } from "node:http";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,13 +15,14 @@ import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   type AcceptedSourceAuthority, type IndependentEvidenceInspector,
   ProjectAgentAuthenticationService, ProjectAgentPairingService,
-  ProjectBuildSubmissionService, ProjectBuildStatusService } from "@vera/project-builds";
+  ProjectBuildSubmissionService, ProjectBuildStatusService, ProjectResolveInventoryService } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
-import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
-  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, PresenterRecordingsService, SubtitleCopyService,
+import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
+  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, PresenterRecordingsService, type PresenterAvailabilityPort, SubtitleCopyService,
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
+import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
@@ -29,14 +30,19 @@ import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFrom
   type ProblemReportConfig } from "./problem-reports.js";
 import { HttpMaintenanceDrain, listenQaHttp, presenterAnalysisProject } from "./http.js";
 import { createHistorySizeWatch, databaseDisk, readHistorySize } from "./history-size.js";
+import { createFrontDoor, readFrontDoorSecret, type FrontDoor } from "./front-door.js";
 import { catalogIdentity, loadQaIdentity, type VerifiedCatalogIdentityPort } from "./qa-identity.js";
 import { parseQaConfig, type QaConfig, type SharedCatalogConfig } from "./qa-config.js";
 import { applyQaMigrations, verifySharedCatalogStartup } from "./migrate.js";
 import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "./pg-pool.js";
-import { createAuthoringHandler, DEFAULT_AUTHORING_PORT, isPublicAssetRequest,
+import { createLocalFileAuthoring, localFilesFromEnvironment, type LocalFilesConfig } from "./local-file-authoring.js";
+import { createAuthoringHandler, DEFAULT_AUTHORING_PORT, isPublicAssetRequest, isDictionaryBrowserRoute,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
+import { PreviewNarration } from "./preview-narration.js";
+import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
+import { createContributionApi } from "./contribution-api.js";
 
 export class QaStartupRefusal extends Error {
   override readonly name = "QaStartupRefusal";
@@ -45,13 +51,17 @@ export class QaStartupRefusal extends Error {
 
 const REPOSITORY_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
-function protectedCheckoutRoots(): readonly string[] {
+/** A release folder holds one built commit and no Git. Its manifest is written last by the host that built it. */
+export const RELEASE_MANIFEST = ".pilot-release.json";
+
+export function protectedCheckoutRoots(root: string = REPOSITORY_ROOT): readonly string[] {
+  if (existsSync(resolve(root, RELEASE_MANIFEST))) return [root];
   // A detached worktree can live outside the main repository. Secrets must be
   // outside BOTH trees, including paths that enter via parent symlinks.
   const commonGitDir = execFileSync("git", ["rev-parse", "--git-common-dir"], {
-    cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
   }).trim();
-  return [REPOSITORY_ROOT, dirname(realpathSync(resolve(REPOSITORY_ROOT, commonGitDir)))];
+  return [root, dirname(realpathSync(resolve(root, commonGitDir)))];
 }
 
 export interface QaRunningServer {
@@ -62,6 +72,8 @@ export interface QaRunningServer {
 
 /** Injectable infrastructure for isolated host tests; production uses real Postgres. */
 export interface QaHostInfrastructure {
+  /** Explicit opt-in by the trusted host. Without a key no contribution API is mounted. */
+  contributionSigningKey?: Uint8Array;
   accountMode?: AccountMode;
   createPool?: (config: QaConfig, onError: () => void) => QaPgPool;
   migrate?: typeof applyQaMigrations;
@@ -70,6 +82,8 @@ export interface QaHostInfrastructure {
   acceptedSources?: AcceptedSourceAuthority;
   /** No built-in native inspector: never infer Resolve success from agent HTTP. */
   evidenceInspector?: IndependentEvidenceInspector;
+  /** Which presenter recordings' files are on this computer. Without it, that is unknown. */
+  presenterAvailability?: PresenterAvailabilityPort;
   /** Optional, host-owned Research interface; never exposed as a proxy. */
   researchCatalog?: AuthoringResearchCatalog;
   /** Independent per-principal Research read boundary, not the host catalog bearer. */
@@ -80,6 +94,7 @@ export interface QaHostInfrastructure {
   pageAuthoringPort?: PageAuthoringPort;
   pageAuthoring?: PageAuthoringInfrastructure;
   researchMedia?: ResearchMediaConfig;
+  scriptPreview?: ScriptPreviewConfig;
   /**
    * #1979: a signed-in person's own Research catalog, read with that person's own
    * credential, for quotes, trim, binding and presentation. Never the host catalog.
@@ -97,11 +112,23 @@ export interface QaHostInfrastructure {
   quoteTemplates?: ProjectQuoteTemplates;
   /** Explicit trusted fixture override; ordinary hosts use the identity/member directory. */
   historyAuthorNames?: HistoryAuthorNames;
-  /** Where the size of saved history is reported; absent means it is not checked. */
+  /** Where the size of saved history is reported. The shared server and the command line always have
+   * one; absent in an isolated ordinary host means it is not checked. */
   historySize?: { diskPath: string; write: (line: string) => void };
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
+  /** The computer voice for rows without current narration; absent keeps those rows silent in the preview. */
+  previewVoice?: PreviewVoice | null;
+  /** Add a file from this Mac (#85). Absent everywhere but the Mac install. */
+  localFiles?: LocalFilesConfig;
 }
+
+/** Routes whose answer never comes from the current saved script: builds freeze their own
+ * source and save for themselves, and numbered revisions and checkpoints never change. What is
+ * recorded (`presenter-recordings/status`) is worked out from the current script, so it is not one. */
+const NEEDS_NO_SAVE = new RegExp("^/v1/projects/[^/]+(?:/(?:builds|agent-pairing-offers|agent-readiness|agents|members|" +
+  "write-session|quote-template-options|countdown|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
+const READS_NEEDING_NO_SAVE = /^\/v1\/projects\/[^/]+\/(?:access|checkpoints|music-warnings|settings)$/u;
 
 /**
  * The production routing seam: `handleApi` flushes a pending live edit into a saved revision before
@@ -112,22 +139,26 @@ export function createProjectApiWiring(
   route: (request: Request) => Promise<Response>,
   collaboration: Pick<ProjectCollaborationService, "hasPending" | "flush" | "isActive">,
   live: Pick<CollaborationHub, "revalidate">,
+  /** False when this person may not read (GET) or write the project, so the route will refuse. */
+  mayAsk: (request: Request, projectId: string) => Promise<boolean> = () => Promise.resolve(true),
 ): { handleApi: (request: Request) => Promise<Response>; readSavedHead: (request: Request) => Promise<Response> } {
   const handleApi = async (request: Request) => {
     const { pathname } = new URL(request.url);
     const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(pathname)?.[1];
     // Comments use the accepted live head inside their own transaction. A
     // discussion request does not materialize or revalidate the script.
-    if (!projectId || PROJECT_COMMENTS_PATH.test(pathname)) return await route(request);
+    if (!projectId || PROJECT_COMMENTS_PATH.test(pathname) || PROJECT_CONTRIBUTIONS_PATH.test(pathname) ||
+        isDictionaryBrowserRoute(pathname.slice("/v1".length), request.method)) return await route(request);
     // Guarded writes must observe pending state inside their transaction.
-    // Document consumers retain flush-before-read. The authorization-only
-    // access probe (including the browser's per-edit check) has no saved
-    // document dependency and must not force a revision on every keystroke.
-    const accessProbe = request.method === "GET" &&
-      /^\/v1\/projects\/[^/]+\/access$/u.test(new URL(request.url).pathname);
+    // Document consumers retain flush-before-read. A route with no saved
+    // document dependency (the browser's per-edit access check, its build poll)
+    // must not force a revision, nor may a request that will be refused.
+    const needsNoSave = NEEDS_NO_SAVE.test(pathname) ||
+      request.method === "GET" && READS_NEEDING_NO_SAVE.test(pathname);
+    const build = /^\/v1\/projects\/[^/]+\/builds(?:\/|$)/u.test(pathname);
     // Restore must never materialize pending edits before its guard can refuse.
     const restore = request.method === "POST" && /\/checkpoints\/[^/]+\/restore$/u.test(pathname);
-    if (!accessProbe && !restore && collaboration.hasPending(projectId)) {
+    if (!needsNoSave && collaboration.hasPending(projectId) && await mayAsk(request, projectId)) {
       const scoped = request.method !== "GET" &&
         /\/document(?:\/extras-operations)?$/u.test(pathname);
       const body = scoped ? await request.clone().json().catch(() => null) as { liveHead?: unknown } | null : null;
@@ -136,7 +167,7 @@ export function createProjectApiWiring(
     const localRestore = restore && !(await request.clone().json().catch(() => null) as { liveHead?: unknown } | null)?.liveHead;
     const response = await route(request);
     // A save or membership change made here reaches the people editing live.
-    if (request.method !== "GET" && !localRestore && response.ok && collaboration.isActive(projectId)) {
+    if (request.method !== "GET" && !build && !localRestore && response.ok && collaboration.isActive(projectId)) {
       await live.revalidate(projectId).catch(() => undefined);
       await collaboration.flush(projectId).catch(() => undefined);
     }
@@ -144,6 +175,10 @@ export function createProjectApiWiring(
   };
   return { handleApi, readSavedHead: route };
 }
+
+/** The service's own window, where whoever runs it will see a warning. */
+const historySizeOutput = (env: NodeJS.ProcessEnv): NonNullable<QaHostInfrastructure["historySize"]> =>
+  ({ diskPath: databaseDisk(env), write: (line) => { process.stderr.write(`${line}\n`); } });
 
 /** Fail before binding if credentials, migrations or database checks fail. */
 export async function startQaServer(
@@ -156,10 +191,16 @@ export async function startQaServer(
 
 /** Only an explicitly integrated front door can start shared mode. No CLI,
  * local token or automatic migration path exposes this seam. */
-export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot" | "historySize"> {
-  readonly verifiedIdentity: VerifiedCatalogIdentityPort;
-  readonly sessions: BrowserAccountPort;
+export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot"> {
+  /** #287: the private file with the secret Research signs each request with. */
+  readonly frontDoorSecretFile?: string;
+  /** Isolated tests only: synthetic ports instead of the front door. Never with a secret file. */
+  readonly verifiedIdentity?: VerifiedCatalogIdentityPort;
+  readonly sessions?: BrowserAccountPort;
   readonly countdownRoot: string;
+  /** #287: while this file exists the release is not committed yet. Research closes its
+   * own doors on the same file; here it closes the build agent's, which do not pass Research. */
+  readonly pendingFile?: string;
   /** Independently provisioned host-private fence, never derived from a request. */
   readonly admission: { readonly root: string; readonly identity: AdmissionIdentity };
 }
@@ -173,16 +214,32 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
       infrastructure.admission.identity.database.databaseName !== config.databaseName ||
       infrastructure.admission.identity.database.databaseOid !== config.databaseOid ||
       infrastructure.admission.identity.database.systemIdentifier !== config.systemIdentifier) throw new QaStartupRefusal();
-  const identity = catalogIdentity(infrastructure.verifiedIdentity);
+  const { frontDoorSecretFile, verifiedIdentity, sessions, pendingFile, ...rest } = infrastructure;
+  if (pendingFile !== undefined && !isAbsolute(pendingFile)) throw new QaStartupRefusal();
+  let frontDoor: FrontDoor | undefined;
+  if (frontDoorSecretFile !== undefined) {
+    if (verifiedIdentity || sessions || !isAbsolute(frontDoorSecretFile)) throw new QaStartupRefusal();
+    try { frontDoor = createFrontDoor(await readFrontDoorSecret(frontDoorSecretFile, protectedCheckoutRoots())); }
+    catch { throw new QaStartupRefusal(); }
+  }
+  const ports = frontDoor ?? (verifiedIdentity && sessions ? { verifiedIdentity, sessions } : undefined);
+  if (!ports) throw new QaStartupRefusal();
   // The existing browser gateway consumes a trusted session and forwards only
   // independently verified bearer credentials. Sign-in is front-door-owned.
-  return await startServer(config, { ...infrastructure,
-    accountMode: { identity, sessions: infrastructure.sessions } }, infrastructure.admission);
+  return await startServer(config, { ...rest,
+    historySize: infrastructure.historySize ?? historySizeOutput(process.env),
+    accountMode: { identity: catalogIdentity(ports.verifiedIdentity), sessions: ports.sessions } }, infrastructure.admission, frontDoor, pendingFile);
 }
+
+/** A header only a proxy adds. Nothing that came through one may use this port. */
+const PROXY_HEADER = /^(?:cf-|cloudflare-|x-forwarded(?:-|$)|x-real-ip$|forwarded(?:-|$)|via$|cdn-loop$|true-client-ip$)/u;
+/** The build agent's own calls: machine credentials only, never a person. */
+const isMachineRoute = (path: string) => path === "/v1/agent-pairing/consume" ||
+  /^\/v1\/agent\/projects\/[^/]+\/(?:jobs(?:\/|$)|heartbeat$|queue$|resolve-inventory$)/u.test(path);
 
 async function startServer(config: QaConfig | SharedCatalogConfig,
   infrastructure: QaHostInfrastructure,
-  admission?: SharedCatalogHostInfrastructure["admission"]): Promise<QaRunningServer> {
+  admission?: SharedCatalogHostInfrastructure["admission"], frontDoor?: FrontDoor, pendingFile?: string): Promise<QaRunningServer> {
   const shared = config.deploymentMode === "shared-catalog";
   if (config.bindHost !== "127.0.0.1" ||
       !Number.isSafeInteger(config.port) || config.port < 1024 || config.port > 65535) {
@@ -192,6 +249,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let server: Server | undefined;
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
+  let previewNarration: PreviewNarration | undefined;
   let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
   let idleFailed = false;
   let started = false;
@@ -206,9 +264,11 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       /^\/v1\/agent\/projects\//u.test(path);
     return gate.admit(admission.identity, "authoring", agent ? "agent" : "http");
   }) : undefined;
+  let closePreview: (() => void) | undefined;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
       drain?.stopAccepting();
+      closePreview?.();
       if (shared) hub?.beginDrain();
       let listenerClosed = true;
       if (server?.listening) {
@@ -233,6 +293,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           else await hub?.close().catch(() => undefined);
         }
       } finally {
+        await previewNarration?.close();
         await historyWatch?.settled();
         await pool?.close();
       }
@@ -281,6 +342,15 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     }
     if (idleFailed) throw new QaStartupRefusal();
     const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode);
+    const { researchMedia } = infrastructure;
+    // Beside the private identity too, and away from every folder a build uses. A shared host has no
+    // private identity file and is not the writer's own computer, so it never speaks.
+    if (config.deploymentMode === "development-qa") previewNarration = new PreviewNarration({
+      voiceRoot: resolve(dirname(realpathSync(config.identityFile)), "preview-voice-" + config.databaseName),
+      voice: infrastructure.previewVoice ?? null,
+      ...(researchMedia?.preparedInputs ? { prepared: { projectId: researchMedia.projectId, directory: researchMedia.preparedInputs } } : {}),
+      buildRoots: [...checkoutRoots, ...researchMedia ? [researchMedia.mediaRoot, ...researchMedia.exportRoot ? [researchMedia.exportRoot] : []] : []],
+    });
     // Keep the default beside the verified private identity, not in the
     // checkout or a temporary directory. Distinct databases use distinct roots.
     let countdownRoot = infrastructure.countdownRoot;
@@ -298,10 +368,6 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
-    const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
-      submissions: new ProjectBuildSubmissionService(pool, auth, infrastructure.acceptedSources),
-      status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
-        undefined, infrastructure.evidenceInspector) });
     // Live collaboration (#384). Saved revisions are written at most every two
     // seconds while people type, and immediately whenever a request below
     // needs the saved script to be current.
@@ -312,6 +378,26 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         onMaterializerUncertain: () => drain.stopAccepting(),
       }),
     });
+    // Preview refuses typed changes that are accepted but not yet saved and, when the
+    // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
+    const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
+      submissions: new ProjectBuildSubmissionService(pool, auth,
+        (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
+        infrastructure.acceptedSources, undefined,
+        async (projectId, intent) => {
+          // Words another server process holds are that process's to save.
+          const result = collaboration.hasPending(projectId) ? await collaboration.flushIf(projectId, (head) =>
+            head.materialization === "current" && head.documentRevision === intent.expectedRevision &&
+            head.documentDigest === intent.expectedDigest &&
+            (intent.expectedLiveSequence === undefined || head.liveSequence === intent.expectedLiveSequence),
+          ).catch(() => undefined) : undefined;
+          if (!result) return "saved_head_pending";
+          if (result.saved) return "saved";
+          return result.status.materialization === "unstorable" ? "saved_head_unstorable" : "stale_snapshot";
+        }),
+      status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
+        undefined, infrastructure.evidenceInspector),
+      resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     const live = hub = new CollaborationHub(collaboration);
     if (shared) await collaboration.resumePending();
     else await collaboration.recover();
@@ -321,11 +407,13 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       ? new ResearchChoiceReadService(documents, researchChoicePort) : undefined;
     const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
+      ...(infrastructure.contributionSigningKey && { contributions: createContributionApi(auth, infrastructure.contributionSigningKey) }),
       ...(researchChoices && { researchChoices }),
       ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
-      presenterRecordings: new PresenterRecordingsService(auth),
+      presenterRecordings: new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability),
+      scriptLock: live,
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
@@ -339,12 +427,21 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           /^\/v1\/projects\/[^/]+\/(agent-pairing-offers|agent-readiness|agents\/)/u.test(path)) {
         return pairing(request);
       }
-      if (/^\/v1\/projects\/[^/]+\/(?:builds(?:\/|$)|music-warnings$)/u.test(path) ||
-          /^\/v1\/agent\/projects\/[^/]+\/(jobs\/|queue$)/u.test(path)) return builds(request);
+      if (/^\/v1\/projects\/[^/]+\/(?:builds(?:\/|$)|music-warnings$|resolve-inventory$)/u.test(path) ||
+          /^\/v1\/agent\/projects\/[^/]+\/(jobs\/|queue$|resolve-inventory$)/u.test(path)) return builds(request);
       return projects(request);
     };
-    const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live);
-    const authorizeTimelineProject = async (projectId: string, action: "view_document" | "edit_document" = "view_document"): Promise<void> => {
+    const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live, async (request, projectId) => {
+      try {
+        await auth.authorizeRequest(projectId, await auth.authenticateRequest(request, identity),
+          request.method === "GET" ? "view_document" : "edit_document");
+        return true;
+      } catch (error) {
+        // Only a real refusal skips the save; a database failure must not turn into an older script.
+        return !(error instanceof ProjectAuthError && error.status < 500);
+      }
+    });
+    const authorizeTimelineProject = async (projectId: string, action: "view_document" | "work_beside_script" | "edit_document" = "view_document"): Promise<void> => {
       const request = new Request(origin, { headers: { authorization: authorization! } });
       const principal = await auth.authenticateRequest(request, identity);
       await auth.authorizeRequest(projectId, principal, action);
@@ -352,13 +449,19 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const research = authorization && infrastructure.researchCatalog ? {
       catalog: infrastructure.researchCatalog, authorizeTimelineProject,
     } : undefined;
-    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) => {
-      const principal = await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity);
+    const saveFootageReplacementAs = async (principal: PrincipalRef, projectId: string, input: FootageReplacementSave) => {
+      await auth.authorizeRequest(projectId, principal, "edit_document");
       if (collaboration.hasPending(projectId)) await collaboration.flush(projectId);
       const saved = await documents.saveFootageReplacement(projectId, principal, input);
-      if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
+      if (collaboration.isActive(projectId)) {
+        await live.revalidate(projectId).catch(() => undefined);
+        // As after any other save made here: it reaches the people editing live now.
+        await collaboration.flush(projectId).catch(() => undefined);
+      }
       return saved;
     };
+    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) => saveFootageReplacementAs(
+      await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity), projectId, input);
     const savePresentationAs = async (principal: PrincipalRef, projectId: string, input: YouTubePresentationSave) => {
       const status = await collaboration.flush(projectId);
       const saved = await documents.saveYouTubePresentation(projectId, principal, input,
@@ -378,21 +481,28 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
     };
     const accountAuthoringFor = (principal: PrincipalRef): AccountAuthoring => {
-      const authorizeTimelineProject = async (projectId: string, action: "view_document" | "edit_document" = "view_document") => {
+      const authorizeTimelineProject = async (projectId: string, action: "view_document" | "work_beside_script" | "edit_document" = "view_document") => {
         await auth.authorizeRequest(projectId, principal, action);
       };
       const catalog = infrastructure.accountResearchCatalog?.(principal);
       return { authorizeTimelineProject,
+        saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
         youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
     };
+    const speech = previewNarration && { narration: previewNarration, readSaved: readSavedHead };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts });
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts },
+        infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
+          readSavedHead, origin, authorization) : undefined,
+        createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
+          researchProjects: () => research.catalog.projects() }), speech);
+    closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
-      infrastructure.accountResearchCatalog && infrastructure.researchMedia,
+      infrastructure.accountResearchCatalog && infrastructure.researchMedia, speech,
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The
@@ -401,7 +511,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       const projectId = presenterAnalysisProject(request.method, new URL(request.url).pathname);
       if (projectId === undefined) return await browserCanReadLargeBody?.(request) ?? false;
       try {
-        await auth.authorizeRequest(projectId, await auth.authenticateRequest(request, identity), "edit_document");
+        await auth.authorizeRequest(projectId, await auth.authenticateRequest(request, identity), "work_beside_script");
         return true;
       } catch (error) {
         // A refusal is a no; a database failure must not read as "too large".
@@ -419,18 +529,28 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         // Shared machine endpoints accept only scoped agent/offer credentials;
         // other raw user API routes stay behind the front-door browser adapter.
         const path = new URL(request.url).pathname;
-        if (shared && (path === "/v1/agent-pairing/consume" ||
-            /^\/v1\/agent\/projects\/[^/]+\/(?:jobs(?:\/|$)|heartbeat$|queue$)/u.test(path))) {
-          return await handleApi(request);
+        if (shared && isMachineRoute(path)) return await handleApi(request);
+        const ended = frontDoor?.endedSession(request);
+        if (ended !== undefined) {
+          accountAuthoring?.endSession(ended);
+          return new Response(null, { status: 204 });
         }
         return await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ??
           (shared ? Response.json({ error: "not_found" }, { status: 404 }) : await handleApi(request));
       },
       createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
+        onMessage: () => { historyWatch?.check(); }, // Live editing can go on for days without a request.
         ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }),
+        ...(frontDoor && { answer: (incoming) => frontDoor.answer(incoming) }),
         ...(drain && gate && admission && { trackUpgrade: (work) => drain.track(work), isAccepting: () => drain.isAccepting,
           withSocketAdmission: (work) => drain.socket(() => gate.admit(admission.identity, "authoring", "socket"), work) }) }),
-      canReadLargeBody, drain);
+      canReadLargeBody, drain, frontDoor && ((incoming, kind) => {
+        // The front door copies no proxy header, so one here means a tunnel or proxy reached this port itself.
+        if (Object.keys(incoming.headers).some(name => PROXY_HEADER.test(name))) return undefined;
+        const path = (incoming.url ?? "").split("?", 1)[0]!;
+        if (kind === "http" && isMachineRoute(path)) return pendingFile !== undefined && existsSync(pendingFile) ? undefined : {};
+        return frontDoor.admits(incoming, kind, isPublicAssetRequest(incoming.method, path)) ? frontDoor.answer(incoming) : undefined;
+      }));
     if (idleFailed) throw new QaStartupRefusal();
     historyWatch?.check();
     started = true;
@@ -468,7 +588,7 @@ export async function serveQaFromEnvironment(
   if (env.VERA_STT_MODE === "shared-catalog") throw new QaStartupRefusal();
   const problemReports = problemReportsFromEnvironment(env);
   const countdownRoot = env.VERA_STT_COUNTDOWN_ROOT;
-  const historySize = { diskPath: databaseDisk(env), write: (line: string) => { process.stderr.write(`${line}\n`); } };
+  const historySize = historySizeOutput(env);
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
@@ -534,14 +654,21 @@ export async function serveQaFromEnvironment(
       researchMedia = { projectId, mediaRoot, python, cwd: REPOSITORY_ROOT,
         ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
     }
+    const cacheRoot = env.VERA_SCRIPT_PREVIEW_CACHE_ROOT;
+    if (cacheRoot !== undefined && (!researchMedia || !isAbsolute(cacheRoot))) throw new QaStartupRefusal();
+    const localFiles = researchCatalog &&
+      localFilesFromEnvironment(env, config.identityFile, config.databaseName, protectedCheckoutRoots());
     return await startQaServer({ ...config, authoringToken }, {
+      ...(localFiles ? { localFiles } : {}),
       problemReports,
+      previewVoice: systemPreviewVoice(),
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       historySize,
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchReaders ? { researchReaders } : {}),
       ...(researchMedia ? { researchMedia } : {}),
+      ...(researchMedia && cacheRoot ? { scriptPreview: { ...researchMedia, cacheRoot } } : {}),
     });
   } catch {
     throw new QaStartupRefusal();

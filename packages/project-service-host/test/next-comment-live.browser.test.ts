@@ -94,6 +94,253 @@ it("keeps an open thread's words marked as open, and its panel untouched, when t
   });
 }, 90_000);
 
+const editBox = (page: Page) => page.locator("[data-cmt-edit]");
+/** The text box being written in, with its caret, only while it has focus. */
+const writing = (page: Page) => page.evaluate(() => {
+  const box = document.activeElement;
+  return box instanceof HTMLTextAreaElement ? [box.value, box.selectionStart, box.selectionEnd] : null;
+});
+/** One change to the saved comments, by that person's own page elsewhere. */
+const operate = async (h: Fixture, who: string, operation: Record<string, unknown>) =>
+  await new ProjectCommentService(h.pool, h.auth).applyOperation(h.projectId, h.actors[who]!, {
+    expectedCommentRevision: (await saved(h)).commentRevision, clientMutationId: randomUUID(), operation });
+const item = (page: Page, threadId: string) => page.locator(`[data-cmt-item="${threadId}"]`);
+const message = (page: Page, id: string) => page.locator(`[data-cmt-msg="${id}"]`);
+
+it("keeps an open edit box and an unsent reply through the other person's edits and this person's own Undo", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const { threadId, messages } = await thread(h, rows[1]!, [["owner", "First note"], ["editor", "An answer"]]);
+    const [a, b] = await Promise.all([open("owner", "&panel=comments"), open("editor")]);
+    await openItem(a, threadId);
+    await composer(a).fill("Not sent yet");
+    await a.locator(`[data-cmt-editbtn="${messages[0]!}"]`).click();
+    await editBox(a).fill("First note, ");
+    await a.keyboard.press("End");
+    await mark(a, "[data-cmt-edit]");
+    // The other person splits a row while this one is typing: no letter and no focus is lost.
+    const typing = a.keyboard.type("changed while the script moves", { delay: 60 });
+    await split(b, rows[0]!, 5);
+    await shows(a, ["alpha", "one", "beta two", "gamma three"]);
+    await typing;
+    const text = "First note, changed while the script moves";
+    expect(await writing(a)).toEqual([text, text.length, text.length]);
+    expect(await kept(a, "[data-cmt-edit]")).toBe(true);
+    // Someone else's answer arrives in the same thread meanwhile. The caret stays where it was.
+    await operate(h, "editor", { kind: "edit", threadId, messageId: messages[1], body: "A better answer", mentionActorIds: [] });
+    await expect.poll(() => message(a, messages[1]!).locator("p").innerText(), { timeout: 8_000 }).toBe("A better answer");
+    expect(await writing(a)).toEqual([text, text.length, text.length]);
+
+    // This person's own split, of the row the thread is on, and its Undo.
+    await split(a, rows[1]!, 4);
+    await shows(b, ["alpha", "one", "beta", "two", "gamma three"]);
+    await undo(a);
+    await shows(b, ["alpha", "one", "beta two", "gamma three"]);
+    expect(await editBox(a).inputValue()).toBe(text);
+    expect(await composer(a).inputValue()).toBe("Not sent yet");
+
+    // Both can still be sent.
+    await a.locator("[data-cmt-editsave]").click();
+    await message(a, messages[0]!).locator("p", { hasText: text }).waitFor();
+    await a.locator("[data-cmt-post]").click();
+    await expect.poll(async () => (await saved(h)).threads[0]!.messages.map(entry => entry.body)).toEqual([text, "A better answer", "Not sent yet"]);
+    expect(await status(a)).toBe("");
+  });
+}, 120_000);
+
+it("shows an edit and a new type of comment to the other person without a reload, whatever the script did meanwhile", async () => {
+  await studio(["hello wide world", "second row"], async ({ h, rows, open }) => {
+    const { threadId, messages } = await thread(h, rows[0]!, [["editor", "A plain note"]], { quote: "wide" });
+    const [a, reader, elsewhere, b] = await Promise.all([open("owner", "&panel=comments"), open("viewer", "&panel=comments"),
+      open("owner", "&panel=library"), open("editor", "&panel=comments")]);
+    await openItem(reader, threadId);
+    // Everyone's page shows B's typed words before the script is saved under its next number.
+    await caret(b, rows[1]!, 10);
+    await b.keyboard.type(" typed");
+    for (const page of [a, reader, elsewhere]) await shows(page, ["hello wide world", "second row typed"]);
+    await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.at(-1))
+      .toMatchObject({ text: "second row typed" });
+    await a.waitForTimeout(3_000);
+
+    await openItem(b, threadId);
+    await b.locator(`[data-cmt-editbtn="${messages[0]!}"]`).click();
+    await editBox(b).fill("A better note");
+    await b.locator("[data-cmt-editsave]").click();
+    await expect.poll(() => message(reader, messages[0]!).locator("p").innerText(), { timeout: 8_000 }).toBe("A better note");
+
+    // The same words now also have a citation: a new thread, on pages whose script is not drawn again.
+    await b.locator("[data-cmt-close]").click();
+    await caret(b, rows[0]!, 6, 10);
+    await prose(b, rows[0]!).dispatchEvent("mouseup");
+    await b.locator('[data-cmt-selbtn="comment"]').click();
+    await b.locator('[data-cmt-typeopt="citation"]').click();
+    await composer(b).fill("Atlas, p. 4");
+    await b.locator("[data-cmt-post]").click();
+    await expect.poll(async () => (await saved(h)).threads.map(entry => entry.type)).toEqual(["ordinary", "citation"]);
+    const cited = (await saved(h)).threads[1]!.id;
+    for (const page of [a, reader, elsewhere]) await expect.poll(() =>
+      prose(page, rows[0]!).locator(`[data-cmt-hl~="${cited}"]`).count(), { timeout: 8_000 }).toBe(1);
+    await expect.poll(() => item(a, cited).locator('[data-cmt-pill="citation"]').count()).toBe(1);
+    // The reader still has their thread open, and it now links to the other one.
+    expect(await reader.locator(`[data-cmt-panel="${threadId}"] [data-cmt-also-go="${cited}"]`).count()).toBe(1);
+  });
+}, 120_000);
+
+it("shows what a reload was asked for as soon as it can be read, and goes on showing other people's changes until then", async () => {
+  await studio(["alpha one"], async ({ h, rows, open }) => {
+    const { threadId, messages } = await thread(h, rows[0]!, [["owner", "First note"], ["editor", "An answer"]]);
+    const a = await open("owner", "&panel=comments");
+    await openItem(a, threadId);
+    // The edit is saved, but the comments cannot be read again just then.
+    const comments = "**/authoring/projects/*/comments";
+    await a.route(comments, route => route.abort());
+    await a.locator(`[data-cmt-editbtn="${messages[0]!}"]`).click();
+    await editBox(a).fill("Changed note");
+    await a.locator("[data-cmt-editsave]").click();
+    await a.locator("[role=alert]", { hasText: "Edit saved. Reload to see it." }).waitFor();
+    await a.unroute(comments);
+    await operate(h, "editor", { kind: "edit", threadId, messageId: messages[1], body: "Less to say", mentionActorIds: [] });
+    await expect.poll(() => a.locator("[data-cmt-msg] > p").allInnerTexts(), { timeout: 8_000 }).toEqual(["Changed note", "Less to say"]);
+    expect(await a.locator("[data-z58-discussion] [role=alert]").count()).toBe(0);
+    await composer(a).fill("And on we go");
+    await a.locator("[data-cmt-post]").click();
+    await expect.poll(async () => (await saved(h)).threads[0]!.messages.length).toBe(3);
+  });
+}, 90_000);
+
+const html = (page: Page) => page.evaluate(() => document.documentElement.outerHTML);
+const focusedOn = (page: Page) => page.evaluate(() => {
+  const name = document.activeElement?.getAttributeNames().find(attribute => attribute.startsWith("data-cmt-"));
+  return name && [name, document.activeElement!.getAttribute(name)];
+});
+
+it("keeps a delete confirmation open through both people's edits, and takes the words off the other person's page", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const { threadId, messages } = await thread(h, rows[1]!, [["owner", "Secret first words"], ["editor", "An answer"]]);
+    await operate(h, "owner", { kind: "edit", threadId, messageId: messages[0], body: "Secret second words", mentionActorIds: [] });
+    const [a, b] = await Promise.all([open("owner", "&panel=comments"), open("editor", "&panel=comments")]);
+    await Promise.all([a, b].map(page => openItem(page, threadId)));
+    // The reader has the earlier versions open, and an unsent reply.
+    await b.locator(`[data-cmt-edited="${messages[0]!}"]`).click();
+    await expect.poll(() => html(b)).toContain("Secret first words");
+    await composer(b).fill("Half a reply");
+
+    await a.locator(`[data-cmt-delbtn="${messages[0]!}"]`).click();
+    await mark(a, "[data-cmt-delconfirm]");
+    await split(b, rows[0]!, 5);
+    await shows(a, ["alpha", "one", "beta two", "gamma three"]);
+    expect(await kept(a, "[data-cmt-delconfirm]")).toBe(true);
+    expect(await focusedOn(a)).toEqual(["data-cmt-delcancel", messages[0]]);
+    await split(a, rows[1]!, 4);
+    await shows(b, ["alpha", "one", "beta", "two", "gamma three"]);
+    await undo(a);
+    await shows(b, ["alpha", "one", "beta two", "gamma three"]);
+    expect((await saved(h)).threads[0]!.messages[0]!.body).toBe("Secret second words");
+
+    await a.locator(`[data-cmt-delok="${messages[0]!}"]`).click();
+    for (const page of [a, b]) {
+      await expect.poll(() => message(page, messages[0]!).innerText(), { timeout: 8_000 }).toContain("Comment deleted");
+      expect(await html(page)).not.toMatch(/Secret (?:first|second) words/u);
+    }
+    expect(await composer(b).inputValue()).toBe("Half a reply");
+  });
+}, 120_000);
+
+it("never draws deleted words again, even when the script is redrawn before the comments are read again", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const gone = await thread(h, rows[0]!, [["owner", "Secret words"]]);
+    await thread(h, rows[1]!, [["owner", "Another note"]]);
+    const [a, b] = await Promise.all([open("owner", "&panel=comments"), open("viewer", "&panel=comments")]);
+    // The page reads about the deletion once; every later read is slow.
+    await b.addInitScript(() => {
+      const native = window.fetch.bind(window);
+      let known = false;
+      window.fetch = async (input, options) => {
+        const held = known, response = await native(input, options);
+        if (!response.url.endsWith("/comments")) return response;
+        known ||= !(await response.clone().text()).includes("Secret words");
+        if (held) await new Promise(resolve => setTimeout(resolve, 5_000));
+        return response;
+      };
+    });
+    await b.reload();
+    await item(b, gone.threadId).waitFor();
+    expect(await html(b)).toContain("Secret words");
+    await openItem(a, gone.threadId);
+    await a.locator(`[data-cmt-delbtn="${gone.messages[0]!}"]`).click();
+    await a.locator("[data-cmt-delok]").click();
+    await expect.poll(() => html(b), { timeout: 8_000 }).not.toContain("Secret words");
+    await b.evaluate(() => {
+      const seen = window as unknown as { secret: number };
+      seen.secret = 0;
+      new MutationObserver(() => { if (document.documentElement.outerHTML.includes("Secret words")) seen.secret++; })
+        .observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true });
+    });
+    await split(a, rows[0]!, 5);
+    await shows(b, ["alpha", "one", "beta two"]);
+    await b.waitForTimeout(2_000);
+    expect(await b.evaluate(() => (window as unknown as { secret: number }).secret)).toBe(0);
+    expect(await b.locator("[data-cmt-item]").count()).toBe(1);
+  });
+}, 90_000);
+
+it("leaves the reader in the list when the thread they have open is deleted after the script was redrawn", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const gone = await thread(h, rows[0]!, [["owner", "A note"]]), other = await thread(h, rows[1]!, [["owner", "Another note"]]);
+    const [a, b] = await Promise.all([open("viewer", "&panel=comments"), open("editor")]);
+    await split(b, rows[1]!, 4);
+    await shows(a, ["alpha one", "beta", "two"]);
+    await openItem(a, gone.threadId);
+    await composer(a).fill("Half a reply");
+    await operate(h, "owner", { kind: "delete", threadId: gone.threadId, messageId: gone.messages[0] });
+    await a.locator("[data-z58-discussion]").waitFor({ state: "detached" });
+    await expect.poll(() => focusedOn(a)).toEqual(["data-cmt-item", other.threadId]);
+    expect(await a.locator("body").innerText()).toContain("This comment was deleted, so your reply can’t be posted.");
+  });
+}, 90_000);
+
+it("takes a comment or a reply as posted once it is seen saved, when only its answer was lost", async () => {
+  await studio(["hello wide world"], async ({ h, rows, open }) => {
+    const { threadId } = await thread(h, rows[0]!, [["owner", "First note"]]);
+    const a = await open("owner", "&panel=comments");
+    // The server saves the next one, but the page never hears back.
+    await a.addInitScript(() => {
+      const native = window.fetch.bind(window), page = window as unknown as { lose: boolean };
+      window.fetch = async (input, options) => {
+        const response = await native(input, options);
+        if (!page.lose || !response.url.endsWith("/comments/operations")) return response;
+        page.lose = false;
+        throw new TypeError("network");
+      };
+    });
+    await a.reload();
+    await item(a, threadId).waitFor();
+    const lose = () => a.evaluate(() => { (window as unknown as { lose: boolean }).lose = true; });
+    const lost = () => expect.poll(() => a.evaluate(() => (window as unknown as { lose: boolean }).lose)).toBe(false);
+    const settled = async (body: string) => {
+      await expect.poll(() => a.locator("[data-cmt-msg] > p").allInnerTexts().then(all => all.at(-1)), { timeout: 8_000 }).toBe(body);
+      await expect.poll(() => a.locator("[data-z58-discussion] [role=alert]").count()).toBe(0);
+      expect(await composer(a).inputValue()).toBe("");
+    };
+    await openItem(a, threadId);
+    await composer(a).fill("A reply");
+    await lose();
+    await a.locator("[data-cmt-post]").click();
+    await lost();
+    await settled("A reply");
+    await a.locator("[data-cmt-close]").click();
+
+    await caret(a, rows[0]!, 6, 10);
+    await prose(a, rows[0]!).dispatchEvent("mouseup");
+    await a.locator('[data-cmt-selbtn="comment"]').click();
+    await composer(a).fill("About wide");
+    await lose();
+    await a.locator("[data-cmt-post]").click();
+    await lost();
+    await settled("About wide");
+    expect((await saved(h)).threads.map(entry => entry.messages.map(({ body }) => body))).toEqual([["First note", "A reply"], ["About wide"]]);
+  });
+}, 90_000);
+
 /** A real mouse click between two letters of a row, at a saved-text offset. */
 async function clickAt(page: Page, rowId: string, at: number, clickCount = 1) {
   const point = await prose(page, rowId).evaluate((root, at) => {
@@ -208,3 +455,61 @@ it("still opens and closes a thread by clicking its words for someone who can on
     expect(await focusedControl(page)).toBe("data-cmt-item");
   });
 }, 60_000);
+
+it("keeps an unsaved edit of a message when another thread's words are clicked or opened", async () => {
+  const text = "hello wide world", at = text.indexOf("wide") + 2;
+  await studio([text, text, text], async ({ h, rows, open }) => {
+    const first = await thread(h, rows[0]!, [["editor", "First note"], ["editor", "And another"]], { quote: "wide" });
+    await thread(h, rows[1]!, [["owner", "On the typo"]], { quote: "wide" });
+    const second = await thread(h, rows[2]!, [["owner", "Second note"]], { quote: "wide" });
+    const page = await open("editor", "&panel=comments");
+    const panel = ({ threadId }: { threadId: string }) => page.locator(`[data-cmt-panel="${threadId}"]`);
+    const edit = (index: number) => page.locator(`[data-cmt-editbtn="${first.messages[index]!}"]`).click();
+    await openItem(page, first.threadId);
+    await edit(0);
+    await editBox(page).fill("First note, corrected");
+
+    // Fixing a typo in other commented words: the caret goes there, and the edit stays on screen.
+    await clickAt(page, rows[1]!, at);
+    expect(await place(page)).toEqual([rows[1], at, at]);
+    await page.keyboard.type("XY");
+    await expect.poll(() => savedTexts(h)).toEqual([text, "hello wiXYde world", text]);
+    expect(await panel(first).count()).toBe(1);
+    expect(await editBox(page).inputValue()).toBe("First note, corrected");
+
+    // Opened from the keyboard, the other thread does open. The edit is there again on return.
+    await page.locator(`[data-cmt-hl="${second.threadId}"][role="button"]`).first().focus();
+    await page.keyboard.press("Enter");
+    await panel(second).waitFor();
+    expect(await editBox(page).count()).toBe(0);
+    await page.locator("[data-cmt-close]").click();
+    await openItem(page, first.threadId);
+    expect(await editBox(page).inputValue()).toBe("First note, corrected");
+
+    // Closing the thread first, or editing another message in it, keeps it too.
+    await page.locator("[data-cmt-close]").click();
+    await openItem(page, second.threadId);
+    await page.locator("[data-cmt-close]").click();
+    await openItem(page, first.threadId);
+    expect(await editBox(page).inputValue()).toBe("First note, corrected");
+    await edit(1);
+    expect(await editBox(page).inputValue()).toBe("And another");
+    await page.locator("[data-cmt-editcancel]").click();
+    await edit(0);
+    expect(await editBox(page).inputValue()).toBe("First note, corrected");
+    await page.locator("[data-cmt-editsave]").click();
+    await message(page, first.messages[0]!).locator("p", { hasText: "First note, corrected" }).waitFor();
+
+    // Cancel still drops it, and with nothing being edited a click opens the other thread again.
+    await edit(1);
+    await editBox(page).fill("Never mind");
+    await page.locator("[data-cmt-editcancel]").click();
+    await edit(1);
+    expect(await editBox(page).inputValue()).toBe("And another");
+    await page.locator("[data-cmt-editcancel]").click();
+    await clickAt(page, rows[2]!, at);
+    await panel(second).waitFor();
+    expect((await saved(h)).threads[0]!.messages.map(({ body }) => body)).toEqual(["First note, corrected", "And another"]);
+    expect(await status(page)).toBe("");
+  });
+}, 90_000);

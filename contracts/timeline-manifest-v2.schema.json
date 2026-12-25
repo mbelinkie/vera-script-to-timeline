@@ -115,6 +115,47 @@
     }
   },
   "$defs": {
+    "OrdinaryPdfCompositeV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "delivery",
+        "backgroundFrames"
+      ],
+      "properties": {
+        "delivery": {
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/OrdinaryPdfDeliveryV1"
+        },
+        "backgroundFrames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "frame",
+              "geometry"
+            ],
+            "properties": {
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "geometry": {
+                "anyOf": [
+                  {
+                    "$ref": "compiler-dependencies-v2.schema.json#/$defs/OrdinaryPdfGeometryV1"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "TransitionEffectIdentityV2": {
       "description": "Exact verified Resolve library binding, not a name-only Effects Library lookup.",
       "type": "object",
@@ -672,6 +713,10 @@
           "$ref": "#/$defs/EncodedBarsIntentV1",
           "description": "Frozen project intent for optional package-time baked-bar analysis."
         },
+        "ordinaryPdfComposite": {
+          "$ref": "#/$defs/OrdinaryPdfCompositeV1",
+          "description": "Original camera stays available to overlays; background samples are rebased into delivered PNG space."
+        },
         "youtubePageComposite": {
           "$ref": "#/$defs/YouTubePageCompositeV1",
           "description": "Present when this clip plays inside its frozen YouTube page. The clip, trim and sound stay on the event."
@@ -1188,6 +1233,7 @@
           }
         },
         "fill": { "const": "#000000" },
+        "beyondPage": { "description": "Present when the framing reaches past the page: what shows there.", "const": "#FFFFFF" },
         "framing": { "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationCropV2" }
       }
     },
@@ -1339,7 +1385,7 @@
           "description": "Resolved frozen image-motion intent; absent only for historical compiler input without a motion default or override."
         },
         "background": {
-          "$ref": "compiler-dependencies-v2.schema.json#/$defs/SolidStillBackgroundV1"
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/StillBackgroundV1"
         }
       },
       "if": {

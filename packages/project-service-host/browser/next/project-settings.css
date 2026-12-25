@@ -146,3 +146,10 @@
 
 .ps-dialog [data-ps-na] { cursor: default; }
 .ps-na-tip { position: fixed; z-index: 1; padding: 4px 8px; border: 1px solid #3a4048; border-radius: 6px; background: #101318; color: #e7e4dd; font: 500 11.5px/1.3 Inter, sans-serif; white-space: nowrap; pointer-events: none; }
+
+/* The New project dialog's box (TL1104 r2) with this panel's controls (Research #286). */
+.ps-dialog.ps-closure { width: min(480px, 100%); height: auto; grid-template-rows: none; gap: 14px; padding: 16px 18px; overflow: visible; }
+.ps-closure-title { margin: 0; color: #f2efe8; font: 700 14px/1.3 Inter, sans-serif; }
+.ps-closure-body { margin: 0; color: #c3c8d0; font: 400 12.5px/1.45 Inter, sans-serif; }
+.ps-closure-name { color: #f2efe8; overflow-wrap: anywhere; user-select: text; white-space: pre-wrap; }
+.ps-closure-actions { justify-content: flex-end; gap: 8px; }

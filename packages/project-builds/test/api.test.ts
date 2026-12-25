@@ -5,7 +5,7 @@ import {
   applyProjectAuthorizationMigration, ProjectAuthorizationService,
   type SqlPool, type SuiteIdentityPort,
 } from "@vera/project-authorization";
-import { applyProjectDocumentsMigration } from "@vera/project-documents";
+import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration } from "@vera/project-documents";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ProjectAgentAuthenticationService } from "../src/agent-auth.js";
@@ -51,6 +51,8 @@ async function setup() {
   await db.waitReady;
   await applyProjectAuthorizationMigration(db);
   await applyProjectDocumentsMigration(db);
+  await applyProjectCommentsMigration(db);
+  await applyProjectHistoryMigration(db);
   await applyProjectBuildsMigration(db);
   const pool: SqlPool = { connect: async () => db };
   const auth = new ProjectAuthorizationService(pool);

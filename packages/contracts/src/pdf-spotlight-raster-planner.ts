@@ -223,10 +223,10 @@ function stillFor(knots: readonly GeometryKnot[], source: RasterRect, sampling: 
 }
 
 function sequenceFor(span: FrameSpan, output: RasterSize, reason: "still-over-budget" | "evaluated-frames",
-  rejectedStill?: StillRaster): RasterIntervalPlan {
+  maxFrames: number, rejectedStill?: StillRaster): RasterIntervalPlan {
   requireValid(output.width <= PDF_RASTER_LIMITS.sequenceWidth &&
     output.height <= PDF_RASTER_LIMITS.sequenceHeight &&
-    span.endFrame - span.firstFrame <= PDF_RASTER_LIMITS.sequenceFrames,
+    span.endFrame - span.firstFrame <= maxFrames,
   "sequence-over-budget", "Output-sized sequence exceeds the launch dimensions or 600-frame segment cap; shorten the shot or reduce output size.");
   return { ...span, kind: "sequence", reason, output: { ...output },
     ...(rejectedStill ? { rejectedStill: {
@@ -240,8 +240,11 @@ function sequenceFor(span: FrameSpan, output: RasterSize, reason: "still-over-bu
  * limits; sequence plans still require a qualified downstream sequence renderer.
  * Original camera/overlay mappings remain in source coordinates; raster pixel
  * coordinates are (source - origin) * scale. Only background sampling is rebased.
+ * A caller that splits long moves itself may raise the frame cap for this answer;
+ * each drawn sequence is planned again under the standard one.
  */
-export function planPdfSpotlightRaster(input: RasterPlannerInput): RasterPlanResult {
+export function planPdfSpotlightRaster(input: RasterPlannerInput,
+  maxSequenceFrames: number = PDF_RASTER_LIMITS.sequenceFrames): RasterPlanResult {
   try {
     const { clock, output, authorizedSource, sampling, boundaryFill } = input;
     validateClock(clock);
@@ -279,12 +282,12 @@ export function planPdfSpotlightRaster(input: RasterPlannerInput): RasterPlanRes
         if (!raster) intervals.push({ ...span, kind: "fill" });
         else if (raster.width <= PDF_RASTER_LIMITS.stillSide && raster.height <= PDF_RASTER_LIMITS.stillSide &&
           raster.pixels <= PDF_RASTER_LIMITS.stillPixels) intervals.push({ ...span, kind: "still", raster });
-        else intervals.push(sequenceFor(span, output, "still-over-budget", raster));
+        else intervals.push(sequenceFor(span, output, "still-over-budget", maxSequenceFrames, raster));
       } else {
         requireValid(interval.kind === "frames", "unproven-transform", "Unsupported interval transform.");
         requireValid(interval.frames.length === count, "invalid-intervals", "Sequence needs one evaluated geometry per delivered frame.");
         if (count === 0) continue;
-        const sequence = sequenceFor(span, output, "evaluated-frames");
+        const sequence = sequenceFor(span, output, "evaluated-frames", maxSequenceFrames);
         for (const [index, sample] of interval.frames.entries()) {
           requireValid(sample.frame === span.firstFrame + index, "invalid-intervals", "Evaluated frame indices must be contiguous.");
           projectGeometry(sample.geometry);

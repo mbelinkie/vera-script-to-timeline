@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -11,9 +12,10 @@ import numpy as np
 import pytest
 import vera_timeline_agent.presenter_takes as pt
 from vera_word_timing.artifacts import file_hash
+from vera_word_timing.script_reconcile import parse_prompter
 
 from experiments.issue45.take_rules import refine
-from experiments.issue53.takes import discover
+from experiments.issue53.takes import discover, tokens
 
 Json = dict[str, Any]
 FPS = [30, 1]
@@ -136,6 +138,36 @@ def test_v2_prompter_export_cues_and_separate_state_lines_do_not_create_rows() -
     assert [p.camera for p in passages] == ["on", "off", "on"]
     with pytest.raises(pt.TakesError):
         pt.script_passages("  \n", set())
+
+
+def test_prompter_export_directions_and_inline_labels_leave_the_spoken_rows() -> None:
+    source = (
+        "[SECTION: Pier \\] one]\n[walks in]\n\n"
+        "[OC] [beat 2] Hello [turns (on) lamp] there, "
+        "[VO] \u201c[softly] my friend.\u201d\n\n"
+        "[exits]\n\n[BEAT 2]\n[PERFORMANCE: softer]\n[OC] Another row.\n"
+    )
+    passages = pt.script_passages(source, set())
+    assert [p.text for p in passages] == ["hello there my friend.", "another row."]
+    assert passages[0].cameras == ("on", "on", "off", "off")
+    assert [p.camera for p in passages] == ["mixed", "on"]
+    # The speech engines would read a leftover bracket as a pronunciation guide.
+    heard = parse_prompter(pt.engine_script(source), set())
+    assert [w["display"] for w in heard.words] == [
+        *("Hello", "there", "my", "friend", "Another", "row"),
+    ]
+    assert not any("guide" in w for w in heard.words)
+    assert pt.engine_script(SCRIPT) == SCRIPT  # hand-written guides still count
+
+
+@pytest.mark.parametrize("name", ["acceptance", "legacy"])
+def test_real_prompter_export_reads_back_as_its_companion_data(name: str) -> None:
+    data = Path(__file__).parent / "data/issue_37"
+    text = (data / f"{name}.prompter.golden.txt").read_text(encoding="utf-8")
+    sidecar = json.loads((data / f"{name}.sidecar.golden.json").read_text())
+    read = " ".join(p.text for p in pt.script_passages(text, set()))
+    expected = " ".join(beat["expectedText"] for beat in sidecar["beats"])
+    assert tokens(read) == tokens(expected)
 
 
 def test_original_camera_must_not_change_during_take_analysis(tmp_path: Path) -> None:

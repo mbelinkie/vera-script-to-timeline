@@ -23,18 +23,20 @@ test("r36 clamps narrated headlines only, in both lifted role variants", async (
   }
 });
 test("standalone footage row tint follows hover and card focus without changing geometry", async () => {
-  const css = await readFile(new URL("z31-footage.css", directory), "utf8");
   const owner = '#z20-script [data-rowband]';
   const card = '> [data-z20-mount="right"] > [data-z31-footage][data-z31-kind="visual_only"]';
-  const expected = [
-    owner + ':hover:has(' + card + ')',
-    owner + ':has(' + card + ':focus)',
-  ];
-  const rule = css.split('}').find(block => block.includes('background-color: #fdfdfc;'));
-  assert.ok(rule);
-  const [selectors, declarations] = rule.replace(/\/\*[\s\S]*?\*\//gu, '').split('{');
-  assert.deepEqual(selectors.trim().split(/,\s*/u), expected);
-  assert.equal(declarations.trim(), 'background-color: #fdfdfc;');
+  // Z20 now owns hover for every row. Z31 still owns standalone card focus.
+  for (const [file, expected] of [
+    ["z20-row-frame.css", owner + ':hover'],
+    ["z31-footage.css", owner + ':has(' + card + ':focus)'],
+  ]) {
+    const css = await readFile(new URL(file, directory), "utf8");
+    const rule = css.split('}').find(block => block.includes('background-color: #fdfdfc;'));
+    assert.ok(rule, file);
+    const [selectors, declarations] = rule.replace(/\/\*[\s\S]*?\*\//gu, '').split('{');
+    assert.equal(selectors.trim(), expected, file);
+    assert.equal(declarations.trim(), 'background-color: #fdfdfc;', file);
+  }
 });
 test("both viewport lifts expose the row backing at standalone card corners and bottom", async () => {
   const rowCss = await readFile(new URL("z20-row.generated.css", directory), "utf8");

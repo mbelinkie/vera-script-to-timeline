@@ -28,13 +28,14 @@ from .narration.models import identity_hash, sha256_bytes
 from .narration.normalize import Normalizer
 from .narration.service import VOICE_PROFILES, NarrationService
 from .narration.stage_directions import is_direction_only
+from .ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
 from .placeholder_slate import render_placeholder_slate
 from .prep_media_inputs import (
     compiler_media_needs,
+    frozen_still_background,
     prepare_cut_inputs,
     prepare_still_inputs,
     read_json_object,
-    refuse_blurred_background,
 )
 from .prep_media_research_still import (
     KeptStillReader,
@@ -440,7 +441,6 @@ def prepare_project(
     dependencies = read_json_object(dependency_path)
     if dependencies.get("schemaVersion") != "compiler-dependencies/v2":
         raise ValueError("Prep Media requires v2 compiler settings")
-    refuse_blurred_background(dependencies)
     if speech_cuts and dependencies["compiler"]["version"] == "compiler/v2":
         dependencies["compiler"]["version"] = "compiler/v2-speech-cuts"
     # Builds frozen here retain readable citation text in their report. Builds
@@ -484,6 +484,7 @@ def prepare_project(
 
     preparations = companion("preparation-paths.json")
     media_paths = companion("media-paths.json")
+    verify_ordinary_pdf_artifacts(dependencies, media_paths, (media_root,))
     kept_stills = _research_still_occurrences(raw_document)
     document = (
         validated_document()
@@ -517,10 +518,7 @@ def prepare_project(
         {
             "version": (
                 5
-                if dependencies.get("authoringDefaults", {})
-                .get("imageBackground", {})
-                .get("mode")
-                == "solid"
+                if frozen_still_background(dependencies) is not None
                 else 4
                 if _narrated_research_occurrences(raw_document)
                 else 3

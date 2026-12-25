@@ -15,7 +15,7 @@ import settingsV2Schema from "../../../contracts/authoring-project-settings-v2.s
 
 export type ErrorCode = "invalid_request" | "not_found" | "version_conflict" |
   "setting_conflict" | "idempotency_conflict" | "already_exists" | "service_unavailable" |
-  "content_mismatch";
+  "content_mismatch" | "dictionary_limit_reached";
 
 export class ProjectDocumentError extends Error {
   override readonly name = "ProjectDocumentError";
@@ -319,6 +319,13 @@ export function checkedSettings(input: unknown, projectId: string, expectedSetti
 /** Historic reads retain structural/relational validation but not today's write qualification. */
 export function checkedStoredSettings(input: unknown, projectId: string, expectedSettingsId?: string): CheckedSettings {
   return checkSettings(input, projectId, expectedSettingsId, false);
+}
+
+/** Settings with nothing chosen: every unset key already has a default on read, so
+ * storing today's defaults here would only freeze them. */
+export function defaultSettings(projectId: string, settingsId: string): CheckedSettings {
+  const settings = { schemaVersion: "authoring-project-settings/v2", id: settingsId, projectId, version: 1 };
+  return checkedSettings({ ...settings, settingsHash: fingerprint(settings) }, projectId, settingsId);
 }
 
 /** Merge one setting into the current head; never mutate the head or the caller's value. */

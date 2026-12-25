@@ -45,6 +45,20 @@ from vera_timeline_agent.media_preparation_support import (
 )
 from vera_timeline_agent.music_input import inspect_music, music_event_id
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
+from vera_timeline_agent.ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
+from vera_timeline_agent.ordinary_pdf_package import (
+    PICTURES_KIND,
+    PdfPackageError,
+    check_pdf_events,
+    fill_paths,
+    fill_png,
+    is_pdf_event,
+    pdf_files,
+    pdf_pictures,
+    pictures_bytes,
+    pictures_path,
+    replaced_source_ids,
+)
 from vera_timeline_agent.package_cache import (
     CacheEntry,
     FileStamp,
@@ -287,14 +301,21 @@ class _CompilerJSONEncoder(json.JSONEncoder):
         )(o, 0)
 
 
-def _compiler_json_values(value: object, *, key: str | None = None) -> object:
+_PDF_GEOMETRY = frozenset({"ordinaryPdfDeliveries", "ordinaryPdfComposite"})
+
+
+def _compiler_json_values(
+    value: object, *, key: str | None = None, pdf: bool = False
+) -> object:
     if isinstance(value, dict):
         return {
-            name: _compiler_json_values(nested, key=name)
+            name: _compiler_json_values(
+                nested, key=name, pdf=pdf or name in _PDF_GEOMETRY
+            )
             for name, nested in value.items()
         }
     if isinstance(value, list):
-        return [_compiler_json_values(nested) for nested in value]
+        return [_compiler_json_values(nested, pdf=pdf) for nested in value]
     if isinstance(value, float):
         if key in {"fullGainDb", "gainDb"} and value == -0.1:
             return value
@@ -302,7 +323,11 @@ def _compiler_json_values(value: object, *, key: str | None = None) -> object:
             value
         )
         presenter_crop_coordinate = key in {"centerX", "centerY"} and 0 <= value <= 1
-        if image_motion_decimal or presenter_crop_coordinate:
+        # An evaluated PDF camera sits between page pixels.
+        pdf_coordinate = (
+            pdf and key in {"x", "y", "width", "height"} and math.isfinite(value)
+        )
+        if image_motion_decimal or presenter_crop_coordinate or pdf_coordinate:
             # JS canonicalJson writes integral 1.0 as 1.
             return int(value) if value.is_integer() and abs(value) < 1e21 else value
         if not math.isfinite(value) or not value.is_integer() or abs(value) > _MAX_SAFE:
@@ -892,7 +917,7 @@ def _check_still_background(
     expected = (
         setting
         if isinstance(setting, dict)
-        and setting.get("mode") == "solid"
+        and setting.get("mode") in ("solid", "blurred_copy")
         and isinstance(treatment, dict)
         and treatment.get("kind") == "still_frame"
         and treatment.get("framingPolicy") == "contain"
@@ -937,6 +962,11 @@ def _validate_manifest_semantics(
                 collect_visuals(nested)
 
     collect_visuals(cast(JsonObject, document["activeDraft"])["blocks"])
+    # A shot with frozen PDF pictures shows exactly those, or nothing ships.
+    try:
+        check_pdf_events(manifest, dependencies)
+    except (PdfPackageError, KeyError, TypeError) as error:
+        raise _error(f"ordinary PDF pictures refused: {error}") from error
     page_descriptors = {
         item["payloadId"]: item
         for item in dependencies.get("occurrenceResolutions", [])
@@ -1314,11 +1344,19 @@ def _validate_manifest_semantics(
             authored_source = (payload or {}).get("source", {})
             selected_page = (
                 authored_source
-                if authored_source.get("kind") == "research_page_revision"
+                if authored_source.get("kind")
+                in {"research_page_revision", "research_saved_page"}
                 else authored_source.get("identity")
                 if authored_source.get("kind") == "capture_revision"
                 else None
             )
+            if authored_source.get("kind") == "research_saved_page" and (
+                "ordinaryPdfComposite" not in event
+            ):
+                raise _error(
+                    f"visual event {event_id} shows a saved page without the "
+                    "pictures drawn from it"
+                )
             page_descriptor = page_descriptors.get(
                 cast(str, provenance.get("payloadId"))
             )
@@ -2494,11 +2532,14 @@ def _validate_still_preparation(
     ):
         raise _error(f"prep {requirement_key} selected Page evidence differs")
 
-    solid_version = "one_solid_contain_png_frame_held_at_timeline_rate/v1"
-    if version != solid_version and any(
+    background_label = {
+        "one_solid_contain_png_frame_held_at_timeline_rate/v1": "solid",
+        "one_blurred_contain_png_frame_held_at_timeline_rate/v1": "blurred",
+    }.get(version if isinstance(version, str) else "")
+    if background_label is None and any(
         "stillBackground" in item for item in (inputs, binding, evidence)
     ):
-        raise _error(f"prep {requirement_key} legacy receipt has solid background")
+        raise _error(f"prep {requirement_key} legacy receipt has a still background")
     if version == "one_png_frame_held_at_timeline_rate/v1":
         if binding.get("mode") != "verified_reuse" or source != delivered:
             raise _error(f"prep {requirement_key} lacks verified PNG reuse evidence")
@@ -2514,16 +2555,23 @@ def _validate_still_preparation(
             raise _error(f"prep {requirement_key} has invalid still normalization")
         if orientation >= 5:
             width, height = height, width
-    elif version == solid_version:
+    elif background_label is not None:
+        blurred = background_label == "blurred"
         background = binding.get("stillBackground")
         orientation = evidence.get("orientation")
         normalizer = inputs.get("normalizerVersion")
         if (
             not isinstance(background, dict)
-            or set(background) != {"mode", "color", "width", "height"}
-            or background.get("mode") != "solid"
-            or not isinstance(background.get("color"), str)
-            or re.fullmatch(r"#[0-9a-f]{6}", background["color"]) is None
+            or set(background)
+            != {"mode", "width", "height", *(() if blurred else ("color",))}
+            or background.get("mode") != ("blurred_copy" if blurred else "solid")
+            or (
+                not blurred
+                and (
+                    not isinstance(background.get("color"), str)
+                    or re.fullmatch(r"#[0-9a-f]{6}", background["color"]) is None
+                )
+            )
             or type(background.get("width")) is not int
             or type(background.get("height")) is not int
             or not 1 <= background["width"] <= native_image_motion.MAX_STILL_EDGE
@@ -2542,7 +2590,9 @@ def _validate_still_preparation(
             != binding.get("authorizationReference")
             or identity_hash(inputs) != requirement_key
         ):
-            raise _error(f"prep {requirement_key} has invalid solid still receipt")
+            raise _error(
+                f"prep {requirement_key} has invalid {background_label} still receipt"
+            )
         width, height = background["width"], background["height"]
         if record.get("commands") != [
             [
@@ -2551,13 +2601,22 @@ def _validate_still_preparation(
                 "EXIF transpose",
                 "RGB to sRGB if profiled",
                 "RGB PNG",
-                "solid contain LANCZOS centered/v1",
-                background["color"],
+                *(
+                    [
+                        "blurred contain LANCZOS centered never enlarged/v1",
+                        "sigma 3% of short side",
+                        "brightness 60%",
+                    ]
+                    if blurred
+                    else ["solid contain LANCZOS centered/v1", background["color"]]
+                ),
                 str(width),
                 str(height),
             ]
         ]:
-            raise _error(f"prep {requirement_key} has invalid solid still recipe")
+            raise _error(
+                f"prep {requirement_key} has invalid {background_label} still recipe"
+            )
     else:
         raise _error(f"prep {requirement_key} has an unsupported still receipt")
 
@@ -2725,12 +2784,12 @@ def _validate_preparations(
             )
         elif "stillBackground" in binding or "stillBackground" in inputs:
             raise _error(
-                f"prep {requirement_key} solid background requires image probes"
+                f"prep {requirement_key} still background requires image probes"
             )
         if "stillBackground" in binding:
             timeline = manifest.get("timeline")
             if not isinstance(timeline, dict):
-                raise _error("solid still receipt requires timeline geometry")
+                raise _error("still background receipt requires timeline geometry")
             source_ids = {
                 item["id"]
                 for item in manifest.get("sources", [])
@@ -2743,7 +2802,7 @@ def _validate_preparations(
                 and event.get("provenance", {}).get("sourceId") in source_ids
             ]
             if not visual_events:
-                raise _error("solid still receipt has no referencing visual event")
+                raise _error("still background receipt has no referencing visual event")
             for event in visual_events:
                 _check_still_background(
                     event.get("pictureTreatment"),
@@ -3071,7 +3130,26 @@ def _still_credit_artifact(event: JsonObject, timeline: JsonObject) -> _InputArt
     )
 
 
-def _verify_solid_asset(
+def _pdf_fill(event: JsonObject) -> bytes:
+    delivery = event["ordinaryPdfComposite"]["delivery"]
+    size = delivery["output"]
+    return fill_png(size["width"], size["height"], delivery["boundaryFill"])
+
+
+def _pdf_artifact(event: JsonObject) -> _InputArtifact:
+    """The generated picture list that is a PDF event's one delivery source."""
+    raw = pictures_bytes(event, _hash_bytes(_pdf_fill(event)))
+    return _InputArtifact(
+        f"event:{event['eventId']}",
+        Path("."),
+        pictures_path(event),
+        _hash_bytes(raw),
+        PICTURES_KIND,
+        raw,
+    )
+
+
+def _verify_background_asset(
     path: Path, expected_hash: str, preparation: _Preparation
 ) -> None:
     background = preparation.record["binding"].get("stillBackground")
@@ -3081,7 +3159,7 @@ def _verify_solid_asset(
         path, expected_hash, preparation.record["deliveredProbe"]
     )
     if dimensions != (background["width"], background["height"]):
-        raise _error("solid still delivered bytes are not the verified RGB canvas")
+        raise _error("still background bytes are not the verified RGB canvas")
 
 
 def _media_artifacts(
@@ -3109,6 +3187,7 @@ def _media_artifacts(
             or "background" in event["pictureTreatment"]
         )
     }
+    replaced = replaced_source_ids(manifest)
     expected_hashes: dict[str, tuple[str, str, str]] = {}
     source_usage: dict[str, set[str]] = defaultdict(set)
     for event in events.values():
@@ -3168,7 +3247,8 @@ def _media_artifacts(
             and event["kind"] in {"primary_visual", "overlay_visual"}
         }
         native_kind = "still" if event_treatments == {"still_frame"} else "video"
-        expected_hashes[f"source:{source_id}"] = (expected, "Resolved", native_kind)
+        if source_id not in replaced:
+            expected_hashes[f"source:{source_id}"] = (expected, "Resolved", native_kind)
         original_hash = _require_hash(
             source.get("originalHash"), f"source {source_id} original hash"
         )
@@ -3257,6 +3337,11 @@ def _media_artifacts(
                 raise _error(f"source audio {event_id} must use the #174 WAV sidecar")
             expected_hashes[f"event:{event_id}"] = (expected, "Narration", "audio")
 
+    pdf_paths: dict[str, str] = {}
+    for event in filter(is_pdf_event, events.values()):
+        for key, (digest, relative) in pdf_files(event).items():
+            expected_hashes[key] = (digest, "Pdf", "pdf")
+            pdf_paths[key] = relative
     if set(media_paths) != set(expected_hashes):
         missing = sorted(set(expected_hashes) - set(media_paths))
         extra = sorted(set(media_paths) - set(expected_hashes))
@@ -3277,6 +3362,10 @@ def _media_artifacts(
             )
         if actual != expected_hash:
             raise _error(f"media hash mismatch for {key}: {expected_hash} != {actual}")
+        if key in pdf_paths:
+            relative = pdf_paths[key]
+            artifacts[key] = _InputArtifact(key, source_path, relative, actual, kind)
+            continue
         suffix = _suffix(source_path)
         if key.startswith(("source:", "original:")):
             identity = key.split(":", 1)[1]
@@ -3288,7 +3377,7 @@ def _media_artifacts(
             identity = _id_component(key.removeprefix("source:"), "source id")
             prep = prepared.get(sources[identity].get("preparationRequirementKey", ""))
             if prep is not None:
-                _verify_solid_asset(source_path, expected_hash, prep)
+                _verify_background_asset(source_path, expected_hash, prep)
             # Studio 21.1.1.10 parses numeric runs anywhere in PNG filenames
             # as image sequences, even when followed by "-still". Give new
             # authored-motion stills a reversible alphabet-only UUID basename.
@@ -3336,6 +3425,19 @@ def _media_artifacts(
                 )
         _safe_relative(relative, f"package path for {key}")
         artifacts[key] = _InputArtifact(key, source_path, relative, actual, kind)
+    for event in filter(is_pdf_event, events.values()):
+        pictures = _pdf_artifact(event)
+        artifacts[pictures.key] = pictures
+        for relative in fill_paths(event):
+            raw = _pdf_fill(event)
+            artifacts[f"pdf-fill:{relative}"] = _InputArtifact(
+                f"pdf-fill:{relative}",
+                Path("."),
+                relative,
+                _hash_bytes(raw),
+                "pdf",
+                raw,
+            )
     for event in events.values():
         if event["kind"] in {"quote_box", "lower_third"}:
             carrier = _fusion_title_carrier(event["eventId"], manifest["timeline"])
@@ -3602,7 +3704,11 @@ def _delivery_view(
         provenance = cast(JsonObject, event["provenance"])
         if kind == "script_marker":
             continue
-        if kind in {"placeholder", "quote_box", "lower_third", "still_credit"}:
+        if is_pdf_event(event):
+            source_id = event_id
+            key = f"event:{event_id}"
+            native_kind = PICTURES_KIND
+        elif kind in {"placeholder", "quote_box", "lower_third", "still_credit"}:
             source_id = event_id
             key = f"event:{event_id}"
             native_kind = "still"
@@ -3709,7 +3815,12 @@ def _delivery_view(
             )
             continue
         source_range: JsonObject | None
-        if kind in {"primary_visual", "overlay_visual"} or (
+        if is_pdf_event(event):
+            source_range = {
+                "startFrame": 0,
+                "durationFrames": record_end - record_start,
+            }
+        elif kind in {"primary_visual", "overlay_visual"} or (
             kind == "narration" and event.get("sourceRange") is not None
         ):
             selected_start, selected_end = _range(
@@ -3866,7 +3977,8 @@ def _validate_delivery_view(
     sources = _unique_by_id(view.get("sources"), "delivery source")
     expected_source_ids = {
         event["eventId"]
-        if event["kind"]
+        if is_pdf_event(event)
+        or event["kind"]
         in {"placeholder", "quote_box", "lower_third", "still_credit", "source_audio"}
         else cast(JsonObject, event["provenance"])["sourceId"]
         for event in cast(list[JsonObject], manifest["events"])
@@ -3874,7 +3986,7 @@ def _validate_delivery_view(
     }
     if set(sources) != expected_source_ids:
         raise _error("delivery view source set differs from its media events")
-    solid_still_source_ids = {
+    background_still_source_ids = {
         cast(str, event["provenance"]["sourceId"])
         for event in manifest["events"]
         if event["kind"] in {"primary_visual", "overlay_visual"}
@@ -3893,10 +4005,25 @@ def _validate_delivery_view(
         for event in manifest["events"]
         if event["kind"] in {"quote_box", "lower_third", "still_credit"}
     }
+    pdf_artifacts = {
+        cast(str, event["eventId"]): _pdf_artifact(event)
+        for event in filter(is_pdf_event, manifest["events"])
+    }
     source_paths: dict[str, str] = {}
     for source_id, source in sources.items():
         if set(source) != {"id", "kind", "path", "contentHash"}:
             raise _error(f"delivery source {source_id} has unexpected fields")
+        pictures = pdf_artifacts.get(source_id)
+        if pictures is not None:
+            if source != {
+                "id": source_id,
+                "kind": PICTURES_KIND,
+                "path": pictures.relative_path,
+                "contentHash": pictures.content_hash,
+            }:
+                raise _error(f"PDF event {source_id} has a different picture list")
+            source_paths[source_id] = pictures.relative_path
+            continue
         relative = _safe_relative(
             source.get("path"), f"delivery source {source_id} path"
         )
@@ -3910,7 +4037,7 @@ def _validate_delivery_view(
                 relative.name
                 == f"{native_image_motion.native_still_stem(source_id)}.png"
             )
-        elif source_id in solid_still_source_ids:
+        elif source_id in background_still_source_ids:
             named_as_expected = (
                 source.get("kind") == "still"
                 and relative.name
@@ -3935,9 +4062,14 @@ def _validate_delivery_view(
         )
         source_paths[source_id] = relative.as_posix()
 
-    artifact_map: dict[str, _InputArtifact] = {}
+    artifact_map: dict[str, _InputArtifact] = {
+        artifact.key: artifact for artifact in pdf_artifacts.values()
+    }
+    replaced = replaced_source_ids(manifest)
     manifest_sources = _unique_by_id(manifest.get("sources"), "manifest source")
     for source_id, source in manifest_sources.items():
+        if source_id in replaced:
+            continue
         if "narrationAudio" in source:
             item = cast(JsonObject, source["narrationAudio"])
             content_hash = _require_hash(
@@ -4242,6 +4374,8 @@ def _native_motion_for_event(
     treatment = event.get("pictureTreatment")
     if not isinstance(treatment, dict) or "imageMotion" not in treatment:
         return [], None
+    if source["kind"] == PICTURES_KIND:
+        return [], None  # The evaluated camera is already in the PDF pictures.
     event_id = cast(str, event["id"])
     original = cast(JsonObject, event["v2Event"])
     if treatment.get("kind") != "still_frame" or original.get("kind") not in {
@@ -4489,12 +4623,15 @@ def _make_encoded_bars_evidence(
         tool_hash = cast(str, profile["toolHash"])
         delivered_probe_hash = cast(str, verification["probeHash"])
         source_artifact = artifacts.get(f"source:{source_id}")
-        if source_artifact is None:
-            raise _error(
-                f"bar-removal event {event_id} has no delivered media artifact"
-            )
         delivered_hash = cast(str, source["deliveredHash"])
-        if source_artifact.content_hash != delivered_hash:
+        if source_artifact is None:
+            # A PDF shot never shows its registered page, so there is nothing to
+            # analyze; its frozen intent is always to keep the picture as it is.
+            if not is_pdf_event(event) or intent.get("mode") != "keep":
+                raise _error(
+                    f"bar-removal event {event_id} has no delivered media artifact"
+                )
+        elif source_artifact.content_hash != delivered_hash:
             raise _error(f"bar-removal event {event_id} does not use delivered bytes")
         color_range = _encoded_bars_color_range(intent, preparation)
 
@@ -4508,7 +4645,11 @@ def _make_encoded_bars_evidence(
                 "decision": "skip",
                 "reason": "native_otio_route_unproven",
             }
-        elif not analyzer_tool_available or analyzer_tool is None:
+        elif (
+            source_artifact is None
+            or not analyzer_tool_available
+            or analyzer_tool is None
+        ):
             decision = {"decision": "skip", "reason": "analysis_failed"}
         elif analyzer_tool_hash != tool_hash:
             analysis_tool_hash = analyzer_tool_hash
@@ -4889,6 +5030,70 @@ def _validate_encoded_bars_analysis(
         raise _error(f"bar-removal analysis {event_id} has inconsistent refusal data")
 
 
+def _pdf_otio_clips(event: JsonObject, rate: Fraction) -> list[Any]:
+    """Every timeline clip of one PDF shot: held pictures and numbered frames.
+
+    Each clip names its masks in metadata. How Resolve lays them over the
+    picture, and how it reads numbered frames, is qualified by #1873.
+    """
+    original = cast(JsonObject, event["v2Event"])
+    shared = {
+        "event_id": event["id"],
+        "event_kind": event["kind"],
+        "source_id": event["sourceId"],
+        "source_kind": PICTURES_KIND,
+        "track_id": event["trackId"],
+        "track_kind": event["trackKind"],
+        "record_range": event["recordRange"],
+        "source_range": event["sourceRange"],
+        "gain_db": event["gainDb"],
+        "picture_treatment": event["pictureTreatment"],
+        # The delivery view keeps the whole event; a long move is large.
+        "v2_event": {
+            key: value
+            for key, value in original.items()
+            if key != "ordinaryPdfComposite"
+        },
+    }
+    clips: list[Any] = []
+    listed = pdf_pictures(original, _hash_bytes(_pdf_fill(original)))
+    for index, item in enumerate(listed["clips"]):
+        span = _otio_range(0, item["durationFrames"], rate)
+        if item["kind"] == "sequence":
+            first = PurePosixPath(item["frames"][0]["picture"]["path"])
+            name = f"pdf frames: {first}"
+            reference = otio.schema.ImageSequenceReference(
+                target_url_base=f"{first.parent}/",
+                name_prefix=first.name.removesuffix("000001.png"),
+                name_suffix=".png",
+                start_frame=1,
+                frame_step=1,
+                rate=_otio_rate(rate),
+                frame_zero_padding=6,
+                available_range=span,
+            )
+        else:
+            path = item["picture"]["path"]
+            name = f"pdf still: {path}"
+            reference = otio.schema.ExternalReference(
+                target_url=path, available_range=span
+            )
+        reference.metadata["vera"] = {
+            "source_id": event["sourceId"],
+            "source_kind": PICTURES_KIND,
+            "clip_index": index,
+        }
+        clips.append(
+            otio.schema.Clip(
+                name=name,
+                media_reference=reference,
+                source_range=span,
+                metadata={"vera": {**shared, "pdf_clip": {"index": index, **item}}},
+            )
+        )
+    return clips
+
+
 def _build_otio(
     view: JsonObject,
     manifest_id: str,
@@ -4962,6 +5167,10 @@ def _build_otio(
                     )
                 )
             source = sources[cast(str, event["sourceId"])]
+            if source["kind"] == PICTURES_KIND:
+                track.extend(_pdf_otio_clips(event, timeline_rate))
+                cursor = record_start + duration
+                continue
             source_range = cast(JsonObject, event["sourceRange"])
             source_start = _safe_frame(
                 source_range.get("startFrame"), f"event {event['id']} source start"
@@ -5118,8 +5327,15 @@ def _verify_otio(
                 f"OTIO track differs from delivery view track {expected_track['id']}"
             )
         cursor = start
+        pdf_clips: list[Any] = []
         for child in actual_track:
             duration = _time_frames(child.duration(), rate, "track child duration")
+            if pdf_clips:
+                # The rest of one PDF shot must follow its first clip directly.
+                if json.loads(child.to_json_string()) != pdf_clips.pop(0):
+                    raise _error("OTIO PDF pictures differ from their frozen list")
+                cursor += duration
+                continue
             if isinstance(child, otio.schema.Gap):
                 cursor += duration
                 continue
@@ -5145,6 +5361,18 @@ def _verify_otio(
                 for item in cast(list[JsonObject], view["sources"])
                 if item["id"] == expected["sourceId"]
             )
+            if source["kind"] == PICTURES_KIND:
+                pdf_clips = [
+                    json.loads(clip.to_json_string())
+                    for clip in _pdf_otio_clips(expected, rate)
+                ]
+                if cursor != record["startFrame"] or json.loads(
+                    child.to_json_string()
+                ) != pdf_clips.pop(0):
+                    raise _error("OTIO PDF pictures differ from their frozen list")
+                actual_ids.add(event_id)
+                cursor += duration
+                continue
             source_rate = _event_source_rate(expected, rate)
             reference = child.media_reference
             if (
@@ -5223,7 +5451,7 @@ def _verify_otio(
                     raise _error(f"OTIO event {event_id} native effect differs")
             actual_ids.add(event_id)
             cursor += duration
-        if cursor != end:
+        if cursor != end or pdf_clips:
             raise _error(f"OTIO duration differs on track {expected_track['id']}")
     if actual_ids != set(expected_events):
         raise _error("OTIO event set differs from delivery view")
@@ -5641,8 +5869,35 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             raise _error(
                 f"delivery source {source_id} hash differs from package bytes/receipt"
             )
+    # Every picture, mask and manifest again, from the package's own bytes.
+    pdf_events = [event for event in manifest["events"] if is_pdf_event(event)]
+    packaged_pdf = {
+        key: relative
+        for event in pdf_events
+        for key, (_, relative) in pdf_files(event).items()
+    }
+    absolute_root = project_root.absolute()
+    try:
+        verify_ordinary_pdf_artifacts(
+            dependencies,
+            {key: absolute_root / relative for key, relative in packaged_pdf.items()},
+            (absolute_root / MEDIA_DIRECTORY,),
+            renamed=True,
+        )
+    except BuildJobError as error:
+        raise _error(f"packaged PDF pictures refused: {error}") from error
+    pdf_fills = {
+        relative: _hash_bytes(_pdf_fill(event))
+        for event in pdf_events
+        for relative in fill_paths(event)
+    }
+    if any(files_hashes.get(path) != digest for path, digest in pdf_fills.items()):
+        raise _error("packaged PDF boundary picture differs")
+    replaced = replaced_source_ids(manifest)
     manifest_sources = _unique_by_id(manifest.get("sources"), "manifest source")
     for source_id, source in manifest_sources.items():
+        if source_id in replaced:
+            continue
         if "narrationAudio" in source:
             artifact_key = f"source:{source_id}"
             content_hash = cast(JsonObject, source["narrationAudio"])["audioHash"]
@@ -5659,7 +5914,9 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             raise _error(f"manifest source {source_id} is absent from delivery view")
         prep = prepared.get(source.get("preparationRequirementKey", ""))
         if prep is not None:
-            _verify_solid_asset(project_root / view_source["path"], content_hash, prep)
+            _verify_background_asset(
+                project_root / view_source["path"], content_hash, prep
+            )
         artifacts[artifact_key] = _InputArtifact(
             artifact_key,
             project_root / view_source["path"],
@@ -5763,6 +6020,8 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         expected_inventory.add(f"{BUILD_DIRECTORY}/{build_id}/{ENCODED_BARS_FILENAME}")
     expected_inventory.update(item.relative_path for item in prepared.values())
     expected_inventory.update(source["path"] for source in sources.values())
+    expected_inventory.update(packaged_pdf.values())
+    expected_inventory.update(pdf_fills)
     expected_inventory.update(
         item.relative_path
         for key, item in artifacts.items()
@@ -5817,7 +6076,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             and not original_path.name.startswith(f"{source_id}.original.")
         ):
             raise _error(
-                f"solid still original {source_id} has a mismatched archive name"
+                f"still background original {source_id} has a mismatched archive name"
             )
         if _file_hash(original_path) != source["originalHash"]:
             raise _error(

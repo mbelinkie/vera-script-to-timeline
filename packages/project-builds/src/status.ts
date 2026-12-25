@@ -10,7 +10,7 @@ import {
 import { type AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
 import { type BuildClock, validProjectUuid } from "./pairing.js";
 import {
-  appendEvent, BuildServiceError, checkedNow, loadFrozen, retrySerializable, safeNumber,
+  appendEvent, assertReleaseSource, BuildServiceError, checkedNow, frozenSource, loadFrozen, retrySerializable, safeNumber,
   stillCurrent, type AcceptedSourceAuthority, type BuildStatus, verifiedPins,
 } from "./submission.js";
 
@@ -297,9 +297,12 @@ export class ProjectBuildStatusService {
   async pollQueued(input: AgentCredentialInput): Promise<readonly string[]> {
     return await this.agents.withAuthenticatedAgent(input, async (db) => {
       const rows = await db.query<{ job_id: string }>(
-        "SELECT job_id FROM stt_build_dispatches WHERE project_id=$1 " +
-          "AND status='queued' AND assigned_agent_id IS NULL AND lease_expires_at IS NULL " +
-          "ORDER BY updated_at,job_id LIMIT 50",
+        // An old Release without a recorded approval can never be claimed.
+        "SELECT d.job_id FROM stt_build_dispatches d " +
+          "JOIN stt_build_submissions s ON s.project_id=d.project_id AND s.id=d.job_id " +
+          "WHERE d.project_id=$1 AND (s.build_class='preview' OR s.source_kind='approved_checkpoint') " +
+          "AND d.status='queued' AND d.assigned_agent_id IS NULL AND d.lease_expires_at IS NULL " +
+          "ORDER BY d.updated_at,d.job_id LIMIT 50",
         [input.projectId],
       );
       return rows.rows.map(({ job_id }) => job_id);
@@ -386,6 +389,7 @@ export class ProjectBuildStatusService {
         jobId, targetId: frozen.row.target_id, buildClass: frozen.row.build_class,
         mode: frozen.row.mode, revision: safeNumber(frozen.row.expected_revision),
         documentDigest: frozen.row.document_digest,
+        source: frozenSource(frozen.row),
         settingsRevision: safeNumber(frozen.row.settings_revision),
         settingsDigest: frozen.row.settings_digest,
         appliedSettings, barHiding,
@@ -476,6 +480,7 @@ export class ProjectBuildStatusService {
         jobId, targetId: frozen.row.target_id, projectId,
         documentJson: frozen.row.document_json, documentDigest: frozen.row.document_digest,
         documentRevision: safeNumber(frozen.row.expected_revision),
+        source: frozenSource(frozen.row),
         settingsJson: frozen.row.settings_json, settingsDigest: frozen.row.settings_digest,
         settingsRevision: safeNumber(frozen.row.settings_revision),
         selectedSources: frozen.pins, snapshotDigest: frozen.row.snapshot_digest,
@@ -498,6 +503,8 @@ export class ProjectBuildStatusService {
       const dispatch = await checkLease(db, projectId, jobId, agentId, report.leaseEpoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
       await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
+      // Trouble may always be recorded; only provable work may go on.
+      if (report.status === "running") await assertReleaseSource(db, frozen.row);
       const expires = report.status === "running"
         ? new Date(new Date(now).getTime() + LEASE_MS).toISOString() : null;
       await db.query(
@@ -520,6 +527,7 @@ export class ProjectBuildStatusService {
       await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
       await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
+      await assertReleaseSource(db, frozen.row);
       const settings = JSON.parse(frozen.row.settings_json) as ProjectSettings;
       if (settings.hideEncodedBars !== true) throw new BuildServiceError("invalid_transition", 409);
       const receipt = (await db.query<{ receipt_digest: string }>(

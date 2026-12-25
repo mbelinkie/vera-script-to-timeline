@@ -100,10 +100,15 @@ it("pictures the closed description and first comment at 300% zoom, without sugg
   const { bounds, raster, receipt, sent, cookies } = await captureFixture();
   // Output pixels: three times the fixture's CSS pixels. The description box is
   // its closed height, and the comment has moved up past the hidden suggestions.
+  const textRight = bounds!.topCommentTextRight!;
+  expect(textRight).toBeGreaterThan(48 + 200);
+  expect(textRight).toBeLessThan(48 + 600);
   expect(bounds).toEqual({
     viewCount: { x: 48, y: 1080, width: 360, height: 48 },
     description: { x: 48, y: 1128, width: 1800, height: 180 },
     topComment: { x: 48, y: 3600, width: 1800, height: 144 },
+    // "Top public comment." is one short line; its block is as wide as the column.
+    topCommentTextRight: textRight,
     // The controlled page has no player, which never costs the page picture.
     playerRect: null,
   });
@@ -186,6 +191,15 @@ it("blocks every other mutation, host and path from the same watch page", async 
   expect(log.filter(({ outcome }) => outcome === "pending")).toEqual([]);
   expect(receipt.warnings).toContain("blocked_mutation_method");
 }, 60_000);
+
+it("measures the widest comment line that is in the picture, not one cut off below it", async () => {
+  const { bounds } = await captureFixture(html => html
+    .replace("</style>", "#content-text { height: 16px; overflow: hidden; font: 12px/16px Arial; } </style>")
+    .replace("textContent = comment", 'innerText = comment + "\\n" + "a much wider line nobody sees ".repeat(3)'));
+  // The hidden second line alone would reach past 1,000.
+  expect(bounds!.topCommentTextRight).toBeGreaterThan(48 + 200);
+  expect(bounds!.topCommentTextRight).toBeLessThan(48 + 600);
+});
 
 it("does not follow a redirect from the data endpoint", async () => {
   const { sent, transport } = await fixtureSite(undefined, 307);

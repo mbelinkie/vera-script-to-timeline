@@ -52,7 +52,11 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
   panel.append(sync, retry, presence, live);
   const restoreNotice = node("div", "collaboration-panel__restore-notice", restoreDraftMessage);
   restoreNotice.hidden = true;
-  root.append(panel, restoreNotice);
+  // #2046: who locked the script, and any words the lock came before.
+  const lockNotice = node("div", "collaboration-panel__lock-notice");
+  lockNotice.setAttribute("role", "status");
+  lockNotice.hidden = true;
+  root.append(panel, restoreNotice, lockNotice);
 
   let disposed = false, retryPending = false, canRetry = false;
   let lastAnnouncement = "", lastPresence = "";
@@ -137,6 +141,14 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
       liveStatus.textContent = announcement;
       lastAnnouncement = announcement;
     }
+    const lockText = [
+      snapshot.scriptLock && snapshot.lockedOut &&
+        "Locked by " + (snapshot.scriptLock.lockedByName ?? "a Producer") + ". You can read and comment.",
+      snapshot.refusedWords?.length > 0 && "The script was locked before this was saved. Copy it here: " +
+        snapshot.refusedWords.map(({ text }) => text).join(" / "),
+    ].filter(Boolean).join(" ");
+    if (lockNotice.textContent !== lockText) lockNotice.textContent = lockText;
+    lockNotice.hidden = !lockText;
     if (snapshot.keptOfflineRestoreDraft && restoreNotice.hidden) {
       restoreNotice.hidden = false;
       live.append(node("span", "", " " + restoreDraftMessage));
@@ -175,6 +187,7 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
       retry.removeEventListener("click", onRetry);
       panel.remove();
       restoreNotice.remove();
+      lockNotice.remove();
     },
   };
 }

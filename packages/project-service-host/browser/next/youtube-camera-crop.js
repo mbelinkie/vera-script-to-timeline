@@ -9,44 +9,72 @@ function finitePoint(point) {
   return point && Number.isFinite(point.x) && Number.isFinite(point.y);
 }
 
+const MAX_WIDTH = 2560;
+// A frame may reach past the page (white there), but this much always stays on it.
+const KEEP = 40;
+
 function validCrop(crop) {
   return finitePoint(crop) && Number.isFinite(crop.width) &&
-    crop.width >= MIN_WIDTH && crop.width <= PAGE_WIDTH &&
-    crop.x >= 0 && crop.y >= 0 &&
-    crop.x + crop.width <= PAGE_WIDTH && crop.y + height(crop.width) <= PAGE_HEIGHT;
+    crop.width >= MIN_WIDTH && crop.width <= MAX_WIDTH &&
+    crop.x < PAGE_WIDTH && crop.x + crop.width > 0 &&
+    crop.y < PAGE_HEIGHT && crop.y + height(crop.width) > 0;
 }
+
+// The narrowest this resize may go: the page must not leave the frame.
+const narrowest = (crop, ...widths) => Math.min(crop.width, Math.max(MIN_WIDTH, ...widths));
 
 function resize(crop, role, dx) {
   if (dx === 0) return null;
   const east = role.endsWith("e");
   const south = role.startsWith("s");
-  const ax = east ? crop.x : crop.x + crop.width;
-  const ay = south ? crop.y : crop.y + height(crop.width);
-  const limit = Math.min(PAGE_WIDTH, east ? PAGE_WIDTH - ax : ax,
-    (south ? PAGE_HEIGHT - ay : ay) * 16 / 9);
-  // The original crop is valid, so its width fits even if calculating the limit
-  // introduces a tiny floating-point discrepancy at an edge.
-  const width = clamp(crop.width + (east ? dx : -dx), MIN_WIDTH, Math.max(crop.width, limit));
+  const right = crop.x + crop.width, bottom = crop.y + height(crop.width);
+  const width = clamp(crop.width + (east ? dx : -dx),
+    narrowest(crop, east ? KEEP - crop.x : right - PAGE_WIDTH + KEEP,
+      (south ? KEEP - crop.y : bottom - PAGE_HEIGHT + KEEP) * 16 / 9), MAX_WIDTH);
   if (width === crop.width) return null;
-  return {
-    x: east ? ax : Math.max(0, ax - width),
-    y: south ? ay : Math.max(0, ay - height(width)),
-    width,
-  };
+  return { x: east ? crop.x : right - width, y: south ? crop.y : bottom - height(width), width };
+}
+
+function resizeCentered(crop, role, dx) {
+  if (dx === 0) return null;
+  const cx = crop.x + crop.width / 2;
+  const cy = crop.y + height(crop.width) / 2;
+  const width = clamp(crop.width + 2 * (role.endsWith("e") ? dx : -dx),
+    narrowest(crop, 2 * (KEEP - cx), 2 * (cx - PAGE_WIDTH + KEEP),
+      2 * (KEEP - cy) * 16 / 9, 2 * (cy - PAGE_HEIGHT + KEEP) * 16 / 9), MAX_WIDTH);
+  return width === crop.width ? null : { x: cx - width / 2, y: cy - height(width) / 2, width };
 }
 
 /** Always recompute from the original crop, not the prior drag proposal. */
-export function proposedCrop(crop, role, start, point) {
-  if (!validCrop(crop) || !finitePoint(start) || !finitePoint(point)) return null;
+export function cropProposal(crop, role, start, point, options = {}) {
+  const empty = { crop: null, guideX: null, guideY: null };
+  if (!validCrop(crop) || !finitePoint(start) || !finitePoint(point)) return empty;
   const dx = point.x - start.x;
   if (role === "body") {
-    const dy = point.y - start.y;
-    const x = dx === 0 ? crop.x : clamp(crop.x + dx, 0, PAGE_WIDTH - crop.width);
-    const y = dy === 0 ? crop.y : clamp(crop.y + dy, 0, PAGE_HEIGHT - height(crop.width));
-    return x === crop.x && y === crop.y ? null : { x, y, width: crop.width };
+    const dy = point.y - start.y, tall = height(crop.width);
+    let x = clamp(crop.x + dx, Math.min(crop.x, KEEP - crop.width), Math.max(crop.x, PAGE_WIDTH - KEEP));
+    let y = clamp(crop.y + dy, Math.min(crop.y, KEEP - tall), Math.max(crop.y, PAGE_HEIGHT - KEEP));
+    let guideX = null, guideY = null;
+    // Each direction catches on its own; the distance is in CSS pixels, never capture pixels.
+    if (!options.metaKey && Number.isFinite(options.scale) && options.scale > 0 && (dx !== 0 || dy !== 0)) {
+      const near = 9 / options.scale;
+      if (Math.abs(crop.x + dx + crop.width / 2 - PAGE_WIDTH / 2) <= near) {
+        guideX = PAGE_WIDTH / 2;
+        x = guideX - crop.width / 2;
+      }
+      if (Number.isFinite(options.videoCenterY) && Math.abs(crop.y + dy + tall / 2 - options.videoCenterY) <= near) {
+        guideY = options.videoCenterY;
+        y = guideY - tall / 2;
+      }
+    }
+    return { crop: x === crop.x && y === crop.y ? null : { x, y, width: crop.width }, guideX, guideY };
   }
   if (role === "nw" || role === "ne" || role === "sw" || role === "se") {
-    return resize(crop, role, dx);
+    return { ...empty, crop: options.altKey ? resizeCentered(crop, role, dx) : resize(crop, role, dx) };
   }
-  return null;
+  return empty;
+}
+
+export function proposedCrop(crop, role, start, point, options) {
+  return cropProposal(crop, role, start, point, options).crop;
 }

@@ -5,6 +5,7 @@ import {
 import { AgentAuthenticationError, type AgentCredentialInput, type ProjectAgentAuthenticationService } from "./agent-auth.js";
 import { guardedAgentResponse } from "./agent-delivery.js";
 import { BuildInputRefusal } from "./model.js";
+import { MAX_RESOLVE_INVENTORY_BYTES, ResolveInventoryError, type ProjectResolveInventoryService } from "./resolve-inventory.js";
 import { BuildServiceError, type ProjectBuildSubmissionService } from "./submission.js";
 import { type ProjectBuildStatusService, type StageProgress } from "./status.js";
 
@@ -61,6 +62,7 @@ export interface BuildHttpDependencies {
   readonly submissions: ProjectBuildSubmissionService;
   readonly status: ProjectBuildStatusService;
   readonly agents?: ProjectAgentAuthenticationService;
+  readonly resolveInventory: ProjectResolveInventoryService;
 }
 
 /** Private backend transport. No request path can grant native write permission. */
@@ -83,6 +85,18 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
       const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results)$/u.exec(path);
+      const agentInventory = /^\/v1\/agent\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
+      const inventory = /^\/v1\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
+      if (inventory) {
+        if (request.method !== "GET" || request.body !== null) return reply(404, { error: "not_found" });
+        const principal = await deps.authorization.authenticateRequest(request, deps.identity);
+        return reply(200, await deps.resolveInventory.view(inventory[1]!, principal));
+      }
+      if (agentInventory && request.method === "POST") {
+        const credential = machine(request, agentInventory[1]!);
+        return machineReply(credential, 200, await deps.resolveInventory.record(credential,
+          await body(request, MAX_RESOLVE_INVENTORY_BYTES)));
+      }
       if (latestDisplay) {
         if (request.method !== "GET" || request.body !== null) return reply(404, { error: "not_found" });
         const principal = await deps.authorization.authenticateRequest(request, deps.identity);
@@ -152,7 +166,7 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       return reply(404, { error: "not_found" });
     } catch (error) {
       if (error instanceof ProjectAuthError || error instanceof AgentAuthenticationError ||
-          error instanceof BuildServiceError || error instanceof BuildInputRefusal) {
+          error instanceof BuildServiceError || error instanceof ResolveInventoryError || error instanceof BuildInputRefusal) {
         return reply(error.status, { error: error instanceof BuildInputRefusal ? "invalid_build_intent" :
           error instanceof ProjectAuthError ? error.code : error instanceof BuildServiceError ? error.code :
             error.code });

@@ -826,6 +826,7 @@ export class LocalPublicPageCaptureWorker {
       const captured = await new PublicPageBrowserCapture(
         assignment.profile,
         this.delay, undefined, adapter,
+        startedMonotonic + assignment.profile.stability.hardDeadlineMilliseconds,
       ).capture(context, guard, topLevel, assignment.regionIntent, async () => {
         await protocol.recordNavigationStart({
           schemaVersion: "public-page-capture-worker/v1",
@@ -1120,6 +1121,8 @@ export interface CapturePageAdapter {
   readonly prepareViewport: (page: Page) => Promise<void>;
   /** Internal opt-in, called only after the guarded PNG from this same Page. */
   readonly capturePdf?: (page: Page, raster: Buffer) => Promise<PdfObservation>;
+  /** Separate opt-in for the settled passage viewport; watch adapters never use it. */
+  readonly capturePassagePdf?: (page: Page, raster: Buffer) => Promise<PdfObservation>;
   /** Absent means every POST is blocked. The returned URL and body are what is sent. */
   readonly admitPost?: (
     request: Request,
@@ -1154,12 +1157,17 @@ function requestLogEntry(request: Request): CaptureRequestLogEntry {
 
 /** The PNG is already taken. A print or inspection that hangs must not cost it. */
 const PDF_MILLISECONDS = 12_000;
-async function withinPdfTime(observation: Promise<PdfObservation>): Promise<PdfObservation> {
+/** Kept back from the PDF step to finish the attempt with the PNG. */
+const PDF_RESERVE_MILLISECONDS = 2_000;
+const PDF_TIME_LIMIT: PdfObservation = { outcome: "raster_only", reason: "resource_limit", failureCode: "pdf_time_limit" };
+/** After a PDF step that ran out of time, the page itself may never answer. */
+const STUCK_PAGE_MILLISECONDS = 500;
+
+async function atMost<T, U>(milliseconds: number, work: Promise<T>, otherwise: U): Promise<T | U> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([observation, new Promise<PdfObservation>((resolve) => {
-      timer = setTimeout(() => resolve({ outcome: "raster_only", reason: "resource_limit",
-        failureCode: "pdf_time_limit" }), PDF_MILLISECONDS);
+    return await Promise.race([work, new Promise<U>((resolve) => {
+      timer = setTimeout(() => resolve(otherwise), milliseconds);
     })]);
   } finally {
     clearTimeout(timer);
@@ -1173,6 +1181,8 @@ export class PublicPageBrowserCapture {
     private readonly delay: (milliseconds: number) => Promise<void>,
     private readonly signal?: AbortSignal,
     private readonly adapter?: CapturePageAdapter,
+    /** When the attempt ends, on the `performance.now()` clock. */
+    private readonly attemptEndsAt = Number.POSITIVE_INFINITY,
   ) {}
 
   async capture(
@@ -1470,16 +1480,25 @@ export class PublicPageBrowserCapture {
       scale: "device",
       type: "png",
     });
-    if (this.signal || this.adapter?.capturePdf) {
+    const capturePdf = region.kind === "full_viewport" ? this.adapter?.capturePdf
+      : region.kind === "passage" ? this.adapter?.capturePassagePdf
+      : undefined;
+    if (this.signal || capturePdf) {
       // A request started during rasterization can still invalidate the proof.
       await this.drainRoutes(state);
       this.signal?.throwIfAborted();
     }
     let pdfObservation: PdfObservation | undefined;
-    if (region.kind === "full_viewport" && this.adapter?.capturePdf) {
+    let pdfTimedOut = false;
+    if (capturePdf) {
       const beforePrint = state.counters.totalRequests;
       try {
-        pdfObservation = await withinPdfTime(this.adapter.capturePdf(page, Buffer.from(screenshot)));
+        const milliseconds = Math.min(PDF_MILLISECONDS,
+          this.attemptEndsAt - PDF_RESERVE_MILLISECONDS - performance.now());
+        pdfObservation = milliseconds > 0
+          ? await atMost(milliseconds, capturePdf.call(this.adapter, page, Buffer.from(screenshot)), PDF_TIME_LIMIT)
+          : PDF_TIME_LIMIT;
+        pdfTimedOut = pdfObservation === PDF_TIME_LIMIT;
       } catch {
         pdfObservation = { outcome: "raster_only", reason: "print_failed" };
       }
@@ -1488,14 +1507,19 @@ export class PublicPageBrowserCapture {
       await this.drainRoutes(state);
       this.signal?.throwIfAborted();
       if (state.counters.totalRequests !== beforePrint) {
-        pdfObservation = { outcome: "raster_only", reason: "layout_changed", failureCode: "network_changed" };
+        const printed = pdfObservation.outcome === "pdf" ? pdfObservation : pdfObservation.printed;
+        pdfObservation = { outcome: "raster_only", reason: "layout_changed", failureCode: "network_changed",
+          ...(printed && { printed: { byteLength: printed.byteLength, printMilliseconds: printed.printMilliseconds } }) };
       }
     }
     await context.clearCookies();
-    await page.evaluate(() => {
+    const storageCleared = page.evaluate(() => {
       localStorage.clear();
       sessionStorage.clear();
     });
+    // The disposable context drops its storage when it closes in any case.
+    if (pdfTimedOut) await atMost(STUCK_PAGE_MILLISECONDS, storageCleared.catch(() => undefined), undefined);
+    else await storageCleared;
     if ((await context.cookies()).length !== 0) {
       throw new CaptureDenied(
         "ambient_state_detected",

@@ -164,8 +164,8 @@ A region (`regions.json`):
   "reference": { "design": "s03-r36", "entry": "default" },
   "viewports": ["1280x800", "1024x768"],
   "design": { "window": { "width": 1600, "height": 1000 }, "selector": "[data-frame]", "setup": [] },
-  "app": { "state": "new-project", "title": "Harbor Lights Explainer", "selector": null },
-  "routes": [{ "name": "focus History", "steps": [{ "action": "focus", "design": { "role": "button", "name": "History" }, "app": { "selector": "#open-history" } }] }]
+  "app": { "state": "next-project", "entryPath": "/", "title": "Harbor Lights Explainer", "selector": "#next-frame" },
+  "routes": [{ "name": "focus History", "steps": [{ "action": "focus", "design": { "role": "button", "name": "History" }, "app": { "selector": "button[data-r32hist-btn]" } }] }]
 }
 ```
 
@@ -175,7 +175,9 @@ render the region's reference design and entry at each of its viewports. S03
 region ids are `s03.<part>.<state>`.
 
 `app: null` means the screen is not in the app yet; the gate still checks the
-design against itself. Step actions are `click`, `hover`, `press` (with `key`),
+design against itself. A seeded `next-project` capture normally uses the compatibility
+`/next/` entry; `entryPath: "/"` explicitly exercises the production project root
+with the same saved receipt. The legacy `new-project` recipe uses `/classic` only. Step actions are `click`, `hover`, `press` (with `key`),
 `focus` and `select` (with `value`: picks a `<select>` option by value, for
 harnesses that choose states from a list). Targets are `{ "selector" }` or `{ "role", "name", "nth" }`.
 
@@ -212,7 +214,14 @@ pixel only one side has counts as changed by 255.
 For a single measured glyph width (#1463), `structure.exactWidth` requires a
 viewport, a `path` common to both elements and exact numeric `design` and `app`
 widths. Only that ordered pair of `box.width` values may differ. Text, other
-properties and pixels are checked separately.
+properties and pixels are checked separately. `appPath` names the app's element
+when its tag differs. With `whenSizeMatches`, the whole exception applies only
+to the exact `size` pair it records.
+
+For a single approved style value (#1675), `structure.exactStyle` requires a
+viewport, the element's `path` in the design and `appPath` in the app, one
+computed-style `property`, and the exact `design` and `app` values. Any other
+value, element or property still fails, and it masks no pixels.
 
 An `ignoreProperties` entry is region-wide (`"text"`) or names one element by
 its path in the design's structure (`"div>div:3>button:1 aria.aria-label"`);
@@ -311,8 +320,9 @@ Whoever locks a region ticks its polish items in the same PR.
 CI's **Validate** workflow produces different downloads depending on the event:
 
 - **Pull request:** when the PR takes the full route and selects the design
-  area (see `scripts/ci-areas.mjs`), the six `Design fidelity` jobs run: each
-  viewport (1280x800 and 1024x768) is split three ways by render group.
+  area (see `scripts/ci-areas.mjs`), the six `Design fidelity` jobs run,
+  unless every changed path is listed there as unable to reach the pictures.
+  Each viewport (1280x800 and 1024x768) is split three ways by render group.
   Open the PR's Validate run and its Artifacts list for
   `design-fidelity-<viewport>-<shard>` (shards 1–3, retained for 30 days).
   Each contains the contact sheets, images and `report.json` for that shard,

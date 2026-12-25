@@ -1,7 +1,11 @@
-import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+import { createViewSwitch } from "./view-switch.js";
+import { mountSpelling } from "./spelling.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
+import { leaveForProjects, leavingText } from "./project-closure.js";
+import { hasUnsentComments } from "./comment-work.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
@@ -10,15 +14,18 @@ import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
+import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
+import { veraLogo } from "./vera-logo.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
+keepStatusOffTyping(document, status, () => edits.hasRetainedInput());
 // The approved screens are 1280 and 1024 wide. Below 1152 the wide layout's cards lose their
 // padding, then clip Wide/Tight, so in-between windows that narrow use the 1024 layout,
 // stretched to the window by frame.css (#1879).
 const compact = matchMedia("(max-width: 1151px)");
-const params = new URLSearchParams(location.search);
+const params = addressParams(location.href);
 // DF-50: a writable local session types and undoes through one edit controller;
 // every region still renders from the saved project, redrawn after edits.
 const edits = createEdits({ document, status, remount });
@@ -43,6 +50,31 @@ let projectSettings;
 let sortTrial;
 let scriptWriter;
 let liveScript;
+// Whether the first load has been drawn; a view opened since does not hold back the live script.
+let opened = false;
+let startSorting = () => null;
+const views = createViewSwitch({ view: window, frame, params, runtime, edits, page: {
+  project: () => savedProject, receipt: () => mountedReceipt, trial: () => sortTrial, get: () => sessionGet, ready: showReady,
+  // Without a writer nothing else redraws the page, so there is nothing to wait for.
+  redraw: () => edits.state() ? edits.show() : remount(savedProject.head.document, async () => {}).then(() => true),
+  sorting(open) {
+    if (open && sortTrial && !sortTrial.read().accepted) return true;
+    sortTrial?.dispose();
+    sortTrial = undefined;
+    if (!open) return true;
+    const { document, revision, digest } = edits.state();
+    sortTrial = startSorting({ ...savedProject.head, document, revision, digest }) ?? undefined;
+    return !!sortTrial;
+  },
+} });
+const spelling = mountSpelling(document, () => requestHeaders);
+function syncSpelling(project = savedProject) {
+  spelling.setAccess(project && { projectId: project.project.projectId,
+    accessId: JSON.stringify([actorId, membershipVersion, admissionGeneration, project.headerContext?.role,
+      requestHeaders?.["X-VERA-CSRF"]]),
+    writable: ["editor", "producer"].includes(project.headerContext?.role) && edits.writable && !edits.state()?.restoreLocked });
+}
+edits.subscribe(() => syncSpelling());
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
@@ -63,17 +95,27 @@ function beginLoad(project) {
 function finishLoad(load, mounted) {
   return settleLibraryLoad(load, mounted, () => activeLoad, () => {
     if (status.textContent === "Loading project…") status.textContent = "";
-    frame.dataset.state = "ready";
+    opened = true;
+    if (!views.opening()) showReady();
   });
+}
+function showReady() { frame.dataset.state = "ready"; }
+// A view that hides the Library keeps the count the page already has, or is reading.
+function beginView(project) {
+  const badge = activeLoad?.badge;
+  if (badge && (badge.pending || badge.counts) && !shouldMountLibrary({ savedProject: project, params })) activeLoad = { badge };
+  else beginLoad(project);
+  return activeLoad;
 }
 
 // One set of settings for the page's life; a live role change only renews its access. A confirmed
 // name or pace also updates the page's own copy, so a later redraw keeps it.
 function openSettings(options, loading) {
   const project = () => savedProject ?? loading;
-  projectSettings = createProjectSettings({ ...options,
+  projectSettings = createProjectSettings({ ...options, onClosed: leaveProject,
     script: () => edits.state()?.document ?? project()?.head.document,
-    onTitle: title => { const saved = project(); if (saved) saved.project.title = title; },
+    onTitle: title => { const saved = project(); if (saved) saved.project.title = title;
+      if (location.pathname === "/") document.title = `${title} · VERA Authoring`; },
     onPace: pace => {
       const saved = project(), detail = paceInUse(pace);
       if (saved) saved.runtimePace = detail;
@@ -82,12 +124,59 @@ function openSettings(options, loading) {
   });
 }
 
+// The project closed under this page (Research #286): say so, and go to the project list. Nothing typed
+// from here on is sent. Words that were never saved stay on the page if the person chooses not to leave.
+// Settles only for someone who stayed: until then the page opens no new live connection.
+let leaving;
+function leaveProject(left) {
+  if (leaving) return leaving;
+  // This person's own archive or deletion, heard here before its answer: wait, and say what they did.
+  const own = left.interrupted && projectSettings?.closure?.pending;
+  if (own) return own.answer.then(outcome => leaveProject(outcome !== "done" ? { ...left } :
+    { kind: own.kind === "delete" ? "deleted" : "archived", name: left.name }));
+  let stayed;
+  leaving = new Promise(resolve => { stayed = resolve; });
+  const say = staying => {
+    // Kept words follow this in the same narrow line, so nothing more goes in front of them.
+    // They can also come back after this, so each redraw asks again.
+    const text = () => leavingText(left.kind, left.name, staying) +
+      (staying && !edits.hasRetainedInput() ? " Copy anything you want to keep, then reload the page." : "");
+    status.textContent = text();
+    edits.setNotice(text);
+  };
+  status.setAttribute("role", "alert");
+  say(false);
+  leaveForProjects(window, { actorId, ...left });
+  // Still here: the browser asked, and this person chose to stay.
+  setTimeout(() => { say(true); stayed(); }, 1500);
+  return leaving;
+}
+// Access ended for good. Only the catalog can say that the project itself is closed to this person;
+// a sign-in that ended, or no answer, keeps the page and its own message.
+async function explainEnd() {
+  const closure = projectSettings?.closure, name = savedProject?.project.title;
+  if (!closure || !name) return;
+  for (let wait = 500; !leaving && wait <= 8000; wait *= 2) {
+    try {
+      const now = await closure.read();
+      if (now === "gone") leaveProject({ kind: "gone", name, interrupted: true });
+      else if (now.state === "archived") leaveProject({ kind: "archived", name: now.name, interrupted: true });
+      return;
+    } catch { await new Promise(resolve => { setTimeout(resolve, wait); }); }
+  }
+}
+
 let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, openComment,
+    projectSettings, sortTrial, commentAccount, openComment, openView: views.open,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
+    accessEnded: () => void explainEnd(),
     refreshPresenceAccess(fresh) {
+      // Archived while it was open here. A project opened while archived stays, to be looked at.
+      const left = fresh.archived && !receipt.headerContext.archived && projectSettings?.closure &&
+        leaveProject({ kind: "archived", name: savedProject?.project.title ?? project.project.title, interrupted: true });
+      receipt.headerContext.archived = fresh.archived === true;
       // Only the guarded, same-actor presence refresh reaches this callback.
       // Keep later region receipts current without renewing other capabilities.
       const context = receipt.headerContext;
@@ -101,7 +190,7 @@ function regionReceipt(project) {
         activeLoad?.badge?.cancel();
       }
       const headers = { ...receipt.requestHeaders, "X-VERA-CSRF": fresh.csrfToken };
-      projectSettings?.setAccess({ headers, role: fresh.role });
+      projectSettings?.setAccess({ headers, role: fresh.role, archived: fresh.archived === true });
       membershipVersion = fresh.membershipVersion;
       admissionGeneration = fresh.admissionGeneration;
       requestHeaders = headers;
@@ -112,31 +201,40 @@ function regionReceipt(project) {
         // This lightweight refresh does not read the producer roster.
         context.memberCount = null;
       }
+      syncSpelling();
+      // An open discussion shows its writing controls at once. When the page is closing it stays as it
+      // is, so that words not posted yet can still be copied.
+      if (!left && commentAccount?.setArchived(fresh.archived === true, fresh.role)) frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+      return left;
     } };
-  if (liveScript) receipt.freshComment = capture => liveScript.freshComment(capture, commentAccount);
+  if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
+    showsRevision: liveScript.showsRevision, keepComments: liveScript.keepComments });
   return receipt;
 }
 
 async function remount(scriptDocument, restore) {
   if (!savedProject) return;
-  const load = activeLoad;
   const scroller = document.getElementById("next-page-scroller");
-  const scrollTop = scroller?.scrollTop ?? 0;
-  const state = edits.state();
-  const project = { ...savedProject, head: { ...savedProject.head, document: scriptDocument,
-    revision: state.revision, digest: state.digest } };
+  const view = views.take();
+  const scrollTop = view?.scrollTop ?? scroller?.scrollTop ?? 0;
+  const { revision, digest } = edits.state() ?? savedProject.head;
+  const project = { ...(view?.project ?? savedProject), head: { ...savedProject.head, document: scriptDocument, revision, digest } };
+  const load = view ? beginView(project) : activeLoad;
   try {
     await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
-    const restorePanel = holdPanelPlace(document);
-    const redraw = runtime.remount(regionReceipt(project));
+    const restorePanel = view?.changed.has("panel") ? () => {} : holdPanelPlace(document);
+    const redraw = runtime.remount(regionReceipt(project), view?.changed);
     if (load) load.redraw = redraw;
-    await redraw;
+    const { settled } = await redraw;
     if (activeLoad !== load) return;
     savedProject = project;
     restorePanel();
+    if (view) void finishLoad(load, settled).catch(() => { if (activeLoad === load) failProject(); });
   } catch {
-    if (activeLoad === load) failProject();
+    // The address already names the view: load it, as before #1982.
+    if (view) location.reload();
+    else if (activeLoad === load) failProject();
     return;
   } finally {
     if (load) load.redraw = undefined;
@@ -146,17 +244,18 @@ async function remount(scriptDocument, restore) {
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
   if (!document.activeElement?.closest?.('[role="dialog"], #next-z10-header')) await restore();
+  if (view) { views.focus(view); view.shown(); }
 }
 
 const showingComments = () => row2Tab(row2Selected(savedProject?.headerContext?.role, sidebarPanel(params))) === "comments";
 // Marked words open their thread, from whichever sidebar tab is showing (#1278).
 // `keepCaret` is a click in words being edited: it never moves focus or rebuilds the page. Showing
-// Comments still rebuilds it (#1982), so from another tab such a click only places the caret.
+// Comments redraws the script under it, so from another tab such a click only places the caret.
 const openCommentThread = (threadId, { keepCaret = false } = {}) =>
   keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
 // Only the tab address enters browser history. Capture, proof and draft never do.
 function openComment(anchor, threadId, keepCaret = false) {
-  if (openingComment || !commentAccount?.active || !savedProject) return false;
+  if (openingComment || !commentAccount?.active || !savedProject || !threadId && !commentAccount.canComment) return false;
   if (threadId && showingComments()) {
     // The discussion is already on the page: nothing to read, save or draw first.
     frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret}}));
@@ -187,41 +286,24 @@ async function showComments(project, event, detail) {
     frame.dispatchEvent(new CustomEvent(event, {detail}));
     return;
   }
-  const scrollTop = document.getElementById("next-page-scroller")?.scrollTop ?? 0;
-  const next = {project:project.project, head:project.head, headerContext:project.headerContext};
-  runtime.dispose();
-  params.set("panel", "comments");
-  const load = beginLoad(next);
-  try {
-    await runtime.readRegions(next, sessionGet);
-    if (!next.commentDiscussions) throw Error("Comments unavailable");
-    await runtime.loadBaseStyles(next);
-    await runtime.loadStateStyles(next);
-    if (!commentAccount.active) throw Error("Access changed");
-    savedProject = next;
-    const mounted = runtime.mount(regionReceipt(next));
-    await mounted;
-    if (activeLoad !== load) return;
-    void finishLoad(load, mounted).catch(() => {
-      if (activeLoad === load) failProject();
-    });
-  } catch (error) {
-    // Restore an ordinary authorized read rather than leaving a half-mounted page.
-    if (activeLoad === load) endLoad();
-    location.reload();
-    return;
-  }
-  history.replaceState(null, "", tabAddress(location.href, "comments"));
-  const scroller = document.getElementById("next-page-scroller");
-  if (scroller) scroller.scrollTop = scrollTop;
+  if (!await views.open(tabAddress(location.href, "comments"), { replace: true })) return;
+  if (!savedProject.commentDiscussions || !commentAccount?.active) throw Error("Comments unavailable");
+  // Someone else's save can have arrived while the panel opened.
+  if (detail.anchor && detail.documentRevision !== savedProject.head.revision) detail = await liveScript?.freshComment(detail, commentAccount);
+  if (!detail) throw Error("Stale selection");
   frame.dispatchEvent(new CustomEvent(event, {detail}));
 }
 
 async function start() {
   const projectId = params.get("project");
+  // A private launch link connects this browser on the home page, which then opens the script.
+  if (location.pathname === "/" && projectId !== null && new URLSearchParams(location.hash.slice(1)).has("launch")) {
+    location.replace("/?open=" + encodeURIComponent(projectId) + location.hash);
+    return;
+  }
   if (projectId !== null) {
     frame.dataset.state = "loading";
-    status.textContent = "Loading project…";
+    status.replaceChildren(veraLogo(document, 36), "Loading project…");
   }
   try {
     // The region CSS and the project session are independent requests: start both,
@@ -249,11 +331,12 @@ async function start() {
     if (accountAccess && verifiedMembershipVersion) {
       liveScript = await openLiveScript({ document, frame, edits, project, get, params, headers: { ...pictureHeaders },
         access: { projectId, ...accountAccess, csrfToken: pictureHeaders["X-VERA-CSRF"] },
-        mounted: () => savedProject, opening: () => openingComment, createWriter: writeScript }).catch(() => undefined);
+        mounted: () => savedProject, opening: () => openingComment, drawn: () => opened && frame.dataset.state !== "error", createWriter: writeScript }).catch(() => undefined);
       if (liveScript) { sessionGet = liveScript.reading; edits.attach(scriptWriter); }
-      if (liveScript && params.get("z56-state") === "sorting") {
-        sortTrial = createSortingTrial({ projectId, head: project.head, context: project.headerContext, headers: pictureHeaders,
+      if (liveScript) {
+        startSorting = head => createSortingTrial({ projectId, head, context: project.headerContext, headers: pictureHeaders,
           writer: scriptWriter, request: scriptWriter.request });
+        if (params.get("z56-state") === "sorting") sortTrial = startSorting(project.head);
         edits.subscribe(() => sortTrial?.sync());
       }
     }
@@ -270,14 +353,15 @@ async function start() {
     // through its live script (#1979), opened above.
     const context = project.headerContext;
     if (context?.role) {
-      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog }, project);
+      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId, archived: context.archived === true }, project);
       addEventListener("pagehide", event => { if (!event.persisted) projectSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
       const writer = writeScript();
+      startSorting = head => createSortingTrial({ projectId, head, context, headers: pictureHeaders, writer,
+        onAccepted: head => { activeLoad?.badge?.checkDocument(head.document); savedProject = { ...savedProject, head }; } });
       if (params.get("z56-state") === "sorting") {
-        sortTrial = createSortingTrial({ projectId, head: project.head, context, headers: pictureHeaders, writer,
-          onAccepted: head => { activeLoad?.badge?.checkDocument(head.document); savedProject = { ...savedProject, head }; } });
+        sortTrial = startSorting(project.head);
         if (sortTrial) edits.attach(writer);
       } else edits.attach(writer);
     }
@@ -285,7 +369,7 @@ async function start() {
     // while optional region reads are still settling.
     addEventListener("beforeunload", event => {
       const writing = edits.state(), trial = sortTrial?.read();
-      if ((writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
+      if ((leaving && hasUnsentComments(commentAccount, savedProject?.commentDiscussions?.view)) || (writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -294,6 +378,8 @@ async function start() {
     await runtime.loadStateStyles(project);
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
+    syncSpelling(project);
+    if (location.pathname === "/") document.title = `${project.project.title} · VERA Authoring`;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
     // The writer is already attached and mounted. Only the full-data signal
@@ -307,14 +393,40 @@ async function start() {
       const state = edits.state();
       if (state && (state.save !== "saved" || (state.restoreLocked && !state.restoreVerified))) event.preventDefault();
     });
-  } catch {
-    failProject();
+  } catch (error) {
+    failProject(error?.reason ?? "unavailable");
   }
 }
 
 addEventListener("pagehide", event => { if (!event.persisted) endLoad(); });
 
-function failProject() {
+const failures = {
+  "signed-out": "You’re signed out. Sign in, then come back to this page to open the script.",
+  "not-connected": "Open the private link printed by VERA Authoring to connect this browser.",
+  "no-access": "Couldn’t open that script. Check the link, or ask a Producer for access.",
+  archived: "This project is archived and has no script yet. A Producer can restore it from the project list.",
+  unavailable: "Couldn’t load the script. Check that VERA Authoring is running, then reload this page.",
+};
+
+function signInButton() {
+  const button = Object.assign(document.createElement("button"), { type: "button", textContent: "Sign in" });
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const response = await fetch("/authoring/account/sign-in", { method: "POST",
+        headers: { "X-VERA-Authoring": "1" }, signal: AbortSignal.timeout(12_000) });
+      const destination = new URL((await response.json()).url, location.origin);
+      if (!response.ok || destination.username || destination.password ||
+          (destination.origin !== location.origin && destination.protocol !== "https:")) throw Error("Sign-in unavailable");
+      location.assign(destination.href);
+    } catch { status.firstChild.textContent = "Sign-in is unavailable. Try again later."; }
+    finally { button.disabled = false; }
+  });
+  return button;
+}
+
+function failProject(reason) {
+  spelling.setAccess(null);
   try { endLoad(); } catch { /* Continue teardown if a badge subscriber failed. */ }
   badgeGet = undefined;
   // A real teardown, not a remount: regions also release what outlives remounts.
@@ -339,5 +451,13 @@ function failProject() {
   delete frame.dataset.revision;
   frame.dataset.state = "error";
   status.textContent = "Could not load the project. Open it in an authorized browser.";
+  if (location.pathname === "/") {
+    if (reason) status.textContent = failures[reason];
+    document.title = "VERA Authoring";
+    const home = document.createElement("a");
+    home.href = "/?open=" + encodeURIComponent(params.get("project") ?? "");
+    home.textContent = "Back to Authoring home";
+    status.append(...(reason === "signed-out" ? [" ", signInButton()] : []), " ", home);
+  }
 }
 void start();

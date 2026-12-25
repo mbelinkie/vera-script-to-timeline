@@ -5,33 +5,77 @@
   z-index: 85;
 }
 
+/* Expanded comparison uses the existing floating owner without resizing the script. */
+[data-z62-history][data-df-lift="z62-history"][data-df-variant][data-z62-expanded] {
+  position: fixed;
+  inset: 76px 24px 24px;
+  width: auto;
+  height: auto;
+  max-height: none;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: auto;
+}
 [data-z62-comparison] {
-  border: 1px solid #d8d2c8;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+[data-z62-comparison] > label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+[data-z62-comparison] > label > select {
+  min-width: 0;
+  max-width: 100%;
+}
+[data-z62-comparison] > button,
+[data-z62-comparison] > label > select {
+  min-height: 32px;
+  padding: 4px 8px;
+  font: inherit;
+  border: 1px solid #8b929e;
   border-radius: 6px;
-  padding: 10px;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  color: #16181c;
+  background: white;
 }
-[data-z62-comparison] h3,
-[data-z62-comparison] h4 {
-  font-size: 13px;
-  margin: 8px 0 4px;
-}
-[data-z62-comparison] p {
-  margin: 4px 0;
-}
+[data-z62-comparison] > button { justify-self: start; }
+[data-z62-comparison] > button:disabled { opacity: .55; }
+[data-z62-comparison] :focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
 
 [data-z62-restore-confirmation] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  border: 1px solid #d8d2c8;
+  border: 1px solid #c49b50;
   border-radius: 6px;
   padding: 10px;
+  background: #fbf3e2;
 }
 [data-z62-restore-confirmation] > [role="status"] {
   flex-basis: 100%;
+  font: 400 12px/1.45 Inter, sans-serif;
+  color: #2b2f36;
+}
+[data-z62-restore-confirmation] > button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #8b929e;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #16181c;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+[data-z62-restore-confirmation] > [data-z62-restore-confirm] {
+  border-color: #b8933f;
+  background: #c49b50;
+  color: #17120a;
+  font-weight: 700;
 }
 
 /* Constrain the intrinsic grid tracks so a long name cannot widen the panel. */
@@ -72,4 +116,12 @@
 }
 [data-z62-history][data-df-lift="z62-history"] [data-z62-approved="false"] [data-df-node="0.4.2.0"] {
   color: #2b2f36;
+}
+/* A finished action's message, as the design styles it. */
+[data-z62-history][data-df-lift="z62-history"] [data-r32hmsg] {
+  font: 400 12px/1.45 Inter, sans-serif;
+  color: #1f5a33;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: #eaf5ed;
 }
