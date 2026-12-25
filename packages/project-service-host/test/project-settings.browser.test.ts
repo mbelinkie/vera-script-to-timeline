@@ -144,7 +144,20 @@ it.each(sizes)("controls without data say so on hover or focus only, and do noth
     const tip = page.getByRole("tooltip", { name: "Not available yet" });
     for (const id of ["members", "general", "paid", "script", "video", "delivery"]) {
       await section(page, id);
-      if (id === "members") await expect.poll(() => page.locator(".ps-person").count()).toBe(4);
+      if (id === "members") {
+        await expect.poll(() => page.locator(".ps-person").count()).toBe(4);
+        const editor = page.locator(".ps-group-head").filter({ has: page.locator(".ps-group-title").filter({ hasText: /^Editors · /u }) }).locator(".ps-group-can");
+        expect(await editor.innerText()).toBe("Research and write the script. Can’t change shared settings or manage members.");
+        await editor.scrollIntoViewIfNeeded();
+        expect(await editor.evaluate(el => {
+          const range = document.createRange(); range.selectNodeContents(el);
+          const text = range.getBoundingClientRect(), box = el.getBoundingClientRect();
+          const panel = el.closest("[data-set-body]")!.getBoundingClientRect();
+          return text.left >= box.left - 1 && text.right <= box.right + 1 &&
+            text.top >= panel.top - 1 && text.bottom <= panel.bottom + 1 &&
+            text.left >= panel.left - 1 && text.right <= panel.right + 1;
+        })).toBe(true);
+      }
       await page.mouse.move(1, 1);
       expect(await page.locator("[data-set-body]").innerText()).not.toContain("Not available yet");
       expect(await tip.count()).toBe(0);
