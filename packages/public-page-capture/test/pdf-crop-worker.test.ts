@@ -334,8 +334,8 @@ describe("ordinary PDF Spotlight delivery contract", () => {
       expect(segment.kind).toBe("still");
       if (segment.kind !== "still") throw new Error("expected still");
       expect(segment.picture.verified).toMatchObject(output);
-      expect(segment.sourceToDerived).toEqual({ scaleX: output.width / 1920, scaleY: output.height / 1080,
-        translateX: -0, translateY: -0 });
+      // Output-sized like a moving frame: no later step needs a camera.
+      expect(segment.cameraBaked).toBe(true);
       const stillMask = segment.mattes[0]!;
       expect(stillMask.receipt.picture.hash).toBe(segment.picture.verified.digest);
       const firstPng = await readFile(segment.picture.path);
@@ -365,6 +365,33 @@ describe("ordinary PDF Spotlight delivery contract", () => {
       expect(replay.segments[0]).toMatchObject({ kind: "still", picture: { path: segment.picture.path, reused: true },
         mattes: [{ path: stillMask.path, digest: stillMask.digest }] });
     }, 30_000);
+});
+
+describe("ordinary PDF Spotlight camera runs", () => {
+  it("draws one picture while the camera rests, one per moving frame, and splits a move at the sequence cap", async () => {
+    const f = await setup();
+    const output = { width: 32, height: 18 }, compositor = { x: 0, y: 0, ...output };
+    const clock = { in: q(1001, 3000), out: q(1001 * 1360, 24000), fps: q(24000, 1001) }; // 1352 frames
+    const camera = (x: number) => geometry({ x, y: 0, width: 1600, height: 900 }, compositor);
+    // Rest 30, move 640 with a 5-frame pause, rest 682.
+    const x = (frame: number) => frame < 30 ? 0 : frame < 670 ? (frame >= 100 && frame < 105 ? 10 : (frame - 29) / 10) : 320;
+    const delivery = await prepareOrdinaryPdfSpotlight(f.options, {
+      plannerInput: { clock, output, authorizedSource: sequenceExtent, sampling: "nearest", boundaryFill: "black",
+        intervals: [{ kind: "native", start: clock.in, end: clock.out, proof: "monotone-axis-aligned",
+          knots: [{ at: clock.in, geometry: camera(0) }, { at: clock.out, geometry: camera(320) }] }] },
+      evaluateFrame: (_seconds, frame) => camera(x(frame)),
+      mattes: [10, 700].map((firstFrame, index) => ({ firstFrame, endFrame: firstFrame + 5, pdfDigest: f.pin.pdfDigest, pageIndex: 1,
+        words: [{ id: `word-${index}`, x: 208.75, y: 116.25, width: 40, height: 40 }] })),
+    }, new PdfSequenceBuildBudget());
+    expect(delivery.cameraFrames).toHaveLength(1352);
+    expect(delivery.clock.out).toEqual(q(17_017, 300)); // Every frozen rational is in lowest terms.
+    expect(delivery.segments.map(s => [s.kind, s.firstFrame, s.endFrame])).toEqual([
+      ["still", 0, 30], ["sequence", 30, 630], ["sequence", 630, 670], ["still", 670, 1352]]);
+    const renders = f.sandbox.commands.filter(c => c.tool === "pdftoppm" && c.args[0] !== "-v");
+    expect(renders).toHaveLength(642);
+    expect(delivery.segments.map(s => s.kind === "fill" ? [] : s.mattes.map(m => [m.firstFrame, m.endFrame])))
+      .toEqual([[[10, 15]], [], [], [[700, 705]]]);
+  }, 60_000);
 });
 
 describe("bounded PDF crop Build entry point", () => {

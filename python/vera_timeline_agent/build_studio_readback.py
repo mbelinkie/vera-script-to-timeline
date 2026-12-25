@@ -12,6 +12,7 @@ from urllib.parse import unquote, urlparse
 from .build_jobs import NeedsAction
 from .build_stage_receipt import hash_file
 from .build_timeline_once import _external_resolve, exclusive_resolve_build
+from .ordinary_pdf_package import NATIVE_REFUSAL, is_pdf_event
 from .row_timeline_map import compare_reopened_row_map
 from .workflow_v2 import (
     _assert_readback_target,
@@ -185,6 +186,8 @@ class ConnectedStillReadback:
         ):
             raise NeedsAction("reopened target identities are missing")
         view, manifest = package.view, package.manifest
+        if any(map(is_pdf_event, manifest["events"])):
+            raise NeedsAction(NATIVE_REFUSAL)
         if _frame_rate(view["timeline"]) != (24000, 1001):
             raise NeedsAction("this still readback requires exact 24000/1001")
         with exclusive_resolve_build():

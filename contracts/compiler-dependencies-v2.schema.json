@@ -1173,32 +1173,6 @@
         }
       }
     },
-    "OrdinaryPdfAffineV1": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "scaleX",
-        "scaleY",
-        "translateX",
-        "translateY"
-      ],
-      "properties": {
-        "scaleX": {
-          "type": "number",
-          "exclusiveMinimum": 0
-        },
-        "scaleY": {
-          "type": "number",
-          "exclusiveMinimum": 0
-        },
-        "translateX": {
-          "type": "number"
-        },
-        "translateY": {
-          "type": "number"
-        }
-      }
-    },
     "OrdinaryPdfGeometryV1": {
       "type": "object",
       "additionalProperties": false,
@@ -1312,9 +1286,8 @@
             "firstFrame",
             "endFrame",
             "kind",
+            "cameraBaked",
             "picture",
-            "sourceToDerived",
-            "sourceCoverage",
             "frames",
             "mattes"
           ],
@@ -1331,11 +1304,8 @@
             "picture": {
               "$ref": "#/$defs/OrdinaryPdfArtifactV1"
             },
-            "sourceToDerived": {
-              "$ref": "#/$defs/OrdinaryPdfAffineV1"
-            },
-            "sourceCoverage": {
-              "$ref": "#/$defs/OrdinaryPdfRectV1"
+            "cameraBaked": {
+              "const": true
             },
             "frames": {
               "type": "array",
