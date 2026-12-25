@@ -298,11 +298,12 @@ The extension uses the Control key on a Mac too. You can change both at
 
 There are **two versions of the script editor** right now.
 
-- **The original editor** opens by default. It does the most, and it is the one
-  to use for real work today.
-- **The rebuilt editor** is the new design. Add `/next/` after the address to
-  see it, for example `…/next/?project=…`. Parts of it still say "Not available
-  yet". It will replace the original one when it is finished.
+- **The rebuilt editor** opens by default. It is the new design. Parts of it
+  still say "Not available yet".
+- **The original editor** is still there for what the new one can't do yet:
+  the prompter download, the Clip Breaker and adding an audio bed. From an open
+  script, press **VERA** to go home, then **Use classic Authoring**. Its address
+  has `/classic` in it. Both editors open the same saved script.
 
 Everything below is about the original editor unless it says otherwise. The
 rebuilt one has its own section.
@@ -452,12 +453,13 @@ is **Seen in code only**.
 
 ## The rebuilt editor
 
-What worked on 23 December 2026, at `/next/`.
+What worked on 23 December 2026. It was tested at its old address, `/next/`,
+which still works.
 
 | Feature | State |
 | --- | --- |
 | Typing, `Tab` to split, `Backspace` to join, Undo | **Works** in a small script. In a long sample script, saving stopped with **Sync failed** after a few edits. |
-| First row of an empty script | **Not yet**. There is no way to add one here; add it in the original editor. |
+| First row of an empty script | **Works, by test**. Use **Add row**. |
 | Selected-words bar | **Works** to open. It also has **Add comment**. |
 | **Library**: browse, search, filter, and a clip player | **Works** |
 | Placing a quote | **Partly**. The window opens and asks you to pick a spot. Placing one was not finished by hand. |

@@ -161,7 +161,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
           assert.equal(new URL(entry.url()).pathname, "/");
           assert.equal(await entry.locator(frame).getAttribute("data-project-id"), projectId);
           assert.ok(await entry.locator("#z20-script [data-z20-block]").count() > 0, "rebuilt editor renders the seeded script at /");
-          assert.equal(await entry.locator("#home, #script-rows").count(), 0, "the old editor is not at /");
+          assert.equal(await entry.locator("#home-view, #script-rows").count(), 0, "the old editor is not at /");
         } finally { await entry.close(); }
         const next = await context.newPage();
         const { requests, frames, settled } = recordNextRequests(next, origin);
