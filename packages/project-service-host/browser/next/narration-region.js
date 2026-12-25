@@ -59,6 +59,8 @@ export function createNarrationRow(document, row, viewport, template = defaultTe
     for (const attribute of ["role", "aria-label", "aria-multiline"]) paragraph.removeAttribute(attribute);
   } else if (editable) {
     paragraph.setAttribute("contenteditable", "true");
+    paragraph.spellcheck = false;
+    paragraph.setAttribute("data-vera-spelling", "narration");
   } else {
     paragraph.setAttribute("aria-readonly", "true");
   }

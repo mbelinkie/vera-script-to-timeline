@@ -42,6 +42,7 @@ import { handleResearchRange, isResearchRangeRoute } from "./research-range-auth
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { isProjectEntry, serveNextAsset } from "./next-assets.js";
 import { createScriptPreviewHttp, PREVIEW_ROUTE, type ScriptPreviewPort } from "./script-preview-http.js";
+import { handlePreview, isPreviewRoute, type ScriptSpeech } from "./preview-authoring.js";
 import { PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 export const DEFAULT_AUTHORING_PORT = "38429";
@@ -77,6 +78,15 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/row-model.js", ["row-model.js", "text/javascript; charset=utf-8"]],
   ["/comment-model.js", ["comment-model.js", "text/javascript; charset=utf-8"]],
   ["/history-comparison-model.js", ["history-comparison-model.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-menu.js", ["spellcheck-menu.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-controller.js", ["spellcheck-controller.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-input.js", ["spellcheck-input.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck.css", ["spellcheck.css", "text/css; charset=utf-8"]],
+  ["/spellcheck-core.js", ["spellcheck-core.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-preference.js", ["spellcheck-preference.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-worker.js", ["spellcheck-worker.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-vendor.js", ["spellcheck-vendor.js", "text/javascript; charset=utf-8"]],
+  ["/spellcheck-dictionary-key.js", ["spellcheck-dictionary-key.js", "text/javascript; charset=utf-8"]],
 ]);
 
 // Classic entry and view assets. Keep these until their supported callers
@@ -889,6 +899,7 @@ export function createAuthoringHandler(
   youtubePresentation?: YouTubePresentationHostPort,
   scriptPreview?: ScriptPreviewPort,
   localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
+  speech?: ScriptSpeech,
 ) {
   // #84: a signed-in session has only the changed-range Undo, not the older whole-clip replacement.
   const replaceFootage = trustedAccountBrowser ? undefined : saveFootageReplacement;
@@ -1025,7 +1036,7 @@ export function createAuthoringHandler(
       const contents = await readFile(new URL(`../browser/${file}`, import.meta.url), "utf8");
       return new Response(contents, { headers: {
         "Content-Type": mime,
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; " +
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; " +
           "connect-src 'self'; frame-src https://www.youtube-nocookie.com; " +
           (researchMedia ? "media-src blob:; " : "") +
           "img-src 'self' data: blob: https://i.ytimg.com; font-src 'self' data:; " +
@@ -1070,7 +1081,7 @@ export function createAuthoringHandler(
     const sortingRoute = SORTING_TRIAL.exec(path);
     const isSortingTrial = !!sortingRoute && request.method === "POST";
     const isExtrasOperation = EXTRAS.test(path) && request.method === "POST";
-    const isPageAuthoring = /^\/projects\/[0-9a-f-]{36}\/document\/page-authoring\/(?:compare|operations|acquire|job|preview)$/iu.test(path) && request.method === "POST";
+    const isPageAuthoring = /^\/projects\/[0-9a-f-]{36}\/document\/page-authoring\/(?:compare|operations|acquire|job|preview|saved-page)$/iu.test(path) && request.method === "POST";
     const startsSession = path === "/session" && request.method === "POST";
     const isScriptPreview = url.pathname === PREVIEW_ROUTE && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";
@@ -1099,7 +1110,8 @@ export function createAuthoringHandler(
     const localFileRoute = !trustedAccountBrowser && isLocalFileRoute(path, request.method);
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
-    const allowed = isDictionaryBrowserRoute(path, request.method) || countdownRoute || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
+    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1155,6 +1167,10 @@ export function createAuthoringHandler(
         const { role } = await access.json() as { role: string };
         if (role !== "producer" && role !== "editor") return Response.json({ error: "action_not_allowed" }, { status: 403 });
       }
+    }
+    if (speechRoute) {
+      const as = (target: string) => new Request(origin + target, { headers: { authorization } });
+      return await handlePreview(request, path, speech.narration, (target) => projects(as(target)), (target) => speech.readSaved(as(target)));
     }
     if (visualHoldDefault) {
       try {

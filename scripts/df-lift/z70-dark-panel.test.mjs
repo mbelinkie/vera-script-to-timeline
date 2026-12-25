@@ -124,13 +124,18 @@ test("saved music model excludes nonmusic and binds real titles literally withou
   ] };
   const before = structuredClone(doc);
   assert.deepEqual(savedMusicPanels(doc), [
-    { id: "music-a", title: "Saved <literal> & title" },
-    { id: "music-b", title: "Saved music cue" },
+    { id: "music-a", title: "Saved <literal> & title", selection: null },
+    { id: "music-b", title: "Saved music cue", selection: null },
   ]);
-  assert.deepEqual(firstSavedMusicPanel(doc), { id: "music-a", title: "Saved <literal> & title" });
+  assert.deepEqual(firstSavedMusicPanel(doc), { id: "music-a", title: "Saved <literal> & title", selection: null });
   assert.deepEqual(doc, before);
   for (const input of [undefined, {}, { rowAudioSpans: [] }, { rowAudioSpans: [doc.rowAudioSpans[0]] }]) {
     assert.equal(firstSavedMusicPanel(input), null);
+  }
+  for (const [startMs, endMs, expected] of [[0, 160_000, "2:40"], [1000, 6000, "0:05"], [0, 2500, "0:02.5"],
+    [0, 72_250, "1:12.25"], [5000, 5000, null], [-1, 5000, null], [0, undefined, null], ["0", 5000, null]]) {
+    const cue = { id: "m", source: { researchSelection: { title: "T", startMs, endMs } } };
+    assert.equal(firstSavedMusicPanel({ rowAudioSpans: [cue] }).selection, expected);
   }
 });
 
@@ -140,7 +145,7 @@ test("floating and reusable side base bind heading and inert close at both sizes
     for (const root of [createFloatingPanel(runtimeDocument, viewport, cue),
       createSidePanel(runtimeDocument, viewport, cue.title)]) {
       const h3 = root.querySelector("h3"), close = root.querySelector("button");
-      assert.equal(text(h3), cue.title);
+      assert.equal(text(h3), root.attrs["data-z70-shell-tone"] === "audio-trim" ? "Trim and timing · ♪ " + cue.title : cue.title);
       assert.equal(root.attrs["aria-labelledby"], h3.attrs.id);
       assert.equal(root.attrs["data-df-variant"], viewport);
       assert.equal(close.attrs["aria-disabled"], "true");
@@ -150,12 +155,45 @@ test("floating and reusable side base bind heading and inert close at both sizes
       assert.equal(text(close), "✕");
       assert.ok(elements(root).every(node => !Object.keys(node.attrs).some(key => key.startsWith("on"))));
     }
-    assert.equal(createFloatingPanel(runtimeDocument, viewport, cue).attrs["data-z70-dark-panel"], cue.id);
+    const music = createFloatingPanel(runtimeDocument, viewport, cue);
+    assert.equal(music.attrs["data-z70-dark-panel"], cue.id);
+    assert.equal(music.attrs["data-z70-shell-tone"], "audio-trim");
+    assert.equal(text(elements(music).find(node => node.attrs?.["data-f"] === "tsrcid")), "Audio file · length not saved");
+    const footer = music.children[2];
+    assert.equal(footer.attrs["data-f"], "tfoot");
+    const controls = elements(footer).filter(node => node.tag === "button");
+    assert.deepEqual(controls.map(node => node.attrs["data-f"]), ["step-back", "play", "step-fwd", "prange", "loop", "set-in", "set-out"]);
+    assert.ok(controls.every(node => node.attrs.disabled === "" && node.attrs.tabindex === "-1"));
+    assert.equal(text(elements(footer).find(node => node.attrs?.["data-f"] === "phlabel")), "—");
     const shell = createFloatingShell(runtimeDocument, viewport, "Shared title");
     assert.equal(shell.attrs["data-z70-dark-panel"], undefined);
+    assert.equal(shell.attrs["data-z70-shell-tone"], undefined);
+    assert.equal(shell.children.length, 2);
     assert.equal(text(shell.querySelector("h3")), "Shared title");
     assert.equal(shell.querySelector("button").attrs.disabled, "");
   }
+});
+
+test("audio trim shell has the S17 r10 tone and geometry without restyling the neutral shell or side body", async () => {
+  const css = await readFile(new URL("z70-dark-panel.css", next), "utf8");
+  const selector = '[data-z70-shell-tone="audio-trim"][data-df-lift="z70-floating-shell"]';
+  const rule = (suffix) => {
+    const start = css.indexOf(selector + suffix + '[data-df-node="0"] {');
+    assert.notEqual(start, -1);
+    return css.slice(start, css.indexOf("}", start));
+  };
+  assert.match(rule("[data-df-variant]"), /background-color: #1a1724;/);
+  assert.match(rule("[data-df-variant]"), /border-color: #4a4170;/);
+  for (const [viewport, width, left] of [[viewports[0], 540, 730], [viewports[1], 480, 534]]) {
+    const declarations = rule('[data-df-variant="' + viewport + '"]');
+    assert.match(declarations, new RegExp("width: " + width + "px;"));
+    assert.match(declarations, new RegExp("left: " + left + "px;"));
+    assert.match(declarations, new RegExp("inset-inline-start: " + left + "px;"));
+    assert.equal(Number(viewport.split("x")[0]) - width - left, 10);
+  }
+  assert.match(css, /@media \(1024px < width < 1280px\) \{[\s\S]*?right: 10px;/u);
+  assert.match(css, /inset-inline-end: 10px;/u);
+  assert.match(css, /max-height: min\(656px, calc\(100vh - 144px\)\);/u);
 });
 
 test("region mounts only an owned floating panel, resizes and disposes without disturbing shell", () => {
@@ -190,6 +228,7 @@ test("region mounts only an owned floating panel, resizes and disposes without d
   assert.equal(old.parent, null);
   assert.equal(frame.children.length, 2);
   assert.equal(frame.children[1].attrs["data-df-variant"], viewport);
+  assert.equal(frame.children[1].attrs["data-z70-shell-tone"], "audio-trim");
   assert.deepEqual(row.children, [scroller, panel]);
   assert.equal(panel.children.length, 0);
   disposals[0]();
@@ -213,10 +252,12 @@ test("only the three explicit float values are recognized", () => {
 });
 
 async function fieldsCapture() {
-  const { stateHook, floatingRegionId } = await import("./z70-dark-panel.measure-state.mjs");
+  const { stateHook, floatingRegionId, audioRegionId, sideRegionId, fieldsTitleRegionId, trimPartRegionIds, lockedRegionIds } = await import("./z70-dark-panel.measure-state.mjs");
   const manifest = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z70.json", import.meta.url), "utf8"));
   const owned = manifest.regions.filter(stateHook.matches);
-  assert.deepEqual(owned.map(region => region.id), [floatingRegionId]);
+  assert.deepEqual(owned.map(region => region.id), [floatingRegionId, audioRegionId, sideRegionId, fieldsTitleRegionId, ...trimPartRegionIds]);
+  assert.deepEqual(owned.filter(region => region.status === "locked").map(region => region.id), lockedRegionIds);
+  assert.ok(owned.filter(region => region !== owned[2]).every(region => stateHook.plan(region)));
   assert.equal(stateHook.plan({ id: "s17.dfz-z70-unreachable" }), null);
   return { region: owned[0], plan: stateHook.plan(owned[0]) };
 }
@@ -225,6 +266,7 @@ test("Z70 fields manifest selects the real lower-third root", async () => {
   const { region } = await fieldsCapture();
   assert.equal(region.app.selector, "[data-z72-panel]");
   assert.equal(region.status, "pending");
+  assert.match(region.note, /cause proven/);
   assert.deepEqual(region.viewports, viewports);
 });
 
@@ -259,10 +301,60 @@ test("Z70 fields capture requires a saved occurrence and default fields body at 
     delete root["data-z72-panel"];
     await assert.rejects(verify, /real saved lower-third occurrence/);
     root["data-z72-panel"] = "saved-overlay";
+    root["data-z70-shell-tone"] = "audio-trim";
+    await assert.rejects(verify, /neutral fields shell/);
+    delete root["data-z70-shell-tone"];
     nodes.set("[data-z70-dark-panel]", { "data-z70-dark-panel": "saved-music" });
     await assert.rejects(verify, /only floating panel/);
     nodes.delete("[data-z70-dark-panel]");
     nodes.delete(selector);
     await assert.rejects(verify, /matched 0 elements/);
   }
+});
+
+test("Z70 audio capture reaches the matching saved cue and real trim body at both approved sizes", async () => {
+  const { stateHook, audioRegionId } = await import("./z70-dark-panel.measure-state.mjs");
+  const { regions } = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z70.json", import.meta.url), "utf8"));
+  const region = regions.find(r => r.id === audioRegionId);
+  assert.equal(region.status, "pending");
+  assert.match(region.note, /cause proven/);
+  assert.equal(region.state, "s17.2a");
+  assert.deepEqual(region.viewports, viewports);
+  const plan = stateHook.plan(region);
+  assert.deepEqual(plan.query, { float: "music" });
+  const selector = region.app.selector;
+  const body = selector + ' > [data-z71-music-body]';
+  for (const viewport of viewports) {
+    const root = { "data-df-lift": "z70-floating-shell", "data-df-variant": viewport,
+      "data-z70-dark-panel": "saved-music", "data-z70-shell-tone": "audio-trim" };
+    const content = { "data-df-lift": "z71-music-body", "data-df-variant": viewport, "data-z71-music-body": "saved-music" };
+    const nodes = new Map([[selector, root], [body, content], ['[data-f="float"]', root]]);
+    const page = { locator: key => ({ count: async () => Number(nodes.has(key)), getAttribute: async attr => nodes.get(key)?.[attr] }) };
+    const verify = () => plan.verify({ page, viewport });
+    await verify();
+    content["data-z71-music-body"] = "another-cue";
+    await assert.rejects(verify, /real saved cue/);
+    content["data-z71-music-body"] = "saved-music";
+    delete root["data-z70-shell-tone"];
+    await assert.rejects(verify, /audio-trim shell/);
+    root["data-z70-shell-tone"] = "audio-trim";
+    nodes.set("[data-z72-panel]", {});
+    await assert.rejects(verify, /only floating panel/);
+    nodes.delete("[data-z72-panel]");
+    nodes.delete(body);
+    await assert.rejects(verify, /matched 0 elements/);
+  }
+});
+
+test("Z70 side base remains pending and cannot substitute the Library column for a role chooser", async () => {
+  const { stateHook, sideRegionId } = await import("./z70-dark-panel.measure-state.mjs");
+  const { regions } = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z70.json", import.meta.url), "utf8"));
+  const region = regions.find(r => r.id === sideRegionId);
+  assert.equal(region.status, "pending");
+  assert.equal(region.state, "s17.3a");
+  assert.equal(region.app.selector, '[data-df-lift="z70-side-shell"]');
+  assert.match(region.app.unreachable, /no mounted role-chooser consumer/);
+  assert.match(region.note, /#1124 owns placement and must verify and lock this region/);
+  assert.deepEqual(region.viewports, viewports);
+  assert.equal(stateHook.plan(region), null);
 });

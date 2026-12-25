@@ -38,6 +38,8 @@ import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "./pg-p
 import { createLocalFileAuthoring, localFilesFromEnvironment, type LocalFilesConfig } from "./local-file-authoring.js";
 import { createAuthoringHandler, DEFAULT_AUTHORING_PORT, isPublicAssetRequest, isDictionaryBrowserRoute,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
+import { PreviewNarration } from "./preview-narration.js";
+import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 import { createContributionApi } from "./contribution-api.js";
@@ -115,6 +117,8 @@ export interface QaHostInfrastructure {
   historySize?: { diskPath: string; write: (line: string) => void };
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
+  /** The computer voice for rows without current narration; absent keeps those rows silent in the preview. */
+  previewVoice?: PreviewVoice | null;
   /** Add a file from this Mac (#85). Absent everywhere but the Mac install. */
   localFiles?: LocalFilesConfig;
 }
@@ -245,6 +249,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let server: Server | undefined;
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
+  let previewNarration: PreviewNarration | undefined;
   let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
   let idleFailed = false;
   let started = false;
@@ -288,6 +293,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           else await hub?.close().catch(() => undefined);
         }
       } finally {
+        await previewNarration?.close();
         await historyWatch?.settled();
         await pool?.close();
       }
@@ -336,6 +342,15 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     }
     if (idleFailed) throw new QaStartupRefusal();
     const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode);
+    const { researchMedia } = infrastructure;
+    // Beside the private identity too, and away from every folder a build uses. A shared host has no
+    // private identity file and is not the writer's own computer, so it never speaks.
+    if (config.deploymentMode === "development-qa") previewNarration = new PreviewNarration({
+      voiceRoot: resolve(dirname(realpathSync(config.identityFile)), "preview-voice-" + config.databaseName),
+      voice: infrastructure.previewVoice ?? null,
+      ...(researchMedia?.preparedInputs ? { prepared: { projectId: researchMedia.projectId, directory: researchMedia.preparedInputs } } : {}),
+      buildRoots: [...checkoutRoots, ...researchMedia ? [researchMedia.mediaRoot, ...researchMedia.exportRoot ? [researchMedia.exportRoot] : []] : []],
+    });
     // Keep the default beside the verified private identity, not in the
     // checkout or a temporary directory. Distinct databases use distinct roots.
     let countdownRoot = infrastructure.countdownRoot;
@@ -476,17 +491,18 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
         youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
     };
+    const speech = previewNarration && { narration: previewNarration, readSaved: readSavedHead };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
         infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts },
         infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
           readSavedHead, origin, authorization) : undefined,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
-          researchProjects: () => research.catalog.projects() }));
+          researchProjects: () => research.catalog.projects() }), speech);
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
-      infrastructure.accountResearchCatalog && infrastructure.researchMedia,
+      infrastructure.accountResearchCatalog && infrastructure.researchMedia, speech,
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The
@@ -645,6 +661,7 @@ export async function serveQaFromEnvironment(
     return await startQaServer({ ...config, authoringToken }, {
       ...(localFiles ? { localFiles } : {}),
       problemReports,
+      previewVoice: systemPreviewVoice(),
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       historySize,
       quoteTemplates: localQuoteTemplates(env),
