@@ -124,7 +124,7 @@ test("real region runtime composes into Z70 once, replaces on resize and reads n
   const duplicate = receipt();
   duplicate.head.document.rowAudioSpans.push(structuredClone(duplicate.head.document.rowAudioSpans[0]));
   await runtime.mount(duplicate);
-  assert.equal(body().attrs["data-z71-music-body"], undefined, "ambiguous cue must not expose another body's data");
+  assert.equal(panel(), null, "ambiguous cue must not expose any panel or body");
   runtime.dispose();
   for (const query of ["", "unknown", "lower-third"]) {
     params.set("float", query);

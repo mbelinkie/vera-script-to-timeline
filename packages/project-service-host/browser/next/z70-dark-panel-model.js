@@ -27,5 +27,8 @@ export function savedMusicPanels(document) {
 }
 
 export function firstSavedMusicPanel(document) {
-  return savedMusicPanels(document)[0] ?? null;
+  // The legacy diagnostic URL remains Music-specific; the normal selected
+  // occurrence uses savedMusicPanels for all roles.
+  const panels = savedMusicPanels(document);
+  return panels.find(panel => (document.rowAudioSpans.find(cue => cue?.id === panel.id)?.role ?? "music") === "music") ?? null;
 }
