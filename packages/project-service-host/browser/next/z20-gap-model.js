@@ -56,18 +56,24 @@ export function resolveGap(document, capture) {
 // Resolve fresh versions for the original pair only; no choice, duration,
 // alignment or source evidence is manufactured here. Removal remains
 // available for the exact saved active intent even if shape has changed.
-export function gapTransitionCommand(document, capture, kind, newId) {
+export function gapTransitionCommand(document, capture, kind, newId, selection) {
   const bound = resolveGap(document, capture);
   if (!bound || !validVersion(bound.from.version) || !validVersion(bound.to.version)) return null;
   let transitionId;
   if (kind === "add_row_transition") {
     if (capture.transitionId !== null || !bound.canAdd) return null;
-    transitionId = newId();
+    transitionId = selection?.transitionId ?? newId();
+  } else if (kind === "edit_row_transition") {
+    if (!selection?.settings || !capture.transitionId || bound.saved?.id !== capture.transitionId ||
+        bound.saved.effect !== "Cross Dissolve") return null;
+    transitionId = capture.transitionId;
   } else if (kind === "remove_row_transition") {
     if (!capture.transitionId || bound.saved?.id !== capture.transitionId) return null;
     transitionId = capture.transitionId;
   } else return null;
   return { kind, transitionId, fromRowId: bound.from.id,
     expectedFromVersion: bound.from.version, toRowId: bound.to.id,
-    expectedToVersion: bound.to.version };
+    expectedToVersion: bound.to.version,
+    ...(kind === "add_row_transition" && selection?.choice ? { choice: structuredClone(selection.choice) } : {}),
+    ...(kind === "edit_row_transition" ? { settings: structuredClone(selection.settings) } : {}) };
 }

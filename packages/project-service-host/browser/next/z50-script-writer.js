@@ -58,6 +58,7 @@ import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDest
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
+import { menuCommand, transitionChoice, transitionReceipt } from "./z74-transition-model.js";
 
 const typingWindowMs = 1000;
 const saveRetryMs = 1000;
@@ -171,12 +172,15 @@ function matchesGapReceipt(prior, next, command) {
   const expected = structuredClone(prior);
   expected.rowEditRevision = next.rowEditRevision;
   if (command.kind === "add_row_transition") {
+    if (command.choice) return transitionReceipt(prior, next, command, same);
     const intent = next.rowTransitions?.find(item => item.id === command.transitionId);
     const duration = intent?.settings?.durationFrames;
     if (!intent || !Number.isSafeInteger(duration) || duration <= 0 || duration > 12 || duration % 2 !== 0 ||
         !same(intent, { id: command.transitionId, fromRowId: command.fromRowId, toRowId: command.toRowId,
           effect: "Cross Dissolve", state: "active", settings: { durationFrames: duration, alignment: "center" } })) return false;
     (expected.rowTransitions ??= []).push(intent);
+  } else if (command.kind === "edit_row_transition") {
+    return transitionReceipt(prior, next, command, same);
   } else {
     expected.rowTransitions = expected.rowTransitions.filter(item => item.id !== command.transitionId);
     if (!expected.rowTransitions.length) delete expected.rowTransitions;
@@ -226,6 +230,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // A reviewed choice belongs to this exact writer and opening.
   let reselectOpening = null;
   const reselectReviews = new WeakMap();
+  const transitionReviews = new WeakMap();
   const staleReselect = "The narration or visual range changed; start Reselect again.";
 
   const send = (path, method, body, signal, timeout = 12_000) => request(path, {
@@ -919,6 +924,14 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return entry?.kind === "set_authored" && ["rowId", "payloadId", "placementId", "kind"].every(key => entry.card[key] === card[key]);
   };
 
+  // The chooser's availability and the removal confirmation belong to one
+  // acknowledged saved head and one exact painted divider, not a later row.
+  const currentTransitionReview = basis => {
+    const state = read();
+    return basis && !blocked() && state.writable && same(state.document, basis.document) &&
+      state.revision === basis.revision && state.digest === basis.digest;
+  };
+
   return {
     read,
     live: !!live,
@@ -1292,10 +1305,33 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     /** #1853: one captured divider gesture, resolved inside the writer queue.
      * The transition command uses the row revision, never the storage revision. */
-    gapAction(capture, kind, { current = () => true } = {}) {
+    async transitionContext(capture, current = () => true) {
+      await settled();
+      const state = read();
+      if (!current() || !state.writable || !state.settled) return null;
+      const bound = capture && resolveGap(state.document, capture);
+      if (capture && !bound) return null;
+      const divider = bound && { transitionId: bound.saved?.id ?? newId(), fromRowId: bound.from.id, toRowId: bound.to.id };
+      const basis = { document: structuredClone(state.document), revision: state.revision, digest: state.digest,
+        capture: capture && structuredClone(capture), divider };
+      try {
+        const response = await send("/authoring/projection", "POST", { document: basis.document,
+          includeTransitionMenu: true, ...(divider ? { transitionDivider: divider } : {}) });
+        const projection = await response.json();
+        if (!response.ok || !current() || !currentTransitionReview(basis) || !Array.isArray(projection.transitionMenu?.inMenu) ||
+            !Array.isArray(projection.transitionMenu?.outsideMenu)) return null;
+        const review = { projection: structuredClone(projection), document: structuredClone(basis.document) };
+        transitionReviews.set(review, { ...basis, projection });
+        return review;
+      } catch { return null; }
+    },
+    gapAction(capture, kind, { current = () => true, review, menuId, settings } = {}) {
       const snapshot = capture && structuredClone(capture);
+      const basis = review && transitionReviews.get(review);
+      const requestedSettings = settings && structuredClone(settings);
       if (gapPending || !read().writable || !current() || !snapshot ||
-          !["create_row", "add_row_transition", "remove_row_transition"].includes(kind))
+          !["create_row", "add_row_transition", "edit_row_transition", "remove_row_transition"].includes(kind) ||
+          (review || kind === "edit_row_transition") && (!basis || !same(basis.capture, snapshot)))
         return Promise.resolve(refuse("Choose a current writable script divider."));
       gapPending = true;
       const result = run(async () => {
@@ -1308,9 +1344,17 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const bound = resolveGap(document, snapshot);
         if (blocked() || !current() || !bound || document.projectId !== projectId)
           return refuse("The script divider changed. Choose it again.");
+        if (basis && !currentTransitionReview(basis)) return refuse("The saved transition changed. Open the divider again.");
         const prior = document, basisRevision = revision, insert = kind === "create_row", adding = kind === "add_row_transition";
+        const editing = kind === "edit_row_transition";
+        const choice = adding && basis ? transitionChoice(basis.projection,
+          basis.projection.transitionMenu.inMenu.find(entry => entry.id === menuId)) : null;
+        if (adding && basis && !choice) return refuse("The chosen transition is not available at this divider.");
+        if (editing && !basis?.projection.transitionMenuEditable) return refuse("The saved transition cannot be edited here.");
         const command = insert ? { kind, row: blankRow(newId(), newId), destination: bound.gap }
-          : gapTransitionCommand(prior, snapshot, kind, newId);
+          : gapTransitionCommand(prior, snapshot, kind, newId, adding && basis ? {
+            transitionId: basis.divider.transitionId, ...(choice.legacy ? {} : { choice }),
+          } : editing ? { settings: requestedSettings } : undefined);
         if (!command) return refuse("The transition is no longer available at this divider.");
         let next;
         try {
@@ -1320,16 +1364,42 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         } catch (error) {
           return refuse(error.message || "The divider edit was refused.");
         }
-        const label = insert ? "Add row" : adding ? "Add transition" : "Remove transition";
-        const undoFocus = gapFocus(snapshot, insert ? "add-row" : adding ? "add-transition" : "remove-transition");
+        const label = insert ? "Add row" : adding ? "Add transition" : editing ? "Edit transition" : "Remove transition";
+        const undoFocus = gapFocus(snapshot, insert ? "add-row" : adding ? "add-transition" : editing ? "edit-transition" : "remove-transition");
         const focus = insert ? { rowId: command.row.id, offset: 0 }
-          : gapFocus(snapshot, adding ? "remove-transition" : "add-transition");
+          : gapFocus(snapshot, editing ? "edit-transition" : adding ? "remove-transition" : "add-transition");
         refusal = "";
         commit({ document: prior, label, focus: undoFocus, reverseFocus: focus }, next);
         // The PUT now belongs to this writer, even if its view is replaced.
         if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
         if (!live && (revision !== basisRevision + 1 || typeof digest !== "string" || !savedDigest.test(digest)))
           return { ...refuse("The divider save could not be confirmed. Reload the saved script.", true), committed: true, focus };
+        return { ok: true, document, focus, undoToken: undoEpoch };
+      });
+      return result.finally(() => { gapPending = false; changed(); });
+    },
+    transitionMenuAction(review, menu, removalId, cutIds, { current = () => true } = {}) {
+      const basis = transitionReviews.get(review);
+      const command = basis && menuCommand(basis.document, menu, removalId, cutIds);
+      if (gapPending || live || !command || !basis.projection.transitionMenuEditable || !current() || !read().writable)
+        return Promise.resolve(refuse("Choose the current saved project transition menu."));
+      gapPending = true;
+      const result = run(async () => {
+        group = null;
+        if (!await acknowledged() || !current() || !currentTransitionReview(basis))
+          return refuse("The saved transition menu changed. Review it again.");
+        const prior = document, basisRevision = revision;
+        let next;
+        try {
+          next = await apply(prior, command, { expectedRowEditRevision: prior.rowEditRevision ?? 0 });
+          if (!current() || blocked() || document !== prior || !transitionReceipt(prior, next, command, same))
+            return refuse("The prepared menu edit did not match the reviewed project.");
+        } catch (error) { return refuse(error.message || "The menu edit was refused."); }
+        const focus = basis.capture ? gapFocus(basis.capture, basis.capture.transitionId ? "edit-transition" : "add-transition") : { selector: "[data-gear]" };
+        commit({ document: prior, label: "Edit transition menu", focus, reverseFocus: focus }, next);
+        if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        if (revision !== basisRevision + 1 || typeof digest !== "string" || !savedDigest.test(digest))
+          return { ...refuse("The transition menu save could not be confirmed. Reload the saved script.", true), committed: true, focus };
         return { ok: true, document, focus, undoToken: undoEpoch };
       });
       return result.finally(() => { gapPending = false; changed(); });

@@ -601,6 +601,10 @@ export function createEdits({ document, status, remount }) {
     },
     /** #1853: mount-owned exact divider actions; blur must not remount the
      * old rows before the queued command has a chance to resolve. */
+    transitionContext(capture, current = () => true) {
+      const owner = writer;
+      return owner?.transitionContext(capture, () => writer === owner && current()) ?? Promise.resolve(null);
+    },
     async gapAction(capture, kind, options = {}) {
       const owner = writer, sequence = ++receiptSequence;
       const current = () => writer === owner && (options.current?.() ?? true);
@@ -611,15 +615,29 @@ export function createEdits({ document, status, remount }) {
       }
       const release = edits.holdBlurRefresh();
       try {
-        const result = await owner.gapAction(capture, kind, { current });
+        const result = await owner.gapAction(capture, kind, { ...options, current });
         if (writer !== owner) return result;
         if ((result.ok || result.committed) && current()) await redraw(result.focus, undefined, owner);
         if (writer === owner) await actionReceipt(owner, sequence, result,
-          kind === "create_row" ? "Row added." : kind === "add_row_transition" ? "Transition added." : "Transition removed.");
+          kind === "create_row" ? "Row added." : kind === "add_row_transition" ? "Transition added." :
+            kind === "edit_row_transition" ? "Transition edited." : "Transition removed.");
         return result;
       } finally {
         if (writer === owner) await release();
       }
+    },
+    async transitionMenuAction(review, menu, removalId, cutIds, options = {}) {
+      const owner = writer, sequence = ++receiptSequence;
+      const current = () => writer === owner && (options.current?.() ?? true);
+      if (!edits.writable || composing || writing || !current()) return { ok: false, message: "Finish editing the current script first." };
+      const release = edits.holdBlurRefresh();
+      try {
+        const result = await owner.transitionMenuAction(review, menu, removalId, cutIds, { current });
+        if (writer !== owner) return result;
+        if ((result.ok || result.committed) && current()) await redraw(result.focus, undefined, owner);
+        if (writer === owner) await actionReceipt(owner, sequence, result, "Transition menu saved.");
+        return result;
+      } finally { if (writer === owner) await release(); }
     },
     /** DF-57: one verified saved placement, with separate Undo and Redo focus. */
     async placement(intent, label, { undoFocus = null, after = null } = {}) {

@@ -16,12 +16,14 @@ export default {
     "z20-rowmarks.generated.css",
     "z20-row-frame.css",
     "z20-section-controls.css",
+    "z74-transition-panel.css",
   ],
+  sharedStyles: ["z70-floating-shell.generated.css"],
   mount(ctx) {
     const role = scriptPageRole(ctx.savedProject);
     const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document, role, ctx.compact);
     const disposeGaps = canEditAuthoring(role)
-      ? mountGapControls(root, ctx.savedProject.head.document, ctx.edits) : () => {};
+      ? mountGapControls(root, ctx.savedProject.head.document, ctx.edits, () => ctx.viewport()) : () => {};
     const disposeFirstRow = canEditAuthoring(role)
       ? mountFirstRow(root, ctx.savedProject.head.document, ctx.edits) : () => {};
     ctx.defer(() => {

@@ -10637,6 +10637,8 @@ describe("browser authoring over the local project service", () => {
         expect(await opacity(addTransition)).toBe("1");
         expect(await addTransition.evaluate(node => getComputedStyle(node).outlineStyle)).not.toBe("none");
         await page.keyboard.press("Enter");
+        const panel = page.locator("[data-z74-transition-panel]");
+        await panel.getByRole("button", { name: "Cross Dissolve", exact: true }).click();
         const applied = await waitRevision(before.revision + 5);
         const intent = applied.document.rowTransitions?.[0];
         expect(intent?.id).toEqual(expect.any(String));
@@ -10675,7 +10677,9 @@ describe("browser authoring over the local project service", () => {
         await focused(page.locator(`[data-prose="${secondBlank?.id}"]`));
         await other.waitFor();
         await other.click();
-        await expect.poll(() => page.locator("#next-status").textContent()).toContain("Prepare current project timing and source evidence");
+        await expect.poll(() => panel.textContent()).toContain("Prepare current project timing and source evidence");
+        expect(await panel.getByRole("button", { name: "Cross Dissolve", exact: true }).isDisabled()).toBe(true);
+        await panel.getByRole("button", { name: "Done", exact: true }).click();
         expect(await read()).toEqual(staleBasis);
         expect(puts).toBe(10);
         // The refused action did not create an Undo entry: the last real
