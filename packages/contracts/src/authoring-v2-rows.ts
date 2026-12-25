@@ -1826,10 +1826,39 @@ function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>,
   });
 }
 
-/** #1100: a role-less Library sound is a Music cue, except on a row that
- * already has a Music bed, where it is placed as an Effects cue instead. */
+// Authored row coverage, not structural references or measured frame times.
+// Match moveMusicCueEndpointV2's timed row order and half-open row edges.
+function musicPinIntervalCoversRow(document: ScriptDocumentV2, rowId: string): boolean {
+  const rows = document.activeDraft.blocks.filter((row) => row.type === "visual_only" ||
+    row.type === "narration" && row.state === "active" && row.plainDirection !== true && spokenTokensV2(row).length > 0);
+  const index = rows.findIndex((row) => row.id === rowId);
+  if (index < 0) return false;
+  type Order = readonly [number, number];
+  const compare = (a: Order, b: Order) => a[0] - b[0] || a[1] - b[1];
+  const boundary = (point: MusicCueTimingV2["timelineIn"]): Order | undefined => {
+    if (!point || point.kind === "frame") return undefined;
+    const rowIndex = rows.findIndex((row) => row.id === (point.kind === "word" ? point.anchor.blockId : point.blockId));
+    const row = rows[rowIndex];
+    if (!row || !isMusicCuePointCurrentV2(point, row)) return undefined;
+    if (point.kind === "row_edge") return point.edge === "start" ? [rowIndex, 0] : [rowIndex + 1, 0];
+    if (row.type !== "narration") return undefined;
+    const order = wordBoundaryOrderV2(point.anchor, row);
+    return order === null ? undefined : [rowIndex, order + 1];
+  };
+  const rowStart: Order = [index, 0], rowEnd: Order = [index + 1, 0];
+  return (document.rowAudioSpans ?? []).some((span) => {
+    if ((span.role ?? "music") !== "music") return false;
+    const start = boundary(span.timing?.timelineIn), end = boundary(span.timing?.timelineOut);
+    return start !== undefined && end !== undefined && compare(start, end) < 0 &&
+      compare(start, rowEnd) < 0 && compare(rowStart, end) < 0;
+  });
+}
+
+/** #1100/#1188: a role-less Library sound becomes Effects over a Music bed,
+ * including intermediate timed rows reached by its moved brackets. */
 export function roleLessRowAudioRoleV2(document: ScriptDocumentV2, rowId: string): "music" | "effects" {
-  return audioSpanTouchesRows(document, new Set([rowId]), true) ? "effects" : "music";
+  return audioSpanTouchesRows(document, new Set([rowId]), true) ||
+    musicPinIntervalCoversRow(document, rowId) ? "effects" : "music";
 }
 
 function deleteRows(working: ScriptDocumentV2, rowIds: string[], stashBranch?: { attachedClipIds: string[] }): { rows: Row[] } | AuthoringDiagnosticV2 {
