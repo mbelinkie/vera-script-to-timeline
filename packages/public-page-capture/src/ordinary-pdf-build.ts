@@ -25,7 +25,9 @@ export const ORDINARY_PDF_BUILD_SCHEMA = "vera.ordinary-pdf-build.v1";
 export interface OrdinaryPdfBuildRequest {
   readonly payloadId: string;
   readonly source: { readonly kind: "research"; readonly pin: ResearchPdfPagePinV1; readonly mode: "online" | "offline" } |
-    { readonly kind: "local"; readonly saved: PdfCropAuthority["saved"] };
+    { readonly kind: "local"; readonly saved: PdfCropAuthority["saved"] } |
+    /** The script itself names the exact saved page. */
+    { readonly kind: "saved_page"; readonly mode: "online" | "offline" };
   /** Exact evaluated camera and confirmed words from the trusted host. This
    * module never invents a camera, a word box or a clock. */
   readonly plan: { readonly plannerInput: RasterPlannerInput; readonly cameraFrames: readonly FrameGeometry[];
@@ -82,13 +84,14 @@ export function sandboxPdfInspector(sandbox: PdfCropSandbox, signal?: AbortSigna
 const CAPTURE_READS = ["getRevision", "readRasterArtifact", "readRestrictedProvenance",
   "verifyAuthoringUseDecision", "validateAuthoringReference", "readPinnedPdfArtifact"] as const;
 
-export async function buildOrdinaryPdfDeliveries(job: OrdinaryPdfBuildJob, sandbox: PdfCropSandbox,
+export async function buildOrdinaryPdfDeliveries(job: OrdinaryPdfBuildJob, sandbox: PdfCropSandbox | undefined,
   call: OrdinaryPdfBuildCall, signal?: AbortSignal): Promise<{ deliveries: OrdinaryPdfDeliveryV1[]; mediaPaths: Record<string, string> }> {
   const { document, projectRoot, principal } = job;
   const ids = job.requests.map(request => request.payloadId);
   if (job.schema !== ORDINARY_PDF_BUILD_SCHEMA || ids.length === 0 || new Set(ids).size !== ids.length)
     throw new Error("Invalid ordinary PDF Build job.");
-  const inspect = sandboxPdfInspector(sandbox, signal);
+  const inspect: ResearchPdfInspector = sandbox ? sandboxPdfInspector(sandbox, signal)
+    : () => Promise.reject(new PdfCropRefusal("renderer_unavailable"));
   const captures = Object.fromEntries(CAPTURE_READS.map(method =>
     [method, (...params: unknown[]) => call(`capture.${method}`, params)])) as unknown as PdfCropAuthority["service"];
   // The agent performs each GET with its own credential and exact origin. The
@@ -120,10 +123,12 @@ export async function buildOrdinaryPdfDeliveries(job: OrdinaryPdfBuildJob, sandb
         occurrenceId: payloadId, resourceVersionDigest: document.liveContentHash },
       service: { createCapture: never, getCapture: never, requestCaptureJob: never, getRevision: never,
         selectRevision: never, readRasterArtifact: never },
-      ordinaryPdf: { enabled: true, sandbox, budget, ...(signal && { signal }), requests: new Map([[payloadId, { selection: "new",
+      ordinaryPdf: { enabled: true, ...(sandbox && { sandbox }), budget, ...(signal && { signal }), requests: new Map([[payloadId, { selection: "new",
         plan: { plannerInput: plan.plannerInput, evaluateFrame, mattes: plan.mattes },
         ...(source.kind === "local" ? { local: { saved: source.saved, service: captures } } : {}) }]]) },
-      ...(source.kind === "local" ? { pinnedLocal: captures } : {
+      ...(source.kind === "local" ? { pinnedLocal: captures } : source.kind === "saved_page" ? {
+        savedPages: { mode: source.mode, ...(source.mode === "online" && { client: researchPages }), ...(signal && { signal }),
+          authorize: async (...params) => { await call("research.authorize", params); } } } : {
         ...(source.mode === "online" ? { researchPages } : {}),
         researchPdf: { pins: new Map([[payloadId, readResearchPdfPagePin(source.pin)]]), mode: source.mode, inspect, ...(signal && { signal }),
           authorize: async (...params) => { await call("research.authorize", params); } } }),
@@ -170,7 +175,9 @@ export async function serveOrdinaryPdfBuild(input: Readable, output: Writable,
   };
   try {
     const job = await next() as OrdinaryPdfBuildJob;
-    await send({ done: await buildOrdinaryPdfDeliveries(job, createSandbox(), call, signal) });
+    // Only a PDF needs the isolated renderer. A saved page is already a picture.
+    const sandbox = job.requests.some(({ source }) => source.kind !== "saved_page") ? createSandbox() : undefined;
+    await send({ done: await buildOrdinaryPdfDeliveries(job, sandbox, call, signal) });
     return true;
   } catch (error) {
     await send({ refused: refusalCode(error) });

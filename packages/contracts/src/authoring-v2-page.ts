@@ -1,4 +1,4 @@
-import type { NarrationBlockV2, VisualOnlyBlockV2, PageSpotlightCueV2, NarratedVisualPayloadV2, StandaloneVisualPayloadV2, PageRasterRectV2, LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2 } from "./generated/contracts-v2.js";
+import type { NarrationBlockV2, VisualOnlyBlockV2, PageSpotlightCueV2, NarratedVisualPayloadV2, StandaloneVisualPayloadV2, PageRasterRectV2, LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2, ResearchSavedPageSourceV2 } from "./generated/contracts-v2.js";
 import type { PagePlacementPin, PageRevision } from "./page-revision.js";
 import type { SpotlightCue } from "./authoring-v2-spotlight-cues.js";
 
@@ -65,6 +65,13 @@ function inside(rect: PageRasterRectV2, width: number, height: number): boolean 
  */
 export function pagePlacementProblem(payload: Visual, projectId: string): string | undefined {
   const { source, pagePin, pageCues, pageFraming } = payload;
+  if (source.kind === "research_saved_page") {
+    if (payload.pictureKind !== "capture" || !pageFraming) return "Selected Pages require capture visuals and explicit framing.";
+    if (pagePin || pageCues || pageFraming.target.kind === "group") return "Saved pages do not carry Research group intent.";
+    if (pageFraming.target.kind === "box" && !inside(pageFraming.target.rect, source.pictureWidth, source.pictureHeight))
+      return "Page framing box must be inside the saved picture.";
+    return undefined;
+  }
   const identity = source.kind === "capture_revision" ? source.identity : undefined;
   const research = source.kind === "research_page_revision" ? source : undefined;
   if (!identity && !research) {
@@ -110,8 +117,16 @@ export function pagePlacementProblem(payload: Visual, projectId: string): string
   return undefined;
 }
 
+export type SelectedPageIdentity = LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2 | ResearchSavedPageSourceV2;
+
 /** A legacy URL/capture has no explicit saved revision identity. */
-export function selectedPageIdentity(payload: Visual): LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2 | undefined {
+export function selectedPageIdentity(payload: Visual): SelectedPageIdentity | undefined {
   const source = payload.source;
-  return source.kind === "research_page_revision" ? source : source.kind === "capture_revision" ? source.identity : undefined;
+  return source.kind === "research_page_revision" || source.kind === "research_saved_page" ? source
+    : source.kind === "capture_revision" ? source.identity : undefined;
+}
+
+/** The pixel grid a page's camera and highlights use. */
+export function pagePictureSize(page: SelectedPageIdentity): { width: number; height: number } {
+  return "pictureWidth" in page ? { width: page.pictureWidth, height: page.pictureHeight } : { width: page.width, height: page.height };
 }

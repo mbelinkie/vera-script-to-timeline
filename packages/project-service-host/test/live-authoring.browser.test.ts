@@ -975,7 +975,8 @@ it("#785 previews the typed words promptly after typing stops, on the scheduled 
     // included, so that poll is cut off here and no other one may be sent.
     const buildPoll = "/builds/latest-display";
     await editor.route("**" + buildPoll, (route) => route.abort());
-    const neverSave = ["/access", "/comments", buildPoll];
+    // The spelling dictionary skips the host's flush-before-read, like comments (serve.ts).
+    const neverSave = ["/access", "/comments", "/dictionary", buildPoll];
     const forcedSaves: string[] = [];
     editor.on("request", (sent) => {
       const { pathname } = new URL(sent.url());

@@ -26,6 +26,8 @@ import { exactResearchPage, latestResearchPage, pageRevisionPath, MAX_PAGE_RASTE
   MAX_PAGE_PIXELS, type ResearchPageKey } from "./research-page-records.js";
 import { PDF_PAGE_MAX_BYTES, readResearchPdfPagePin, verifyResearchPdfPageManifest,
   verifyResearchPdfPageBytes, type ResearchPdfPagePinV1 } from "./pdf-page-representation.js";
+import { SAVED_PAGE_LIMITS, savedPagePath, verifySavedPage, verifySavedPageStrip, verifySavedPageWords,
+  type SavedPagePinV1 } from "./saved-page.js";
 export { pageSource, type ResearchPageKey } from "./research-page-records.js";
 
 export type { ResearchAudioChoice, ResearchAudioRole, AudioSelection, VerifiedAudioSelection } from "./research-music-records.js";
@@ -414,6 +416,25 @@ export function createResearchClient(options: {
     verifyResearchPdfPageBytes(manifest, pin, bytes, pdfBytes);
     return { revision, bytes, manifest, pdfBytes };
   }
+  /** One saved page at its pinned version. A missing, denied or different page
+   * is refused; no newer save is ever read in its place. */
+  async function exactSavedPage(pin: SavedPagePinV1, signal?: AbortSignal) {
+    return verifySavedPage(parsePageJson(await boundedPageBody(savedPagePath(pin), "application/json",
+      SAVED_PAGE_LIMITS.detailsBytes, signal)), pin);
+  }
+  async function exactSavedPageWords(pin: SavedPagePinV1, signal?: AbortSignal) {
+    const page = await exactSavedPage(pin, signal);
+    const bytes = await boundedPageBody(savedPagePath(pin, "/words"), "application/json", page.words.byteCount, signal);
+    return { page, text: verifySavedPageWords(bytes, page), bytes };
+  }
+  async function exactSavedPageStrip(pin: SavedPagePinV1, index: number, signal?: AbortSignal) {
+    const page = await exactSavedPage(pin, signal);
+    const strip = page.strips[index];
+    if (!strip) throw new ResearchReadError(422, "The saved page has no such strip.");
+    const bytes = await boundedPageBody(savedPagePath(pin, `/strips/${index}`), strip.mimeType, strip.byteCount, signal);
+    verifySavedPageStrip(bytes, page, index);
+    return { page, strip, bytes };
+  }
   async function latestPage(projectId: string, sourceId: string, signal?: AbortSignal) {
     if (!UUID.test(projectId) || !UUID.test(sourceId)) throw new Error("Invalid Research Page source.");
     const bytes = await boundedPageBody(`/api/projects/${projectId}/sources/${sourceId}/page`, "application/json", 4 * 1024 * 1024, signal);
@@ -740,6 +761,7 @@ export function createResearchClient(options: {
 
   return {
     exactPageRevision, exactPageRaster, exactPagePdf, latestPage,
+    exactSavedPage, exactSavedPageWords, exactSavedPageStrip,
     item,
     matchedClipCues,
     matchedCutTranscript,

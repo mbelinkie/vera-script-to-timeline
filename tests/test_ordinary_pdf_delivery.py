@@ -257,13 +257,7 @@ class OrdinaryPdfDeliveryTest(unittest.TestCase):
                     segment = {
                         "kind": "still",
                         "picture": picture,
-                        "sourceCoverage": tight,
-                        "sourceToDerived": {
-                            "scaleX": 12,
-                            "scaleY": 12,
-                            "translateX": -12 * tight["x"],
-                            "translateY": -12 * tight["y"],
-                        },
+                        "cameraBaked": True,
                         "frames": [
                             {"frame": i, "geometry": geometry(tight)}
                             for i in range(duration)
