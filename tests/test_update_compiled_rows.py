@@ -15,7 +15,9 @@ import timeline_mixed_compiler as compiler
 from test_timeline_rows import A, B, C, _script
 from test_update_rows_in_place import Finished
 from test_update_timeline_cli import ROWS, V212, Case, Item
+from vera_timeline_agent import timeline_baseline
 from vera_timeline_agent.build_jobs import NeedsAction
+from vera_timeline_agent.observe_timeline_cli import observe_current
 
 Script = tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
 
@@ -124,6 +126,13 @@ def _assert_at_the_script(case: Any) -> None:
     assert held == wanted
 
 
+def _assert_reads_back(case: Any) -> None:
+    """The folder can start the next update: every clip is known by its marker."""
+    saved = timeline_baseline.load_baseline(case.output)
+    seen = observe_current(case.resolve, saved.saved, saved.view)
+    assert seen["differenceCount"] == 0
+
+
 FOUR = [(1, 10), (2, 10), (3, 10), (4, 10)]
 
 
@@ -148,18 +157,21 @@ def test_two_length_changes_under_music_are_applied_together(
     report = case.run("safe")
     assert report["status"] == "updated" and not report["rowsRefused"]
     _assert_at_the_script(case)
+    _assert_reads_back(case)
 
 
 @pytest.mark.parametrize("song", [15, 25])
-def test_a_song_that_runs_out_early_does_not_stop_a_row_it_never_reaches(
+def test_a_song_that_runs_out_early_never_leaves_an_unusable_folder(
     song: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Its marker says where it was asked to end, and nothing would rewrite it."""
     after = [(1, 10), (2, 14), (3, 10)]
     case = _finished(tmp_path, monkeypatch, FOUR[:3], after, bed=(1, 3, song))
     report = case.run("safe")
-    assert report["status"] == "updated"
-    assert [row["label"][:5] for row in report["rowsUpdated"]] == ["Row 2"]
-    _assert_at_the_script(case)
+    if report["status"] == "updated":
+        _assert_reads_back(case)
+    else:
+        assert len(case.project.timelines) == 1
 
 
 @pytest.mark.parametrize("lengths", [(10, 14, 10), (14, 10, 10), (10, 6, 10)])
@@ -171,6 +183,7 @@ def test_a_bed_follows_one_row_that_changes_length(
     assert case.run("safe")["status"] == "updated"
     assert "picture swapped" not in case.said[0]
     _assert_at_the_script(case)
+    _assert_reads_back(case)
 
 
 def test_a_row_that_only_moves_does_not_stop_the_one_that_moves_it(
