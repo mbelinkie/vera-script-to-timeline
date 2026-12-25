@@ -4,6 +4,7 @@ import { errors, type Page, type Request } from "playwright";
 
 import { CaptureDenied } from "./policy.js";
 import type { CapturePageAdapter } from "./worker.js";
+import { captureQualifiedPdfObservation, type PdfObservationQualification } from "./pdf-observation.js";
 
 /*
  * The one exception to GET/HEAD (Producer decision on #1032, 2026-12-04): the
@@ -32,6 +33,17 @@ const MAX_SUBRESOURCE_REQUESTS = 300;
 const MAX_TOTAL_REQUESTS = 320;
 // Requests are handled one at a time, so the comment data waits behind the icons.
 const FIRST_COMMENT_MILLISECONDS = 30_000;
+
+/** Internal qualification admits only an exact, public watch URL. */
+export function qualifiedWatchVideoId(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    const id = url.searchParams.get("v");
+    return url.origin === `https://${READ_HOST}` && url.pathname === "/watch" &&
+      !url.username && !url.password && !url.hash && [...url.searchParams].length === 1 &&
+      id !== null && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+  } catch { return null; }
+}
 
 function isWatchPage(url: URL, videoId: string): boolean {
   return url.origin === `https://${READ_HOST}` && url.pathname === "/watch" &&
@@ -104,6 +116,7 @@ const youTubeWatchResponseLimit: NonNullable<CapturePageAdapter["maxResponseByte
 export function youTubeWatchAdapter(
   videoId: string,
   onBounds: (bounds: YouTubeWatchBounds) => void,
+  pdfQualification?: PdfObservationQualification,
 ): CapturePageAdapter {
   return {
     admitPost: youTubeWatchReadAdmission(videoId),
@@ -113,6 +126,14 @@ export function youTubeWatchAdapter(
     maxTotalRequests: MAX_TOTAL_REQUESTS,
     attemptMilliseconds: ATTEMPT_MILLISECONDS,
     prepareViewport: async (page) => onBounds(await prepareYouTubeWatchPage(page, videoId)),
+    ...(pdfQualification && {
+      capturePdf: async (page: Page, raster: Buffer) => {
+        await assertPublicWatchPage(page, videoId);
+        return await captureQualifiedPdfObservation(page, raster, [
+          selectors.player, selectors.viewCount, selectors.description, selectors.commentThread,
+        ], pdfQualification);
+      },
+    }),
   };
 }
 
@@ -127,6 +148,7 @@ export const YOUTUBE_WATCH_SELECTORS = {
   commentThread: "ytd-comments#comments ytd-comment-thread-renderer",
   commentText: "#content-text",
   suggestions: "#related, ytd-watch-next-secondary-results-renderer",
+  player: "#movie_player, #player",
 };
 const selectors = YOUTUBE_WATCH_SELECTORS;
 
@@ -141,6 +163,11 @@ export interface YouTubeWatchBounds {
   readonly viewCount: OutputRect;
   readonly description: OutputRect;
   readonly topComment: OutputRect;
+  /** Right edge of the first comment's widest line of text, or null. */
+  readonly topCommentTextRight: number | null;
+  /** Unlike the bounds above, logical CSS pixels, unrounded. Null when no player
+   * is drawn in the picture; the page is still usable with a chosen rectangle. */
+  readonly playerRect: OutputRect | null;
 }
 
 function refusal(code: string, message: string): CaptureDenied {
@@ -224,7 +251,7 @@ export async function prepareYouTubeWatchPage(
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   });
   await assertPublicWatchPage(page, videoId);
-  const { scale, ...bounds } = await page.evaluate(({ viewCount, description, commentThread, commentText }) => {
+  const { scale, playerRect, topCommentTextRight, ...bounds } = await page.evaluate(({ viewCount, description, commentThread, commentText, player }) => {
     // Output pixels: CSS pixels times the browser zoom.
     const scale = window.devicePixelRatio;
     function textBounds(element: Element | null) {
@@ -242,11 +269,29 @@ export async function prepareYouTubeWatchPage(
       /^\d[\d,.]*\s*(?:[KMB])?\s+views?$/iu.test(element.textContent?.trim() ?? "") &&
       textBounds(element) !== null);
     const firstThread = document.querySelector(commentThread);
+    const text = firstThread?.querySelector(commentText);
+    const lines = document.createRange();
+    if (text) lines.selectNodeContents(text);
+    // Its block is as wide as the column, so measure the lines themselves.
+    // A long comment is cut short: only lines in the picture count.
+    let cutAt = window.innerHeight;
+    for (let node = text; node; node = node.parentElement) {
+      if (getComputedStyle(node).overflowY !== "visible") cutAt = Math.min(cutAt, node.getBoundingClientRect().bottom);
+    }
+    const lineEnds = text ? [...lines.getClientRects()].filter(({ width, top, bottom }) => width > 0 && (top + bottom) / 2 < cutAt)
+      .map(({ right }) => right) : [];
+    const playerElement = document.querySelector(player);
+    const drawn = playerElement?.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      ? playerElement.getBoundingClientRect() : null;
     return {
       scale,
+      playerRect: drawn && drawn.x >= 0 && drawn.y >= 0 && drawn.width > 0 && drawn.height > 0 &&
+        drawn.right <= window.innerWidth && drawn.bottom <= window.innerHeight
+        ? { x: drawn.x, y: drawn.y, width: drawn.width, height: drawn.height } : null,
       viewCount: textBounds(count ?? null),
       description: textBounds(document.querySelector(description)),
-      topComment: firstThread?.querySelector(commentText) ? textBounds(firstThread) : null,
+      topCommentTextRight: lineEnds.length ? Math.ceil(Math.min(window.innerWidth, Math.max(...lineEnds)) * scale) : null,
+      topComment: text ? textBounds(firstThread) : null,
     };
   }, selectors);
   const missing = Object.entries(bounds).filter(([, rect]) => !rect).map(([key]) => key);
@@ -260,5 +305,5 @@ export async function prepareYouTubeWatchPage(
       rect.y + rect.height > viewport.height * scale))) {
     throw refusal("youtube_profile_violation", "Required content extends outside the approved raster.");
   }
-  return { viewCount: bounds.viewCount, description: bounds.description, topComment: bounds.topComment };
+  return { viewCount: bounds.viewCount, description: bounds.description, topComment: bounds.topComment, topCommentTextRight, playerRect };
 }

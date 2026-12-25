@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { PresenterAnalysisSubmissionV1, ScriptDocumentV2 } from "@vera/contracts/v2";
 import pg from "pg";
 import {
   applyProjectAuthorizationMigration,
@@ -14,7 +14,9 @@ import { describe, expect, it, vi } from "vitest";
 import { ProjectCommentService } from "../src/comments.js";
 import {
   applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
+  applyProjectPresenterRecordingsMigration, applyProjectDictionaryMigration,
 } from "../src/migration.js";
+import { PresenterRecordingsService } from "../src/presenter-recordings.js";
 import { ProjectDocumentService } from "../src/service.js";
 import { documentFor, extrasDocumentFor, initialProject } from "./helpers.js";
 
@@ -24,6 +26,126 @@ const postgres = scratchUrl ? describe : describe.skip;
 vi.setConfig({ testTimeout: 90_000 });
 
 postgres("independent PostgreSQL connections", () => {
+  it("serializes presenter publishes: one copy of a repeat, unique take numbers, shared recordings", async () => {
+    const server = new pg.Pool({ connectionString: scratchUrl, max: 8 });
+    const pool: SqlPool = { connect: async (): Promise<SqlClient> => {
+      const client = await server.connect();
+      return {
+        query: async <R>(sql: string, params?: readonly unknown[]) =>
+          ({ rows: (await client.query(sql, params ? [...params] : [])).rows as R[] }),
+        release: () => { client.release(); },
+      };
+    } };
+    try {
+      const db = await pool.connect();
+      try {
+        await applyProjectAuthorizationMigration(db);
+        await applyProjectDocumentsMigration(db);
+        await applyProjectPresenterRecordingsMigration(db);
+      } finally { db.release?.(); }
+      // A fresh project per run: the example's project ID would collide on a second run.
+      const projectId = randomUUID();
+      const { script, submissions: [submission] } = JSON.parse(readFileSync(new URL(
+        "../../../tests/data/presenter_recordings/example.v1.json", import.meta.url), "utf8")
+        .replaceAll("00000001-0000-4000-8000-000000000001", projectId)
+        .replaceAll("00000001-0000-4000-8000-000000000002", randomUUID())) as {
+        script: ScriptDocumentV2; submissions: [PresenterAnalysisSubmissionV1] };
+      const auth = new ProjectAuthorizationService(pool);
+      const service = new ProjectDocumentService(pool, auth);
+      const owner = await auth.resolveActor({ issuer: "https://presenter-races.test", subject: randomUUID() });
+      await service.createProject(owner, { projectId, title: "Races", clientRequestId: randomUUID(), document: script });
+      submission.script.digest = (await service.getDocument(projectId, owner)).digest;
+      const recordings = new PresenterRecordingsService(auth);
+      const repeats = await Promise.all([1, 2, 3].map(() => recordings.publish(projectId, owner, submission)));
+      expect(repeats.map(({ duplicateDelivery }) => duplicateDelivery).sort()).toEqual([false, true, true]);
+      expect(new Set(repeats.map(({ analysis }) => analysis.analysisId)).size).toBe(1);
+      const extra = (at: number) => {
+        const next = structuredClone(submission);
+        next.takes.push({ rowId: submission.takes[0]!.rowId, recordingSha256: submission.takes[0]!.recordingSha256,
+          order: 9, span: { startFrame: at, endFrame: at + 40 }, readings: [] });
+        return next;
+      };
+      const added = await Promise.all([500, 600].map((at) => recordings.publish(projectId, owner, extra(at))));
+      expect(added.map(({ analysis }) => analysis.takes.at(-1)!.number).sort()).toEqual([3, 4]);
+      const list = await recordings.list(projectId, owner);
+      expect(list.analyses.map(({ sequence }) => sequence)).toEqual([1, 2, 3]);
+      expect(list.recordings.map(({ importOrder }) => importOrder)).toEqual([1, 2]);
+    } finally { await server.end(); }
+  });
+
+  it("serializes independent dictionary writers, duplicate adds and the final capacity slot", async () => {
+    const server = new pg.Pool({ connectionString: scratchUrl, max: 8 });
+    const pool: SqlPool = { connect: async (): Promise<SqlClient> => {
+      const client = await server.connect();
+      return {
+        query: async <R>(sql: string, params?: readonly unknown[]) => {
+          const result = await client.query(sql, params ? [...params] : []);
+          return { rows: result.rows as R[] };
+        },
+        release: () => { client.release(); },
+      };
+    } };
+    try {
+      const db = await pool.connect();
+      try {
+        await applyProjectAuthorizationMigration(db);
+        await applyProjectDocumentsMigration(db);
+        await applyProjectDictionaryMigration(db);
+      } finally { db.release?.(); }
+      const auth = new ProjectAuthorizationService(pool);
+      const service = new ProjectDocumentService(pool, auth);
+      const owner = await auth.resolveActor({ issuer: "https://dictionary-races.test", subject: randomUUID() });
+      const writer = await auth.resolveActor({ issuer: "https://dictionary-races.test", subject: randomUUID() });
+      const initial = initialProject();
+      const id = initial.projectId;
+      await service.createProject(owner, initial);
+      await auth.changeMembership(id, owner, writer.principalId, "editor");
+      const before = await service.getDocument(id, owner);
+      const both = await Promise.all([
+        service.addDictionaryWord(id, owner, "Ada"),
+        service.addDictionaryWord(id, writer, "Grace"),
+      ]);
+      expect(both.map(result => result.changed)).toEqual([true, true]);
+      expect((await service.getDictionary(id, owner)).words).toEqual(["Ada", "Grace"]);
+      // A whole team at the same instant, one of them removing, in a second project too.
+      const team = initialProject();
+      await service.createProject(owner, team);
+      await service.addDictionaryWord(team.projectId, owner, "Zed");
+      const names = ["Anna", "Bela", "Carl", "Dora", "Emil", "Fritz", "Gina", "Hugo"];
+      const everyone = await Promise.all([
+        service.removeDictionaryWord(team.projectId, owner, "Zed"),
+        ...names.map(name => service.addDictionaryWord(team.projectId, owner, name)),
+      ]);
+      expect(everyone.every(result => result.changed)).toBe(true);
+      expect((await service.getDictionary(team.projectId, owner)).words).toEqual(names);
+      expect((await service.getDictionary(id, owner)).words).toEqual(["Ada", "Grace"]);
+      const duplicate = await Promise.all([
+        service.addDictionaryWord(id, owner, "José"),
+        service.addDictionaryWord(id, writer, "JOSE\u0301"),
+      ]);
+      expect(duplicate.map(result => result.changed).sort()).toEqual([false, true]);
+      expect(duplicate[0]?.word).toBe(duplicate[1]?.word);
+      await server.query("INSERT INTO stt_project_dictionary_words(project_id,word_key,word) " +
+        "SELECT $1, 'seed' || chr(97+i/676) || chr(97+(i/26)%26) || chr(97+i%26), " +
+        "'seed' || chr(97+i/676) || chr(97+(i/26)%26) || chr(97+i%26) FROM generate_series(0,4995) i", [id]);
+      expect((await service.getDictionary(id, owner)).words).toHaveLength(4999);
+      const final = await Promise.allSettled([
+        service.addDictionaryWord(id, owner, "Final"),
+        service.addDictionaryWord(id, writer, "Last"),
+      ]);
+      expect(final.filter(result => result.status === "fulfilled"))
+        .toMatchObject([{ value: { changed: true } }]);
+      expect(final.filter(result => result.status === "rejected"))
+        .toMatchObject([{ reason: { code: "dictionary_limit_reached", status: 409 } }]);
+      const persisted = await new ProjectDocumentService(pool, auth).getDictionary(id, owner);
+      expect(persisted.words).toHaveLength(5000);
+      expect(persisted.words.includes("Final")).not.toBe(persisted.words.includes("Last"));
+      expect(await service.addDictionaryWord(id, writer, "ADA")).toEqual({ projectId: id, word: "Ada", changed: false });
+      expect(await service.getDocument(id, owner)).toEqual(before);
+      expect((await service.getSettings(id, owner)).settingsRevision).toBe(0);
+    } finally { await server.end(); }
+  });
+
   it("serializes first and later settings edits, duplicate delivery and mixed PUT/PATCH", async () => {
     const server = new pg.Pool({ connectionString: scratchUrl, max: 8 });
     const pool: SqlPool = { connect: async (): Promise<SqlClient> => {
@@ -434,6 +556,62 @@ postgres("independent PostgreSQL connections", () => {
         operation: { kind: "resolve", threadId },
       })).rejects.toMatchObject({ status: 403 });
       expect(denied.commentRevision).toBe(state.commentRevision + 1);
+    } finally { await server.end(); }
+  });
+
+  it("erases a deleted comment from real PostgreSQL, even when an edit races the deletion", async () => {
+    const server = new pg.Pool({ connectionString: scratchUrl, max: 8 });
+    const pool: SqlPool = { connect: async (): Promise<SqlClient> => {
+      const client = await server.connect();
+      return {
+        query: async <R>(sql: string, params?: readonly unknown[]) => {
+          const result = await client.query(sql, params ? [...params] : []);
+          return { rows: result.rows as R[] };
+        },
+        release: () => { client.release(); },
+      };
+    } };
+    try {
+      const db = await pool.connect();
+      try {
+        await applyProjectAuthorizationMigration(db);
+        await applyProjectDocumentsMigration(db);
+        await applyProjectCommentsMigration(db);
+      } finally { db.release?.(); }
+      const auth = new ProjectAuthorizationService(pool);
+      const comments = new ProjectCommentService(pool, auth);
+      const owner = await auth.resolveActor({ issuer: "https://comment-deletion.test", subject: randomUUID() });
+      const initial = initialProject(), projectId = initial.projectId;
+      const { document, sectionId } = extrasDocumentFor(projectId);
+      await new ProjectDocumentService(pool, auth).createProject(owner, { ...initial, document });
+      const apply = async (expectedCommentRevision: number, operation: unknown) =>
+        await comments.applyOperation(projectId, owner, { expectedCommentRevision, clientMutationId: randomUUID(), operation });
+      for (let round = 0; round < 5; round++) {
+        const threadId = randomUUID(), messageId = randomUUID();
+        const { commentRevision } = await apply((await comments.getComments(projectId, owner)).commentRevision, { kind: "create", threadId, messageId,
+          body: "SECRET posted", mentionActorIds: [], anchor: { kind: "block", blockId: sectionId } });
+        const [edit, removal] = await Promise.allSettled([
+          apply(commentRevision, { kind: "edit", threadId, messageId, body: "SECRET edited", mentionActorIds: [] }),
+          apply(commentRevision, { kind: "delete", threadId, messageId }),
+        ]);
+        // Exactly one saved against this revision; the other is told to look again.
+        expect([edit.status, removal.status].sort()).toEqual(["fulfilled", "rejected"]);
+        if (removal.status === "rejected") await apply(commentRevision + 1, { kind: "delete", threadId, messageId });
+      }
+      const stored = await server.query<{ text: string }>("SELECT operation_json AS text FROM stt_comment_events WHERE project_id=$1 " +
+        "UNION ALL SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [projectId]);
+      expect(stored.rows.length).toBeGreaterThan(10);
+      expect(stored.rows.map(({ text }) => text).join()).not.toContain("SECRET");
+      expect((await comments.getComments(projectId, owner)).threads).toEqual([]);
+      // Text saved before such characters were refused can still be removed: the guard reads it.
+      const legacy = JSON.stringify({ kind: "reply", body: "SECRET \0 \ud83d", mentionActorIds: [] });
+      const added = async (json: string) => await server.query("INSERT INTO stt_comment_events SELECT project_id,900,899,document_revision," +
+        "actor_id,gen_random_uuid(),request_digest,$2 FROM stt_comment_events WHERE project_id=$1 LIMIT 1", [projectId, json]);
+      await added(legacy);
+      await server.query("UPDATE stt_comment_events SET operation_json=$2 WHERE project_id=$1 AND comment_revision=900",
+        [projectId, JSON.stringify({ kind: "reply", redacted: true })]);
+      await expect(server.query("UPDATE stt_comment_events SET operation_json='{}' WHERE project_id=$1", [projectId])).rejects.toThrow(/append-only/u);
+      await expect(server.query("DELETE FROM stt_comment_events WHERE project_id=$1", [projectId])).rejects.toThrow(/append-only/u);
     } finally { await server.end(); }
   });
 });

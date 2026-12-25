@@ -24,7 +24,29 @@ const BAR_RESULTS_SQL = readFileSync(
 export const BUILD_BAR_RESULTS_MIGRATION_DIGEST =
   createHash("sha256").update(BAR_RESULTS_SQL).digest("hex");
 
-/** Apply *after* authorization and project-documents migrations on one DB. */
+export const CATALOG_CREDENTIAL_MIGRATION = "stt_project_builds_005_catalog_credential_stamps";
+const CATALOG_CREDENTIAL_SQL = readFileSync(
+  new URL("../migrations/005_catalog_credential_stamps.sql", import.meta.url), "utf8",
+);
+export const CATALOG_CREDENTIAL_MIGRATION_DIGEST =
+  createHash("sha256").update(CATALOG_CREDENTIAL_SQL).digest("hex");
+
+export const FROZEN_BUILD_SOURCE_MIGRATION = "stt_project_builds_006_frozen_build_source";
+const FROZEN_BUILD_SOURCE_SQL = readFileSync(
+  new URL("../migrations/006_frozen_build_source.sql", import.meta.url), "utf8",
+);
+export const FROZEN_BUILD_SOURCE_MIGRATION_DIGEST =
+  createHash("sha256").update(FROZEN_BUILD_SOURCE_SQL).digest("hex");
+
+// 007 is left for #76.
+export const RESOLVE_INVENTORY_MIGRATION = "stt_project_builds_008_resolve_inventory";
+const RESOLVE_INVENTORY_SQL = readFileSync(
+  new URL("../migrations/008_resolve_inventory.sql", import.meta.url), "utf8",
+);
+export const RESOLVE_INVENTORY_MIGRATION_DIGEST =
+  createHash("sha256").update(RESOLVE_INVENTORY_SQL).digest("hex");
+
+/** Apply *after* authorization, project-documents and project-history migrations on one DB. */
 export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
   try {
@@ -36,6 +58,12 @@ export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> 
         digest: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
       { name: BUILD_BAR_RESULTS_MIGRATION, sql: BAR_RESULTS_SQL,
         digest: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
+      { name: CATALOG_CREDENTIAL_MIGRATION, sql: CATALOG_CREDENTIAL_SQL,
+        digest: CATALOG_CREDENTIAL_MIGRATION_DIGEST },
+      { name: FROZEN_BUILD_SOURCE_MIGRATION, sql: FROZEN_BUILD_SOURCE_SQL,
+        digest: FROZEN_BUILD_SOURCE_MIGRATION_DIGEST },
+      { name: RESOLVE_INVENTORY_MIGRATION, sql: RESOLVE_INVENTORY_SQL,
+        digest: RESOLVE_INVENTORY_MIGRATION_DIGEST },
     ]) {
       const previous = await db.query<{ checksum: string; schema_version: number }>(
         "SELECT encode(checksum,'hex') AS checksum,schema_version " +

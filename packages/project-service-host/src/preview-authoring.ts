@@ -17,6 +17,9 @@ export const isPreviewRoute = (path: string, method: string): boolean => method 
 
 let lowerThirdText: ReturnType<typeof readEv24AutomaticText> | undefined;
 
+/** The host's narration, and its read of the last saved script that never turns a pending edit into a saved revision. */
+export interface ScriptSpeech { narration: PreviewNarration; readSaved: (request: Request) => Promise<Response> }
+
 /** `read` is the signed-in person's own project access; `readSaved` never turns a pending edit into a saved revision. */
 export async function handlePreview(request: Request, path: string, narration: PreviewNarration,
   read: (path: string) => Promise<Response>, readSaved: (path: string) => Promise<Response>): Promise<Response> {

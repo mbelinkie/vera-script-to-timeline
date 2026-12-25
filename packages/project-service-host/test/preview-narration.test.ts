@@ -300,7 +300,7 @@ fs.copyFileSync(${JSON.stringify(join(directory, "ready.wav"))}, args[args.index
 
 it("serves the plan and its sound to project members, in byte ranges, without saving anything", async () => {
   const voice = fakeVoice();
-  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false, undefined, voice);
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false, undefined, undefined, undefined, undefined, undefined, voice);
   try {
     const url = `/authoring/projects/${h.projectId}`;
     type Answer = { revision: number; preparing: number; plan: { sounds: PreviewSoundV2[] } };

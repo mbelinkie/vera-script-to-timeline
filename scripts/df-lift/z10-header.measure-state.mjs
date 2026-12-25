@@ -1,5 +1,7 @@
 /* global document, getComputedStyle */
+import { URL } from "node:url";
 import { verifyTemplate } from "./measure-region.mjs";
+import { stateHook as row2StateHook } from "./z11-row2.measure-state.mjs";
 
 const prefix = "s03.dfz-z10.header-row1.";
 const bySuffix = Object.freeze({
@@ -16,10 +18,40 @@ const bySuffix = Object.freeze({
   "researcher-long-sync": "authoring-researcher",
   "authoring-gated": "authoring-not-available",
 });
+// Exact basic role states must be captured from genuine account membership, never a synthetic role override.
+const accountRoles = Object.freeze({ default: "editor", "role-viewer": "viewer", "role-researcher": "researcher" });
+// DF-65's production-root S03 default is a named Editor state, even for
+// regions outside the header. Keep this enrollment exact; existing region
+// locks and compatibility fixtures retain their original role contracts.
+const productionDefaults = Object.freeze({
+  "s03.app-window": ["s03-r36", "[data-frame]", "#next-frame"],
+  "s03.header-row2.default": ["s03-r36", "[data-topline2]", "#next-z11-row2 > [data-topline2]"],
+  "s03.script-page.default": ["s03-r29", "[data-scroller]", "#next-page-scroller"],
+});
+function productionDefault(region) {
+  if (!Object.hasOwn(productionDefaults, region?.id)) return false;
+  const [authority, design, selector] = productionDefaults[region.id];
+  return region.state === "s03.default" && region.authority === authority &&
+    region.reference?.design === "s03-r36" && region.reference?.entry === "default" &&
+    region.design?.selector === design && region.app?.state === "next-project" &&
+    region.app?.entryPath === "/" && region.app?.selector === selector;
+}
+export function headerRoleAccount(region) {
+  if (productionDefault(region)) return "editor";
+  const entry = headerFixtureFor(region);
+  if (!entry || !Object.hasOwn(accountRoles, entry.fixture) ||
+      region.authority !== "tl1104-shell-r3" || region.reference?.design !== "tl1104-shell-r3" ||
+      region.reference?.entry !== "default" || region.design?.selector !== "[data-topline1]" ||
+      region.app?.state !== "next-project" || region.app?.selector !== "#next-z10-header [data-topline1]") return null;
+  return accountRoles[entry.fixture];
+}
 export const headerFixtureKeys = Object.freeze(Object.keys(bySuffix));
 export function headerFixtureFor(region) {
-  if (!region.id.startsWith(prefix)) return null;
-  const fixture = region.id.slice(prefix.length);
+  // The DF-65 production-root overview is the same exact Editor fixture,
+  // not a synthetic role override or a distinct presentation state.
+  const productionOverview = region?.id === "s03.header-row1.default" && region.app?.entryPath === "/";
+  if (!productionOverview && !region?.id?.startsWith(prefix)) return null;
+  const fixture = productionOverview ? "default" : region.id.slice(prefix.length);
   if (!Object.hasOwn(bySuffix, fixture)) return null;
   const template = bySuffix[fixture];
   const state = { "long-sync-failed": "authoring-long-sync-failed",
@@ -210,9 +242,30 @@ export async function restoreHeader({ page, viewport }) {
 }
 
 export const stateHook = {
-  matches: region => (region.design.selector === "[data-topline1]"
+  matches: region => Object.hasOwn(productionDefaults, region.id) || (region.design.selector === "[data-topline1]"
     && region.app.selector === "#next-z10-header [data-topline1]") || region.id.startsWith(syncPrefix),
-  plan(region) {
+  plan(region, { role } = {}) {
+    if (Object.hasOwn(productionDefaults, region.id)) {
+      if (!productionDefault(region) || role !== "editor") return null;
+      // Reuse the live Z11 Editor/Library landing verifier, without changing
+      // that existing fixture or selecting its compatibility entry.
+      const landing = row2StateHook.plan({
+        id: "s03.dfz-z11-header-row2.default", state: "s03.default",
+        design: { selector: "[data-topline2]" },
+        app: { state: "next-project", selector: "#next-z11-row2 > [data-topline2]" },
+      }, { role });
+      return {
+        query: {},
+        label: "live seeded editor account",
+        async verify({ page, viewport }) {
+          const context = await page.evaluate(async () => (await import("/next/app.js")).currentProject()?.headerContext);
+          if (context?.mode !== "account" || context.role !== "editor" ||
+              new URL(page.url()).pathname !== "/") throw Error("wrong seeded state: production-root Editor account required");
+          await verifyTemplate({ page, viewport, selector: "#next-z10-header [data-topline1]", template: "z10-header-authoring-editor" });
+          await landing.verify({ page, viewport });
+        },
+      };
+    }
     const sync = syncFixtureFor(region);
     if (sync) return {
       query: {},
@@ -222,7 +275,20 @@ export const stateHook = {
       verify: args => verifySyncFixture({ ...args, entry: sync }),
     };
     const entry = headerFixtureFor(region);
-    if (!entry) return null;
+    if (!entry || entry.fixture === "made-viewer") return null;
+    if (Object.hasOwn(accountRoles, entry.fixture)) {
+      const accountRole = headerRoleAccount(region);
+      if (!accountRole || role !== accountRole) return null;
+      return {
+        query: {},
+        label: "live seeded " + accountRole + " account",
+        async verify({ page, viewport }) {
+          const context = await page.evaluate(async () => (await import("/next/app.js")).currentProject()?.headerContext);
+          if (context?.mode !== "account" || context.role !== accountRole) throw Error("wrong seeded state: actual " + accountRole + " account required");
+          await verifyTemplate({ page, viewport, selector: region.app.selector, template: "z10-header-" + entry.template });
+        },
+      };
+    }
     return {
       query: {},
       label: entry.live ? "live seeded producer" : "synthetic state on saved seed",

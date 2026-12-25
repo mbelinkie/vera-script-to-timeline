@@ -27,20 +27,21 @@ import { researchNestedNote, researchNote } from "../../contracts/test/issue-367
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { loadResearchReaders } from "../src/research-readers.js";
 import { accountFixture } from "./account-fixture.js";
-import { prepareForBuild } from "./research-range-prep.js";
+import { checkDeliveredSync, makeSyncSources, prepareForBuild } from "./research-range-prep.js";
 
 type Person = { userId: string; bearer: string };
 interface Research {
   catalogOrigin: string; researchOrigin: string; exportRoot: string; projectId: string;
   video: Record<string, unknown>; ranges: Array<{ selection: { exportStartMs: number; exportEndMs: number } }>;
+  syncCases: Array<{ rate: string; startMs: number; early: boolean; video: Record<string, unknown>; saved: object; revised: object }>;
   people: Record<"owner" | "editor" | "viewer", Person>;
 }
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const qaIssuer = "urn:vera:stt:development-qa";
 
-async function startResearch(checkout: string, root: string) {
+async function startResearch(checkout: string, root: string, syncSources: string) {
   const child: ChildProcess = fork(fileURLToPath(new URL("../../../scripts/disposable-research.mjs", import.meta.url)),
-    [checkout, root], { cwd: checkout, execArgv: ["--import", "tsx"], stdio: ["ignore", "ignore", "inherit", "ipc"] });
+    [checkout, root, syncSources], { cwd: checkout, execArgv: ["--import", "tsx"], stdio: ["ignore", "ignore", "inherit", "ipc"] });
   const message = async <T>(): Promise<T> => {
     const [value] = await Promise.race([once(child, "message"),
       once(child, "exit").then(() => { throw new Error("Disposable Research stopped"); })]) as [T];
@@ -74,10 +75,13 @@ export async function runResearchRangeLiveCheck(checkout: string) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "vera-range-live-")));
   const cleanups: Array<() => Promise<unknown>> = [() => rm(root, { recursive: true, force: true })];
   try {
-    const research = await startResearch(checkout, root);
+    const sync = await makeSyncSources(join(root, "sync-sources"));
+    const syncPath = join(root, "sync-sources.json");
+    await writeFile(syncPath, JSON.stringify(sync));
+    const research = await startResearch(checkout, root, syncPath);
     cleanups.push(research.stop);
     const { owner, editor } = research.people;
-    const [originalRange, revisedRange, offFrameRange] = research.ranges;
+    const [originalRange, revisedRange, offFrameRange, shortRange] = research.ranges;
 
     // Research side: every action uses its own HTTP API and access rules.
     const call = async (person: Person, method: string, path: string, body?: unknown, base = research.catalogOrigin) => {
@@ -201,9 +205,10 @@ export async function runResearchRangeLiveCheck(checkout: string) {
       return { status: response.status, body: await response.json() as unknown };
     };
     const compare = (who = "editor") => api(who, "/compare?occurrenceId=" + useId);
-    const choose = (choice: "keep" | "update", latest: number, who = "editor") => api(who, "/choice", {
-      choice, occurrenceId: useId, researchProjectId: research.projectId, clipId: first.id,
-      expectedRevision: saved.revision, expectedClipVersion: first.version, expectedLatestVersion: latest,
+    const choose = (choice: "keep" | "update", latest: number, who = "editor",
+      use = { id: useId, clip: first, revision: saved.revision }) => api(who, "/choice", {
+      choice, occurrenceId: use.id, researchProjectId: research.projectId, clipId: use.clip.id,
+      expectedRevision: use.revision, expectedClipVersion: use.clip.version, expectedLatestVersion: latest,
       ...(choice === "update" ? { clientMutationId: randomUUID() } : {}) });
     const refusedAs = async (result: Awaited<ReturnType<typeof api>>, status: number, error: string) => {
       assert.deepEqual(result, { status, body: { error } });
@@ -250,6 +255,7 @@ export async function runResearchRangeLiveCheck(checkout: string) {
     assert.equal(updated.revision, saved.revision + 1);
     assert.deepEqual(visual(updated.document).researchClip, snapshotResearchCandidateV2(latest));
     for (const key of ["frameBinding", "selectedSourceRange"] as const) assert(!(key in visual(updated.document)));
+    assert.equal(visual(updated.document).sourceUsage, null);
     assert.deepEqual(updated.document.activeDraft.blocks[1], saved.document.activeDraft.blocks[1]);
     const placement = (document: ScriptDocumentV2) => document.activeDraft.blocks.map(block => {
       assert(block.type === "narration");
@@ -259,7 +265,7 @@ export async function runResearchRangeLiveCheck(checkout: string) {
     assert.deepEqual(placement(updated.document), placement(saved.document));
 
     // Prep Media asks the real Research cutter for exactly the updated version.
-    const prepare = (document = updated.document) => prepareForBuild({ root: build, document, wordMs: 250, acquire: {
+    const prepare = (document = updated.document, wordMs = 250) => prepareForBuild({ root: build, document, wordMs, acquire: {
       researchOrigin: research.researchOrigin, catalogOrigin: research.catalogOrigin, exportRoot: research.exportRoot,
     } }, editor.bearer);
     const prepRefusal = async (pattern: RegExp) => {
@@ -316,9 +322,8 @@ export async function runResearchRangeLiveCheck(checkout: string) {
     assert.deepEqual(visual(after.document).frameBinding, visual(prepared.document).frameBinding);
     assert.deepEqual(after.document.activeDraft.blocks[1], saved.document.activeDraft.blocks[1]);
 
-    // Known gap, refused for every kind of placement. When a range starts between two
-    // frames, Research's cut can open with sound one frame before its first picture,
-    // and the build inputs only allow sound that starts with or after the picture.
+    // When a range starts between two frames, Research's cut opens with sound up to one
+    // frame before its first picture. It builds the same way in every kind of placement.
     const offFrame = await ok<ResearchLoggedCandidateInputV2>(owner, "POST", project + "/clips", {
       idempotencyKey: randomUUID(), video: research.video, ...offFrameRange, notes: "Synthetic", tags: [] });
     const onWords = structuredClone(updated.document);
@@ -326,11 +331,91 @@ export async function runResearchRangeLiveCheck(checkout: string) {
     const standalone = structuredClone(updated.document);
     standalone.activeDraft.blocks = [createResearchClipOccurrenceV2({ rowId: randomUUID(), payloadId: randomUUID(),
       orderKey: "a", candidate: offFrame })];
-    for (const document of [onWords, standalone]) {
-      const refused = await prepare(document);
-      assert(refused.error !== undefined, "The early-sound gap has closed: update this check and #688");
-      assert.match(refused.error, /loggedTimeAtPackageOrigin\/numerator: must be >= 0/u);
+    // The whole cut builds too, though its last picture can outlast its sound (#1964).
+    const wholeCut = await prepare(standalone);
+    assert(wholeCut.error === undefined, wholeCut.error);
+    const narrated = await prepare(onWords);
+    assert(narrated.error === undefined, narrated.error);
+    const [clip] = standalone.activeDraft.blocks;
+    const { frameBinding } = visual(narrated.document);
+    assert(clip?.type === "visual_only" && clip.payload.kind === "visual" && frameBinding);
+    clip.frameBinding = frameBinding;
+    clip.payload.pictureKind = "clip";
+    clip.payload.source = { kind: "media_reference", mediaReferenceId: frameBinding.mediaReferenceId };
+    clip.visualOnlyTiming.selectedSourceRange = { startFrame: 0, durationFrames: 25 };
+    const alone = await prepare(standalone);
+    assert(alone.error === undefined, alone.error);
+    const [narratedLead, aloneLead] = [narrated, alone].map(({ resolutions }) => {
+      const map = resolutions.find(item => item.sourceSnapshot.snapshotId === offFrame.id)!.sourceFrameMap;
+      return map.sourceAudioStreamMappings[0]!.loggedTimeAtPackageOrigin;
+    });
+    // At 25 fps the lead is exactly one frame: the most the build inputs accept.
+    assert.deepEqual([narratedLead, aloneLead], Array(2).fill({ numerator: -1, denominator: 25 }));
+
+    // A new range shorter than its narration: saving it is allowed, building it is refused.
+    // One 0.4 s word against 0.5 s of narration.
+    const short = await revise(latest.version, shortRange);
+    const shortened = await choose("update", short.version, "editor",
+      { id: useId, clip: latest, revision: after.revision });
+    assert.equal(shortened.status, 200, JSON.stringify(shortened.body));
+    const shortHead = await head();
+    const inputsFolder = join(mediaRoot, "Build Inputs");
+    const inputsBefore = await readdir(inputsFolder, { recursive: true });
+    const tooShort = await prepare(shortHead.document);
+    assert.equal(tooShort.error, 'SOURCE_INSUFFICIENT: The range used from "Synthetic range clip" is shorter than ' +
+      "the narration it covers. Use a longer range or shorten the narration.");
+    assert.deepEqual(await head(), shortHead);
+    assert.deepEqual(await readdir(inputsFolder, { recursive: true }), inputsBefore);
+
+    // The 18 combinations of start time and frame rate from #1962, half with early sound.
+    // Each is its own clip, revised in Research and updated here; then one build packages all.
+    const uses: Array<Research["syncCases"][number] & { row: NarrationBlockV2; id: string; version: number;
+      logged: ResearchLoggedCandidateInputV2 }> = [];
+    for (const [index, item] of research.syncCases.entries()) {
+      const logged = await ok<ResearchLoggedCandidateInputV2>(owner, "POST", project + "/clips", {
+        idempotencyKey: randomUUID(), video: item.video, ...item.saved, notes: "Synthetic", tags: [] });
+      const row = researchNestedNote(0x689000 + index * 0x100);
+      row.overlayEvents = [];
+      row.orderKey = String.fromCharCode(97 + index);
+      const slot = row.primaryVisualSequence!.slots[0]!;
+      assert(slot.kind === "content" && slot.payload.kind === "visual");
+      slot.payload.researchClip = snapshotResearchCandidateV2(logged);
+      uses.push({ ...item, row, logged, id: slot.payload.payloadId, version: 0 });
     }
+    await save(document => { document.activeDraft.blocks = uses.map(({ row }) => row); });
+    for (const [index, use] of uses.entries()) {
+      const before = await head();
+      const revised = await ok<ResearchLoggedCandidateInputV2>(owner, "POST",
+        `${project}/clips/${use.logged.id}/range-revisions`, { expectedVersion: use.logged.version, ...use.revised });
+      use.version = revised.version;
+      const result = await choose("update", revised.version, "editor",
+        { id: use.id, clip: use.logged, revision: before.revision });
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      const { document } = await head();
+      assert.deepEqual(visual(document, index).researchClip, snapshotResearchCandidateV2(revised));
+      const others = (blocks: ScriptDocumentV2["activeDraft"]["blocks"]) => blocks.filter(({ id }) => id !== use.row.id);
+      assert.deepEqual(others(document.activeDraft.blocks), others(before.document.activeDraft.blocks));
+    }
+    const syncHead = await head();
+    // 1.8 s of narration over each 2 s range. The updated uses build as saved, then with
+    // their sound on, which the script allows only once a clip has its media.
+    const silent = await prepare(syncHead.document, 900);
+    assert(silent.error === undefined, silent.error);
+    assert.deepEqual(silent.acquired, uses.map(({ version }) => version));
+    assert.deepEqual(await head(), syncHead);
+    const withSound = structuredClone(silent.document);
+    for (const index of uses.keys()) visual(withSound, index).audioPolicy = "quiet";
+    const synced = await prepare(withSound, 900);
+    assert(synced.error === undefined, synced.error);
+    assert.deepEqual(synced.acquired, []);
+    const pictures = (events: typeof synced.events) => events.filter(({ kind }) => kind === "primary_visual")
+      .map(({ provenance, sourceRange, recordRange }) => [provenance.blockId, sourceRange, recordRange]);
+    assert.deepEqual(pictures(synced.events), pictures(silent.events));
+    const delivered = await checkDeliveredSync({ prepared: synced.prepared, root: join(root, "sync-package"),
+      clickFrames: sync.clickFrames, clips: uses.map(({ row, logged, version, rate, startMs, early }) => ({
+        rowId: row.id, rate, startMs, early,
+        cut: join(research.exportRoot, `${logged.id}-v${version}`, logged.id + ".mp4") })) });
+    assert.deepEqual([delivered.clips, delivered.early], [18, 9]);
 
     return {
       services: "real Research API and cutter, real Timeline host, synthetic media",
@@ -341,7 +426,9 @@ export async function runResearchRangeLiveCheck(checkout: string) {
       prepMedia: { cutStartsAtSecond: Number(newSecond.toFixed(1)), oldCutStartsAtSecond: Number(oldSecond.toFixed(1)),
         sourceFrames: built[0]!.source, timelineFrames: built[0]!.record },
       prepRefused: { downloadFailed, accessFailed },
-      notYetSupported: { rangeStartsBetweenFrames: ["on narration", "standalone"] },
+      rangeStartsBetweenFrames: { onNarration: "built", standalone: "built", wholeCut: "built", soundLeadsByFrames: 1 },
+      newRangeShorterThanNarration: { refused: tooShort.error, scriptUntouched: true, buildInputsWritten: 0 },
+      updatedRangesInSync: delivered,
       retry: { reusedSavedUpdate: true, extraRevisions: 0, secondRunFetched: reused.acquired.length },
     };
   } finally {

@@ -7,13 +7,18 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "review:pilot": "node --import tsx test/review-pilot/server.ts",
     "lint": "eslint src test --max-warnings=0",
     "typecheck": "tsc --project tsconfig.json",
     "test": "vitest run --maxWorkers=1",
     "test:fast": "vitest run --maxWorkers=1 --exclude test/postgres.integration.test.ts --exclude test/authoring.browser.test.ts",
     "serve:qa": "tsx src/serve.ts",
+    "serve:shared": "node --import tsx src/serve-shared.ts",
+    "shared:migrate": "tsx src/migrate-shared.ts",
     "export:script": "tsx src/export-authoring.ts",
+    "measure:preview": "tsx test/preview-player-measure.ts",
     "smoke:qa": "tsx src/qa-smoke.ts",
+    "history:size": "tsx src/history-size.ts",
     "smoke:research-range": "tsx test/research-range-runtime-check.ts",
     "smoke:research-range:live": "tsx test/research-range-live-check.ts"
   },
@@ -34,6 +39,7 @@
     "@electric-sql/pglite": "0.5.8",
     "@types/pg": "8.23.1",
     "@types/pngjs": "6.0.5",
+    "pdfjs-dist": "6.5.438",
     "playwright": "1.63.0"
   }
 }

@@ -11,12 +11,16 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from .build_compiler_bridge import invoke_bridge
+from .build_compiler_bridge import BlockedMediaNeeds, invoke_bridge
 from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .build_timeline_once import _companion
 from .media_preparation import MediaPreparationError, MediaTools
-from .music_input import resolve_music_bindings
+from .music_input import (
+    DEFAULT_ROW_AUDIO_TREATMENT,
+    freeze_row_audio_treatment,
+    resolve_music_bindings,
+)
 from .narration.cache import NarrationCache
 from .narration.cli import _validate_script
 from .narration.configuration import DEFAULT_PROFILE_ID, provider_for
@@ -24,13 +28,14 @@ from .narration.models import identity_hash, sha256_bytes
 from .narration.normalize import Normalizer
 from .narration.service import VOICE_PROFILES, NarrationService
 from .narration.stage_directions import is_direction_only
+from .ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
 from .placeholder_slate import render_placeholder_slate
 from .prep_media_inputs import (
     compiler_media_needs,
+    frozen_still_background,
     prepare_cut_inputs,
     prepare_still_inputs,
     read_json_object,
-    refuse_blurred_background,
 )
 from .prep_media_research_still import (
     KeptStillReader,
@@ -218,6 +223,27 @@ def _narrated_research_occurrences(document: Json) -> list[tuple[Json, Json]]:
         for slot in sequence["slots"]
         if slot["kind"] == "content" and slot["payload"].get("researchClip")
     ]
+
+
+def _shorter_than_narration(document: Json, error: BlockedMediaNeeds) -> str | None:
+    """Name the narrated clips when their length is the only thing refused."""
+    clips = {
+        payload["frameBinding"]["mediaReferenceId"]: _label(payload["researchClip"])
+        for payload, _ in _narrated_research_occurrences(document)
+    }
+    names = []
+    for item in error.diagnostics:
+        name = clips.get(item.get("entityId"))
+        if item.get("code") != "SOURCE_INSUFFICIENT" or name is None:
+            return None
+        names.append(f'"{name}"')
+    if not names:
+        return None
+    return (
+        f"SOURCE_INSUFFICIENT: The range used from {', '.join(dict.fromkeys(names))} "
+        "is shorter than the narration it covers. "
+        "Use a longer range or shorten the narration."
+    )
 
 
 def _bind_updated_narration(
@@ -415,12 +441,15 @@ def prepare_project(
     dependencies = read_json_object(dependency_path)
     if dependencies.get("schemaVersion") != "compiler-dependencies/v2":
         raise ValueError("Prep Media requires v2 compiler settings")
-    refuse_blurred_background(dependencies)
     if speech_cuts and dependencies["compiler"]["version"] == "compiler/v2":
         dependencies["compiler"]["version"] = "compiler/v2-speech-cuts"
     # Builds frozen here retain readable citation text in their report. Builds
     # frozen earlier carry no marker and keep their original report rules.
     dependencies["compiler"].setdefault("reportCitationText", "report-citation-text/v1")
+    # The sound rules work the same way: inputs prepared earlier carry none, so
+    # building them again gives the same fades.
+    if raw_document.get("rowAudioSpans"):
+        freeze_row_audio_treatment(dependencies, DEFAULT_ROW_AUDIO_TREATMENT)
     frozen = dependencies["document"]
     for document_key, frozen_key in (
         ("id", "documentId"),
@@ -455,6 +484,7 @@ def prepare_project(
 
     preparations = companion("preparation-paths.json")
     media_paths = companion("media-paths.json")
+    verify_ordinary_pdf_artifacts(dependencies, media_paths, (media_root,))
     kept_stills = _research_still_occurrences(raw_document)
     document = (
         validated_document()
@@ -488,10 +518,7 @@ def prepare_project(
         {
             "version": (
                 5
-                if dependencies.get("authoringDefaults", {})
-                .get("imageBackground", {})
-                .get("mode")
-                == "solid"
+                if frozen_still_background(dependencies) is not None
                 else 4
                 if _narrated_research_occurrences(raw_document)
                 else 3
@@ -600,7 +627,12 @@ def prepare_project(
         prepared_script = stage / "script.json"
         prepared_script.write_bytes(canonical_json(document))
         narration(prepared_script, dependencies, media_paths, media_root)
-        needs = compiler_media_needs(prepared_script, dependencies, media_root)
+        try:
+            needs = compiler_media_needs(prepared_script, dependencies, media_root)
+        except BlockedMediaNeeds as error:
+            if short := _shorter_than_narration(document, error):
+                raise ValueError(short) from error
+            raise
         dependencies["timeline"]["durationFrames"] = needs["durationFrames"]
         still_delivery = prepare_still_inputs(
             needs,

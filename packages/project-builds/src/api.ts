@@ -8,6 +8,7 @@ import {
   AgentAuthenticationError,
   type ProjectAgentAuthenticationService,
 } from "./agent-auth.js";
+import { guardedAgentResponse } from "./agent-delivery.js";
 import { PairingError, type ProjectAgentPairingService } from "./pairing.js";
 
 export const MAX_PAIRING_API_BODY_BYTES = 4 * 1024;
@@ -112,19 +113,25 @@ export function createProjectBuildPairingApiHandler(deps: PairingApiDependencies
       if (path === "/v1/agent-pairing/consume" && request.method === "POST") {
         const fields = exactFields(await readBody(request),
           ["projectId", "offerToken", "protocolVersion", "capabilities"]);
-        return response(201, await deps.pairing.consumeOffer({
+        const paired = await deps.pairing.consumeOffer({
           projectId: fields.projectId, offerToken: fields.offerToken,
           protocolVersion: fields.protocolVersion, capabilities: fields.capabilities,
-        }));
+        });
+        const result = response(201, paired);
+        return deps.authorization.sharedCatalog ? guardedAgentResponse(result, deps.agents, paired) : result;
       }
 
       const agent = /^\/v1\/agent\/projects\/([^/]+)\/(jobs|heartbeat)$/u.exec(path);
       if (agent && (request.method === "GET" || request.method === "POST")) {
         if (agent[2] === "jobs" && request.method === "GET") {
-          return response(200, { jobs: await deps.agents.pollAssignedJobs(machineCredential(request, agent[1]!)) });
+          const credential = machineCredential(request, agent[1]!);
+          const result = response(200, { jobs: await deps.agents.pollAssignedJobs(credential) });
+          return deps.authorization.sharedCatalog ? guardedAgentResponse(result, deps.agents, credential) : result;
         }
         if (agent[2] === "heartbeat" && request.method === "POST" && request.body === null) {
-          return response(200, await deps.agents.heartbeat(machineCredential(request, agent[1]!)));
+          const credential = machineCredential(request, agent[1]!);
+          const result = response(200, await deps.agents.heartbeat(credential));
+          return deps.authorization.sharedCatalog ? guardedAgentResponse(result, deps.agents, credential) : result;
         }
         return response(404, { error: "not_found" });
       }
@@ -155,7 +162,10 @@ export function createProjectBuildPairingApiHandler(deps: PairingApiDependencies
       }
       if (agentManage && request.body === null) {
         if (agentManage[3] === "/rotate" && request.method === "POST") {
-          return response(200, await deps.pairing.rotateAgent(agentManage[1]!, principal, agentManage[2]!));
+          const rotated = await deps.pairing.rotateAgent(agentManage[1]!, principal, agentManage[2]!);
+          const result = response(200, rotated);
+          return deps.authorization.sharedCatalog ? guardedAgentResponse(result, deps.agents,
+            { ...rotated, projectId: agentManage[1]! }) : result;
         }
         if (!agentManage[3] && request.method === "DELETE") {
           await deps.pairing.revokeAgent(agentManage[1]!, principal, agentManage[2]!);

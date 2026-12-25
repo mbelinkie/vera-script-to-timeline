@@ -1,0 +1,47 @@
+/* r36: the active card owns the instruction; the review is a dark alertdialog. */
+[data-z51-reselect-panel] {
+  position: fixed;
+  z-index: 100;
+  box-sizing: border-box;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #171a20;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
+  color: #c9ced6;
+  font: 400 12px/1.45 Inter, sans-serif;
+}
+[data-z51-reselect-panel][hidden] { display: none; }
+[data-z51-reselect-title] { margin: 0; color: #f2efe8; font: 600 12.5px/1.35 Inter, sans-serif; text-wrap: pretty; }
+[data-z51-reselect-message] { margin: 0; text-wrap: pretty; }
+[data-z51-reselect-actions] { display: flex; flex-wrap: wrap; gap: 6px; }
+[data-z51-reselect-panel] button {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  color: #e7e4dd;
+  background: #1c2028;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+[data-z51-reselect-panel] button:focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
+[data-z51-reselect-panel] [data-z51-reselect-swap],
+[data-z51-reselect-panel]:not(:has([data-z51-reselect-swap]:not([hidden]))) [data-z51-reselect-set] {
+  border-color: #e0c58e;
+  background: #c49b50;
+  color: #17120a;
+}
+[data-reselect][data-z51-reselect-control][data-df-lift][data-df-node] {
+  background: #f4e6c7;
+  border-color: #c49b50;
+  white-space: normal;
+  max-width: 100%;
+  height: auto;
+}
+[data-z51-reselect-overlay] { position: fixed; inset: 0; pointer-events: none; z-index: 90; }
+[data-z51-reselect-highlight] { position: fixed; background: rgb(196 155 80 / 30%); box-shadow: inset 0 -2px 0 #c49b50; pointer-events: none; }
+[data-z51-reselect-active] [data-prose]::selection, [data-z51-reselect-active] [data-prose] *::selection { background: rgb(196 155 80 / 30%); }
+[data-z51-reselect-announcement] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

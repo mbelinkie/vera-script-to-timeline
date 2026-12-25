@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyRowEditV2, createRowEditSessionV2, findYouTubePresentationOwnerV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2, adaptYouTubePresentationV2, lookupWord, resolveYouTubePresentationV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
+import { applyRowEditV2, applyVisualSequenceEditV2, createRowEditSessionV2, findYouTubePresentationOwnerV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2, adaptYouTubePresentationV2, lookupWord, resolveYouTubePresentationV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import type { ScriptDocumentV2, YouTubePresentationV2 } from "../src/generated/contracts-v2.js";
 import type { ResearchWordEvidence } from "../src/research-clip-client.js";
 import { presentationTimeBase, type ResearchPresentationTiming } from "../src/research-presentation-timing.js";
@@ -61,6 +61,13 @@ describe("saved YouTube presentation per placement", () => {
     expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
     expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(doc))).toEqual({ ok: true, document: doc });
   });
+  it("saves and reopens a framing past the page, its preset and the comment it was measured from", () => {
+    const { doc, state } = fixture();
+    Object.assign(state, { topComment: { revisionId: state.capture.revisionId, x: 32, y: 1510, width: 1200, height: 270, textRight: 460 } });
+    Object.assign(state.frames[0]!, { crop: { x: -579.047619047619, y: 0, width: 2438.095238095238 }, preset: "whole_player" });
+    expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(doc))).toEqual({ ok: true, document: doc });
+  });
   it("accepts one-word and adjacent holds, absent fade-out and empty authored state", () => {
     const { doc, state } = fixture();
     state.frames[0]!.last = word(0);
@@ -73,8 +80,12 @@ describe("saved YouTube presentation per placement", () => {
     expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
   });
   it.each([
-    ["crop overflow", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.x = 1000; }],
-    ["crop vertical overflow", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.y = 2800; }],
+    ["crop off the page", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.x = 1280; }],
+    ["crop too wide", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.width = 2561; }],
+    ["unknown framing", (s: ReturnType<typeof presentation>) => { Object.assign(s.frames[0]!, { preset: "close_up" }); }],
+    ["comment outside the page", (s: ReturnType<typeof presentation>) => { Object.assign(s, { topComment: { revisionId: s.capture.revisionId, x: 32, y: 2700, width: 1200, height: 270 } }); }],
+    ["comment text left of its comment", (s: ReturnType<typeof presentation>) => { Object.assign(s, { topComment: { revisionId: s.capture.revisionId, x: 32, y: 1510, width: 1200, height: 270, textRight: 20 } }); }],
+    ["crop below the page", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.y = 2880; }],
     ["crop min width", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.width = 159; }],
     ["box overflow", (s: ReturnType<typeof presentation>) => { s.groups[0]!.boxes[0]!.x = 1200; }],
     ["box zero width", (s: ReturnType<typeof presentation>) => { s.groups[0]!.boxes[0]!.width = 0; }],
@@ -90,6 +101,8 @@ describe("saved YouTube presentation per placement", () => {
     ["missing capture digest", (s: ReturnType<typeof presentation>) => { Reflect.deleteProperty(s.capture, "rasterDigest"); }],
     ["missing template pin", (s: ReturnType<typeof presentation>) => { Reflect.deleteProperty(s, "template"); }],
     ["unbounded frames", (s: ReturnType<typeof presentation>) => { s.frames = Array.from({ length: 501 }, (_, i) => ({ ...s.frames[0]!, id: researchId(930000 + i) })); }],
+    ["player outside the page", (s: ReturnType<typeof presentation>) => { Object.assign(s, { player: { measured: { revisionId: s.capture.revisionId, x: 0, y: 2800, width: 1280, height: 720 } } }); }],
+    ["empty player", (s: ReturnType<typeof presentation>) => { Object.assign(s, { player: {} }); }],
     ["parallel trim", (s: ReturnType<typeof presentation>) => { Object.assign(s, { selectedSourceRange: { startFrame: 0, durationFrames: 30 } }); }],
   ] as const)("rejects %s even when disabled", (_label, corrupt) => {
     const { doc, state } = fixture();
@@ -99,14 +112,14 @@ describe("saved YouTube presentation per placement", () => {
   it("rejects malformed parked geometry as fatal rather than a warning", () => {
     const { doc, clip } = researchStashFixture();
     const state = presentation();
-    state.frames[0]!.crop.x = 1000;
+    state.frames[0]!.crop.x = 1280;
     Object.assign(clip.payload, { youtubePresentation: state });
     expectRejected(doc);
   });
   it("rejects semantic corruption in waiting and overlay payloads", () => {
     const { doc, row } = boundPrimaryFixture();
     const broken = presentation();
-    broken.frames[0]!.crop.x = 1000;
+    broken.frames[0]!.crop.x = 1280;
     Object.assign(row.unattachedVisuals![0]!.payload, { youtubePresentation: broken });
     expectRejected(doc);
     const overlayRow = researchNestedNote(900500);
@@ -374,6 +387,93 @@ describe("atomic presentation gestures", () => {
       ...findYouTubePresentationOwnerV2(before, second.id, second.payload.payloadId)!.payload.youtubePresentation, enabled: false });
     expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(session.document))).toEqual({ ok: true, document: session.document });
   });
+  it("records the measured player on enable, and corrects or resets it as one Undo entry each", () => {
+    const { doc } = researchStashFixture();
+    const row = researchOccurrence(950100);
+    doc.activeDraft.blocks = [row];
+    const session = createRowEditSessionV2(doc);
+    const payloadId = row.payload.payloadId;
+    const saved = () => findYouTubePresentationOwnerV2(session.document, row.id, payloadId)!.payload.youtubePresentation!;
+    const revisionId = authored().capture.revisionId;
+    const measured = { revisionId, x: 0, y: 112, width: 1280, height: 960 };
+    const run = (edit: YouTubePresentationCommandV2["edit"], extra: Partial<TrustedYouTubePresentationV2> = {}) => {
+      const command = gesture(session.document, row.id, payloadId, edit);
+      expect(validYouTubePresentationCommandV2(command)).toBe(true);
+      return session.apply(command, session.revision, undefined, { ...proof(session.document, command), ...extra });
+    };
+    expect(run({ kind: "set_enabled", enabled: true }, { measuredPlayer: { ...measured, revisionId: researchId(999999) } }).ok).toBe(false);
+    const measuredComment = { revisionId, x: 32, y: 1750, width: 1200, height: 324, textRight: 968 };
+    expect(run({ kind: "set_enabled", enabled: true }, { measuredComment: { ...measuredComment, revisionId: researchId(999999) } }).ok).toBe(false);
+    expect(run({ kind: "set_enabled", enabled: true }, { measuredPlayer: measured, measuredComment }).ok).toBe(true);
+    expect(saved().player).toEqual({ measured });
+    expect(saved().topComment).toEqual(measuredComment);
+    const rect = { x: 0, y: 200, width: 1280, height: 720 };
+    expect(run({ kind: "set_player", rect }).ok).toBe(true);
+    expect(saved().player).toEqual({ measured, correction: { revisionId, ...rect } });
+    expect(session.undoDepth).toBe(2);
+    expect(session.undo().ok).toBe(true);
+    expect(saved().player).toEqual({ measured });
+    expect(session.redo().ok).toBe(true);
+    expect(run({ kind: "set_player", rect: { ...rect, y: 2500 } }).ok).toBe(false);
+    expect(run({ kind: "set_player", rect: null }).ok).toBe(true);
+    expect(saved().player).toEqual({ measured });
+    expect(run({ kind: "set_player", rect: null }).ok).toBe(false);
+    expect(session.undoDepth).toBe(3);
+  });
+  it("keeps the page and its player when the row's framing and overlay words are edited", () => {
+    const { doc, row, slot } = boundPrimaryFixture();
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected visual");
+    const { revisionId } = authored().capture;
+    const rect = { revisionId, x: 0, y: 112, width: 1280, height: 720 };
+    const page = { ...presentation(), enabled: true, player: { measured: rect, correction: { ...rect, y: 200 } } };
+    Object.assign(slot.payload, { youtubePresentation: page });
+    // On Camera for "Look closer", then the clip and a lower picture over "here now".
+    row.text = "Look closer here now";
+    row.tokens = ["Look", "closer", "here", "now"].map((value, index) => {
+      const startOffset = [0, 5, 12, 17][index]!;
+      return { id: researchId(850101 + index * 1000), value, startOffset, endOffset: startOffset + value.length, spoken: true };
+    });
+    const anchor = <A extends "before" | "after">(index: number, affinity: A) => ({ blockId: row.id, tokenId: row.tokens[index]!.id,
+      affinity, quotedWord: row.tokens[index]!.value, anchorVersion: row.version });
+    row.primaryVisualSequence!.slots = [{ id: researchId(851000), kind: "content", version: 1, relation: { kind: "base" },
+      boundaryBefore: { kind: "row_start" }, payload: { kind: "on_camera", presenterChoiceId: null },
+      playoutPolicy: "match_structural_interval" },
+    { ...slot, relation: { kind: "sequential" }, boundaryBefore: { kind: "spoken_word", anchor: anchor(2, "before") } }];
+    row.overlayEvents = [{ id: researchId(852000), version: 1, payload: { kind: "visual", payloadId: researchId(852001),
+      pictureKind: "intentional_placeholder", source: { kind: "intentional_placeholder", text: "Map" }, sourceUsage: null,
+      audioPolicy: "mute", framingPolicy: "contain" }, timing: { kind: "timed", start: { kind: "word", anchor: anchor(2, "before") },
+      end: { kind: "audible_word_end", anchor: anchor(3, "after") } } }];
+    expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
+
+    const framed = applyVisualSequenceEditV2(doc, row.primaryVisualSequence!.version, { kind: "set_on_camera_framing_range",
+      blockId: row.id, startTokenId: row.tokens[1]!.id, endTokenId: row.tokens[3]!.id, framing: "tight" });
+    expect(framed.ok, JSON.stringify(framed.diagnostics)).toBe(true);
+    const typed = applyRowEditV2(framed.document, framed.document.rowEditRevision ?? 0, { kind: "edit_narration_text",
+      rowId: row.id, startOffset: 12, endOffset: 16, insertedText: "there", editId: researchId(853000) });
+    expect(typed.ok, JSON.stringify(typed.diagnostics)).toBe(true);
+
+    const saved = typed.document.activeDraft.blocks[0]!;
+    if (saved.type !== "narration") throw new Error("Expected narration");
+    const slots = saved.primaryVisualSequence!.slots;
+    expect(slots.map((item) => item.kind === "content" && item.payload.kind === "on_camera" ? item.payload.framing : "clip"))
+      .toEqual(["wide", "tight", "clip"]);
+    expect(slots.at(-1)).toMatchObject({ boundaryBefore: { anchor: { quotedWord: "there" } } });
+    expect(saved.overlayEvents[0]!.timing).toMatchObject({ start: { anchor: { quotedWord: "there" } }, end: { anchor: { quotedWord: "now" } } });
+    expect(findYouTubePresentationOwnerV2(typed.document, row.id, slot.payload.payloadId)?.payload)
+      .toEqual({ ...slot.payload, youtubePresentation: page });
+    expect(validateScriptDocumentV2(typed.document).diagnostics).toEqual([]);
+  });
+  it("keeps the measurement and capture revision out of client player edits", () => {
+    const { doc, row } = fixture();
+    const base = gesture(doc, row.id, row.payload.payloadId, { kind: "set_player", rect: { x: 0, y: 0, width: 640, height: 360 } });
+    expect(validYouTubePresentationCommandV2(base)).toBe(true);
+    for (const edit of [
+      { kind: "set_player" }, { kind: "set_player", rect: { x: 0, y: 0, width: 640 } },
+      { kind: "set_player", rect: { x: 0, y: 0, width: 640, height: 360, revisionId: researchId(1) } },
+      { kind: "set_player", rect: { x: "0", y: 0, width: 640, height: 360 } },
+      { kind: "set_player", rect: null, measured: null },
+    ]) expect(validYouTubePresentationCommandV2({ ...base, edit })).toBe(false);
+  });
   it("refuses stale occurrence, wrong evidence, wrong pin and malformed or unresolved candidates without history", () => {
     const { doc, row } = fixture();
     const { frames, groups } = authored();
@@ -388,7 +488,7 @@ describe("atomic presentation gestures", () => {
       [cmd, { ...trusted, selectedSourceRange: { startFrame: 25, durationFrames: 35 } }],
       [cmd, { ...trusted, capture: { ...trusted.capture, revisionId: researchId(999999) } }],
       [cmd, { ...trusted, timing: { status: "cue_only" } }],
-      [{ ...cmd, edit: { kind: "set_authored", frames: [{ ...frames[0]!, crop: { x: 1200, y: 0, width: 640 } }], groups } }, trusted],
+      [{ ...cmd, edit: { kind: "set_authored", frames: [{ ...frames[0]!, crop: { x: 1280, y: 0, width: 640 } }], groups } }, trusted],
       [{ ...cmd, edit: { kind: "set_authored", frames: [{ ...frames[0]!, last: { ...word(1), ref: { ...word(1).ref, tokenId: "missing" } } }], groups } }, trusted],
     ] as [YouTubePresentationCommandV2, TrustedYouTubePresentationV2 | undefined][]) {
       const result = applyGesture(doc, command, evidence);

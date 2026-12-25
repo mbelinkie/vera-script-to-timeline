@@ -173,7 +173,7 @@ test("the close cap follows the last word's trailing space, or draws that space 
   mounted.dispose();
   const bare = fixture();
   bare.annotations.dispose();
-  const again = mountConnectors(bare.root, bare.saved, "1280x800");
+  const again = mountConnectors(bare.root, bare.saved, "1280x800", "editor");
   const last = bare.prose.querySelectorAll("[data-w]").at(-1);
   assert.equal(last.getAttribute("data-z34-tail"), "");
   assert.equal(last.nextElementSibling, caps(bare)[1]);
@@ -348,6 +348,14 @@ test("resize retains primary and overlay lanes when their own endpoint was edite
   }
 });
 
+test("Researcher and unknown access select the read-only overlay caps", async () => {
+  const { capTemplates } = await import("../../packages/project-service-host/browser/next/z34-connectors.js");
+  for (const role of ["researcher", null, undefined, "unknown"]) {
+    assert.deepEqual(capTemplates(role), capTemplates("viewer"));
+  }
+  assert.notDeepEqual(capTemplates("editor"), capTemplates("viewer"));
+});
+
 test("#1876 every row is measured before any row is written, so rows never restyle the script one by one", () => {
   const rows = Array.from({ length: 12 }, () => fixture());
   const root = rows[0].root, saved = rows[0].saved;
@@ -380,4 +388,48 @@ test("#1876 every row is measured before any row is written, so rows never resty
     Object.assign(Node.prototype, { getBoundingClientRect: read, insert, append });
     dom.createElement = create;
   }
+});
+
+test("transient cross-line cap movement reanchors existing row lanes and restores offsets without rebuilding", async () => {
+  const { refreshConnectorRow } = await import("../../packages/project-service-host/browser/next/z34-connectors.js");
+  const f = fixture();
+  const second = JSON.parse(JSON.stringify(f.block).replaceAll(/[0-9a-f]{8}(-[0-9a-f]{4}-)/gu, "deadbeef$1"));
+  f.saved.activeDraft.blocks.push(second);
+  const other = drawRow(f.saved, second);
+  f.root.append(other.band);
+  const mounted = mountConnectors(f.root, f.saved, "1280x800", "editor");
+  const cap = f.prose.querySelectorAll("[data-z22-cap]").find(node => node.getAttribute("data-z22-cap") === "start");
+  const initial = lanes(f), offsets = zones(f);
+  const lane = initial.find(node => node.getAttribute("data-z34-lane") === f.ranges[0].occurrenceId);
+  const initialTop = lane.style.top, initialOffsets = offsets.map(node => node.style.height);
+  // Model the actual flow contribution of existing alignment spacers in this fake DOM.
+  for (const card of f.cards) {
+    const natural = card.box.top;
+    card.getBoundingClientRect = () => {
+      const shift = f.right.children.slice(0, f.right.children.indexOf(card))
+        .filter(node => node.hasAttribute("data-z34-offset")).reduce((sum, node) => sum + parseInt(node.style.height, 10), 0);
+      return { ...card.box, top: natural + shift, bottom: natural + shift + card.box.height };
+    };
+  }
+  const otherRect = other.right.getBoundingClientRect;
+  other.right.getBoundingClientRect = () => { throw Error("unrelated row measured during drag"); };
+  cap.box.top = 100;
+  refreshConnectorRow(f.root, f.block.id);
+  assert.equal(lane.style.top, "103px");
+  assert.equal(offsets[0].style.height, "46px");
+  assert.ok(lanes(f).every((node, i) => node === initial[i]));
+  assert.ok(zones(f).every((node, i) => node === offsets[i]));
+  cap.box.top = 20;
+  refreshConnectorRow(f.root, f.block.id);
+  assert.equal(lane.style.top, initialTop);
+  assert.deepEqual(offsets.map(node => node.style.height), initialOffsets);
+  other.right.getBoundingClientRect = otherRect;
+  mounted.resize("1024x768");
+  const resized = lanes(f).find(node => node.getAttribute("data-z34-lane") === f.ranges[0].occurrenceId);
+  cap.box.top = 80;
+  refreshConnectorRow(f.root, f.block.id);
+  assert.equal(resized.style.top, "83px");
+  mounted.dispose();
+  refreshConnectorRow(f.root, f.block.id);
+  assert.equal(lanes(f).length, 0);
 });

@@ -39,6 +39,10 @@ from vera_timeline_agent.lower_third_native import (
     StudioGraphicError,
     lower_third_controls,
 )
+from vera_timeline_agent.media_preparation_support import (
+    sound_ends_too_early,
+    sound_starts_too_early,
+)
 from vera_timeline_agent.music_input import inspect_music, music_event_id
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.package_cache import (
@@ -57,6 +61,7 @@ from vera_timeline_agent.presenter_warning_validation import (
     _MUSIC_WARNING_CODES,
     OutputConsistencyError,
     _stable_compiler_id,
+    speech_over_narration_spans,
     validate_temporary_presenter_report,
 )
 from vera_timeline_agent.quote_box_native import QUOTE_BOX_TEMPLATE_REVISION
@@ -887,7 +892,7 @@ def _check_still_background(
     expected = (
         setting
         if isinstance(setting, dict)
-        and setting.get("mode") == "solid"
+        and setting.get("mode") in ("solid", "blurred_copy")
         and isinstance(treatment, dict)
         and treatment.get("kind") == "still_frame"
         and treatment.get("framingPolicy") == "contain"
@@ -1297,6 +1302,23 @@ def _validate_manifest_semantics(
         if event_kind in {"primary_visual", "overlay_visual"}:
             provenance = cast(JsonObject, event.get("provenance"))
             payload = authored_visuals.get(cast(str, provenance.get("payloadId")))
+            # Do not silently substitute the registered raster until the
+            # ordinary PDF composite import path is qualified.
+            if "ordinaryPdfComposite" in event:
+                raise _error(
+                    f"visual event {event_id} has a frozen ordinary PDF composite; "
+                    "this Resolve package does not yet consume its "
+                    "crop/sequence and mattes"
+                )
+            # Never deliver the bare clip where the writer asked for its page.
+            presentation = (payload or {}).get("youtubePresentation")
+            if "youtubePageComposite" in event or (
+                isinstance(presentation, dict) and presentation.get("enabled") is True
+            ):
+                raise _error(
+                    f"visual event {event_id} plays inside a YouTube page, "
+                    "which this Resolve package cannot include yet"
+                )
             authored_source = (payload or {}).get("source", {})
             selected_page = (
                 authored_source
@@ -2092,16 +2114,21 @@ def _validate_music_event(
             raise _error(f"music event {event_id} duration differs from signed span")
     cue_frames = record_end - record_start
     shared = {"gainDb", "level", "fadeInMs", "fadeOutMs"}
+    treatment = cast(JsonObject | None, dependencies.get("rowAudioTreatment"))
     if expected_role == "dialogue":
         acknowledged = settings.get("narrationOverlapAcknowledged") is True
         policy = (
             settings.get("overlapPolicy") == "allow_overlap"
             and "researchClipAudio" in span["source"]
             and "narrationOverlapAcknowledged" not in settings
-            and not legacy_speech
+            and (treatment is not None or not legacy_speech)
         )
         writer_confirmed = acknowledged and "overlapPolicy" not in settings
-        if not (writer_confirmed or policy) or set(settings) - shared - {
+        # The frozen treatment replaces the acknowledgment with a warning.
+        warned = treatment is not None and not (
+            {"narrationOverlapAcknowledged", "overlapPolicy"} & set(settings)
+        )
+        if not (writer_confirmed or policy or warned) or set(settings) - shared - {
             "narrationOverlapAcknowledged",
             "overlapPolicy",
         }:
@@ -2124,8 +2151,20 @@ def _validate_music_event(
         {"effects": 1, "dialogue": 2}.get(expected_role, 6), cue_frames // 2
     )
 
+    def saved_fade(edge: str) -> bool:
+        return f"fade{edge}Ms" in settings or f"fade{edge}Frames" in settings
+
     def fade_frames(edge: str) -> int:
         name = f"fade{edge}Ms"
+        if treatment is not None and not saved_fade(edge):
+            other = "Out" if edge == "In" else "In"
+            room = cue_frames - (fade_frames(other) if saved_fade(other) else 0)
+            milliseconds = _safe_frame(
+                treatment["defaultFadeMs"][expected_role], "default audio fade"
+            )
+            wanted = milliseconds * rate.numerator
+            units = 1000 * rate.denominator
+            return min((wanted + units - 1) // units, cue_frames // 2, room)
         if name not in settings:
             return default_fade
         if f"fade{edge}Frames" in settings:
@@ -2202,6 +2241,18 @@ def _validate_report_semantics(
             "build report event results do not cover the exact manifest event set"
         )
     diagnostics = cast(list[JsonObject], report.get("diagnostics"))
+    warned_speech = [
+        diagnostic["entity"]["id"]
+        for diagnostic in diagnostics
+        if diagnostic["code"] == "SPEECH_OVER_NARRATION"
+    ]
+    expected_speech = (
+        speech_over_narration_spans(events.values())
+        if "rowAudioTreatment" in dependencies
+        else set()
+    )
+    if sorted(warned_speech) != sorted(expected_speech):
+        raise _error("speech placed over narration must carry exactly one warning")
     manual_completion_count = len(temporary_presenter_events)
     for event_id, event in events.items():
         result = results[event_id]
@@ -2451,11 +2502,14 @@ def _validate_still_preparation(
     ):
         raise _error(f"prep {requirement_key} selected Page evidence differs")
 
-    solid_version = "one_solid_contain_png_frame_held_at_timeline_rate/v1"
-    if version != solid_version and any(
+    background_label = {
+        "one_solid_contain_png_frame_held_at_timeline_rate/v1": "solid",
+        "one_blurred_contain_png_frame_held_at_timeline_rate/v1": "blurred",
+    }.get(version if isinstance(version, str) else "")
+    if background_label is None and any(
         "stillBackground" in item for item in (inputs, binding, evidence)
     ):
-        raise _error(f"prep {requirement_key} legacy receipt has solid background")
+        raise _error(f"prep {requirement_key} legacy receipt has a still background")
     if version == "one_png_frame_held_at_timeline_rate/v1":
         if binding.get("mode") != "verified_reuse" or source != delivered:
             raise _error(f"prep {requirement_key} lacks verified PNG reuse evidence")
@@ -2471,16 +2525,23 @@ def _validate_still_preparation(
             raise _error(f"prep {requirement_key} has invalid still normalization")
         if orientation >= 5:
             width, height = height, width
-    elif version == solid_version:
+    elif background_label is not None:
+        blurred = background_label == "blurred"
         background = binding.get("stillBackground")
         orientation = evidence.get("orientation")
         normalizer = inputs.get("normalizerVersion")
         if (
             not isinstance(background, dict)
-            or set(background) != {"mode", "color", "width", "height"}
-            or background.get("mode") != "solid"
-            or not isinstance(background.get("color"), str)
-            or re.fullmatch(r"#[0-9a-f]{6}", background["color"]) is None
+            or set(background)
+            != {"mode", "width", "height", *(() if blurred else ("color",))}
+            or background.get("mode") != ("blurred_copy" if blurred else "solid")
+            or (
+                not blurred
+                and (
+                    not isinstance(background.get("color"), str)
+                    or re.fullmatch(r"#[0-9a-f]{6}", background["color"]) is None
+                )
+            )
             or type(background.get("width")) is not int
             or type(background.get("height")) is not int
             or not 1 <= background["width"] <= native_image_motion.MAX_STILL_EDGE
@@ -2499,7 +2560,9 @@ def _validate_still_preparation(
             != binding.get("authorizationReference")
             or identity_hash(inputs) != requirement_key
         ):
-            raise _error(f"prep {requirement_key} has invalid solid still receipt")
+            raise _error(
+                f"prep {requirement_key} has invalid {background_label} still receipt"
+            )
         width, height = background["width"], background["height"]
         if record.get("commands") != [
             [
@@ -2508,13 +2571,22 @@ def _validate_still_preparation(
                 "EXIF transpose",
                 "RGB to sRGB if profiled",
                 "RGB PNG",
-                "solid contain LANCZOS centered/v1",
-                background["color"],
+                *(
+                    [
+                        "blurred contain LANCZOS centered never enlarged/v1",
+                        "sigma 3% of short side",
+                        "brightness 60%",
+                    ]
+                    if blurred
+                    else ["solid contain LANCZOS centered/v1", background["color"]]
+                ),
                 str(width),
                 str(height),
             ]
         ]:
-            raise _error(f"prep {requirement_key} has invalid solid still recipe")
+            raise _error(
+                f"prep {requirement_key} has invalid {background_label} still recipe"
+            )
     else:
         raise _error(f"prep {requirement_key} has an unsupported still receipt")
 
@@ -2682,12 +2754,12 @@ def _validate_preparations(
             )
         elif "stillBackground" in binding or "stillBackground" in inputs:
             raise _error(
-                f"prep {requirement_key} solid background requires image probes"
+                f"prep {requirement_key} still background requires image probes"
             )
         if "stillBackground" in binding:
             timeline = manifest.get("timeline")
             if not isinstance(timeline, dict):
-                raise _error("solid still receipt requires timeline geometry")
+                raise _error("still background receipt requires timeline geometry")
             source_ids = {
                 item["id"]
                 for item in manifest.get("sources", [])
@@ -2700,7 +2772,7 @@ def _validate_preparations(
                 and event.get("provenance", {}).get("sourceId") in source_ids
             ]
             if not visual_events:
-                raise _error("solid still receipt has no referencing visual event")
+                raise _error("still background receipt has no referencing visual event")
             for event in visual_events:
                 _check_still_background(
                     event.get("pictureTreatment"),
@@ -2914,6 +2986,49 @@ def _validate_preparations(
                 raise _error(
                     f"prep {requirement_key} audio coordinates do not bind to P2"
                 )
+            video_rate = _fraction(
+                video_frame_map.get("decodedPackageFrameRate"),
+                f"prep {requirement_key} package-video frame rate",
+                positive=True,
+            )
+            if sound_starts_too_early(
+                video_logged_origin, audio_logged_origin, video_rate
+            ):
+                raise _error(
+                    f"prep {requirement_key} sound starts more than one source "
+                    "frame before the first picture"
+                )
+            if "silentTailSamples" in audio_record:
+                sound = Fraction(
+                    _source_sound_samples(
+                        source_probe, audio_stream_index, requirement_key
+                    ),
+                    source_rate,
+                )
+                if sound_ends_too_early(
+                    video_pts_origin
+                    + _safe_frame(
+                        video_frame_map.get("decodedPackageFrameCount"),
+                        f"prep {requirement_key} package-video frame count",
+                        positive=True,
+                    )
+                    / video_rate,
+                    audio_pts_origin + sound,
+                    video_rate,
+                ):
+                    raise _error(
+                        f"prep {requirement_key} sound ends more than one source "
+                        "frame before the last picture ends"
+                    )
+                silent_tail = resampled_exclusive - _ceil_fraction(sound * 48000)
+                if (
+                    not 0 < silent_tail < resampled_exclusive - resampled_first
+                    or audio_record["silentTailSamples"] != silent_tail
+                ):
+                    raise _error(
+                        f"prep {requirement_key} silent ending differs from its "
+                        "source sound"
+                    )
             if endpoint_error > Fraction(1, 48000):
                 raise _error(
                     f"prep {requirement_key} audio endpoint exceeds one sample"
@@ -2934,6 +3049,21 @@ def _validate_preparations(
 
     del document, report
     return prepared
+
+
+def _source_sound_samples(
+    probe: JsonObject, stream_index: int | None, requirement_key: str
+) -> int:
+    """Decoded samples in the source's sound, from its hash-bound probe."""
+    frames = probe.get("frames")
+    counts = [
+        frame.get("nb_samples")
+        for frame in (frames if isinstance(frames, list) else [])
+        if isinstance(frame, dict) and frame.get("stream_index") == stream_index
+    ]
+    if not counts or any(type(count) is not int or count <= 0 for count in counts):
+        raise _error(f"prep {requirement_key} has no decoded source-sound extent")
+    return sum(cast(list[int], counts))
 
 
 def _fusion_title_carrier(event_id: str, timeline: JsonObject) -> _InputArtifact:
@@ -2970,7 +3100,7 @@ def _still_credit_artifact(event: JsonObject, timeline: JsonObject) -> _InputArt
     )
 
 
-def _verify_solid_asset(
+def _verify_background_asset(
     path: Path, expected_hash: str, preparation: _Preparation
 ) -> None:
     background = preparation.record["binding"].get("stillBackground")
@@ -2980,7 +3110,7 @@ def _verify_solid_asset(
         path, expected_hash, preparation.record["deliveredProbe"]
     )
     if dimensions != (background["width"], background["height"]):
-        raise _error("solid still delivered bytes are not the verified RGB canvas")
+        raise _error("still background bytes are not the verified RGB canvas")
 
 
 def _media_artifacts(
@@ -3187,7 +3317,7 @@ def _media_artifacts(
             identity = _id_component(key.removeprefix("source:"), "source id")
             prep = prepared.get(sources[identity].get("preparationRequirementKey", ""))
             if prep is not None:
-                _verify_solid_asset(source_path, expected_hash, prep)
+                _verify_background_asset(source_path, expected_hash, prep)
             # Studio 21.1.1.10 parses numeric runs anywhere in PNG filenames
             # as image sequences, even when followed by "-still". Give new
             # authored-motion stills a reversible alphabet-only UUID basename.
@@ -3579,13 +3709,19 @@ def _delivery_view(
                 f"music-warning:{manifest['document']['documentId']}:"
                 f"{marker['supportingItemId']}:"
             )
-            music_warning = any(
-                event_id == _stable_compiler_id(marker_prefix + code)
-                for code in _MUSIC_WARNING_CODES
+            warning_code = next(
+                (
+                    code
+                    for code in _MUSIC_WARNING_CODES
+                    if event_id == _stable_compiler_id(marker_prefix + code)
+                ),
+                None,
             )
             name = (
-                "Music warning"
-                if music_warning
+                "Speech warning"
+                if warning_code == "SPEECH_OVER_NARRATION"
+                else "Music warning"
+                if warning_code is not None
                 else marker["text"]
                 if legacy_marker_names
                 else _authored_marker_title(event, document, manifest, report)
@@ -3767,7 +3903,7 @@ def _validate_delivery_view(
     }
     if set(sources) != expected_source_ids:
         raise _error("delivery view source set differs from its media events")
-    solid_still_source_ids = {
+    background_still_source_ids = {
         cast(str, event["provenance"]["sourceId"])
         for event in manifest["events"]
         if event["kind"] in {"primary_visual", "overlay_visual"}
@@ -3803,7 +3939,7 @@ def _validate_delivery_view(
                 relative.name
                 == f"{native_image_motion.native_still_stem(source_id)}.png"
             )
-        elif source_id in solid_still_source_ids:
+        elif source_id in background_still_source_ids:
             named_as_expected = (
                 source.get("kind") == "still"
                 and relative.name
@@ -5552,7 +5688,9 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             raise _error(f"manifest source {source_id} is absent from delivery view")
         prep = prepared.get(source.get("preparationRequirementKey", ""))
         if prep is not None:
-            _verify_solid_asset(project_root / view_source["path"], content_hash, prep)
+            _verify_background_asset(
+                project_root / view_source["path"], content_hash, prep
+            )
         artifacts[artifact_key] = _InputArtifact(
             artifact_key,
             project_root / view_source["path"],
@@ -5710,7 +5848,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             and not original_path.name.startswith(f"{source_id}.original.")
         ):
             raise _error(
-                f"solid still original {source_id} has a mismatched archive name"
+                f"still background original {source_id} has a mismatched archive name"
             )
         if _file_hash(original_path) != source["originalHash"]:
             raise _error(

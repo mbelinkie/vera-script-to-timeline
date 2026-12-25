@@ -1,8 +1,9 @@
+import { scriptPageRole } from "./authoring-role.js";
 import { z32Rows } from "./z32-card-model.js";
 import { z32Template } from "./z32-card-renderer.js";
 import { mountZ32Cards } from "./z32-card-mounts.js";
 
-const roleOf = ctx => ctx.savedProject.headerContext?.role;
+const roleOf = ctx => scriptPageRole(ctx.savedProject);
 export default {
   id: "z32-cards",
   styleOrder: 72,
@@ -24,7 +25,7 @@ export default {
   },
   mount(ctx) {
     const mounted = mountZ32Cards(ctx.requireSlot("z20Root"), ctx.savedProject.head.document,
-      ctx.viewport(), roleOf(ctx));
+      ctx.viewport(), roleOf(ctx), !!ctx.edits?.writable);
     ctx.defer(mounted.dispose);
     ctx.onResize(() => mounted.resize(ctx.viewport()));
   },

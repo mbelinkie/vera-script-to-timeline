@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import {
+  deserializeAuthoringDocumentV2, hasPresenterChoicesV2, presenterWordMarkV2, serializeAuthoringDocumentV2, validateScriptDocumentV2,
+} from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 
@@ -55,6 +57,22 @@ function refuseWithoutMutation(document: ScriptDocumentV2, raw: unknown, code: s
 }
 
 describe("Extras atomic duplicate-as-new", () => {
+  it("copies a row without its take choices, says so, and leaves the original's alone", () => {
+    const { document, row } = fixture();
+    const source = document.stash![0]!.rows[0] as NarrationBlockV2;
+    const token = row.tokens[0]!.id;
+    const words = { startTokenId: token, endTokenId: token, wordMarks: presenterWordMarkV2(token) };
+    source.presenterReadings = [{ id: id(700), readingId: id(701), words: { ...words, from: 0, to: 0 }, chosenBy: "editor" }];
+    source.presenterPickups = [{ id: id(702), words, note: "slower" }];
+    source.presenterShortlist = [{ id: id(703) }];
+    const before = structuredClone(document);
+    const result = applyExtrasStorageOperation(document, command([row.id]), allocator());
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.diagnostics).toMatchObject([{ code: "PRESENTER_CHOICES_NOT_COPIED", severity: "warning", blockId: row.id }]);
+    expect(hasPresenterChoicesV2(copied(result.document))).toBe(false);
+    expect(result.document.stash).toEqual(before.stash);
+  });
+
   it("duplicates an attached presentation once and reprojects its mirror", () => {
     const document = documentFor(id(2));
     document.id = id(1);

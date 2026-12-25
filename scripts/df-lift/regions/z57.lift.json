@@ -17,17 +17,15 @@
     ],
     [
       "--design",
-      "s03-r36",
+      "s03-r36-1934-row-menu",
       "--state",
-      "s03.default",
+      "s03.1934-row-menu",
       "--selector",
       "[data-cmt-rm-item=\"delete\"]",
       "--name",
       "z57-row-item",
       "--rules",
-      "2",
-      "--setup",
-      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-rowmenu=\\\"nrq30\\\"]\"}},{\"action\":\"press\",\"key\":\"Enter\"}]"
+      "2"
     ],
     [
       "--design",

@@ -32,6 +32,10 @@
         },
         "includeBeatNumbers": {
           "type": "boolean"
+        },
+        "includeNonSpokenAnnotations": {
+          "description": "False leaves stage directions and notes out of the text. Absent means true.",
+          "type": "boolean"
         }
       }
     },

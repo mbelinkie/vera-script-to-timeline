@@ -12,6 +12,7 @@ import type {
   PublicPageCaptureProvenanceV1,
   StagedObjectDescriptor,
 } from "@vera/contracts";
+import { PDF_PAGE_MAX_BYTES } from "@vera/contracts/pdf-page-representation";
 import { PNG } from "pngjs";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -28,6 +29,7 @@ import {
 } from "../src/crypto.js";
 import {
   applyPublicCaptureMigration,
+  applyPdfRepresentationMigration,
   SingleClientCaptureDatabase,
 } from "../src/database.js";
 import { RestrictedRequestCipher } from "../src/envelope.js";
@@ -38,9 +40,12 @@ import {
   CAPTURE_PROFILE_V1,
   OUTPUT_HEIGHT,
   OUTPUT_WIDTH,
+  YOUTUBE_WATCH_CAPTURE_PROFILE,
 } from "../src/profile.js";
 import { CaptureService } from "../src/service.js";
-import { previewAuthoringCapture, readPinnedLocalCapture, stageAuthoringCapture } from "../src/authoring-capture.js";
+import { previewAuthoringCapture, readPinnedLocalCapture, readPinnedLocalPdfCapture, stageAuthoringCapture } from "../src/authoring-capture.js";
+import type { PdfObservation, PdfObservationQualification } from "../src/pdf-observation.js";
+import type { CaptureObservationProvenance } from "../src/observation-provenance.js";
 import { retryPublicPagePicture } from "../src/page-pictures.js";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -99,11 +104,13 @@ interface Harness {
 async function harness(
   now: () => Date = () => new Date("2026-09-08T16:00:05.000Z"),
   projectAuthorization: ProjectAuthorizationPort = authorization,
+  inspectQualifiedPdf?: PdfObservationQualification["inspect"],
 ): Promise<Harness> {
   const db = new PGlite();
   databases.push(db);
   await db.waitReady;
   await applyPublicCaptureMigration(db);
+  if (inspectQualifiedPdf) await applyPdfRepresentationMigration(db);
   await db.query(
     `UPDATE public_page_capture_settings SET enabled = true
       WHERE setting_name = 'public_page_capture_execution'`,
@@ -111,6 +118,7 @@ async function harness(
   const objects = new MemoryImmutableObjectStore();
   const service = new CaptureService({
     authorization: projectAuthorization,
+    ...(inspectQualifiedPdf ? { inspectQualifiedPdf } : {}),
     capabilities: new CapabilitySigner(Buffer.alloc(32, 2)),
     cipher: new RestrictedRequestCipher(Buffer.alloc(32, 1)),
     database: new SingleClientCaptureDatabase(db),
@@ -127,8 +135,8 @@ async function harness(
   return { db, objects, service };
 }
 
-function raster(red = 255): Buffer {
-  const png = new PNG({ width: OUTPUT_WIDTH, height: OUTPUT_HEIGHT, colorType: 6 });
+function raster(red = 255, width = OUTPUT_WIDTH, height = OUTPUT_HEIGHT): Buffer {
+  const png = new PNG({ width, height, colorType: 6 });
   png.data.fill(255);
   png.data[0] = red;
   return PNG.sync.write(png, { colorType: 6 });
@@ -145,7 +153,8 @@ function proof(assignment: LeaseAssignment, attemptId: string | null): LeaseProo
   };
 }
 
-async function createCapture(service: CaptureService): Promise<string> {
+async function createCapture(service: CaptureService, qualified = false): Promise<string> {
+  const profile = qualified ? YOUTUBE_WATCH_CAPTURE_PROFILE : CAPTURE_PROFILE_V1;
   const result = await service.createCapture(
     {
       schemaVersion: "public-page-capture-api/v1",
@@ -153,11 +162,11 @@ async function createCapture(service: CaptureService): Promise<string> {
       projectId: PROJECT_ID,
       clientRequestId: randomUUID(),
       idempotencyKey: randomUUID(),
-      requestedUrl: "https://capture.example.org/story?edition=public",
+      requestedUrl: qualified ? "https://www.youtube.com/watch?v=abcdefghijk" : "https://capture.example.org/story?edition=public",
       regionIntent: { kind: "full_viewport" },
       acquisitionPolicy: { kind: "now" },
-      captureProfileId: CAPTURE_PROFILE_V1.profileId,
-      captureProfileVersion: CAPTURE_PROFILE_V1.profileVersion,
+      captureProfileId: profile.profileId,
+      captureProfileVersion: profile.profileVersion,
     },
     PRINCIPAL,
   );
@@ -195,7 +204,7 @@ function provenanceBytes(
   rasterBytes: Buffer,
   warningCodes: readonly string[] = [],
 ): Buffer {
-  const value = structuredClone(FIXTURE);
+  const value: CaptureObservationProvenance = structuredClone(FIXTURE);
   value.identity = {
     projectId: assignment.projectId,
     captureId: assignment.captureId,
@@ -218,13 +227,24 @@ function provenanceBytes(
     byteLength: rasterBytes.byteLength,
     mediaType: "image/png",
   };
-  value.output!.width = OUTPUT_WIDTH as 3840;
-  value.output!.height = OUTPUT_HEIGHT as 2160;
+  const width = assignment.profile.render.viewportWidth * assignment.profile.render.deviceScaleFactor;
+  const height = assignment.profile.render.viewportHeight * assignment.profile.render.deviceScaleFactor;
+  value.output!.width = width;
+  value.output!.height = height;
+  if (assignment.profile.profileVersion === 4) {
+    value.schemaVersion = "public-page-capture-provenance/v2";
+    value.request.captureProfileId = "vera-public-page-capture-v4";
+    value.runtime.userAgentProfile = "vera-public-page-capture-v4";
+    value.runtime.viewport = { width: 640, height: 1440 };
+    value.runtime.deviceScaleFactor = 3;
+    value.runtime.sandbox = "synthetic_fixture";
+    value.network.evidenceClass = "synthetic";
+    value.timing.retryBudget = 0;
+  }
   value.output!.capturedRegion = {
     x: 0,
     y: 0,
-    width: OUTPUT_WIDTH,
-    height: OUTPUT_HEIGHT,
+    width, height,
   };
   value.honesty.warnings = warningCodes.map((code) => ({
     code,
@@ -282,6 +302,7 @@ async function stageForCommit(
   service: CaptureService,
   rasterBytes: Buffer,
   warningCodes: readonly string[] = [],
+  qualified = false,
 ): Promise<{
   readonly assignment: LeaseAssignment;
   readonly proof: LeaseProof;
@@ -292,7 +313,7 @@ async function stageForCommit(
     messageType: "claim_lease",
     clientRequestId: randomUUID(),
     workerInstallationId: WORKER_ID,
-    supportedProfileDigests: [CAPTURE_PROFILE_V1.profileDigest],
+    supportedProfileDigests: [qualified ? YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest : CAPTURE_PROFILE_V1.profileDigest],
   });
   const started = await service.startAttempt({
     schemaVersion: "public-page-capture-worker/v1",
@@ -336,8 +357,8 @@ async function stageForCommit(
     digest: stagedRaster.digest,
     byteLength: stagedRaster.byteLength,
     mimeType: "image/png",
-    width: OUTPUT_WIDTH,
-    height: OUTPUT_HEIGHT,
+    width: claimed.assignment.profile.render.viewportWidth * claimed.assignment.profile.render.deviceScaleFactor,
+    height: claimed.assignment.profile.render.viewportHeight * claimed.assignment.profile.render.deviceScaleFactor,
     encoding: "png",
     color: "srgb",
     alpha: "opaque",
@@ -443,6 +464,99 @@ afterEach(async () => {
 });
 
 describe("atomic capture commit", () => {
+  it("qualifies a watch PDF atomically, reads only its exact protected pin, and retains PNG fallback", async () => {
+    const box = { x: 0, y: 0, width: 480, height: 1080 };
+    const inspect: PdfObservationQualification["inspect"] = async () => ({
+      pageCount: 1, encrypted: false, rotation: 0, userUnit: 1,
+      mediaBox: box, cropBox: box, scopeVerified: true, registrationVerified: true, textLayerVerified: true,
+    });
+    const { db, service } = await harness(undefined, authorization, inspect);
+    const captureId = await createCapture(service, true);
+    await queue(service, captureId, 1);
+    const png = raster(255, 1920, 4320);
+    const pdf = Buffer.from("%PDF-1.7\nsynthetic storage fixture");
+    const candidate: Extract<PdfObservation, { outcome: "pdf" }> = { outcome: "pdf", bytes: pdf, digest: sha256(pdf), byteLength: pdf.length,
+      rasterDigest: sha256(png), pageBox: box, playerRect: { x: 10, y: 50, width: 600, height: 338 },
+      viewport: { width: 640, height: 1440 }, deviceScaleFactor: 3, printMilliseconds: 42, words: [] };
+    const staged = await stageForCommit(service, png, [], true);
+    const { revision } = await service.commitAttempt(staged.request, candidate);
+    expect(revision.artifact).toMatchObject({ width: 1920, height: 4320, digest: sha256(png) });
+    expect(await db.query("SELECT count(*)::int AS count FROM capture_revision_pdf_representations")).toMatchObject({ rows: [{ count: 1 }] });
+    const target: DraftOccurrenceReference = { projectId: PROJECT_ID, kind: "draft_occurrence",
+      resourceId: randomUUID(), resourceVersionDigest: sha256("saved"), occurrenceId: randomUUID() };
+    await expect(service.readPageRepresentationManifest(PROJECT_ID, revision.revisionId, target, PRINCIPAL)).rejects.toMatchObject({ code: "resource_not_found" });
+    await service.addExplicitPin({ schemaVersion: "public-page-capture-api/v1", messageType: "add_explicit_pin",
+      projectId: PROJECT_ID, revisionId: revision.revisionId, clientRequestId: randomUUID(),
+      idempotencyKey: randomUUID(), source: target }, PRINCIPAL);
+    const retained = await service.readPageRepresentationManifest(PROJECT_ID, revision.revisionId, target, PRINCIPAL);
+    expect(retained?.manifest.outcome).toBe("pdf");
+    if (!retained || retained.manifest.outcome !== "pdf") throw new Error("Missing qualified PDF.");
+    const pin = { projectId: PROJECT_ID, captureId, revisionId: revision.revisionId,
+      rasterArtifactId: revision.artifact.artifactId, rasterDigest: sha256(png),
+      manifestDigest: retained.manifestDigest, pdfArtifactId: retained.manifest.pdf.artifactId, pdfDigest: sha256(pdf) };
+    expect((await readPinnedLocalPdfCapture(service, { pin, selectionReferenceDigest: target.resourceVersionDigest }, target, PRINCIPAL)).bytes).toEqual(pdf);
+    const pdfReads = async () => (await service.getAuditEvents(PROJECT_ID, captureId, PRINCIPAL)).events
+      .filter(({ eventType, safeDetails }) => eventType === "artifact_read" && safeDetails.kind === "capture_pdf");
+    expect(await pdfReads()).toMatchObject([{ primaryObjectKind: "capture_revision", primaryObjectId: revision.revisionId,
+      principal: PRINCIPAL, resultCode: "served", safeDetails: { artifactId: pin.pdfArtifactId,
+        accessClass: "project_visual", authorizationDecisionId: expect.any(String) as string, referenceKind: "draft_occurrence" } }]);
+    await expect(service.readPinnedPdfArtifact({ ...pin, pdfDigest: sha256("changed") }, target, PRINCIPAL)).rejects.toMatchObject({ code: "object_verification_unavailable" });
+    // A refused PDF was not served.
+    expect(await pdfReads()).toHaveLength(1);
+    await expect(db.query("UPDATE capture_revision_pdf_representations SET manifest=manifest")).rejects.toThrow();
+    expect((await service.readRasterArtifact(PROJECT_ID, revision.revisionId, target, PRINCIPAL)).bytes).toEqual(png);
+    await queue(service, captureId, 2);
+    const next = await stageForCommit(service, png, [], true);
+    const fallback = await service.commitAttempt(next.request, { ...candidate, rasterDigest: sha256("wrong") });
+    expect(fallback.revision.artifact.digest).toBe(sha256(png));
+    expect(await db.query("SELECT manifest->>'outcome' AS outcome FROM capture_revision_pdf_representations WHERE revision_id=$1", [fallback.revision.revisionId])).toMatchObject({ rows: [{ outcome: "raster_only" }] });
+  }, 60_000);
+
+  it("records the size and print time of a PDF the commit refuses", async () => {
+    const box = { x: 0, y: 0, width: 480, height: 1080 };
+    const { db, service } = await harness(undefined, authorization, async () => ({
+      pageCount: 2, encrypted: false, rotation: 0, userUnit: 1,
+      mediaBox: box, cropBox: box, scopeVerified: true, registrationVerified: true, textLayerVerified: true,
+    }));
+    const captureId = await createCapture(service, true);
+    const png = raster(255, 1920, 4320);
+    const tooLarge = Buffer.alloc(PDF_PAGE_MAX_BYTES + 1, "%PDF-");
+    let sequence = 0;
+    for (const { bytes, reason } of [
+      { bytes: Buffer.from("%PDF-1.7\nrefused by the inspector"), reason: "unsupported_geometry" },
+      { bytes: tooLarge, reason: "resource_limit" },
+    ]) {
+      await queue(service, captureId, sequence += 1);
+      const { request } = await stageForCommit(service, png, [], true);
+      const { revision } = await service.commitAttempt(request, { outcome: "pdf", bytes, digest: sha256(bytes),
+        byteLength: bytes.length, rasterDigest: sha256(png), pageBox: box,
+        playerRect: { x: 10, y: 50, width: 600, height: 338 }, viewport: { width: 640, height: 1440 },
+        deviceScaleFactor: 3, printMilliseconds: 42, words: [] });
+      expect(revision.artifact.digest).toBe(sha256(png));
+      expect((await db.query(`SELECT manifest->>'reason' AS reason, resource_envelope
+        FROM capture_revision_pdf_representations WHERE revision_id=$1`, [revision.revisionId])).rows).toEqual([{ reason,
+        resource_envelope: { rasterByteLength: png.length, pdfByteLength: bytes.length, printMilliseconds: 42, failureCode: reason } }]);
+    }
+  }, 60_000);
+
+  it("keeps a capture made before the PDF expansion readable, with no PDF added", async () => {
+    const { db, service } = await harness();
+    const captureId = await createCapture(service);
+    await queue(service, captureId, 1);
+    const png = raster();
+    const { response } = await runAndCommit(service, png);
+    const { revisionId } = response.revision;
+    const target: DraftOccurrenceReference = { projectId: PROJECT_ID, kind: "draft_occurrence",
+      resourceId: randomUUID(), resourceVersionDigest: sha256("saved"), occurrenceId: randomUUID() };
+    await service.addExplicitPin({ schemaVersion: "public-page-capture-api/v1", messageType: "add_explicit_pin",
+      projectId: PROJECT_ID, revisionId, clientRequestId: randomUUID(), idempotencyKey: randomUUID(), source: target }, PRINCIPAL);
+    // As for any migration, execution is off while it runs.
+    await db.query("UPDATE public_page_capture_settings SET enabled = false WHERE setting_name = 'public_page_capture_execution'");
+    await applyPdfRepresentationMigration(db);
+    expect((await service.readRasterArtifact(PROJECT_ID, revisionId, target, PRINCIPAL)).bytes).toEqual(png);
+    expect(await service.readPageRepresentationManifest(PROJECT_ID, revisionId, target, PRINCIPAL)).toBeNull();
+  }, 60_000);
+
   it("publishes one complete 4K revision and recovers a lost response", async () => {
     const { db, service } = await harness();
     const captureId = await createCapture(service);

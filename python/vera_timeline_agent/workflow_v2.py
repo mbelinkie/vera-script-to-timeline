@@ -466,8 +466,15 @@ def _load_attestation(path: Path, expected_sha256: str) -> tuple[dict[str, Any],
     return value, root
 
 
-def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackageV2:
-    """Load a closed v2 handoff after independently rehashing all package bytes."""
+def load_verified_package_v2(
+    path: Path, expected_sha256: str, *, allow_missing_media: bool = False
+) -> VerifiedPackageV2:
+    """Load a closed v2 handoff after independently rehashing all package bytes.
+
+    Reporting an edit never reads media bytes, so it may pass
+    ``allow_missing_media`` to tolerate attested files absent from ``Media/``.
+    Changed, extra or other missing files are always refused.
+    """
     attestation_path = Path(path)
     attestation, root = _load_attestation(attestation_path, expected_sha256)
     build_id = cast(str, attestation["buildId"])
@@ -485,9 +492,19 @@ def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackag
         _raw_hash(digest, "attested package file hash")
 
     inventory = _inventory(root)
-    if attestation["packageFiles"] != inventory:
+    attested = attestation["packageFiles"]
+    expected_inventory = attested
+    if allow_missing_media and isinstance(attested, list):
+        present = {entry["path"] for entry in inventory}
+        expected_inventory = [
+            entry
+            for entry in attested
+            if entry["path"] in present or not entry["path"].startswith("Media/")
+        ]
+    if expected_inventory != inventory:
         raise WorkflowV2Error("package inventory changed after verification")
-    inventory_by_path = {entry["path"]: entry for entry in inventory}
+    # A missing file keeps its attested hash, which the receipt must also match.
+    inventory_by_path = {entry["path"]: entry for entry in attested}
     receipt_rel = f"{build_relative}/package-verification.json"
     for filename in expected_file_map:
         relative = f"{build_relative}/{filename}"
@@ -783,7 +800,7 @@ def _validate_view(
         expected_area = "Narration" if kind == "audio" else "Resolved"
         source_basename = PurePosixPath(parts[2]).name if len(parts) == 3 else ""
         # Preserve the attested legacy names. Newly derived stills with motion
-        # or a solid background use an alphabet-only UUID stem, since Resolve
+        # or a baked background use an alphabet-only UUID stem, since Resolve
         # treats ANY decimal run in a PNG filename as a numbered sequence.
         safe_name = source_basename.startswith(source_id + ".") or (
             (

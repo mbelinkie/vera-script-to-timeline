@@ -1,13 +1,14 @@
 import { captureSavedCommentAnchor } from "../live-authoring.js";
+import { isAuthoringRole, canEditAuthoring } from "./authoring-role.js";
 
 // Narrow, page-scoped account authority for comment editing only. No lease on read,
 // no local session proof, no document writer and no lease stored in the saved receipt.
 const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
-const editor = role => role === "producer" || role === "editor";
+const OWN = ["edit", "delete"];
 const denied = () => Object.assign(new Error("Comment editing access changed."), {status: 403});
 
 export function createCommentAccountCapability({mode, projectId, access, headers, request = fetch, capture = captureSavedCommentAnchor}) {
-  if (mode !== "account" || !uuid(projectId) || !uuid(access?.actorId) || !["producer", "editor", "viewer"].includes(access.role) ||
+  if (mode !== "account" || !uuid(projectId) || !uuid(access?.actorId) || !isAuthoringRole(access.role) ||
       !Number.isSafeInteger(access.membershipVersion) || access.membershipVersion < 1 ||
       typeof headers?.["X-VERA-CSRF"] !== "string" || !headers["X-VERA-CSRF"]) return null;
   const basis = {...access};
@@ -34,7 +35,8 @@ export function createCommentAccountCapability({mode, projectId, access, headers
   }
   async function verify() {
     const current = await send("/access");
-    if (current?.actorId !== basis.actorId || current.role !== basis.role || current.membershipVersion !== basis.membershipVersion) {
+    if (current?.actorId !== basis.actorId || current.role !== basis.role || current.membershipVersion !== basis.membershipVersion ||
+        current.admissionGeneration !== basis.admissionGeneration) {
       dispose();
       throw denied();
     }
@@ -42,7 +44,9 @@ export function createCommentAccountCapability({mode, projectId, access, headers
   return Object.freeze({
     get active() { return !lifetime.signal.aborted; },
     projectId,
-    get canStatus() { return editor(basis.role) && !lifetime.signal.aborted; },
+    /** The signed-in person, to tell their own messages from everyone else's. */
+    actorId: basis.actorId,
+    get canStatus() { return canEditAuthoring(basis.role) && !lifetime.signal.aborted; },
     dispose,
     async capture(head, anchor) {
       if (busy || head?.projectId !== projectId || anchor?.kind !== "text") return null;
@@ -63,8 +67,17 @@ export function createCommentAccountCapability({mode, projectId, access, headers
         return await send("/comments/operations", "POST", input);
       } finally { busy = false; }
     },
+    // Changing your own message needs no editing lease, in any role. The server checks whose it is.
+    async own(input) {
+      if (busy || !OWN.includes(input?.operation?.kind)) throw denied();
+      busy = true;
+      try {
+        await verify();
+        return await send("/comments/operations", "POST", input);
+      } finally { busy = false; }
+    },
     async status(input) {
-      if (busy || !editor(basis.role) || !["resolve", "reopen"].includes(input?.operation?.kind)) throw denied();
+      if (busy || !canEditAuthoring(basis.role) || !["resolve", "reopen"].includes(input?.operation?.kind)) throw denied();
       busy = true;
       try {
         await verify();

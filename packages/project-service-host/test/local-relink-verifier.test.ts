@@ -12,7 +12,7 @@ import type { NarrationBlockV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@ver
 import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlPool } from "@vera/project-authorization";
 import {
   applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
-  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService, type LocalFileRelinkSave,
+  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration, ProjectDocumentService, type LocalFileRelinkSave,
 } from "@vera/project-documents";
 import { expect, it } from "vitest";
 
@@ -66,8 +66,8 @@ async function workerFixture() {
   await writeFile(join(dir, "worker.py"), WORKER);
   await writeFile(join(dir, "picked", "still.png"), bytes);
   /** Import (no relink ID) or relink the file of this name in the picked folder. */
-  const run = (picked: string, relinkId = "") => execFileSync(python, [join(dir, "worker.py"), dir, ids.projectId,
-    ids.importId, ids.assetId, ids.mediaReferenceId, picked, relinkId],
+  const run = (picked: string, relinkId = "", { importId, assetId }: { importId: string; assetId: string } = ids) => execFileSync(python, [join(dir, "worker.py"),
+    dir, ids.projectId, importId, assetId, ids.mediaReferenceId, picked, relinkId],
   { env: { ...process.env, PYTHONPATH: join(repository, "python") }, encoding: "utf8", timeout: 60_000 }).trim();
   const copy = join(dir, "project", "Media", "Local Images", ids.assetId, "still.png");
   const roots = { projectRoot: join(dir, "project"), stateRoot: join(dir, "state") };
@@ -87,6 +87,7 @@ async function openProject(w: Fixture) {
   await applyProjectHistoryMigration(db);
   await applyProjectIdeasMigration(db);
   await applyProjectSubtitleCopiesMigration(db);
+  await applyProjectDictionaryMigration(db);
   const pool: SqlPool = { connect: async () => db };
   const auth = new ProjectAuthorizationService(pool);
   const service = new ProjectDocumentService(pool, auth, undefined, undefined, undefined, createLocalRelinkVerifier(w.roots));
@@ -211,5 +212,51 @@ it("#945 confirms only the file the worker published for this request, resolved 
     await rename(folder, join(w.dir, "aside", "folder"));
     await symlink(join(w.dir, "aside", "folder"), folder);
     expect(await confirm()).toBeNull();
+  } finally { await w.close(); }
+}, 120_000);
+
+it("#1016 confirms the import this pick restored when two imports share a media reference", async () => {
+  const w = await workerFixture();
+  try {
+    const { projectId, mediaReferenceId } = w.ids;
+    // Receipts are read in name order: the missing copy's import sorts first.
+    const first = { importId: `00000000${randomUUID().slice(8)}`, assetId: randomUUID() };
+    const second = { importId: `ffffffff${randomUUID().slice(8)}`, assetId: randomUUID() };
+    const copyOf = (ids: typeof first) => join(w.dir, "project", "Media", "Local Images", ids.assetId, "still.png");
+    const lose = (ids: typeof first) => rename(copyOf(ids), join(w.dir, "aside", randomUUID()));
+    const confirm = (relinkId: string) => createLocalRelinkVerifier(w.roots).confirm(projectId, mediaReferenceId, relinkId);
+    for (const ids of [first, second]) {
+      expect(w.run("still.png", "", ids)).toBe("completed");
+      await lose(ids);
+    }
+    const id = randomUUID();
+    expect(w.run("still.png", id, second)).toBe("relinked");
+    expect(await confirm(id)).toEqual({ expected: content, measured: content });
+    expect(await confirm(randomUUID())).toBeNull();
+    // The other import's copy is no evidence once the restored one is gone.
+    const other = randomUUID();
+    expect(w.run("still.png", other, first)).toBe("relinked");
+    await lose(second);
+    expect(await confirm(id)).toBeNull();
+    expect(await confirm(other)).toEqual({ expected: content, measured: content });
+  } finally { await w.close(); }
+}, 120_000);
+
+it("#1016 refuses a media reference whose imports hold different content", async () => {
+  const w = await workerFixture();
+  try {
+    const { projectId, mediaReferenceId } = w.ids;
+    const first = { importId: `00000000${randomUUID().slice(8)}`, assetId: randomUUID() };
+    const second = { importId: `ffffffff${randomUUID().slice(8)}`, assetId: randomUUID() };
+    expect(w.run("still.png", "", first)).toBe("completed");
+    const different = Buffer.concat([bytes, Buffer.from("another synthetic picture")]);
+    await writeFile(join(w.dir, "payload.bin"), different); // what the operator grant expects
+    await writeFile(join(w.dir, "picked", "other.png"), different);
+    expect(w.run("other.png", "", second)).toBe("completed");
+    await rename(join(w.dir, "project", "Media", "Local Images", second.assetId, "other.png"), join(w.dir, "aside", "other"));
+    const id = randomUUID();
+    expect(w.run("other.png", id, second)).toBe("relinked");
+    // The clip names only the shared reference, so nothing says which picture it used.
+    expect(await createLocalRelinkVerifier(w.roots).confirm(projectId, mediaReferenceId, id)).toBeNull();
   } finally { await w.close(); }
 }, 120_000);

@@ -404,7 +404,8 @@ The sparse ten-second Quiet fixture initially refused non-vacuity; the accepted
 fixture adds a separate Full reference, not looser thresholds.
 
 **Reuse/delta:** projection preserves selected PCM unchanged and adds only the
-terminal frame remainder, less than half a frame, for a complete prepared
+terminal frame remainder, less than one timeline frame (#1964; Studio has only
+rendered the two remainders above, both under half a frame), for a complete prepared
 interval with exact native start and authored rounded duration. Other fractional
 source ranges retain refusal. Recheck a changed source/interval/projection with
 the same-MOV edge/gain/zero-tail delta. This is source sound, not a spanning bed,
@@ -1461,6 +1462,21 @@ shape. #327 regenerated its fixture against that revision and passed the
 normal build, save/close/reopen and full verification on November 13. The
 eight-second timeline took 69.51 seconds and published its two-row map.
 
+**The same clip reads differently in 21.2.0 and 21.2.1.** In
+[#1553](investigations/issue-1403/inbound-readback.md), full 48-frame WAV
+clips reported source `0,47` in Studio **21.2.0 build 6** and `0,48` in
+**21.2.1 build 7**, on the same saved timeline. Once trimmed, 21.2.0 also
+reported the exclusive end (`0,36`). Compare the frames used, not the raw
+end, when a project may be reopened in another version.
+
+**Audio that ends inside its last frame reads two frames short in 21.2.0.**
+Measured on 144 generated 48 kHz WAV clips at 23.976, 24, 25 and 30 fps. A
+47.25-frame file placed as 48 frames reported `0,46` in 21.2.0 and `0,48` in
+21.2.1, on the same saved timeline. At 24 fps an exact 452-frame file also
+read two short. Trimming the head keeps the short end; trimming the tail by
+even one frame makes it exact. 21.2.1 was exact on every clip. The source
+times agreed between versions.
+
 ### RK-47 — Take replacement kept the dissolve that delete and reappend removed
 
 **Measured on Studio 21.1.1 build 10, Local scripting.**
@@ -1641,6 +1657,34 @@ clips kept their IDs and scripted grade, zoom, clip colour, marker, OFX
 effect and level. A Cross Dissolve added outside the script on the cut that
 had to open made the command refuse in its plan, before any write. A placed
 audio clip arrived with a Green clip colour that the command clears.
+
+**#593 slice 1 delta: one changed row at a time.** Measured on Studio **21.2.0
+build 6**, Local scripting (`--resolve-app`), Intel Mac, December 2, 2026, two
+disposable projects built by the normal CLI from generated 24 fps media (three
+rows of 48 frames; the script makes row A 72 frames and row C 24). Hand work
+was set by script, not in the GUI: an Orange clip colour and 1.3 zoom on row
+B's picture and one clip on V2. The update command now plans each changed row
+against the live timeline and shows which can be chosen alone.
+
+- **Choose A only.** Row A grew to `[0,72)`, its new narration replaced the old
+  clip, and rows B and C only moved (to 72 and 120) with their clip IDs, B's
+  colour and zoom, and the V2 clip (moved to 72 with B) unchanged. C kept its
+  old 48 frames. The archive read back at its original `[0,144)` geometry
+  with the original colour and zoom, and the reopened original read back
+  at 168 frames.
+- **Chain.** The folder of that update is a `mixed` baseline (`timeline-update.json`
+  with `mode: "mixed"` and the chosen rows). Running the same script from it
+  showed only row C as pending; applying it shrank C to 24 frames (the last
+  row: the timeline end followed the last clip, reopened at 144) and the
+  folder was then a normal `full` baseline.
+- **Refusal before any write.** A V2 clip over the A|B cut (frames 40-56)
+  made row A, whose growth would move B but not A, refuse in the plan ("a clip
+  you added ... sits over rows that move by different amounts"); `--rows 1`
+  exited 2 with the timeline unchanged and no archive, while `--all-safe-rows`
+  applied row C alone, left A out of sync and read back `[0,120)`.
+- Not covered by this slice: added, removed or reordered rows, clips moved or
+  trimmed by hand in Resolve, and the transition and music-bed run through
+  the production build on 21.2. Hand changes here were made by script.
 
 ### RK-52 — Presenter takes cut into a normal build from a graded compound
 

@@ -274,7 +274,7 @@ it("#828 reconnects and saves buffered edits after the service cannot complete a
         }
       };
     });
-    await editor.goto(h.origin + `/?project=${h.projectId}`);
+    await editor.goto(h.origin + `/classic?project=${h.projectId}`);
     const status = () => editor.locator("#save-status").innerText();
     const row = editor.locator("[data-narration-editor]").first();
     const leaseCount = async () => {
@@ -375,12 +375,21 @@ it("#1095 reloads a retained offline draft in the browser while showing the rest
     let offline = false;
     let returningAfterRestore = false;
     let reconnectTickets = 0;
+    let holdAttempt = false;
+    let attemptHeld = false;
+    let failHeldAttempt!: () => void;
+    const heldAttempt = new Promise<void>((resolve) => { failHeldAttempt = resolve; });
     await editor.route(`**${collaborationPath(h)}-ticket`, async (route) => {
+      if (offline && holdAttempt) {
+        attemptHeld = true;
+        await heldAttempt;
+        return await route.abort();
+      }
       if (offline) return await route.abort();
       if (returningAfterRestore && ++reconnectTickets === 2) await restoredHeadTicket.promise;
       await route.continue();
     });
-    await editor.goto(`/?project=${h.projectId}`);
+    await editor.goto(`/classic?project=${h.projectId}`);
     const sync = () => editor.locator(".collaboration-panel__sync").innerText();
     const row = editor.locator("[data-narration-editor]").first();
     const drafts = () => editor.evaluate("import('/app.js').then(app => app.currentLiveAuthoring().read().retainedRestoreDrafts)");
@@ -421,9 +430,15 @@ it("#1095 reloads a retained offline draft in the browser while showing the rest
     const restored = await restore.json() as { revision: number; digest: string };
     // The replacement connection must start even when backoff timers cannot run.
     await editor.clock.pauseAt(await editor.evaluate(() => Date.now() + 1000));
+    // Retry must also work while an earlier attempt is still under way and about to fail.
+    const retry = () => editor.evaluate("import('/app.js').then(app => app.currentLiveAuthoring().retry())");
+    holdAttempt = true;
+    await retry();
+    await expect.poll(() => attemptHeld).toBe(true);
     returningAfterRestore = true;
     offline = false;
-    await editor.evaluate("import('/app.js').then(app => app.currentLiveAuthoring().retry())");
+    await retry();
+    failHeldAttempt();
     await expect.poll(() => reconnectTickets, { timeout: 10_000 }).toBe(2);
     const visibleNarration = editor.locator('.script-row[data-row-kind="narration"] .narration-text').first();
     expect(await visibleNarration.innerText()).toBe(offlineText);

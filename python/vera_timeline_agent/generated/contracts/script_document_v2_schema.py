@@ -242,6 +242,23 @@ class ImageMotionV14(TypedDict):
 type ImageMotionV1 = ImageMotionV13 | ImageMotionV14
 
 
+class YouTubePresentationPlayerRectV2(TypedDict):
+    revisionId: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class YouTubePresentationCommentRectV2(TypedDict):
+    revisionId: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+    textRight: NotRequired[float]
+
+
 class YouTubePresentationCapturePinV2(TypedDict):
     captureId: EntityId
     revisionId: EntityId
@@ -278,6 +295,7 @@ class YouTubePresentationFrameV2(TypedDict):
     last: YouTubePresentationWordV2
     crop: YouTubePresentationCropV2
     outgoing: Literal["ease", "linear", "cut"]
+    preset: NotRequired[Literal["whole_player", "video", "details", "top_comment"]]
 
 
 class YouTubePresentationBoxV2(TypedDict):
@@ -306,6 +324,7 @@ class PrimaryVisualPayload1(TypedDict):
     kind: Literal["on_camera"]
     presenterChoiceId: EntityId | None
     framing: NotRequired[Literal["wide", "tight"]]
+    framingBy: NotRequired[Literal["vera"]]
 
 
 class PrimaryVisualPayload2(TypedDict):
@@ -451,6 +470,79 @@ class ResolveClipV2(TypedDict):
     mediaId: str
     dormant: NotRequired[bool]
     framing: NotRequired[str | dict[str, float | bool]]
+
+
+type PresenterWordMarksV2 = str
+
+
+PresenterReadingWordsV2 = TypedDict(
+    "PresenterReadingWordsV2",
+    {
+        "startTokenId": EntityId,
+        "endTokenId": EntityId,
+        "from": NonNegativeSafeInteger,
+        "to": NonNegativeSafeInteger,
+        "wordMarks": PresenterWordMarksV2,
+    },
+)
+
+
+class PresenterReadingChoiceV2(TypedDict):
+    id: EntityId
+    readingId: EntityId
+    words: PresenterReadingWordsV2
+    chosenBy: Literal["editor", "suggestion"]
+    timingAccepted: NotRequired[Literal[True]]
+
+
+class Words(TypedDict):
+    startTokenId: EntityId
+    endTokenId: EntityId
+    wordMarks: PresenterWordMarksV2
+
+
+class PresenterPickupV2(TypedDict):
+    id: EntityId
+    words: Words
+    note: str
+
+
+class At(TypedDict):
+    tokenId: EntityId
+    fromReadingId: EntityId | None
+    toReadingId: EntityId | None
+
+
+class Flag(TypedDict):
+    note: str
+    clearedTiming: bool
+
+
+class PresenterCutV2(TypedDict):
+    id: EntityId
+    at: At
+    flag: NotRequired[Flag]
+    keptJumpCut: NotRequired[Literal[True]]
+    coverPayloadId: NotRequired[EntityId]
+
+
+class PresenterShortlistedTakeV2(TypedDict):
+    id: EntityId
+
+
+class Place(TypedDict):
+    afterTokenId: EntityId | None
+    beforeTokenId: EntityId | None
+
+
+class PresenterRemovedSentenceV2(TypedDict):
+    id: EntityId
+    text: str | None
+    wordMarks: PresenterWordMarksV2
+    place: Place
+    readings: list[PresenterReadingChoiceV2]
+    pickups: NotRequired[list[PresenterPickupV2]]
+    cuts: NotRequired[list[PresenterCutV2]]
 
 
 class PlacementDuration(TypedDict):
@@ -760,12 +852,9 @@ class CaptureRevisionSource(TypedDict):
     identity: NotRequired[LocalPageCaptureIdentityV2]
 
 
-class YouTubePresentationV2(TypedDict):
-    enabled: bool
-    capture: YouTubePresentationCapturePinV2
-    template: YouTubePresentationTemplatePinV2
-    frames: list[YouTubePresentationFrameV2]
-    groups: list[YouTubePresentationHighlightV2]
+class YouTubePresentationPlayerV2(TypedDict):
+    measured: NotRequired[YouTubePresentationPlayerRectV2]
+    correction: NotRequired[YouTubePresentationPlayerRectV2]
 
 
 class ReturnSlot(TypedDict):
@@ -836,6 +925,7 @@ type SupportingItemPlacement = (
 class ResolveCutV2(TypedDict):
     narrationFrames: NotRequired[int]
     narrationSourceStartFrame: NotRequired[int]
+    narrationAudioHash: NotRequired[ContentHash]
     clips: list[ResolveClipV2]
     fulfilsRequest: NotRequired[bool]
 
@@ -961,6 +1051,16 @@ type SourceReference = (
     | IntentionalPlaceholderSource
     | UrlSource
 )
+
+
+class YouTubePresentationV2(TypedDict):
+    enabled: bool
+    capture: YouTubePresentationCapturePinV2
+    template: YouTubePresentationTemplatePinV2
+    player: NotRequired[YouTubePresentationPlayerV2]
+    topComment: NotRequired[YouTubePresentationCommentRectV2]
+    frames: list[YouTubePresentationFrameV2]
+    groups: list[YouTubePresentationHighlightV2]
 
 
 class NarratedVisualPayloadV2(TypedDict):
@@ -1153,6 +1253,11 @@ class NarrationBlockV2(TypedDict):
     version: EntityVersion
     attachedFootage: NotRequired[AttachedFootageV2]
     unattachedVisuals: NotRequired[list[UnattachedVisualV2]]
+    presenterReadings: NotRequired[list[PresenterReadingChoiceV2]]
+    presenterPickups: NotRequired[list[PresenterPickupV2]]
+    presenterCuts: NotRequired[list[PresenterCutV2]]
+    presenterShortlist: NotRequired[list[PresenterShortlistedTakeV2]]
+    presenterRemoved: NotRequired[list[PresenterRemovedSentenceV2]]
 
 
 type StashedRowV2 = (

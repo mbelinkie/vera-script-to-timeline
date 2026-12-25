@@ -54,12 +54,20 @@ from .build_submission_inputs import (
     checked_compiler_dependencies,
     frozen_source_file,
 )
+from .ordinary_pdf_build import (
+    OrdinaryPdfBuild,
+    authorize_ordinary_pdf,
+    freeze_ordinary_pdf,
+)
 from .workflow_v2 import load_verified_package_v2
 
 _SHA = re.compile(r"sha256:[a-f0-9]{64}\Z")
 _AGENT = re.compile(r"sttag_[A-Za-z0-9_-]{43}\Z")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 _MAX_RESPONSE = 2 * 1024 * 1024
+_MAX_INPUT = 512 * 1024
+# Only dependencies that list verified PDF frames may exceed the usual limit.
+_MAX_PDF_DEPENDENCIES = 32 * 1024 * 1024
 
 
 class AgentTransportRefusal(RuntimeError):
@@ -306,6 +314,15 @@ class LoopbackBuildTransport:
     def _root(self) -> str:
         return f"/v1/agent/projects/{self._credentials.project_id}"
 
+    def resolve_inventory(self, report: Mapping[str, Any]) -> None:
+        """Send what Resolve on this Mac offers; the server judges it."""
+        result = self._call("POST", self._root() + "/resolve-inventory", dict(report))
+        if (
+            result.get("recorded") is not True
+            or result.get("checkId") != report["checkId"]
+        ):
+            raise AgentTransportRefusal("Resolve check not recorded")
+
     def poll(self) -> list[str]:
         jobs = self._call("GET", self._root() + "/queue").get("jobIds")
         if not isinstance(jobs, list) or len(jobs) > 50:
@@ -392,8 +409,8 @@ def _private_root(root: Path) -> Path:
     return path
 
 
-def _immutable(path: Path, raw: bytes) -> None:
-    if len(raw) < 1 or len(raw) > 512 * 1024 or path.is_symlink():
+def _immutable(path: Path, raw: bytes, limit: int = _MAX_INPUT) -> None:
+    if len(raw) < 1 or len(raw) > limit or path.is_symlink():
         raise AgentTransportRefusal("invalid frozen input")
     try:
         descriptor = os.open(
@@ -584,6 +601,7 @@ class LocalBuildAgentService:
         accepted_source_roots: tuple[Path, ...] = (),
         pipeline: QualifiedStagePipeline | None = None,
         native_authorization: NativeAuthorization | None = None,
+        ordinary_pdf: OrdinaryPdfBuild | None = None,
     ) -> None:
         self.root = _private_root(root)
         self.project_id = _uuid(project_id)
@@ -601,6 +619,7 @@ class LocalBuildAgentService:
         self.native_authorization = native_authorization
         self.input_authority = input_authority
         self.accepted_source_roots = accepted_source_roots
+        self.ordinary_pdf = ordinary_pdf
         if bool(self.ports) != bool(self.adapter_versions):
             raise AgentTransportRefusal("no independently pinned local adapters")
         if self.ports and any(
@@ -674,7 +693,7 @@ class LocalBuildAgentService:
             raise AgentTransportRefusal("trusted compiler metadata required")
         pins = _validated_selected_pins(manifest["selectedSources"])
         try:
-            dependencies = checked_compiler_dependencies(
+            checked = checked_compiler_dependencies(
                 authority.frozen_dependencies(self.project_id, job_id),
                 manifest,
                 pins,
@@ -689,6 +708,26 @@ class LocalBuildAgentService:
         inputs.mkdir(mode=0o700, parents=True, exist_ok=True)
         if inputs.is_symlink() or (inputs.stat().st_mode & 0o777) != 0o700:
             raise AgentTransportRefusal("unsafe local input directory")
+        try:
+            dependencies, pdf_inputs, pdf_requests = freeze_ordinary_pdf(
+                self.ordinary_pdf,
+                self.project_id,
+                job_id,
+                inputs,
+                json.loads(manifest["documentJson"]),
+                checked,
+                # Drawing can outlast the transport lease, so keep it alive.
+                lambda: self.transport.progress(
+                    job_id,
+                    epoch,
+                    "transport",
+                    "running",
+                    None,
+                    "preparing_pdf_pictures",
+                ),
+            )
+        except FrozenInputRefusal as error:
+            raise AgentTransportRefusal(str(error)) from None
         submission = json.dumps(
             {
                 key: manifest[key]
@@ -715,7 +754,13 @@ class LocalBuildAgentService:
             ("dependencies", dependencies),
             ("submission", submission),
         ):
-            _immutable(inputs / f"{name}.json", raw)
+            _immutable(
+                inputs / f"{name}.json",
+                raw,
+                _MAX_PDF_DEPENDENCIES
+                if name == "dependencies" and pdf_inputs
+                else _MAX_INPUT,
+            )
         source_inputs: dict[str, Path] = {}
         try:
             for source_id, (revision, digest) in pins.items():
@@ -750,9 +795,13 @@ class LocalBuildAgentService:
                         live,
                         pins,
                     )
-                    != dependencies
+                    != checked
                 ):
                     raise FrozenInputRefusal("compiler metadata changed")
+                if self.ordinary_pdf is not None:
+                    authorize_ordinary_pdf(
+                        self.ordinary_pdf, self.project_id, job_id, pdf_requests
+                    )
                 for source_id, (revision, digest) in pins.items():
                     frozen_source_file(
                         authority,
@@ -790,6 +839,7 @@ class LocalBuildAgentService:
                     for name in ("document", "settings", "dependencies", "submission")
                 },
                 **source_inputs,
+                **pdf_inputs,
             },
             adapter_versions=self.adapter_versions,
         )

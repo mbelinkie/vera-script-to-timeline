@@ -115,6 +115,47 @@
     }
   },
   "$defs": {
+    "OrdinaryPdfCompositeV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "delivery",
+        "backgroundFrames"
+      ],
+      "properties": {
+        "delivery": {
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/OrdinaryPdfDeliveryV1"
+        },
+        "backgroundFrames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "frame",
+              "geometry"
+            ],
+            "properties": {
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "geometry": {
+                "anyOf": [
+                  {
+                    "$ref": "compiler-dependencies-v2.schema.json#/$defs/OrdinaryPdfGeometryV1"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "TransitionEffectIdentityV2": {
       "description": "Exact verified Resolve library binding, not a name-only Effects Library lookup.",
       "type": "object",
@@ -672,6 +713,14 @@
           "$ref": "#/$defs/EncodedBarsIntentV1",
           "description": "Frozen project intent for optional package-time baked-bar analysis."
         },
+        "ordinaryPdfComposite": {
+          "$ref": "#/$defs/OrdinaryPdfCompositeV1",
+          "description": "Original camera stays available to overlays; background samples are rebased into delivered PNG space."
+        },
+        "youtubePageComposite": {
+          "$ref": "#/$defs/YouTubePageCompositeV1",
+          "description": "Present when this clip plays inside its frozen YouTube page. The clip, trim and sound stay on the event."
+        },
         "music": {
           "$ref": "#/$defs/MusicEventV2"
         },
@@ -1141,6 +1190,53 @@
         }
       }
     },
+    "YouTubePageCompositeV1": {
+      "description": "One still page-plus-clip composition in page units (1280 by 2880). Representation-neutral: no Resolve controls.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "page", "template", "player", "clip", "fill", "framing"],
+      "properties": {
+        "version": { "const": 1 },
+        "page": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["capture", "raster"],
+          "properties": {
+            "capture": { "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationCapturePinV2" },
+            "raster": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/PixelSizeV1" }
+          }
+        },
+        "template": { "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationTemplatePinV2" },
+        "player": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y", "width", "height", "origin", "reviewRequired"],
+          "properties": {
+            "x": { "type": "number", "minimum": 0, "maximum": 1280 },
+            "y": { "type": "number", "minimum": 0, "maximum": 2880 },
+            "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
+            "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 },
+            "origin": { "enum": ["correction", "measured", "template"] },
+            "reviewRequired": { "type": "boolean" }
+          }
+        },
+        "clip": {
+          "description": "The whole clip centered in the player; the rest of the player is fill.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y", "width", "height"],
+          "properties": {
+            "x": { "type": "number", "minimum": 0, "maximum": 1280 },
+            "y": { "type": "number", "minimum": 0, "maximum": 2880 },
+            "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
+            "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 }
+          }
+        },
+        "fill": { "const": "#000000" },
+        "beyondPage": { "description": "Present when the framing reaches past the page: what shows there.", "const": "#FFFFFF" },
+        "framing": { "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationCropV2" }
+      }
+    },
     "EncodedBarsIntentV1": {
       "oneOf": [
         {
@@ -1289,7 +1385,7 @@
           "description": "Resolved frozen image-motion intent; absent only for historical compiler input without a motion default or override."
         },
         "background": {
-          "$ref": "compiler-dependencies-v2.schema.json#/$defs/SolidStillBackgroundV1"
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/StillBackgroundV1"
         }
       },
       "if": {

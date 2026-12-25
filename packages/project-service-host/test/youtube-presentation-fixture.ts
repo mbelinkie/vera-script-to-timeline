@@ -23,6 +23,11 @@ export const evidence: PresentationEvidence = { timing, footage: {
   startSeconds: full.playerRange.start.numerator / full.playerRange.start.denominator,
   endSeconds: full.playerRange.end.numerator / full.playerRange.end.denominator,
 } };
+/** Twelve words over the same footage, for a move from the first word to the tenth. */
+const twelve: ResearchWordEvidence = { ...wordEvidence, words: Array.from({ length: 12 }, (_, i) => ({
+  tokenId: researchId(910200 + i), segmentId: researchId(710007), text: "word" + (i + 1), startMs: 2100 + i * 300, endMs: 2350 + i * 300 })) };
+export const twelveWords: PresentationEvidence = { ...evidence, timing: { status: "word", sourceTrackRole: "english_only",
+  sourceBasis: presentationTimeBase(twelve, offset, { startFrame: 0, durationFrames: 96 }) } };
 export function trimmedEvidence(startFrame: number, endFrame: number): PresentationEvidence {
   return { ...evidence, timing: { status: "word", sourceTrackRole: "english_only",
     sourceBasis: presentationTimeBase(wordEvidence, offset, { startFrame, durationFrames: endFrame - startFrame }) } };
@@ -60,4 +65,4 @@ export function fixture() {
   return { head, row, card };
 }
 
-export function captureFixture() { return encodeCaptureFixture(pins().capture); }
+export function captureFixture(width = 1280, height = 2880) { return encodeCaptureFixture(pins().capture, width, height); }

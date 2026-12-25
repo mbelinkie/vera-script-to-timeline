@@ -127,7 +127,45 @@ def expand(case: Json, history: Json) -> tuple[Json, Json]:
                 row["rowId"] = uid(row["rowId"])
     if "deferred" in history:
         history["deferred"] = list(map(uid, history["deferred"]))
+    # The harbour manifests name their recordings by label. Give each its hash,
+    # and the same one to the compiler input and to a cut made for it.
+    for side, inputs in (("currentManifest", frozen), ("baselineManifest", base)):
+        recordings = {}
+        for event in case[side]["events"]:
+            if event["kind"] == "narration":
+                prov = event["provenance"]
+                prov["deliveredSourceHash"] = digest(prov["deliveredSourceHash"])
+                recordings[prov["blockId"]] = prov["deliveredSourceHash"]
+        for timing in inputs["dependencies"]["narrationTimingMaps"]:
+            if timing["blockId"] in recordings:
+                timing["audioHash"] = recordings[timing["blockId"]]
+                timing["audio"]["audioHash"] = recordings[timing["blockId"]]
+        for block in inputs["document"]["activeDraft"]["blocks"]:
+            cut = block.get("resolveCut", {})
+            if "narrationAudioHash" in cut:
+                cut["narrationAudioHash"] = digest(cut["narrationAudioHash"])
+    case["baselineWordTiming"] = {
+        timing["blockId"]: timing
+        for timing in base["dependencies"]["narrationTimingMaps"]
+    }
     return frozen["dependencies"], base["dependencies"]
+
+
+def quiet_edges(case: Json) -> None:
+    """Every word is spoken in frames 30 to 60, so these trims only take silence."""
+    case["baselineWordTiming"] = {
+        row["rowId"]: {
+            "tokens": [
+                {
+                    "tokenId": f"{row['rowId']}-word",
+                    "quotedText": "word",
+                    "startTime": {"numerator": 30, "denominator": 24},
+                    "audibleEnd": {"numerator": 60, "denominator": 24},
+                }
+            ]
+        }
+        for row in case["baselineMap"]["rows"]
+    }
 
 
 def bind(script: bytes, sources: tuple[Json, Json]) -> Json:
@@ -371,8 +409,16 @@ def test_round_trip() -> None:
         "C17b",
         "C18",
         "I08",
+        "I09",
+        "I09-touching",
     ]:
-        case, history = example(name.split("-trim")[0])
+        case, history = example(name.removesuffix("-trim").removesuffix("-touching"))
+        if name == "I09-touching":
+            # The second clip starts on V1 exactly where the first one ends.
+            gap = next(r for r in case["observation"]["rows"] if r["rowId"] is None)
+            first, second = gap["items"]
+            second["startFrame"] = first["startFrame"] + first["durationFrames"]
+            second["trackIndex"] = first["trackIndex"]
         if name == "C06-trim":
             clip = next(r for r in case["observation"]["rows"] if r["rowId"] == "r12")[
                 "items"
@@ -396,25 +442,11 @@ def test_round_trip() -> None:
                 assert script == original
                 continue
             if name == "C13":
-                assert script == reconcile_script(
-                    original, case, dict(reversed(answers.items())), history
-                )
-                for first, second in (("r6", "r7"), ("r7", "r6")):
-                    partial = reconcile_script(
-                        original,
-                        case,
-                        {uid(first): choice, uid(second): "Defer"},
-                        history,
-                    )
-                    remaining = dict(case, currentDocument=json.loads(partial))
-                    assert (
-                        reconcile_script(
-                            partial,
-                            remaining,
-                            {uid(first): "Keep current script", uid(second): choice},
-                            history,
-                        )
-                        == script
+                # One decision covers both rows; half of it can't be answered.
+                assert list(answers) == [uid("r6")]
+                with pytest.raises(ValueError, match="No decidable card"):
+                    reconcile_script(
+                        original, case, {**answers, uid("r7"): "Defer"}, history
                     )
             if name.startswith("C17"):
                 side = (
@@ -806,6 +838,7 @@ def test_blocked_only_review_reconciles_unchanged() -> None:
 
 def test_narration_head_trim_keeps_source_in_point() -> None:
     case, history, original = _raw("C02")
+    quiet_edges(case)
     item = next(i for i in _row(case, "r8")["items"] if i["eventId"] == "r8-a1-vo-r8")
     item["changes"] = {
         "sourceStartFrame": {"before": 0, "after": 12},
@@ -897,7 +930,7 @@ def test_remove_row_with_its_music_bed() -> None:
 
 def test_accept_resolve_restores_row_the_script_deleted() -> None:
     case, history, _ = _raw("C02")
-    case = deepcopy(case)
+    quiet_edges(case)
     blocks = case["currentDocument"]["activeDraft"]["blocks"]
     blocks[:] = [b for b in blocks if b["id"] != "r8"]
     original = json.dumps(case["currentDocument"]).encode()
@@ -907,3 +940,292 @@ def test_accept_resolve_restores_row_the_script_deleted() -> None:
     ids = [b["id"] for b in json.loads(script)["activeDraft"]["blocks"]]
     assert ids.index("r8") == ids.index("r7") + 1
     assert "resolveCut" in _block(script, "r8")
+
+
+def _choices(row: Json, name: str) -> Json:
+    """Take choices as the script page saves them (#1965), without word checks."""
+    # The abbreviated harbour fixtures have no tokens.
+    count = len(row["text"].split())
+    ids = [token["id"] for token in row.get("tokens", [])] or [uid(f"{name}-word")]
+    first, last = ids[0], ids[-1]
+    return {
+        "presenterReadings": [
+            {
+                "id": uid(f"{name}-choice"),
+                "readingId": uid(f"{name}-reading"),
+                "words": {
+                    "startTokenId": first,
+                    "endTokenId": last,
+                    "from": 0,
+                    "to": count - 1,
+                    "wordMarks": "abcd" * count,
+                },
+                "chosenBy": "editor",
+            }
+        ],
+        "presenterShortlist": [{"id": uid(f"{name}-take")}],
+    }
+
+
+def test_merging_rows_in_resolve_keeps_both_rows_take_choices() -> None:
+    case, history = example("C12")
+    expand(case, history)
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    chosen = {}
+    for key in ("r8", "r9"):
+        row = next(b for b in blocks if b["id"] == uid(key))
+        chosen[key] = _choices(row, key)
+        row.update(deepcopy(chosen[key]))
+    original = json.dumps(case["currentDocument"]).encode()
+    script = reconcile_script(original, case, {uid("r8"): "Accept Resolve"}, history)
+    merged = _block(script, uid("r8"))
+    for field in ("presenterReadings", "presenterShortlist"):
+        assert merged[field] == chosen["r8"][field] + chosen["r9"][field]
+
+
+def test_accepting_resolve_over_a_script_edit_keeps_take_choices() -> None:
+    case, history, _ = _raw("C02")
+    case = deepcopy(case)
+    quiet_edges(case)
+    row = next(
+        b for b in case["currentDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
+    )
+    row["text"] += " Slowly."
+    chosen = _choices(row, "r8")
+    row.update(deepcopy(chosen))
+    original = json.dumps(case["currentDocument"]).encode()
+    card = inbound_review(case, history)["cards"][0]
+    assert card["state"].startswith("both_")
+    script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
+    accepted = _block(script, "r8")
+    assert {field: accepted[field] for field in chosen} == chosen
+    # The rest of the row is the one Resolve was built from.
+    baseline = next(
+        b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
+    )
+    assert accepted["text"] == baseline["text"]
+
+
+def test_a_row_removed_in_resolve_hands_its_take_choices_to_the_row_above() -> None:
+    case, history, _ = _raw("C01")
+    case = deepcopy(case)
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    index = next(i for i, b in enumerate(blocks) if b["id"] == "r19")
+    blocks[index].update(_choices(blocks[index], "r19"))
+    above = next(b for b in reversed(blocks[:index]) if b.get("type") == "narration")
+    original = json.dumps(case["currentDocument"]).encode()
+    saved = next(r for r in case["baselineMap"]["rows"] if r["rowId"] == "r19")
+    _row(case, "r19")["items"] = [
+        {
+            "before": item,
+            "eventId": item["eventId"],
+            "resolveItemId": item["resolveItemId"],
+            "status": ["removed"],
+        }
+        for item in saved["items"]
+    ]
+    cards = inbound_review(case, history)["cards"]
+    answers = {c["rows"][0]: "Accept Resolve" for c in cards}
+    script = reconcile_script(original, case, answers, history)
+    (removed,) = _block(script, above["id"])["presenterRemoved"]
+    assert removed["text"] == blocks[index]["text"]
+    assert removed["readings"] == blocks[index]["presenterReadings"]
+
+
+def test_scripts_without_take_choices_gain_no_lists() -> None:
+    case, history, original = _raw("C02")
+    quiet_edges(case)
+    script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
+    assert b"presenterRe" not in script
+
+
+def test_a_row_restored_by_resolve_takes_its_choices_back() -> None:
+    case, history, _ = _raw("C02")
+    case = deepcopy(case)
+    quiet_edges(case)
+    baseline = next(
+        b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
+    )
+    chosen = _choices(baseline, "r8")
+    baseline.update(deepcopy(chosen))
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    blocks[:] = [b for b in blocks if b["id"] != "r8"]
+    entry = {"id": uid("removed"), "readings": chosen["presenterReadings"]}
+    blocks[0]["presenterRemoved"] = [entry]
+    original = json.dumps(case["currentDocument"]).encode()
+    script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
+    assert _block(script, "r8")["presenterReadings"] == chosen["presenterReadings"]
+    assert "presenterRemoved" not in _block(script, blocks[0]["id"])
+
+
+def _kept(name: str, chosen: Json, **more: list[Json]) -> Json:
+    """How the script page keeps the choices of a row it deleted."""
+    return {
+        "id": uid(f"{name}-removed"),
+        "text": "Deleted.",
+        "wordMarks": "----",
+        "place": {"afterTokenId": None, "beforeTokenId": None},
+        "readings": deepcopy(chosen["presenterReadings"]),
+        **deepcopy(more),
+    }
+
+
+def _pickup_and_flag(chosen: Json, name: str) -> tuple[Json, Json]:
+    """A pickup and a flagged cut on the words of the row's own choice."""
+    reading = chosen["presenterReadings"][0]
+    words = {k: v for k, v in reading["words"].items() if k not in ("from", "to")}
+    token = words["startTokenId"]
+    return (
+        {"id": uid(f"{name}-pickup"), "words": words, "note": "slower"},
+        {
+            "id": uid(f"{name}-cut"),
+            "at": {
+                "tokenId": token,
+                "fromReadingId": None,
+                "toReadingId": reading["readingId"],
+            },
+            "flag": {"note": "breath", "clearedTiming": False},
+        },
+    )
+
+
+def _restore_r8(
+    built: Json, kept: list[Json], instead: Json | None = None
+) -> tuple[Json, Json]:
+    """Delete r8 after the build, accept Resolve; return r8 and the keeper row."""
+    case, history, _ = _raw("C02")
+    case = deepcopy(case)
+    quiet_edges(case)
+    baseline = next(
+        b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
+    )
+    baseline.update(deepcopy(built))
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    index = next(i for i, b in enumerate(blocks) if b["id"] == "r8")
+    blocks[index : index + 1] = [instead] if instead else []
+    if kept:
+        blocks[0]["presenterRemoved"] = deepcopy(kept)
+    original = json.dumps(case["currentDocument"]).encode()
+    script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
+    return _block(script, "r8"), _block(script, blocks[0]["id"])
+
+
+def test_a_restored_row_keeps_the_pickup_and_flag_made_after_the_build() -> None:
+    chosen = _choices({"text": "one two"}, "r8")
+    pickup, cut = _pickup_and_flag(chosen, "r8")
+    entry = _kept("r8", chosen, pickups=[pickup], cuts=[cut])
+    row, keeper = _restore_r8(chosen, [entry])
+    assert row["presenterReadings"] == chosen["presenterReadings"]
+    assert row["presenterPickups"] == [pickup]
+    assert row["presenterCuts"] == [cut]
+    assert row["presenterShortlist"] == chosen["presenterShortlist"]
+    assert "presenterRemoved" not in keeper
+
+
+def test_a_row_turned_into_pictures_brings_its_newer_choices_when_restored() -> None:
+    chosen = _choices({"text": "one two"}, "r8")
+    pickup, _ = _pickup_and_flag(chosen, "r8")
+    pictures = {"type": "visual_only", "id": "r8", "version": 9}
+    entry = _kept("r8", chosen, pickups=[pickup])
+    row, keeper = _restore_r8(chosen, [entry], pictures)
+    assert row["type"] == "narration"
+    assert row["presenterReadings"] == chosen["presenterReadings"]
+    assert row["presenterPickups"] == [pickup]
+    assert "presenterRemoved" not in keeper
+
+
+def test_a_restored_row_uses_the_take_chosen_after_the_build() -> None:
+    built = _choices({"text": "one two"}, "r8")
+    newer = deepcopy(built)
+    newer["presenterReadings"][0].update(id=uid("newer"), readingId=uid("take-2"))
+    row, keeper = _restore_r8(built, [_kept("r8", newer)])
+    assert row["presenterReadings"] == newer["presenterReadings"]
+    assert "presenterRemoved" not in keeper
+
+
+def test_a_choice_cleared_after_the_build_stays_cleared_when_restored() -> None:
+    built = _choices({"text": "one two"}, "r8")
+    pickup, _ = _pickup_and_flag(built, "r8")
+    entry = _kept("r8", {"presenterReadings": []}, pickups=[pickup])
+    row, keeper = _restore_r8(built, [entry])
+    assert "presenterReadings" not in row
+    assert row["presenterPickups"] == [pickup]
+    assert "presenterRemoved" not in keeper
+    # Cleared or given up altogether: nothing is kept, so nothing comes back.
+    row, _ = _restore_r8(built, [])
+    assert "presenterReadings" not in row
+
+
+def test_restoring_a_row_leaves_the_kept_choices_of_other_words_alone() -> None:
+    chosen = _choices({"text": "one two"}, "r8")
+    other = _choices({"text": "three four"}, "typed-later")
+    mixed = _kept(
+        "mixed",
+        {"presenterReadings": chosen["presenterReadings"] + other["presenterReadings"]},
+    )
+    untouched = _kept("other", _choices({"text": "five"}, "r7"))
+    row, keeper = _restore_r8(chosen, [mixed, untouched])
+    assert row["presenterReadings"] == chosen["presenterReadings"]
+    assert keeper["presenterRemoved"] == [
+        {**mixed, "readings": other["presenterReadings"]},
+        untouched,
+    ]
+
+
+def test_choices_that_share_an_id_are_all_restored() -> None:
+    chosen = _choices({"text": "one two"}, "r8")
+    pickup, _ = _pickup_and_flag(chosen, "r8")
+    second = {**pickup, "note": "louder"}
+    row, _ = _restore_r8(
+        chosen,
+        [
+            _kept("a", chosen, pickups=[pickup]),
+            _kept("b", {"presenterReadings": []}, pickups=[second]),
+        ],
+    )
+    assert [item["note"] for item in row["presenterPickups"]] == ["slower", "louder"]
+    assert len({item["id"] for item in row["presenterPickups"]}) == 2
+
+
+def test_the_only_narration_row_is_restored_with_the_choices_of_the_build() -> None:
+    case, history, _ = _raw("C02")
+    case = deepcopy(case)
+    quiet_edges(case)
+    baseline = next(
+        b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
+    )
+    chosen = _choices(baseline, "r8")
+    baseline.update(deepcopy(chosen))
+    # With no narration row left, the script had nowhere to keep the choices.
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    blocks[:] = [b for b in blocks if b["type"] != "narration"]
+    original = json.dumps(case["currentDocument"]).encode()
+    answers = {
+        card["rows"][0]: "Accept Resolve"
+        for card in inbound_review(case, history)["cards"]
+    }
+    row = _block(reconcile_script(original, case, answers, history), "r8")
+    assert row["presenterReadings"] == chosen["presenterReadings"]
+
+
+def test_a_deleted_row_joined_in_resolve_brings_its_newer_choices() -> None:
+    case, history = example("C12")
+    expand(case, history)
+    baseline = next(
+        b
+        for b in case["baselineDocument"]["activeDraft"]["blocks"]
+        if b["id"] == uid("r9")
+    )
+    chosen = _choices(baseline, "r9")
+    baseline.update(deepcopy(chosen))
+    pickup, _ = _pickup_and_flag(chosen, "r9")
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    blocks[:] = [b for b in blocks if b["id"] != uid("r9")]
+    survivor = next(b for b in blocks if b["id"] == uid("r8"))
+    survivor["presenterRemoved"] = [_kept("r9", chosen, pickups=[pickup])]
+    original = json.dumps(case["currentDocument"]).encode()
+    script = reconcile_script(original, case, {uid("r8"): "Accept Resolve"}, history)
+    merged = _block(script, uid("r8"))
+    assert merged["presenterReadings"] == chosen["presenterReadings"]
+    assert merged["presenterPickups"] == [pickup]
+    assert "presenterRemoved" not in merged

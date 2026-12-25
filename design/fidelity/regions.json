@@ -19,9 +19,10 @@
         "selector": "[data-frame]"
       },
       "app": {
-        "state": "new-project",
+        "state": "next-project",
+        "entryPath": "/",
         "title": "Harbor Lights Explainer",
-        "selector": null
+        "selector": "#next-frame"
       },
       "routes": [
         {
@@ -34,7 +35,7 @@
                 "name": "History"
               },
               "app": {
-                "selector": "#open-history"
+                "selector": "button[data-r32hist-btn]"
               }
             }
           ]
@@ -60,9 +61,10 @@
         "selector": "[data-topline1]"
       },
       "app": {
-        "state": "new-project",
+        "state": "next-project",
+        "entryPath": "/",
         "title": "Harbor Lights Explainer",
-        "selector": "header.app-bar"
+        "selector": "#next-z10-header [data-topline1]"
       }
     },
     {
@@ -83,9 +85,10 @@
         "selector": "[data-topline2]"
       },
       "app": {
-        "state": "new-project",
+        "state": "next-project",
+        "entryPath": "/",
         "title": "Harbor Lights Explainer",
-        "selector": ".toolbar-controls"
+        "selector": "#next-z11-row2 > [data-topline2]"
       }
     },
     {
@@ -106,9 +109,10 @@
         "selector": "[data-scroller]"
       },
       "app": {
-        "state": "new-project",
+        "state": "next-project",
+        "entryPath": "/",
         "title": "Harbor Lights Explainer",
-        "selector": ".script-stage"
+        "selector": "#next-page-scroller"
       }
     },
     {
@@ -2374,7 +2378,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-frame"
       },
-      "note": "Whole outer frame. It locks only after every region inside it does (#1137). The app draws no window strip (Q2, #692 F2); its empty status line holds the strip's 30 px (frame.css), so every row below it has r36's height. The strip's pixels still differ until the gate compares the design below its strip."
+      "note": "Whole outer frame. It locks only after every region inside it does (#1137). Producer decision #1768: the app draws no window strip and an empty live status reserves zero height. The gate compares r36 with only its drawn strip hidden, so the freed 30 px belongs to the content on both sides. Pending until every region inside it is locked (#1591)."
     },
     {
       "id": "s03.dfz-z11-header-row2.default",
@@ -2446,7 +2450,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "[data-df-lift=\"z11-row2-role-viewer\"]"
       },
-      "note": "Full second header row including panel tabs, captured with a seeded Viewer account. Pending at both viewports; see the #1706 measurements on #1591."
+      "note": "Full second header row including panel tabs, captured with a seeded Viewer account. Pending at both viewports: 3694 px and 225 structure differences at each, measured in #1658 (see PR #2016)."
     },
     {
       "id": "s03.dfz-z11-header-row2.stash",
@@ -2518,7 +2522,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-z10-header [data-topline1]"
       },
-      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+      "note": "DF-60: actual isolated synthetic Editor account membership; both sizes pending measurement."
     },
     {
       "id": "s03.dfz-z10.header-row1.role-producer",
@@ -2542,7 +2546,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-z10-header [data-topline1]"
       },
-      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+      "note": "DF-60: actual enrolled synthetic Producer; both sizes pending measurement."
     },
     {
       "id": "s03.dfz-z10.header-row1.role-viewer",
@@ -2566,7 +2570,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-z10-header [data-topline1]"
       },
-      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+      "note": "DF-60: actual isolated synthetic Viewer account membership; both sizes pending measurement."
     },
     {
       "id": "s03.dfz-z10.header-row1.sync-offline",
@@ -2686,7 +2690,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-z10-header [data-topline1]"
       },
-      "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+      "note": "Pending: distinct live demotion and copy/discard state, not measured from a static Viewer account."
     },
     {
       "id": "s03.dfz-z10.header-row1.role-researcher",
@@ -2710,7 +2714,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-z10-header [data-topline1]"
       },
-      "note": "DF-10 synthetic presentation only; no rollout, role, presence or sync capability is granted."
+      "note": "DF-60: actual isolated synthetic Researcher account membership; both sizes pending measurement."
     },
     {
       "id": "s03.dfz-z10.header-row1.long-sync-failed",
@@ -3237,7 +3241,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-page-scroller"
       },
-      "note": "#1649 ancestor CI run 49669626445: equal 933x610 and 717x580 crops, but unexplained descendant pixel/structure differences at both sizes. Pending until fresh full-region comparisons pass; no approved exception."
+      "note": "Measured for #1768, which made the scroller 30 px taller: equal 933x640 and 717x610 design and app crops, but unexplained descendant pixel/structure differences at both sizes (CI run 51396543635: 35573 px and 47029 structure at 1280x800; 67114 px and 46960 at 1024x768). Pending until fresh full-region comparisons pass; no approved exception."
     },
     {
       "id": "s03.dfz-z21-prose.default",
@@ -3454,7 +3458,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z20-mount=\"right\"][data-rowid=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z35-addzone=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Whole add zone including its trailing spacer, with the real + Visual trigger focused and the Add a visual menu open. The menu is mounted in a separate portal outside this region's crop; the seeded measurement hook verifies it opens and closes."
+      "note": "Whole add zone including its trailing spacer, with the real + Visual trigger focused and the Add a visual menu open. The menu is mounted in a separate portal outside this region's crop; the seeded measurement hook verifies it opens and closes. #2144: 0 structure differences at both 1280x800 and 1024x768; respectively 7127 and 4949 changed pixels in the pinned Linux comparison at 93c667a7d. Keep pending; residual open-menu compositing/pixel differences belong to #1591 (cause not yet proven). No exception."
     },
     {
       "id": "s03.dfz-z33-graphic.default",
@@ -3643,7 +3647,7 @@
     {
       "id": "s03.dfz-z22-open-cap.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -3667,7 +3671,7 @@
     {
       "id": "s03.dfz-z22-close-cap.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -4158,7 +4162,8 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script [data-z20-block=\"00bb3079-66f4-51f7-b7da-ae20ba858a4d\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"261b00b0-9449-55fa-ac7d-55eeecf39392:0\"]"
+        "selector": "#z20-script [data-z20-block=\"00bb3079-66f4-51f7-b7da-ae20ba858a4d\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"261b00b0-9449-55fa-ac7d-55eeecf39392:0\"]",
+        "setup": [{ "action": "reveal", "target": { "selector": "#z20-script [data-z20-block=\"00bb3079-66f4-51f7-b7da-ae20ba858a4d\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"261b00b0-9449-55fa-ac7d-55eeecf39392:0\"]" } }]
       },
       "note": "Full saved On Camera card; read-only framing. Preview media unavailable; compact returns belong to Z35. Standalone s03.role-viewer replay uses the same viewport and Viewer controls, then focuses the whole Wide card to reveal it in the scroll pane for design self-capture."
     },
