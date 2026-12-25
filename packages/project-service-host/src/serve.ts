@@ -584,6 +584,9 @@ function localQuoteTemplates(env: NodeJS.ProcessEnv): ProjectQuoteTemplates {
 export async function serveQaFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
   authoring = false,
+  // Trusted host integration; never selected by an HTTP request or environment flag.
+  // The pool/migration overrides are for disposable launcher acceptance only.
+  pageInfrastructure: Pick<QaHostInfrastructure, "pageAuthoring" | "pageAuthoringPort" | "createPool" | "migrate"> = {},
 ): Promise<QaRunningServer> {
   if (env.VERA_STT_MODE === "shared-catalog") throw new QaStartupRefusal();
   const problemReports = problemReportsFromEnvironment(env);
@@ -604,7 +607,7 @@ export async function serveQaFromEnvironment(
       readers: await loadResearchReaders(readersFile, protectedCheckoutRoots()),
       ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }),
     };
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports, historySize,
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { ...pageInfrastructure, problemReports, historySize,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}), ...(researchReaders ? { researchReaders } : {}) });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
@@ -659,6 +662,7 @@ export async function serveQaFromEnvironment(
     const localFiles = researchCatalog &&
       localFilesFromEnvironment(env, config.identityFile, config.databaseName, protectedCheckoutRoots());
     return await startQaServer({ ...config, authoringToken }, {
+      ...pageInfrastructure,
       ...(localFiles ? { localFiles } : {}),
       problemReports,
       previewVoice: systemPreviewVoice(),

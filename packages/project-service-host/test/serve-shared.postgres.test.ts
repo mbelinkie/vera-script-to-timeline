@@ -9,7 +9,8 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { FRONT_DOOR_HEADER, signHandover } from "../src/front-door.js";
 import { protectedCheckoutRoots } from "../src/serve.js";
-import { builtRelease, nodeProblem } from "../src/serve-shared.js";
+import { builtRelease, nodeProblem, prepareSharedStart } from "../src/serve-shared.js";
+import { createPageAuthoringPort } from "../src/page-authoring.js";
 import { SharedAdmissionGate, type AdmissionIdentity } from "../src/shared-admission-fence.js";
 import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from "./disposable-postgres.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
@@ -92,6 +93,14 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
   });
   const signed = (path: string) => ({ [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "asset", method: "GET", path, issuedAt: Date.now(),
     sessionId: "s".repeat(43), expiresAt: Date.now() + 60_000 }) });
+
+  it("retains the explicitly supplied Page authority after ordinary shared startup checks", async () => {
+    const port = createPageAuthoringPort({});
+    const prepared = await prepareSharedStart(env, undefined, { pageAuthoringPort: port });
+    expect(prepared.infrastructure.pageAuthoringPort).toBe(port);
+    expect(prepared.infrastructure.admission.identity).toEqual(identity);
+    expect((await prepareSharedStart(env)).infrastructure.pageAuthoringPort).toBeUndefined();
+  });
 
   it("starts, serves only the front door, keeps agents out until committed, and drains on SIGTERM", async () => {
     await writeFile(at("pending"), "");

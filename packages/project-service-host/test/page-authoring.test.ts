@@ -1,4 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createPage } from "@vera/contracts/page-revision";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
@@ -11,6 +15,60 @@ import { createPageAuthoringReferencePort, type PageAuthoringInfrastructure } fr
 import type { LocalPageCaptureIdentityV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { accountFixture } from "./account-fixture.js";
 import { raster, stageForCommit } from "./page-capture-worker-fixture.js";
+import { createPageCaptureSeed } from "./page-capture-seed-fixture.js";
+import { serveQaFromEnvironment } from "../src/serve.js";
+import { unusedLoopbackPort } from "./loopback-port.js";
+
+it("ordinary QA launcher forwards trusted disposable Page capture infrastructure", async () => {
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined,
+    undefined, undefined, true);
+  const directory = await mkdtemp(join(tmpdir(), "vera-page-launcher-"));
+  let host: Awaited<ReturnType<typeof serveQaFromEnvironment>> | undefined;
+  try {
+    const seed = createPageCaptureSeed(h.pool);
+    const migrationClient = await h.pool.connect();
+    try { await seed.migrate(migrationClient); } finally { migrationClient.release?.(); }
+    const identityFile = join(directory, "identity.json");
+    const token = h.qaToken;
+    await writeFile(identityFile, JSON.stringify({ version: 1, credentials: [{
+      tokenSha256: createHash("sha256").update(token).digest("hex"),
+      issuer: "urn:vera:stt:development-qa", subject: "editor",
+    }] }), { mode: 0o600 });
+    const occurrenceId = randomUUID(), document = structuredClone(h.document);
+    document.activeDraft.blocks.push({ type: "visual_only", id: randomUUID(), orderKey: "zzzz", version: 1,
+      payload: { kind: "visual", payloadId: occurrenceId, pictureKind: "capture", audioPolicy: "mute", framingPolicy: "contain",
+        source: { kind: "url", url: "https://capture.example.org/story" } },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 } });
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: 0, clientMutationId: randomUUID(), document });
+    const head = await h.documents.getDocument(h.projectId, h.actors.editor!);
+    const writeSessionId = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const port = await unusedLoopbackPort();
+    const env = { VERA_STT_MODE: "development-qa", VERA_STT_QA_HOST: "127.0.0.1", VERA_STT_QA_PORT: String(port),
+      VERA_STT_SOURCE_SHA: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+      VERA_STT_QA_IDENTITY_FILE: identityFile, VERA_STT_QA_DATABASE_URL: "postgresql://qa:synthetic@127.0.0.1:5432/vera_stt_qa_account" };
+    host = await serveQaFromEnvironment(env, false, {
+      createPool: () => ({ ...h.pool, close: () => Promise.resolve() }), migrate: () => Promise.resolve([]),
+      pageAuthoring: seed.infrastructure,
+    });
+    const post = (route: string, command: unknown) => fetch(`http://127.0.0.1:${port}/v1/projects/${h.projectId}/document/page-authoring/${route}`, {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-vera-write-session": writeSessionId },
+      body: JSON.stringify({ occurrenceId, expectedRevision: head.revision, expectedDigest: head.digest, command }),
+    });
+    const acquired = await post("acquire", { kind: "acquire", commandId: randomUUID(), url: "https://capture.example.org/story",
+      regionIntent: { kind: "full_viewport" } });
+    expect(acquired.status).toBe(200);
+    const job = await acquired.json() as { jobId: string; state: string };
+    expect(job.state).toBe("queued");
+    await seed.complete(job.jobId);
+    const preview = await post("preview", { kind: "preview", jobId: job.jobId });
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({ state: "committed_ready", identity: { revisionId: expect.any(String) }, rasterBase64: expect.any(String) });
+    expect(await h.documents.getDocument(h.projectId, h.actors.editor!)).toEqual(head);
+  } finally {
+    try { await host?.stop(); }
+    finally { await h.stop(); await rm(directory, { recursive: true, force: true }); }
+  }
+}, 90_000);
 
 function responseBarrier() {
   let enter!: () => void, release!: () => void;

@@ -255,6 +255,7 @@ async function main(): Promise<void> {
       createPool: () => ({ ...pool, close: async () => {} }),
       migrate: () => Promise.resolve([]), historyAuthorNames,
       ...(researchMedia ? { researchMedia } : {}),
+      ...(pageCapture ? { pageAuthoring: pageCapture.infrastructure } : {}),
       accountMode: {
         // Each screenshot gateway is its own server. Keep its snapshot GET-only.
         scriptPresence: false,

@@ -62,7 +62,9 @@ const portIsFree = (port: number) => new Promise<boolean>(done => {
   probe.listen(port, "127.0.0.1", () => { probe.close(() => { done(true); }); });
 });
 
-export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = ROOT): Promise<{
+export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = ROOT,
+  pageInfrastructure: Pick<SharedCatalogHostInfrastructure, "pageAuthoring" | "pageAuthoringPort"> = {},
+): Promise<{
   config: SharedCatalogConfig; infrastructure: SharedCatalogHostInfrastructure;
 }> {
   const problems: string[] = [];
@@ -163,7 +165,7 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
       new SharedStartRefusal(["the database's migrations or privileges are not the ones this Authoring release needs"]);
   } finally { await pool.close(); }
   const pendingFile = env.VERA_STT_SHARED_PENDING_FILE;
-  return { config, infrastructure: { countdownRoot, frontDoorSecretFile: secretFile,
+  return { config, infrastructure: { ...pageInfrastructure, countdownRoot, frontDoorSecretFile: secretFile,
     admission: { root: admissionRoot, identity }, ...(pendingFile !== undefined && { pendingFile }),
     ...(intakeToken && { problemReports: { token: intakeToken } }) } };
 }
